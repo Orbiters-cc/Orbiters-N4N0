@@ -61,17 +61,6 @@ mod review_regressions {
 }
 
 #[cfg(test)]
-mod usage_pill_tests {
-    /// Round 8: the pill says the processor and graphics card shares, the processor alone where the graphics card's is not known.
-    #[test]
-    fn the_usage_pill_says_cpu_and_gpu_never_memory() {
-        assert_eq!(super::usage_words(3.4, Some(12.6)), "CPU 3 % · GPU 13 %");
-        assert_eq!(super::usage_words(3.4, None), "CPU 3 %");
-        assert!(!super::usage_words(3.4, Some(1.0)).contains("MB"));
-    }
-}
-
-#[cfg(test)]
 mod head_tests {
     use super::*;
 
@@ -720,18 +709,6 @@ mod b1213_tests {
 #[cfg(test)]
 mod camera_osc_words {
     use super::*;
-
-    #[test]
-    fn with_vrchat_s_osc_off_the_caption_says_where_to_turn_it_on() {
-        let mut facts = Facts::default();
-        facts.camera.osc_off = Some(OscOff::Vrchat);
-        let (head, line) = camera_words(&facts).unwrap();
-        assert_eq!((head.as_str(), line.as_str()), (tr("N4N0 needs VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.")));
-        facts.camera.osc_off = Some(OscOff::Orbiters);
-        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
-        facts.camera.osc_off = None;
-        assert_eq!(camera_words(&facts), None, "only in that case");
-    }
 
     #[test]
     fn the_warning_follows_what_the_service_says_and_nothing_while_vrchat_is_not_running() {

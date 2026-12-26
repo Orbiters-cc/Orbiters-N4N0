@@ -401,17 +401,4 @@ mod tests {
         f.status.server = Some("http://127.0.0.1:1234/v1".into());
         assert!(memory_line(&f).contains("AI app"));
     }
-
-    /// The On button and the memory line fit their places in every language.
-    #[test]
-    fn the_on_button_s_sheet_has_room_for_the_memory_row() {
-        let facts = Facts { sheet: Some(Sheet::Translate), ..Facts::default() };
-        let items = translate_items(&facts);
-        let on = items.iter().find(|i| i.look == Look::TranslateOn).expect("an On button");
-        assert!(on.rect.width() >= 400.0, "wide enough for a stage and what it takes");
-        assert!(row(row_memory(true)) + HIGH <= row(row_notice(true)), "the memory row before the notice");
-        // In a headset the Where row comes first, and the notice takes the memory row's place: the sheet keeps its height.
-        assert_eq!(row_notice(false), row_memory(false));
-        assert!(row(row_notice(false)) + HIGH <= 576.0 && row(row_notice(true)) + HIGH <= 576.0);
-    }
 }

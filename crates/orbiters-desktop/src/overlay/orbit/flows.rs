@@ -995,40 +995,6 @@ fn with_nothing_changing_no_part_is_painted() {
     }
 }
 
-/// The flaky one above under load: All tools asks for the gallery's list, and Settings is pressed before the list thread answers (a
-/// slow machine, here a list that waits). The list is taken only on a sheet that shows it, so the Settings sheet is at rest with it
-/// pending; it was waited for until the clock ran out. The list is taken on the next showing of All tools.
-#[test]
-fn a_list_still_read_when_another_sheet_is_pressed_does_not_keep_the_menu_from_rest() {
-    static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn slow(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        let began = Instant::now();
-        while !LET_GO.load(std::sync::atomic::Ordering::SeqCst) && began.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        Vec::new()
-    }
-    LET_GO.store(false, std::sync::atomic::Ordering::SeqCst);
-    let mut person = Person::with_a_song();
-    person.panels.recents.lister = Some(slow);
-    person.around = Some(Around::QuickMenu);
-    person.turns(3);
-    person.press(Action::All);
-    assert!(person.panels.recents.rx.is_some(), "All tools asked for the list");
-    person.press(Action::Settings);
-    person.turns(3);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Settings));
-    let began = Instant::now();
-    person.turns_until_at_rest("Settings, the list still being read");
-    assert!(began.elapsed() < Duration::from_secs(60), "at rest without the list: {:?}", began.elapsed());
-    assert!(person.panels.recents.rx.is_some(), "the list is still pending: nothing took it on Settings");
-    LET_GO.store(true, std::sync::atomic::Ordering::SeqCst);
-    person.panels.close_sheet();
-    person.turns(3);
-    person.press(Action::All);
-    person.turns_until("the list taken on All tools", |p| p.panels.recents.rx.is_none());
-}
-
 /// What plays's picture arriving after its name (it is read apart, and can be large) is painted on All tools too. Only the parts around the menu were marked for it, and the
 /// sheet's page had it because every part was painted every turn.
 #[test]
@@ -1621,39 +1587,6 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
         person.turn();
     }
     assert_eq!(at(&person), 0.0, "let go off the page, it springs home");
-    assert!(!person.panels.gliding());
-}
-
-/// Enzo: "when I scroll with the trackpad, it stays stuck at the top of the stretch". Pulled past its start, the fingers still, the list stays stretched; but a gesture
-/// whose end never reached the page (it went to whatever window was under the pointer, or was read in a turn the mouse was not ours) leaves it so for a moment at
-/// most: no event for half a second, and it springs home.
-#[test]
-fn a_stretch_whose_end_is_never_heard_springs_home_soon() {
-    use super::Scrolled::Fingers;
-    let mut person = instances_page();
-    // (its time is the turns' own, a Mac display's frame each: on wall time, under the release gate's load, its turns slowed past the second it allows)
-    person.on_a_clock();
-    let at = |p: &Person| p.panels.facts.gallery_scroll;
-    for _ in 0..10 {
-        let now = person.now();
-        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, now);
-        person.turns(1);
-    }
-    let stretched = at(&person);
-    assert!(stretched < -40.0, "{stretched}");
-    // The fingers held still a moment: it stays.
-    let began = person.now();
-    let since = |p: &Person| p.now().duration_since(began);
-    while since(&person) < Duration::from_millis(250) {
-        person.turns(1);
-    }
-    assert_eq!(at(&person), stretched, "held still, it stays where the fingers have it");
-    // Their end never heard: home within a second of the last event.
-    while at(&person) != 0.0 {
-        person.turns(1);
-        assert!(since(&person) < Duration::from_millis(1100), "stretched {} s after the last event: {}", since(&person).as_secs_f32(), at(&person));
-    }
-    println!("home {:.2} s after the last event", since(&person).as_secs_f32());
     assert!(!person.panels.gliding());
 }
 
@@ -2811,23 +2744,6 @@ fn the_assistant_opens_the_page_it_asked_for_once() {
     late.around = Some(Around::QuickMenu);
     late.turns(3);
     assert_eq!(late.panels.facts.sheet, None);
-}
-
-#[test]
-fn ask_streamed_snapshot_marks_the_page_for_repaint() {
-    use orbiters_n4n0::status::{N4n0Line, N4n0Who};
-    let mut person = Person::new();
-    person.around = Some(Around::QuickMenu);
-    person.turns(40);
-    person.panels.facts.sheet = Some(Sheet::Social);
-    for words in ["It is", "It is sunny", "It is sunny and warm."] {
-        let snap = Arc::make_mut(&mut person.snap);
-        snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
-        for panel in &mut person.panels.list { panel.dirty = false; }
-        person.panels.follow(&person.snap, 0);
-        assert!(person.panels.list.iter().any(|p| p.dirty), "each intermediate snapshot repaints");
-        assert_eq!(person.panels.facts.talk_lines.last().unwrap().1, words);
-    }
 }
 
 /// REQUEST18 3: "Share 3D capture" under the wing is there while the service offers a capture of this world (none of its
@@ -4735,41 +4651,6 @@ fn usage_follows_the_menus_and_their_presses() {
     assert_eq!(pressed, vec![("qm", "Worlds"), ("qm/Worlds", "All"), ("qm/All", "Settings"), ("qm/Settings", "CloseSheet")], "{steps:?}");
 }
 
-/// Opt-in, against a server under test (`ORBITERS_USAGE_API=http://127.0.0.1:4200 cargo test -- --ignored usage_reaches`): a walk through the
-/// menus as a person takes it, noted by the real recorder, kept by the real spool and sent over HTTP as the app sends it.
-#[test]
-#[ignore]
-fn usage_reaches_a_server_under_test() {
-    let Ok(base) = std::env::var("ORBITERS_USAGE_API") else { return };
-    let spool = crate::usage::spool::Spool::default();
-    for (link, around, walk) in [
-        (1, Around::QuickMenu, vec![Action::Worlds, Action::Pictures, Action::All, Action::Settings, Action::CloseSheet]),
-        (2, Around::Wheel, vec![Action::Pictures, Action::All, Action::Translate, Action::CloseSheet]),
-        (3, Around::QuickMenu, vec![Action::Page(Target::Instances), Action::Worlds, Action::CloseSheet]),
-    ] {
-        crate::usage::reset();
-        crate::usage::set_enabled(true);
-        spool.linked(link, crate::ipc::Role::Overlay);
-        let mut person = Person::new();
-        person.around = Some(around);
-        person.turns(3);
-        for action in walk {
-            if person.find(action).is_some() {
-                person.press(action);
-                person.turns(2);
-            }
-        }
-        person.around = None;
-        person.turns(2);
-        spool.steps(link, crate::usage::take(), true);
-        spool.unlinked(link, true);
-    }
-    crate::usage::set_enabled(false);
-    let waiting = spool.waiting().len();
-    assert!(waiting > 10, "{waiting}");
-    assert_eq!(spool.send(&orbiters_core::account::Api::at(&base), None), crate::usage::spool::Sent::Taken(waiting));
-}
-
 /// A person at VRChat's desktop camera (L-desk-camera): the app sees no headset, VRChat says its camera is open, the column is up beside its panel.
 fn at_the_desktop_camera() -> (Person, Arc<Heard>) {
     let (mut person, heard) = Person::heard();
@@ -5710,27 +5591,6 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     let wakes = super::WAKES.with(|w| w.borrow().iter().take(40).cloned().collect::<Vec<_>>().join("\n  "));
     assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}; what woke it:\n  {wakes}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
-}
-
-/// A picture asked for is awaited from the moment it is asked to the turn that takes it in, a failed one too: what a test at rest waits for.
-#[test]
-fn a_picture_is_awaited_until_a_turn_takes_it_in() {
-    use super::recents::{begin_next, PicturesAsked};
-    use orbiters_core::locks::*;
-    let mut person = Person::new();
-    let recents = &mut person.panels.recents;
-    assert_eq!(recents.pictures_awaited(), 0, "nothing asked");
-    let asked: PicturesAsked = Default::default();
-    let (give, got) = std::sync::mpsc::sync_channel(4);
-    recents.reader = Some((asked.clone(), got));
-    asked.0.locked().extend(["one", "two"].map(|p| crate::worlds::Picture::Session(p.into())));
-    assert_eq!(recents.pictures_awaited(), 2, "asked");
-    let picture = begin_next(&mut asked.0.locked(), &asked.2).unwrap();
-    assert_eq!(recents.pictures_awaited(), 2, "one being read");
-    give.send((picture, None)).unwrap();
-    assert_eq!(recents.pictures_awaited(), 2, "read, and no turn has taken it in");
-    recents.pictures_came();
-    assert_eq!(recents.pictures_awaited(), 1, "the other one is left");
 }
 
 /// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.

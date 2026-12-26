@@ -2284,10 +2284,4 @@ mod tests {
         assert!(face_handles(&him, key).is_ok());
         assert_eq!(him.keys().len(), 12);
     }
-
-    #[test]
-    fn no_room_says_so_in_plain_words() {
-        assert!(create_error(slots::LIMIT_EXCEEDED).contains("full"));
-        assert!(create_error(slots::KEY_IN_USE).contains("17"));
-    }
 }

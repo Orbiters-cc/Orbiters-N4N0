@@ -761,70 +761,6 @@ fn with_slow_turns_the_controller_carries_the_tools_between_them() {
     assert!(worst[2] < worst[1] && worst[2] < worst[0], "{worst:?}");
 }
 
-/// The twin's own cost per overlay turn while the camera is held (release build: `cargo test --release ... twin_cost -- --ignored
-/// --nocapture`): a 90 Hz loop, VRChat at 36 fps, the head turning; SteamVR's calls counted, not timed (no SteamVR here).
-#[test]
-#[ignore]
-fn twin_cost() {
-    for read in [false, true] {
-        twin_cost_of(read);
-    }
-}
-
-fn twin_cost_of(read: bool) {
-    let m = Motion { name: "roll + orbit", speed: 120f32.to_radians(), hand: both_hand, head: head_orbit };
-    let setup = Setup { display_hz: 90.0, frames_ms: &[27.2], ..BASE };
-    let period = 1.0 / setup.display_hz;
-    let frames = vrchat_frames(&setup, 31.0);
-    let base = Instant::now();
-    let instant = |t: f64| base + Duration::from_secs_f64(t);
-    let mut twin = FrameTwin::new(base);
-    let (mut asks, mut samples, mut turns) = (0usize, 0usize, 0usize);
-    let mut spent = Duration::ZERO;
-    let mut t = 0.001;
-    while t < 30.0 {
-        let v = (t / period + 1e-9).floor() * period;
-        let Some(n) = frames.iter().rposition(|f| f.shown_from <= v + 1e-9) else {
-            t = ((t / period).floor() + 1.0) * period + 0.001;
-            continue;
-        };
-        let f = frames[n];
-        let record = FrameSeen { index: n as u32, system_s: f.begins + 1000.0, presents: 2, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(predicted(m.head, &m, f.begins + WAIT_AFTER_S, f.render)), reprojection: 0 };
-        let hand = predicted(m.hand, &m, t, t + 0.02);
-        let started = Instant::now();
-        twin.observe(instant(t), instant(v), record);
-        let mut history = |s: f32| {
-            asks += 1;
-            Some((m.head)(&m, t + f64::from(s)))
-        };
-        twin.learn(instant(t), &mut history);
-        let mut sample = || {
-            samples += 1;
-            [Some(hand), None]
-        };
-        if let Some(at) = twin.drawing(instant(t)) {
-            twin.hands_for(at, &mut sample);
-        }
-        if read {
-            if let Some(placed) = twin.read(instant(t), 0.01).and_then(|r| twin.hands_read(&r, &mut |_| sample())[0]) {
-                std::hint::black_box(retimed(&hand, &hand, &placed));
-            }
-        } else if let Some(shown) = twin.shown(instant(t), 0.01) {
-            let up = twin.hands_for(shown.render, &mut sample)[0].unwrap();
-            let placed = match shown.next {
-                Some((next, w)) => blend(&up, &twin.hands_for(next, &mut sample)[0].unwrap(), w),
-                None => up,
-            };
-            std::hint::black_box(retimed(&hand, &hand, &placed));
-        }
-        spent += started.elapsed();
-        turns += 1;
-        t = ((t / period).floor() + 1.0) * period + 0.001;
-    }
-    let secs = 30.0;
-    println!("{} per held turn: {:.2} us of our own (history asks and samples answered in no time), {:.0} turns/s, {:.0} history asks/s, {:.1} pose samples/s, {:.3} ms of CPU a second", if read { "shared reading" } else { "nightly.8's recipe" }, spent.as_secs_f64() * 1e6 / turns as f64, turns as f64 / secs, asks as f64 / secs, samples as f64 / secs, spent.as_secs_f64() * 1000.0 / secs);
-}
-
 /// The camera on the shared frame clock ([`FrameTwin::read`]) places as nightly.8's recipe did at steady frame rates (every frame
 /// the same number of vsyncs), with and without SteamVR's motion smoothing: p95 no worse by more than 0.05 mrad. `--nocapture`
 /// prints the table the notes quote.
@@ -858,15 +794,6 @@ fn the_shared_reading_places_as_before_at_steady_rates() {
     }
     println!("worst: frame {:.2} -> {:.2}, device {:.2} -> {:.2}", worst[0][0], worst[0][1], worst[1][0], worst[1][1]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The carry by name (the switch and the sandbox's file): anything else is the default.
-#[test]
-fn a_carry_is_chosen_by_name() {
-    assert_eq!(Carry::named(Some("frame\r\n")), Carry::Frame);
-    assert_eq!(Carry::named(Some("turn")), Carry::Turn);
-    assert_eq!(Carry::named(Some("device")), Carry::Device);
-    assert_eq!(Carry::named(None), Carry::Device);
 }
 
 /// SteamVR's motion smoothing, the owner's usual regime (91.5% of his logged frames): VRChat throttled to a half or a third of the

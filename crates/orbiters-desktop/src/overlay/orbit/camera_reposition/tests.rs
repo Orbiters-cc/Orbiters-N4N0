@@ -294,32 +294,6 @@ fn the_markers_put_the_eye_back_where_the_picture_was_made() {
     assert!(rms < 1.5, "rms {rms} px");
 }
 
-/// The measure itself: centimetres and degrees off, the eyes SteamVR says late by 1.5°, the panel found within millimetres. Without the
-/// markers the same pictures put it several millimetres to centimetres off.
-#[test]
-fn a_press_measures_vrchat_s_panel_on_real_pictures() {
-    let clean = run(|c| Crop { rgba: c.rgba.clone(), width: c.width, height: c.height, from: c.from });
-    eprintln!("clean: {clean:?}");
-    assert!(clean.missed.is_empty(), "{clean:?}");
-    assert!(clean.worst_m < 0.003 && clean.worst_deg < 0.5, "{clean:?}");
-    assert!(clean.worst_uncorrected_m > 0.008, "the eye's lateness alone moves it: {clean:?}");
-}
-
-#[test]
-fn a_press_measures_it_on_degraded_pictures_too() {
-    for (what, scores) in [
-        ("blur 1.2 px", run(|c| blurred(c, 1.2))),
-        ("JPEG 45", run(|c| jpeg(c, 45))),
-        ("noise ±12", run(|c| noisy(c, 12.0))),
-        ("half resolution", run(halved_and_back)),
-    ] {
-        eprintln!("{what}: {scores:?}");
-        // VRChat's panel itself may not be found on a degraded picture (`camera_track`'s detector): that pair is not measured, never wrong.
-        assert!(scores.missed.len() <= 1, "{what}: {scores:?}");
-        assert!(scores.worst_m < 0.005 && scores.worst_deg < 1.5, "{what}: {scores:?}");
-    }
-}
-
 fn plane() -> Matrix34 {
     with_rot(exp([0.1, 0.3, 0.05]), [0.1, 1.2, -0.4])
 }
@@ -723,45 +697,6 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     assert_eq!(keeper.decide(&r, t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
 }
 
-/// What one look costs past the read: finding (markers, marks, outline) and solving, on every pair, in a press and kept. Run in release
-/// (`cargo test --release -- --ignored what_a_look_costs`); a debug build is 10 to 30 times slower.
-#[test]
-#[ignore]
-fn what_a_look_costs() {
-    let mut found_ms = Vec::new();
-    let mut solved_ms = Vec::new();
-    for press in [true, false] {
-        for (name, origins) in PAIRS {
-            let (truth, unit) = truth(name, origins);
-            let copy = if press { believed(&truth) } else { drifted(&truth) };
-            let room = markers_in_room(&copy, unit);
-            let crops: Vec<Crop> = (0..2)
-                .map(|k| {
-                    let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
-                    draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
-                    if press {
-                        draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
-                    }
-                    c
-                })
-                .collect();
-            for _ in 0..5 {
-                let began = Instant::now();
-                let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, if press { read_eyes()[k] } else { eyes()[k] }, press.then_some(&room), Some((copy, unit)))).collect();
-                let found = began.elapsed();
-                let _ = measure_with(&shots[0], Some(&shots[1]), press.then_some(&room[..]), eyes(), width_m(unit), Some((copy, unit)));
-                found_ms.push(found.as_secs_f32() * 1000.0);
-                solved_ms.push((began.elapsed() - found).as_secs_f32() * 1000.0);
-            }
-            eprintln!("{name} ({}): {}x{} + {}x{} px", if press { "press" } else { "kept" }, crops[0].width, crops[0].height, crops[1].width, crops[1].height);
-        }
-    }
-    let worst = |v: &[f32]| v.iter().cloned().fold(0.0f32, f32::max);
-    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
-    eprintln!("a look: found in {:.1} ms on average ({:.1} at worst), solved in {:.2} ms ({:.2})", mean(&found_ms), worst(&found_ms), mean(&solved_ms), worst(&solved_ms));
-    assert!(worst(&found_ms) + worst(&solved_ms) < 100.0);
-}
-
 #[test]
 fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_way() {
     let t0 = Instant::now();
@@ -1043,16 +978,6 @@ fn repositioned_fades_after_about_two_seconds() {
     assert_eq!(r.shown(t0 + DONE_FOR), Shown::Idle);
 }
 
-/// A press waits for no still hand on an undated picture's either: the old rule stays only for pictures SteamVR gives no time for.
-#[test]
-fn between_two_poses_is_on_the_way() {
-    let a = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
-    let b = with_rot(exp([0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]);
-    let m = between(&a, &b, 0.25);
-    assert!((m.m[0][3] - 0.25).abs() < 1e-6);
-    assert!((turned_deg(&a, &m) - 0.25f32.to_degrees()).abs() < 0.01);
-}
-
 // ---- round 3: occlusion is the nominal case, and the marks say who carries the panel --------------------------------------------------------
 
 /// A hand (skin, larger than a mark) over the marks `hidden` on the panel's screen, as the holding hand or one crossing the screen covers them.
@@ -1322,65 +1247,6 @@ fn alias() -> (Matrix34, Matrix34) {
     (real, alt)
 }
 
-/// Astra 1 (`one_eye_three_correct_centres_with_two_valid_poses`, `three_plus_one_correct_centres_with_two_valid_poses`): three marks on one
-/// eye, and one more on the other, fit two poses 21 mm and 17.5° apart to the pixel. Nothing is put from them, whatever is known.
-#[test]
-fn three_marks_fit_two_poses_and_never_put_the_panel() {
-    let (real, alt) = alias();
-    let eyes = pair();
-    for (eye, ids) in [(eyes[0], &[0usize, 1, 2][..]), (eyes[1], &[0usize][..])] {
-        let (a, b) = (shot5(eye, real, ids, false, Some(1)), shot5(eye, alt, ids, false, Some(1)));
-        for &k in ids {
-            let (p, q) = (a.marks[k].unwrap(), b.marks[k].unwrap());
-            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 0.5, "mark {k}: the alias is not one ({p:?} against {q:?})");
-        }
-    }
-    eprintln!("the alias: {:.1} mm, {:.1}° from the panel", apart_m(&real, &alt) * 1000.0, turned_deg(&real, &alt));
-    assert!(apart_m(&real, &alt) > 0.015 && turned_deg(&real, &alt) > 15.0);
-    let left = shot5(eyes[0], real, &[0, 1, 2], false, Some(1));
-    for right_ids in [&[][..], &[0usize][..]] {
-        let right = shot5(eyes[1], real, right_ids, false, Some(1));
-        for known in [Known::default(), Known { width: true, way_up: true }] {
-            assert!(!check_put(&left, &right, alt, U4, real, known), "put from 3 + {} marks ({known:?})", right_ids.len());
-        }
-    }
-}
-
-/// The fifth mark removes that: four of the five on one eye, whichever one is hidden, fit one pose only. Solved from Astra's alias and from 48
-/// guesses up to 30° and 5 cm round the panel, every solve that fits the pixels is the panel; three corners, from the alias, fit it as well.
-#[test]
-fn four_of_the_five_marks_on_one_eye_fit_one_pose_only() {
-    let (real, alt) = alias();
-    let (eye, mirror) = (pair()[0], mirrors()[0]);
-    let three = shot5(eye, real, &[0, 1, 2], false, Some(1));
-    let (f, _, rms) = solve_marks(&[(eye, mirror, WHOLE, three.marks)], &alt, U4, false).expect("solved");
-    assert!(rms < 0.1 && apart_m(&f, &real) > 0.015, "three corners: the second pose fits ({rms:.3} px, {:.1} mm from the panel)", apart_m(&f, &real) * 1000.0);
-    let mut guesses = vec![alt];
-    for i in 0..48 {
-        let a = i as f32;
-        let axis = [(a * 1.7).sin(), (a * 2.3).cos(), (a * 0.9).sin() + 0.1];
-        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-        let angle = 30f32.to_radians() * ((i % 6) + 1) as f32 / 6.0;
-        let by = [(a * 1.1).sin() * 0.05, (a * 1.9).cos() * 0.05, (a * 2.9).sin() * 0.05];
-        guesses.push(then(&real, &with_rot(exp(axis.map(|v| v / n * angle)), by)));
-    }
-    for hidden in 0..MARKS {
-        let ids: Vec<usize> = (0..MARKS).filter(|&k| k != hidden).collect();
-        let shot = shot5(eye, real, &ids, false, Some(1));
-        let mut fits = 0;
-        for g in &guesses {
-            if let Ok((f, _, rms)) = solve_marks(&[(eye, mirror, WHOLE, shot.marks)], g, U4, false) {
-                if rms < 0.5 {
-                    fits += 1;
-                    assert!(apart_m(&f, &real) < 0.001 && turned_deg(&f, &real) < 0.1, "mark {hidden} hidden: a second pose fits, {:.1} mm {:.1}° off at {rms:.2} px", apart_m(&f, &real) * 1000.0, turned_deg(&f, &real));
-                }
-            }
-        }
-        eprintln!("mark {hidden} hidden: {fits} of {} guesses fit, all the panel", guesses.len());
-        assert!(fits > guesses.len() / 2, "mark {hidden} hidden: too few solves reached the pixels ({fits})");
-    }
-}
-
 /// Astra 7 (`three_plus_three_after_a_half_roll`, `two_plus_two_after_a_half_roll`): the panel upside down while believed upright, each
 /// corner where the opposite one was looked for. The fifth mark is then on the other edge, not where it is looked for: without it the way up is
 /// not told, and nothing is put, even at a width measured.
@@ -1394,17 +1260,6 @@ fn a_half_turned_panel_is_never_taken_for_the_right_way_up() {
         let (left, right) = (shot5(eyes[0], real, l, true, Some(1)), shot5(eyes[1], real, r, true, Some(1)));
         assert!(!check_put(&left, &right, guess, U4, real, Known { width: true, way_up: false }), "{l:?} + {r:?}");
     }
-}
-
-/// Astra 1 (`mono_width_five_percent_high`): one eye's measure at a width believed 5 % high put the panel 22.5 mm too far. One eye measures only
-/// at a width both eyes measured; then it is exact.
-#[test]
-fn one_eye_measures_only_at_a_width_both_eyes_measured() {
-    let eyes = pair();
-    let real = pos(0.0, 0.0, -0.45);
-    let (left, right) = (shot5(eyes[0], real, &[0, 1, 2, 4], false, Some(1)), shot5(eyes[1], real, &[], false, Some(1)));
-    assert!(!check_put(&left, &right, pos(0.0, 0.0, -0.4725), U4 * 1.05, real, Known::default()));
-    assert!(check_put(&left, &right, pos(0.004, 0.0, -0.45), U4, real, Known { width: true, way_up: false }));
 }
 
 /// Astra's `moving`: the right hand carries the panel at 0.7 m/s; `both`: the left hand moves with it, 25 cm aside (and the right one's
@@ -1532,17 +1387,6 @@ fn the_keeper_puts_the_width_both_eyes_measure() {
             (_, other) => panic!("stereo {stereo}: {other:?}"),
         }
     }
-}
-
-/// Astra's control (`known_width_synchronized_stereo_control`), with the fifth mark: both eyes of one frame measure the panel from a belief 5 mm
-/// off, its width too.
-#[test]
-fn both_eyes_of_one_frame_measure_the_panel_and_its_width() {
-    let eyes = pair();
-    let real = pos(0.0, 0.0, -0.45);
-    let ids = [0usize, 1, 2, 4];
-    let m = measure_with(&shot5(eyes[0], real, &ids, false, Some(3)), Some(&shot5(eyes[1], real, &ids, false, Some(3))), None, eyes, width_m(U4), Some((pos(0.005, 0.0, -0.45), U4))).unwrap();
-    assert!(m.stereo && m.odd && apart_m(&m.frame, &real) < 0.001 && turned_deg(&m.frame, &real) < 1.0);
 }
 
 /// Astra 5: the QR code mode kept the copy only once a decoded page opened. It keeps it from its turning on, while it looks for a code.

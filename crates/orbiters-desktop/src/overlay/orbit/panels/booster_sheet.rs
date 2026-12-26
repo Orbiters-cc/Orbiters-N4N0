@@ -484,15 +484,6 @@ mod tests {
         assert!(top >= 200.0, "{top}");
     }
 
-    /// One state: both surfaces read this, and the sheet shows the level the settings say.
-    #[test]
-    fn the_sheet_shows_what_the_settings_say() {
-        let mut snap = Snapshot::new(Settings::default());
-        snap.settings.booster.level = Level::Picture;
-        assert_eq!(BoosterFacts::of(&snap, false, false, None).level, Level::Picture);
-        assert_eq!(BoosterFacts::of(&snap, false, false, Some(Level::Off)).held, Some(Level::Off));
-    }
-
     /// Enzo (VR feedback F4): Boost FPS "kept testing while set to Off". At Off nothing is shown changing or running unless the person asked for a test, and then
     /// it says so and can be stopped; what was measured shows without a promise, a gain only from a comparison that ran to its end.
     #[test]

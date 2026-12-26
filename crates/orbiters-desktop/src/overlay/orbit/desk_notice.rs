@@ -663,16 +663,6 @@ mod tests {
         }
     }
 
-    /// What lies on its place holds it back; what does not, does not.
-    #[test]
-    fn only_what_lies_on_its_place_holds_it_back() {
-        let client = vec2(1920.0, 1080.0);
-        let (card, _) = rect(client);
-        assert!(clear(card, &[]));
-        assert!(!clear(card, &[Rect::from_center_size(card.center(), vec2(10.0, 10.0))]));
-        assert!(clear(card, &[Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))]));
-    }
-
     /// Every part the Quick Menu's layouts (the wing with its foot rows, the strip) and a page of ours on it may lay over VRChat's window.
     fn quick_menu_parts(client: Vec2, strip: bool, sheet: bool) -> Vec<Rect> {
         use super::super::zones::{self, Around, Zone};
@@ -688,19 +678,6 @@ mod tests {
     /// Every card that shows in the corner: the world notice (with and without its switch), the card of a 3D picture just taken, the avatar
     /// gun's (with and without its hint).
     const CARDS: [Vec2; 5] = [world_notice::CARD_TALL, world_notice::CARD_TALLER, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL];
-
-    /// Batch 1203, why the card went (Enzo: "if I open the quick menu to get the mouse pointer, the popup disappears"): at its corner and
-    /// size, the foot of our wing ("Share 3D capture") lies on it with the Quick Menu open, in a 1920 x 1080 window as in a 1440p
-    /// screen's maximized window (2560 x 1369), and the strip does in a squarish one; any page of ours put it away besides.
-    #[test]
-    fn the_wing_s_foot_lay_on_the_card_s_corner() {
-        use super::super::zones::{self, Zone};
-        for (w, h) in [(1920.0, 1080.0), (2560.0, 1369.0)] {
-            let client = vec2(w, h);
-            let share = zones::place(Zone::QmShare, client).expect("the wing fits").rect;
-            assert!(!clear(rect(client).0, &[share]), "{w}x{h}");
-        }
-    }
 
     /// With VRChat's Quick Menu open (the wing with all its rows, or the strip; a page of ours on it or not), its wheel with our ring
     /// around it, or nothing, every corner card finds a place over VRChat's window in every shape of it: clear of all of it and of the

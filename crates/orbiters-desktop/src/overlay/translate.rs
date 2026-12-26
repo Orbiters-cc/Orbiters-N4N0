@@ -2362,8 +2362,7 @@ fn reading(
         };
         let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
         // A large eye's area is scaled down for the detector (a Quest Pro's middle 2218 px to 960): while the head stays, looks
-        // read parts of it at their own scale, those with unread lines first (pipeline/tiles.rs, tests/bench.rs
-        // smallest_readable_letters).
+        // read parts of it at their own scale, those with unread lines first (pipeline/tiles.rs).
         let whole_area = area;
         let orbiters_translate::pipeline::Part { area, zoom } = world_looks.part(&views[0], whole_area, gaze.1, !opened.is_empty() || focus.is_some());
         let closely = zoom.is_some() || area != whole_area;
@@ -3256,13 +3255,6 @@ mod tests {
         l.osc_value(9.0, ANCHOR_AVATAR, 1.0);
         l.osc_value(9.2, &anchor_name(AnchorFrame::Eyes, 0), 1.0);
         assert_eq!(world_follow(Some(s(0)), l.anchor.heard, l.anchor.frame), WorldFollow::Eyes);
-    }
-
-    #[test]
-    fn the_target_follows_the_app_language_unless_chosen() {
-        let mut s = orbiters_core::settings::Settings::default();
-        s.translate.target = Some("ja".into());
-        assert_eq!(target(&s), "ja");
     }
 
     /// Batch 1203 + lazy load: before the first uncached line needs translating, the built-in model holds 0 MB

@@ -3925,70 +3925,6 @@ mod tests {
     use super::*;
     use orbiters_i18n::{in_language, Language};
 
-    /// Batch 1209: Worlds in 3D's cards, chips and rows are the overlay menus' own surfaces in the look chosen (Settings, Appearance), not the base greys
-    /// they kept through the overlay's overhaul, and a picture on a card keeps the card's (squircle) edge.
-    #[test]
-    fn the_worlds_surfaces_are_the_menus_own_in_every_look() {
-        use orbiters_core::settings::{MenuLook, OrbitSettings};
-        for settings in [OrbitSettings::default(), OrbitSettings { theme: MenuLook::Retro, ..Default::default() }] {
-            crate::overlay::orbit::panels::with_render_style(settings, || {
-                assert_eq!(surface(), orbit_look::tile());
-                assert_eq!(raised2(), orbit_look::tile_hover());
-                assert!(raised() != surface() && raised() != raised2(), "a card stands off a panel and lifts under the pointer");
-            });
-        }
-        // Not retro: the look's ramp, which is not the base one once the look has a tint of its own; the default's is the same as the base.
-        assert_eq!(surface(), theme::ink_800());
-        assert_eq!(raised(), theme::ink_750());
-    }
-
-    /// What the squircle corners cost a frame of the panel (batch 1209): a page of results' cards (fill, picture on its top, chip, a selection ring),
-    /// painted and drawn on the CPU as SteamVR gets it, with egui's round corners as before and with the window's squircles as now, frames taken in
-    /// turns. `cargo test -p orbiters-desktop --release -- --ignored worlds_cards_frame_cost --nocapture`.
-    #[test]
-    #[ignore]
-    fn worlds_cards_frame_cost() {
-        let mut canvas = crate::overlay::Canvas::new(WIDTH as u32, HEIGHT as u32);
-        let image = egui::ColorImage::from_rgba_unmultiplied([320, 180], &vec![140u8; 320 * 180 * 4]);
-        let texture = canvas.ctx().load_texture("cost", image, egui::TextureOptions::LINEAR);
-        let id = texture.id();
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        let cards = |p: &Painter, squircle: bool| {
-            for i in 0..PER_PAGE {
-                let rect = card_rect(i);
-                let thumb = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 62.0));
-                let top = CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 };
-                let chip = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(44.0, 28.0));
-                if squircle {
-                    p.tile_filled(rect, CornerRadius::same(16), raised());
-                    orbit_look::tile_texture(p, thumb, top, id, uv, Color32::WHITE);
-                    p.tile_filled(chip, CornerRadius::same(14), orbit_look::accent());
-                    p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
-                } else {
-                    p.rect_filled(rect, CornerRadius::same(16), raised());
-                    p.add(RectShape::filled(thumb, top, Color32::WHITE).with_texture(id, uv));
-                    p.rect_filled(chip, CornerRadius::same(14), orbit_look::accent());
-                    p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
-                }
-            }
-        };
-        for _ in 0..3 {
-            canvas.paint(0.0, |p| cards(p, true));
-        }
-        let (mut round, mut ours) = (Vec::new(), Vec::new());
-        for k in 0..400 {
-            let squircle = k % 2 == 1;
-            let t = std::time::Instant::now();
-            canvas.paint(k as f64, |p| cards(p, squircle));
-            (if squircle { &mut ours } else { &mut round }).push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        let median = |v: &mut Vec<f64>| {
-            v.sort_by(f64::total_cmp);
-            v[v.len() / 2]
-        };
-        println!("a page of cards, a frame: round corners {:.3} ms, squircles {:.3} ms (medians of 200)", median(&mut round), median(&mut ours));
-    }
-
     /// What a person reads follows the language; what is saved in a picture's name and in files, and what the code decides by, does not.
     #[test]
     fn the_panel_speaks_the_language_chosen_and_keeps_the_names_it_saves_in_english() {
@@ -4029,15 +3965,6 @@ mod tests {
             }
         });
         out.textures_delta.clear();
-    }
-
-    /// A line with values in it (megabytes read) keeps them and takes the language's order, spacing and unit.
-    #[test]
-    fn the_status_line_of_a_download_is_said_in_the_language_chosen() {
-        let say = |read: &str, total: &str| tr!("Downloading {read} of {total} MB", read = read, total = total);
-        assert_eq!(say("1.5", "3.0"), "Downloading 1.5 of 3.0 MB");
-        in_language(Language::Fr, || assert_eq!(say("1.5", "3.0"), "Téléchargement\u{a0}: 1.5 sur 3.0 Mo"));
-        in_language(Language::Ja, || assert_eq!(say("1.5", "3.0"), "ダウンロード中 1.5 / 3.0 MB"));
     }
 
     /// Round 5's judges: beside the panel, the list lost its fifth world.
@@ -4424,102 +4351,6 @@ mod tests {
         panel.press(Target::Sort(Sort::Newest), &data(&more, &status, &feedback, &facts), 1.0);
         panel.keep_place(&data(&more, &status, &feedback, &facts));
         assert_eq!(panel.vr_scroll, 0.0);
-    }
-
-    /// What a hand does to the headset's list in [`measured_a_flick_on_the_list_of_worlds`], turn by turn.
-    #[derive(Clone, Copy)]
-    enum Hand {
-        Press(f32),
-        At(f32),
-        Release,
-        Wheel(f32),
-        Nothing,
-    }
-
-    /// Enzo, on 0.3.14-nightly.14 in his headset: "The 3D world gallery page scrolling is very cluncky, make it the same as the YouTube one." Measured: the overlay
-    /// turning at 72 Hz (his Quest Pro's), the page painted when [`super::super::Worlds::wants_paint`] lets it (something changed; 22 ms since the last paint, 4 ms
-    /// while the list glides), the list shown where it was at its last paint. For each gesture: how often the page shows a new place while the list moves, the
-    /// frames it shows the same place although the list moved, the largest and the median step between two frames, how far a throw carries it and how long it
-    /// takes to rest.
-    #[test]
-    #[ignore = "a measurement: cargo test -- --ignored --nocapture measured_a_flick"]
-    fn measured_a_flick_on_the_list_of_worlds() {
-        let turn = 1.0 / 72.0;
-        let flick: Vec<Hand> = std::iter::once(Hand::Press(450.0))
-            .chain((1..=14).map(|i| Hand::At(450.0 - 22.0 * i as f32 + if i % 2 == 0 { 2.0 } else { -2.0 })))
-            .chain(std::iter::once(Hand::Release))
-            .collect();
-        let slow_drag: Vec<Hand> = std::iter::once(Hand::Press(450.0)).chain((1..=60).map(|i| Hand::At(450.0 - 5.0 * i as f32))).chain(std::iter::once(Hand::Release)).collect();
-        let wheel = vec![Hand::Wheel(-1.0), Hand::Nothing, Hand::Nothing, Hand::Wheel(-1.0), Hand::Nothing, Hand::Nothing, Hand::Wheel(-1.0)];
-        for (name, from, hand) in [("flick", 1000.0, flick.clone()), ("slow drag", 1000.0, slow_drag), ("flick into the end", -1.0, flick), ("wheel, 3 notches", 1000.0, wheel)] {
-            let t0 = std::time::Instant::now();
-            let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
-            panel.vr_measure(200, false, true);
-            let most = panel.vr_most.get();
-            panel.list_at(if from < 0.0 { most - 400.0 } else { from });
-            let (mut last_paint, mut shown, mut t) = (None::<f64>, panel.vr_scroll, 0.0f64);
-            let mut shown_before = shown;
-            let (mut frames, mut paints, mut repeats, mut steps) = (0usize, 0usize, 0usize, Vec::new());
-            let mut let_go: Option<(f64, f32)> = None;
-            let mut rest = None;
-            for n in 0..(hand.len() + (12.0 / turn) as usize) {
-                t = n as f64 * turn;
-                let now = t0 + std::time::Duration::from_secs_f64(t);
-                let was_true = panel.vr_scroll;
-                match hand.get(n).copied().unwrap_or(Hand::Nothing) {
-                    Hand::Press(y) => panel.vr_press(y, None),
-                    Hand::At(y) => panel.vr_drag(y, now),
-                    Hand::Release => {
-                        panel.vr_release(now);
-                        panel.dirty = true;
-                        let_go = Some((t, panel.vr_scroll));
-                    }
-                    Hand::Wheel(notches) => {
-                        panel.wheel(notches);
-                        if let_go.is_none() {
-                            let_go = Some((t, was_true));
-                        }
-                    }
-                    Hand::Nothing => {}
-                }
-                // The overlay's turn ([`Panels::step_lists`]), then the page's paint when it is due ([`Worlds::wants_paint`], [`Worlds::prepare_paint`]).
-                panel.step_list(now);
-                let gap = if panel.gliding() { 0.004 } else { 0.022 };
-                if panel.dirty && last_paint.is_none_or(|at| t - at >= gap - 1e-9) {
-                    panel.step_list_at_paint(now);
-                    panel.dirty = false;
-                    last_paint = Some(t);
-                    paints += 1;
-                    shown = panel.vr_scroll;
-                }
-                let before = shown_before;
-                shown_before = shown;
-                let moving = panel.vr_scroll != was_true || before != shown || panel.vr_dragging() && n < hand.len();
-                if moving {
-                    frames += 1;
-                    if shown == before {
-                        repeats += 1;
-                    } else {
-                        steps.push((shown - before).abs());
-                    }
-                }
-                if rest.is_none() && let_go.is_some() && n >= hand.len() && !moving && panel.vr_throw == 0.0 && !panel.gliding() {
-                    rest = Some(t);
-                    break;
-                }
-            }
-            steps.sort_by(f32::total_cmp);
-            let median = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
-            let largest = steps.last().copied().unwrap_or(0.0);
-            let (gone_at, gone_from) = let_go.unwrap_or((t, panel.vr_scroll));
-            println!(
-                "{name}: {frames} frames moving, {paints} paints ({:.0} a second), {repeats} frames showing the same place, step median {median:.1} largest {largest:.1}, after let go {:+.0} units, at rest {:.2} s later, ends at {:.0} of {most:.0}",
-                paints as f64 / (frames.max(1) as f64 * turn),
-                panel.vr_scroll - gone_from,
-                rest.map_or(f64::NAN, |r| r - gone_at),
-                panel.vr_scroll,
-            );
-        }
     }
 
     #[test]

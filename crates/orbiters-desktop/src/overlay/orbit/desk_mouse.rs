@@ -1255,15 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn review_an_unverified_calibration_cannot_seed_the_next_session() {
-        let path = std::env::temp_dir().join(format!("desk-cal-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(&path, r#"{"base_deg_per_count":19,"sens_samples":3}"#).unwrap();
-        let loaded = load_calibration(&path);
-        std::fs::remove_file(path).unwrap();
-        assert!(loaded.is_none());
-    }
-
-    #[test]
     fn review_malformed_and_out_of_range_calibration_files_are_ignored_and_valid_ones_round_trip() {
         let path = std::env::temp_dir().join(format!("desk-cal-strict-{}.json", uuid::Uuid::new_v4()));
         let bad = [

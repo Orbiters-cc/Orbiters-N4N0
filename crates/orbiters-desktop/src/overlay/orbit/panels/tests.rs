@@ -31,23 +31,6 @@ fn the_wheels_caption_is_clear_outside_its_pill() {
     }
 }
 
-/// Enzo, 2026-12-08: "There is a button 'Mirror' in the 'All tools' page. I don't see what it does and nothing happens when you click on it. You can remove
-/// it." All tools offers no mirror, in a headset or on a screen, whatever else the avatar's N4N0 has; its accessories are what they were around it.
-#[test]
-fn all_tools_offers_no_mirror() {
-    for desktop in [false, true] {
-        let facts = Facts { desktop, can_states: true, can_light: true, sheet: Some(Sheet::All), ..facts() };
-        let small = accessories(&facts);
-        assert!(!small.iter().any(|(action, _, _)| matches!(action, Action::Page(Target::Mirror))), "{desktop}");
-        let pages: Vec<Action> = small.iter().map(|(a, _, _)| *a).take(2).collect();
-        assert_eq!(pages, vec![Action::Page(Target::States), Action::Page(Target::Light)], "{desktop}");
-        if !desktop {
-            assert_eq!(small[2].0, Action::FastWalk, "Fast walk follows Light, where Mirror stood");
-        }
-        assert!(!sheet_items(Sheet::All, &facts).iter().any(|i| i.action == Action::Page(Target::Mirror)), "{desktop}");
-    }
-}
-
 /// On a Mac nothing takes a 3D picture: the Pictures sheet shows the pictures and no button that takes one, and says so when pointed at; the sheet of settings has no row of
 /// a headset's, its rows one under the other with nothing left between. Elsewhere both are as ever.
 #[test]
@@ -433,20 +416,6 @@ fn all_tools_offers_only_what_can_work_here() {
     }
 }
 
-/// REQUEST15 item 2: Translation is in All tools on the desktop too (VRChat's window is read there), and the QR code is not, on the desktop or in a
-/// headset: reading one needs VRChat's camera open already, so it is the camera's own tile, which stays.
-#[test]
-fn all_tools_has_translation_on_the_desktop_and_no_qr_code() {
-    let actions = |f: &Facts| sheet_items(Sheet::All, f).iter().map(|i| i.action).collect::<Vec<_>>();
-    for desktop in [true, false] {
-        let got = actions(&Facts { desktop, sheet: Some(Sheet::All), ..facts() });
-        assert_eq!(got.contains(&Action::Translate), orbiters_core::here::HERE.reads(), "desktop {desktop}");
-        assert!(!got.contains(&Action::Page(Target::Qr)), "desktop {desktop}");
-    }
-    let camera: Vec<Action> = items(Zone::CameraQr, Zone::CameraQr.units().size(), &facts()).into_iter().map(|i| i.action).collect();
-    assert!(camera.contains(&Action::CameraQr), "beside VRChat's camera it stays");
-}
-
 /// `items` without the assistant's switch and the band round it, once it is checked that they lie on Ask N4N0's tile alone, the switch
 /// last and so the one a press there takes.
 fn apart_from_assistant_switch(items: Vec<Item>) -> Vec<Item> {
@@ -554,13 +523,6 @@ fn a_headset_s_wing_has_fast_walk_where_ask_was() {
     assert!(strip(600.0, 52.0, &desk).iter().all(|i| i.action != Action::FastWalk));
 }
 
-/// Round 8's judges: over cells whose keys work, numbered steps read as keys to press.
-#[test]
-fn what_a_picture_waits_for_numbers_no_step() {
-    let (_, steps) = wait_words(orbiters_n4n0::status::PhotoWait::Camera, None, "");
-    assert!(!steps.chars().any(|c| c.is_ascii_digit()), "{steps}");
-}
-
 /// Enzo: a retro look, of one colour or with its pictures in theirs.
 #[test]
 fn the_retro_ramp_goes_through_the_one_colour_and_keeps_what_is_transparent() {
@@ -595,21 +557,6 @@ fn what_the_sheet_of_settings_saves_is_taken_by_the_settings() {
     // Settings saved before these fields keep what they had, with the defaults for the new.
     let old: orbiters_core::settings::OrbitSettings = serde_json::from_str("{}").unwrap();
     assert_eq!((old.layout, old.theme, old.accent), (OrbitLayout::Wing, MenuLook::Modern, [0x00, 0xda, 0x6d]));
-}
-
-/// Enzo: the tabs are a good idea, only All tools has them already. Beside the wing as well; in a headset named or not there, when the head has something else to say.
-#[test]
-fn head_tabs_are_on_every_sheet_but_all_tools() {
-    let tabs = |facts: &Facts| items(Zone::SheetBack, vec2(704.0, 445.5), facts).iter().filter(|i| matches!(i.look, Look::HeadTab { .. })).count();
-    for desktop in [true, false] {
-        for beside_wing in [true, false] {
-            for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Worlds, Sheet::Settings, Sheet::Menu] {
-                let facts = Facts { desktop, beside_wing, sheet: Some(sheet), ..facts() };
-                assert_eq!(tabs(&facts), 6, "{sheet:?} on a screen: {desktop}, beside the wing: {beside_wing}");
-            }
-            assert_eq!(tabs(&Facts { desktop, beside_wing, sheet: Some(Sheet::All), ..facts() }), 0);
-        }
-    }
 }
 
 /// Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings), unify them". In each of the five

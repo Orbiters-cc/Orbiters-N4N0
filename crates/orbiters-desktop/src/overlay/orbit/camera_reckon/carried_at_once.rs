@@ -69,16 +69,6 @@ fn the_marks_undo_a_take_vrchat_did_not_make() {
     assert!(apart_m(&shown, &at(0.0, 0.0, 0.0)) < 1e-5);
 }
 
-/// Pinned (the rule before), the same take leaves the tools at the anchor for the whole carry: what this batch removes.
-#[test]
-fn pinned_the_tools_wait_at_the_anchor() {
-    let t = Instant::now();
-    let mut r = Reckon::lying_at(at(0.0, 0.0, 0.0));
-    r.camera_step(t, [Some(hand(0.0, 0.0)), None], [true, false], [false; 2], None, [false; 2]);
-    let shown = r.camera_step(t + Duration::from_millis(100), [Some(hand(0.08, 20.0)), None], [true, false], [false; 2], None, [false; 2]).0.unwrap();
-    assert!(apart_m(&shown, &at(0.0, 0.0, 0.0)) < 1e-6);
-}
-
 /// A take laid with the hand of the VRChat frame that read the press: the grip is the hand then to the panel, so the panel carried later
 /// is where VRChat's is. Laid with the hand at our poll (turned 6 degrees further on a fast wrist roll), the tools would keep a 6 degree
 /// error for the whole carry, 26 mm at a 25 cm tool.

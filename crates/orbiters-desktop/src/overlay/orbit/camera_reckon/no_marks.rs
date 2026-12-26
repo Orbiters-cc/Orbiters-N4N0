@@ -320,23 +320,6 @@ fn trace() -> bool {
     std::env::var_os("NO_MARKS_TRACE").is_some()
 }
 
-/// One run printed turn by turn (`NO_MARKS_TRACE=1`).
-#[test]
-#[ignore]
-fn trace_one() {
-    std::env::set_var("NO_MARKS_TRACE", "1");
-    let said = std::env::var("NO_MARKS_SAID").map_or(true, |v| v == "1");
-    let motion = std::env::var("NO_MARKS_MOTION").ok().and_then(|v| v.parse::<usize>().ok()).map_or(Motion::WristRoll, |i| Motion::SEVEN[i]);
-    let fast = std::env::var("NO_MARKS_FAST").is_ok_and(|v| v == "1");
-    let frame_ms = std::env::var("NO_MARKS_FRAME").ok().and_then(|v| v.parse::<f32>().ok()).or(Some(11.0));
-    let lined_up = std::env::var("NO_MARKS_LINED").is_ok_and(|v| v == "1");
-    let osc = match std::env::var("NO_MARKS_OSC").as_deref() { Ok("Late") => Osc::Late, Ok("Sparse") => Osc::Sparse, Ok("Lost") => Osc::Lost, _ => Osc::Steady };
-    let frame_ms = frame_ms.filter(|f| *f > 0.0);
-    let kept = std::env::var("NO_MARKS_KEPT").is_ok_and(|v| v == "1");
-    let r = run(motion, fast, Regime { frame_ms, osc, dated: true, said, lined_up, kept });
-    println!("p95 {:.2} longest {}", p95(&r.errors), r.longest_over);
-}
-
 /// The longest run of values over `line`.
 pub(super) fn longest_over(v: &[f32], line: f32) -> usize {
     v.iter().fold((0usize, 0usize), |(run, most), e| { let run = if *e > line { run + 1 } else { 0 }; (run, most.max(run)) }).1
@@ -402,74 +385,6 @@ fn dated_poses_keep_the_copy_nearer_vrchat_s_panel_than_the_fixed_lateness() {
                 }
             }
             assert!(dated.p95 < fixed.p95 && dated.wobble < fixed.wobble, "{frame_ms} ms {osc:?}: dated p95 {:.2} wobble {:.2}, fixed {:.2} / {:.2}", dated.p95, dated.wobble, fixed.p95, fixed.wobble);
-        }
-    }
-}
-
-/// The table for the notes: p95 / max (mrad) and the longest stretch over 3 mrad, dated against the fixed lateness, per regime (worst
-/// motion). `cargo test ... camera_reckon::no_marks::report -- --ignored --nocapture`.
-#[test]
-#[ignore]
-fn report() {
-    let only = std::env::var("NO_MARKS_ONLY").ok();
-    for (said, lined_up, kept) in [(true, true, true), (false, true, true), (true, true, false), (false, true, false), (true, false, false), (false, false, false)] {
-        if only.as_deref().is_some_and(|o| o != format!("{}{}{}", u8::from(said), u8::from(lined_up), u8::from(kept))) {
-            continue;
-        }
-        println!("\nswitches said: {said}, lined up before: {lined_up}, its offset kept from an earlier opening: {kept}\n| regime | dated: p95 / max / frames over 3 | dated wobble: p95 / longest over 3 | fixed 30 ms: p95 / max / frames over | fixed wobble: p95 / longest over 3 | unlearnt (fixed) |\n|---|---|---|---|---|---|");
-        for ((name, dated), (_, fixed)) in regimes(true, said, lined_up, kept).into_iter().zip(regimes(false, said, lined_up, kept)) {
-            let worst = |regime: Regime| {
-                let mut w = Worst::default();
-                for motion in Motion::SEVEN {
-                    for fast in [false, true] {
-                        w.add(&run(motion, fast, regime));
-                    }
-                }
-                w
-            };
-            let (d, f) = (worst(dated), worst(fixed));
-            println!("| {name} | {:.2} / {:.2} / {} | {:.2} / {} | {:.2} / {:.2} / {} | {:.2} / {} | {} of 14 |", d.p95, d.max, d.over, d.wobble, d.wobble_over, f.p95, f.max, f.over, f.wobble, f.wobble_over, f.unlearnt);
-        }
-    }
-}
-
-/// Per motion: p95 (mrad), puts and refits, slow and fast, for one regime each (`NO_MARKS_REGIME` like `11,Steady,1,0`: frame ms or 0 for
-/// changing, OSC, dated, said).
-#[test]
-#[ignore]
-fn per_motion() {
-    let spec = std::env::var("NO_MARKS_REGIME").unwrap_or_else(|_| "11,Steady,1,1".into());
-    let f: Vec<&str> = spec.split(',').collect();
-    let frame_ms = f[0].parse::<f32>().ok().filter(|v| *v > 0.0);
-    let osc = match f[1] { "Late" => Osc::Late, "Sparse" => Osc::Sparse, "Lost" => Osc::Lost, _ => Osc::Steady };
-    let regime = Regime { frame_ms, osc, dated: f[2] == "1", said: f[3] == "1", lined_up: f.get(4).is_some_and(|v| *v == "1"), kept: f.get(5).is_some_and(|v| *v == "1") };
-    println!("{regime:?}");
-    for motion in Motion::SEVEN {
-        for fast in [false, true] {
-            let r = run(motion, fast, regime);
-            println!("  {motion:?} fast {fast}: p95 {:.2} max {:.2} over {} wobble p95 {:.2} over {} puts {} refined {} learnt {}", p95(&r.errors), r.errors.iter().copied().fold(0.0, f32::max), r.longest_over, p95(&r.wobble), longest_over(&r.wobble, 3.0), r.puts, r.refined, r.world_learnt);
-        }
-    }
-}
-
-/// Cost of the resync's own work with the camera held and VRChat's poses coming each frame (a release build:
-/// `cargo test --release ... camera_reckon::no_marks::resync_cost -- --ignored --nocapture`): microseconds a second of the overlay, dated
-/// by VRChat's frame clock (now) against the fixed lateness (the path before), over the seven motions at 11 and 28 ms. Nothing of it runs
-/// while the camera is closed: the overlay's camera turn returns before it.
-#[test]
-#[ignore]
-fn resync_cost() {
-    for frame_ms in [11.0, 28.0] {
-        for dated in [false, true] {
-            let (mut spent, mut seconds) = (Duration::ZERO, 0.0);
-            for _ in 0..3 {
-                for motion in Motion::SEVEN {
-                    let r = run(motion, true, Regime { frame_ms: Some(frame_ms), osc: Osc::Steady, dated, said: false, lined_up: false, kept: false });
-                    spent += r.spent;
-                    seconds += PRELUDE_S + MOTION_S;
-                }
-            }
-            println!("{frame_ms} ms frames, {}: {:.0} us a second", if dated { "dated (now)" } else { "fixed 30 ms (before)" }, spent.as_secs_f64() * 1e6 / seconds);
         }
     }
 }

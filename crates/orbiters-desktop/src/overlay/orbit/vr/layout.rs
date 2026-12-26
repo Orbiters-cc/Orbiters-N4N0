@@ -1368,36 +1368,6 @@ pub(super) fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&crate::overlay::
     best.map(|(_, hit)| hit)
 }
 
-/// Shared-plane reference for the grazing-angle regression.
-#[cfg(test)]
-pub(super) fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {
-    let mut facing: Option<V3> = None;
-    let (mut sum, mut n) = (0.0f32, 0usize);
-    for at in parts {
-        let f = *facing.get_or_insert_with(|| space::axis(&at, 2));
-        sum += space::dot(space::position(&at), f);
-        n += 1;
-    }
-    let facing = space::unit(facing?)?;
-    Some((facing, sum / n as f32))
-}
-
-/// Where a laser meets a cluster part read on the cluster's one plane ([`cluster_flat`]): the point on that plane, taken square onto the part (its
-/// spring's depth left out), and the beam's end back on the part's own face. A part turned away from the plane (over 18 degrees) is read on its own.
-#[cfg(test)]
-pub(super) fn flat_hit(quad: &Quad, flat: Option<(V3, f32)>, origin: V3, direction: V3) -> Option<space::Hit> {
-    let Some((facing, depth)) = flat.filter(|(facing, _)| space::dot(space::unit(space::axis(&quad.transform, 2)).unwrap_or(*facing), *facing) > 0.95) else {
-        return quad.plane_hit(origin, direction);
-    };
-    let shift = depth - space::dot(space::position(&quad.transform), facing);
-    let mut laid = *quad;
-    for (row, v) in space::scale(facing, shift).iter().enumerate() {
-        laid.transform.m[row][3] += v;
-    }
-    let hit = laid.plane_hit(origin, direction)?;
-    Some(space::Hit { point: space::sub(hit.point, space::scale(facing, shift)), ..hit })
-}
-
 /// How long the picture reader looked at VRChat's camera panel after it opened before the tools showed (Request 18; since batch 1227 they show
 /// at once and a measure glides them on). The tools showed once it was measured,
 /// at once where an earlier opening measured it, and after this at the latest (the reckoning's own guess): never at a place known wrong for long.
@@ -1650,50 +1620,6 @@ mod camera_motion_tests {
         assert_eq!(CameraRoll::default().step(&level.frame, 0.0, true), 0.0);
         for placed in camera_places(true, CameraToolsOn::Camera) {
             assert_eq!(camera_rolled(&placed, &level, 0.0), (level, placed));
-        }
-    }
-
-    /// Batch 1218's review pictures: the cluster over the camera held level and turned a quarter (portrait), with the "3D" on both 3D
-    /// pictures and the Close button, in English and French; the portrait one without the capture kit. Written in `pages::cache_root`, or
-    /// in `ORBITERS_CAMERA_SHOTS` when it is set (a work folder, never a real one of the person's).
-    #[test]
-    fn camera_cluster_upright_review_pictures() {
-        use crate::overlay::orbit::panels::{needed, paint, CameraNow, Facts};
-        use orbiters_core::settings::CameraToolsOn;
-        use orbiters_i18n::{in_language, Language};
-        let [w, h] = zones::CAMERA_HALF;
-        let out = std::env::var_os("ORBITERS_CAMERA_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(crate::pages::cache_root);
-        std::fs::create_dir_all(&out).unwrap();
-        let level = Plane { frame: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, unit: 1.0 };
-        let kit = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
-        let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(crate::overlay::orbit::panels::DemoSwitch::Offered), ..Default::default() }, ..kit.clone() };
-        for (language, tag) in [(Language::En, "en"), (Language::Fr, "fr")] {
-            in_language(language, || {
-                let (cw, ch) = (1700u32, 1250u32);
-                let mut picture = image::RgbaImage::from_pixel(cw, ch, image::Rgba([46, 40, 38, 255]));
-                for (left, roll, facts) in [(425.0_f32, 0.0_f32, &kit), (1275.0, -std::f32::consts::FRAC_PI_2, &no_kit)] {
-                    let origin = egui::pos2(left, 640.0);
-                    let photo = if roll == 0.0 { egui::Rect::from_min_max(egui::pos2(-w, -h), egui::pos2(w, h)) } else { egui::Rect::from_min_max(egui::pos2(-h, -w), egui::pos2(h, w)) };
-                    let photo = photo.translate(origin.to_vec2());
-                    for y in photo.top() as u32..photo.bottom() as u32 {
-                        for x in photo.left() as u32..photo.right() as u32 {
-                            picture.put_pixel(x, y, image::Rgba([92, 104, 120, 255]));
-                        }
-                    }
-                    for placed in camera_places(false, CameraToolsOn::Camera).into_iter().filter(|p| p.zone.in_camera_cluster() && needed(p.zone, facts)) {
-                        let moved = camera_rolled(&placed, &level, roll).1;
-                        let rect = moved.rect.translate(origin.to_vec2());
-                        let (pw, ph) = (rect.width().ceil() as u32, rect.height().ceil() as u32);
-                        let mut canvas = crate::overlay::Canvas::zoomed(pw, ph, 1.0);
-                        let rgba = canvas.paint(0., |painter| paint(painter, placed.zone, rect.size(), facts, None, None)).to_vec();
-                        let tile = image::RgbaImage::from_raw(pw, ph, rgba).unwrap();
-                        image::imageops::overlay(&mut picture, &tile, rect.left().round() as i64, rect.top().round() as i64);
-                    }
-                }
-                let path = out.join(format!("camera-upright-{tag}.png"));
-                picture.save(&path).unwrap();
-                println!("{}", path.display());
-            });
         }
     }
 

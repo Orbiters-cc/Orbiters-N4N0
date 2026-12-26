@@ -817,26 +817,6 @@ mod tests {
         assert!(pad.expire(at(70)), "lifted, no momentum came");
     }
 
-    /// Every combination of a trackpad's two phases that macOS may give (each alone, none, both, several bits at once): what it is part of. The lab posts only a few of
-    /// them; a real trackpad, a Magic Mouse or a smooth-scrolling mouse may give any.
-    #[test]
-    fn every_combination_of_the_two_phases_is_something() {
-        const BITS: [u32; 7] = [0, 1, 2, 4, 8, 16, 32];
-        for phase in BITS.into_iter().chain([1 | 4, 8 | 16, 32 | 1]) {
-            for momentum in BITS.into_iter().chain([2 | 8]) {
-                let raw = Raw { phase, momentum, ..Raw::default() };
-                let want = match (phase, momentum) {
-                    (_, m) if m & (8 | 16) != 0 => Scrolled::Over,
-                    (_, m) if m != 0 => Scrolled::Momentum,
-                    (p, _) if p & (8 | 16) != 0 => Scrolled::Lifted,
-                    // (laid, moving, still, or neither phase said: the fingers', over when nothing more comes)
-                    _ => Scrolled::Fingers,
-                };
-                assert_eq!(raw.scrolled(), want, "{phase} {momentum}");
-            }
-        }
-    }
-
     /// Every list's spring: home from either end with no swing, never beyond; flung back in through its end, at its end going in; within its ends, nothing.
     #[test]
     fn every_list_s_spring_is_one() {

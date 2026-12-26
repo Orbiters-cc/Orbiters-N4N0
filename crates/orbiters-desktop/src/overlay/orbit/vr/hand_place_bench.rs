@@ -179,14 +179,3 @@ fn a_kept_place_shows_at_once_and_a_wrong_one_comes_right_without_a_jump() {
         }
     }
 }
-
-#[test]
-#[ignore = "bench: BENCH_OUT=<file> cargo test -p orbiters-desktop hand_place_bench -- --ignored"]
-fn hand_place_bench() {
-    let per = std::env::var("BENCH_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-    let table = table(per);
-    println!("{table}");
-    if let Ok(out) = std::env::var("BENCH_OUT") {
-        std::fs::write(out, format!("## The hand player's place after an avatar's or a world's change (simulated sightings)\n\n{table}")).unwrap();
-    }
-}

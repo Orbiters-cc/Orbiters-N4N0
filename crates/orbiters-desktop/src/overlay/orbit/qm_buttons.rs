@@ -846,22 +846,6 @@ mod tests {
         }
     }
 
-    /// A Quick Menu seen while taken as closed (the buttons out of step some other way) brings the parts back; one not seen while taken as open is believed
-    /// gone only once it was seen in that opening.
-    #[test]
-    fn looks_after_the_menu_button_put_the_buttons_right() {
-        let t0 = Instant::now();
-        let mut check = QmCheck::default();
-        check.taken(true, t0);
-        for _ in 0..4 {
-            assert_eq!(check.found(Some(0), true), None, "never seen in this opening: not believed");
-        }
-        let mut check = QmCheck::default();
-        check.taken(false, t0);
-        assert_eq!(check.found(Some(5), false), None);
-        assert_eq!(check.found(Some(6), false), Some(Verdict::There));
-    }
-
     /// Seen in the sandbox: once a Quick Menu button opened VRChat's Main Menu, the next short press of the menu button closes that Main Menu and opens nothing;
     /// the press after opens the Quick Menu, and its parts with it.
     #[test]

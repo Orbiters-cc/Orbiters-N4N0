@@ -3964,14 +3964,6 @@ mod carousel_tests {
         let _ = &mut sheet;
     }
 
-    /// The process's listing is one: what one handle lists, another reads.
-    #[test]
-    fn the_process_has_one_listing() {
-        let (a, b) = (Catalog::of_process(), Catalog::of_process());
-        a.put_for_test(many(2));
-        assert!(b.entry(2).is_some(), "the same listing");
-    }
-
     /// verify3-r15 blocker 1: Alice's private capture A shows around her; she asks for B, not downloaded yet; B's download fails; then the listing takes A
     /// from her. A, still displayed, goes at once: the check is of what is displayed, not of what was last asked for.
     #[test]

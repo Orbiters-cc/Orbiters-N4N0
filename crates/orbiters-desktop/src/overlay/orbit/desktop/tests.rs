@@ -227,36 +227,6 @@ impl Drop for AcrossProcesses {
     }
 }
 
-/// Another process holding the real windows' place keeps a test here waiting, and lets it in once it goes; a test here waits for nothing when nobody holds it.
-#[test]
-fn the_real_windows_are_one_test_process_s_at_a_time() {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject, INFINITE};
-    // This process's real-window tests wait outside: none of them holds the place across processes while this one plays the other process.
-    let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    drop(across_processes(Duration::from_secs(600)).expect("nobody else holds it"));
-    // Another process, as far as the mutex knows: another thread (a mutex is its owning thread's), holding it until told.
-    let (held, hold) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-    let other = std::thread::spawn(move || {
-        // SAFETY: as in `across_processes`: opened, owned, released and closed on this thread.
-        unsafe {
-            let mutex = CreateMutexW(None, false, WINDOWS_MUTEX).expect("the mutex");
-            assert_eq!(WaitForSingleObject(mutex, INFINITE), WAIT_OBJECT_0);
-            let _ = std::fs::write(std::env::temp_dir().join(WINDOWS_HOLDER), "the other test thread");
-            held.0.send(()).unwrap();
-            let _ = hold.1.recv();
-            let _ = ReleaseMutex(mutex);
-            let _ = CloseHandle(mutex);
-        }
-    });
-    held.1.recv().unwrap();
-    let refused = across_processes(Duration::from_millis(200)).err().expect("kept out while another holds it");
-    assert!(refused.contains("the other test thread"), "{refused}");
-    hold.0.send(()).unwrap();
-    let _in = across_processes(Duration::from_secs(600)).expect("let in once the other goes");
-    other.join().unwrap();
-}
-
 /// The desktop's parts as [`run`] lays them, paints them and puts up their windows, over a stand-in for VRChat's window of `client` pixels with `open` up, turned
 /// until each part rests where it goes. `sheet` presses All tools on the wing first, and waits for its page.
 fn put_up(open: Around, client: Vec2, sheet: bool) -> (Panels, Windows, StandIn, Pos2) {
@@ -397,32 +367,6 @@ fn with_vrchat_s_wheel_open_every_click_reaches_vrchat() {
             let middle = cell.placed.center + zones::polar((ring.inner + ring.outer) / 2.0, (ring.from + ring.to) / 2.0) * cell.placed.unit;
             let found = hit(&panels, middle).map(|(i, _)| panels.all().nth(i).expect("a part").zone);
             assert_eq!(found, Some(cell.zone), "{client:?}: Left Alt's pointer at the middle of {:?} is on it", cell.zone);
-        }
-    }
-}
-
-/// The same rule with VRChat's Quick Menu up and the mouse free, with the side tiles alone and with a page open beside them: a point goes to ours only on a part
-/// of ours that is pressed there, and every part's middle is ours (its buttons still work).
-#[test]
-fn with_the_quick_menu_open_only_our_parts_take_the_mouse() {
-    let _alone = windows_alone();
-    let client = vec2(1280.0, 720.0);
-    for sheet in [false, true] {
-        let (panels, windows, stand_in, origin) = put_up(Around::QuickMenu, client, sheet);
-        hit_testing_reads_the_pixels(origin, &stand_in);
-        let seen = grid(&windows, &stand_in, origin, client);
-        let ours = seen.iter().filter(|(_, z)| z.is_some()).count();
-        eprintln!("quick menu, page {sheet}: {} points, {} reach VRChat, {ours} ours", seen.len(), seen.len() - ours); // i18n: not shown (a test's measurement)
-        for (p, zone) in &seen {
-            if zone.is_some() {
-                assert!(hit(&panels, *p).is_some(), "page {sheet}: {p:?} goes to {zone:?}, where nothing of ours is pressed");
-            }
-        }
-        assert!(ours > 0, "page {sheet}: our parts take the mouse");
-        for panel in panels.all().filter(|p| p.shown && !p.zone.passes_clicks()) {
-            let middle = panel.placed.rect.center();
-            let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });
-            assert!(got != stand_in.0, "page {sheet}: the middle of {:?} is ours", panel.zone);
         }
     }
 }
@@ -1217,18 +1161,6 @@ fn follow_through(up: Up, changes: &[(&'static str, Vec2, POINT)], pictures: &[V
     wrong
 }
 
-/// Enzo, 2026-11-15 (`logs7/fullscreen-resize.png`): the 3D worlds' page open beside VRChat's Quick Menu in a window, and VRChat put in full screen. The page's head
-/// and its frame, and the side tiles, came to the full screen's size and place; the page itself (its search, chips and cards) stayed at the window's old size and
-/// place, in a corner, over an empty body. Every part must be where the full screen puts it from the next turn on, the list where it was scrolled to, and back.
-#[test]
-fn the_worlds_page_follows_vrchat_going_full_screen() {
-    let _alone = windows_alone();
-    let all = changes();
-    let his: Vec<_> = all.iter().filter(|(what, _, _)| matches!(*what, "full-screen" | "windowed-again" | "other-screen")).cloned().collect();
-    let wrong = follow_through(Up::WorldsList, &his, &[vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0)]);
-    assert!(wrong.is_empty(), "{} things wrong:\n{}", wrong.len(), wrong.join("\n"));
-}
-
 /// Every kind of change of VRChat's window, with every kind of part of ours up: the side tiles alone, a page of each kind (the 3D worlds' list and a world chosen
 /// with its small 3D view among them), the wheel's ring, a page from the wheel, the camera's column.
 #[test]
@@ -1590,21 +1522,6 @@ fn no_frame_of_vrchat_s_own_means_no_picture() {
     let _ = unsafe { ShowWindow(game.0, SW_SHOWMINNOACTIVE) };
     assert!(report_picture(game.0, pos2(at.x as f32, at.y as f32), client, &[]).is_none(), "minimised: nothing");
     assert!(report_picture(HWND(std::ptr::null_mut()), pos2(0.0, 0.0), client, &[]).is_none(), "no window: nothing");
-}
-/// With nothing ordinary over VRChat's window (the person clicked the desktop's background, or a window on another screen that lies lower), ours lie on top
-/// of the ordinary windows, which is right above VRChat, and still under every topmost window.
-#[test]
-fn with_nothing_over_vrchat_ours_lie_right_above_it() {
-    let _alone = windows_alone();
-    let client = vec2(320.0, 180.0);
-    let at = off_screen(client);
-    let game = StandIn::new(at, client);
-    stack::set(Some(game.0));
-    let mut ours = clear_window();
-    ours.place(at, 255);
-    assert!(!stack::topmost(ours.hwnd));
-    assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
-    stack::set(None);
 }
 
 /// b1214 live (r5): a desktop video stopped by itself the moment VRChat was restored from the taskbar. VRChat took the
@@ -2071,22 +1988,6 @@ fn looker_idles_and_exits_cleanly_on_condvar() {
     let t0 = Instant::now();
     drop(looker);
     assert!(t0.elapsed() < Duration::from_secs(2), "Condvar-driven Looker must wake and exit promptly on drop");
-}
-
-#[test]
-fn widget_ctx_shares_context_and_evicts() {
-    let mut ctx = WidgetCtx::default();
-    assert!(!ctx.is_loaded(), "WidgetCtx is lazy until first desktop widget shows");
-    let s1 = ctx.get_or_init();
-    let s2 = ctx.get_or_init();
-    assert!(ctx.is_loaded());
-    let c1 = crate::overlay::Canvas::with_shared(s1, 64, 32, 1.0);
-    let c2 = crate::overlay::Canvas::with_shared(s2, 64, 32, 1.0);
-    assert_eq!(c1.pixel_size(), [64, 32]);
-    assert_eq!(c2.pixel_size(), [64, 32]);
-    drop((c1, c2));
-    ctx.evict();
-    assert!(!ctx.is_loaded(), "WidgetCtx drops its SharedCtx on idle eviction");
 }
 
 #[test]

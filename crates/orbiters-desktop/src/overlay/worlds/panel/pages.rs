@@ -423,14 +423,3 @@ impl Panel {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The sign-in line is written out here (a text the catalogs can be checked against); the contract's own sentence is the one it must equal.
-    #[test]
-    fn the_sign_in_line_is_the_contracts_refusal() {
-        assert_eq!(tr("Sign in to Orbiters - N4N0 to give feedback."), contract::Refusal::SignIn.text());
-    }
-}

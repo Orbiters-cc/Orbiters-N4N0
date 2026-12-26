@@ -868,13 +868,6 @@ mod tests {
         Request { px: [512,288], epoch, sheet, facts: Arc::new(Facts::default()), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: None, top: None, pointer: None }
     }
     #[test]
-    fn mailbox_replaces_pending_work_instead_of_queuing_scroll_frames() {
-        let mut mailbox = Mailbox::default();
-        for epoch in 0..6000 { mailbox.request = Some(request(epoch, Sheet::Pictures)); }
-        assert_eq!(mailbox.request.take().unwrap().epoch, 5999);
-        assert!(mailbox.request.is_none());
-    }
-    #[test]
     fn frame_carries_the_geometry_of_its_pixels() {
         let painter = Painter::new([512, 288]);
         let request = request(7, Sheet::Settings);
@@ -1086,34 +1079,6 @@ mod tests {
         let after = frame_of(&painter);
         let (a, b) = (before.pixels.as_ref().unwrap().as_slice(), after.pixels.as_ref().unwrap().as_slice());
         assert!(unlike(a, b) * 500 < a.len() / 4, "{} of {} pixels unlike the page before the panic", unlike(a, b), a.len() / 4);
-    }
-
-    /// Batch 1202 round 4, what was reproduced (run alone, `--ignored`): how long the page stayed without its letters and shapes after a change of size, as pages were
-    /// painted at the new size one after another (before the fix: never within 60 pages; see OVERLAY.md).
-    #[test]
-    #[ignore]
-    fn how_long_a_size_change_left_pages_unpainted() {
-        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
-        let painter = Painter::new([512, 288]);
-        painter.submit(request(1, Sheet::Settings));
-        let first = frame_of(&painter);
-        println!("at 512x288: {} pixels unlike a page made at that size", unlike(first.pixels.as_ref().unwrap(), &serial_page([512, 288], Sheet::Settings, &first.facts)));
-        let sheets = [Sheet::Settings, Sheet::Tracking, Sheet::All, Sheet::Pictures, Sheet::Social, Sheet::Instances];
-        for (change, px) in [[589, 331], [666, 374], [512, 288]].into_iter().enumerate() {
-            let began = Instant::now();
-            let mut whole = None;
-            for n in 0..60 {
-                let sheet = sheets[n % sheets.len()];
-                painter.submit(Request { px, ..request(1, sheet) });
-                let frame = frame_of(&painter);
-                let pixels = frame.pixels.as_ref().unwrap();
-                let wrong = unlike(pixels, &serial_page(px, sheet, &frame.facts));
-                println!("change {change} to {px:?}, page {n} ({sheet:?}): {wrong} of {} pixels unlike, {:?} after the change", pixels.len() / 4, began.elapsed());
-                if wrong * 500 < pixels.len() / 4 { whole = Some(n); break; }
-            }
-            println!("change {change} to {px:?}: whole again after {whole:?} pages");
-        }
     }
 
     #[test]

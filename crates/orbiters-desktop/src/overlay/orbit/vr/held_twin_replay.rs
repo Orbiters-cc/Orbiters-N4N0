@@ -290,15 +290,3 @@ fn a_paused_loop_strands_nothing_with_the_new_clock() {
         }
     }
 }
-
-/// Diagnostic: every vsync of one window traced (`FRAME_CLOCK_TRACE=<window>`), nothing otherwise.
-#[test]
-fn trace_one_window() {
-    let Some(w) = std::env::var("FRAME_CLOCK_TRACE").ok().and_then(|w| w.parse::<usize>().ok()) else { return };
-    let fast = std::env::var_os("FRAME_CLOCK_FAST").is_some();
-    let m = bar_motions().into_iter().find(|m| m.name == "wrist roll" && (m.speed.to_degrees() > 100.0) == fast).unwrap();
-    let pause = std::env::var_os("FRAME_CLOCK_PAUSE").map(|_| (2.0, 0.5));
-    let clock = if std::env::var_os("FRAME_CLOCK_OLD").is_some() { Clock::Old } else { Clock::New };
-    let r = replay(&m, &windows()[w], &turn_intervals(), clock, Truth::CarriedOn, pause);
-    eprintln!("median {:.2} p95 {:.2}", pct(&r.errors, 0.5), pct(&r.errors, 0.95));
-}

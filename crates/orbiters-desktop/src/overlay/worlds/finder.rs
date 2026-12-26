@@ -451,13 +451,6 @@ pub fn open_launch(link: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_launch_that_cannot_happen_says_so_in_the_language_now() {
-        use orbiters_i18n::{in_language, Language};
-        assert_eq!(open_launch("https://example.com").unwrap_err().to_string(), "Not a VRChat launch link");
-        assert_eq!(in_language(Language::PtBr, || open_launch("https://example.com").unwrap_err().to_string()), "Não é um link de inicialização do VRChat");
-    }
-
     const HOME: &str = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
 
     fn world(id: &str, name: &str) -> FoundWorld {

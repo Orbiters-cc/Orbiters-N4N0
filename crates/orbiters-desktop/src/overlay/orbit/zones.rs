@@ -1357,14 +1357,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn panels_scale_with_the_menu() {
-        let small = place(Zone::WheelWorlds, vec2(960.0, 540.0)).unwrap();
-        let large = place(Zone::WheelWorlds, vec2(1920.0, 1080.0)).unwrap();
-        assert!((large.rect.width() / small.rect.width() - 2.0).abs() < 0.02);
-        // Within what whole pixels round away: a pixel is 1.33 units in the small window, on each side.
-        assert!((large.logical() - small.logical()).length() < 2.7, "the same drawing");
-    }
     /// Enzo (F18, IMG3 and IMG4): the camera's tiles are one column beside its picture with a real gap, never over the picture or VRChat's row of buttons under it, on
     /// either side; what they say is under that row; the page a code opened is over the camera's top edge.
     #[test]

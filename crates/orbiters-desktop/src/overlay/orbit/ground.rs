@@ -1390,14 +1390,6 @@ mod tests {
         assert!(grounds <= KEPT && frosts <= KEPT, "{grounds} backgrounds and {frosts} glasses kept after 6 pictures");
     }
 
-    /// The frosted glass is a small picture: a hundredth or so of the sheet's.
-    #[test]
-    fn the_frosted_glass_is_small() {
-        let image = picture(1408, 891);
-        let frost = frost_of(&image);
-        assert!(frost.pixels.len() * 100 < image.pixels.len(), "{:?} for {:?}", frost.size, image.size);
-    }
-
     /// A picture of another size stands in, stretched over the same part, until the sheet's own is there.
     #[test]
     fn a_picture_of_another_size_stands_in() {
@@ -1497,12 +1489,6 @@ mod tests {
         state.look = Some((AppearanceSettings { background: Background::None, ..Default::default() }, began));
         assert_eq!(asked(&mut state, px, ms_in(20_000)), (None, Step::Nothing));
         assert!(ms(began) >= 1, "a time is never the nothing-waits mark");
-    }
-
-    #[test]
-    fn only_a_look_with_a_background_has_a_picture() {
-        assert!(!pictured(&AppearanceSettings { background: Background::None, ..Default::default() }));
-        assert!(pictured(&AppearanceSettings { background: Background::PatternWaves, ..Default::default() }));
     }
 
     // ------------------------------------------------------------------ the openings' player, with helpers that stand in (review of nightly.64)

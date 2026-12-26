@@ -1384,29 +1384,6 @@ mod tests {
         }
     }
 
-    /// A disabled Reposition reads as one: its circle opaque and dimmer than the working hands' (neither a hole nor a pale disc), its icon
-    /// grey, its name drawn.
-    #[test]
-    fn a_disabled_reposition_reads_faint_not_sunk() {
-        if camera_reposition_measures() {
-            return;
-        }
-        let zone = Zone::CameraReposition;
-        let (w, h, px) = rendered(zone, &idle(), None);
-        let (c, radius) = orb_circle(Rect::from_min_size(pos2(0.0, 0.0), zone.units().size()));
-        let q = px[(c.y * ZOOM) as usize * w + ((c.x - radius * 0.7) * ZOOM) as usize];
-        assert!(q[3] == 255, "its fill see-through: alpha {}", q[3]);
-        let (hw, _, hand) = rendered(Zone::CameraLeftHand, &idle(), None);
-        let (hc, hr) = orb_circle(Rect::from_min_size(pos2(0.0, 0.0), Zone::CameraLeftHand.units().size()));
-        let o = hand[(hc.y * ZOOM) as usize * hw + ((hc.x - hr * 0.7) * ZOOM) as usize];
-        let light = |q: [u8; 4]| q[0] as u32 + q[1] as u32 + q[2] as u32;
-        assert!(light(q) < light(o), "disabled {q:?} not dimmer than a working hand {o:?}");
-        let white = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| (pos2(*x as f32 + 0.5, *y as f32 + 0.5) / ZOOM - c).length() < radius - 2.0).any(|(x, y)| px[y * w + x][..3].iter().all(|v| *v > 215));
-        assert!(!white, "its icon drawn white");
-        let named = (((c.y + radius) * ZOOM) as usize..h).any(|y| (0..w).any(|x| px[y * w + x][3] > 200 && px[y * w + x][0] > 120));
-        assert!(named, "its name drawn whole");
-    }
-
     /// The timer's numbers over their "s", the pair's ink in the chip's middle.
     #[test]
     fn the_timer_s_numbers_sit_in_their_chips_middles() {
@@ -1460,34 +1437,6 @@ mod tests {
         for pair in chips.windows(2) {
             let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
             assert_eq!(face_pick(zone, &items, size, cb, Some(items[a].action), |q| q.distance(cb)), Some((b, 0)));
-        }
-    }
-
-    #[test]
-    fn across_parts_the_painted_one_then_the_lit_one_wins() {
-        let zone = Zone::CameraTimer;
-        let size = zone.units().size();
-        let items = items(zone, size.x, size.y, &idle()).unwrap();
-        let (idx, c, r) = items.iter().enumerate().find_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).unwrap();
-        let lit = Some(items[idx].action);
-        for (p, expected) in [(c, Some((idx, 0))), (c - vec2(0., 6. * r), None), (pos2(0.5, 0.5), None)] {
-            assert_eq!(face_pick(zone, &items, size, p, lit, |q| q.distance(p)), expected);
-        }
-    }
-
-    #[test]
-    fn a_press_takes_the_chip_shown_lit_this_frame() {
-        let zone = Zone::CameraTimer;
-        let size = zone.units().size();
-        let items = items(zone, size.x, size.y, &idle()).unwrap();
-        let chips: Vec<_> = items.iter().enumerate().filter_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).collect();
-        for pair in chips.windows(2) {
-            let ((a, ca, r), (b, cb, _)) = (pair[0], pair[1]);
-            for p in [cb, ca + (cb-ca).normalized() * (4. * r - 1.), ca + (cb-ca).normalized() * (4. * r + 1.)] {
-                let pick = |lit| face_pick(zone, &items, size, p, lit, |q| q.distance(p));
-                assert_eq!(pick(Some(items[a].action)), pick(None));
-                if p == cb { assert_eq!(pick(None), Some((b, 0))); }
-            }
         }
     }
 

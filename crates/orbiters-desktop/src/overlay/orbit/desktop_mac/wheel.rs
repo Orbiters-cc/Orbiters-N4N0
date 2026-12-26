@@ -11,7 +11,7 @@
 //! also moves out from the picture's middle, as something VRChat draws in front of its camera does (0.77 of that move at 1.25). So it is looked for between [`SIZES`], round
 //! where that move puts it ([`expected`]), within [`NEAR`] radii and a share of that move again ([`DOUBT`]), and the ring is laid round it at that size. On that session's eight
 //! frames without the wheel no place of that search passes the rim's first look ([`rim`]), and the best of every place within 0.08 of the height and size from 0.8 to 1.45
-//! came to 0.68 of [`FIT`]; the wheel to 1.11, also drawn again at 35 % (`tests::real_pictures_in_a_folder`, with the pictures, which stay out of the repository).
+//! came to 0.68 of [`FIT`]; the wheel to 1.11, also drawn again at 35 % (measured on those pictures, which stay out of the repository).
 
 use super::super::detect::{self, Part};
 use super::super::zones;
@@ -318,51 +318,5 @@ mod tests {
         let fit = look(&picture, &shot, &Search::Around).fit.expect("found");
         assert!((fit.size - lab::BESIDE.1).abs() <= 0.025, "{fit}");
         assert!((fit.off * 720.0 / zones::wheel(shot.client()).1 - lab::BESIDE.0).length() <= 0.04, "{fit}");
-    }
-
-    /// Real pictures of the game's window, which never go in the repository (they show the person's world and avatar): `ORBIT_WHEEL_REAL=<folder>` of PNGs of the whole
-    /// window, and `ORBIT_WHEEL_REAL_OPEN=<names>` those of them, by their names without `.png`, that show VRChat's wheel. Read as a look reads them, at the look's size
-    /// (1080 rows, and 956 as on a screen of one pixel a point), and drawn again at 35 % of the window for a softer picture still.
-    #[test]
-    fn real_pictures_in_a_folder() {
-        let Ok(folder) = std::env::var("ORBIT_WHEEL_REAL") else { return };
-        let open: Vec<String> = std::env::var("ORBIT_WHEEL_REAL_OPEN").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
-        paths.sort();
-        let (mut worst_open, mut best_none) = (f32::MAX, 0.0f32);
-        for path in paths {
-            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            let real = image::open(&path).unwrap().to_rgba8();
-            let shows = open.contains(&name);
-            for (rows, soft) in [(1080, None), (956, None), (1080, Some(0.35))] {
-                let mut source = real.clone();
-                if let Some(render) = soft {
-                    let (w, h) = ((real.width() as f32 * render) as u32, (real.height() as f32 * render) as u32);
-                    let small = image::imageops::resize(&real, w, h, image::imageops::FilterType::Triangle);
-                    source = image::imageops::resize(&small, real.width(), real.height(), image::imageops::FilterType::Triangle);
-                }
-                let width = (real.width() as f32 * rows as f32 / real.height() as f32).round() as u32;
-                let small = image::imageops::resize(&source, width, rows, image::imageops::FilterType::Triangle);
-                let picture = Picture { width: width as usize, height: rows as usize, bgra: small.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect() };
-                let shot = Shot { width, height: rows, title: 0 };
-                let started = std::time::Instant::now();
-                let saw = look(&picture, &shot, &Search::Around);
-                let took = started.elapsed();
-                let of = saw.fit.map_or(0.0, |f| f.scores.of(&FIT));
-                println!("{name} ({width}x{rows}{}): wheel {shows}, found {:?}; in place {:?}; around: {} (of what is asked {of:.2}); {took:?}", soft.map_or(String::new(), |r| format!(", drawn again at {r}")), saw.menu, saw.wheel, saw.fit.map_or("none".into(), |f| f.to_string()));
-                if shows {
-                    worst_open = worst_open.min(of);
-                    assert_eq!(saw.menu, Some(zones::Around::Wheel), "{name}: not found");
-                    if let Some(fit) = saw.fit.filter(|fit| fit.scores.has(&FIT)) {
-                        let opening = Fit { size: fit.size - 0.16, ..fit };
-                        assert_eq!(look(&picture, &shot, &Search::At(opening)).menu, saw.menu, "{name}: lost as it opened");
-                    }
-                } else {
-                    best_none = best_none.max(of);
-                    assert_ne!(saw.menu, Some(zones::Around::Wheel), "{name}: found where there is none");
-                }
-            }
-        }
-        println!("of what is asked around its place: the wheel at worst {worst_open:.2}, without it at best {best_none:.2}");
     }
 }

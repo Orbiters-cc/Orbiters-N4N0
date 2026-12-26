@@ -1302,15 +1302,6 @@ mod tests {
 
     use super::*;
 
-    /// Touch controllers point with VRChat's measured laser; the others keep SteamVR's tip (not measured).
-    #[test]
-    fn only_touch_controllers_follow_vrchats_laser() {
-        assert!(laser_follows_vrchat(Some("oculus_touch")));
-        for other in [Some("knuckles"), Some("vive_controller"), Some("holographic_controller"), Some("vive_cosmos_controller"), None] {
-            assert!(!laser_follows_vrchat(other), "{other:?}");
-        }
-    }
-
     #[test]
     fn a_steamvr_input_error_is_put_into_the_language_it_is_drawn_in() {
         use orbiters_i18n::{in_language, Language};

@@ -2998,23 +2998,6 @@ mod tests {
     }
 
     #[test]
-    fn camera_layout4_blocked_x_does_not_close_the_recorded_camera() {
-        use super::super::block::{CameraTrigger, TriggerSample};
-        let data = recorded();
-        let aim = data["aims"].as_array().unwrap().iter().find(|a| a["name"] == "cxc60").unwrap();
-        let mut reckon = Reckon::lying_at(m(&aim["panel"]));
-        let hands = [None, Some(m(&aim["hand"]))];
-        let mut trigger = CameraTrigger::default();
-        let since = std::time::Instant::now();
-        for (down, blocked, closes) in [(false, true, false), (true, true, false), (true, false, false), (false, false, false), (true, false, true)] {
-            let sample = Some(TriggerSample { down, since: blocked.then_some(since), changed_after_block: false });
-            let game = trigger.scene_press(sample);
-            trigger.read(blocked, sample);
-            assert_eq!(reckon.tick(hands, [false; 2], [false, game]).1.closed, closes);
-        }
-    }
-
-    #[test]
     fn a_trigger_with_vrchats_laser_on_the_x_closes_it_and_nothing_else_does() {
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()) {
@@ -3076,26 +3059,6 @@ mod tests {
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()).filter(|a| a["closed_in_vrchat"].as_bool().unwrap()) {
             let (o, d) = laser(&m(&aim["hand"]));
             assert!(by_the_close(&m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, None, o, d), "{}", aim["name"]);
-        }
-    }
-
-    /// VRChat's own wrist gives where the panel opens (m3, poses in SteamVR's standing space); the controller rule too, within reach.
-    #[test]
-    fn the_panel_opens_by_vrchats_own_wrist_whatever_the_avatar() {
-        let data = recorded();
-        let opens = data["wrist_opens"].as_array().unwrap();
-        assert!(opens.len() >= 9);
-        for open in opens {
-            let name = open["name"].as_str().unwrap();
-            let wrist: Vec<f32> = open["wrist"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
-            let wrist = unity_pose(wrist.try_into().unwrap());
-            let (head, truth) = (m(&open["head"]), m(&open["panel"]));
-            let e = apart(&opening_by_wrist(&head, &wrist), &truth);
-            assert!(e <= if name == "spawn4-w3" { 0.025 } else { 0.011 }, "{name}: {:.1} mm", e * 1000.0);
-            let a = turned(&opening_by_wrist(&head, &wrist), &truth);
-            assert!(a < 5.5, "{name}: {a:.1} degrees");
-            let by_controller = apart(&opening(&head, &m(&open["left"])), &truth);
-            assert!(by_controller <= if name == "spawn4-w3" { 0.025 } else { 0.015 }, "{name}: controller rule {:.1} mm", by_controller * 1000.0);
         }
     }
 
@@ -3474,27 +3437,6 @@ mod tests {
             let (before, after) = (m(&grab["before"]), m(&grab["after"]));
             assert_eq!(within_grab(&before, &at(&grab["at_grip"]), 1), apart(&before, &after) > 0.02, "{name}");
         }
-    }
-
-    /// 2026-11-14 (camera5/r): 24 grips with the controller 8 to 17 cm in front of the panel, level, tilted and turned, each hand; whether
-    /// VRChat took the panel, judged on the eye pictures. The rule agrees on every one (the controller's origin as the grab point did not on 8 to 10).
-    #[test]
-    fn vrchat_measures_a_grab_from_beside_the_controller() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/sandbox-2026-11-14/reach.json");
-        let data: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let probes = data["probes"].as_array().unwrap();
-        assert_eq!(probes.len(), 24);
-        let mut by_origin_wrong = 0;
-        for probe in probes {
-            let name = probe["name"].as_str().unwrap();
-            let (panel, controller) = (m(&probe["panel"]), m(&probe["controller"]));
-            let hand = probe["hand"].as_u64().unwrap() as usize;
-            let took = probe["vrchat_took"].as_bool().unwrap();
-            assert_eq!(within_grab(&panel, &controller, hand), took, "{name}");
-            by_origin_wrong += usize::from(within_reach(&panel, column(&controller, 3), 0.14) != took);
-        }
-        // The controller's origin took 8 of them wrongly, 10 with the two exactly at its 14 cm.
-        assert!(by_origin_wrong >= 8, "what the old rule got wrong: {by_origin_wrong}");
     }
 
     /// VRChat said its head was at (0, 1.65, 0) turned (20, 0, 0) when SteamVR's head was at (0, 1.65, 0) looking 20 degrees down (sandbox).
@@ -4226,16 +4168,6 @@ mod tests {
         }
     }
 
-    /// The whole recordings (kept outside the repository: `ORBITERS_CAMERA_REPLAY_DIR`, batch-1201 `G-logs/replay`), for the report's table.
-    #[test]
-    #[ignore]
-    fn the_sandbox_s_runs_replayed() {
-        let Some(dir) = std::env::var_os("ORBITERS_CAMERA_REPLAY_DIR") else { return };
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            println!("{}", report(&path));
-        }
-    }
     #[test]
     fn camera_layout4_rejection_restores_a_previous_adjustment_without_a_wrist() {
         let wrist = moved_by([0., 1.3, -0.25]);

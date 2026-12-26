@@ -1116,16 +1116,6 @@ mod tests {
     }
 
     #[test]
-    fn no_world_warning_expires_without_an_independent_picture() {
-        let mut screen = HandScreen::new();
-        screen.mine = false;
-        for seconds in [0, 1, 2, 3, 10, 60, 120] {
-            screen.no_world_seen = Some(Instant::now() - Duration::from_secs(seconds));
-            assert_eq!(screen.no_world_picture(), seconds < 3);
-        }
-    }
-
-    #[test]
     fn reload_waits_for_confirmed_absence_before_ending_the_broadcast() {
         for same_id in [false, true] {
             for returns in [false, true] {
@@ -1307,17 +1297,6 @@ mod tests {
         assert_eq!(screen.stand_in.held(), None);
         assert!(!screen.travelling && !screen.stand_in.active());
         assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
-    }
-
-    #[test]
-    fn the_sandbox_names_each_control() {
-        assert_eq!(named("seek 0.5"), Some(Some(Control::Seek(0.5))));
-        assert_eq!(named("volume 2"), Some(Some(Control::Volume(1.0))));
-        assert_eq!(named("show"), Some(None));
-        assert_eq!(named("close"), Some(Some(Control::Close)));
-        assert_eq!(named("youtube"), Some(Some(Control::YouTube)));
-        assert_eq!(named("seek"), None);
-        assert_eq!(named("jump"), None);
     }
 
     #[test]

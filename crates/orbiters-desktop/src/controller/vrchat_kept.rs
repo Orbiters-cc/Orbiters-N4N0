@@ -5,6 +5,8 @@
 //!
 //! Only what is verified is kept: a list whose `verified_for` is a member's account, while VRChat says that account is
 //! signed in. Signing out removes it all ([`Controller::kept_forget`]); a write begun before that writes nothing after.
+//! Nothing is written here of an account used through another of the member's computers (batch 1239): this store is not sealed,
+//! and that account is not signed in on this one.
 
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
@@ -177,6 +179,9 @@ impl Controller {
         if !signed_in || !matches!(&list.source, Source::SignedIn { user_id, .. } if user_id == account.user()) {
             return;
         }
+        if view.vrchat_login.through.is_some() || self.vrchat_through_held().is_some() {
+            return;
+        }
         let (worlds, decorations) = self.launcher_lookups();
         let mut rt = self.kept();
         if rt.forgets != forgets {
@@ -259,8 +264,12 @@ impl Controller {
     }
 
     /// When a read of the groups begins: what it gives is kept only if nobody signed out meanwhile.
-    /// The account's store for a moment (Explore groups' records, b1215): `None` when nothing is kept (tests, no folder).
+    /// The account's store for a moment (Explore groups' records, b1215): `None` when nothing is kept (tests, no folder, an
+    /// account used through another computer).
     pub(super) fn kept_with<T>(&self, account: &Account, f: impl FnOnce(&mut Store) -> T) -> Option<T> {
+        if self.vrchat_through_held().is_some() {
+            return None;
+        }
         let mut rt = self.kept();
         let open = rt.open(account)?;
         Some(f(&mut open.store))
@@ -275,7 +284,7 @@ impl Controller {
         use groups::{Reply, Request};
         let at = now();
         let by = source(request);
-        let Some(account) = scope.account() else { return };
+        let Some(account) = scope.account().filter(|_| self.vrchat_through_held().is_none()) else { return };
         let mut rt = self.kept();
         if rt.forgets != turn {
             return;

@@ -85,7 +85,7 @@ impl Bench<'_> {
         let each = |ms: f64| ms / f64::from(frames.max(1));
         let share = |from: u64, to: u64| to.saturating_sub(from) as f64 * 1e-7 / seconds * 100.0;
         println!(
-            "{name:>28}  {:5.1} frames/s  each {:5.2} ms (ui {:5.2} + tess {:4.2} + gpu {:5.2})  window's thread {:5.1} %  decoders {n}, {:5.1} % of a core  memory {:6.1} MB, commit {:6.1} MB, heap {:6.1} MB, graphics {:6.1} MB",
+            "{name:>28}  {:5.1} frames/s  each {:5.2} ms (ui {:5.2} + tess {:4.2} + gpu {:5.2})  window's thread {:5.1} %  decoders {n}, {:5.1} % of a core  memory {:6.1} MB, commit {:6.1} MB, heap {:6.1} MB, graphics {:6.1} MB", // i18n: not shown (a developer's bench)
             f64::from(frames) / seconds,
             each(times.iter().sum()),
             each(times[0]),
@@ -127,12 +127,12 @@ pub(super) fn run(draw: &Drawing, size: [f32; 2]) -> anyhow::Result<()> {
                     b.frame(Vec::new())?;
                     std::thread::sleep(Duration::from_millis(8));
                 }
-                b.look("nothing open")?;
+                b.look("nothing open")?; // i18n: not shown (the bench)
             }
             b.frame(Vec::new())?;
             std::thread::sleep(Duration::from_millis(8));
         }
-        b.look(&format!("open, {name}"))?;
+        b.look(&format!("open, {name}"))?; // i18n: not shown (the bench)
         let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
         b.frame(vec![key(true)])?;
         b.frame(vec![key(false)])?;
@@ -140,7 +140,7 @@ pub(super) fn run(draw: &Drawing, size: [f32; 2]) -> anyhow::Result<()> {
             b.frame(Vec::new())?;
             std::thread::sleep(Duration::from_millis(8));
         }
-        b.look(&format!("closed again, {name}"))?;
+        b.look(&format!("closed again, {name}"))?; // i18n: not shown (the bench)
         draw.shed();
     }
     Ok(())

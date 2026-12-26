@@ -9,7 +9,7 @@ use super::person_card::Who;
 use super::{Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Rect, Sense, Ui};
 use orbiters_core::launcher::{Action, LeaveStep, Leaving, PersonGroup, PersonGroups, Source};
-use orbiters_i18n::{tr, tr_n};
+use orbiters_i18n::{tr, tr_n_grouped};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::feedback::shimmer;
@@ -413,7 +413,7 @@ fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep
         None => {
             let mut lx = x;
             if let Some(n) = g.members {
-                let said = Txt::new(tr_n("{count} member", "{count} members", u64::from(n)), 12.0).color(theme::fg_2());
+                let said = Txt::new(tr_n_grouped("{count} member", "{count} members", u64::from(n)), 12.0).color(theme::fg_2());
                 lx = widgets::text_truncated(&p, line, Align2::LEFT_CENTER, &said, room).right() + 8.0;
             }
             let mark = if g.represented {

@@ -30,6 +30,8 @@ type Key = [u8; 32];
 const THUMB_WORKERS: usize = 2;
 /// A thumbnail that did not come is asked for again after this long, while it is on screen.
 const THUMB_AGAIN: Duration = Duration::from_secs(30);
+/// Nothing came for this long: the item says who it waits for, no longer how much came.
+const STALLED: Duration = Duration::from_secs(4);
 /// How often an item under way says how much came.
 const PROGRESS_EVERY: Duration = Duration::from_millis(300);
 /// The rows one call gives at most.
@@ -180,6 +182,33 @@ pub struct Dirs {
     pub kept: PathBuf,
     /// The app's own, which stays: which files here are which items.
     pub ledger: PathBuf,
+}
+
+/// How an original comes, over all its tries: a computer that went away is said to be waited for until bytes come again, not
+/// between two tries alone.
+struct Flow {
+    done: u64,
+    grew: Instant,
+    waits: bool,
+    /// When it was last said, and whether as waiting.
+    said: Option<(Instant, bool)>,
+}
+
+impl Flow {
+    /// `done` bytes are here: whether it is time to say so.
+    fn due(&mut self, done: u64, now: Instant) -> bool {
+        if done > self.done {
+            (self.grew, self.waits) = (now, false);
+        } else if now.duration_since(self.grew) >= STALLED {
+            self.waits = true;
+        }
+        self.done = done;
+        let due = self.said.is_none_or(|(at, waits)| waits != self.waits || now.duration_since(at) >= PROGRESS_EVERY);
+        if due {
+            self.said = Some((now, self.waits));
+        }
+        due
+    }
 }
 
 struct Job {
@@ -861,6 +890,7 @@ impl Inner {
         }
         let blobs = self.dirs.cache.join("blobs");
         self.make_room(total);
+        let flow = Mutex::new(Flow { done: self.done(&e.id), grew: Instant::now(), waits: false, said: None });
         loop {
             if cancelled() {
                 return Ok(None);
@@ -874,16 +904,16 @@ impl Inner {
                 return Err(if job.holders.is_empty() { "It is on none of your devices any more" } else { "Its computer is no longer one of your devices, or deleted it" }.into());
             }
             let Some((bg, n, direct)) = self.reached(&holders) else {
+                flow.locked().waits = true;
                 self.wait_for(job, &holders);
                 continue;
             };
             let stop = || cancelled() || self.linked.load(Ordering::SeqCst) != n;
-            let last = Mutex::new(None::<Instant>);
             let progress = |done: u64, total: u64| {
-                let mut at = last.locked();
-                if at.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
-                    *at = Some(Instant::now());
-                    self.set(&e.id, Some(ItemState::Fetching { done, total }));
+                let mut f = flow.locked();
+                if f.due(done, Instant::now()) {
+                    let state = if f.waits { ItemState::Waiting { done, total, why: self.why_it_waits(&holders) } } else { ItemState::Fetching { done, total } };
+                    self.set(&e.id, Some(state));
                 }
             };
             progress(self.done(&e.id), total);
@@ -900,20 +930,25 @@ impl Inner {
                         return Err(why);
                     }
                     drop(bg);
+                    flow.locked().waits = true;
                     self.wait_for(job, &holders);
                 }
             }
         }
     }
 
-    /// A moment's wait, saying why.
-    fn wait_for(&self, job: &Job, holders: &[Key]) {
+    fn why_it_waits(&self, holders: &[Key]) -> String {
         let c: Vec<Computer> = holders.iter().filter_map(|h| self.computer(h)).collect();
-        let why = match c.iter().find(|c| c.connected).or(c.first()) {
+        match c.iter().find(|c| c.connected).or(c.first()) {
             Some(c) if c.connected => format!("Waiting for {}", c.name),
             Some(c) => format!("{}: {}", c.name, c.line),
             None => "Waiting for its computer".into(),
-        };
+        }
+    }
+
+    /// A moment's wait, saying why.
+    fn wait_for(&self, job: &Job, holders: &[Key]) {
+        let why = self.why_it_waits(holders);
         self.set(&job.entry.id, Some(ItemState::Waiting { done: self.done(&job.entry.id), total: job.entry.bytes, why }));
         std::thread::sleep(Duration::from_millis(700));
     }

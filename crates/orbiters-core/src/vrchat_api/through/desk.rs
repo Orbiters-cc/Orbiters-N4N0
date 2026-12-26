@@ -152,7 +152,7 @@ impl Desk {
                 None => {
                     let read = Arc::new(Read::default());
                     reads.insert(key.clone(), read.clone());
-                    let (desk, client, me, making, key) = (self.clone(), client.clone(), me.to_string(), read.clone(), key.clone());
+                    let (desk, client, me, making, name) = (self.clone(), client.clone(), me.to_string(), read.clone(), key.clone());
                     let started = crate::threads::start("vrchat-through", move || {
                         // Whatever ends it, whoever waits is told and the next one makes it anew.
                         struct End(Arc<Desk>, Arc<Read>, String);
@@ -163,7 +163,7 @@ impl Desk {
                                 self.1.bell.notify_all();
                             }
                         }
-                        let end = End(desk, making, key);
+                        let end = End(desk, making, name);
                         let made = client.detached("through_read", |c| signed(c, &me), work);
                         *end.1.answer.locked() = Some(match made {
                             Ok((status, body)) => Ok((status, Arc::new(super::without_private(&body)))),
@@ -444,7 +444,7 @@ mod tests {
             let room: Arc<dyn Room> = Arc::new(There(self.between.clone()));
             let reply = self.desk.answer("mac", message, &self.client, &room);
             self.between.crossed.locked().extend([message.to_vec(), reply.clone()]);
-            if self.between.lose.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            if self.between.lose.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Carried::Lost;
             }
             Carried::Answer(reply)
@@ -479,6 +479,8 @@ mod tests {
             _ => Ok((404, br#"{"error":{"message":"no such thing"}}"#.to_vec())),
         });
         assert!(here.signed_in() && here.goes_through() && !here.holds_session());
+        assert_eq!(here.current_user().unwrap().display_name, "Pebble", "who is signed in there");
+        assert!(here.signed_in() && !here.holds_session());
         assert_eq!(here.user(YOU).unwrap().display_name, "Moss");
         assert!(here.worn_avatar().is_ok());
         assert_eq!(here.world("wrld_00000000-0000-4000-8000-000000000001").unwrap_err(), Error::NotFound);

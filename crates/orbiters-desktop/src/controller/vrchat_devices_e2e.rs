@@ -11,7 +11,7 @@ use orbiters_core::vrchat_api::{Routed, Sent, SharedPace};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const VRCHAT: &str = "usr_test";
+const VRCHAT: &str = "usr_00000000-0000-4000-8000-0000000000dd";
 
 fn switches_on(d: &Dev) {
     d.ctl.devices.locked().start_network = true;
@@ -1985,7 +1985,7 @@ fn borrowing(srv: &MemServer, last: &str) -> (Dev, Dev, Arc<Mutex<Option<&'stati
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     let a_sent = a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_with_a_friend(who.clone()));
     a.ctl.launcher_tick();
-    assert!(a.ctl.view().launcher.friend(NOVA).is_some(), "a's own list");
+    assert!(a.ctl.view().launcher.friend(NOVA).is_some(), "a's own list: {:?} {:?}", a.ctl.view().launcher.behind, a_sent.lock().unwrap().iter().map(|s| s.url.clone()).collect::<Vec<_>>());
     let b_sent = signed_out(&b, last, &who);
     (a, b, who, a_sent, b_sent)
 }

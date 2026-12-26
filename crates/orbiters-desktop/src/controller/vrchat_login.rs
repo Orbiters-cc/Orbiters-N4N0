@@ -1659,7 +1659,6 @@ impl Controller {
             }
             orbiters_core::write_atomic_private(&file, b"1")
         };
-        write().map_err(|e| e.to_string())?;
         // Signed out here: nothing by itself, through another computer neither, until the person says so again.
         if let Some(chosen) = self.through_chosen_file(owner) {
             match std::fs::remove_file(chosen) {
@@ -1667,7 +1666,7 @@ impl Controller {
                 _ => {}
             }
         }
-        Ok(())
+        write().map_err(|e| e.to_string())
     }
 
     /// Beside the sign-out's mark: the person chose to use VRChat through another computer all the same.

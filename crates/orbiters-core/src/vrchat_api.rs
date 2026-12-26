@@ -2427,6 +2427,14 @@ impl Client {
     }
     pub fn current_login(&mut self) -> Result<Login> {
         let r = self.get("auth", "/auth/user")?;
+        if self.transport.through() {
+            // Who is signed in there: no sign-in of this computer's, nothing kept, and a code asked there is asked there.
+            let Login::SignedIn(user) = parse_login(&r.body)? else { return Err(Error::Unavailable) };
+            if self.user.as_ref().is_some_and(|now| now.id == user.id) {
+                self.set_user(Some(user.clone()));
+            }
+            return Ok(Login::SignedIn(user));
+        }
         self.accept_login(&r.body)
     }
     pub fn cancel_login(&mut self) -> Result<()> {

@@ -24,8 +24,10 @@ use orbiters_link::LinkError;
 const HAND_OVER_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// Something that did not work is looked at again after this.
 const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
-/// Tries in a row at that pace; then at the actor's own turns, and whenever the way to a computer changes.
+/// Tries in a row at that pace; then once in [`SELDOM`], and whenever the way to a computer changes.
 const TRIES: u32 = 6;
+/// Each try asks VRChat, there: one that keeps failing is no stream of them.
+const SELDOM: Duration = Duration::from_secs(60);
 /// What was granted at first; the sign-in's own turns extend it with its grant.
 const GRANTED: Duration = Duration::from_secs(5 * 60);
 /// Questions of the other computers answered at once at most.
@@ -50,6 +52,8 @@ pub(super) struct Looks {
     /// Another look is on its way ([`Share::later`]).
     due: bool,
     misses: u32,
+    /// Not tried before this.
+    rests: Option<Instant>,
     pub(super) holder: Option<DeviceId>,
     /// Since when a hand-over is asked for.
     asking: Option<Instant>,
@@ -234,6 +238,7 @@ impl Share {
         let misses = {
             let mut looks = self.looks.locked();
             looks.misses += 1;
+            looks.rests = Some(Instant::now() + if looks.misses <= TRIES { AGAIN } else { SELDOM });
             looks.misses
         };
         if misses <= TRIES {
@@ -251,6 +256,7 @@ impl Share {
             }
             looks.direct = direct;
             looks.misses = 0;
+            looks.rests = None;
         }
         self.look_through();
     }
@@ -347,6 +353,9 @@ impl Share {
 
     /// From now on VRChat through `device`, once it answered who is signed in there.
     fn go_through(self: &Arc<Self>, ctl: &Shared, stamp: &Stamp, device: DeviceId, user: &str) {
+        if self.looks.locked().rests.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
         let gate = Arc::new(Gate::for_owner(GRANTED, Some(stamp.owner.member.clone())));
         let who = User { id: user.to_string(), ..Default::default() };
         let mut client = Client::through(gate.clone(), who, Arc::new(Over { ctl: self.ctl.clone(), device }));
@@ -507,6 +516,7 @@ impl Controller {
             return false;
         }
         if let Some(share) = self.devices_share() {
+            share.looks.locked().rests = None;
             share.look_through();
         }
         true

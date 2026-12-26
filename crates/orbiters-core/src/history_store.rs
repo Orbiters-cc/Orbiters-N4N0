@@ -65,7 +65,7 @@ impl Source {
     }
 
     /// Of those, the ones that keep when the friends came and went.
-    pub(crate) fn keeps_friends(self) -> bool {
+    pub fn keeps_friends(self) -> bool {
         matches!(self, Source::Vrcm | Source::Vrcaa)
     }
 

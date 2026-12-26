@@ -131,8 +131,10 @@ pub fn look(cx: &Cx, state: &mut State) {
     // Another account on show has another history.
     let account = crate::controller::social::any_account_of(cx.snap);
     if account.is_some() && state.whose.as_deref() != account {
-        state.whose = account.map(str::to_string);
-        state.remove = None;
+        // The rows were another account's: what was asked of them is not asked of this one's.
+        if std::mem::replace(&mut state.whose, account.map(str::to_string)).is_some() {
+            state.remove = None;
+        }
         cx.ctl.db_import(db_import::Ask::Look);
     }
 }
@@ -194,11 +196,11 @@ fn once_line(cx: &Cx, o: &Once, state: Option<&CardState>) -> (String, Press) {
     let press = |label| if o.here { Press::Import(label) } else { Press::None };
     match (state, o.refused, &o.imported) {
         _ if o.removing == Some(Removing::Running) => (tr("Removing what came from it…").into(), Press::None),
-        (Some(s @ CardState::Importing { .. }), ..) => (db_import_card::line(s), Press::None),
+        (Some(s @ CardState::Importing { .. }), ..) => (db_import_card::line(o.tool, s), Press::None),
         _ if o.asks.is_some() => (db_import_card::whose(app, owner(cx).as_deref()), Press::Answer),
         _ if o.removing == Some(Removing::Failed) => (tr("Nothing removed: the history could not be written. Try again").into(), Press::None),
-        (Some(s @ CardState::Failed { .. }), ..) => (db_import_card::line(s), press(mark("Try again"))),
-        (_, _, Some(i)) => (and(tr!("Imported once, on {date}: {what}", date = crate::presence_heatmap_ui::fmt_date(i.at), what = db_import_card::came_in(i)), left_out(i)), press(mark("Import again"))),
+        (Some(s @ CardState::Failed { .. }), ..) => (db_import_card::line(o.tool, s), press(mark("Try again"))),
+        (_, _, Some(i)) => (and(tr!("Imported once, on {date}: {what}", date = crate::presence_heatmap_ui::fmt_date(i.at), what = db_import_card::came_in(o.tool, i)), left_out(i)), press(mark("Import again"))),
         _ if o.came.any => (
             match came(&o.came) {
                 Some(what) => tr!("Imported on another of your computers: {what}", what = what),
@@ -208,7 +210,7 @@ fn once_line(cx: &Cx, o: &Once, state: Option<&CardState>) -> (String, Press) {
         ),
         (_, Some(no @ (No::Space(_) | No::Unreadable)), _) => (db_import_card::refusal(no), press(mark("Try again"))),
         (_, Some(no), _) => (db_import_card::refusal(no), Press::None),
-        (Some(s @ CardState::Offer { room, .. }), ..) => (tr!("Not imported yet: {what}", what = db_import_card::line(s)), if *room { press(mark("Import")) } else { Press::None }),
+        (Some(s @ CardState::Offer { room, .. }), ..) => (tr!("Not imported yet: {what}", what = db_import_card::line(o.tool, s)), if *room { press(mark("Import")) } else { Press::None }),
         _ => (tr("Not imported yet").into(), press(mark("Import"))),
     }
 }
@@ -218,8 +220,8 @@ fn file_line(cx: &Cx, account: Option<&str>) -> String {
     match (cx.snap.db_import.file.as_ref().filter(|_| cx.snap.db_import.is_of(account)), account) {
         (_, None) => tr("Sign in to VRChat first: what a file holds goes into an account's history").into(),
         (Some(FileState::Reading { total: 0, .. }), _) => tr("Reading the file…").into(),
-        (Some(FileState::Reading { done, total }), _) => db_import_card::line(&CardState::Importing { done: *done, total: *total }),
-        (Some(FileState::Done { tool, imported }), _) => and(tr!("Imported from {app}: {what}", app = name("", *tool), what = db_import_card::came_in(imported)), left_out(imported)),
+        (Some(FileState::Reading { done, total }), _) => db_import_card::importing(*done, *total),
+        (Some(FileState::Done { tool, imported }), _) => and(tr!("Imported from {app}: {what}", app = name("", *tool), what = db_import_card::came_in(*tool, imported)), left_out(imported)),
         (Some(FileState::Failed { why }), _) => db_import_card::stopped(*why),
         (Some(FileState::Whose { tool, account: of, .. }), Some(account)) if of == account => db_import_card::whose(name("", *tool), owner(cx).as_deref()),
         // Whose history: a file may be another person's, or of an account used before.
@@ -228,6 +230,15 @@ fn file_line(cx: &Cx, account: Option<&str>) -> String {
             None => tr!("Adds what a database of one of these holds to your history, once: {tools}. The file itself is not changed.", tools = TAKES),
         },
     }
+}
+
+/// What these buttons need beside a row's words, in the language on show (`icon`: the first has one).
+fn room(ui: &Ui, labels: &[&'static str], icon: bool) -> f32 {
+    let each = labels.iter().enumerate().map(|(i, label)| {
+        let button = Button::new(tr(label)).size(Size::Sm);
+        (if icon && i == 0 { button.icon(icons::DOWNLOAD_SIMPLE) } else { button }).desired_width(ui) + 8.0 + ui.spacing().item_spacing.x
+    });
+    each.sum::<f32>().max(120.0)
 }
 
 /// The two answers to whose a database is, from the right; the press, if there was one.
@@ -250,7 +261,13 @@ fn once(ui: &mut Ui, cx: &Cx, state: &mut State, o: &Once, account: Option<&str>
     if sure {
         line = remove_line(app, o);
     }
-    let wide = if sure || press == Press::Answer || (can_remove && press != Press::None) { 230.0 } else { 130.0 };
+    let remove = can_remove.then_some("Remove");
+    let wide = match press {
+        _ if sure => room(ui, &["Remove", "Cancel"], false),
+        Press::Answer => room(ui, &[YES, "Cancel"], false),
+        Press::Import(label) => room(ui, &[Some(label), remove].into_iter().flatten().collect::<Vec<_>>(), true),
+        Press::None => room(ui, remove.as_slice(), false),
+    };
     widgets::field(ui, app, Some(&line), wide, |ui| {
         let Some(account) = account else { return };
         if sure {
@@ -305,7 +322,7 @@ fn imports(ui: &mut Ui, cx: &Cx, state: &mut State, mut first: bool) {
         (Some(FileState::Whose { tool, id, account: of }), Some(account)) if of == account => Some((*tool, id, of)),
         _ => None,
     };
-    let wide = if asks.is_some() { 230.0 } else { 150.0 };
+    let wide = if asks.is_some() { room(ui, &[YES, "Cancel"], false) } else { room(ui, &["Choose a file"], true) };
     widgets::field(ui, tr(FROM_FILE), Some(&file_line(cx, account)), wide, |ui| {
         if let Some((tool, id, of)) = asks {
             if let Some(yes) = answers(ui, "other-tools-file-whose") {

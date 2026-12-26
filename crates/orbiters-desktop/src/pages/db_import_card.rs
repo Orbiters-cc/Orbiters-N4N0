@@ -6,7 +6,7 @@
 
 use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
-use crate::parts::db_import::{Card, CardState, Imported, No, Why};
+use crate::parts::db_import::{Card, CardState, Imported, No, Tool, Why};
 use crate::parts::other_tools::name;
 use crate::presence_heatmap_ui::fmt_date;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
@@ -48,9 +48,14 @@ fn span(first: i64, last: i64) -> Option<String> {
     (first > 0 && last >= first).then(|| tr!("from {first} to {last}", first = fmt_date(first), last = fmt_date(last)))
 }
 
-/// What a database held, in words: whose activity and which visits, whichever there are, and from when to when.
-fn held(people: u64, visits: u64, rows: u64, first: i64, last: i64) -> String {
-    let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", people);
+/// What a database held, in words: whose activity (or who was met, of a tool that does not follow the friends) and which visits, whichever there are,
+/// and from when to when.
+fn held(tool: Tool, people: u64, visits: u64, rows: u64, first: i64, last: i64) -> String {
+    let what = if tool.import_only() && !tool.keeps_friends() {
+        tr_n_grouped("{count} person", "{count} people", people)
+    } else {
+        tr_n_grouped("{count} friend's activity", "{count} friends' activity", people)
+    };
     let went = tr_n_grouped("{count} visit", "{count} visits", visits);
     let what = match (people, visits) {
         (0, 0) => tr_n_grouped("{count} record", "{count} records", rows),
@@ -82,8 +87,8 @@ pub fn whose(app: &str, name: Option<&str>) -> String {
     }
 }
 
-pub fn came_in(i: &Imported) -> String {
-    held(i.people, i.visits, i.rows, i.first_at, i.last_at)
+pub fn came_in(tool: Tool, i: &Imported) -> String {
+    held(tool, i.people, i.visits, i.rows, i.first_at, i.last_at)
 }
 
 /// Why nothing of a file is imported.
@@ -115,23 +120,25 @@ pub fn stopped(why: Why) -> String {
     }
 }
 
+/// How far an import is: rows written, of all.
+pub fn importing(done: u64, total: u64) -> String {
+    if total == 0 || done == total {
+        return tr("Waiting for the import before it…").into();
+    }
+    tr!("Importing… {percent}% · {done} of {total} records", percent = done * 100 / total, done = orbiters_i18n::grouped(done), total = orbiters_i18n::grouped(total))
+}
+
 /// What the card says under its title.
-pub fn line(state: &CardState) -> String {
+pub fn line(tool: Tool, state: &CardState) -> String {
     match state {
         CardState::Offer { preview, room, needed } => {
             if !room {
                 return tr!("Needs {size} free on this drive", size = bytes_said(*needed));
             }
-            held(preview.people, preview.visits, preview.rows, preview.first_at, preview.last_at)
+            held(tool, preview.people, preview.visits, preview.rows, preview.first_at, preview.last_at)
         }
-        CardState::Importing { done, total } if *total == 0 || done == total => tr("Waiting for the import before it…").to_string(),
-        CardState::Importing { done, total } => tr!(
-            "Importing… {percent}% · {done} of {total} records",
-            percent = done * 100 / total,
-            done = orbiters_i18n::grouped(*done),
-            total = orbiters_i18n::grouped(*total)
-        ),
-        CardState::Done { imported } => tr!("Imported {what}", what = came_in(imported)),
+        CardState::Importing { done, total } => importing(*done, *total),
+        CardState::Done { imported } => tr!("Imported {what}", what = came_in(tool, imported)),
         CardState::Failed { why } => stopped(*why),
     }
 }
@@ -179,7 +186,7 @@ fn card(ui: &mut Ui, cx: &mut Cx, index: usize, app: &str, c: &Card) {
     let room = x - chip.right() - 12.0;
     let head = Txt::new(title(app, &c.state), 14.0).weight(weight::SEMIBOLD);
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y - 9.0), Align2::LEFT_CENTER, &head, room);
-    widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line(&c.state), 12.0).color(theme::fg_3()), room);
+    widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line(c.tool, &c.state), 12.0).color(theme::fg_3()), room);
     if let CardState::Importing { done, total } = c.state {
         // A thin bar along the bottom, inside the card's corners.
         let track = Rect::from_min_max(pos2(chip.right() + 12.0, rect.bottom() - 9.0), pos2(rect.right() - 16.0, rect.bottom() - 6.0));

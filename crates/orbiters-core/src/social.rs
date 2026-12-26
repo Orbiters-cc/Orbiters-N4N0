@@ -6,9 +6,15 @@
 //! The device link shares places, boops, alerts and video sightings for the same account.
 //! Invite bodies, chat messages and pending requests stay local.
 
+#[cfg(test)]
+mod as_before;
+mod journal;
 pub mod shared;
 
+pub use journal::{Writing, Written};
+
 use crate::launcher::{InviteKind, LauncherState, Place, Whereabouts};
+use journal::{Change, Unwritten};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -120,9 +126,32 @@ pub struct Visit {
     pub seen: Seen,
 }
 
-/// What this computer keeps for one VRChat account.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What this computer keeps for one VRChat account: read as [`Kept`], changed only by its own methods, which note each change
+/// for the journal ([`journal`]).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Log {
+    kept: Kept,
+    #[serde(skip)]
+    unwritten: Unwritten,
+}
+
+impl std::ops::Deref for Log {
+    type Target = Kept;
+    fn deref(&self) -> &Kept {
+        &self.kept
+    }
+}
+
+impl PartialEq for Log {
+    fn eq(&self, other: &Self) -> bool {
+        self.kept == other.kept
+    }
+}
+
+/// What a [`Log`] holds, as its file has it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
     /// The VRChat account (`usr_…`) it is for.
     pub account: String,
     /// Each person's conversation, oldest first.
@@ -150,11 +179,107 @@ pub struct Log {
 
 impl Log {
     pub fn new(account: &str) -> Self {
-        Self { account: account.into(), ..Default::default() }
+        Self { kept: Kept { account: account.into(), ..Default::default() }, unwritten: Default::default() }
     }
 
     /// Adds `entry` to `person`'s conversation, once (by its id); false when it was there.
     pub fn add(&mut self, person: &str, entry: Entry) -> bool {
+        let added = self.kept.add(person, &entry);
+        if added {
+            self.unwritten.note(Change::Entry(person.into(), entry));
+            self.trim();
+        }
+        added
+    }
+
+    /// Keep nearby sightings together until a different instance or a long gap.
+    pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
+        self.merge_visit(person, visit)
+    }
+
+    pub fn merge_visit(&mut self, person: &str, visit: Visit) -> bool {
+        let changed = self.kept.merge_visit(person, &visit);
+        if changed {
+            self.unwritten.note(Change::Visit(person.into(), visit));
+            self.trim();
+        }
+        changed
+    }
+
+    /// Sort the entire incoming batch before grouping. An intervening place
+    /// later in the batch can distinguish a return already seen locally.
+    pub fn merge_visits(&mut self, person: &str, incoming: Vec<Visit>) -> bool {
+        let changed = self.kept.merge_visits(person, incoming.clone());
+        if changed {
+            self.unwritten.note(Change::Visits(person.into(), incoming));
+            self.trim();
+        }
+        changed
+    }
+
+    /// Notes that `person` was in the room while `video` played: false when it is the same showing already kept.
+    pub fn watched(&mut self, person: &str, video: SeenVideo) -> bool {
+        let added = self.kept.watched(person, &video);
+        if added {
+            self.unwritten.note(Change::Video(person.into(), video));
+        }
+        added
+    }
+
+    /// Keeps `person`'s name: false when it was this one.
+    pub fn name(&mut self, person: &str, name: &str) -> bool {
+        if self.names.get(person).is_some_and(|n| n == name) {
+            return false;
+        }
+        self.kept.names.insert(person.into(), name.into());
+        self.unwritten.note(Change::Name(person.into(), name.into()));
+        true
+    }
+
+    /// Lets go of the requests that no longer wait for an answer, by `waits` (the person, when it was sent): false when all do.
+    pub fn settle_requests(&mut self, waits: impl Fn(&str, i64) -> bool) -> bool {
+        let settled: Vec<String> = self.requested.iter().filter(|(p, at)| !waits(p, **at)).map(|(p, _)| p.clone()).collect();
+        if settled.is_empty() {
+            return false;
+        }
+        settled.iter().for_each(|p| _ = self.kept.requested.remove(p));
+        self.unwritten.note(Change::Settled(settled));
+        true
+    }
+
+    /// Mutes `person`'s Orbiters messages, or takes that back: false when it was so.
+    pub fn mute(&mut self, person: &str, on: bool) -> bool {
+        let changed = self.kept.mute(person, on);
+        if changed {
+            self.unwritten.note(Change::Muted(person.into(), on));
+        }
+        changed
+    }
+
+    /// Marks `person`'s conversation as seen up to its newest entry: false when nothing changed.
+    pub fn mark_read(&mut self, person: &str) -> bool {
+        let Some(newest) = self.entries.get(person).and_then(|l| l.last()).map(|e| e.at) else { return false };
+        if self.read.get(person).is_some_and(|&at| at >= newest) {
+            return false;
+        }
+        self.kept.read.insert(person.to_string(), newest);
+        self.unwritten.note(Change::Read(person.into(), newest));
+        true
+    }
+
+    /// Keeps [`PEOPLE_KEPT`] people: those whose newest entry or place is oldest go first.
+    fn trim(&mut self) {
+        let gone = self.kept.too_many();
+        if !gone.is_empty() {
+            self.kept.forget(&gone);
+            self.unwritten.note(Change::Gone(gone));
+        }
+    }
+}
+
+// What changes a log, the same from [`Log`]'s methods and from its journal. Private: only those note what they do.
+impl Kept {
+    fn add(&mut self, person: &str, entry: &Entry) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) {
             return false;
         }
@@ -175,20 +300,14 @@ impl Log {
             _ => {}
         }
         let at = list.partition_point(|e| e.at <= entry.at);
-        list.insert(at, entry);
+        list.insert(at, entry.clone());
         if list.len() > ENTRIES_KEPT {
             list.drain(..list.len() - ENTRIES_KEPT);
         }
-        self.trim();
         true
     }
 
-    /// Keep nearby sightings together until a different instance or a long gap.
-    pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
-        self.merge_visit(person, visit)
-    }
-
-    pub fn merge_visit(&mut self, person: &str, visit: Visit) -> bool {
+    fn merge_visit(&mut self, person: &str, visit: &Visit) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) {
             return false;
         }
@@ -196,24 +315,21 @@ impl Log {
         let i = list.partition_point(|v| v.at <= visit.at);
         let end = (i + 1).min(list.len());
         for prior in &mut list[i.saturating_sub(1)..end] {
-            if same_visit(prior, &visit) {
+            if same_visit(prior, visit) {
                 return combine_visit(prior, visit);
             }
         }
         if i == 0 && list.len() >= PLACES_KEPT {
             return false;
         }
-        list.insert(i, visit);
+        list.insert(i, visit.clone());
         if list.len() > PLACES_KEPT {
             list.remove(0);
         }
-        self.trim();
         true
     }
 
-    /// Sort the entire incoming batch before grouping. An intervening place
-    /// later in the batch can distinguish a return already seen locally.
-    pub fn merge_visits(&mut self, person: &str, incoming: Vec<Visit>) -> bool {
+    fn merge_visits(&mut self, person: &str, incoming: Vec<Visit>) -> bool {
         if incoming.is_empty() || !crate::vrchat_accounts::is_user_id(person) {
             return false;
         }
@@ -224,12 +340,10 @@ impl Log {
             return false;
         }
         *list = merged;
-        self.trim();
         true
     }
 
-    /// Notes that `person` was in the room while `video` played: false when it is the same showing already kept.
-    pub fn watched(&mut self, person: &str, video: SeenVideo) -> bool {
+    fn watched(&mut self, person: &str, video: &SeenVideo) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) || video.url.is_empty() {
             return false;
         }
@@ -237,7 +351,7 @@ impl Log {
         if list.iter().any(|v| v.url == video.url && v.at.abs_diff(video.at) < SAME_SHOWING as u64) {
             return false;
         }
-        list.push(video);
+        list.push(video.clone());
         list.sort_by_key(|v| v.at);
         if list.len() > VIDEOS_KEPT {
             list.drain(..list.len() - VIDEOS_KEPT);
@@ -257,14 +371,12 @@ impl Log {
             .collect()
     }
 
-    /// Marks `person`'s conversation as seen up to its newest entry: false when nothing changed.
-    pub fn mark_read(&mut self, person: &str) -> bool {
-        let Some(newest) = self.entries.get(person).and_then(|l| l.last()).map(|e| e.at) else { return false };
-        if self.read.get(person).is_some_and(|&at| at >= newest) {
-            return false;
+    fn mute(&mut self, person: &str, on: bool) -> bool {
+        if on {
+            self.muted.insert(person.into())
+        } else {
+            self.muted.remove(person)
         }
-        self.read.insert(person.to_string(), newest);
-        true
     }
 
     /// The people of the log by the time of their newest entry, newest first.
@@ -274,11 +386,11 @@ impl Log {
         out
     }
 
-    /// Keeps [`PEOPLE_KEPT`] people: those whose newest entry or place is oldest go first.
-    fn trim(&mut self) {
+    /// The people past [`PEOPLE_KEPT`]: those whose newest entry or place is oldest.
+    fn too_many(&self) -> Vec<String> {
         let people = self.entries.len().max(self.places.len());
         if people <= PEOPLE_KEPT {
-            return;
+            return Vec::new();
         }
         let mut last: BTreeMap<&str, i64> = BTreeMap::new();
         for (p, e) in &self.entries {
@@ -289,16 +401,50 @@ impl Log {
             let slot = last.entry(p).or_insert(at);
             *slot = (*slot).max(at);
         }
-        let mut order: Vec<(String, i64)> = last.into_iter().map(|(p, at)| (p.to_string(), at)).collect();
+        let mut order: Vec<(&str, i64)> = last.into_iter().collect();
         order.sort_by_key(|(_, at)| *at);
         let extra = order.len().saturating_sub(PEOPLE_KEPT);
-        for (p, _) in order.into_iter().take(extra) {
-            self.entries.remove(&p);
-            self.places.remove(&p);
-            self.names.remove(&p);
-            self.videos.remove(&p);
-            self.read.remove(&p);
+        order.into_iter().take(extra).map(|(p, _)| p.to_string()).collect()
+    }
+
+    fn forget(&mut self, people: &[String]) {
+        for p in people {
+            self.entries.remove(p);
+            self.places.remove(p);
+            self.names.remove(p);
+            self.videos.remove(p);
+            self.read.remove(p);
         }
+    }
+
+    /// Merges what older builds kept twice: false when there was nothing to.
+    fn tidy(&mut self) -> bool {
+        let mut changed = false;
+        for list in self.places.values_mut() {
+            // As `history` leaves a list: in its order, no two neighbours one visit, not too many.
+            let key = |v: &Visit| (v.at, v.place.world_id.clone(), v.place.instance_id.clone());
+            if list.len() <= PLACES_KEPT && list.windows(2).all(|w| (w[0].at < w[1].at || key(&w[0]) <= key(&w[1])) && !same_visit(&w[0], &w[1])) {
+                continue;
+            }
+            *list = history(&[], std::mem::take(list), PLACES_KEPT);
+            list.reverse();
+            changed = true;
+        }
+        for list in self.entries.values_mut() {
+            let mut alerts = BTreeMap::<String, i64>::new();
+            let before = list.len();
+            list.retain(|entry| {
+                if let Kind::Alert { text } = &entry.kind {
+                    if alerts.get(text).is_some_and(|at| at.abs_diff(entry.at) <= ALERT_WINDOW) {
+                        return false;
+                    }
+                    alerts.insert(text.clone(), entry.at);
+                }
+                true
+            });
+            changed |= list.len() != before;
+        }
+        changed
     }
 }
 
@@ -353,12 +499,12 @@ pub(crate) fn same_visit(a: &Visit, b: &Visit) -> bool {
     a.at.abs_diff(b.at) <= 4 * 3600 && same_instance(&a.place, &b.place)
 }
 
-pub(crate) fn combine_visit(kept: &mut Visit, v: Visit) -> bool {
+pub(crate) fn combine_visit(kept: &mut Visit, v: &Visit) -> bool {
     let changed = v.at < kept.at || (v.together && !kept.together) || (kept.place.world_name.is_empty() && !v.place.world_name.is_empty());
     kept.at = kept.at.min(v.at);
     kept.together |= v.together;
     if kept.place.world_name.is_empty() {
-        kept.place.world_name = v.place.world_name;
+        kept.place.world_name.clone_from(&v.place.world_name);
     }
     changed
 }
@@ -372,7 +518,7 @@ pub fn history(own: &[Visit], mut others: Vec<Visit>, most: usize) -> Vec<Visit>
     // earlier timestamp, so each gap is measured between adjacent sightings.
     for v in others.into_iter().rev() {
         if let Some(last) = all.last_mut().filter(|last| same_visit(last, &v)) {
-            combine_visit(last, v);
+            combine_visit(last, &v);
         } else {
             all.push(v);
         }
@@ -579,28 +725,22 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
     dir.join("social").join(format!("{}.json", crate::vrchat_accounts::friend_hash(account)))
 }
 
+/// The file beside [`file`]'s that holds what is newer than it ([`journal`]).
+pub fn journal_file(path: &Path) -> PathBuf {
+    journal::file_of(path)
+}
+
 /// The account's log as kept (a new one when none is, or it cannot be read).
 pub fn load(path: &Path, account: &str) -> Log {
+    let before = journal::stamp(path);
     let Ok(bytes) = std::fs::read(path) else { return Log::new(account) };
-    match serde_json::from_slice::<Log>(&bytes) {
-        Ok(mut log) if log.account == account => {
-            for list in log.places.values_mut() {
-                *list = history(&[], std::mem::take(list), PLACES_KEPT);
-                list.reverse();
-            }
-            for list in log.entries.values_mut() {
-                let mut alerts = BTreeMap::<String, i64>::new();
-                list.retain(|entry| {
-                    if let Kind::Alert { text } = &entry.kind {
-                        if alerts.get(text).is_some_and(|at| at.abs_diff(entry.at) <= ALERT_WINDOW) {
-                            return false;
-                        }
-                        alerts.insert(text.clone(), entry.at);
-                    }
-                    true
-                });
-            }
-            log
+    match serde_json::from_slice::<Kept>(&bytes) {
+        Ok(mut kept) if kept.account == account => {
+            let base = journal::replay(path, before, &bytes, &mut kept);
+            // Merged after the journal, as after the whole file it stands for. The journal's lines were made on what the file
+            // says, not on what was merged: they go on only when nothing was.
+            let tidied = kept.tidy();
+            Log { kept, unwritten: Unwritten::of(base.filter(|_| !tidied)) }
         }
         Ok(_) => Log::new(account),
         Err(_) => {
@@ -610,19 +750,15 @@ pub fn load(path: &Path, account: &str) -> Log {
             if let Err(e) = std::fs::rename(path, &aside) {
                 crate::log_warn!("social: {path} could not be set aside ({e})", path = path.display(), e = e); // i18n: not shown (the log)
             }
+            let _ = std::fs::rename(journal::file_of(path), aside.with_extension("journal"));
             Log::new(account)
         }
     }
 }
 
-/// Keeps the log, whole or not at all (a temporary file put in its place).
+/// Writes the log whole or not at all. The app writes what is new instead ([`Log::writing`]).
 pub fn save(path: &Path, log: &Log) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(log).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, path)
+    journal::write_whole(path, &log.kept).map(drop)
 }
 
 /// A message cut to what VRChat's saved messages hold, its ends trimmed.
@@ -973,9 +1109,9 @@ mod tests {
         let path = crate::paths::test_roots().config.join("device-duplicate-log.json");
         let mut log = Log::new(ME);
         let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
-        log.places.insert(A.to_string(), vec![v(100), v(2000)]);
+        log.kept.places.insert(A.to_string(), vec![v(100), v(2000)]);
         let alert = |id: &str, at| Entry { id: id.into(), at, kind: Kind::Alert { text: "away".into() }, way: Way::In };
-        log.entries.insert(A.to_string(), vec![alert("one", 100), alert("two", 200)]);
+        log.kept.entries.insert(A.to_string(), vec![alert("one", 100), alert("two", 200)]);
         save(&path, &log).unwrap();
         let log = load(&path, ME);
         assert_eq!(log.places[A], [v(100)]);
@@ -1027,7 +1163,7 @@ mod tests {
     fn long_gap_in_an_existing_json_file_survives_reload() {
         let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
         let mut log = Log::new(ME);
-        log.places.insert(A.to_string(), vec![v(1), v(86401)]);
+        log.kept.places.insert(A.to_string(), vec![v(1), v(86401)]);
         let path = crate::paths::test_roots().config.join("device-two-evenings.json");
         save(&path, &log).unwrap();
         assert_eq!(load(&path, ME).places[A], [v(1), v(86401)]);

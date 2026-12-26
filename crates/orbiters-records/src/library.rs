@@ -5,6 +5,7 @@ use orbiters_core::{history_store, social, video_history as video, visited};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 #[derive(Serialize, Deserialize)]
@@ -94,10 +95,7 @@ impl Delta {
                 continue;
             }
             changed |= match a {
-                Activity::Name(name) if !log.names.contains_key(id) => {
-                    log.names.insert(id.clone(), name.clone());
-                    true
-                }
+                Activity::Name(name) if !log.names.contains_key(id) => log.name(id, name),
                 Activity::Place(v) => {
                     let mut v = v.clone();
                     v.place.world_picture.clear();
@@ -152,7 +150,13 @@ pub(crate) fn read(db: &Connection, after: i64) -> Result<Delta> {
     Ok(out)
 }
 
-type Stamp = (String, bool, [Option<SystemTime>; 3]);
+type Stamp = (String, bool, [Option<(SystemTime, u64)>; 4]);
+
+/// The files read here, each with its time and size. The social log's journal counts too: between two whole writes only it changes.
+pub(crate) fn stamps(files: &[PathBuf; 4]) -> [Option<(SystemTime, u64)>; 4] {
+    files.each_ref().map(|p| p.metadata().and_then(|m| Ok((m.modified()?, m.len()))).ok())
+}
+
 #[derive(Default)]
 pub struct Watcher {
     previous: Option<Stamp>,
@@ -189,14 +193,15 @@ impl Watcher {
         self.pending = Some(rx);
         let _ = std::thread::Builder::new().name("library-history".into()).spawn(move || {
             let work = || -> Result<()> {
-                let files = [visited::history_file(), video::history_file(), social::file(&account)];
-                let stamp = (account.clone(), single, files.each_ref().map(|p| p.metadata().and_then(|m| m.modified()).ok()));
+                let log = social::file(&account);
+                let files = [visited::history_file(), video::history_file(), social::journal_file(&log), log];
+                let stamp = (account.clone(), single, stamps(&files));
                 let mut db = history_store::open_account(&account)?;
                 super::store::setup(&mut db)?;
                 if Some(&stamp) != previous.as_ref() {
                     let worlds = if single { visited::History::load(&files[0]) } else { Default::default() };
                     let videos = if single { video::History::load(&files[1]) } else { Default::default() };
-                    let friends = social::load(&files[2], &account);
+                    let friends = social::load(&files[3], &account);
                     publish(&mut db, &worlds, &videos, Some(&friends))?;
                 }
                 let _ = tx.send((stamp, read(&db, after)?));

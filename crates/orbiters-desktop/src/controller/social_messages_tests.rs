@@ -107,6 +107,7 @@ fn write(ctl: &Shared, to: &str, text: &str) {
 fn forget_logs(ids: &[String]) {
     for id in ids {
         let _ = std::fs::remove_file(orbiters_core::social::file(id));
+        let _ = std::fs::remove_file(orbiters_core::social::journal_file(&orbiters_core::social::file(id)));
     }
 }
 

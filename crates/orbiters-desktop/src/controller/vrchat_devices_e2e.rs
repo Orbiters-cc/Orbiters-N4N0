@@ -2677,7 +2677,7 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3", "/social/history-"] {
         assert!(kept.iter().any(|f| f.replace('\\', "/").contains(place)), "{place} in {kept:?}");
     }
-    assert!(kept.iter().any(|f| f.contains("social") && f.ends_with(".json")), "where friends were, in {kept:?}");
+    assert!(kept.iter().any(|f| f.contains("social") && (f.ends_with(".json") || f.ends_with(".journal"))), "where friends were, in {kept:?}");
     store::forget(&store::root(), Some(VRCHAT));
     for f in files_marked(&root) {
         let _ = std::fs::remove_file(root.join(f));

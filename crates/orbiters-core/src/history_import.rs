@@ -659,7 +659,7 @@ pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str
         };
         let v = social::Visit { at, place, together, seen };
         if let Some(last) = out.last_mut().filter(|last| social::same_visit(last, &v)) {
-            social::combine_visit(last, v);
+            social::combine_visit(last, &v);
         } else if out.len() == most {
             break;
         } else {

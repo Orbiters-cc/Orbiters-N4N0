@@ -878,12 +878,10 @@ pub fn observe_with(
 ) -> (bool, bool) {
     let mut entries = false;
     let mut places = false;
-    let pending = log.requested.len();
     let room = &s.vrchat.world;
     // A different local VRChat profile can be in a room with that friend.
     let here = s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(&log.account);
-    log.requested.retain(|person, at| now.saturating_sub(*at) < social::REQUEST_REMINDER_SECS && !(here && room.players.contains_key(person)));
-    entries |= pending != log.requested.len();
+    entries |= log.settle_requests(|person, at| now.saturating_sub(at) < social::REQUEST_REMINDER_SECS && !(here && room.players.contains_key(person)));
     for (person, entry) in social::received(&s.launcher) {
         let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at, entry.kind.clone()));
         let added = log.add(&person, entry);
@@ -913,9 +911,8 @@ pub fn observe_with(
                 if let Some(video) = &playing {
                     places |= log.watched(&person, video.clone());
                 }
-                if s.launcher.friend(&person).is_none() && log.names.get(&person) != Some(&shown) {
-                    log.names.insert(person, shown);
-                    entries = true;
+                if s.launcher.friend(&person).is_none() {
+                    entries |= log.name(&person, &shown);
                 }
             }
         }
@@ -978,7 +975,8 @@ impl Controller {
                 rt.written = Some(Instant::now());
                 rt.rev += 1;
             }
-            (entries.then(|| rt.log.clone()).flatten(), write)
+            // What the pages show is made here, not from a copy of the whole log.
+            (rt.log.as_ref().filter(|_| entries).map(|log| status_of(log, None)), write)
         };
         if write {
             let _ = self.social_commit(&account);
@@ -999,12 +997,12 @@ impl Controller {
             }
         }
         let first = published.social.account.as_deref() != Some(account.as_str());
-        let shown = if entries.is_some() { entries } else if first { self.social.locked().log.clone() } else { None };
-        if let Some(log) = shown {
+        let shown = entries.or_else(|| if first { self.social.locked().log.as_ref().map(|log| status_of(log, None)) } else { None });
+        if let Some(mut shown) = shown {
             self.update(|s| {
                 // A history asked for another account's list goes with it.
-                let history = s.social.history.clone().filter(|_| s.social.account.as_deref() == Some(log.account.as_str()));
-                s.social.set(keep_reports(status_of(&log, history), &s.social));
+                shown.history = s.social.history.clone().filter(|_| s.social.account == shown.account);
+                s.social.set(keep_reports(shown, &s.social));
             });
         }
     }
@@ -1035,31 +1033,31 @@ impl Controller {
         }
     }
 
-    /// Writes the log of `account` held now when it has changes not on disk yet: under [`DISK`], the newest state at that
-    /// moment. `Ok`: everything held of it is on disk (or another account's log is held now, which was read from disk).
+    /// Writes what the log of `account` held now has and the disk has not: under [`DISK`], the newest state at that moment. Mostly
+    /// a line for each change; now and then the whole log (`orbiters_core::social`, its journal). `Ok`: everything held of it is
+    /// on disk (or another account's log is held now, which was read from disk).
     pub(super) fn social_commit(&self, account: &str) -> Result<(), ()> {
         let _disk = DISK.locked();
-        let (log, rev) = {
-            let rt = self.social.locked();
-            match rt.log.as_ref() {
-                Some(log) if log.account == account && rt.rev > rt.saved => (log.clone(), rt.rev),
+        let path = social::file(account);
+        let (writing, rev) = {
+            let mut rt = self.social.locked();
+            let (rev, saved) = (rt.rev, rt.saved);
+            match rt.log.as_mut() {
+                Some(log) if log.account == account && rev > saved => (log.writing(&path), rev),
                 _ => return Ok(()),
             }
         };
-        let path = social::file(account);
-        match social::save(&path, &log) {
-            Ok(()) => {
-                let mut rt = self.social.locked();
-                if rt.log.as_ref().is_some_and(|l| l.account == account) {
+        let (result, written) = writing.write(&path);
+        {
+            let mut rt = self.social.locked();
+            if let Some(log) = rt.log.as_mut().filter(|l| l.account == account) {
+                log.written(written);
+                if result.is_ok() {
                     rt.saved = rt.saved.max(rev);
                 }
-                Ok(())
-            }
-            Err(e) => {
-                orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e); // i18n: not shown (the log)
-                Err(())
             }
         }
+        result.map_err(|e| orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e)) // i18n: not shown (the log)
     }
 
     /// Something the person sent that VRChat took (a boop, an invite, an invite request), written in that friend's
@@ -1068,21 +1066,21 @@ impl Controller {
         let path = social::file(account);
         let sent_kind = kind.clone();
         let at = now();
-        let log = {
+        let (mut shown, name) = {
             let mut rt = self.social.locked();
             let log = hold(&mut rt, &path, account);
             let id = format!("out-{}-{}", super::unix_ms(), log.entries.get(to).map_or(0, Vec::len));
             if !log.add(to, Entry { id, at, way: Way::Out, kind }) {
                 return;
             }
-            let log = log.clone();
+            let shown = (status_of(log, None), log.names.get(to).cloned());
             rt.rev += 1;
-            log
+            shown
         };
         let _ = self.social_commit(account);
         self.update(|s| {
-            let history = s.social.history.clone();
-            s.social.set(keep_reports(status_of(&log, history), &s.social));
+            shown.history = s.social.history.clone();
+            s.social.set(keep_reports(shown, &s.social));
         });
         // Round 8 + batch 1222 item 3: a request or an invite sent answers with its sound and notification card (a boop sent does not).
         let name = self
@@ -1090,7 +1088,7 @@ impl Controller {
             .launcher
             .friend(to)
             .map(|f| f.name.clone())
-            .or_else(|| log.names.get(to).cloned())
+            .or(name)
             .unwrap_or_default();
         if let Some((cue, notice)) = super::notify_sounds::notice_of_social(to, &name, &sent_kind, Way::Out) {
             self.notify_sound_with(cue, None, notice);
@@ -1114,13 +1112,13 @@ impl Controller {
         if !changed {
             return Ok(false);
         }
-        let Some(log) = self.social.locked().log.clone().filter(|l| l.account == account) else { return Ok(true) };
+        let Some(mut shown) = self.social.locked().log.as_ref().filter(|l| l.account == account).map(|log| status_of(log, None)) else { return Ok(true) };
         self.update(|s| {
             if s.social.account.as_deref().is_some_and(|a| a != account) {
                 return;
             }
-            let history = s.social.history.clone();
-            s.social.set(keep_reports(status_of(&log, history), &s.social));
+            shown.history = s.social.history.clone();
+            s.social.set(keep_reports(shown, &s.social));
         });
         Ok(true)
     }
@@ -1670,17 +1668,21 @@ mod tests {
         });
         assert_eq!(social::load(&path, &account).entries[A].len(), 80, "every entry of both writers is on disk");
 
-        // The disk refuses (the temporary file cannot be made).
-        let tmp = path.with_extension("json.tmp");
+        // The disk refuses (neither the journal nor the temporary file can be made).
+        let (tmp, journal) = (path.with_extension("json.tmp"), social::journal_file(&path));
+        let _ = std::fs::remove_file(&journal);
         std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(&journal).unwrap();
         let late = message("orb-late".into(), 900);
         assert!(ctl.social_edit(&account, |log| log.add(A, late.clone())).is_err(), "not written: not kept (not acknowledged)");
         assert!(ctl.social_edit(&account, |log| log.add(A, late.clone())).is_err(), "delivered again, already held: still not kept");
         std::fs::remove_dir(&tmp).unwrap();
+        std::fs::remove_dir(&journal).unwrap();
         assert_eq!(ctl.social_edit(&account, |log| log.add(A, late.clone())), Ok(false), "delivered again: written now, then kept");
         // A restart reads it.
         assert!(social::load(&path, &account).entries[A].iter().any(|e| e.id == "orb-late"));
         assert_eq!(social::load(&path, &account).entries[A].len(), 81);
+        let _ = std::fs::remove_file(&journal);
         let _ = std::fs::remove_file(&path);
     }
 

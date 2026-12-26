@@ -35,6 +35,69 @@ fn players_are_remapped_and_deletes_survive_disconnect() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Both copies of a visit begin at the same second, which is one row: the shorter one counts on both computers, whichever tells first, with its meetings
+/// and videos and without those of the hour the longer one goes on.
+#[test]
+fn of_two_copies_that_begin_together_the_shorter_counts_on_both() -> anyhow::Result<()> {
+    use orbiters_core::history_store::{Reader, Source};
+    use orbiters_core::{group_explore, history_import};
+    const T: i64 = 1_790_000_000;
+    let (me, ann, ben) = ("usr_00000000-0000-4000-8000-0000000000aa", "usr_00000000-0000-4000-8000-0000000000bb", "usr_00000000-0000-4000-8000-0000000000cc");
+    let world = "wrld_00000000-0000-4000-8000-000000000001";
+    let dir = std::env::temp_dir().join(format!("device-same-second-{}", std::process::id()));
+    // VRCTimeline's rows of one visit, as an import writes them. Another tool's of the same second go by the rule of all others.
+    let visit = |db: &Connection, secs: i64, people: &[(&str, i64, i64)], video: i64| -> anyhow::Result<()> {
+        db.execute_batch(&format!("INSERT INTO stays VALUES ({T}, '{world}', 8, {secs}, 'One', '1'), ({T}, '{world}', 1, {secs}, 'One', '1'); INSERT INTO watched VALUES ({T} + {video}, 'https://example.com/{video}', 8, '', 'One'); INSERT INTO observed VALUES (8, 1, {T}, {T} + {secs})"))?;
+        for (who, from, secs) in people.iter().copied().chain([(me, 0, secs)]) {
+            let u = history_store::user_idx(db, who)?;
+            db.execute_batch(&format!("INSERT INTO sessions VALUES ({u}, 8, {T} + {from}, {T} + {from} + {secs})"))?;
+            if who != me {
+                db.execute_batch(&format!("INSERT INTO met VALUES ({u}, {T} + {from}, 8, {secs}, ''); INSERT INTO places VALUES ({u}, {T} + {from}, 1, '{world}:1', 8, 'One')"))?;
+            }
+        }
+        Ok(())
+    };
+    for a_first in [true, false] {
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = |name: &str| -> anyhow::Result<(std::path::PathBuf, history_store::Store)> {
+            std::fs::create_dir_all(dir.join(name))?;
+            let path = dir.join(name).join("history.sqlite3");
+            let mut db = history_store::open(&path)?;
+            setup(&mut db)?;
+            Ok((path, db))
+        };
+        let ((at_a, mut a), (at_b, mut b)) = (open("a")?, open("b")?);
+        // As text "900" is more than "3600", and "3600" more than "1800".
+        for (long, short) in [(3600, 1800), (3600, 900)] {
+            for db in [&a, &b] {
+                db.execute_batch("DELETE FROM stays; DELETE FROM met; DELETE FROM places; DELETE FROM sessions; DELETE FROM observed; DELETE FROM watched; DELETE FROM device_changes")?;
+            }
+            visit(&a, long, &[(ann, 60, long - 60), (ben, 3000, 600)], 3100)?;
+            visit(&b, short, &[(ann, 60, 600)], 120)?;
+            for a_tells in [a_first, !a_first, a_first] {
+                if a_tells { pull_all(&a, &mut b, "a")? } else { pull_all(&b, &mut a, "b")? }
+            }
+            let text = |n: i64| if n.to_string() > "3600".to_string() { n } else { 3600 };
+            for (path, db) in [(&at_a, &a), (&at_b, &b)] {
+                assert_eq!(db.query_row("SELECT group_concat(seconds) FROM (SELECT seconds FROM stays ORDER BY source)", [], |r| r.get::<_, String>(0))?, format!("{},{short}", text(short)));
+                let shown = history_import::timeline(db);
+                assert_eq!(shown.videos.iter().map(|v| v.first as i64 - T).collect::<Vec<_>>(), [120]);
+                let mut together: Vec<(String, i64)> = group_explore::read_history(db).0.into_iter().collect();
+                together.retain(|t| t.1 > 0);
+                assert_eq!(together, [(ann.to_string(), 600)]);
+                assert!(history_import::places(db, Source::Timeline, ben, 9).is_empty());
+                let mut reader = Reader::open(path, me).unwrap();
+                let mut times = |who| -> anyhow::Result<_> { Ok(reader.raw(who, T + 90_000)?.friend_sessions.iter().map(|i| (i.start - T, i.end - T)).collect::<Vec<_>>()) };
+                assert_eq!((times(ann)?, times(ben)?), (vec![(60, 660)], vec![]));
+                let raw = reader.raw(ann, T + 90_000)?;
+                assert_eq!([raw.owner_sessions, raw.owner_observed].map(|v| v.iter().map(|i| i.end - T).collect::<Vec<_>>()), [[short], [short]]);
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn json_histories_keep_local_progress_and_merge_one_play_once() -> anyhow::Result<()> {
     use orbiters_core::{video_history, visited};
@@ -865,4 +928,103 @@ fn a_computer_with_no_vrchat_account_says_so_to_the_other_and_notes_no_fault() {
         assert_eq!(b.block_on(|l| l.call(id(51), HISTORY, &body)).unwrap(), Reply::Failed("account".into()));
     }
     assert_eq!(SERVE_FAULTS.load(Ordering::SeqCst), faults, "no fault noted");
+}
+
+/// Batch 1236: a computer imports one copy of a tool's file and another a later one before they meet; whichever tells the other first, both end with the same
+/// and count the visit that is in both once, the shorter. A third import on one of them takes the place of both, and what is taken out there stays
+/// out on both.
+#[test]
+fn two_imports_of_one_tool_a_third_and_the_removal_end_the_same_on_both() -> anyhow::Result<()> {
+    use orbiters_core::{foreign, history_import};
+    use std::sync::atomic::AtomicBool;
+    const ME: &str = "usr_00000000-0000-4000-8000-0000000000aa";
+    const ANN: &str = "usr_00000000-0000-4000-8000-0000000000bb";
+    const AT: i64 = 1_790_000_000;
+    let stop = AtomicBool::new(false);
+    let dir = std::env::temp_dir().join(format!("device-imports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // VRC PhotoN's own tables; each visit: when, how long, how long Ann was there.
+    let file = |name: &str, visits: &[(i64, i64, i64)]| -> anyhow::Result<std::path::PathBuf> {
+        let path = dir.join(name);
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE worlds (id INTEGER PRIMARY KEY AUTOINCREMENT, world_id TEXT NOT NULL UNIQUE, name TEXT, name_source TEXT, alias TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
+             CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, log_file TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, world_id INTEGER NOT NULL REFERENCES worlds(id), instance_id TEXT);
+             CREATE TABLE session_players (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, user_id TEXT NOT NULL, display_name TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, UNIQUE(session_id, user_id));
+             INSERT INTO worlds VALUES (1, 'wrld_00000000-0000-4000-8000-000000000001', 'One', NULL, NULL, '', '');",
+        )?;
+        for (i, (at, secs, ann)) in visits.iter().enumerate() {
+            let id = i as i64 + 1;
+            db.execute("INSERT INTO sessions VALUES (?1, 'a', ?2, ?3, 1, '1')", [id, *at, at + secs])?;
+            for (who, name, secs) in [(ME, "Me", secs), (ANN, "Ann", ann)] {
+                db.execute("INSERT INTO session_players (session_id, user_id, display_name, joined_at, left_at) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![id, who, name, at, at + secs])?;
+            }
+        }
+        Ok(path)
+    };
+    // What there is, of every table with a tool's number, by what does not differ between computers.
+    let all = |db: &Connection| -> anyhow::Result<String> {
+        let mut said = String::new();
+        for sql in [
+            "SELECT start_at || ' ' || seconds || ' ' || world FROM stays ORDER BY 1",
+            "SELECT u.vrc_id || ' ' || start_at || ' ' || seconds FROM met JOIN users u ON u.id = user_idx ORDER BY 1",
+            "SELECT u.vrc_id || ' ' || at || ' ' || location FROM places JOIN users u ON u.id = user_idx ORDER BY 1",
+            "SELECT u.vrc_id || ' ' || start_at || ' ' || end_at FROM sessions JOIN users u ON u.id = user_idx ORDER BY 1",
+            "SELECT kind || ' ' || start_at || ' ' || end_at FROM observed ORDER BY 1",
+        ] {
+            let mut q = db.prepare(sql)?;
+            let rows = q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            said += &format!("{rows:#?}");
+        }
+        Ok(said)
+    };
+    let shown = |db: &Connection| history_import::timeline(db).stays.iter().map(|s| (s.start - AT, s.seconds)).collect::<Vec<_>>();
+    for a_first in [true, false] {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let open = |name: &str| -> anyhow::Result<history_store::Store> {
+            std::fs::create_dir_all(dir.join(name))?;
+            let mut db = history_store::open(&dir.join(name).join("history.sqlite3"))?;
+            setup(&mut db)?;
+            Ok(db)
+        };
+        let (mut a, mut b) = (open("a")?, open("b")?);
+        // The numbers of people differ from a computer to the other.
+        b.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_else')")?;
+        let import = |db: &Connection, path: &std::path::Path| {
+            let held = foreign::take(db, ME, path, None, AT + 900_000, &stop).unwrap();
+            foreign::import(db, ME, &held, true, false, AT + 900_000, &stop, &mut |_, _| {}).unwrap();
+        };
+        let meet = |a: &mut Connection, b: &mut Connection| -> anyhow::Result<()> {
+            for a_tells in [a_first, !a_first, a_first] {
+                if a_tells { pull_all(a, b, "a")? } else { pull_all(b, a, "b")? }
+            }
+            Ok(())
+        };
+        import(&a, &file("first", &[(AT, 3600, 600), (AT + 10_000, 60, 60)])?);
+        import(&b, &file("second", &[(AT + 5, 1800, 300), (AT + 20_000, 60, 60)])?);
+        meet(&mut a, &mut b)?;
+        assert_eq!(all(&a)?, all(&b)?);
+        for db in [&a, &b] {
+            assert_eq!(shown(db), [(5, Some(1800)), (10_000, Some(60)), (20_000, Some(60))], "the shorter one, and what only one of them had");
+            assert_eq!(foreign::came_from(db, ME, history_store::Source::PhotoN).visits, 4);
+        }
+        // A third copy, on one of them, takes the place of both.
+        import(&b, &file("third", &[(AT + 2, 2400, 900)])?);
+        meet(&mut a, &mut b)?;
+        assert_eq!(all(&a)?, all(&b)?);
+        assert_eq!(a.query_row("SELECT group_concat(start_at - 1790000000) FROM (SELECT start_at FROM stays ORDER BY 1)", [], |r| r.get::<_, String>(0))?, "2,10000,20000");
+        // Another recorder's visit of the same time is nobody's to take out with it.
+        a.execute_batch("INSERT INTO stays VALUES (1790000002, 'wrld_x', 1, 30, 'X', '1')")?;
+        foreign::remove(&a, history_store::Source::PhotoN).unwrap();
+        meet(&mut a, &mut b)?;
+        meet(&mut a, &mut b)?;
+        for db in [&a, &b] {
+            assert!(!foreign::came_from(db, ME, history_store::Source::PhotoN).any, "it came back");
+            assert_eq!(db.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 1);
+        }
+        assert_eq!(all(&a)?, all(&b)?);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }

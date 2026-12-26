@@ -62,9 +62,9 @@ pub trait Room: Send + Sync {
     /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
     fn home(&self, me: &str) -> Option<Vec<u8>>;
     /// Something is done for it: said the moment before it goes ([`Outcome::Running`]), so that nothing is done unseen, and by
-    /// the same `line` again once it is known what became of it ([`refused`]: nothing after all). Whether it is written down:
-    /// what is not is not sent.
-    fn did(&self, line: &str, what: What, names: &Names, outcome: &Outcome) -> bool;
+    /// the same `line` again once it is known what became of it ([`refused`]: nothing after all). What is not written
+    /// down is not sent: why it is not ([`Why::Unwritten`], [`Why::Unread`]).
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Outcome) -> std::result::Result<(), Why>;
 }
 
 /// What is done for another computer, as the person is told.
@@ -463,6 +463,7 @@ impl Desk {
         match turn {
             Turn::Refused => return not(Why::NotAllowed),
             Turn::Unwritten => return not(Why::Unwritten),
+            Turn::Unread => return not(Why::Unread),
             Turn::Enough => return not(Why::Enough),
             Turn::Before(Outcome::Done { status, body }) => return Out::Answer(status, Arc::new(body.into_bytes())),
             Turn::Before(outcome) => return Out::Say(Said::Became { outcome }),
@@ -532,14 +533,15 @@ impl Way<'_> {
     }
 
     /// What is not in the person's list is not done.
-    fn written(&self, yes: bool) -> bool {
-        if !yes {
-            *self.stopped.borrow_mut() = Some(Why::Unwritten);
+    fn written(&self, said: std::result::Result<(), Why>) -> bool {
+        let written = said.is_ok();
+        if let Err(why) = said {
+            *self.stopped.borrow_mut() = Some(why);
         }
-        yes
+        written
     }
 
-    fn words(&self, outcome: &Outcome) -> bool {
+    fn words(&self, outcome: &Outcome) -> std::result::Result<(), Why> {
         self.room.did(&format!("{} words", self.line), What::Words, &Names::default(), outcome) // i18n: not shown (a key)
     }
 
@@ -615,7 +617,7 @@ impl Acting {
                 }
             }
         };
-        self.room.did(&self.id, What::Deed(&self.deed), &self.names, &outcome);
+        let _ = self.room.did(&self.id, What::Deed(&self.deed), &self.names, &outcome);
     }
 }
 
@@ -824,14 +826,14 @@ mod tests {
         fn home(&self, me: &str) -> Option<Vec<u8>> {
             (me == ME).then(|| b"the list".to_vec())
         }
-        fn did(&self, line: &str, what: What, _: &Names, outcome: &Outcome) -> bool {
+        fn did(&self, line: &str, what: What, _: &Names, outcome: &Outcome) -> std::result::Result<(), Why> {
             let mut list = self.0.list.locked();
             if refused(outcome) {
                 list.remove(line);
             } else {
                 list.insert(line.into(), (matches!(what, What::Words), outcome.clone()));
             }
-            true
+            Ok(())
         }
     }
     struct Link {
@@ -1090,8 +1092,8 @@ mod tests {
                 rx.recv().unwrap();
                 Some(b"[]".to_vec())
             }
-            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> bool {
-                true
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> std::result::Result<(), Why> {
+                Ok(())
             }
         }
         let (client, _) = signed_in(|_| panic!("nothing is asked of VRChat"));
@@ -1405,8 +1407,8 @@ mod tests {
             fn home(&self, _: &str) -> Option<Vec<u8>> {
                 None
             }
-            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> bool {
-                true
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> std::result::Result<(), Why> {
+                Ok(())
             }
         }
         let (client, seen) = signed_in(|_| json(serde_json::json!({})));

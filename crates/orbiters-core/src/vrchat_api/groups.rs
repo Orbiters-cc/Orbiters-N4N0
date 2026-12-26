@@ -53,6 +53,8 @@ pub enum Failure {
     EnoughThere,
     /// Not done: that computer could not write it down first ([`Error::NotWrittenThere`]).
     NotWrittenThere,
+    /// Not done: that computer cannot read what was done before ([`Error::NotReadThere`]).
+    NotReadThere,
 }
 
 /// What VRChat itself answered when it refused a group call: its words as they are (cleaned as any text of VRChat's), for
@@ -81,6 +83,7 @@ impl Failure {
             Error::NotThrough | Error::OlderThere => Failure::NotThrough,
             Error::EnoughThere => Failure::EnoughThere,
             Error::NotWrittenThere => Failure::NotWrittenThere,
+            Error::NotReadThere => Failure::NotReadThere,
             Error::Disabled | Error::DeadlineExceeded => Failure::Disabled,
             Error::Unauthorized => Failure::SignedOut,
             Error::RateLimited(d) => Failure::RateLimited(d.as_secs().max(1)),

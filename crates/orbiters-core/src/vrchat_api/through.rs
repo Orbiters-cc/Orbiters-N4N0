@@ -220,6 +220,8 @@ pub enum Turn {
     Refused,
     /// It is not done: it could not be written down first.
     Unwritten,
+    /// It is not done: what was done before cannot be read, and it may be among it.
+    Unread,
     /// It is not done: that computer's share of a minute or a day is used up ([`A_MINUTE`], [`A_DAY`]).
     Enough,
 }
@@ -388,7 +390,7 @@ impl Ledger {
     pub fn begin(&mut self, device: &str, id: &str, digest: String, now: i64) -> Turn {
         let Some((number, mark)) = parts_of(id) else { return Turn::Refused };
         if self.unreadable {
-            return Turn::Unwritten;
+            return Turn::Unread;
         }
         // Given by a ledger that is lost: it may have been done.
         if mark != self.mark {
@@ -570,7 +572,7 @@ mod tests {
         assert_eq!(ledger.begin("pc", &one, boop(), start + 8), Turn::Before(Outcome::Unknown), "linked again: what it had asked for is still not new");
         // A file that cannot be read may name what would be done twice: nothing is done.
         std::fs::write(&file, b"damaged").unwrap();
-        assert_eq!(Ledger::open(Some(file.clone())).begin("pc", &nine, boop(), start), Turn::Unwritten);
+        assert_eq!(Ledger::open(Some(file.clone())).begin("pc", &nine, boop(), start), Turn::Unread);
         // Lost altogether, and with it that one of its ids was done: the new one neither does it nor says it never was.
         std::fs::remove_file(&file).unwrap();
         let mut ledger = Ledger::open(Some(file));

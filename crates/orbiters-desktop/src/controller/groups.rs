@@ -554,6 +554,7 @@ pub(crate) fn api_text(f: GroupFailure) -> String {
         GroupFailure::NotThrough => done_there(),
         GroupFailure::EnoughThere => return orbiters_core::vrchat_api::Error::EnoughThere.to_string(),
         GroupFailure::NotWrittenThere => return orbiters_core::vrchat_api::Error::NotWrittenThere.to_string(),
+        GroupFailure::NotReadThere => return orbiters_core::vrchat_api::Error::NotReadThere.to_string(),
         GroupFailure::SignedOut => tr("Sign in to VRChat first."),
         GroupFailure::Disabled => tr("The account changed: nothing was sent."),
     }
@@ -584,6 +585,7 @@ fn failure_name(f: Failure) -> &'static str {
         Failure::Api(GroupFailure::NotThrough) => "VRChat: not through another computer", // i18n: not shown (the log)
         Failure::Api(GroupFailure::EnoughThere) => "VRChat: as much as the other computer does for this one", // i18n: not shown (the log)
         Failure::Api(GroupFailure::NotWrittenThere) => "VRChat: the other computer could not write it down", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotReadThere) => "VRChat: the other computer cannot read what was done", // i18n: not shown (the log)
         Failure::Api(GroupFailure::BadAnswer) => "VRChat: answer not readable", // i18n: not shown (the log)
         Failure::SignedOut => "the session: not signed in, or another account", // i18n: not shown (the log)
         Failure::AccountChanged => "the account changed", // i18n: not shown (the log)
@@ -1604,7 +1606,7 @@ impl Controller {
             Gone::Sent(Err(GroupFailure::Unknown)) => (Outcome::Unknown, State::Unknown, None, None),
             // Ours, before the request went; or VRChat's own "no".
             Gone::Sent(Err(GroupFailure::Disabled)) => (Outcome::Refused(Failure::AccountChanged), State::Refused, Some(By::BeforeSending), None),
-            Gone::Sent(Err(e @ (GroupFailure::RateLimited(_) | GroupFailure::SignedOut | GroupFailure::EnoughThere | GroupFailure::NotWrittenThere))) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::BeforeSending), None),
+            Gone::Sent(Err(e @ (GroupFailure::RateLimited(_) | GroupFailure::SignedOut | GroupFailure::EnoughThere | GroupFailure::NotWrittenThere | GroupFailure::NotReadThere))) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::BeforeSending), None),
             Gone::Sent(Err(e)) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::Answer), None),
         };
         // Kept to put back what moved beside it, as long as something did or may have.

@@ -33,6 +33,7 @@
   "Stop sharing VRChat": "VRChat の共有を停止",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "そのパソコンでは、あなたの VRChat サインインをまだ使えませんでした。自動でもう一度試します。",
   "The N4N0 on the computer that is signed in to VRChat can only show this here. Update it there, or make the change there.": "VRChat にサインインしているパソコンの N4N0 では、ここに表示することしかできません。そのパソコンで N4N0 を更新するか、そちらで変更してください。",
+  "The computer that is signed in to VRChat cannot read its list of what was done, so nothing was sent. Restart N4N0 there. If that does not help, leave My devices on that computer and start again there.": "VRChat にサインインしているパソコンが、実行した操作の一覧を読み取れないため、何も送信しませんでした。そのパソコンで N4N0 を再起動してください。それでも直らない場合は、そのパソコンでマイデバイスから退出し、やり直してください。",
   "The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?": "VRChat にサインインしているパソコンが操作内容を記録できなかったため、何も実行しませんでした。ディスクの空きはありますか？",
   "The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.": "VRChat にサインインしているパソコンがこのパソコンのために行う操作は、1 分に {minute} 回、1 日に {day} 回までです。何も実行していません。あとでもう一度お試しください。",
   "This can only be done on the computer that is signed in to VRChat.": "これは VRChat にサインインしているパソコンでのみ行えます。",

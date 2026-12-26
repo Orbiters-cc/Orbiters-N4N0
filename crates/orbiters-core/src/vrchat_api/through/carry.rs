@@ -119,6 +119,8 @@ pub enum Why {
     Refused(u16, String),
     /// It could not be written down first ([`super::Turn::Unwritten`]).
     Unwritten,
+    /// A list of what was done is there and cannot be read ([`super::Turn::Unread`]).
+    Unread,
     /// As much as is done for one computer in a minute or a day ([`super::A_MINUTE`], [`super::A_DAY`]).
     Enough,
     /// No saved message says it, and none may change for so many minutes.
@@ -246,6 +248,7 @@ impl Through {
             Why::Refused(status, words) => Error::Refused(status, words),
             Why::Photo => Error::Upload,
             Why::Unwritten => Error::NotWrittenThere,
+            Why::Unread => Error::NotReadThere,
             Why::Enough => Error::EnoughThere,
             Why::Words(minutes) => Error::MessagesWait(minutes),
             // Never this computer's "session expired": it has none.

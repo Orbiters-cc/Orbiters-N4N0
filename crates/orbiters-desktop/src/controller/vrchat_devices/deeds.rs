@@ -9,6 +9,7 @@
 use super::*;
 use crate::devices::{DeedKind, ThroughDeed};
 use orbiters_core::groups::label;
+use orbiters_core::vrchat_api::through::carry::Why;
 use orbiters_core::vrchat_api::through::deed::Deed;
 use orbiters_core::vrchat_api::through::desk::{refused, Names, What};
 use orbiters_core::vrchat_api::through::Outcome;
@@ -78,10 +79,13 @@ impl Deeds {
         self.keep();
     }
 
-    /// `deed` is about to go, or came to `outcome` ([`orbiters_core::vrchat_api::through::desk::Room::did`]). Whether it is
-    /// written down: one about to go that is not is no line, and does not go.
-    pub(super) fn told(&mut self, deed: ThroughDeed, outcome: &Outcome) -> bool {
+    /// `deed` is about to go, or came to `outcome` ([`orbiters_core::vrchat_api::through::desk::Room::did`]). One about
+    /// to go that is not written down is no line, and does not go: why it is not.
+    pub(super) fn told(&mut self, deed: ThroughDeed, outcome: &Outcome) -> Result<(), Why> {
         self.look();
+        if !self.read {
+            return Err(Why::Unread);
+        }
         let at = self.list.iter().position(|d| d.line == deed.line);
         match (outcome, at) {
             (Outcome::Running, None) => {
@@ -89,10 +93,10 @@ impl Deeds {
                 self.list.insert(0, deed);
                 if !self.keep() {
                     self.list.retain(|d| d.line != line);
-                    return false;
+                    return Err(Why::Unwritten);
                 }
                 if self.list.iter().filter(|d| d.kind.of_a_group() == group).count() <= KEPT {
-                    return true;
+                    return Ok(());
                 }
                 while self.list.iter().filter(|d| d.kind.of_a_group() == group).count() > KEPT {
                     let Some(oldest) = self.list.iter().rposition(|d| d.kind.of_a_group() == group) else { break };
@@ -103,9 +107,9 @@ impl Deeds {
             (outcome, Some(at)) if refused(outcome) => drop(self.list.remove(at)),
             (_, Some(at)) if (self.list[at].sure, self.list[at].under_way) != (deed.sure, deed.under_way) => (self.list[at].sure, self.list[at].under_way) = (deed.sure, deed.under_way),
             // As it stands; or it never came as far as being sent, or the person left since.
-            _ => return true,
+            _ => return Ok(()),
         }
-        self.keep()
+        self.keep().then_some(()).ok_or(Why::Unwritten)
     }
 
     fn keep(&self) -> bool {
@@ -174,14 +178,20 @@ mod tests {
         let file = dir.join("deeds.bin");
         let deed = |line: &str, kind: DeedKind| ThroughDeed { line: line.into(), device: "Studio".into(), kind, ..Default::default() };
         let done = Outcome::Done { status: 200, body: String::new() };
+        // (What cannot be read is not written over, and not taken for a full disk.)
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, b"damaged").unwrap();
+        assert_eq!(Deeds::of(Some(file.clone())).locked().told(deed("one", DeedKind::Boop), &Outcome::Running), Err(Why::Unread));
+        assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+        std::fs::remove_file(&file).unwrap();
         let one = Deeds::of(Some(file.clone()));
-        one.locked().told(deed("role", DeedKind::RoleGiven), &Outcome::Running);
-        one.locked().told(deed("refused", DeedKind::Boop), &Outcome::Running);
-        one.locked().told(deed("refused", DeedKind::Boop), &Outcome::Done { status: 403, body: String::new() });
+        one.locked().told(deed("role", DeedKind::RoleGiven), &Outcome::Running).unwrap();
+        one.locked().told(deed("refused", DeedKind::Boop), &Outcome::Running).unwrap();
+        one.locked().told(deed("refused", DeedKind::Boop), &Outcome::Done { status: 403, body: String::new() }).unwrap();
         for n in 0..KEPT + 10 {
-            Deeds::of(Some(file.clone())).locked().told(deed(&n.to_string(), DeedKind::Profile), &Outcome::Running);
+            Deeds::of(Some(file.clone())).locked().told(deed(&n.to_string(), DeedKind::Profile), &Outcome::Running).unwrap();
         }
-        one.locked().told(ThroughDeed { sure: true, ..deed("509", DeedKind::Profile) }, &done);
+        one.locked().told(ThroughDeed { sure: true, ..deed("509", DeedKind::Profile) }, &done).unwrap();
         drop(one);
         let bytes = std::fs::read(&file).unwrap_or_default();
         let again = Deeds::of(Some(file.clone()));

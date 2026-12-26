@@ -166,7 +166,7 @@ impl Room for AtDesk {
         self.share.upgrade()?.ctl()?.launcher_home(me)
     }
 
-    fn did(&self, line: &str, what: What, names: &Names, outcome: &Done) -> bool {
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Done) -> Result<(), Why> {
         let ctl = self.ctl.upgrade();
         let wakes = || self.share.upgrade().into_iter().for_each(|share| (share.wake)());
         let friend = |user: &str| ctl.as_ref()?.view().launcher.friends.iter().find(|f| f.id == user).map(|f| f.name.clone());

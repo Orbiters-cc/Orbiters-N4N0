@@ -33,6 +33,7 @@
   "Stop sharing VRChat": "Ne plus partager VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Cet ordinateur-là n’a pas encore pu utiliser ta connexion VRChat. Il va réessayer.",
   "The N4N0 on the computer that is signed in to VRChat can only show this here. Update it there, or make the change there.": "N4N0, sur l’ordinateur connecté à VRChat, peut seulement afficher ceci ici. Mets-le à jour là-bas, ou fais la modification là-bas.",
+  "The computer that is signed in to VRChat cannot read its list of what was done, so nothing was sent. Restart N4N0 there. If that does not help, leave My devices on that computer and start again there.": "L’ordinateur connecté à VRChat ne peut pas lire sa liste de ce qui a été fait, donc rien n’a été envoyé. Redémarre N4N0 là-bas. Si ça ne suffit pas, quitte Mes appareils sur cet ordinateur et repars-y de zéro.",
   "The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?": "L’ordinateur connecté à VRChat n’a pas pu noter ce qu’il devait faire, il n’a donc rien fait. Son disque est-il plein ?",
   "The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.": "L’ordinateur connecté à VRChat fait au plus {minute} actions par minute et {day} par jour pour celui-ci. Rien n’a été fait : réessaie plus tard.",
   "This can only be done on the computer that is signed in to VRChat.": "Cela ne peut se faire que sur l’ordinateur connecté à VRChat.",

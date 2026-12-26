@@ -33,6 +33,7 @@
   "Stop sharing VRChat": "停止共享 VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "那台电脑暂时还无法使用你的 VRChat 登录，会自动重试。",
   "The N4N0 on the computer that is signed in to VRChat can only show this here. Update it there, or make the change there.": "已登录 VRChat 的电脑上的 N4N0 只能在这里显示此内容。请在那台电脑上更新 N4N0，或直接在那里更改。",
+  "The computer that is signed in to VRChat cannot read its list of what was done, so nothing was sent. Restart N4N0 there. If that does not help, leave My devices on that computer and start again there.": "已登录 VRChat 的电脑无法读取它的操作记录，因此什么都没有发送。请在那台电脑上重启 N4N0。如果仍不行，请在那台电脑上退出“我的设备”，然后在那里重新开始。",
   "The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?": "已登录 VRChat 的电脑无法记下要做的事，因此什么都没做。它的磁盘满了吗？",
   "The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.": "已登录 VRChat 的电脑每分钟最多为这台电脑执行 {minute} 次操作，每天最多 {day} 次。这次什么都没做：请稍后再试。",
   "This can only be done on the computer that is signed in to VRChat.": "这只能在已登录 VRChat 的电脑上进行。",

@@ -140,6 +140,8 @@ pub enum Error {
     OlderThere,
     /// That computer could not write down first what it was to do, so it did not do it.
     NotWrittenThere,
+    /// That computer cannot read one of its lists of what was done, so it did not do it.
+    NotReadThere,
     /// That computer has done as much for this one as it does in a minute or a day ([`through::A_MINUTE`], [`through::A_DAY`]).
     EnoughThere,
     /// None of the account's saved messages says it, and VRChat lets none change for this many minutes: nothing was sent.
@@ -167,6 +169,8 @@ impl std::fmt::Display for Error {
             Self::NotThrough => f.write_str(tr("This can only be done on the computer that is signed in to VRChat.")),
             Self::OlderThere => f.write_str(tr("Update N4N0 on the computer that is signed in to VRChat.")),
             Self::NotWrittenThere => f.write_str(tr("The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?")),
+            // (Both lists: read again at a start; left behind by leaving, `acts.bin` with the key that starting again replaces.)
+            Self::NotReadThere => f.write_str(tr("The computer that is signed in to VRChat cannot read its list of what was done, so nothing was sent. Restart N4N0 there. If that does not help, leave My devices on that computer and start again there.")),
             Self::EnoughThere => f.write_str(&tr!("The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.", minute = through::A_MINUTE, day = through::A_DAY)),
             Self::MessagesWait(minutes) => f.write_str(&tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes)),
             Self::Refused(status, message) if message.is_empty() => f.write_str(&tr!("VRChat refused the request (HTTP {status}). Try again shortly.", status = status)),
@@ -196,6 +200,7 @@ impl Error {
             Self::NotThrough => "not_through",
             Self::OlderThere => "older_there",
             Self::NotWrittenThere => "not_written_there",
+            Self::NotReadThere => "not_read_there",
             Self::EnoughThere => "enough_there",
             Self::MessagesWait(_) => "messages_wait",
             Self::Refused(..) => "refused",
@@ -203,7 +208,7 @@ impl Error {
     }
     /// Whether it says for certain that nothing reached VRChat (a refusal of VRChat's own did).
     pub fn never_left(&self) -> bool {
-        matches!(self, Self::Disabled | Self::DeadlineExceeded | Self::Unavailable | Self::Upload | Self::NotThrough | Self::OlderThere | Self::NotWrittenThere | Self::EnoughThere | Self::MessagesWait(_))
+        matches!(self, Self::Disabled | Self::DeadlineExceeded | Self::Unavailable | Self::Upload | Self::NotThrough | Self::OlderThere | Self::NotWrittenThere | Self::NotReadThere | Self::EnoughThere | Self::MessagesWait(_))
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;

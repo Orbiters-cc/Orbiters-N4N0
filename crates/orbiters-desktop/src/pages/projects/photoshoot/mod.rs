@@ -1656,7 +1656,7 @@ enum SaveKind {
 /// the modal by the discard / save / close buttons to avoid confusion"): Save keeps the picture and closes; Discard closes without
 /// keeping it, shown only while something is not saved; Close otherwise. Returns the left edge of what it drew.
 fn header_actions(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, header: Rect, want_close: &mut bool, upload_request: &mut Option<vrchat_picture::UploadSend>) -> f32 {
-    let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
+    let signed_in = cx.snap.vrchat_login.acting_user().is_some();
     let uploading = s.active_upload(cx).is_some();
     let busy = s.capturing() || uploading || s.upload.is_some() || s.png_write.running();
     let (h, y) = (36.0, header.center().y - 18.0);
@@ -2024,7 +2024,7 @@ fn draw_retry_row(
 
 fn draw_footer(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, footer: Rect, go_sign_in: &mut bool, open_folder: &mut Option<PathBuf>) {
     let inner = footer.shrink2(vec2(18.0, 12.0));
-    let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
+    let signed_in = cx.snap.vrchat_login.acting_user().is_some();
     let active_upload = s.active_upload(cx);
     let mut right = inner.right();
 

@@ -507,6 +507,8 @@ struct Grounds {
     read: bool,
     /// The words of the last failed read, while reads fail.
     failed: Option<String>,
+    /// VRChat is used through another of the member's computers, and that one cannot be reached: its name (batch 1239).
+    away: Option<String>,
     pipeline_up: bool,
     down_for: Option<Duration>,
 }
@@ -522,6 +524,9 @@ fn behind_why(g: &Grounds) -> Option<BehindWhy> {
     }
     if g.waiting {
         return Some(BehindWhy::Connecting);
+    }
+    if let Some(device) = &g.away {
+        return Some(BehindWhy::Away(device.clone()));
     }
     if let Some(failed) = g.failed.as_ref().filter(|_| !g.pipeline_up || !g.read) {
         return Some(BehindWhy::Vrchat(failed.clone()));

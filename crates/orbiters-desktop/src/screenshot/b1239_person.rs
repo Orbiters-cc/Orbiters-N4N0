@@ -7,6 +7,8 @@
 //! - `launcher-b1239-stranger`: someone who is no friend;
 //! - `launcher-b1239-worn-1`, `-2`, `-3`: a frame, a nameplate and an effect that move, three moments of them; `-still`: with
 //!   nothing that moves;
+//! - `launcher-b1239-own-worn`: the account's own window with a banner and all three; `launcher-b1239-plain`, `-own-plain`: a
+//!   friend's and its own with none of it, no banner either;
 //! - `b1239-group-visitor`: the page of a group the account is not in.
 
 use super::{App, Scenario};
@@ -20,7 +22,7 @@ const RIVER: &str = "usr_00000000-0000-4000-8000-000000000919";
 const OTHER: &str = "usr_00000000-0000-4000-8000-000000000777";
 
 /// The frames a scene runs, and how far what is under the pointer is scrolled.
-const SCENES: [(&str, u32, f32); 12] = [
+const SCENES: [(&str, u32, f32); 15] = [
     ("launcher-b1239-groups", 130, 4000.0),
     ("launcher-b1239-own-groups", 130, 700.0),
     ("launcher-b1239-leave", 130, 0.0),
@@ -33,6 +35,9 @@ const SCENES: [(&str, u32, f32); 12] = [
     ("launcher-b1239-worn-2", 148, 0.0),
     ("launcher-b1239-worn-3", 166, 0.0),
     ("launcher-b1239-worn-still", 130, 0.0),
+    ("launcher-b1239-own-worn", 130, 0.0),
+    ("launcher-b1239-plain", 130, 0.0),
+    ("launcher-b1239-own-plain", 130, 0.0),
 ];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -79,8 +84,23 @@ pub(super) fn dress(name: &str, s: &mut LauncherState) {
     let Some(scene) = name.strip_prefix("launcher-b1239-") else { return };
     s.invites.clear();
     s.boops.clear();
-    let me = s.me.clone().unwrap_or_default();
+    let mut me = s.me.clone().unwrap_or_default();
+    // What is worn, moving or still.
+    let all = |moves: bool| {
+        let worn = |what: &str| Decoration { still: format!("sample://worn/{what}/still"), moving: if moves { format!("sample://worn/{what}") } else { String::new() }, ..Default::default() };
+        Worn { icon_frame: Some(worn("ring")), nameplate: Some(Decoration { colours: Some([[24, 60, 92], [150, 84, 190]]), ..worn("plate") }), effect: Some(worn("effect")) }
+    };
+    let bare = |look: &mut Look| *look = Look { icon: look.icon.clone(), rank: look.rank, ..Default::default() };
     match scene {
+        "own-worn" | "own-plain" => {
+            bare(&mut me.look);
+            let worn = scene == "own-worn";
+            if worn {
+                me.look.banner = "sample://world/2".into();
+            }
+            let shown = groups(9, &me.id);
+            s.profile = Some(Profile { friend: me, bio: "Made-up account for drawing the page.".into(), date_joined: "2021-04-01".into(), groups: PersonGroups::Shown(shown), worn: if worn { all(true) } else { Worn::default() }, ..Default::default() });
+        }
         "own-groups" | "leave" | "leaving" => {
             let n = if scene == "own-groups" { 200 } else { 9 };
             let shown = groups(n, &me.id);
@@ -104,21 +124,26 @@ pub(super) fn dress(name: &str, s: &mut LauncherState) {
                 _ => PersonGroups::Shown(groups(24, OTHER)),
             };
             if scene.starts_with("worn") {
-                let worn = |what: &str| Decoration { still: format!("sample://worn/{what}/still"), moving: if scene == "worn-still" { String::new() } else { format!("sample://worn/{what}") }, ..Default::default() };
-                p.worn = Worn { icon_frame: Some(worn("ring")), nameplate: Some(Decoration { colours: Some([[24, 60, 92], [150, 84, 190]]), ..worn("plate") }), effect: Some(worn("effect")) };
+                p.worn = all(scene != "worn-still");
+            }
+            if scene == "plain" {
+                bare(&mut p.friend.look);
+                p.picture = String::new();
+                p.worn = Worn::default();
             }
         }
     }
 }
 
-/// One moment (`k` from 0 to 1) of a made-up decoration.
-fn worn(what: &str, k: f32) -> RgbaImage {
+/// One moment (`k` from 0 to 1) of a made-up decoration, `large` times its size.
+fn worn(what: &str, k: f32, large: u32) -> RgbaImage {
     use std::f32::consts::TAU;
     let (w, h) = match what {
         "ring" => (256, 256),
         "plate" => (320, 96),
         _ => (280, 560),
     };
+    let (w, h) = (w * large, h * large);
     RgbaImage::from_fn(w, h, |x, y| {
         let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
         let ink = |r: f32, g: f32, b: f32, a: f32| Rgba([r, g, b, a].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
@@ -153,6 +178,30 @@ fn worn(what: &str, k: f32) -> RgbaImage {
     })
 }
 
+/// What moves, as the files VRChat has for it: 24 moments at 20 a second.
+fn made(large: u32) -> HashMap<String, Vec<u8>> {
+    const N: usize = 24;
+    let file = |what: &str| crate::pages::launcher::decor::made::webp(&(0..N).map(|i| worn(what, i as f32 / N as f32, large)).collect::<Vec<_>>(), 50);
+    ["ring", "plate", "effect"].into_iter().map(|what| (format!("sample://worn/{what}"), file(what))).collect()
+}
+
+/// `base` with everyone of the scene `launcher-b1239-<scene>` (also the bench's, `--gpu-bench frametime --person`).
+pub(crate) fn dressed(base: &crate::state::Snapshot, scene: &str) -> crate::state::Snapshot {
+    let mut snapshot = base.clone();
+    *snapshot.launcher = super::launcher::data(&format!("launcher-b1239-{scene}"));
+    snapshot
+}
+
+/// The scene's staging before frame `f`, what moves `large` times its size: the bench's.
+pub(crate) fn act(ctx: &egui::Context, app: &mut App, scene: &str, snapshot: &crate::state::Snapshot, f: u32, large: u32) {
+    let name = format!("launcher-b1239-{scene}");
+    super::launcher::stage(ctx, app, &name, f, 150, f64::from(f) / 60.0);
+    stage(ctx, app, &name, snapshot, f);
+    if f == 0 && large > 1 {
+        app.home_mut().launcher_mut().provide_worn(made(large));
+    }
+}
+
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &crate::state::Snapshot, f: u32) {
     if name == "b1239-group-visitor" {
         super::groups::stage(ctx, app, "groups-home-several", snapshot, f);
@@ -172,23 +221,20 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &c
             let texture = ctx.load_texture(url.clone(), super::launcher::picture(&url), TextureOptions::LINEAR);
             state.provide_picture(&url, texture);
         }
-        if scene.starts_with("worn") {
-            let mut made = HashMap::new();
+        if scene.contains("worn") {
             for what in ["ring", "plate", "effect"] {
-                let still = worn(what, 0.0);
+                let still = worn(what, 0.0, 1);
                 let image = egui::ColorImage::from_rgba_unmultiplied([still.width() as usize, still.height() as usize], still.as_raw());
                 let url = format!("sample://worn/{what}/still");
                 state.provide_picture(&url, ctx.load_texture(url.clone(), image, TextureOptions::LINEAR));
-                let n = 24;
-                made.insert(format!("sample://worn/{what}"), crate::pages::launcher::decor::made::webp(&(0..n).map(|i| worn(what, i as f32 / n as f32)).collect::<Vec<_>>(), 50));
             }
-            state.provide_worn(made);
+            state.provide_worn(made(1));
         }
     }
     let from = Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0));
     if f == 30 {
         match scene {
-            "own-groups" | "leave" | "leaving" => {
+            "own-groups" | "leave" | "leaving" | "own-worn" | "own-plain" => {
                 let me = super::launcher::data(name).me.map(|m| m.id).unwrap_or_default();
                 state.open_profile(ctx, &me, from);
             }

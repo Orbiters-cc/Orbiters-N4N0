@@ -105,7 +105,7 @@ mod b1237_automation;
 mod b1239_play;
 mod b1239_download;
 mod b1237_calls;
-mod b1239_person;
+pub(crate) mod b1239_person;
 mod mac_b1221_ui2;
 mod mac_b1222;
 mod b1227_guide;

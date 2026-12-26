@@ -428,11 +428,6 @@ impl Edits {
         }
     }
 
-    /// Whether the picture is being drawn.
-    fn busy(&self) -> bool {
-        self.drawing.is_some()
-    }
-
     /// Whether the last save failed: the view leaves out splats the file beside the PLY still keeps, so whatever is made
     /// from the file (Export) would bring them back until Retry saves it.
     pub(super) fn unsaved(&self) -> bool {

@@ -138,12 +138,6 @@ impl Track {
     }
 }
 
-/// What the overlay's 3D view did before batch 2026-11-30: the turning stick alone, at the stick model's speed; walking,
-/// jumps and the world's own movers not followed at all.
-pub fn turn_only() -> Tuning {
-    Tuning { walk: false, vertical: false, ..Tuning::before() }
-}
-
 /// The recording replayed into a [`Locomotion`] tuned so. `camera`: VRChat's camera poses are given to it as they came
 /// (the fusion), else it estimates from the outside signals alone.
 pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
@@ -308,61 +302,6 @@ pub fn mapped_track(records: &[Record]) -> Vec<(f64, M34, M34)> {
 
 /// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
 const YAW_FROM_SAMPLES: usize = 8;
-
-/// The recording with N4N0's world anchor readings added as the avatar would have sent them (SIMULATED: a measure of the fusion's
-/// mechanics on real motion, not of VRChat): the two points dropped at the head at the first camera sample, carried with the world
-/// by the camera's truth, read from the head `late` seconds before each reading comes (VRChat's frame and OSC). Room metres an
-/// N4N0 unit `unit`. Its receivers are the headset's (at the eyes, turned like the head): the second anchor's
-/// ([`crate::motion::AnchorFrame::Eyes`]).
-pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit: f32) -> Vec<Record> {
-    use crate::motion::{anchor_name, AnchorFrame, ANCHOR_BASELINE, ANCHOR_SPACING};
-    let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
-    let head_at = |t: f64| heads[heads.partition_point(|(at, _)| *at <= t).saturating_sub(1)].1;
-    if truth.samples.is_empty() {
-        return records.to_vec();
-    }
-    // The drop: where the points were at its sample, as the service drops it anew near the receivers' edge.
-    let drop_at = |i: usize, head: &M34| (i, origin(head), add(origin(head), scale(axis(head, 0), ANCHOR_BASELINE * unit)));
-    let mut drop: Option<(usize, V3, V3)> = None;
-    let mut pending: Option<f64> = None;
-    let mut out = Vec::with_capacity(records.len() * 2);
-    for r in records {
-        out.push(r.clone());
-        let Record::Turn { t, .. } = r else { continue };
-        let Some(i) = sample_before(&truth.samples, *t) else { continue };
-        let head = head_at(*t - late);
-        if pending.is_some_and(|at| *t >= at) {
-            pending = None;
-            drop = Some(drop_at(i, &head_at(*t)));
-            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 1.0 });
-        }
-        if pending.is_some() {
-            continue;
-        }
-        if drop.is_none() {
-            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 1.0 });
-        }
-        let (i0, a0, b0) = *drop.get_or_insert_with(|| drop_at(i, &head));
-        let (a, b) = (truth.carry(i0, i, a0), truth.carry(i0, i, b0));
-        let mut values = [0.0f32; 8];
-        for (k, point) in [a, b].iter().enumerate() {
-            for j in 0..4 {
-                let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][j];
-                let at = apply(&head, scale(o, unit));
-                values[4 * k + j] = crate::motion::anchor_reading(norm(sub(*point, at)) / unit, 1.0);
-            }
-        }
-        for (n, v) in values.iter().enumerate() {
-            out.push(Record::Osc { t: *t, n: anchor_name(AnchorFrame::Eyes, n), v: *v });
-        }
-        if values.iter().any(|v| *v < crate::motion::ANCHOR_EDGE) {
-            // As the service does: let go, held 60 ms later where the head is then (marked when it comes: see below).
-            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 0.0 });
-            pending = Some(*t + 0.06);
-        }
-    }
-    out
-}
 
 /// A part of a run between two marks.
 #[derive(Clone, Debug, PartialEq)]

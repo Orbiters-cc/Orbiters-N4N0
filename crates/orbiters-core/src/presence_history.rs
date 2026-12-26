@@ -25,8 +25,6 @@ pub const HOURS: usize = 24;
 /// Total cells in a 7×24 heatmap (`day * 24 + hour`).
 pub const CELLS: usize = DAYS * HOURS;
 
-/// Maximum retention window in N4N0's own local presence database (400 days).
-pub const MAX_RETENTION_SECS: i64 = 400 * 86_400;
 /// Maximum rows kept in N4N0's own local presence database before oldest rows are pruned.
 pub const MAX_DB_ROWS: i64 = 200_000;
 /// Span kind: recorder was running and able to observe this user's in-game status.
@@ -276,128 +274,6 @@ pub struct SpanRecord {
     pub end_at: i64,
 }
 
-/// Live in-memory span tracker for one VRChat account: produces confirmed observation & in-game
-/// spans bounded strictly by recorder uptime and live evidence, with zero fabrication across
-/// restarts, OS sleeps, disconnects, friend removals, or sign-outs.
-#[derive(Default)]
-pub struct PresenceTracker {
-    account: Option<String>,
-    last_at: Option<i64>,
-    /// Currently open spans `(user_id, kind) -> (start_at, end_at)`.
-    active: HashMap<(String, i64), (i64, i64)>,
-}
-
-impl PresenceTracker {
-    pub fn account(&self) -> Option<&str> {
-        self.account.as_deref()
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.account.is_some() && !self.active.is_empty()
-    }
-
-    /// Terminates all open spans at their last confirmed timestamp (used on sign-out, disconnect,
-    /// stale/loading list, account switch, or shutdown). Never extends timestamps forward.
-    pub fn terminate(&mut self) {
-        self.account = None;
-        self.last_at = None;
-        self.active.clear();
-    }
-
-    /// Applies one live observation at `now_ts` for `account`.
-    ///
-    /// - `friends`: slice of `(friend_user_id, is_in_game)` for every non-service friend on the live roster.
-    ///   First offline observations and website-only friends get `SPAN_OBSERVED` (not `SPAN_ONLINE`).
-    ///   Friends removed from `friends` immediately have their open spans ended at their previous confirmed timestamp.
-    /// - `owner_observable`: true when the owner's VRChat status is provably observable.
-    /// - `owner_online`: true ONLY when confirmed evidence proves `account` itself is in VRChat.
-    ///
-    /// Returns the created/extended [`SpanRecord`]s to persist.
-    pub fn observe(
-        &mut self,
-        account: &str,
-        now_ts: i64,
-        friends: &[(String, bool)],
-        owner_observable: bool,
-        owner_online: bool,
-    ) -> Vec<SpanRecord> {
-        if self.account.as_deref() != Some(account) {
-            self.account = Some(account.to_string());
-            self.last_at = None;
-            self.active.clear();
-        }
-        // Any gap larger than MAX_HEARTBEAT_GAP_SECS (sleep, pause, clock jump) ends prior spans cleanly.
-        if let Some(prev) = self.last_at {
-            if now_ts < prev || now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
-                self.active.clear();
-            }
-        }
-
-        let mut want: std::collections::HashSet<(String, i64)> = std::collections::HashSet::with_capacity(friends.len() * 2 + 2);
-        for (fid, in_game) in friends {
-            if !vrchat_accounts::is_user_id(fid) || crate::service_accounts::is_service(fid) {
-                continue;
-            }
-            want.insert((fid.clone(), SPAN_OBSERVED));
-            if *in_game {
-                want.insert((fid.clone(), SPAN_ONLINE));
-            }
-        }
-        if owner_observable && vrchat_accounts::is_user_id(account) {
-            want.insert((account.to_string(), SPAN_OBSERVED));
-            if owner_online {
-                want.insert((account.to_string(), SPAN_ONLINE));
-            }
-        }
-
-        // Drop any span no longer supported by live evidence (went offline, removed from roster, or unproven).
-        self.active.retain(|k, _| want.contains(k));
-
-        let mut out = Vec::with_capacity(want.len());
-        for key in want {
-            let entry = self.active.entry(key.clone()).or_insert((now_ts, now_ts));
-            if now_ts > entry.1 {
-                entry.1 = now_ts;
-            }
-            out.push(SpanRecord {
-                user_id: key.0,
-                kind: key.1,
-                start_at: entry.0,
-                end_at: entry.1,
-            });
-        }
-        self.last_at = Some(now_ts);
-        out
-    }
-
-    /// Extends all currently active live spans to `now_ts` if within [`MAX_HEARTBEAT_GAP_SECS`].
-    /// If the gap exceeds [`MAX_HEARTBEAT_GAP_SECS`] (e.g. OS sleep), terminates active spans instead of bridging.
-    pub fn heartbeat(&mut self, now_ts: i64) -> Option<(String, Vec<SpanRecord>)> {
-        let acct = self.account.clone()?;
-        let prev = self.last_at?;
-        if self.active.is_empty() || now_ts <= prev {
-            return None;
-        }
-        if now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
-            self.active.clear();
-            self.last_at = None;
-            return None;
-        }
-        let mut out = Vec::with_capacity(self.active.len());
-        for ((uid, kind), (start_at, end_at)) in &mut self.active {
-            *end_at = now_ts;
-            out.push(SpanRecord {
-                user_id: uid.clone(),
-                kind: *kind,
-                start_at: *start_at,
-                end_at: *end_at,
-            });
-        }
-        self.last_at = Some(now_ts);
-        Some((acct, out))
-    }
-}
-
 /// Opens (or creates) N4N0's own local presence SQLite database for writing/reading.
 pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -560,16 +436,6 @@ fn enforce_row_cap_tx(conn: &Connection, max_rows: i64) -> rusqlite::Result<usiz
             params![drop_sp],
         )?;
     }
-    Ok(removed)
-}
-
-/// Prunes rows older than [`MAX_RETENTION_SECS`] and keeps total rows bounded by [`MAX_DB_ROWS`].
-pub fn prune_store(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
-    let cutoff = now.saturating_sub(MAX_RETENTION_SECS);
-    let mut removed = conn.execute("DELETE FROM presence_events WHERE at < ?1", params![cutoff])?; // i18n: not shown (SQL)
-    removed += conn.execute("DELETE FROM presence_spans WHERE end_at < ?1", params![cutoff])?; // i18n: not shown (SQL)
-    let _ = conn.execute("UPDATE presence_spans SET start_at = ?1 WHERE start_at < ?1 AND end_at >= ?1", params![cutoff]); // i18n: not shown (SQL)
-    removed += enforce_row_cap_tx(conn, MAX_DB_ROWS)?;
     Ok(removed)
 }
 

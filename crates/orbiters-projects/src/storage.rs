@@ -1395,15 +1395,6 @@ fn caches_in(roots: &[PathBuf]) -> Vec<PathBuf> {
     caches
 }
 
-/// What [`remove_orphans`] would do on this computer, changing nothing.
-pub fn orphans_preview() -> Vec<(PathBuf, String)> {
-    let known: Vec<PathBuf> = crate::discovery::cached().projects.into_iter().map(|p| p.path).collect();
-    caches_in(&cache_roots()).into_iter().map(|c| {
-        let verdict = judge(&c, &known);
-        (c, format!("{verdict:?}"))
-    }).collect()
-}
-
 /// Removes `Orbiters/UnityCache/<id>` folders and their records on every fixed disk when no Library points at them: what a
 /// repair leaves when the window is closed or the app killed mid-copy. Run on a worker, when the window opens and before a
 /// repair.

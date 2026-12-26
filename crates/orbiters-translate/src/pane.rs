@@ -39,11 +39,6 @@ pub fn frame_in_hand(controller: &M34) -> Pane {
     Pane { pose, size: FRAME_SIZE }
 }
 
-/// The frame's place in the controller's space, as SteamVR's tracked-device-relative transform wants it.
-pub fn frame_offset() -> M34 {
-    [[1.0, 0.0, 0.0, FRAME_IN_HAND[0]], [0.0, 1.0, 0.0, FRAME_IN_HAND[1]], [0.0, 0.0, 1.0, FRAME_IN_HAND[2]]]
-}
-
 /// A part of an eye's picture this small (pixels, its shorter side) is not read: the pane is too far or seen edge on.
 pub const SMALLEST_AREA: f32 = 64.0;
 /// Around the pane's outline, this share of its size is read too (a sign half in the frame is still read whole).
@@ -146,50 +141,6 @@ impl Steady {
     pub fn steady(&self) -> bool {
         self.speeds().is_some_and(|(turn, moved)| turn <= STEADY_TURN_DEG_S && moved <= STEADY_MOVE_M_S)
     }
-}
-
-/// The hand-held frame's picture, `w` x `h` (straight RGBA): its four corners marked in `colour`, with a dark edge for any
-/// background, nothing between them (nothing floating has a frame: what it shows is the room). `reading` adds a small dot in its
-/// top right corner while a look is being read or translated through it.
-pub fn frame_picture(w: u32, h: u32, colour: [u8; 3], reading: bool) -> Vec<u8> {
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let s = w.min(h) as f32;
-    let (arm, thick, edge) = ((s * 0.22).round() as i32, (s * 0.035).round().max(2.0) as i32, (s * 0.015).round().max(1.0) as i32);
-    let put = |px: &mut Vec<u8>, x: i32, y: i32, c: [u8; 4]| {
-        if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
-            let i = ((y as u32 * w + x as u32) * 4) as usize;
-            if px[i + 3] < c[3] || c[3] == 255 {
-                px[i..i + 4].copy_from_slice(&c);
-            }
-        }
-    };
-    let (wi, hi) = (w as i32, h as i32);
-    let corners = [(0, 0, 1, 1), (wi - 1, 0, -1, 1), (wi - 1, hi - 1, -1, -1), (0, hi - 1, 1, -1)];
-    // The dark edge first, then the colour over it.
-    for (pass, grow, c) in [(0, edge, [0, 0, 0, 150]), (1, 0, [colour[0], colour[1], colour[2], 255])] {
-        let _ = pass;
-        for &(cx, cy, sx, sy) in &corners {
-            for a in -grow..arm + grow {
-                for t in -grow..thick + grow {
-                    put(&mut px, cx + sx * (a + edge), cy + sy * (t + edge), c);
-                    put(&mut px, cx + sx * (t + edge), cy + sy * (a + edge), c);
-                }
-            }
-        }
-    }
-    if reading {
-        let r = thick as f32 * 1.6;
-        let (dx, dy) = (wi as f32 - arm as f32 * 0.5, arm as f32 * 0.5);
-        for y in (dy - r - 2.0) as i32..=(dy + r + 2.0) as i32 {
-            for x in (dx - r - 2.0) as i32..=(dx + r + 2.0) as i32 {
-                let d = ((x as f32 - dx).powi(2) + (y as f32 - dy).powi(2)).sqrt();
-                if d <= r + 1.0 {
-                    put(&mut px, x, y, if d <= r { [colour[0], colour[1], colour[2], 255] } else { [0, 0, 0, 150] });
-                }
-            }
-        }
-    }
-    px
 }
 
 #[cfg(test)]

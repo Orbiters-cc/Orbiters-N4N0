@@ -118,29 +118,6 @@ impl EyeView {
     }
 }
 
-/// The closest approach of two rays: the point halfway between them, how far apart they pass, and how far along each.
-/// `None` for rays that are parallel or meet behind either eye.
-pub fn closest_approach(o0: V3, d0: V3, o1: V3, d1: V3) -> Option<(V3, f32, f32, f32)> {
-    // In f64: two eyes' rays to a point metres away are nearly parallel, and 1 - b² loses most of f32's digits.
-    let f = |v: V3| v.map(|x| x as f64);
-    let dot64 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let (o0, d0, o1, d1) = (f(o0), f(d0), f(o1), f(d1));
-    let w = [o0[0] - o1[0], o0[1] - o1[1], o0[2] - o1[2]];
-    let (b, d, e) = (dot64(d0, d1), dot64(d0, w), dot64(d1, w));
-    let den = dot64(d0, d0) * dot64(d1, d1) - b * b;
-    if den < 1e-12 {
-        return None;
-    }
-    let (s, t) = ((b * e - d * dot64(d1, d1)) / den, (dot64(d0, d0) * e - b * d) / den);
-    if s <= 0.0 || t <= 0.0 {
-        return None;
-    }
-    let a: [f64; 3] = std::array::from_fn(|i| o0[i] + d0[i] * s);
-    let c: [f64; 3] = std::array::from_fn(|i| o1[i] + d1[i] * t);
-    let gap = ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2) + (a[2] - c[2]).powi(2)).sqrt();
-    Some((std::array::from_fn(|i| ((a[i] + c[i]) / 2.0) as f32), gap as f32, s as f32, t as f32))
-}
-
 /// Where a ray meets the plane through `point` with normal `normal`: how far along it.
 pub fn ray_plane(o: V3, d: V3, point: V3, normal: V3) -> Option<f32> {
     let den = dot(d, normal);

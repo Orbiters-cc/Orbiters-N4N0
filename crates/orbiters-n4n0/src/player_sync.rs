@@ -206,16 +206,6 @@ pub fn list(api: &Api, token: &str, instance: &str) -> anyhow::Result<Vec<Listed
     Api::json(response).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// The broadcast a QR's code names, when it is in `instance`.
-pub fn by_code(api: &Api, token: &str, code: &str, instance: &str) -> anyhow::Result<Option<Listed>> {
-    let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let response = api.agent().get(&api.url(&format!("n4n0/players/by-code/{code}?instance={instance}"))).config().timeout_global(Some(TIMEOUT)).build().header("Authorization", &bearer(token)).call()?;
-    if response.status().as_u16() == 404 {
-        return Ok(None);
-    }
-    Api::json(response).map(Some).map_err(|e| anyhow::anyhow!("{e}"))
-}
-
 /// The socket's address for broadcast `id`, from the API's (`https` → `wss`; `http` to this computer → `ws`).
 pub fn live_url(api: &Api, id: &str, owner: bool, instance: Option<&str>) -> String {
     let mut url = api.url(&format!("n4n0/players/{id}/live?role={}", if owner { "owner" } else { "viewer" }));

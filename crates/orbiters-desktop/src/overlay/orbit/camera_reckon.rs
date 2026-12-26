@@ -261,12 +261,6 @@ pub const STILL_OVER: std::time::Duration = std::time::Duration::from_millis(120
 /// How near a scanning corner a press resizes, rather than moves, while lining up (the panel's units).
 pub const LINE_UP_CORNER: f32 = 48.0;
 
-/// Where the panel appears, from VRChat's own left wrist: right even when the avatar's arm cannot reach the controller (sandbox: 24 cm off by the
-/// controller rule with the head moved back and the hand tilted, 4.4 mm by the wrist).
-pub fn opening_by_wrist(head: &Matrix34, wrist: &Matrix34) -> Matrix34 {
-    facing(add(column(wrist, 3), turn(wrist, FROM_WRIST)), column(head, 3))
-}
-
 /// A panel at `at` turned to face `eye`, its long side level.
 pub fn facing(at: [f32; 3], eye: [f32; 3]) -> Matrix34 {
     let z = unit(sub(eye, at)).unwrap_or([0.0, 0.0, 1.0]);
@@ -290,11 +284,6 @@ pub fn within_grab_reach(panel: &Matrix34, pose: &Matrix34, hand: usize, scale: 
     within_reach_scaled(panel, add(column(pose, 3), turn(pose, point)), reach, scale)
 }
 
-
-/// Whether a point is within `reach` of the panel's grab box.
-pub fn within_reach(panel: &Matrix34, point: [f32; 3], reach: f32) -> bool {
-    within_reach_scaled(panel, point, reach, 1.0)
-}
 
 fn within_reach_scaled(panel: &Matrix34, point: [f32; 3], reach: f32, scale: f32) -> bool {
     let p = undone(panel);

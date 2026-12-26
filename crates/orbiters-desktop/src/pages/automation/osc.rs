@@ -212,7 +212,7 @@ fn starters() -> Vec<(&'static str, &'static str, Route)> {
         (tr("A program to another"), tr("One port heard by several programs, each under the names it knows."), port(Place::Port { port: 0 })),
         (tr("My avatar to stage lights"), tr("A light follows a parameter, over Art-Net or sACN."), lamps),
     ];
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         all.push((tr("A MIDI knob to my avatar"), tr("Turn a knob or press a pad, and a parameter follows."), pads()));
     }
     all

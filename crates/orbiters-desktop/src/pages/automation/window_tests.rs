@@ -551,7 +551,7 @@ fn a_network_is_told_only_after_a_press_of_its_own() {
 
 /// The knob turned while the editor waits for one is the one chosen, and its range becomes the avatar's.
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn the_knob_turned_is_the_one_meant() {
     use crate::osc_routes_view::Devices;
     use orbiters_n4n0_core::routes::{midi::{Moved, What}, From, Place, Route};

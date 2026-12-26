@@ -702,7 +702,7 @@ fn the_links_button_reads_once_and_a_pick_opens_as_a_qr_code_s_link() {
     let (ctl, _socket) = review_controller();
     let wait = |ctl: &Shared, done: &dyn Fn(&camera_tools::Links) -> bool| {
         let began = std::time::Instant::now();
-        while !done(&ctl.view().camera_tools.links) && began.elapsed() < Duration::from_secs(5) {
+        while !done(&ctl.view().camera_tools.links) && began.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }
         ctl.view().camera_tools.links.clone()

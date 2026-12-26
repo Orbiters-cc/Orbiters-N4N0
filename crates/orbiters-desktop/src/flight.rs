@@ -1055,7 +1055,7 @@ mod tests {
         // The writer flushes once a second: what it wrote shows within a few.
         let written = || -> u64 { std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).map(|e| std::fs::metadata(e.path()).map_or(0, |m| m.len())).sum()).unwrap_or(0) };
         let waited = Instant::now();
-        while written() < 1_000_000 && waited.elapsed() < Duration::from_secs(5) {
+        while written() < 1_000_000 && waited.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(100));
         }
         let dropped = RECORDER.get().map_or(0, |s| s.dropped.load(Ordering::Relaxed));

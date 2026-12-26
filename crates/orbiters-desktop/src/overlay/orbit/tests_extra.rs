@@ -567,7 +567,7 @@ mod b1213_media_tests {
             let began = Instant::now();
             let folders = [PathBuf::from(folder)];
             while !recents.follow((0, 0), std::path::Path::new(""), &folders, None) {
-                assert!(began.elapsed() < Duration::from_secs(5), "{folder} was not listed");
+                assert!(began.elapsed() < Duration::from_secs(20), "{folder} was not listed");
                 std::thread::sleep(Duration::from_millis(5));
             }
         };

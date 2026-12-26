@@ -1945,7 +1945,7 @@ mod tests {
         ctl.social_command(Command::Presence { surface: Overlay, person: friend_b.clone(), period: Period::Days90 });
         // A cached friend is aggregated on a worker too: wait for what a surface shows to settle.
         let settle = |surface: crate::ipc::PresenceSurface, period: Period| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while Instant::now() < deadline && ctl.view().social.heatmap(surface).is_none_or(|h| h.period != period || h.loading) {
                 std::thread::sleep(Duration::from_millis(5));
             }

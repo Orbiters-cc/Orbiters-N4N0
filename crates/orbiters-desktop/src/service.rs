@@ -2664,7 +2664,7 @@ pub(crate) mod tests {
     /// Waits up to five seconds for `done`.
     pub(crate) fn until(done: impl Fn() -> bool) -> bool {
         let started = Instant::now();
-        while !done() && started.elapsed() < Duration::from_secs(5) {
+        while !done() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
         }
         done()

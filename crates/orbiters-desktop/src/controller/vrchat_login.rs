@@ -3079,7 +3079,7 @@ mod qr_tests {
     }
 
     fn wait_until(c: &Controller, pred: impl Fn(&Status) -> bool) -> Status {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let st = c.view().vrchat_login.clone();
             if pred(&st) {

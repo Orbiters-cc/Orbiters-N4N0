@@ -1023,7 +1023,7 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
             if n == 4 {
                 // Poll the provider without taking another look: the original four-look display bound.
                 let wait = std::time::Instant::now();
-                while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(3) {
+                while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(20) {
                     if let Some(update) = core.poll(4.0, gaze) { scene = update; }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }

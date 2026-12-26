@@ -394,6 +394,8 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
                 .env(CASE, case).env_remove("ORBITERS_VRCHAT_OSCQUERY_FILE");
             if case == "clean" { cmd.env_remove("ORBITERS_NO_NETWORK_LISTENING"); }
             else { cmd.env("ORBITERS_NO_NETWORK_LISTENING", "1"); }
+            // The peer and the discovery port are this test's own, on loopback.
+            cmd.env("ORBITERS_TEST_ON_NETWORK", "1");
             let run = cmd.output().unwrap();
             assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("OSC startup checked"),
                 "{case}: {} {}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));

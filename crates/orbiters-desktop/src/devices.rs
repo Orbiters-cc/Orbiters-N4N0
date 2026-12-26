@@ -227,7 +227,7 @@ pub enum State {
 pub struct ThroughDeed {
     /// Unix seconds.
     pub at: u64,
-    /// Of what kind: the family of its rule (`orbiters_core::vrchat_api::through::ALLOWED`).
+    /// Of what kind: its family (`orbiters_core::vrchat_api::through::deed::Made`).
     pub family: String,
     /// VRChat answered; otherwise it may not have been done.
     pub sure: bool,

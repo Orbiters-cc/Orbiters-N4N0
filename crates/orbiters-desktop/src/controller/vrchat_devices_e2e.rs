@@ -2356,7 +2356,7 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             assert_eq!(through(&b), Some(true), "for a moment, not for good");
             a.pump();
             assert_eq!(read(), Ok(()));
-            // Whatever b says of a press: a reads for it and does nothing.
+            // A change asked by its path, as an older version may: only what has a name is done.
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};
             assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });

@@ -4804,8 +4804,11 @@ impl<'a> Run<'a> {
         let t = self.time();
         self.stepped = self.stepped.map(|t| t + 1.0 / 60.0);
         // The keys held with a press are held in its frame.
-        let held = events.iter().rev().find_map(|e| match e { Event::PointerButton { modifiers, .. } | Event::Key { modifiers, .. } => Some(*modifiers), _ => None });
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(t), modifiers: held.unwrap_or_default(), ..Default::default() };
+        let held = events.iter().rev().find_map(|e| match e { Event::PointerButton { modifiers, .. } | Event::Key { modifiers, .. } => Some(*modifiers), _ => None }).unwrap_or_default();
+        if held != self.ctx.input(|i| i.modifiers) {
+            events.insert(0, Event::ModifiersChanged(held));
+        }
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(t), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() });
         if let Some(p) = self.release.take() {
             events.insert(0, Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });

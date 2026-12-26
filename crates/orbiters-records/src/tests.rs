@@ -824,3 +824,43 @@ fn rows_of_a_tool_not_known_yet_wait_for_the_update() -> anyhow::Result<()> {
     assert_eq!(c.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 701, "of the same key as one there");
     Ok(())
 }
+
+/// How often serving was noted as a fault, in this process.
+pub(super) static SERVE_FAULTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Batch 1239: a computer signed out of VRChat noted "could not serve history" at every request of the other, for hours.
+#[test]
+fn a_computer_with_no_vrchat_account_says_so_to_the_other_and_notes_no_fault() {
+    use super::{Exchange, HISTORY};
+    use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs};
+    use orbiters_link::{device_id_of, Background, Bind, Config, Handlers, PeerPath, Reply};
+    use std::sync::{atomic::Ordering, Arc};
+    use std::time::{Duration, Instant};
+    let dir = tmp("signed-out");
+    let board = MemoryBoard::new();
+    let id = |seed: u8| device_id_of(&[seed; 32]);
+    let start = |seed: u8, peer: u8, handlers: Handlers| {
+        let mut config = Config::new([seed; 32], dir.join(seed.to_string()));
+        config.bind = Bind::Loopback;
+        config.lan_discovery = false;
+        config.port_mapping = false;
+        config.publish_interval = Duration::from_millis(200);
+        Background::start(config, MemoryPeers::new([id(peer)]), board.device(id(seed)), Arc::new(NoBlobs), Arc::new(FixedCost::default()), handlers).unwrap()
+    };
+    let signed_out = Exchange::default();
+    let a = start(51, 52, signed_out.handlers(Handlers::new()));
+    let b = start(52, 51, Handlers::new());
+    a.maintain_peers(&[], &[]);
+    b.maintain_peers(&[], &[]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !matches!(b.status().borrow().peers.get(&id(51)), Some(PeerPath::Direct { .. })) {
+        assert!(Instant::now() < until, "not linked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let faults = SERVE_FAULTS.load(Ordering::SeqCst);
+    let body = serde_json::to_vec(&serde_json::json!({ "account": "usr_me", "generation": "", "after": 0 })).unwrap();
+    for _ in 0..3 {
+        assert_eq!(b.block_on(|l| l.call(id(51), HISTORY, &body)).unwrap(), Reply::Failed("account".into()));
+    }
+    assert_eq!(SERVE_FAULTS.load(Ordering::SeqCst), faults, "no fault noted");
+}

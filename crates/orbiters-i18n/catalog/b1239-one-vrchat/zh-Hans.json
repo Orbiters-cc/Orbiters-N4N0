@@ -9,7 +9,9 @@
   "Created an instance through this computer": "通过这台电脑创建了一个实例",
   "Hid a VRChat notification through this computer": "通过这台电脑隐藏了一条 VRChat 通知",
   "Sent an invite, a request or a boop through this computer": "通过这台电脑发送了邀请、请求或 Boop",
+  "Share VRChat again": "重新共享 VRChat",
   "Signed in on another of your computers": "已在你的另一台电脑上登录",
+  "Stop sharing VRChat": "停止共享 VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "那台电脑暂时还无法使用你的 VRChat 登录，会自动重试。",
   "This can only be done on the computer that is signed in to VRChat.": "这只能在已登录 VRChat 的电脑上进行。",
   "This computer can use VRChat through that one. Your sign-in stays there.": "这台电脑可以通过那台电脑使用 VRChat。你的登录信息留在那台电脑上。",
@@ -27,6 +29,7 @@
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上没有接受你的登录。请在那台电脑上登录 VRChat。",
   "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "VRChat 的实时更新已中断。N4N0 正在重新连接，在此之前每分钟读取一次完整列表。",
   "VRChat’s answer was lost": "没有收到 VRChat 的答复",
+  "Your VRChat is not shared with it": "没有与它共享你的 VRChat",
   "{device} can't be reached right now.": "目前无法连接 {device}。",
   "{username}, through {device}": "{username}，通过 {device}"
 }

@@ -753,9 +753,8 @@ impl Controller {
         // Kept for the next asker (the window, the menus, the next start): never a failure.
         if let (Some(k), Ok(answer)) = (&key, &result) {
             if !matches!(answer, Response::ListError(_)) {
-                let through = self.vrchat_through_held().is_some();
                 let mut cache = self.avatar_cache.locked();
-                if through { cache.put_here(k, answer) } else { cache.put(k, answer) }
+                if scope.keeps() { cache.put(k, answer) } else { cache.put_here(k, answer) }
             }
         }
         result

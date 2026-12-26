@@ -9,7 +9,9 @@
   "Created an instance through this computer": "Creó una instancia a través de este equipo",
   "Hid a VRChat notification through this computer": "Ocultó una notificación de VRChat a través de este equipo",
   "Sent an invite, a request or a boop through this computer": "Envió una invitación, una solicitud o un boop a través de este equipo",
+  "Share VRChat again": "Volver a compartir VRChat",
   "Signed in on another of your computers": "Sesión iniciada en otro de tus ordenadores",
+  "Stop sharing VRChat": "Dejar de compartir VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Ese ordenador aún no pudo usar tu inicio de sesión de VRChat. Lo intentará de nuevo.",
   "This can only be done on the computer that is signed in to VRChat.": "Esto solo se puede hacer en el ordenador que tiene la sesión de VRChat iniciada.",
   "This computer can use VRChat through that one. Your sign-in stays there.": "Este ordenador puede usar VRChat a través del otro. Tu sesión se queda allí.",
@@ -27,6 +29,7 @@
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat no aceptó tu inicio de sesión en ese ordenador. Inicia sesión en VRChat allí.",
   "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "Las actualizaciones en directo de VRChat se cortaron. N4N0 se está reconectando y, mientras tanto, lee toda la lista cada minuto.",
   "VRChat’s answer was lost": "Se perdió la respuesta de VRChat",
+  "Your VRChat is not shared with it": "Tu VRChat no se comparte con él",
   "{device} can't be reached right now.": "No se puede acceder a {device} ahora mismo.",
   "{username}, through {device}": "{username}, a través de {device}"
 }

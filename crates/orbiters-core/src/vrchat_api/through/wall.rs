@@ -3,6 +3,8 @@
 //! ([`carries_a_session`], asked for every answer in one place: [`super::desk::Desk::answer`]).
 
 use crate::vrchat_api::{Client, Error, Result};
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use serde_json::Value;
 
 /// A picture larger than this is not passed on.
@@ -90,12 +92,73 @@ impl Client {
     }
 }
 
-/// Whether `body` holds a session: one of `values` (this computer's own, now), the shape of a VRChat cookie, or a field only
-/// the sign-in's own answers have.
+/// Whether `body` holds a session: one of `values` (this computer's own, now), as it is or written another way (percent, base64,
+/// JSON's escapes); the shape of a VRChat cookie; or a field only the sign-in's own answers have.
+///
+/// The last two are looked for outside what people write themselves ([`people_write`]) alone: somebody's bio may say anything, and
+/// must not keep an answer from anyone. The values are looked for everywhere.
 pub(super) fn carries_a_session(body: &[u8], values: &[String]) -> bool {
-    values.iter().any(|v| holds(body, v.as_bytes()) || holds(body, crate::vrchat_api::encode(v).as_bytes()))
-        || cookie_shape(body)
-        || (!is_picture(body) && serde_json::from_slice::<Value>(body).is_ok_and(|v| signs_in(&v)))
+    let words = zeroize::Zeroizing::new(values.iter().flat_map(|v| [v.clone(), crate::vrchat_api::encode(v), STANDARD_NO_PAD.encode(v), URL_SAFE_NO_PAD.encode(v)]).collect::<Vec<String>>());
+    let known = |bytes: &[u8]| words.iter().any(|w| holds(bytes, w.as_bytes()));
+    if known(body) {
+        return true;
+    }
+    if is_picture(body) {
+        return cookie_shape(body);
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v) => within(&v, false, &known),
+        Err(_) => text_carries(body, false, &known),
+    }
+}
+
+fn within(v: &Value, free: bool, known: &impl Fn(&[u8]) -> bool) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(name, v)| {
+            let free = free || people_write(name);
+            (!free && signs_in(name, v)) || text_carries(name.as_bytes(), free, known) || within(v, free, known)
+        }),
+        Value::Array(a) => a.iter().any(|v| within(v, free, known)),
+        // An event's content is JSON in a string.
+        Value::String(s) => text_carries(s.as_bytes(), free, known) || inner(s).is_some_and(|v| within(&v, free, known)),
+        _ => false,
+    }
+}
+
+/// `text`, decoded already, as it is, without its percent signs, and as the base64 it may be.
+fn text_carries(text: &[u8], free: bool, known: &impl Fn(&[u8]) -> bool) -> bool {
+    let says = |bytes: &[u8]| known(bytes) || (!free && cookie_shape(bytes));
+    let unpadded = text.trim_ascii().split(|b| *b == b'=').next().unwrap_or_default();
+    says(text) || (text.contains(&b'%') && says(&without_percent(text))) || [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD].iter().any(|base64| base64.decode(unpadded).is_ok_and(|bytes| says(&bytes)))
+}
+
+fn without_percent(text: &[u8]) -> Vec<u8> {
+    let digit = |i: usize| text.get(i).and_then(|b| (*b as char).to_digit(16));
+    let (mut out, mut i) = (Vec::with_capacity(text.len()), 0);
+    while i < text.len() {
+        match (text[i], digit(i + 1), digit(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The JSON a string holds, if it is an object or a list.
+pub(super) fn inner(s: &str) -> Option<Value> {
+    s.trim_start().starts_with(['{', '[']).then(|| serde_json::from_str(s).ok()).flatten()
+}
+
+/// Whether what stands under `name` is words of people's own: a name, a bio, a status, a description, a message.
+fn people_write(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["name", "bio", "biolinks", "links", "description", "message", "title", "text", "note", "pronouns", "rules", "tags", "statushistory"].iter().any(|end| name.ends_with(end))
 }
 
 /// Whether `body` holds `what`, ASCII letters of either case.
@@ -104,22 +167,16 @@ fn holds(body: &[u8], what: &[u8]) -> bool {
     body.len() >= what.len() && body[..=body.len() - what.len()].iter().enumerate().any(|(i, b)| b.eq_ignore_ascii_case(first) && body[i..i + what.len()].eq_ignore_ascii_case(what))
 }
 
-/// `authcookie_` and the beginning of its id: the two words alone may stand in somebody's bio.
+/// `authcookie_` and the beginning of its id.
 fn cookie_shape(body: &[u8]) -> bool {
     const NAME: &[u8] = b"authcookie_";
     body.windows(NAME.len() + 9).any(|w| w[0].eq_ignore_ascii_case(&b'a') && w[..NAME.len()].eq_ignore_ascii_case(NAME) && w[NAME.len()..NAME.len() + 8].iter().all(u8::is_ascii_hexdigit) && w[NAME.len() + 8] == b'-')
 }
 
-fn signs_in(v: &Value) -> bool {
+fn signs_in(name: &str, v: &Value) -> bool {
     const FIELDS: [&str; 8] = ["token", "authtoken", "authcookie", "cookie", "cookies", "setcookie", "twofactorauth", "requirestwofactorauth"];
-    match v {
-        Value::Object(o) => o.iter().any(|(name, v)| {
-            let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
-            FIELDS.contains(&name.as_str()) && !matches!(v, Value::Null | Value::Bool(_)) || signs_in(v)
-        }),
-        Value::Array(a) => a.iter().any(signs_in),
-        _ => false,
-    }
+    let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    FIELDS.contains(&name.as_str()) && !matches!(v, Value::Null | Value::Bool(_))
 }
 
 #[cfg(test)]
@@ -154,11 +211,16 @@ mod tests {
         let mine = ["0a1b2c3d-secret".to_string()];
         for yes in [
             &br#"{"displayName":"x 0a1b2c3d-secret"}"#[..], br#"{"ok":true,"token":"anything"}"#, br#"[{"a":{"Set-Cookie":["x"]}}]"#, br#"{"requiresTwoFactorAuth":["totp"]}"#,
-            br#"{"bio":"authcookie_01234567-89ab"}"#, b"not json AUTHCOOKIE_01234567-89ab", b"\xff\xd8\xff 0a1b2c3d-SECRET",
+            br#"{"location":"authcookie_01234567-89ab"}"#, b"not json AUTHCOOKIE_01234567-89ab", b"\xff\xd8\xff 0a1b2c3d-SECRET",
+            // Written another way, in whatever a person may write too: escaped, with percent signs, as base64, as JSON in JSON.
+            br#"{"bio":"0a1b2c3d\u002dsecret"}"#, br#"{"bio":"x 0a1b2c3d%2Dsecret"}"#, br#"{"bio":"YXV0aD0wYTFiMmMzZC1zZWNyZXQ="}"#, br#"{"note":"x MGExYjJjM2Qtc2VjcmV0"}"#,
+            br#"{"type":"x","content":"{\"a\":\"0a1b2c3d\\u002dsecret\"}"}"#, br#"{"content":"{\"token\":\"anything\"}"}"#, br#"{"0a1b2c3d\u002dsecret":1}"#,
         ] {
             assert!(carries_a_session(yes, &mine), "{}", String::from_utf8_lossy(yes));
         }
-        for no in [&br#"{"displayName":"Moss","bio":"my token is a cookie, authcookie_ or not","twoFactorAuthEnabled":true,"token":null}"#[..], b"\x89PNG\r\n\x1a\n....", b"", b"[]"] {
+        for no in [&br#"{"displayName":"Moss","bio":"my token is a cookie, authcookie_ or not","twoFactorAuthEnabled":true,"token":null}"#[..],
+            // Whoever writes a cookie's shape into their own words keeps nobody from an answer.
+            br#"[{"bio":"authcookie_01234567-89ab","bioLinks":["https://a.example/?authcookie_01234567-89ab"],"statusDescription":"{\"token\":\"x\"}"}]"#, b"\x89PNG\r\n\x1a\n....", b"", b"[]"] {
             assert!(!carries_a_session(no, &mine), "{}", String::from_utf8_lossy(no));
         }
     }

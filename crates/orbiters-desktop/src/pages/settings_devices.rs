@@ -19,6 +19,8 @@ pub struct DevicesUi {
 }
 
 pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
+pub const STOP_THROUGH: &str = mark("Stop sharing VRChat");
+pub const SHARE_AGAIN: &str = mark("Share VRChat again");
 pub const TITLE: &str = mark("My devices");
 pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
@@ -377,6 +379,8 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", tr("Uses your VRChat sign-in without asking")) } else { desc };
     let desc = if device.vrchat_through { format!("{desc}
 {}", tr("Uses VRChat through this computer")) } else { desc };
+    let desc = if device.vrchat_refused { format!("{desc}
+{}", tr("Your VRChat is not shared with it")) } else { desc };
     let mut desc = desc;
     // What was pressed there and done here (batch 1239): never without this computer's person seeing it.
     for deed in &device.vrchat_deeds {
@@ -416,9 +420,16 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
                     send(Action::VrchatTryAgain(device.id.clone()));
                 }
             }
-            if device.vrchat_always {
+            if device.vrchat_refused {
                 ui.add_space(8.0);
-                if Button::new(tr(STOP_SHARING)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
+                if Button::new(tr(SHARE_AGAIN)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-allow", &device.id)).enabled(!status.busy).confirm(ui) {
+                    send(Action::VrchatAllow(device.id.clone()));
+                }
+            } else if device.vrchat_always || device.vrchat_through {
+                ui.add_space(8.0);
+                // One that only uses it through here has no sign-in to stop sharing.
+                let stop = if device.vrchat_always { STOP_SHARING } else { STOP_THROUGH };
+                if Button::new(tr(stop)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
                     send(Action::VrchatStop(device.id.clone()));
                 }
             }

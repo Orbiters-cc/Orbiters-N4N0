@@ -251,6 +251,9 @@ pub struct Shown {
     /// What this device did at VRChat for it since N4N0 started, the newest first.
     #[serde(default)]
     pub vrchat_deeds: Vec<ThroughDeed>,
+    /// It may use nothing of this device's VRChat: the person stopped it here, or removed it once.
+    #[serde(default)]
+    pub vrchat_refused: bool,
     /// The last VRChat sign-in between it and this device that was not taken.
     #[serde(default)]
     pub hand_over: Option<HandOver>,
@@ -377,8 +380,9 @@ pub enum Action {
     /// the answer. A press made on an older question answers nothing.
     /// It names the question's id AND the code and account the question showed: a press made on anything else answers nothing.
     VrchatAnswer { question: String, code: String, account: String, consent: Consent },
-    /// "Always" taken back for a device: it is asked again next time.
+    /// A device may use nothing of this one's VRChat any more, sign-in or pages, until [`Action::VrchatAllow`].
     VrchatStop(String),
+    VrchatAllow(String),
     /// That device's VRChat sign-in is to be tried here again now (it was refused here: batch 1239).
     VrchatTryAgain(String),
     /// The store of what other devices may use could not be read: start it again (every grant gone; this device takes no

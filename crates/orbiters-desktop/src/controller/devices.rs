@@ -515,6 +515,7 @@ fn label(a: &Action) -> &'static str {
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
         Action::VrchatStop(_) => "VRChat stop", // i18n: not shown (the log)
+        Action::VrchatAllow(_) => "VRChat allow", // i18n: not shown (the log)
         Action::VrchatTryAgain(_) => "VRChat again", // i18n: not shown (the log)
         Action::VrchatReset => "VRChat reset", // i18n: not shown (the log)
     }
@@ -1468,6 +1469,12 @@ impl Actor {
                     }
                     Ok(())
                 }
+                Action::VrchatAllow(device) => {
+                    if let (Some(share), Some(scope)) = (&self.share, &scope) {
+                        share.allow(scope, device);
+                    }
+                    Ok(())
+                }
             }
         };
         self.code_for = code_for;
@@ -1602,6 +1609,7 @@ impl Actor {
         let now = self.now();
         let names = self.names();
         let (vrchat_asks, vrchat_always, vrchat_trouble) = self.share.as_ref().map(|s| s.view()).unwrap_or_default();
+        let vrchat_refused = self.share.as_ref().map(|s| s.refused()).unwrap_or_default();
         let colliding = super::vrchat_devices::colliding(&self.engine.roster().into_iter().collect::<Vec<_>>());
         let e = &mut self.engine;
         let me = e.id();
@@ -1639,6 +1647,7 @@ impl Actor {
                 vrchat_always: vrchat_always.contains(&d.to_string()),
                 vrchat_through: self.share.as_ref().is_some_and(|s| s.uses_this(&d)),
                 vrchat_deeds: self.share.as_ref().map(|s| s.deeds_of(&d)).unwrap_or_default(),
+                vrchat_refused: vrchat_refused.contains(&d.to_string()),
                 hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),

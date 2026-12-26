@@ -310,7 +310,7 @@ impl Controller {
     /// A group's details for the window (kept as seen).
     pub(super) fn explore_group(&self, scope: &Scope, group: &str) -> Result<Found, Failure> {
         let found = self.groups_read(scope, "explored group", |c| c.explore_group(group))?; // i18n: not shown (the log)
-        if let Some(account) = scope.account() {
+        if let Some(account) = scope.account().filter(|_| scope.keeps()) {
             let change = Change::put(kind::SEEN_GROUP, group, now(), "a group", &found.seen()); // i18n: not shown (a record's words)
             self.kept_with(&account, |s| s.write(&change.into_iter().collect::<Vec<_>>()));
         }

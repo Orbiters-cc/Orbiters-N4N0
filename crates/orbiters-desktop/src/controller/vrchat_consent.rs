@@ -62,6 +62,14 @@ pub(crate) fn grant_key(device: &str, user: &str) -> String {
     format!("{device}|{user}")
 }
 
+/// Every one of `devices` refused, whatever the account, whether or not it was ever let: kept until the person lets it again
+/// ([`Machine::allow`]).
+fn refuse(k: &mut Kept, devices: &BTreeSet<String>) {
+    for device in devices {
+        k.entries.insert(grant_key(device, ""), Entry::Revoked { gen: NEW });
+    }
+}
+
 // ---- The store ----------------------------------------------------------------------------------------------------------------
 
 /// One writer at a time for every store of this process.
@@ -171,12 +179,18 @@ fn mutate_locked(scope: &StoreKey, change: impl FnOnce(&mut Kept)) -> Result<Kep
 /// The generation an entry gets from the write that sets it (filled in by [`mutate`]).
 pub(crate) const NEW: u64 = u64::MAX;
 
-/// Every grant gone; this device takes nothing until a sign-in here. Written whole, read back.
-pub(crate) fn reset(scope: &StoreKey) -> Result<Kept, String> {
+/// Every grant gone; this device takes nothing until a sign-in here. Written whole, read back. The devices the person stopped stay
+/// refused, as far as the store says them, and `refusals`.
+pub(crate) fn reset(scope: &StoreKey, refusals: &BTreeSet<String>) -> Result<Kept, String> {
     let _one = STORE_LOCK.locked();
     let version = load(scope).map(|k| k.version).unwrap_or(0) + 1;
-    let handled = load(scope).map(|k| k.handled).unwrap_or_default();
-    let kept = Kept { scope: scope.clone(), version, entries: BTreeMap::new(), no_asking: true, handled };
+    let (handled, mut entries) = load(scope).map(|k| (k.handled, k.entries)).unwrap_or_default();
+    entries.retain(|key, _| key.ends_with('|'));
+    let mut kept = Kept { scope: scope.clone(), version, entries, no_asking: true, handled };
+    refuse(&mut kept, refusals);
+    for e in kept.entries.values_mut() {
+        *e = Entry::Revoked { gen: version };
+    }
     write_raw(&kept)?;
     match read_raw(scope)? {
         Some(back) if back == kept => Ok(kept),
@@ -223,15 +237,21 @@ pub(crate) fn marked(scope: &StoreKey) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// Marks the intent in both places with a new id: the id, when at least one was written.
-pub(crate) fn mark_set(scope: &StoreKey) -> Option<String> {
-    let id = random_hex();
+/// Marks the intent in both places with a new id: the id, when at least one was written. The id names the `devices` refused, so
+/// that a start after a store that could not be written still knows them ([`refused_by`]).
+pub(crate) fn mark_set(scope: &StoreKey, devices: &BTreeSet<String>) -> Option<String> {
+    let id = std::iter::once(random_hex()).chain(devices.iter().cloned()).collect::<Vec<_>>().join(" ");
     let mut any = false;
     for dir in mark_dirs(scope) {
         let f = dir.join(MARK);
         any |= std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&f, id.as_bytes()).is_ok() && f.is_file();
     }
     any.then_some(id)
+}
+
+/// The devices the mark `id` refuses ([`mark_set`]).
+fn refused_by(id: &str) -> impl Iterator<Item = String> + '_ {
+    id.split_whitespace().skip(1).map(str::to_string)
 }
 
 /// The marks removed (once the store says they are handled). A mark that stays is said, with where, and tried again later;
@@ -316,6 +336,8 @@ pub(crate) struct Machine {
     kept: Option<Kept>,
     /// Revocations (device prefixes) not kept yet: applied again in every write until one reads back.
     pending: BTreeSet<String>,
+    /// Devices the person stopped, not kept yet either.
+    refusals: BTreeSet<String>,
     trouble: Option<Trouble>,
     /// What is shown of the questions up.
     asks: VecDeque<Question>,
@@ -327,7 +349,7 @@ impl Machine {
     /// The start: the marks are read before anything else; a mark found takes every Always back (cleared only once that
     /// reads back); marks that cannot be read, or a way to mark that does not work, hold nothing.
     pub(crate) fn start(scope: StoreKey) -> Machine {
-        let mut m = Machine { scope, retired: false, kept: None, pending: BTreeSet::new(), trouble: None, asks: VecDeque::new(), no: VecDeque::new() };
+        let mut m = Machine { scope, retired: false, kept: None, pending: BTreeSet::new(), refusals: BTreeSet::new(), trouble: None, asks: VecDeque::new(), no: VecDeque::new() };
         m.recover();
         m
     }
@@ -354,6 +376,8 @@ impl Machine {
             }
         };
         let live_marks = ids.iter().any(|id| !handled.contains(id));
+        self.refusals.extend(ids.iter().filter(|id| !handled.contains(*id)).flat_map(|id| refused_by(id)));
+        let refusals = self.refusals.clone();
         let pending: Vec<String> = self.pending.iter().cloned().collect();
         let take_back = live_marks || was_trouble;
         let written = mutate(&self.scope, |k| {
@@ -363,6 +387,7 @@ impl Machine {
                     *e = Entry::Revoked { gen: NEW };
                 }
             }
+            refuse(k, &refusals);
             handle(k, &ids);
         });
         match written {
@@ -373,6 +398,7 @@ impl Machine {
                     }
                 }
                 self.pending.clear();
+                self.refusals.clear();
                 self.kept = Some(back);
                 self.trouble = None;
             }
@@ -396,7 +422,8 @@ impl Machine {
             }
         }
         let pending: Vec<String> = self.pending.iter().cloned().collect();
-        let mark = if pending.is_empty() { None } else { mark_set(&self.scope) };
+        let refusals = self.refusals.clone();
+        let mark = if pending.is_empty() { None } else { mark_set(&self.scope, &refusals) };
         if !pending.is_empty() && mark.is_none() {
             orbiters_core::log_warn!("VRChat: a revocation's intent could not be marked"); // i18n: not shown (the log)
         }
@@ -406,6 +433,7 @@ impl Machine {
                     *e = Entry::Revoked { gen: NEW };
                 }
             }
+            refuse(k, &refusals);
             // Every mark on disk now is one of these revocations' (or was handled already): all handled by this write.
             if !pending.is_empty() {
                 let mut ids = marked(&self.scope).unwrap_or_default();
@@ -422,6 +450,7 @@ impl Machine {
                         orbiters_core::log_warn!("VRChat: a handled revocation mark could not be removed (tried again later): {e}", e = e); // i18n: not shown (the log)
                     }
                     self.pending.clear();
+                    self.refusals.clear();
                 }
                 self.kept = Some(back);
                 self.trouble = None;
@@ -434,13 +463,27 @@ impl Machine {
         }
     }
 
-    /// A revocation (every account of `device`): authoritative at once (nothing held until it reads back), marked, written.
+    /// The person stops `device`: whatever it was let before, for every account, and refused from now on even if nothing was
+    /// (it may use VRChat through this computer with no grant). Authoritative at once (nothing held until it reads back), marked,
+    /// written; kept past a removal, for the same device linked again.
     pub(crate) fn revoke(&mut self, device: &str) -> bool {
         self.pending.insert(format!("{device}|"));
+        self.refusals.insert(device.to_string());
         self.asks.retain(|q| q.device != device);
         self.kept = None;
         self.trouble.get_or_insert(Trouble::Store);
         self.step(|_| {})
+    }
+
+    /// The way back from [`Self::revoke`], and from a removal: nothing of `device` is refused any more.
+    pub(crate) fn allow(&mut self, device: &str) -> bool {
+        self.no.retain(|(d, _)| d != device);
+        self.step(|k| k.entries.retain(|key, e| key.split('|').next() != Some(device) || !matches!(e, Entry::Revoked { .. })))
+    }
+
+    /// The devices refused ([`Self::lets`]), for the view.
+    pub(crate) fn refused(&self) -> BTreeSet<String> {
+        self.kept().map(|k| k.entries.iter().filter(|(_, e)| matches!(e, Entry::Revoked { .. })).filter_map(|(key, _)| key.split('|').next().map(str::to_string)).collect()).unwrap_or_default()
     }
 
     /// Retired: its share was replaced or ended. Done under this machine's own lock, before the share leaves the registry, so
@@ -491,7 +534,7 @@ impl Machine {
     pub(crate) fn member_grant(&mut self, device: &str, user: &str) -> Decision {
         let key = grant_key(device, user);
         let Some(kept) = self.kept() else { return Decision::Refuse };
-        if self.no.iter().any(|(d, _)| d == device) || self.pending() {
+        if self.no.iter().any(|(d, _)| d == device) || self.pending() || kept.entries.contains_key(&grant_key(device, "")) {
             return Decision::Refuse;
         }
         match kept.entries.get(&key) {
@@ -577,13 +620,17 @@ impl Machine {
     /// The answer to `q` (taken): Always or This time written; No: the question ends, and the device is refused an hour.
     pub(crate) fn answer(&mut self, q: &Question, consent: Consent, now: Instant) -> bool {
         let key = grant_key(&q.device, &q.user);
+        // A yes takes back the refusal of the device that came before it.
+        let refused = grant_key(&q.device, "");
         match consent {
             Consent::Always => self.step(|k| {
+                k.entries.remove(&refused);
                 k.entries.insert(key, Entry::Always { gen: NEW });
             }),
             Consent::ThisTime => {
                 let request = q.request.clone();
                 self.step(|k| {
+                    k.entries.remove(&refused);
                     k.entries.insert(key, Entry::ThisTime { request, gen: NEW });
                 })
             }
@@ -626,12 +673,13 @@ impl Machine {
 
     /// The person's Reset: every state gone, this device takes nothing until a sign-in here; the marks go once that reads back.
     pub(crate) fn reset(&mut self) -> bool {
-        match reset(&self.scope) {
+        match reset(&self.scope, &self.refusals) {
             Ok(back) => {
                 if let Err(e) = mark_clear(&self.scope) {
                     orbiters_core::log_warn!("VRChat: a revocation mark could not be removed (tried again later): {e}", e = e); // i18n: not shown (the log)
                 }
                 self.pending.clear();
+                self.refusals.clear();
                 self.asks.clear();
                 self.kept = Some(back);
                 self.trouble = None;

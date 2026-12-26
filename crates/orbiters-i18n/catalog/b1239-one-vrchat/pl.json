@@ -9,7 +9,9 @@
   "Created an instance through this computer": "Utworzono instancję przez ten komputer",
   "Hid a VRChat notification through this computer": "Ukryto powiadomienie VRChat przez ten komputer",
   "Sent an invite, a request or a boop through this computer": "Wysłano zaproszenie, prośbę lub boop przez ten komputer",
+  "Share VRChat again": "Udostępnij VRChat ponownie",
   "Signed in on another of your computers": "Zalogowano na innym z twoich komputerów",
+  "Stop sharing VRChat": "Przestań udostępniać VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Tamten komputer nie mógł jeszcze użyć twojego logowania VRChat. Spróbuje ponownie.",
   "This can only be done on the computer that is signed in to VRChat.": "Można to zrobić tylko na komputerze zalogowanym do VRChat.",
   "This computer can use VRChat through that one. Your sign-in stays there.": "Ten komputer może używać VRChat przez tamten. Twoje logowanie zostaje na tamtym.",
@@ -27,6 +29,7 @@
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat nie przyjął twojego logowania na tamtym komputerze. Zaloguj się tam do VRChat.",
   "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "Aktualizacje na żywo z VRChat zostały przerwane. N4N0 łączy się ponownie, a do tego czasu co minutę odczytuje całą listę.",
   "VRChat’s answer was lost": "Odpowiedź VRChat nie dotarła",
+  "Your VRChat is not shared with it": "Twój VRChat nie jest mu udostępniany",
   "{device} can't be reached right now.": "{device} jest teraz nieosiągalny.",
   "{username}, through {device}": "{username}, przez {device}"
 }

@@ -797,6 +797,8 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
     (mark("My devices"), super::settings_devices::STOP_SHARING),
+    (mark("My devices"), super::settings_devices::STOP_THROUGH),
+    (mark("My devices"), super::settings_devices::SHARE_AGAIN),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),
     (mark("My devices"), mark("Leave")),

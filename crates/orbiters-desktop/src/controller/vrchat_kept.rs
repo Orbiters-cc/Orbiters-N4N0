@@ -398,7 +398,7 @@ impl Controller {
         use groups::{Reply, Request};
         let at = now();
         let by = source(request);
-        let Some(account) = scope.account().filter(|_| self.vrchat_through_held().is_none()) else { return };
+        let Some(account) = scope.account().filter(|_| scope.keeps()) else { return };
         let mut rt = self.kept();
         if rt.forgets != turn {
             return;

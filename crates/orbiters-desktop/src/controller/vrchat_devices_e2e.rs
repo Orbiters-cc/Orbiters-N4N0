@@ -2099,6 +2099,54 @@ fn nothing_read_through_another_computer_is_kept_unsealed() {
     let account = orbiters_core::vrchat_store::Account::verified(b.ctl.view().launcher.verified_for.as_ref().unwrap()).unwrap();
     assert!(!orbiters_core::vrchat_store::there(&dir.join("vrchat"), &account), "no store of an account not signed in here");
     assert!(b.ctl.kept_with(&account, |_| ()).is_none());
+    let sealed = std::fs::read(dir.join("vrchat-through.bin")).unwrap();
+    assert!(!sealed.windows(4).any(|w| w == b"Nova") && !sealed.windows(4).any(|w| w == b"usr_"), "sealed");
+}
+
+#[test]
+fn after_a_restart_what_was_read_through_the_other_computer_is_there_and_goes_with_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    let dir = crate::pages::test_root().join("through-kept-restart");
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("vrchat-through.bin");
+    b.ctl.kept_at_for_tests(dir.join("vrchat"));
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some());
+    b.ctl.kept_save(true);
+    assert!(file.exists());
+    // As after a restart: nothing of it in memory, and a cannot be reached.
+    a.ctl.update(|s| s.settings.devices.sync = false);
+    a.pump();
+    until(&mut a, &mut b, "a is away", |_, b| through(b) == Some(false));
+    b.ctl.vrchat_login.locked().end_through();
+    let stamp = b.ctl.vrchat_now().unwrap();
+    b.ctl.publish_login(&stamp, |_, _| {});
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_none() && user_of(&b).is_none());
+    until(&mut a, &mut b, "it is there again, a being away", |_, b| through(b) == Some(false));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some(), "the friends as they were");
+    assert!(b.ctl.view().launcher.kept.is_some(), "said to be of before");
+    // a is back: it goes on.
+    switches_on(&a);
+    until(&mut a, &mut b, "b goes on through a", |_, b| through(b) == Some(true));
+    // Another Orbiters member finds nothing of it.
+    assert!(b.ctl.kept_through(&"0".repeat(32)).is_none());
+    assert!(!file.exists());
+    b.ctl.launcher_tick();
+    b.ctl.kept_save(true);
+    assert!(file.exists(), "kept again while it is used");
+    // Unlinked: gone from the disk.
+    let b_id = b.actor.engine.id().to_string();
+    a.press(Action::Remove(b_id));
+    until(&mut a, &mut b, "nothing of it is left on b", |_, b| {
+        b.ctl.vrchat_through_follows_devices();
+        through(b).is_none() && !file.exists()
+    });
+    b.ctl.kept_save(true);
+    assert!(!file.exists(), "nor written again");
 }
 
 #[test]

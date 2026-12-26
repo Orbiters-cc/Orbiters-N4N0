@@ -247,3 +247,4 @@ crates/orbiters-core/src/foreign/file.rs
 crates/orbiters-core/src/foreign/keep.rs
 crates/orbiters-core/src/foreign/tests.rs
 crates/orbiters-core/src/foreign/tools.rs
+crates/orbiters-desktop/src/controller/db_import/tests.rs

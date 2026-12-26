@@ -207,8 +207,9 @@ fn the_smaller_tools_are_offered_refused_and_remembered() {
     let held = foreign::take(&conn, ME, &found[0].1, None, 1_790_100_000, &stop).unwrap();
     foreign::import(&conn, ME, &held, false, false, 1_790_100_000, &stop, &mut |_, _| {}).unwrap();
     assert!(matches!(look(&found).cards[0].state, CardState::Done { .. }));
-    conn.execute("DELETE FROM stays WHERE source = 10", []).unwrap();
-    conn.execute("DELETE FROM met WHERE source = 10", []).unwrap();
+    for table in ["stays", "sessions", "observed"] {
+        conn.execute(&format!("DELETE FROM {table} WHERE source = 10"), []).unwrap();
+    }
     for turn in ["there", "here"] {
         let Look { cards, once, .. } = look(&found);
         assert!(cards.is_empty(), "taken out {turn}: {cards:?}");

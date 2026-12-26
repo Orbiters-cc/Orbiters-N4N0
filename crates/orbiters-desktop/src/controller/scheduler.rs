@@ -110,16 +110,19 @@ impl LaneState {
 /// How long a loop that panicked waits before its next turn.
 const AFTER_PANIC: Duration = Duration::from_secs(60);
 
+/// The loop that asks Orbiters whether VRChat may be used, and restores its session: Home's friends, Social and all that is sent
+/// wait for it, so it has the first free thread of its lane. With Orbiters slow (5 s an answer), it waited behind three rounds of
+/// questions nobody was waiting for: 15 s at each start. The others keep their order and the lane's other thread.
+const FIRST: &str = "vrchat-feature"; // i18n: not shown (a worker's name)
+
 fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
     loop {
         let picked = {
             let mut inner = lane.inner.locked();
             loop {
                 let now = Instant::now();
-                let ready_idx = inner
-                    .tasks
-                    .iter()
-                    .position(|t| t.step.is_some() && !t.done && (t.dirty || t.next_at.is_some_and(|at| at <= now)));
+                let ready = |t: &Task| t.step.is_some() && !t.done && (t.dirty || t.next_at.is_some_and(|at| at <= now));
+                let ready_idx = inner.tasks.iter().position(|t| t.name == FIRST && ready(t)).or_else(|| inner.tasks.iter().position(ready));
                 if let Some(i) = ready_idx {
                     let task = &mut inner.tasks[i];
                     let id = task.id;
@@ -356,6 +359,40 @@ mod tests {
             Step::Done
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "goes on", "the same thread, after the panic");
+        ctl.scheduler.close();
+    }
+
+    /// 10WH: both threads held by slow answers, others waiting before it: the sign-in's question has the first one that is free.
+    #[test]
+    fn the_sign_in_s_question_goes_before_the_loops_that_waited_longer() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut holds = Vec::new();
+        for name in ["slow-1", "slow-2"] {
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let tx = tx.clone();
+            holds.push(go);
+            ctl.schedule(Lane::Io, name, |_| (), move |_| {
+                tx.send(name).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                Step::Done
+            });
+        }
+        let next = |rx: &std::sync::mpsc::Receiver<&'static str>| rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let mut held = [next(&rx), next(&rx)];
+        held.sort();
+        assert_eq!(held, ["slow-1", "slow-2"], "both threads are taken");
+        for name in ["other-1", "other-2", FIRST, "other-3"] {
+            let tx = tx.clone();
+            ctl.schedule(Lane::Io, name, |_| (), move |_| {
+                tx.send(name).unwrap();
+                Step::Done
+            });
+        }
+        // One thread is free again: it takes them one after the other.
+        holds[0].send(()).unwrap();
+        assert_eq!([next(&rx), next(&rx), next(&rx), next(&rx)], [FIRST, "other-1", "other-2", "other-3"]);
+        holds[1].send(()).unwrap();
         ctl.scheduler.close();
     }
 }

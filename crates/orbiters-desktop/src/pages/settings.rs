@@ -2604,7 +2604,7 @@ fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status,
     use crate::controller::vrchat_login::{Command, ThroughOffer};
     if let Some(through) = &status.through {
         let hint = if through.live {
-            tr("This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.").to_string()
+            tr("This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.").to_string()
         } else {
             tr!("{device} can't be reached right now.", device = through.name)
         };
@@ -2614,7 +2614,7 @@ fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status,
     }
     match &status.through_offer {
         Some(ThroughOffer::Use(device)) => {
-            widgets::field(ui, tr("Signed in on another of your computers"), Some(tr("This computer can use VRChat through that one. Your sign-in stays there.")), 300.0, |ui| {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(tr("This computer can show your VRChat through that one. To send or change something, you use that one.")), 300.0, |ui| {
                 if vrchat_pressed(Button::new(&tr!("Use VRChat through {device}", device = device)).icon(icons::DESKTOP).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).show(ui)) {
                     *command = Some(Command::UseThrough);
                 }

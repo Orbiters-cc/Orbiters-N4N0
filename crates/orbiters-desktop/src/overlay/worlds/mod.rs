@@ -268,6 +268,8 @@ pub struct Worlds {
     backend: Option<Ctl>,
     scope: Option<Scope>,
     vrchat: bool,
+    /// VRChat is used through another of the member's computers: nothing is done in it from here.
+    vrchat_through: bool,
     vrchat_connecting: bool,
     account_unreadable: bool,
     region: &'static str,
@@ -484,6 +486,7 @@ impl Worlds {
             backend: None,
             scope: None,
             vrchat: false,
+            vrchat_through: false,
             vrchat_connecting: false,
             account_unreadable: false,
             region: "us",
@@ -619,6 +622,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             backend: None,
             scope: None,
             vrchat: false,
+            vrchat_through: false,
             vrchat_connecting: false,
             account_unreadable: false,
             region: "us",
@@ -1563,6 +1567,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.scope = Some(scope);
         self.vrchat = snap.vrchat_login.allowed && snap.vrchat_login.user.is_some();
+        self.vrchat_through = snap.vrchat_login.through.is_some();
         // r21: a saved session being restored: its lists say so instead of offering the sign-in.
         self.vrchat_connecting = snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::Connecting;
         self.account_unreadable = snap.account.unreadable;
@@ -1868,7 +1873,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// menu up, the menu has its own ways (the bar's Hide, the sheet's head).
     fn update_small_pane(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter) {
         let small = self.view.small_now().copied().filter(|s| !s.docked && !self.view.waiting_for_frame() && self.menu_boxes.is_empty());
-        let kind = self.current.as_ref().map(|e| pane_kind(e, self.vrchat));
+        let kind = self.current.as_ref().map(|e| pane_kind(e, self.vrchat && !self.vrchat_through));
         let eye = stereo::position(&view::head_pose(steamvr, 0.0));
         let wanted = small.zip(kind).map(|(s, kind)| {
             let place = small_pane::place(s.anchor, s.radius(), eye);
@@ -2209,10 +2214,12 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             ..Default::default()
         };
         // Signed out of VRChat meanwhile: nothing of Go there can happen now, and it says so.
-        if !self.vrchat && !s.go.world.is_empty() {
+        // Through another computer neither: an invite and a new instance are asked on that one.
+        if (!self.vrchat || self.vrchat_through) && !s.go.world.is_empty() {
+            let why = if self.vrchat { crate::controller::vrchat_data::WorldError::Api(orbiters_core::vrchat_api::Error::NotThrough) } else { crate::controller::vrchat_data::WorldError::SignInRequired };
             s.go = panel::go::GoView {
                 world: s.go.world.clone(),
-                error: Some(go_words(&crate::controller::vrchat_data::WorldError::SignInRequired)),
+                error: Some(go_words(&why)),
                 region: s.go.region,
                 ..Default::default()
             };

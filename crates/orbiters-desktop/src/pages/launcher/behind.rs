@@ -25,7 +25,8 @@ pub(super) fn since_text(at: i64, now: i64) -> String {
 }
 
 /// The title and the words of a list that does not follow VRChat.
-pub(super) fn words(behind: &Behind, now: i64) -> (String, String) {
+/// `elsewhere`: VRChat is used through another computer, whose list is read every minute instead.
+pub(super) fn words(behind: &Behind, now: i64, elsewhere: bool) -> (String, String) {
     let title = match behind.since {
         Some(at) => orbiters_i18n::tr!("Not updated since {when}", when = since_text(at, now)),
         None => tr("Not updated yet").to_string(),
@@ -33,6 +34,7 @@ pub(super) fn words(behind: &Behind, now: i64) -> (String, String) {
     let body = match &behind.why {
         BehindWhy::Orbiters => tr("N4N0 uses your VRChat sign-in only once Orbiters confirms it, and Orbiters can't be reached right now. N4N0 keeps trying by itself.").to_string(),
         BehindWhy::Vrchat(error) => orbiters_i18n::tr!("{error} N4N0 keeps trying by itself.", error = error.trim()),
+        BehindWhy::Live if elsewhere => tr("VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.").to_string(),
         BehindWhy::Live => tr("VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every 10 minutes until then.").to_string(),
         // Said quietly ([`note`]), never as a card.
         BehindWhy::Away(device) => orbiters_i18n::tr!("{device} can't be reached right now.", device = device),
@@ -67,7 +69,7 @@ pub(super) fn note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: Rect, y: 
         return Some(y + row.height() + 10.0);
     }
     // Said plainly, as the sign-in's card is laid out, in the warning's colour.
-    let (title, body) = words(&behind, state.now());
+    let (title, body) = words(&behind, state.now(), state.data.elsewhere);
     let w = inner.width() - 4.0;
     let body = Txt::new(&body, 12.0).color(theme::fg_2()).line_height(16.0);
     let galley = ui.painter().layout_job(body.job(w - 28.0));
@@ -90,7 +92,7 @@ pub(super) fn note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: Rect, y: 
 
 /// The computer VRChat is used through cannot be reached: one quiet line, with the time of what is on show.
 fn away(ui: &mut Ui, inner: Rect, y: f32, behind: &Behind, now: i64) -> f32 {
-    let (title, body) = words(behind, now);
+    let (title, body) = words(behind, now, true);
     let p = ui.painter().clone();
     let row = Rect::from_min_size(pos2(inner.left() + 2.0, y), vec2(inner.width() - 4.0, 52.0));
     widgets::frame(&p, row, 12.0, theme::white(0.04));
@@ -120,11 +122,11 @@ mod tests {
         for why in [BehindWhy::Orbiters, BehindWhy::Vrchat("VRChat could not be reached. Try again shortly.".into()), BehindWhy::Live] {
             let behind = Behind { since: Some(NOW - 2 * 86_400), why };
             assert!(behind.loud());
-            let (title, body) = words(&behind, NOW);
+            let (title, body) = words(&behind, NOW, false);
             assert!(title.contains(&since_text(NOW - 2 * 86_400, NOW)), "{title}");
             assert!(!body.is_empty());
         }
         assert!(!Behind { since: None, why: BehindWhy::Connecting }.loud());
-        assert_eq!(words(&Behind { since: None, why: BehindWhy::Orbiters }, NOW).0, "Not updated yet");
+        assert_eq!(words(&Behind { since: None, why: BehindWhy::Orbiters }, NOW, false).0, "Not updated yet");
     }
 }

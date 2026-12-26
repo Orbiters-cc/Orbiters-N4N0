@@ -152,6 +152,11 @@ impl Status {
     pub fn own_user(&self) -> Option<&User> {
         self.user.as_ref().filter(|_| self.through.is_none())
     }
+    /// Whose account this computer can change something of in VRChat: nobody while VRChat is used through another one, which
+    /// answers what is read and does nothing from here. Whatever a press would send is offered by this, not by `user`.
+    pub fn acting_user(&self) -> Option<&User> {
+        self.own_user().filter(|_| self.allowed)
+    }
     /// What a view says while it connects: "Getting your sign-in from <device>…" during a hand-over (sync 1130 S), else
     /// `None` (the view's own words).
     pub fn connecting_from(&self) -> Option<String> {

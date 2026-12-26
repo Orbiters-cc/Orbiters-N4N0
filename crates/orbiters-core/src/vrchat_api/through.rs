@@ -10,6 +10,7 @@
 
 pub mod carry;
 pub mod desk;
+mod wall;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -225,15 +226,16 @@ impl Asked {
 
 /// What the account read holds that no other computer needs: taken out before it leaves the signed-in one.
 ///
-/// Told by what it holds, not by its path: VRChat answers a change of the status or of the avatar with the account too.
-pub fn without_private(body: &[u8]) -> Vec<u8> {
+/// Told by what it holds, not by its path: VRChat answers a change of the status or of the avatar with the account too. `me` is
+/// that account.
+pub fn without_private(body: &[u8], me: &str) -> Vec<u8> {
     const ITS_OWN: [&str; 5] = ["obfuscatedEmail", "hasEmail", "emailVerified", "twoFactorAuthEnabled", "hasPassword"];
     // Cheap first: most answers (and every picture) name none of these.
-    if !ITS_OWN.iter().any(|own| body.windows(own.len()).any(|w| w == own.as_bytes())) {
+    if !ITS_OWN.iter().copied().chain([me]).filter(|own| !own.is_empty()).any(|own| body.windows(own.len()).any(|w| w == own.as_bytes())) {
         return body.to_vec();
     }
     let Ok(Value::Object(mut user)) = serde_json::from_slice::<Value>(body) else { return body.to_vec() };
-    if !ITS_OWN.iter().any(|own| user.contains_key(*own)) {
+    if !ITS_OWN.iter().any(|own| user.contains_key(*own)) && user.get("id").and_then(Value::as_str) != Some(me) {
         return body.to_vec();
     }
     user.retain(|name, _| {
@@ -241,6 +243,12 @@ pub fn without_private(body: &[u8]) -> Vec<u8> {
         !["email", "password", "token", "auth", "steam", "oculus", "pico", "vive", "google", "username"].iter().any(|private| name.contains(private))
     });
     serde_json::to_vec(&user).unwrap_or_else(|_| b"{}".to_vec())
+}
+
+/// Whether `text`, about to go to another computer beside the desk's answers (an event of VRChat's), holds this one's session.
+pub fn holds_the_session(client: &crate::vrchat_api::ClientLock, text: &str) -> bool {
+    let values = client.locked_as("through_check").session_values();
+    wall::carries_a_session(text.as_bytes(), &values)
 }
 
 // ---- Once ---------------------------------------------------------------------------------------------------------------------
@@ -421,7 +429,7 @@ mod tests {
         for (method, path) in [("PUT", "/logout"), ("POST", "/auth/user"), ("DELETE", "/auth/user/friends/x"), ("PUT", "/avatars/avtr_a"), ("DELETE", "/avatars/avtr_a"), ("POST", "/avatars"), ("POST", "/file"), ("POST", "/file/image"), ("PUT", "/users/usr_x/delete"), ("POST", "/groups")] {
             assert_eq!(press(1, method, path, "{}").rule(ME).err(), Some(No::NotAllowed), "{method} {path}");
         }
-        let kept = without_private(br#"{"id":"usr_a","displayName":"Pebble","obfuscatedEmail":"p***@x","hasPassword":true,"steamDetails":{},"twoFactorAuthEnabled":true,"friends":[]}"#);
+        let kept = without_private(br#"{"id":"usr_a","displayName":"Pebble","obfuscatedEmail":"p***@x","hasPassword":true,"steamDetails":{},"twoFactorAuthEnabled":true,"friends":[]}"#, ME);
         assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap(), serde_json::json!({ "id": "usr_a", "displayName": "Pebble", "friends": [] }));
     }
 

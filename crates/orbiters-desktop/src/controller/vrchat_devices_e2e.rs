@@ -2149,6 +2149,133 @@ fn after_a_restart_what_was_read_through_the_other_computer_is_there_and_goes_wi
     assert!(!file.exists(), "nor written again");
 }
 
+/// In every id and name of [`marked`], so that a file holding anything of it (or named by it) is found.
+const MARKED: &str = "5ea1ed00";
+const MARKED_FRIEND: &str = "usr_5ea1ed00-0000-4000-8000-0000000000f1";
+const MARKED_AVATAR: &str = "avtr_5ea1ed00-0000-4000-8000-0000000000a1";
+const MARKED_WORLD: &str = "wrld_5ea1ed00-0000-4000-8000-0000000000b1";
+const MARKED_GROUP: &str = "grp_5ea1ed00-0000-4000-8000-0000000000c1";
+
+fn marked_picture(n: u8) -> String {
+    format!("https://api.vrchat.cloud/api/1/image/file_5ea1ed00-0000-4000-8000-0000000000{n:02x}/1/256")
+}
+
+/// An account with a friend, an avatar, a world and a group, each with a picture, all of them carrying [`MARKED`].
+fn marked(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
+    let account = vrchat(who);
+    Arc::new(move |s: &Sent| {
+        let friend = json!({ "id": MARKED_FRIEND, "displayName": "Nova 5ea1ed00", "location": "offline", "status": "active", "currentAvatarThumbnailImageUrl": marked_picture(1) });
+        let avatar = json!({ "id": MARKED_AVATAR, "name": "Avatar 5ea1ed00", "authorId": MARKED_FRIEND, "authorName": "Nova 5ea1ed00", "releaseStatus": "public", "imageUrl": marked_picture(2), "thumbnailImageUrl": marked_picture(2) });
+        let world = json!({ "id": MARKED_WORLD, "name": "World 5ea1ed00", "authorId": MARKED_FRIEND, "releaseStatus": "public", "imageUrl": marked_picture(3), "thumbnailImageUrl": marked_picture(3) });
+        let group = json!({ "id": MARKED_GROUP, "groupId": MARKED_GROUP, "name": "Group 5ea1ed00", "ownerId": VRCHAT, "myMember": { "permissions": ["*"] }, "roles": [] });
+        let path = s.url.split("/api/1").nth(1).unwrap_or_default();
+        match path.split('?').next().unwrap_or_default() {
+            p if p.starts_with("/image/") => {
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 80, 160, 255]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+                Routed::Bytes(200, bytes.into_inner())
+            }
+            "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([friend]) } else { json!([]) }),
+            p if p.ends_with(MARKED_FRIEND) => Routed::Answer(200, friend),
+            "/avatars" | "/avatars/favorites" => Routed::Answer(200, json!([avatar])),
+            p if p.ends_with(MARKED_AVATAR) => Routed::Answer(200, avatar),
+            p if p.ends_with(MARKED_WORLD) => Routed::Answer(200, world),
+            p if p == format!("/users/{VRCHAT}/groups") => Routed::Answer(200, json!([group])),
+            p if p == format!("/users/{VRCHAT}/groups/permissions") => Routed::Answer(200, json!({ MARKED_GROUP: ["*"] })),
+            p if p.ends_with(MARKED_GROUP) => Routed::Answer(200, group),
+            "/favorite/groups" | "/favorites" | "/auth/user/notifications" | "/notifications" => Routed::Answer(200, json!([])),
+            _ => account(s),
+        }
+    })
+}
+
+/// The files under `dir` named by or holding anything of [`marked`], but for the one that is the person's own history on this
+/// computer (`orbiters_core::history_store`: when friends were seen in game, kept past a sign-out by its own rule; the Social page
+/// says that Orbiters notes it). It is written some seconds later, by a thread of its own.
+fn files_marked(dir: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for e in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.to_string_lossy().contains(MARKED) || std::fs::read(&path).is_ok_and(|b| b.windows(MARKED.len()).any(|w| w == MARKED.as_bytes())) {
+                found.push(path.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.retain(|f| !f.replace('\\', "/").starts_with("config/social/history-"));
+    found.sort();
+    found
+}
+
+/// What the pages of `d` read of [`marked`]: people, avatars, worlds, groups, and their pictures as each page asks for them.
+fn read_everything(d: &Dev) {
+    use crate::controller::groups::{Request as Groups, LOCAL_LINK};
+    use crate::controller::vrchat_data::{Request, Response, Scope};
+    use crate::worlds::{profile_pictures::Profiles, Picture};
+    d.ctl.launcher_tick();
+    assert!(d.ctl.view().launcher.friend(MARKED_FRIEND).is_some());
+    let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(d.ctl.clone()));
+    let scope = || Scope::of(&d.ctl.view());
+    let asked = |r: Request| ctl.vrchat_data(scope(), r).unwrap();
+    assert!(matches!(asked(Request::Friends), Response::Friends(f) if f.len() == 1));
+    for request in [Request::Avatars { ids: vec![MARKED_AVATAR.into()] }, Request::Worlds { ids: vec![MARKED_WORLD.into()] }] {
+        let Response::Avatars { pictures, errors, .. } = asked(request) else { panic!("pictures") };
+        assert!(pictures.len() == 1 && errors.is_empty(), "{errors:?}");
+    }
+    assert!(matches!(asked(Request::FeaturedAvatars { page: 0 }), Response::PublicAvatarPage { avatars, .. } if avatars.len() == 1));
+    let _ = asked(Request::PublicAvatar { id: MARKED_AVATAR.into() });
+    let _ = asked(Request::PersonPicture { user: MARKED_FRIEND.into() });
+    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Discover);
+    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Open { group: MARKED_GROUP.into() });
+    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Explore);
+    d.ctl.kept_save(true);
+    let of = scope();
+    assert!(crate::worlds::read_for_tests(&ctl, &Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }).is_some());
+    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) }).is_some());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let kept = Profiles::for_scope(&of).load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
+    assert!(kept.is_some() || rx.recv_timeout(Duration::from_secs(20)) == Ok(true));
+}
+
+/// Every file of this computer looked at after its pages read all they can through the other one: none holds anything of
+/// it, even where this account was signed in here before and has a folder. The same pages, the account signed in here, leave
+/// files (so the search finds what there is to find).
+#[test]
+fn no_file_here_holds_what_was_read_through_another_computer() {
+    use orbiters_core::vrchat_store as store;
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    a.ctl.test_vrchat_for_member(Some(VRCHAT), marked(who.clone()));
+    a.ctl.launcher_tick();
+    signed_out(&b, VRCHAT, &who);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    let account = store::Account::verified(b.ctl.view().launcher.verified_for.as_ref().unwrap()).unwrap();
+    assert!(store::begin(&store::root(), &account));
+    b.ctl.kept_at_for_tests(store::root());
+    let root = crate::pages::test_root();
+    assert_eq!(files_marked(&root), Vec::<String>::new());
+    read_everything(&b);
+    assert_eq!(files_marked(&root), Vec::<String>::new(), "left here by VRChat through another computer");
+    // Signed in here, the same is kept, as ever.
+    a.ctl.kept_at_for_tests(store::root());
+    read_everything(&a);
+    let kept = files_marked(&root);
+    println!("kept when signed in here: {kept:#?}");
+    for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3"] {
+        assert!(kept.iter().any(|f| f.replace('\\', "/").contains(place)), "{place} in {kept:?}");
+    }
+    store::forget(&store::root(), Some(VRCHAT));
+    for f in files_marked(&root) {
+        let _ = std::fs::remove_file(root.join(f));
+    }
+}
+
 #[test]
 fn a_computer_that_goes_away_leaves_what_is_known_and_comes_back_by_itself() {
     let srv = MemServer::default();
@@ -2159,7 +2286,12 @@ fn a_computer_that_goes_away_leaves_what_is_known_and_comes_back_by_itself() {
     a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     until(&mut a, &mut b, "b says a is away", |_, b| through(b) == Some(false));
-    b.ctl.launcher_tick();
+    // Its list is due meanwhile: nothing is tried while a cannot be reached.
+    b.ctl.launcher_due_for_tests();
+    for _ in 0..3 {
+        b.ctl.launcher_tick();
+    }
+    assert_eq!(b.ctl.launcher_due_for_tests(), 0, "asked of a computer that is away");
     let view = b.ctl.view();
     assert!(nova_of(&b).is_some(), "what is known stays");
     assert!(matches!(view.launcher.behind.as_ref().map(|b| &b.why), Some(orbiters_core::launcher::BehindWhy::Away(_))), "{:?}", view.launcher.behind);
@@ -2200,6 +2332,57 @@ fn a_sign_in_that_ends_or_a_device_removed_ends_what_went_through_it() {
         through(b).is_none() && user_of(b).is_none()
     });
     assert!(nova_of(&b).is_none(), "nor on its pages");
+}
+
+/// "Stop sharing" on a, or a signed out there, and b hears of it by a's answer alone: over at once on b, with what it showed.
+#[test]
+fn an_answer_that_says_it_is_over_ends_it_at_once() {
+    for stopped in [true, false] {
+        let srv = MemServer::default();
+        let (mut a, mut b, _, a_sent, _) = borrowing(&srv, VRCHAT);
+        until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+        b.ctl.launcher_tick();
+        assert!(nova_of(&b).is_some());
+        let client = b.ctl.vrchat_session().unwrap().client;
+        let read = || client.detached("test", |_| Ok(()), |c| c.user(NOVA)).map(drop);
+        let share = a.ctl.devices_share().unwrap();
+        let b_id = b.actor.engine.id();
+        if stopped {
+            // The list of devices is old and Orbiters cannot be asked for it: nothing is given, and nothing is over.
+            share.read_ago_for_tests(Duration::from_secs(3600));
+            let asked = a_sent.lock().unwrap().len();
+            assert!(read().is_err());
+            assert_eq!(a_sent.lock().unwrap().len(), asked);
+            assert_eq!(through(&b), Some(true), "for a moment, not for good");
+            a.pump();
+            assert_eq!(read(), Ok(()));
+            // Whatever b says of a press: a reads for it and does nothing.
+            let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
+            use orbiters_core::vrchat_api::through::carry::{Said, Why};
+            assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });
+            share.machine.locked().member_grant(&b_id.to_string(), VRCHAT);
+            a.press(Action::VrchatStop(b_id.to_string()));
+        } else {
+            a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+            let start = Instant::now();
+            while a.ctl.view().vrchat_login.user.is_some() || a.ctl.view().vrchat_login.busy {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        // b's own turn never comes, and a's record of itself still says "signed in" on b.
+        assert!(read().is_err());
+        let start = Instant::now();
+        while through(&b).is_some() || user_of(&b).is_some() || nova_of(&b).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(5), "still through a (stopped: {stopped})");
+            b.ctl.launcher_tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if stopped {
+            never(&mut a, &mut b, Duration::from_secs(3), "through a again", |_, b| through(b).is_some());
+        }
+        assert!(a_sent.lock().unwrap().iter().all(|s| s.method == "GET" || s.url.ends_with("/logout")));
+    }
 }
 
 #[test]

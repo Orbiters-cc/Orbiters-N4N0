@@ -1,4 +1,5 @@
 {
+  "Answer it on the computer that is signed in to VRChat.": "Responde en el ordenador que tiene la sesión de VRChat iniciada.",
   "Changed something in a VRChat group through this computer": "Cambió algo en un grupo de VRChat a través de este equipo",
   "Changed something on VRChat through this computer": "Cambió algo en VRChat a través de este equipo",
   "Changed your VRChat favorites through this computer": "Cambió tus favoritos de VRChat a través de este equipo",
@@ -10,9 +11,9 @@
   "Signed in on another of your computers": "Sesión iniciada en otro de tus ordenadores",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Ese ordenador aún no pudo usar tu inicio de sesión de VRChat. Lo intentará de nuevo.",
   "This can only be done on the computer that is signed in to VRChat.": "Esto solo se puede hacer en el ordenador que tiene la sesión de VRChat iniciada.",
-  "This computer can use VRChat through that one. Your sign-in stays there.": "Este ordenador puede usar VRChat a través del otro. Tu sesión se queda allí.",
+  "This computer can show your VRChat through that one. To send or change something, you use that one.": "Este ordenador puede mostrar tu VRChat a través del otro. Para enviar o cambiar algo, usa el otro.",
   "This computer couldn’t use that VRChat sign-in yet. It will try again.": "Este ordenador aún no pudo usar ese inicio de sesión de VRChat. Lo intentará de nuevo.",
-  "This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.": "Este ordenador usa VRChat a través del otro. Tu sesión se queda allí. Para iniciar sesión en este ordenador, usa el formulario de abajo.",
+  "This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.": "Este ordenador muestra tu VRChat a través del otro. Para enviar o cambiar algo, usa el otro. Para iniciar sesión en este ordenador, usa el formulario de abajo.",
   "Through {device}": "A través de {device}",
   "Update N4N0 on the computer that is signed in to VRChat.": "Actualiza N4N0 en el ordenador que tiene la sesión de VRChat iniciada.",
   "Update N4N0 on {device} to use VRChat through it.": "Actualiza N4N0 en {device} para usar VRChat a través de él.",
@@ -22,6 +23,7 @@
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "VRChat pidió un código en ese ordenador. Inicia sesión en VRChat allí.",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat no aceptó aquí el inicio de sesión del otro ordenador. Inicia sesión en VRChat en este ordenador.",
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat no aceptó tu inicio de sesión en ese ordenador. Inicia sesión en VRChat allí.",
+  "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "Las actualizaciones en directo de VRChat se cortaron. N4N0 se está reconectando y, mientras tanto, lee toda la lista cada minuto.",
   "VRChat’s answer was lost": "Se perdió la respuesta de VRChat",
   "{device} can't be reached right now.": "No se puede acceder a {device} ahora mismo.",
   "{username}, through {device}": "{username}, a través de {device}"

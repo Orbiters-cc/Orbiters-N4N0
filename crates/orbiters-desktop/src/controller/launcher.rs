@@ -265,6 +265,8 @@ pub(super) struct Runtime {
     /// The account the state was read for (`None`: the local databases), and the Orbiters member.
     loaded_for: Option<Option<String>>,
     loaded_by: Option<Stamp>,
+    /// Whether VRChat was used through another computer at the last look; none before the first.
+    through: Option<bool>,
     loaded_at: Option<Instant>,
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
@@ -426,6 +428,8 @@ struct Accepted {
     hide_again: Option<Instant>,
     /// The account was seen somewhere else than `from` since the press: coming back to `from` is an arrival then.
     moved: bool,
+    /// A person accepted it ([`Errand::pressed`]).
+    pressed: bool,
 }
 
 const HIDE_TRIES: u32 = 5;
@@ -436,6 +440,7 @@ impl Default for Runtime {
         Self {
             loaded_for: None,
             loaded_by: None,
+            through: None,
             pipeline_by: None,
             loaded_at: None,
             failures: 0,
@@ -585,6 +590,11 @@ fn changed_account() -> Notice {
 /// Runs `send` on `client` only while it is still `account`'s session, under the one lock the send itself takes: a
 /// sign-in that changed between the press and now never sends.
 fn send_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Notice> {
+    sent_as(client, account, send).map_err(|e| e.map_or_else(changed_account, |e| Notice::Error(error_text(&e))))
+}
+
+/// [`send_as`], with VRChat's own failure; none: another account is signed in by now, and nothing was sent.
+fn sent_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Option<Error>> {
     let mut mismatch = false;
     let res = client.detached(
         "launcher_send",
@@ -598,9 +608,9 @@ fn send_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client)
         send,
     );
     if mismatch {
-        return Err(changed_account());
+        return Err(None);
     }
-    res.map_err(|e| Notice::Error(error_text(&e)))
+    res.map_err(Some)
 }
 
 /// [`send_as`], admitted by `admit` once the client is checked (nothing leaves when it says no).

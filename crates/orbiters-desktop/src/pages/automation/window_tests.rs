@@ -595,7 +595,7 @@ fn an_account_signed_in_elsewhere_has_its_automations_there() {
     let (mut snap, me) = signed_in();
     snap.automations.flows = vec![flow(1, &me)];
     snap.automations.account = Some(me);
-    snap.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true });
+    snap.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true, acts: Default::default() });
     assert_eq!(on(&snap), 0);
     let mut w = Window::new(snap);
     w.settle();

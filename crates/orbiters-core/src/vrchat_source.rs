@@ -495,8 +495,11 @@ mod tests {
         use std::io::{Read, Write};
         struct Away;
         impl Carrier for Away {
-            fn carry(&self, _: &[u8], _: std::time::Duration) -> Carried {
+            fn carry(&self, _: &[u8], _: std::time::Duration, _: &dyn Fn() -> bool) -> Carried {
                 Carried::NotSent
+            }
+            fn who(&self) -> Option<String> {
+                None
             }
             fn lend(&self, _: &[u8]) -> Option<Photo> {
                 None

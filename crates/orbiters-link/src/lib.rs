@@ -19,7 +19,7 @@ mod store;
 pub mod wire;
 
 pub use background::{device_id_of, lan_key_from, new_secret_key, Background, THREAD as RUNTIME_THREAD};
-pub use blobs::{BlobError, FetchReason, Size, DISK_MARGIN};
+pub use blobs::{hash_of, BlobError, FetchReason, Size, DISK_MARGIN};
 pub use iroh::EndpointId as DeviceId;
 pub use rpc::{EventHandler, Handlers, RequestHandler};
 pub use wire::{Kind, KINDS};
@@ -253,6 +253,9 @@ pub enum LinkError {
     /// connection not possible right now". Nothing of the request was sent.
     #[error("direct connection not possible right now")]
     NotDirect,
+    /// Whoever asked wants it no more ([`Link::call_while`]). Nothing of the request was sent.
+    #[error("called off before it was sent")]
+    CalledOff,
     #[error("could not start the endpoint: {0}")]
     Start(String),
 }
@@ -384,6 +387,8 @@ pub(crate) struct Inner {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     lan: Mutex<Option<lan::Lan>>,
     lan_allowed: bool,
+    /// Tests: the direct path a request came by is gone by the time its reply is ready.
+    pub(crate) no_way_back: std::sync::atomic::AtomicBool,
 }
 
 /// The close code of a connection that lost to another one to the same device and protocol.
@@ -554,6 +559,7 @@ impl Link {
             tasks: Mutex::default(),
             lan: Mutex::new(None),
             lan_allowed: config.lan_discovery && config.bind == Bind::Network,
+            no_way_back: std::sync::atomic::AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
             .accept(wire::ALPN_RPC, Accept { inner: Arc::downgrade(&inner), alpn: wire::ALPN_RPC })
@@ -619,7 +625,13 @@ impl Link {
 
     /// Asks `to` and waits for its answer.
     pub async fn call(&self, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
-        rpc::call(&self.inner, to, kind, body).await
+        self.call_while(to, kind, body, &|| true).await
+    }
+
+    /// [`Link::call`], if `still` says so once there is a way to `to`, however long that took: otherwise nothing of it is sent
+    /// ([`LinkError::CalledOff`]).
+    pub async fn call_while<S: Fn() -> bool + ?Sized>(&self, to: DeviceId, kind: Kind, body: &[u8], still: &S) -> Result<Reply, LinkError> {
+        rpc::call(&self.inner, to, kind, body, still).await
     }
 
     /// Tells `to` something, without an answer (an event).
@@ -630,13 +642,19 @@ impl Link {
     /// Fetches the blob `hash` from `from` into the blob folder, resuming what an earlier attempt left, and verifies it;
     /// gives its path. Only over a direct path: [`BlobError::NotDirect`] otherwise.
     pub async fn fetch_blob(&self, from: DeviceId, hash: [u8; 32], why: FetchReason) -> Result<PathBuf, BlobError> {
-        blobs::fetch(&self.inner, from, hash, why, Size::AtMost(self.inner.limits.max_blob)).await
+        blobs::fetch(&self.inner, from, hash, why, Size::AtMost(self.inner.limits.max_blob), &self.inner.blob_dir).await
     }
 
     /// [`Link::fetch_blob`] of a blob whose size is known (`Size::Exactly`) or bounded (`Size::AtMost`): a blob of another
     /// size is refused before its first byte is written ([`BlobError::TooLarge`]), a cached one too (and removed).
     pub async fn fetch_blob_sized(&self, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
-        blobs::fetch(&self.inner, from, hash, why, size).await
+        blobs::fetch(&self.inner, from, hash, why, size, &self.inner.blob_dir).await
+    }
+
+    /// [`Link::fetch_blob_sized`] into a folder of the caller's own, for what is read once and thrown away: nothing of the blob
+    /// folder is looked at, given or removed.
+    pub async fn fetch_blob_into(&self, dir: &std::path::Path, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
+        blobs::fetch(&self.inner, from, hash, why, size, dir).await
     }
 
     /// Closes the connections to `peer` (they are made again at the next request; a blob transfer resumes).
@@ -714,6 +732,19 @@ impl Link {
     /// What the link knows of `peer`'s addresses (a test's look; `None`: nothing).
     pub fn addresses_for_tests(&self, peer: DeviceId) -> Option<String> {
         self.inner.lookup.get_endpoint_info(peer).map(|i| format!("{i:?}"))
+    }
+
+    #[doc(hidden)]
+    pub fn no_way_back_for_tests(&self) {
+        self.inner.no_way_back.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[doc(hidden)]
+    /// The direct path a question to `peer` takes now, and every one of the connection.
+    pub fn direct_paths_for_tests(&self, peer: DeviceId) -> Option<(noq::PathId, Vec<noq::PathId>)> {
+        let conn = self.inner.open_connection(&(peer, wire::ALPN_RPC))?;
+        let all = conn.paths().iter().filter(|p| p.is_ip()).map(|p| p.id()).collect();
+        Some((blobs::direct_path(&conn)?, all))
     }
 
     #[doc(hidden)]

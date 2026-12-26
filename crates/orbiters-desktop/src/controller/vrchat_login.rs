@@ -91,6 +91,36 @@ pub struct Through {
     pub name: String,
     /// It can be reached now; otherwise what is known stays, as it was.
     pub live: bool,
+    /// Whether it does what is pressed here.
+    #[serde(default)]
+    pub acts: Acts,
+}
+
+/// Whether the computer VRChat is used through does what is pressed here.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Acts {
+    /// It did not say yet, or could not since it was last reached: asked again until it does ([`Through::why_not`] says so).
+    #[default]
+    Unknown,
+    /// Its N4N0 (the first version of this) only reads for others.
+    Reads,
+    Does,
+}
+
+impl Through {
+    /// Whether it does what is pressed here, by its own word.
+    pub fn acts(&self) -> bool {
+        self.acts == Acts::Does
+    }
+
+    /// What is said where something is greyed because it does not.
+    pub fn why_not(&self) -> Option<&'static str> {
+        match self.acts {
+            Acts::Does => None,
+            Acts::Reads => Some(super::groups::older_there()),
+            Acts::Unknown => Some(tr("Checking the other computer…")),
+        }
+    }
 }
 
 /// Active QR code sign-in state shown in Settings -> VRChat account.
@@ -152,10 +182,14 @@ impl Status {
     pub fn own_user(&self) -> Option<&User> {
         self.user.as_ref().filter(|_| self.through.is_none())
     }
-    /// Whose account this computer can change something of in VRChat: nobody while VRChat is used through another one, which
-    /// answers what is read and does nothing from here. Whatever a press would send is offered by this, not by `user`.
+    /// Whose account a press here can change something of in VRChat: nobody while VRChat is used through another computer that
+    /// did not say it does that for this one. Whatever a press would send is offered by this, not by `user`.
+    pub fn changing_user(&self) -> Option<&User> {
+        self.user.as_ref().filter(|_| self.through.as_ref().is_none_or(Through::acts))
+    }
+    /// [`Status::changing_user`], while Orbiters lets this feature be used.
     pub fn acting_user(&self) -> Option<&User> {
-        self.own_user().filter(|_| self.allowed)
+        self.changing_user().filter(|_| self.allowed)
     }
     /// What a view says while it connects: "Getting your sign-in from <device>…" during a hand-over (sync 1130 S), else
     /// `None` (the view's own words).
@@ -446,10 +480,32 @@ impl Runtime {
     }
     /// The client VRChat is asked with now: this computer's own, or the one that goes through another.
     fn usable(&self) -> (&Arc<ClientLock>, &Arc<Gate>) {
-        match &self.through {
-            Some(held) if self.gate.signed_in_user_id().is_none() => (&held.client, &held.gate),
-            _ => (&self.client, &self.gate),
+        match self.elsewhere() {
+            Some(held) => (&held.client, &held.gate),
+            None => (&self.client, &self.gate),
         }
+    }
+    /// The computer VRChat is used through now: none from the moment somebody is signed in here, whichever of the two was said
+    /// first.
+    fn elsewhere(&self) -> Option<&super::vrchat_devices::through::Held> {
+        self.through.as_ref().filter(|_| self.gate.signed_in_user_id().is_none())
+    }
+    /// Whether what `client` read is of the way VRChat is used now: through the very computer it is used through, or with the
+    /// session here (whose client is another one after every grant, and still the same session).
+    pub(super) fn is_way(&self, client: &Arc<ClientLock>, through: bool) -> bool {
+        match self.elsewhere() {
+            Some(held) => Arc::ptr_eq(&held.client, client),
+            None => !through,
+        }
+    }
+    /// Home's `list` offers what reaches a person only while the computer VRChat is used through does that: held to it in the
+    /// same step as either changes, so that no late word of one way is put on the list of another. Whether it was changed.
+    pub(super) fn hold_to_way(&self, list: &orbiters_core::launcher::LauncherState) -> Option<bool> {
+        let held = self.elsewhere().filter(|h| h.shown.acts != Acts::Does)?;
+        let theirs = matches!(&list.source, orbiters_core::launcher::Source::SignedIn { user_id, .. } if *user_id == held.user.id);
+        let checking = held.shown.acts == Acts::Unknown;
+        let offers = list.possible.invites || list.possible.request_invite || list.possible.boop;
+        (theirs && (offers || !list.elsewhere || list.checking != checking)).then_some(checking)
     }
     /// The status as this computer's own sign-in left it, without who is signed in elsewhere: what its writers change
     /// ([`Self::paint_through`] puts that back).
@@ -1545,6 +1601,15 @@ impl Controller {
         let (api, token, _) = self.vrchat_ready()?;
         let rt = self.vrchat_login.locked();
         rt.allowed_for(&(api.url(""), token)).then(|| rt.gate.signed_in_user_id()).flatten()
+    }
+    /// The account VRChat is used as now, for the Orbiters member signed in now: the session here, or with none the one of the
+    /// computer VRChat is used through. Without waiting for the client. That use ends in the same instant as its permission
+    /// (signed out over there, taken back, removed, another Orbiters account): from then on this is nobody. A computer that
+    /// only cannot be reached for a while still counts, as a session here does while VRChat does not answer.
+    pub(super) fn vrchat_used_as_now(&self) -> Option<String> {
+        let (api, token, _) = self.vrchat_ready()?;
+        let rt = self.vrchat_login.locked();
+        rt.allowed_for(&(api.url(""), token)).then(|| rt.usable().1.signed_in_user_id()).flatten()
     }
     /// Tests: whatever `between` does, at the point `at` of a producer (nothing of it locked).
     #[cfg(test)]

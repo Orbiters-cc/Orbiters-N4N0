@@ -27,6 +27,7 @@
 //!   (verify3 Blocker 4). A member's role change is bound to their membership (verify3 Blocker 1).
 //! - One write at a time per target, a few requests at a time in all; the client's lock is let go between calls (M9,
 //!   M11). No bulk, no background sweeps.
+use orbiters_i18n::tr;
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
 use super::vrchat_login::Presence;
@@ -43,23 +44,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// What VRChat's client says of a group's request that failed, in the person's words (the page's and the service's own).
-pub(crate) fn api_text(f: GroupFailure) -> String {
-    use orbiters_i18n::tr;
-    match f {
-        GroupFailure::Forbidden => tr("Your role in this group does not allow this."),
-        GroupFailure::NotFound => tr("VRChat does not show this to your account any more."),
-        GroupFailure::Invalid => tr("VRChat did not take it as it is. Check what you entered."),
-        GroupFailure::RateLimited(s) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
-        GroupFailure::Unavailable => tr("VRChat could not be reached. Try again shortly."),
-        GroupFailure::Unknown => tr("VRChat may have done it: its answer was lost. Check before trying again."),
-        GroupFailure::BadAnswer => tr("VRChat's answer could not be read. Try again shortly."),
-        GroupFailure::SignedOut => tr("Sign in to VRChat first."),
-        GroupFailure::Disabled => tr("The account changed: nothing was sent."),
-    }
-    .to_string()
-}
 
 /// The link of the in-process window (no tray service between).
 pub const LOCAL_LINK: u64 = 0;
@@ -557,6 +541,36 @@ fn read_failure(outer: Option<&orbiters_core::vrchat_api::Error>, inner: Option<
     })
 }
 
+/// VRChat's side of a failure in the person's words, for every page that shows one.
+pub(crate) fn api_text(f: GroupFailure) -> String {
+    match f {
+        GroupFailure::Forbidden => tr("Your role in this group does not allow this."),
+        GroupFailure::NotFound => tr("VRChat does not show this to your account any more."),
+        GroupFailure::Invalid => tr("VRChat did not take it as it is. Check what you entered."),
+        GroupFailure::RateLimited(s) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
+        GroupFailure::Unavailable => tr("VRChat could not be reached. Try again shortly."),
+        GroupFailure::Unknown => tr("VRChat may have done it: its answer was lost. Check before trying again."),
+        GroupFailure::BadAnswer => tr("VRChat's answer could not be read. Try again shortly."),
+        GroupFailure::NotThrough => done_there(),
+        GroupFailure::EnoughThere => return orbiters_core::vrchat_api::Error::EnoughThere.to_string(),
+        GroupFailure::NotWrittenThere => return orbiters_core::vrchat_api::Error::NotWrittenThere.to_string(),
+        GroupFailure::NotReadThere => return orbiters_core::vrchat_api::Error::NotReadThere.to_string(),
+        GroupFailure::SignedOut => tr("Sign in to VRChat first."),
+        GroupFailure::Disabled => tr("The account changed: nothing was sent."),
+    }
+    .to_string()
+}
+
+/// What says why something is not done through another of the member's computers, which is signed in to VRChat.
+pub(crate) fn done_there() -> &'static str {
+    tr("This can only be done on the computer that is signed in to VRChat.")
+}
+
+/// The same where that computer's N4N0 only reads for others.
+pub(crate) fn older_there() -> &'static str {
+    tr("The N4N0 on the computer that is signed in to VRChat can only show this here. Update it there, or make the change there.")
+}
+
 /// A failure's kind for the log (no text of VRChat's, no id).
 fn failure_name(f: Failure) -> &'static str {
     match f {
@@ -568,6 +582,10 @@ fn failure_name(f: Failure) -> &'static str {
         Failure::Api(GroupFailure::RateLimited(_)) => "VRChat: rate limited", // i18n: not shown (the log)
         Failure::Api(GroupFailure::Unavailable) => "VRChat: unreachable or 5xx", // i18n: not shown (the log)
         Failure::Api(GroupFailure::Unknown) => "VRChat: answer lost", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotThrough) => "VRChat: not through another computer", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::EnoughThere) => "VRChat: as much as the other computer does for this one", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotWrittenThere) => "VRChat: the other computer could not write it down", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotReadThere) => "VRChat: the other computer cannot read what was done", // i18n: not shown (the log)
         Failure::Api(GroupFailure::BadAnswer) => "VRChat: answer not readable", // i18n: not shown (the log)
         Failure::SignedOut => "the session: not signed in, or another account", // i18n: not shown (the log)
         Failure::AccountChanged => "the account changed", // i18n: not shown (the log)
@@ -1588,7 +1606,7 @@ impl Controller {
             Gone::Sent(Err(GroupFailure::Unknown)) => (Outcome::Unknown, State::Unknown, None, None),
             // Ours, before the request went; or VRChat's own "no".
             Gone::Sent(Err(GroupFailure::Disabled)) => (Outcome::Refused(Failure::AccountChanged), State::Refused, Some(By::BeforeSending), None),
-            Gone::Sent(Err(e @ (GroupFailure::RateLimited(_) | GroupFailure::SignedOut))) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::BeforeSending), None),
+            Gone::Sent(Err(e @ (GroupFailure::RateLimited(_) | GroupFailure::SignedOut | GroupFailure::EnoughThere | GroupFailure::NotWrittenThere | GroupFailure::NotReadThere))) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::BeforeSending), None),
             Gone::Sent(Err(e)) => (Outcome::Refused(Failure::Api(e)), State::Refused, Some(By::Answer), None),
         };
         // Kept to put back what moved beside it, as long as something did or may have.
@@ -1613,13 +1631,15 @@ impl Controller {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut beside = Beside::default();
         let mut said = None;
+        use orbiters_core::vrchat_api::through::carry;
         // The scope is looked at inside, before the request and not after: what was sent is never called "not sent".
         let sent = source.personal_until(&user, || true, deadline, |c| {
             if !self.groups_live(scope) || self.view().vrchat_login.presence() != Presence::SignedIn {
                 return Ok(Gone::Stopped(Failure::AccountChanged));
             }
             c.take_group_refusal();
-            let step = self.groups_step(c, scope, &user, intent, &mut beside);
+            // Confirmed by the person in the window, and decided on what VRChat says now: through another computer too.
+            let step = carry::pressed(|| carry::afresh(|| self.groups_step(c, scope, &user, intent, &mut beside)));
             said = c.take_group_refusal();
             Ok(match step {
                 Ok(sent) => Gone::Sent(sent),
@@ -1821,6 +1841,7 @@ impl Controller {
         let (sealed, write) = (&intent.sealed, &intent.sealed.write);
         let refused: std::cell::Cell<Option<Failure>> = Default::default();
         let leave: Leave = Box::new(|| self.groups_leave(scope, me, intent, last).map_err(|f| refused.set(Some(f))).ok());
+        let through = c.goes_through();
         let sent = match write {
             Write::MemberRole { group, user, role, add, .. } => c.set_member_role(group, user, role, *add, leave).map(|role_ids| Done::MemberRoles { user: user.clone(), role_ids }),
             Write::CreateRole { group, draft } => c.create_role(group, draft, leave).map(Done::Role),
@@ -1840,7 +1861,8 @@ impl Controller {
                 if g::whole_list(&roles, others, |id| intent.before.contains(&known_id(id))) { Ok(Done::Roles(roles)) } else { Err(GroupFailure::Unknown) }
             }),
             Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(|post| {
-                if draft.group_photo && draft.auto_invite {
+                // (Nobody presses what it sends: it does not go through another computer.)
+                if draft.group_photo && draft.auto_invite && !through {
                     self.social_notice_start_auto_invite(group.clone(), sealed.group_name.clone(), me.to_string());
                 }
                 Done::Post(post)

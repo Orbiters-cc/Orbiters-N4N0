@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::controller::vrchat_devices::Role;
+use crate::controller::vrchat_login::Acts;
 use crate::devices::Consent;
 use orbiters_core::vrchat_api::{Routed, Sent, SharedPace};
 use serde_json::json;
@@ -1970,6 +1971,7 @@ fn vrchat_with_a_friend(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Se
         match path.split('?').next().unwrap_or_default() {
             "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([nova]) } else { json!([]) }),
             "/favorite/groups" | "/favorites" | "/auth/user/notifications" | "/notifications" => Routed::Answer(200, json!([])),
+            _ if s.method != "GET" => Routed::Answer(200, json!({})),
             p if p.ends_with(NOVA) => Routed::Answer(200, nova),
             _ => account(s),
         }
@@ -1988,6 +1990,88 @@ fn borrowing(srv: &MemServer, last: &str) -> (Dev, Dev, Arc<Mutex<Option<&'stati
     assert!(a.ctl.view().launcher.friend(NOVA).is_some(), "a's own list: {:?} {:?}", a.ctl.view().launcher.behind, a_sent.lock().unwrap().iter().map(|s| s.url.clone()).collect::<Vec<_>>());
     let b_sent = signed_out(&b, last, &who);
     (a, b, who, a_sent, b_sent)
+}
+
+const LOUNGE: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+const CLUB: &str = "grp_00000000-0000-4000-8000-000000000007";
+
+/// [`vrchat_with_a_friend`], with what else Home shows of the account: an invite, a request for one, two boops, world
+/// favourites and a group, which change as VRChat's do.
+fn vrchat_with_a_home(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
+    let rest = vrchat_with_a_friend(who);
+    let (held, member) = (Mutex::new(Vec::<serde_json::Value>::new()), AtomicBool::new(true));
+    Arc::new(move |s: &Sent| {
+        let ok = |v: serde_json::Value| Routed::Answer(200, v);
+        let path = s.url.split("/api/1").nth(1).unwrap_or_default();
+        let (at, query) = path.split_once('?').unwrap_or((path, ""));
+        let club = json!({ "id": CLUB, "groupId": CLUB, "name": "Club", "ownerId": NOVA, "memberCount": 3, "myMember": { "membershipStatus": if member.load(Ordering::SeqCst) { "member" } else { "inactive" } } });
+        match (s.method.as_str(), at) {
+            ("GET", "/auth/user/notifications") => ok(json!([
+                { "id": "not_join", "type": "invite", "senderUserId": NOVA, "senderUsername": "Nova", "created_at": "2026-12-26T09:00:00Z", "details": { "worldId": format!("{LOUNGE}:777~region(eu)"), "worldName": "Lounge" } },
+                { "id": "not_ask", "type": "requestInvite", "senderUserId": NOVA, "senderUsername": "Nova", "created_at": "2026-12-26T09:01:00Z", "details": {} },
+            ])),
+            ("GET", "/notifications") => ok(json!(["not_boop_1", "not_boop_2"].map(|id| json!({ "id": id, "type": "boop", "senderUserId": NOVA, "createdAt": "2026-12-26T09:02:00Z", "data": { "boopingUserDisplayName": "Nova" } })))),
+            ("GET", "/favorite/groups") if query.contains("type=world") => ok(json!([{ "name": "worlds1", "displayName": "Chill", "type": "world" }])),
+            ("GET", "/favorites") if query.contains("type=world") => ok(json!(*held.lock().unwrap())),
+            ("POST", "/favorites") => {
+                let body: serde_json::Value = serde_json::from_str(s.body.as_deref().unwrap()).unwrap();
+                let one = json!({ "id": "fvrt_1", "type": "world", "favoriteId": body["favoriteId"], "tags": body["tags"] });
+                held.lock().unwrap().push(one.clone());
+                ok(one)
+            }
+            ("DELETE", "/favorites/fvrt_1") => {
+                held.lock().unwrap().clear();
+                ok(json!({}))
+            }
+            ("GET", p) if p == format!("/users/{VRCHAT}/groups") => ok(if member.load(Ordering::SeqCst) { json!([club]) } else { json!([]) }),
+            ("GET", p) if p == format!("/users/{VRCHAT}") => ok(json!({ "id": VRCHAT, "displayName": "Pebble", "status": "active", "state": "online" })),
+            ("GET", p) if p == format!("/groups/{CLUB}") => ok(club),
+            ("POST", p) if p == format!("/groups/{CLUB}/leave") => {
+                member.store(false, Ordering::SeqCst);
+                ok(json!({}))
+            }
+            _ => rest(s),
+        }
+    })
+}
+
+/// [`borrowing`] with [`vrchat_with_a_home`], b's Home on show and doing what is pressed there.
+fn at_home(srv: &MemServer) -> (Dev, Dev, Sents, Sents) {
+    let (mut a, mut b) = linked(srv);
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let a_sent = a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_with_a_home(who.clone()));
+    a.ctl.launcher_tick();
+    let b_sent = signed_out(&b, VRCHAT, &who);
+    b.ctl.launcher_machine(Arc::new(Pc::default()));
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    until(&mut a, &mut b, "b's Home offers what a does", |_, b| {
+        b.ctl.launcher_tick();
+        b.ctl.view().launcher.possible.boop
+    });
+    (a, b, a_sent, b_sent)
+}
+
+/// A computer VRChat is installed on, whether it runs there (as process 10), and what it was started with.
+#[derive(Default)]
+struct Pc {
+    runs: AtomicBool,
+    started: Mutex<Vec<Vec<String>>>,
+}
+impl crate::controller::launcher::Machine for Pc {
+    fn running(&self) -> Vec<(u32, bool)> {
+        self.runs.load(Ordering::SeqCst).then_some((10, true)).into_iter().collect()
+    }
+    fn running_profiles(&self) -> Vec<(u32, bool, Option<u32>)> {
+        self.running().into_iter().map(|(pid, desktop)| (pid, desktop, Some(0))).collect()
+    }
+    fn installed(&self) -> bool {
+        true
+    }
+    fn start(&self, args: &[String]) -> Result<(), String> {
+        self.started.lock().unwrap().push(args.to_vec());
+        Ok(())
+    }
 }
 
 fn through(d: &Dev) -> Option<bool> {
@@ -2042,6 +2126,353 @@ fn a_computer_with_no_sign_in_reads_and_follows_through_the_one_that_has_it() {
 }
 
 #[test]
+fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is() {
+    use orbiters_core::launcher::{Action as Home, Notice};
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, a_sent, b_sent) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some());
+    let done = |a_sent: &Sents| a_sent.lock().unwrap().iter().filter(|s| s.method != "GET").cloned().collect::<Vec<_>>();
+    let boop = || Home::As { account: VRCHAT.into(), action: Box::new(Home::Boop { to: NOVA.into(), emoji: None }) };
+    // What a flow or a rule does by the launcher's own way.
+    assert!(matches!(b.ctl.launcher_do(boop()), Some(Notice::Failed { .. })));
+    assert!(done(&a_sent).is_empty());
+    // The same, pressed.
+    b.ctl.launcher_action(boop(), true);
+    until(&mut a, &mut b, "the boop sent by a", |_, _| !done(&a_sent).is_empty());
+    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().vrchat_deeds.len() == 1);
+    let deed = a.status().vrchat_deeds[0].clone();
+    assert_eq!((deed.kind, deed.person.as_str(), deed.sure), (crate::devices::DeedKind::Boop, "Nova", true));
+    assert!(b.status().vrchat_deeds.is_empty());
+    never(&mut a, &mut b, Duration::from_secs(1), "sent twice", |_, _| done(&a_sent).len() != 1);
+    // With a picture: over the link's own way for files, whole, and no copy of it left on either.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..300_000u32).map(|i| (i % 253) as u8));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    let hash = orbiters_link::hash_of(&png);
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.request_invite_with_photo(NOVA, None, png.clone()))).unwrap();
+    let sent = done(&a_sent);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].upload.as_ref().map(|(_, bytes)| bytes == &png), Some(true));
+    let lent = |d: &Dev| d.ctl.devices_share().unwrap().lent.locked().clone().unwrap();
+    assert!(orbiters_link::BlobSource::path_of(&*lent(&b), &hash).is_none(), "lent no longer");
+    assert!(lent(&a).none_fetched(), "nor kept there");
+    // Removed on a: from that press on nothing is done for it. What was done stays to be read until the person leaves.
+    let b_id = b.actor.engine.id().to_string();
+    a.press(Action::Remove(b_id));
+    a.pump();
+    assert!(pressed(|| client.detached("test", |_| Ok(()), |c| c.request_invite(NOVA))).is_err());
+    assert_eq!(done(&a_sent).len(), 2);
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+    assert_eq!(a.status().vrchat_deeds.len(), 2);
+    a.press(Action::Leave);
+    a.pump();
+    assert!(a.status().vrchat_deeds.is_empty(), "{:?}", a.status().state);
+}
+
+/// Home's own buttons, one of each kind, pressed on b as its window shows them: each is done once, by a or on this computer,
+/// and none once a does nothing for b any more.
+#[test]
+fn every_press_of_home_is_done_once_through_the_other_computer() {
+    use crate::backend::Backend as _;
+    use orbiters_core::launcher::{Action as Home, LaunchMode, LeaveStep, Notice, PersonGroups};
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, a_sent, b_sent) = at_home(&srv);
+    let pc = Arc::new(Pc::default());
+    let game = || Arc::new(crate::controller::travel::tests::Fake { running: vec![10], server: Some(10), ..Default::default() });
+    let runs = game();
+    pc.runs.store(true, Ordering::SeqCst);
+    b.ctl.launcher_machine(pc.clone());
+    *b.ctl.travel.locked() = Some(runs.clone());
+    b.ctl.update(|s| {
+        s.launcher.possible.play = true;
+        s.vrchat.running = true;
+        s.vrchat.world.in_world = true;
+        s.vrchat.world.world_id = Some(LOUNGE.into());
+        s.vrchat.world.instance = Some("776~region(eu)".into());
+    });
+    let ctl = b.ctl.clone();
+    let window = crate::backend::Local::new(ctl.clone());
+    let press = |action: Home| assert!(crate::pages::launcher::State::press_for_tests(&ctl.view(), action.clone(), |bound| window.launcher(bound)), "{action:?} went nowhere");
+    let place = |instance: &str| orbiters_core::launcher_feed::place(&format!("{LOUNGE}:{instance}"), "").unwrap();
+    // What VRChat was told by a, from the `from`th on (its own sign-out apart).
+    let told = |from: usize| -> Vec<String> {
+        let sent = a_sent.lock().unwrap();
+        sent.iter().filter(|s| s.method != "GET" && !s.url.ends_with("/logout")).skip(from).map(|s| format!("{} {}", s.method, s.url.split("/api/1").nth(1).unwrap_or_default())).collect()
+    };
+    let mut seen = 0;
+    let mut once = |a: &mut Dev, b: &mut Dev, what: &str, expected: &[String]| {
+        until(a, b, what, |_, b| {
+            let said = b.ctl.view().launcher.notice.clone();
+            assert!(!matches!(said, Some(Notice::Error(_) | Notice::Failed { .. })), "{what}: {said:?}");
+            told(seen).len() >= expected.len()
+        });
+        never(a, b, Duration::from_millis(400), what, |_, _| told(seen).len() > expected.len());
+        let done = told(seen);
+        assert!(done.iter().zip(expected).all(|(done, expected)| done.starts_with(expected)), "{what}: {done:?}");
+        seen += done.len();
+    };
+
+    // To a person.
+    press(Home::RequestInvite { to: NOVA.into() });
+    once(&mut a, &mut b, "a request for an invite", &[format!("POST /requestInvite/{NOVA}")]);
+    press(Home::Boop { to: NOVA.into(), emoji: None });
+    once(&mut a, &mut b, "a boop", &[format!("POST /users/{NOVA}/boop")]);
+    press(Home::Invite { to: NOVA.into(), message: None });
+    once(&mut a, &mut b, "an invite", &[format!("POST /invite/{NOVA}")]);
+
+    // Put away: a request at VRChat too, a boop only here.
+    press(Home::Dismiss { id: "not_ask".into() });
+    once(&mut a, &mut b, "a request put away", &["PUT /auth/user/notifications/not_ask/hide".into()]);
+    press(Home::Dismiss { id: "not_boop_1".into() });
+    until(&mut a, &mut b, "a boop put away", |_, b| b.ctl.view().launcher.boops.iter().map(|b| b.id.as_str()).eq(["not_boop_2"]));
+    press(Home::DismissBoops { ids: vec!["not_boop_2".into()] });
+    until(&mut a, &mut b, "the other boops put away", |_, b| b.ctl.view().launcher.boops.is_empty());
+    assert!(b.ctl.view().launcher.invites.iter().map(|i| i.id.as_str()).eq(["not_join"]));
+    once(&mut a, &mut b, "nothing at VRChat for a boop", &[]);
+
+    // Join, into the VRChat that runs here: a public place by its link, another as the account's invite to itself.
+    press(Home::JoinRunning { mode: LaunchMode::Desktop, destination: place("777~region(eu)") });
+    until(&mut a, &mut b, "the link in the game", |_, _| !runs.written.lock().unwrap().is_empty());
+    once(&mut a, &mut b, "nothing at VRChat for a link", &[]);
+    press(Home::JoinRunning { mode: LaunchMode::Desktop, destination: place(&format!("778~hidden({NOVA})~region(eu)")) });
+    once(&mut a, &mut b, "an invite to oneself", &[format!("POST /invite/myself/to/{LOUNGE}:778")]);
+    assert_eq!(*runs.written.lock().unwrap(), [orbiters_core::vrchat_launch::link(LOUNGE, "777~region(eu)")]);
+
+    // Join, VRChat not running: it is started there.
+    pc.runs.store(false, Ordering::SeqCst);
+    *b.ctl.travel.locked() = Some(Arc::new(crate::controller::travel::tests::Fake::default()));
+    b.ctl.update(|s| s.vrchat.running = false);
+    let started = |n: usize| pc.started.lock().unwrap().get(n).map(|args| args.join(" "));
+    b.ctl.launcher_starts_are_over_for_tests();
+    press(Home::AcceptInvite { invite: "not_join".into(), mode: LaunchMode::Desktop });
+    until(&mut a, &mut b, "VRChat started in the invite's instance", |_, _| started(0).is_some());
+    until(&mut a, &mut b, "the invite's card gone", |_, b| b.ctl.view().launcher.invites.is_empty());
+    b.ctl.launcher_starts_are_over_for_tests();
+    press(Home::PlayAt { mode: LaunchMode::Desktop, profile: 1, destination: place("779~region(eu)") });
+    until(&mut a, &mut b, "VRChat started on a profile", |_, _| started(1).is_some());
+    assert!(started(0).unwrap().contains(&format!("{LOUNGE}:777")) && started(1).unwrap().contains(&format!("{LOUNGE}:779")) && started(1).unwrap().contains("--profile=1"), "{:?}", pc.started.lock().unwrap());
+    once(&mut a, &mut b, "nothing at VRChat for a start", &[]);
+
+    // A world's star, on and off.
+    let star = |b: &Dev, on: bool| {
+        let f = &b.ctl.view().world_favorites;
+        f.busy.is_none() && f.read && f.worlds.iter().any(|w| w.world == LOUNGE) == on
+    };
+    window.world_favorite(VRCHAT, LOUNGE, None, true);
+    once(&mut a, &mut b, "a world among the favourites", &["POST /favorites".into()]);
+    until(&mut a, &mut b, "its star", |_, b| star(b, true));
+    window.world_favorite(VRCHAT, LOUNGE, None, false);
+    once(&mut a, &mut b, "a world no favourite any more", &["DELETE /favorites/fvrt_1".into()]);
+    until(&mut a, &mut b, "no star", |_, b| star(b, false));
+
+    // A group left, from the account's own window.
+    press(Home::OpenProfile { id: VRCHAT.into() });
+    until(&mut a, &mut b, "the account's window", |_, b| b.ctl.view().launcher.profile.as_ref().is_some_and(|p| p.friend.id == VRCHAT));
+    press(Home::ProfileMore { id: VRCHAT.into() });
+    until(&mut a, &mut b, "its groups", |_, b| matches!(b.ctl.view().launcher.profile.as_ref().map(|p| p.groups.clone()), Some(PersonGroups::Shown(groups)) if groups.len() == 1));
+    a.ctl.groups_forget_waits_for_tests();
+    press(Home::LeaveGroup { group: CLUB.into() });
+    once(&mut a, &mut b, "a group left", &[format!("POST /groups/{CLUB}/leave")]);
+    until(&mut a, &mut b, "said to be left", |_, b| b.ctl.view().launcher.leaving.iter().any(|l| l.group == CLUB && l.step == LeaveStep::Left));
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat: {:?}", b_sent.lock().unwrap().iter().map(|s| s.url.clone()).collect::<Vec<_>>());
+
+    // The use over, and a window that still shows the list: nothing of it is done, here or there.
+    let shown = b.ctl.view();
+    a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+    until(&mut a, &mut b, "nothing goes through a", |_, b| through(b).is_none() && user_of(b).is_none());
+    let late = game();
+    pc.runs.store(true, Ordering::SeqCst);
+    *b.ctl.travel.locked() = Some(late.clone());
+    b.ctl.launcher_starts_are_over_for_tests();
+    b.ctl.update(|s| s.launcher.possible.play = true);
+    let there = place("777~region(eu)");
+    for action in [
+        Home::JoinRunning { mode: LaunchMode::Desktop, destination: there.clone() },
+        Home::Play { mode: LaunchMode::Desktop, destination: Some(there.clone()) },
+        Home::PlayAt { mode: LaunchMode::Desktop, profile: 2, destination: there },
+        Home::Boop { to: NOVA.into(), emoji: None },
+        Home::RequestInvite { to: NOVA.into() },
+        Home::Invite { to: NOVA.into(), message: None },
+        Home::LeaveGroup { group: CLUB.into() },
+    ] {
+        let mut said = None;
+        crate::pages::launcher::State::press_for_tests(&shown, action.clone(), |bound| {
+            said = pressed(|| ctl.launcher_do(bound));
+            true
+        });
+        assert!(matches!(said, Some(Notice::Error(_) | Notice::Failed { .. })), "{action:?}: {said:?}");
+    }
+    once(&mut a, &mut b, "nothing once it is over", &[]);
+    assert!(late.written.lock().unwrap().is_empty() && pc.started.lock().unwrap().len() == 2);
+}
+
+/// What the devices did is for the member signed in: it is not in the log of notices, which whoever signs in to Orbiters next
+/// on this computer reads, and the system's own notification, which stays in its list, names nothing.
+#[test]
+fn what_the_devices_did_is_in_no_log_of_this_computer() {
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, a_sent, _) = at_home(&srv);
+    let dir = crate::pages::test_root().join("devices-notice-log");
+    let _ = std::fs::remove_dir_all(&dir);
+    *a.ctl.notice_logs_for_tests.locked() = Some(dir.clone());
+    let log = || orbiters_core::notice_log::newest(&dir, 50).into_iter().map(|e| e.text).collect::<Vec<_>>();
+    let toasts = |d: &Dev| d.ctl.notices.locked().iter().filter(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("in a VRChat group"))).count();
+    a.ctl.groups_forget_waits_for_tests();
+    let client = b.ctl.vrchat_session().unwrap().client;
+    pressed(|| client.detached("test", |_| Ok(()), |c| Ok(c.leave_group(CLUB)))).unwrap().unwrap();
+    assert_eq!(a_sent.lock().unwrap().iter().filter(|s| s.method == "POST").count(), 1);
+    until(&mut a, &mut b, "a's window says it", |a, _| toasts(a) == 1);
+    assert!(log().is_empty(), "{:?}", log());
+    // The log itself is kept: an ordinary notice is there.
+    a.ctl.notify(NoticeKind::Info, "of this computer");
+    assert_eq!(log(), ["of this computer"]);
+    let mut system = Vec::new();
+    let start = Instant::now();
+    while system.is_empty() && start.elapsed() < Duration::from_secs(20) {
+        system = crate::system_notice::take_shown_of("VRChat through this computer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!system.is_empty() && system.iter().all(|(_, text)| text == "Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices."), "{system:?}");
+    a.ctl.sign_in_for_test("another");
+    assert_eq!((toasts(&a), log()), (0, vec!["of this computer".to_string()]));
+}
+
+/// The next person at this computer sees nothing of it, however long what is the first one's takes to end.
+#[test]
+fn what_was_done_for_a_device_is_not_shown_to_the_next_member() {
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None))).unwrap();
+    until(&mut a, &mut b, "a shows it", |a, _| a.ctl.view().devices.vrchat_deeds.len() == 1);
+    let epoch = a.ctl.identity_epoch();
+    let toasts = |d: &Dev| d.ctl.notices.locked().iter().filter(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.starts_with("of a's devices"))).count();
+    assert!(a.ctl.devices_says(epoch, NoticeKind::Info, "of a's devices".into()));
+    assert_eq!(toasts(&a), 1);
+    // Another member signs in with the words on their way: past the caller's own look, before they are put up. That change goes
+    // on meanwhile (the member is the other one at once), and what is said is not theirs to see.
+    let (changed, change) = std::sync::mpsc::channel();
+    let ctl = a.ctl.clone();
+    *a.ctl.devices_between.locked() = Some(Box::new(move || {
+        let theirs = ctl.clone();
+        std::thread::spawn(move || {
+            theirs.sign_in_for_test("another");
+            let _ = changed.send(());
+        });
+        let start = Instant::now();
+        while ctl.identity_epoch() == epoch {
+            assert!(start.elapsed() < Duration::from_secs(20), "the account change waits for a notice");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }));
+    assert!(!a.ctl.devices_says(epoch, NoticeKind::Info, "of a's devices, in between".into()));
+    change.recv_timeout(Duration::from_secs(20)).expect("the account change goes on");
+    assert_eq!((a.ctl.view().devices == Default::default(), toasts(&a)), (true, 0));
+    a.actor.show();
+    assert!(!a.ctl.devices_says(epoch, NoticeKind::Info, "of a's devices, late".into()));
+    assert_eq!((a.ctl.view().devices == Default::default(), toasts(&a)), (true, 0));
+}
+
+/// The sign-in itself comes over, for the same account: what the other computer did not do is offered at the next look, and what
+/// that one says of itself late, or had read before, takes nothing of it away.
+#[test]
+fn a_sign_in_here_offers_what_the_other_computer_did_not() {
+    let srv = MemServer::default();
+    let (mut a, mut b, who, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    b.ctl.launcher_tick();
+    let before = b.ctl.vrchat_session().unwrap();
+    // While that one is the way, its word counts.
+    assert!(b.ctl.vrchat_through_does(&before.client, Acts::Reads));
+    let theirs = (*b.ctl.view().launcher).clone();
+    assert!(theirs.elsewhere && !theirs.possible.boop);
+    // This computer's own list, read with a's late word arriving in the middle.
+    let (rest, late, words) = (vrchat_with_a_friend(who), Arc::new(Mutex::new(Vec::new())), Arc::downgrade(&b.ctl));
+    let (told, old) = (late.clone(), before.client.clone());
+    b.ctl.test_vrchat_for_member(Some(VRCHAT), Arc::new(move |s: &Sent| {
+        if let Some(ctl) = words.upgrade().filter(|_| s.url.contains("/auth/user/friends")) {
+            told.lock().unwrap().push(ctl.vrchat_through_does(&old, Acts::Reads));
+        }
+        rest(s)
+    }));
+    b.ctl.launcher_tick();
+    let offers = || {
+        let shown = b.ctl.view().launcher.clone();
+        shown.possible.boop && !shown.elsewhere && !shown.checking
+    };
+    assert!(offers());
+    assert!(!late.lock().unwrap().is_empty() && late.lock().unwrap().iter().all(|taken| !taken), "{late:?}");
+    // The same after it, and a list read through a before.
+    assert!(!b.ctl.vrchat_through_does(&before.client, Acts::Reads) && offers());
+    assert!(!b.ctl.launcher_commit_read_of(&before.by, Some((&before.client, true)), theirs) && offers());
+}
+
+/// Whoever misuses this computer cannot take the list of it away by removing it.
+#[test]
+fn what_was_done_for_a_device_outlives_this_one_s_removal() {
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None))).unwrap();
+    b.press(Action::Remove(a.actor.engine.id().to_string()));
+    until(&mut a, &mut b, "a removed", |a, _| a.status().state == crate::devices::State::Removed);
+    assert_eq!(a.status().vrchat_deeds.len(), 1);
+    a.press(Action::Forget);
+    a.pump();
+    assert!(a.status().state != crate::devices::State::Removed);
+    assert_eq!(a.status().vrchat_deeds.len(), 1, "started again on this device");
+}
+
+/// Everything the groups' pages change is done through the other computer, once each; a picture is never uploaded through it.
+#[test]
+fn a_group_is_changed_through_the_other_computer_and_no_picture_uploaded() {
+    use crate::controller::groups::{world, Kind, Outcome, Reply, Request, LOCAL_LINK};
+    const OWNER: &str = "usr_test";
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(OWNER)));
+    let shown: world::Shown = Default::default();
+    let (account, group) = (vrchat_with_a_friend(who.clone()), world::route(shown.clone()));
+    let a_sent = a.ctl.test_vrchat_for_member(Some(OWNER), Arc::new(move |s: &Sent| if ["/groups/", "/file"].iter().any(|p| s.url.contains(p)) { group(s) } else { account(s) }));
+    a.ctl.launcher_tick();
+    let b_sent = signed_out(&b, OWNER, &who);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let scope = crate::controller::vrchat_data::Scope::of(&b.ctl.view());
+    let ask = |r: Request| {
+        // (VRChat's pace, a second between two of a kind, is not what is looked at.)
+        a.ctl.groups_forget_waits_for_tests();
+        b.ctl.groups(LOCAL_LINK, scope.clone(), r)
+    };
+    for kind in Kind::ALL {
+        let before = shown.lock().unwrap().done.len();
+        let upload = matches!(kind, Kind::UploadGallery | Kind::UploadIcon);
+        let sealed = match ask(Request::Prepare { write: world::write_of(kind, &ask) }) {
+            Reply::Prepared(sealed) => sealed,
+            // (Whether the account may upload is not even told.)
+            Reply::Failed(_) if upload => continue,
+            other => panic!("{kind:?}: {other:?}"),
+        };
+        let said = ask(Request::Commit { op: sealed.op.clone(), digest: sealed.digest() });
+        let done = shown.lock().unwrap().done[before..].to_vec();
+        assert_eq!(done.len(), usize::from(!upload), "{kind:?}: {said:?} {done:?}");
+        assert!(upload || matches!(said, Reply::Outcome { outcome: Outcome::Done(_), .. }), "{kind:?}: {said:?}");
+    }
+    assert!(a_sent.lock().unwrap().iter().all(|s| s.upload.is_none()));
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+}
+
+#[test]
 fn nothing_read_through_another_computer_is_kept_unsealed() {
     let srv = MemServer::default();
     let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
@@ -2055,6 +2486,56 @@ fn nothing_read_through_another_computer_is_kept_unsealed() {
     let account = orbiters_core::vrchat_store::Account::verified(b.ctl.view().launcher.verified_for.as_ref().unwrap()).unwrap();
     assert!(!orbiters_core::vrchat_store::there(&dir.join("vrchat"), &account), "no store of an account not signed in here");
     assert!(b.ctl.kept_with(&account, |_| ()).is_none());
+    let sealed = std::fs::read(dir.join("vrchat-through.bin")).unwrap();
+    assert!(!sealed.windows(4).any(|w| w == b"Nova") && !sealed.windows(4).any(|w| w == b"usr_"), "sealed");
+}
+
+#[test]
+fn after_a_restart_what_was_read_through_the_other_computer_is_there_and_goes_with_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    let dir = crate::pages::test_root().join("through-kept-restart");
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("vrchat-through.bin");
+    b.ctl.kept_at_for_tests(dir.join("vrchat"));
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some());
+    b.ctl.kept_save(true);
+    assert!(file.exists());
+    // As after a restart: nothing of it in memory, and a cannot be reached.
+    a.ctl.update(|s| s.settings.devices.sync = false);
+    a.pump();
+    until(&mut a, &mut b, "a is away", |_, b| through(b) == Some(false));
+    b.ctl.vrchat_login.locked().end_through();
+    let stamp = b.ctl.vrchat_now().unwrap();
+    b.ctl.publish_login(&stamp, |_, _| {});
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_none() && user_of(&b).is_none());
+    until(&mut a, &mut b, "it is there again, a being away", |_, b| through(b) == Some(false));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some(), "the friends as they were");
+    let shown = b.ctl.view().launcher.clone();
+    assert!(shown.kept.is_some(), "said to be of before");
+    assert!(shown.checking && !shown.possible.boop, "what a does now is not known, whatever it did when this was kept");
+    // a is back: it goes on.
+    switches_on(&a);
+    until(&mut a, &mut b, "b goes on through a", |_, b| through(b) == Some(true));
+    // Another Orbiters member finds nothing of it.
+    assert!(b.ctl.kept_through(&"0".repeat(32)).is_none());
+    assert!(!file.exists());
+    b.ctl.launcher_tick();
+    b.ctl.kept_save(true);
+    assert!(file.exists(), "kept again while it is used");
+    // Unlinked: gone from the disk.
+    let b_id = b.actor.engine.id().to_string();
+    a.press(Action::Remove(b_id));
+    until(&mut a, &mut b, "nothing of it is left on b", |_, b| {
+        b.ctl.vrchat_through_follows_devices();
+        through(b).is_none() && !file.exists()
+    });
+    b.ctl.kept_save(true);
+    assert!(!file.exists(), "nor written again");
 }
 
 /// In every id and name of [`marked`], so that a file holding anything of it (or named by it) is found.
@@ -2115,16 +2596,26 @@ fn files_marked(dir: &std::path::Path) -> Vec<String> {
     found
 }
 
-/// What the pages of `d` read of [`marked`]: people, avatars, worlds, groups, and their pictures as each page asks for them.
-fn read_everything(d: &Dev) {
+/// What the pages of `d` read of [`marked`]: people, avatars, worlds, groups, and their pictures as each page asks for them. `now`:
+/// asked before each step: nobody turns the devices' actors meanwhile, and the other computer answers only while its list of
+/// devices is new ([`through`]'s `DESK_FRESH`), which a slow run outlasts.
+fn read_everything(d: &Dev, now: &dyn Fn()) {
     use crate::controller::groups::{Request as Groups, LOCAL_LINK};
     use crate::controller::vrchat_data::{Request, Response, Scope};
     use crate::worlds::{profile_pictures::Profiles, Picture};
+    now();
     d.ctl.launcher_tick();
     assert!(matches!(d.ctl.view().launcher.friend(MARKED_FRIEND).unwrap().whereabouts, orbiters_core::launcher::Whereabouts::World(_)), "in a world: where it is seen");
     let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(d.ctl.clone()));
     let scope = || Scope::of(&d.ctl.view());
-    let asked = |r: Request| ctl.vrchat_data(scope(), r).unwrap();
+    let asked = |r: Request| {
+        now();
+        ctl.vrchat_data(scope(), r).unwrap()
+    };
+    let groups = |r: Groups| {
+        now();
+        let _ = d.ctl.groups(LOCAL_LINK, scope(), r);
+    };
     assert!(matches!(asked(Request::Friends), Response::Friends(f) if f.len() == 1));
     for request in [Request::Avatars { ids: vec![MARKED_AVATAR.into()] }, Request::Worlds { ids: vec![MARKED_WORLD.into()] }] {
         let Response::Avatars { pictures, errors, .. } = asked(request) else { panic!("pictures") };
@@ -2133,16 +2624,21 @@ fn read_everything(d: &Dev) {
     assert!(matches!(asked(Request::FeaturedAvatars { page: 0 }), Response::PublicAvatarPage { avatars, .. } if avatars.len() == 1));
     let _ = asked(Request::PublicAvatar { id: MARKED_AVATAR.into() });
     let _ = asked(Request::PersonPicture { user: MARKED_FRIEND.into() });
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Discover);
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Open { group: MARKED_GROUP.into() });
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Explore);
+    groups(Groups::Discover);
+    groups(Groups::Open { group: MARKED_GROUP.into() });
+    groups(Groups::Explore);
     d.ctl.kept_save(true);
     d.ctl.social_observe(&d.ctl.view());
     d.ctl.social_written_for_tests(VRCHAT);
     let of = scope();
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }).is_some());
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) }).is_some());
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Wide { scope: of.clone(), url: marked_picture(4) }).is_some());
+    let picture = |of: Picture| {
+        now();
+        assert!(crate::worlds::read_for_tests(&ctl, &of).is_some(), "{of:?}");
+    };
+    picture(Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) });
+    picture(Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) });
+    picture(Picture::Wide { scope: of.clone(), url: marked_picture(4) });
+    now();
     let (tx, rx) = std::sync::mpsc::channel();
     let kept = Profiles::for_scope(&of).load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
     assert!(kept.is_some() || rx.recv_timeout(Duration::from_secs(20)) == Ok(true));
@@ -2170,12 +2666,12 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     b.ctl.kept_at_for_tests(store::root());
     let root = crate::pages::test_root();
     assert_eq!(files_marked(&root), Vec::<String>::new());
-    read_everything(&b);
+    read_everything(&b, &|| a.ctl.devices_share().unwrap().read_ago_for_tests(Duration::ZERO));
     assert_eq!(files_marked(&root), Vec::<String>::new(), "left here by VRChat through another computer");
     // Signed in here, the same is kept, as ever.
     a.ctl.kept_at_for_tests(store::root());
     a.ctl.social.locked().quiet = false;
-    read_everything(&a);
+    read_everything(&a, &|| ());
     let kept = files_marked(&root);
     println!("kept when signed in here: {kept:#?}");
     for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3", "/social/history-"] {
@@ -2268,11 +2764,13 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             assert_eq!(through(&b), Some(true), "for a moment, not for good");
             a.pump();
             assert_eq!(read(), Ok(()));
-            // Whatever b says of a press: a reads for it and does nothing.
+            // A change asked by its path, as an older version may: only what has a name is done.
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};
             assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });
+            let permitted = share.permission(&b_id);
             a.press(Action::VrchatStop(b_id.to_string()));
+            assert!(share.permission(&b_id) != permitted, "what was pressed before is not for the time after it");
         } else {
             a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
             let start = Instant::now();

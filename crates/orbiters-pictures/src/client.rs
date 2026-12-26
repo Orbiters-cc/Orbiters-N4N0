@@ -52,7 +52,7 @@ pub enum ClientError {
 fn link_error(e: LinkError) -> ClientError {
     match e {
         LinkError::NotDirect => ClientError::NotDirect,
-        LinkError::Unreachable | LinkError::OutboundOnly | LinkError::BothOutboundOnly | LinkError::Timeout | LinkError::Closed(_) | LinkError::NotApproved | LinkError::Stopped | LinkError::Start(_) => ClientError::Offline,
+        LinkError::Unreachable | LinkError::OutboundOnly | LinkError::BothOutboundOnly | LinkError::Timeout | LinkError::Closed(_) | LinkError::NotApproved | LinkError::Stopped | LinkError::CalledOff | LinkError::Start(_) => ClientError::Offline,
         LinkError::TooLarge | LinkError::Protocol(_) => ClientError::Malformed(e.to_string()),
     }
 }
@@ -132,7 +132,7 @@ pub async fn read_index_detailed(link: &Link, peer: DeviceId, store: &Mutex<Remo
                 LinkError::NotDirect => "lost direct path",
                 LinkError::NotApproved => "peer no longer approved",
                 LinkError::Protocol(_) | LinkError::TooLarge => "invalid RPC frame",
-                LinkError::Stopped | LinkError::Start(_) => "link unavailable",
+                LinkError::Stopped | LinkError::CalledOff | LinkError::Start(_) => "link unavailable",
                 _ => "could not reach peer",
             };
             (link_error(e), why)

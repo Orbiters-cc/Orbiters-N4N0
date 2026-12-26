@@ -266,6 +266,110 @@ async fn a_guarded_reply_is_not_written_once_its_guard_turns_off() {
     assert_eq!(reply.unwrap(), Reply::Failed("not ready".into()));
 }
 
+/// The direct path gone once the request was handled: the caller hears that its reply is missing, and never that nothing was
+/// asked (a press done for another computer would be called "not sent").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_with_no_way_back_is_no_request_that_never_came() {
+    let board = MemoryBoard::new();
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let h = handled.clone();
+    let handlers = Handlers::new().on_request(wire::VRCHAT_THROUGH, move |_, _| {
+        h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Ok(bytes::Bytes::from_static(b"done")) }
+    });
+    let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;
+    let b = device(2, &board, &[1], handlers, Setup::default()).await;
+    a.link.add_address(b.link.addr());
+    b.link.no_way_back_for_tests();
+    let reply = a.link.call(b.id(), wire::VRCHAT_THROUGH, &[1]).await;
+    assert!(matches!(reply, Ok(Reply::Failed(_))), "{reply:?}");
+    assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// What is pressed for another computer, handled there, with its answer still to come: `b` tells of each on the first channel and
+/// answers once told to on the second.
+fn held_actions() -> (Handlers, std::sync::Arc<std::sync::atomic::AtomicU64>, tokio::sync::mpsc::UnboundedReceiver<()>, std::sync::Arc<tokio::sync::Notify>) {
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (arrived, arrives) = tokio::sync::mpsc::unbounded_channel();
+    let answer = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (h, go) = (handled.clone(), answer.clone());
+    let handlers = Handlers::new().on_request(wire::VRCHAT_THROUGH, move |_, _| {
+        h.fetch_add(1, Ordering::SeqCst);
+        let _ = arrived.send(());
+        let go = go.clone();
+        async move {
+            go.notified().await;
+            Ok(Bytes::from_static(b"done"))
+        }
+    });
+    (handlers, handled, arrives, answer)
+}
+
+/// iroh closes the paths a connection can do without moments after it was made: here while an action is there and its answer is
+/// still to come. It is done once, and its answer arrives. (iroh never closes the path it has selected, which on one computer is
+/// the one used: what closes here is a path beside it.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_is_done_once_while_paths_close_before_its_answer() {
+    const { assert!(!wire::VRCHAT_THROUGH.idempotent && wire::VRCHAT_THROUGH.direct_only) };
+    let mut closed = 0;
+    // (When a spare path closes is iroh's to say: as many connections as it takes to see it between the two.)
+    for _ in 0..40 {
+        let board = MemoryBoard::new();
+        let (handlers, handled, mut arrives, answer) = held_actions();
+        let a = std::sync::Arc::new(device(1, &board, &[2], Handlers::new(), Setup::default()).await);
+        let b = device(2, &board, &[1], handlers, Setup::default()).await;
+        a.link.add_address(b.link.addr());
+        let (from, to) = (a.clone(), b.id());
+        let start = std::time::Instant::now();
+        let call = tokio::spawn(async move { from.link.call(to, wire::VRCHAT_THROUGH, &[1]).await });
+        tokio::time::timeout(Duration::from_secs(10), arrives.recv()).await.expect("it arrives");
+        let mut seen = std::collections::HashSet::new();
+        let looks = std::time::Instant::now();
+        let mut over = false;
+        while !over && looks.elapsed() < Duration::from_millis(1000) {
+            if let Some((_, open)) = a.link.direct_paths_for_tests(b.id()) {
+                over = seen.iter().any(|path| !open.contains(path));
+                seen.extend(open);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        answer.notify_one();
+        let reply = call.await.unwrap();
+        assert!(matches!(&reply, Ok(Reply::Ok(done)) if done.as_ref() == b"done"), "a path closed: {over}, {reply:?}");
+        assert!(start.elapsed() < Duration::from_secs(15), "its answer was on a path that is over");
+        assert_eq!(handled.load(Ordering::SeqCst), 1);
+        closed += u32::from(over);
+        std::sync::Arc::into_inner(a).unwrap().link.shutdown().await;
+        b.link.shutdown().await;
+        if closed == 3 {
+            break;
+        }
+    }
+    assert!(closed > 0, "no path closed between an action and its answer: nothing was seen");
+}
+
+/// The whole connection gone between an action and its answer: what the caller hears is that it cannot know, never that nothing
+/// was sent, and the action is not sent again by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_action_whose_connection_ends_before_its_answer_is_not_said_to_be_unsent() {
+    let board = MemoryBoard::new();
+    let (handlers, handled, mut arrives, answer) = held_actions();
+    let a = std::sync::Arc::new(device(1, &board, &[2], Handlers::new(), Setup::default()).await);
+    let b = device(2, &board, &[1], handlers, Setup::default()).await;
+    a.link.add_address(b.link.addr());
+    let (from, to) = (a.clone(), b.id());
+    let call = tokio::spawn(async move { from.link.call(to, wire::VRCHAT_THROUGH, &[1]).await });
+    tokio::time::timeout(Duration::from_secs(10), arrives.recv()).await.expect("it arrives");
+    b.link.disconnect(a.id());
+    let reply = call.await.unwrap();
+    assert!(matches!(reply, Err(LinkError::Closed(_) | LinkError::Timeout)), "{reply:?}");
+    answer.notify_one();
+    // The way is there again, and nothing of that action comes over it.
+    assert_eq!(a.link.call(b.id(), wire::PING, &[]).await.unwrap(), Reply::Ok(Bytes::new()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(handled.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn long_recordings_fit_the_direct_blob_limit() {
     assert!(orbiters_link::Limits::default().max_blob >= 128_u64 << 30);

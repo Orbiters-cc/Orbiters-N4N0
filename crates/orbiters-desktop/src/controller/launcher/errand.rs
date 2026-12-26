@@ -1,4 +1,5 @@
 use super::*;
+use orbiters_core::vrchat_api::through::carry;
 
 /// What one press asks for, whole: carried as one thing through every hand-off (a start, a set-up that comes first, a game
 /// that is still coming up), so that no part of it is ever used with another press's.
@@ -20,12 +21,14 @@ pub struct Errand {
     pub(super) again: bool,
     /// The Orbiters member who asked for it, and when: what is said of it on its way is theirs alone.
     pub(super) asked: Option<Stamp>,
+    /// A person pressed it: what it sends VRChat, on whichever thread it goes on, may go through another of their computers.
+    pub(super) pressed: bool,
 }
 
 impl Errand {
     /// VRChat's own start.
     pub(super) fn plain(mode: LaunchMode, profile: Option<u32>) -> Self {
-        Errand { mode, profile, destination: None, account: None, bound: false, running_only: false, invite: None, again: false, asked: None }
+        Errand { mode, profile, destination: None, account: None, bound: false, running_only: false, invite: None, again: false, asked: None, pressed: carry::is_pressed() }
     }
 
     pub(super) fn to(self, destination: Option<Place>, account: Option<&str>) -> Self {

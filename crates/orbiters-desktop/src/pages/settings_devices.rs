@@ -16,6 +16,8 @@ pub struct DevicesUi {
     pub(super) confirm_remove: Option<String>,
     confirm_leave: bool,
     confirm_forget: bool,
+    /// Everything done for the other computers is on show, not only the newest.
+    pub(super) all_deeds: bool,
 }
 
 pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
@@ -144,6 +146,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             State::Outside => {
                 widgets::separator(ui);
                 note(ui, tr("Waiting for another device to come online. If none connects for 24 hours, this device starts a new group."), theme::fg_3());
+                deeds(ui, status, ui_state);
             }
             State::Member => {
                 member(ui, cx, status, ui_state, &send);
@@ -214,6 +217,8 @@ fn stopped(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi, label: &str, 
             ui_state.confirm_forget = true;
         }
     });
+    // It may tell why it stopped.
+    deeds(ui, status, ui_state);
 }
 
 fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
@@ -285,6 +290,7 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
         widgets::separator(ui);
         device_row(ui, status, device, ui_state, send);
     }
+    deeds(ui, status, ui_state);
     // Leaving, from this device.
     widgets::separator(ui);
     widgets::field(ui, tr("Leave"), Some(tr("This device leaves your devices: it forgets the keys, and the others make new ones. It keeps what it already had.")), 260.0, |ui| {
@@ -328,6 +334,36 @@ fn history_line(ctx: &egui::Context, state: orbiters_records::HistoryState) -> S
         HistoryState::Link => tr("History sync paused until the devices reconnect."),
     }
     .to_string()
+}
+
+/// The newest lines on show before "Show all".
+const DEEDS_SHOWN: usize = 3;
+
+/// What this computer did at VRChat for the others: the newest few, or all that is kept.
+fn deeds(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi) {
+    if status.vrchat_deeds.is_empty() {
+        return;
+    }
+    widgets::separator(ui);
+    let count = status.vrchat_deeds.len();
+    widgets::field(ui, tr("Done on VRChat for your other computers"), Some(tr("What was pressed there and sent from here, newest first. A computer you remove stays in this list.")), 160.0, |ui| {
+        let label = if ui_state.all_deeds { tr("Show fewer").to_string() } else { orbiters_i18n::tr!("Show all {count}", count = count) };
+        if count > DEEDS_SHOWN && Button::new(&label).variant(Variant::Ghost).size(Size::Sm).id_salt("vrchat-deeds-all").show(ui).clicked() {
+            ui_state.all_deeds = !ui_state.all_deeds;
+        }
+    });
+    for deed in status.vrchat_deeds.iter().take(if ui_state.all_deeds { count } else { DEEDS_SHOWN }) {
+        note(ui, &deed_line(ui.ctx(), deed), theme::fg_3());
+    }
+    ui.add_space(12.0);
+}
+
+fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String {
+    let now = orbiters_core::diagnostics::now_ms() / 1000;
+    let when = if orbiters_ui::format::relative_time_changes_in(deed.at, now).is_some() { super::ago(ctx, deed.at, now) } else { super::local_time_unix(deed.at) };
+    let line = format!("{} · {} · {when}", deed.what(), deed.by());
+    let more = if deed.under_way { tr("Sending…") } else { tr("VRChat’s answer was lost") };
+    if deed.sure { line } else { format!("{line} · {more}") }
 }
 
 /// A VRChat sign-in that was not taken, on either computer's row.

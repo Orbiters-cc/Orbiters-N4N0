@@ -5,6 +5,8 @@
 //! `verifyAuthToken`, `getInventoryTemplate`; for the account's own profile on Home (REQUEST15 7b) `updateUser` (status and
 //! its text), `updateProfile` (bio, icon, banner), `getPublicProfile` with `asSelf`, `getFiles` (icons, gallery). Every request goes through the client's pacing (one a second per family) and
 //! its 429 back-off; the answers are read by [`crate::launcher_feed`].
+use super::through::deed::Deed;
+use super::through::Outcome;
 use super::*;
 use serde_json::Value;
 
@@ -184,14 +186,83 @@ impl Client {
     /// Writes `text` into the account's own saved message `slot` of a kind (`updateInviteMessage`, `PUT
     /// /message/{userId}/{messageType}/{slot}`, body `UpdateInviteMessageRequest`); VRChat lets each slot change once an hour.
     pub fn write_saved_message(&mut self, kind: MessageKind, slot: u8, text: &str) -> Result<Vec<SavedMessage>> {
+        self.write_saved_message_if(kind, slot, text, None)
+    }
+
+    fn write_saved_message_if(&mut self, kind: MessageKind, slot: u8, text: &str, leave: Option<Leave>) -> Result<Vec<SavedMessage>> {
         self.authenticated()?;
         let me = self.own_id()?;
         if slot >= SLOTS || text.trim().is_empty() || text.chars().count() > crate::social::MESSAGE_MAX {
             return Err(Error::NotFound);
         }
         let body = serde_json::json!({ "message": text }).to_string();
-        let r = self.request("invites", "PUT", format!("{BASE}/message/{}/{}/{slot}", encode(&me), kind.path()), None, Some(body))?;
+        let r = self.request_with("invites", "PUT", format!("{BASE}/message/{}/{}/{slot}", encode(&me), kind.path()), None, Some(body), None, &[], leave)?;
         Ok(list(&r.body)?.iter().filter_map(SavedMessage::of).collect())
+    }
+
+    /// The saved message of `kind` that says `text`: as VRChat has them now, one that does already, else one it is written into
+    /// first, and says it by VRChat's own answer. Whatever goes wrong here, the message it is for was not sent. `wrote` hears
+    /// what became of the one written over.
+    ///
+    /// Only under [`words_turn`], held until that message went: another of the same moment would write over it. (Changed in
+    /// VRChat itself in the second between, it says that: docs/devices-sync.md.)
+    pub(super) fn slot_saying(&mut self, kind: MessageKind, text: &str, leave: Option<Leave>, wrote: &mut dyn FnMut(&Outcome)) -> Result<u8> {
+        match choose_slot(&self.saved_messages(kind)?, text) {
+            Slot::Use(slot) => Ok(slot),
+            Slot::Write(slot) => {
+                self.went = false;
+                let written = self.write_saved_message_if(kind, slot, text, leave);
+                wrote(&match &written {
+                    Ok(_) => Outcome::Done { status: 200, body: String::new() },
+                    Err(Error::RateLimited(_) | Error::Refused(..) | Error::NotFound) => Outcome::Never,
+                    Err(_) if self.went => Outcome::Unknown,
+                    Err(_) => Outcome::Never,
+                });
+                match written {
+                    Ok(now) if now.iter().any(|m| m.slot == slot && m.text.trim() == text.trim()) => Ok(slot),
+                    // It says something else, or whether it says it is not known: nothing is sent with that.
+                    Ok(_) | Err(Error::OutcomeUnknown) => Err(Error::Unavailable),
+                    Err(e) => Err(e),
+                }
+            }
+            Slot::Wait(minutes) => Err(Error::MessagesWait(minutes)),
+        }
+    }
+
+    /// [`Client::invite`] saying `text`, with a picture when there is one ([`Client::invite_with_photo`]). The words go, and not a
+    /// saved message's place: whichever computer has the session finds the place by the list as it is then.
+    pub fn invite_saying(&mut self, user: &str, location: &str, text: &str, png: Option<Vec<u8>>) -> Result<()> {
+        let deed = Deed::Invite { user: user.into(), location: location.into(), words: Some(text.into()) };
+        self.saying(deed, MessageKind::Invite, text, png, |c, slot, png| match png {
+            Some(png) => c.invite_with_photo(user, location, Some(slot), png),
+            None => c.invite(user, location, Some(slot)),
+        })
+    }
+
+    /// [`Client::request_invite`] saying `text`, as [`Client::invite_saying`].
+    pub fn request_invite_with(&mut self, user: &str, text: &str, png: Option<Vec<u8>>) -> Result<()> {
+        let deed = Deed::RequestInvite { user: user.into(), words: Some(text.into()) };
+        self.saying(deed, MessageKind::Request, text, png, |c, slot, png| match png {
+            Some(png) => c.request_invite_with_photo(user, Some(slot), png),
+            None => c.request_invite_saying(user, slot),
+        })
+    }
+
+    /// The invite, or the `request` for one, `notification` answered with `text`, as [`Client::invite_saying`].
+    pub fn answer_saying(&mut self, notification: &str, request: bool, text: &str) -> Result<()> {
+        let deed = Deed::AnswerInvite { notification: notification.into(), request, words: text.into() };
+        let kind = if request { MessageKind::RequestAnswer } else { MessageKind::Answer };
+        self.saying(deed, kind, text, None, |c, slot, _| c.answer_invite(notification, slot))
+    }
+
+    fn saying(&mut self, deed: Deed, kind: MessageKind, text: &str, png: Option<Vec<u8>>, send: impl FnOnce(&mut Self, u8, Option<Vec<u8>>) -> Result<()>) -> Result<()> {
+        self.authenticated()?;
+        if self.goes_through() {
+            return self.does(deed, png);
+        }
+        let _turn = words_turn();
+        let slot = self.slot_saying(kind, text, None, &mut |_| {})?;
+        send(self, slot, png)
     }
 
     /// An inventory template's picture (`getInventoryTemplate`): what an `iconFrame` / `nameplateEffect` id is drawn
@@ -399,7 +470,7 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static str {
         match self {
             MessageKind::Invite => "message",
             MessageKind::Request => "request",
@@ -441,6 +512,13 @@ pub enum Slot {
     Write(u8),
     /// Every saved message changed within the hour: the soonest may change in this many minutes.
     Wait(u32),
+}
+
+/// Finding a saved message for some words, writing it and sending it: one at a time, whoever asked for it (a person here, or
+/// another of their computers).
+pub(super) fn words_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.locked()
 }
 
 /// Where `text` goes among the account's saved messages: one that says it already, else the last one VRChat lets change

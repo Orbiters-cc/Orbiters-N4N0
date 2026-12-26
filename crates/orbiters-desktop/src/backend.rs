@@ -975,7 +975,7 @@ impl Backend for Local {
     }
 
     fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
-        self.ctl.launcher_action(action);
+        self.ctl.launcher_action(action, true);
         true
     }
 

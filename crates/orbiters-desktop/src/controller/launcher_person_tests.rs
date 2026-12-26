@@ -74,7 +74,7 @@ fn own_window(world: World) -> (Shared, Arc<Mutex<World>>, Arc<Mutex<Vec<Sent>>>
     let sent = c.test_vrchat_for_member(Some(ME), route(world.clone()));
     c.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: ME.into(), name: String::new() };
-        s.launcher.me = Some(orbiters_core::launcher::Friend { id: ME.into(), name: "Pebble".into(), ..Default::default() });
+        s.launcher.me = Some(orbiters_core::launcher::Friend { id: ME.into(), name: "Pebble".into(), ..Default::default() }); // i18n: not shown (a test)
     });
     c.launcher_do(by_me(Action::OpenProfile { id: ME.into() }));
     c.launcher_do(by_me(Action::ProfileMore { id: ME.into() }));
@@ -114,7 +114,7 @@ fn someone_who_is_no_friend_opens_with_their_groups_and_what_they_wear() {
     c.launcher_do(by_me(Action::OpenPerson { id: A.into(), name: "River".into() }));
     let p = c.view().launcher.profile.clone().unwrap();
     assert!(p.stranger && !p.loading);
-    assert_eq!((p.friend.name.as_str(), p.bio.as_str(), p.friend.look.rank), ("River of now", "hello", orbiters_core::launcher::Rank::KnownUser));
+    assert_eq!((p.friend.name.as_str(), p.bio.as_str(), p.friend.look.rank), ("River of now", "hello", orbiters_core::launcher::Rank::KnownUser)); // i18n: not shown (a test)
     assert_eq!(p.groups, PersonGroups::Unread, "read once the window asks for it");
     c.launcher_do(by_me(Action::ProfileMore { id: A.into() }));
     let p = c.view().launcher.profile.clone().unwrap();
@@ -214,15 +214,19 @@ fn presses_faster_than_vrchat_queue_up() {
     assert_eq!(posts(&sent), 20);
 }
 
-/// Batch 1239: a group is left on the computer that is signed in, and the press here says so.
+/// Batch 1239: through another computer a group is left, unless that one's N4N0 only reads: the press here says so.
 #[test]
-fn nothing_is_left_through_another_computer() {
+fn a_group_is_left_through_a_computer_that_acts_alone() {
+    use crate::controller::vrchat_login::{Acts, Through};
     let (c, _, sent) = own_window(World { groups: vec![(1, B, true)], ..Default::default() });
     let asked = sent.lock().unwrap().len();
-    c.update(|s| s.vrchat_login.through = Some(Default::default()));
-    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why.contains("the computer that is signed in")));
+    c.update(|s| s.vrchat_login.through = Some(Through { acts: Acts::Reads, ..Default::default() }));
+    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why == crate::controller::groups::older_there()));
     assert_eq!(sent.lock().unwrap().len(), asked);
     assert!(step(&c, 1).is_none());
+    c.update(|s| s.vrchat_login.through.as_mut().unwrap().acts = Acts::Does);
+    leave(&c, 1);
+    assert_eq!((posts(&sent), step(&c, 1)), (1, Some(LeaveStep::Left)));
 }
 
 #[test]

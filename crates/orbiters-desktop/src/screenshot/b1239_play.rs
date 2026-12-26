@@ -193,7 +193,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             _ if name.contains("-feel") => felt(&empty, *name == "b1239-feel-refused"),
             "b1239-elsewhere" => {
                 let mut there = others.clone();
-                there.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true });
+                there.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true, acts: Default::default() });
                 there
             }
             _ => others.clone(),

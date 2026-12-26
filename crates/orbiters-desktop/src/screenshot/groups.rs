@@ -13,7 +13,7 @@ use orbiters_core::group_events::CalendarEvent;
 use orbiters_core::groups::*;
 use orbiters_core::vrchat_api::User;
 
-pub(super) const NAMES: [&str; 60] = [
+pub(super) const NAMES: [&str; 61] = [
     "groups-home-several",
     "groups-home-one",
     "groups-home-none",
@@ -28,6 +28,7 @@ pub(super) const NAMES: [&str; 60] = [
     "groups-members-moderator",
     "groups-roles",
     "groups-roles-edit",
+    "groups-roles-edit-managing",
     "groups-roles-moderator",
     "groups-posts",
     "groups-posts-compose",
@@ -476,9 +477,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
                 "groups-members-search" => {
                     open.members.query = "Sa".into();
                 }
-                "groups-roles-edit" => {
-                    let r = roles()[3].clone();
-                    let edit = RoleEdit { name: "Featured artists".into(), ..RoleEdit::of(&r) };
+                "groups-roles-edit" | "groups-roles-edit-managing" => {
+                    let managing = n == "groups-roles-edit-managing";
+                    let r = roles()[if managing { 2 } else { 3 }].clone();
+                    let edit = if managing { RoleEdit::of(&r) } else { RoleEdit { name: "Featured artists".into(), ..RoleEdit::of(&r) } };
                     open.role_editor = Some(crate::pages::groups::RoleEditor::of(r, edit));
                 }
                 "groups-posts-compose" => {

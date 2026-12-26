@@ -545,7 +545,7 @@ mod tests {
             in_room(s);
         });
         assert_eq!(signed_in(&ctl.view()), Some(ME));
-        ctl.update(|s| s.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true }));
+        ctl.update(|s| s.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true, acts: Default::default() }));
         assert_eq!(signed_in(&ctl.view()), None);
         assert!(ctl.automations_do(Command::Save { rule: rule(vec![]) }, SetBy::Me).is_err());
         ctl.update(|s| {

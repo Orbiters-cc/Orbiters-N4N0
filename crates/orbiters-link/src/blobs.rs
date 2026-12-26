@@ -150,12 +150,7 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
     }
     // The rule: no direct path, nothing but this refusal is sent.
     let Some(direct) = direct_path(&conn) else { return answer(&mut send, BlobStatus::NotDirect, size).await };
-    if send.set_affinity(StreamAffinity::Sticky(direct)).is_err() {
-        return;
-    }
-    // Keeps the stream on a direct path for as long as it sends; aborted when this function returns.
-    let keeper = tokio::spawn(keep_direct(conn.clone(), send.clone(), direct, inner.limits.direct_path_grace));
-    let _abort = AbortOnDrop(keeper);
+    let Some(_kept) = on_direct(&conn, &send, direct, inner.limits.direct_path_grace) else { return };
     let stall = inner.limits.stall_timeout;
     if !matches!(tokio::time::timeout(stall, send.write_all(&wire::blob_reply(BlobStatus::Ok, size))).await, Ok(Ok(())))
         || file.seek(std::io::SeekFrom::Start(offset)).await.is_err()
@@ -210,12 +205,21 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
     }
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+/// While it lives, a stream stays on a direct path ([`on_direct`]).
+pub(crate) struct OnDirect(tokio::task::JoinHandle<()>);
 
-impl Drop for AbortOnDrop {
+impl Drop for OnDirect {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Binds what `send` sends to the direct path `path`, and to another when that one closes, until the answer is dropped. `None`: the
+/// stream is closed. Whoever binds a stream keeps this until its bytes are there: iroh closes the paths a connection can do without,
+/// often moments after it was made, and what is bound to a closed path is never sent (a call then waited its whole time).
+pub(crate) fn on_direct(conn: &Connection, send: &SendStream, path: noq::PathId, grace: Duration) -> Option<OnDirect> {
+    send.set_affinity(StreamAffinity::Sticky(path)).ok()?;
+    Some(OnDirect(tokio::spawn(keep_direct(conn.clone(), send.clone(), path, grace))))
 }
 
 /// Moves `send` to another direct path when its own closes, blocks it while there is none, and resets it when none
@@ -267,12 +271,12 @@ impl Size {
     }
 }
 
-/// Fetches `hash` from `from` (see the module's text).
-pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
+/// Fetches `hash` from `from` into `dir` (see the module's text).
+pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size, dir: &Path) -> Result<PathBuf, BlobError> {
     let name = hex(&hash);
-    let done = inner.blob_dir.join(&name);
-    let partial = inner.blob_dir.join("partial");
-    let (a, b) = (inner.blob_dir.clone(), partial.clone());
+    let done = dir.join(&name);
+    let partial = dir.join("partial");
+    let (a, b) = (dir.to_path_buf(), partial.clone());
     blocking(move || store::check_dir(&a).and_then(|()| store::check_dir(&b))).await?;
     if cached(&done, &hash, size).await? {
         return Ok(done);
@@ -387,7 +391,7 @@ async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &
     let (mut send, mut recv) = conn.open_bi().await.map_err(interrupted)?;
     // The request (a picture's hash) goes on the direct path too (review N02).
     let direct = direct_path(conn).ok_or(BlobError::NotDirect)?;
-    send.set_affinity(StreamAffinity::Sticky(direct)).map_err(|_| BlobError::NotDirect)?;
+    let _kept = on_direct(conn, &send, direct, inner.limits.direct_path_grace).ok_or(BlobError::NotDirect)?;
     send.write_all(&wire::blob_request(hash, offset)).await.map_err(interrupted)?;
     let _ = send.finish();
     let mut head = [0u8; BLOB_REPLY];
@@ -454,6 +458,11 @@ async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &
 
 fn interrupted<E>(_: E) -> BlobError {
     BlobError::Interrupted
+}
+
+/// What a blob of these bytes is asked for by.
+pub fn hash_of(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
 }
 
 pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {

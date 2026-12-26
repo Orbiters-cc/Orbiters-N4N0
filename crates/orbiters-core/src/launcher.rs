@@ -717,6 +717,9 @@ pub struct LauncherState {
     /// (batch 1239): what reaches a person says so before it is pressed.
     #[serde(default)]
     pub elsewhere: bool,
+    /// Whether that computer does what is pressed here is being asked: until it said so, nothing is sent ([`Self::elsewhere`]).
+    #[serde(default)]
+    pub checking: bool,
     /// A signed-in account's list that is not following VRChat now, why, and since when (batch 1129 B: a list two days old
     /// showed as live with a small grey date). `None` while it follows VRChat.
     #[serde(default)]
@@ -904,6 +907,20 @@ pub struct StartTrouble {
 }
 
 impl LauncherState {
+    /// Shown without sending anything from it: what reaches a person is not offered ([`Self::elsewhere`]).
+    pub fn only_shows(&mut self, checking: bool) {
+        (self.possible.invites, self.possible.request_invite, self.possible.boop) = (false, false, false);
+        (self.elsewhere, self.checking) = (true, checking);
+    }
+
+    /// What is said where something is not sent from here ([`Self::elsewhere`]).
+    pub fn elsewhere_why(&self) -> &'static str {
+        if self.checking {
+            orbiters_i18n::tr("Checking the other computer…")
+        } else {
+            orbiters_i18n::tr("This can only be done on the computer that is signed in to VRChat.")
+        }
+    }
     pub fn friend(&self, id: &str) -> Option<&Friend> {
         self.friends.iter().find(|friend| friend.id == id)
     }
@@ -1100,6 +1117,7 @@ pub fn sample() -> LauncherState {
         loading: false,
         kept: None,
         elsewhere: false,
+        checking: false,
         behind: None,
         unresolved: 0,
         profiles: vec![

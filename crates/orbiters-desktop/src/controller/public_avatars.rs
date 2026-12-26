@@ -29,7 +29,7 @@ pub fn route(snap: &crate::state::Snapshot) -> Result<Route, Why> {
     }
     let Some(user) = snap.vrchat_login.user.as_ref() else { return Err(Why::SignIn) };
     if snap.vrchat_login.acting_user().is_none() {
-        return Err(Why::Elsewhere);
+        return Err(if snap.vrchat_login.through.as_ref().is_some_and(|t| t.acts == super::vrchat_login::Acts::Unknown) { Why::Checking } else { Why::Elsewhere });
     }
     if !snap.vrchat.running {
         return Ok(Route::Closed);
@@ -216,10 +216,10 @@ impl Controller {
             .name("public-avatar-equip".into())
             .spawn(move || {
                 log_info!("public avatars: equipping {id} ({route:?}, the person's press)", id = id, route = route); // i18n: not shown (a log's line)
-                let state = match route {
+                let state = orbiters_core::vrchat_api::through::carry::pressed(|| match route {
                     Route::InGame => ctl.public_avatar_wear(&id, serial, account, undo_of.is_some()),
                     Route::Closed => ctl.public_avatar_choose(&id, serial, account, undo_of.is_some()),
-                };
+                });
                 if let EquipState::Failed(why) = &state {
                     // What VRChat does not allow or did not do is said to the person with what to do; only a failure of no known
                     // kind is a report (production 12-18 and 12-21: "… not equipped: …", both words hidden).
@@ -464,7 +464,7 @@ impl Controller {
             .name("avatar-favorite".into())
             .spawn(move || {
                 log_info!("avatar favorites: {avatar} {what} (the person's press)", avatar = avatar, what = if on { "added" } else { "taken out" }); // i18n: not shown (a log's line)
-                let words = ctl.avatar_favorite_change(&user, &avatar, group, on);
+                let words = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.avatar_favorite_change(&user, &avatar, group, on));
                 let _ = name;
                 let still = ctl.avatar_favorites_user().as_deref() == Some(user.as_str());
                 ctl.update(|s| s.public_avatars.favorites.busy = None);
@@ -520,6 +520,7 @@ impl Controller {
                 let name = now.map_or_else(String::new, |g| view.public_avatars.favorites.group_name(&g).to_string());
                 Ok(orbiters_i18n::fill(tr(if on { FAV_ADDED } else { FAV_REMOVED }), &[("group", &name)]))
             }
+            (Err(e), None) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::OutcomeUnknown | orbiters_core::vrchat_api::Error::InvalidResponse)) => Err(tr(super::world_favorites::NOT_KNOWN).to_string()),
             (Err(e), _) => Err(failed(&e)),
         }
     }

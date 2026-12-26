@@ -1,8 +1,9 @@
 //! The asking computer's side: a client's requests handed to the signed-in computer instead of VRChat ([`Client::through`]).
 //! Everything above it (pages, caches, parsing) is as with a session of its own.
 
-use super::{Asked, No, Outcome};
-use crate::vrchat_api::{Client, Error, Gate, Request, Response, Result, Transport, User, BASE};
+use super::deed::Deed;
+use super::{Asked, Outcome};
+use crate::vrchat_api::{error_message, Client, Error, Gate, Request, Response, Result, Transport, User, BASE};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,11 +31,27 @@ pub struct Message {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "w", rename_all = "snake_case")]
 pub enum Want {
+    /// Something read, of the list ([`super::ALLOWED`]).
     Do {
         asked: Asked,
+        /// A read that decides a change about to be sent ([`afresh`]): VRChat is asked now, whatever it said a moment ago.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+    },
+    /// Something a person pressed there: `id` is what it is asked about by when its answer was lost, and never done twice for
+    /// ([`super::deed_id`], by the number [`Want::Acts`] gave). What is sent for it is made by the signed-in computer
+    /// ([`Deed::made`]).
+    Act {
+        id: String,
+        /// [`Next::since`] as it was given with that number.
+        since: String,
+        deed: Deed,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         photo: Option<Photo>,
     },
+    /// Whether that computer does what is pressed here at all (one of batch 1239's first part reads only), and what the
+    /// next one's id begins with ([`Next`]): asked before each.
+    Acts,
     /// What became of an action whose answer was lost.
     Became { id: String },
     /// A picture VRChat serves, by its address.
@@ -43,6 +60,17 @@ pub enum Want {
     More { token: String, from: u64 },
     /// The friends' list as that computer has it now: no request to VRChat at all.
     Home,
+}
+
+/// The answer to [`Want::Acts`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Next {
+    pub next: u64,
+    /// The mark of its list of what was done ([`super::Ledger`]).
+    pub mark: String,
+    /// The sign-in and the permission there are now, in words of that computer's own: what is pressed goes for these alone,
+    /// however long it is on its way.
+    pub since: String,
 }
 
 /// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
@@ -65,7 +93,8 @@ pub enum Said {
     },
     /// Of an action, or of a read still under way ([`Outcome::Running`]: asked again, it is not made twice).
     Became { outcome: Outcome },
-    /// Certain: nothing was done.
+    /// Certain: nothing was done, and nothing is under way. An action that may have been done is [`Said::Became`], whatever else
+    /// is to be said.
     Not { why: Why },
     /// These words are of a version this computer does not know.
     Version { v: u8 },
@@ -76,7 +105,6 @@ pub enum Said {
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     NotAllowed,
-    NotPressed,
     /// No sign-in there now, or another account's.
     SignedOut,
     /// Not shared with this computer (any more).
@@ -89,6 +117,14 @@ pub enum Why {
     /// The picture did not come, or is not one that may be sent.
     Photo,
     Refused(u16, String),
+    /// It could not be written down first ([`super::Turn::Unwritten`]).
+    Unwritten,
+    /// A list of what was done is there and cannot be read ([`super::Turn::Unread`]).
+    Unread,
+    /// As much as is done for one computer in a minute or a day ([`super::A_MINUTE`], [`super::A_DAY`]).
+    Enough,
+    /// No saved message says it, and none may change for so many minutes.
+    Words(u32),
     /// What was asked for more of is not held any more.
     Gone,
 }
@@ -97,15 +133,6 @@ impl Why {
     /// Whether it ends the use of that computer, and not this one question alone.
     pub fn ends(&self) -> bool {
         matches!(self, Why::SignedOut | Why::Off)
-    }
-}
-
-impl From<No> for Why {
-    fn from(no: No) -> Why {
-        match no {
-            No::NotAllowed => Why::NotAllowed,
-            No::NotPressed => Why::NotPressed,
-        }
     }
 }
 
@@ -139,7 +166,11 @@ pub enum Carried {
 
 /// What brings a message to the signed-in computer: the member's own sealed link, never a server.
 pub trait Carrier: Send + Sync {
-    fn carry(&self, message: &[u8], within: Duration) -> Carried;
+    /// `still` is asked as late as it can be, right before the first byte goes: not so any more, nothing goes
+    /// ([`Carried::NotSent`]).
+    fn carry(&self, message: &[u8], within: Duration, still: &dyn Fn() -> bool) -> Carried;
+    /// Which of the member's devices this one is now: the other computer keeps what it did by that. None while it cannot be said.
+    fn who(&self) -> Option<String>;
     /// Holds `png` ready to be fetched by that computer, until [`Carrier::done_with`].
     fn lend(&self, png: &[u8]) -> Option<Photo>;
     fn done_with(&self, photo: &Photo);
@@ -149,19 +180,40 @@ pub trait Carrier: Send + Sync {
 
 thread_local! {
     static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with that flag of this thread set, and as it was once `f` returns, a panic included.
+fn flagged<T>(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, f: impl FnOnce() -> T) -> T {
+    struct Back(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+    let _back = Back(flag, flag.replace(true));
+    f()
 }
 
 /// Runs `f` as what a person pressed just now: only inside it does an action go through another computer (a flow, a rule and a
 /// background pass never do). For this thread, until `f` returns.
 pub fn pressed<T>(f: impl FnOnce() -> T) -> T {
-    struct Back(bool);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            PRESSED.set(self.0);
-        }
-    }
-    let _back = Back(PRESSED.replace(true));
-    f()
+    flagged(&PRESSED, f)
+}
+
+/// Runs `f`, whose reads decide a change it is about to send: none is answered with what VRChat said some minutes ago.
+pub fn afresh<T>(f: impl FnOnce() -> T) -> T {
+    flagged(&FRESH, f)
+}
+
+/// Whether this thread is doing what a person pressed ([`pressed`]).
+pub fn is_pressed() -> bool {
+    PRESSED.get()
+}
+
+/// Runs `f` as [`pressed`] when `yes`: a press that goes on in another thread carries its [`is_pressed`] there.
+pub fn pressed_if<T>(yes: bool, f: impl FnOnce() -> T) -> T {
+    if yes { pressed(f) } else { f() }
 }
 
 pub(crate) fn random_id() -> Option<String> {
@@ -191,10 +243,14 @@ impl Through {
 
     fn not(why: Why) -> Error {
         match why {
-            Why::NotAllowed | Why::NotPressed => Error::NotThrough,
+            Why::NotAllowed => Error::NotThrough,
             Why::Wait(seconds) => Error::RateLimited(Duration::from_secs(seconds.clamp(1, 3600))),
             Why::Refused(status, words) => Error::Refused(status, words),
             Why::Photo => Error::Upload,
+            Why::Unwritten => Error::NotWrittenThere,
+            Why::Unread => Error::NotReadThere,
+            Why::Enough => Error::EnoughThere,
+            Why::Words(minutes) => Error::MessagesWait(minutes),
             // Never this computer's "session expired": it has none.
             Why::SignedOut | Why::Off | Why::Busy | Why::Unavailable | Why::Gone => Error::Unavailable,
         }
@@ -213,7 +269,7 @@ impl Through {
                 return Err(Error::Unavailable);
             }
             let more = self.message(Want::More { token: token.into(), from: body.len() as u64 })?;
-            match self.carrier.carry(&more, left) {
+            match self.carrier.carry(&more, left, &|| true) {
                 Carried::Answer(reply) => match unframe(&reply) {
                     Some((Said::Answer { size: same, .. }, part)) if same == size && !part.is_empty() && body.len() as u64 + part.len() as u64 <= size => {
                         body.extend_from_slice(part);
@@ -247,7 +303,7 @@ impl Through {
             if left.is_zero() {
                 return Err(if misses > 0 { Error::Unavailable } else { Error::DeadlineExceeded });
             }
-            match self.carrier.carry(&message, left) {
+            match self.carrier.carry(&message, left, &|| true) {
                 Carried::Older => return Err(Error::OlderThere),
                 Carried::NotSent | Carried::Lost => {
                     misses += 1;
@@ -267,16 +323,48 @@ impl Through {
         }
     }
 
-    /// Something a person pressed: sent once. With no answer it is asked about by its id, never sent again.
-    fn act(&self, asked: Asked, photo: Option<Photo>, until: Instant) -> Result<Response> {
-        let id = asked.id.clone();
-        let message = self.message(Want::Do { asked, photo })?;
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Error::DeadlineExceeded);
+    /// Something a person pressed. `still`: whether the sign-in and the press it was made for are the ones of now; asked before
+    /// every time it is handed on.
+    fn press(&self, deed: Deed, png: Option<&[u8]>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        // A person's press alone: a flow, a rule and a background pass are never one.
+        if !PRESSED.get() {
+            return Err(Error::NotThrough);
         }
-        match self.carrier.carry(&message, left) {
-            Carried::NotSent => return Err(Error::Unavailable),
+        let whom = self.carrier.who();
+        let next = self.read(Want::Acts, until)?;
+        let Next { next, mark, since } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
+        let id = super::deed_id((next, &mark)).ok_or(Error::Unavailable)?;
+        let photo = match png {
+            Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
+            None => None,
+        };
+        let done = self.act(Want::Act { id: id.clone(), since, deed, photo: photo.clone() }, id, whom, until, still);
+        photo.iter().for_each(|p| self.carrier.done_with(p));
+        done
+    }
+
+    /// [`Self::press`]: sent once, as the device `whom`. With no answer, or one that does not say, it is asked about by its id,
+    /// never sent again.
+    fn act(&self, act: Want, id: String, whom: Option<String>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        let message = self.message(act)?;
+        let as_it_was = || self.carrier.who() == whom;
+        let carried = loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::DeadlineExceeded);
+            }
+            // Signed out, another account, or taken back while it waited: it does not go any more. Asked again once there is a
+            // way to that computer; what happens between that and its arrival there is not seen here (docs/devices-sync.md).
+            still()?;
+            let carried = self.carrier.carry(&message, left, &|| as_it_was() && still().is_ok());
+            // Full there for a moment, and nothing was begun: the same again.
+            if !matches!(&carried, Carried::Answer(reply) if matches!(unframe(reply), Some((Said::Not { why: Why::Busy }, _)))) {
+                break carried;
+            }
+            std::thread::sleep(AGAIN.min(until.saturating_duration_since(Instant::now())));
+        };
+        match carried {
+            Carried::NotSent => return Err(still().err().unwrap_or(Error::Unavailable)),
             Carried::Older => return Err(Error::OlderThere),
             Carried::Lost => {}
             Carried::Answer(reply) => match unframe(&reply) {
@@ -286,6 +374,8 @@ impl Through {
                 }
                 Some((Said::Not { why }, _)) => return Err(self.told(why)),
                 Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
+                // It says no more in this answer (it may be that it could not give it then): that is asked about too.
+                Some((Said::Became { outcome: Outcome::Unknown }, _)) => {}
                 Some((Said::Became { outcome }, _)) => {
                     if let Some(known) = Self::known(outcome) {
                         return known;
@@ -303,11 +393,23 @@ impl Through {
             if left.is_zero() {
                 return Err(Error::OutcomeUnknown);
             }
-            if let Carried::Answer(reply) = self.carrier.carry(&ask, left) {
-                if let Some((Said::Became { outcome }, _)) = unframe(&reply) {
-                    if let Some(known) = Self::known(outcome) {
-                        return known;
+            // Another device by now (started again on this computer): that one knows nothing of it there, and would hear "never".
+            if self.carrier.who().is_some_and(|now| Some(now) != whom) {
+                return Err(Error::OutcomeUnknown);
+            }
+            if let Carried::Answer(reply) = self.carrier.carry(&ask, left, &as_it_was) {
+                match unframe(&reply) {
+                    Some((Said::Became { outcome }, _)) => {
+                        if let Some(known) = Self::known(outcome) {
+                            return known;
+                        }
                     }
+                    // It answers no more, not even this: nobody here will know.
+                    Some((Said::Not { why }, _)) if why.ends() => {
+                        self.told(why);
+                        return Err(Error::OutcomeUnknown);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -332,7 +434,23 @@ impl Transport for Through {
         Ok(self.read(Want::Home, Instant::now() + READ_WAIT)?.body)
     }
 
+    fn acts(&self) -> Result<bool> {
+        match self.read(Want::Acts, Instant::now() + READ_WAIT) {
+            Ok(_) => Ok(true),
+            Err(Error::NotThrough) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn send(&self, r: Request) -> Result<Response> {
+        self.send_while(r, &|| Ok(()))
+    }
+
+    fn does(&self, deed: Deed, png: Option<Vec<u8>>, deadline: Option<Instant>, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        self.press(deed, png.as_deref(), deadline.unwrap_or_else(|| Instant::now() + READ_WAIT), still)
+    }
+
+    fn send_while(&self, r: Request, still: &dyn Fn() -> Result<()>) -> Result<Response> {
         // Nothing of a sign-in, and no bytes for a storage address.
         if r.basic.is_some() || r.upload.is_some() {
             return Err(Error::NotThrough);
@@ -342,34 +460,21 @@ impl Transport for Through {
             return self.read(Want::Picture { url: picture.url }, until);
         }
         let path = r.url.strip_prefix(BASE).ok_or(Error::NotThrough)?.to_string();
-        let changes = r.method != "GET";
-        let mut asked = Asked { id: String::new(), method: r.method.into(), path, body: r.body, pressed: changes && PRESSED.get() };
-        if !changes {
-            asked.rule(&self.me).map_err(|no| Self::not(no.into()))?;
-            return self.read(Want::Do { asked, photo: None }, until);
+        if r.method == "GET" {
+            let asked = Asked::get(path);
+            asked.rule(&self.me).ok_or(Error::NotThrough)?;
+            return self.read(Want::Do { asked, fresh: FRESH.get() }, until);
         }
-        asked.id = random_id().ok_or(Error::Unavailable)?;
-        let mut png = None;
-        if let Some(form) = r.form {
-            asked.body = form.fields.iter().find(|(name, _)| *name == "data").map(|(_, data)| data.clone());
-            png = Some(form.bytes);
-        }
-        let rule = asked.rule(&self.me).map_err(|no| Self::not(no.into()))?;
-        if rule.photo() != png.is_some() {
-            return Err(Error::NotThrough);
-        }
-        // An empty object and none are the same to VRChat, and one form to the list.
-        let photo = match &png {
-            Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
-            None => None,
+        let (body, png) = match r.form {
+            Some(form) => (form.fields.iter().find(|(name, _)| *name == "data").map(|(_, data)| data.clone()), Some(form.bytes)),
+            None => (r.body, None),
         };
-        if r.handoff.as_ref().is_some_and(|h| h.now().is_err()) {
-            photo.iter().for_each(|p| self.carrier.done_with(p));
-            return Err(Error::Disabled);
-        }
-        let done = self.act(asked, photo.clone(), until);
-        photo.iter().for_each(|p| self.carrier.done_with(p));
-        done
+        let (deed, _) = Deed::of(r.method, &path, body.as_deref(), &self.me).filter(|(_, photo)| *photo == png.is_some()).ok_or(Error::NotThrough)?;
+        let handoff = r.handoff;
+        self.press(deed, png.as_deref(), until, &|| {
+            still()?;
+            if handoff.as_ref().is_some_and(|h| h.now().is_err()) { Err(Error::Disabled) } else { Ok(()) }
+        })
     }
 }
 
@@ -391,6 +496,25 @@ impl Client {
     pub fn home(&mut self) -> Result<Vec<u8>> {
         self.authenticated()?;
         self.transport.home()
+    }
+
+    /// What is no single request here: said to the signed-in computer as what it is, which makes the requests of it.
+    pub(in crate::vrchat_api) fn does(&mut self, deed: Deed, png: Option<Vec<u8>>) -> Result<()> {
+        self.authenticated()?;
+        let deadline = self.operation.map(|o| o.deadline);
+        let r = self.transport.does(deed, png, deadline, &|| self.permitted())?;
+        self.permitted().map_err(|_| Error::OutcomeUnknown)?;
+        match r.status {
+            200..=299 => Ok(()),
+            403 | 404 => Err(Error::NotFound),
+            status => Err(Error::Refused(status, error_message(&r.body))),
+        }
+    }
+
+    /// Whether the signed-in computer does what is pressed here, and does not only read for this one.
+    pub fn acts_there(&mut self) -> Result<bool> {
+        self.authenticated()?;
+        self.transport.acts()
     }
 
     /// Whether another computer makes this client's requests ([`Client::through`]).

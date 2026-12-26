@@ -92,7 +92,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut launcher::State) {
             launcher::states::Reach::Cooling(left) => tr!("Boop again in {n} s", n = left),
             launcher::states::Reach::Sent => tr("Booped!").to_string(),
             launcher::states::Reach::Ready => tr("Choose an emoji, or boop without one").to_string(),
-            launcher::states::Reach::Elsewhere => tr("This can only be done on the computer that is signed in to VRChat.").to_string(),
+            launcher::states::Reach::Elsewhere(why) => why.to_string(),
             _ => tr("Boops need your VRChat sign-in in N4N0.").to_string(),
         };
         widgets::text_truncated(&p, pos2(inner.left(), inner.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), inner.width());

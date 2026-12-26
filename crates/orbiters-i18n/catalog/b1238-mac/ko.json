@@ -1,5 +1,6 @@
 {
   "macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.": "macOS가 아직 N4N0의 알림을 허용하지 않았어요. 알림 센터의 질문에 답하거나 시스템 설정 › 알림에서 Orbiters - N4N0를 허용해 주세요. 그때까지 N4N0가 이 창에서 알려줘요.",
   "N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.": "N4N0가 다운로드된 위치에서 열려 있어서 macOS가 거기서는 알림을 허용하지 않아요. 종료한 뒤 응용 프로그램 폴더로 옮겨서 그곳에서 열어 주세요. 그때까지 N4N0가 이 창에서 알려줘요.",
-  "The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.": "램프 앞에 무언가 있으면 플레어가 가려져요. 내보낸 파일에서는 램프 주위의 더 넓은 빛으로 보여요."
+  "The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.": "램프 앞에 무언가 있으면 플레어가 가려져요. 내보낸 파일에서는 램프 주위의 더 넓은 빛으로 보여요.",
+  "N4N0 can only close a VRChat that was started from Home": "N4N0는 홈에서 시작한 VRChat만 닫을 수 있어요"
 }

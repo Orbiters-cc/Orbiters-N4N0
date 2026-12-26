@@ -142,10 +142,9 @@ impl Jobs {
         let working = crate::pages::Working::begin();
         std::thread::spawn(move || {
             let _working = working;
-            let account = scope.account();
-            let reply = ctl.groups(scope, request);
+            let reply = ctl.groups(scope.clone(), request);
             let image = match (&kind, &reply) {
-                (Kind::Picture(url), Reply::Picture(bytes)) => kept_picture(account.as_ref(), url, bytes),
+                (Kind::Picture(url), Reply::Picture(bytes)) => kept_picture(&scope, url, bytes),
                 // Exactly the sealed bytes, or nothing (B-E).
                 (Kind::Art { sha256, .. }, Reply::Picture(bytes)) if digest(bytes) == *sha256 => decode_picture(bytes),
                 _ => None,
@@ -209,11 +208,11 @@ fn smaller(bytes: &[u8]) -> Option<image::RgbaImage> {
 }
 
 /// A picture VRChat sent, kept for the account it was asked for (on the request's thread).
-fn kept_picture(account: Option<&orbiters_core::vrchat_store::Account>, url: &str, bytes: &[u8]) -> Option<egui::ColorImage> {
+fn kept_picture(scope: &Scope, url: &str, bytes: &[u8]) -> Option<egui::ColorImage> {
     use crate::worlds::profile_pictures::{Profiles, Size};
     let img = smaller(bytes)?;
-    if account.is_some() {
-        Profiles::of(account).keep_sent(url, Size::Wide, &img, bytes);
+    if scope.account().is_some() {
+        Profiles::for_scope(scope).keep_sent(url, Size::Wide, &img, bytes);
     }
     Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }

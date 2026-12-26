@@ -650,7 +650,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     // Boop, invite, request, profile; Conversation or Instances.
     let busy = state.sending.as_ref().is_some_and(|s| s.to == id);
     let inside = crate::controller::social::own_instance(cx.snap).is_some();
-    let signed_in = matches!(data.source, orbiters_core::launcher::Source::SignedIn { .. });
+    let signed_in = matches!(data.source, orbiters_core::launcher::Source::SignedIn { .. }) && !data.elsewhere;
+    let no_sending = if data.elsewhere { tr("This can only be done on the computer that is signed in to VRChat.") } else { tr("Sign in to VRChat in Settings to boop and ask for invites.") };
     let mut x = h.right();
     // Their link, name and ID (batch 1205): the rightmost of the head's buttons.
     let copy_target = super::copy_menu::Target::user(id, &name);
@@ -679,11 +680,11 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
             }
         }
         // Owner, batch 1201: "add a 'Request' button next to the 'Boop' button" (an invite request with no message).
-        let request_hint = if signed_in { tr!("Request an invite from {name}", name = name) } else { tr("Sign in to VRChat in Settings to boop and ask for invites.").to_string() };
+        let request_hint = if signed_in { tr!("Request an invite from {name}", name = name) } else { no_sending.to_string() };
         if button(ui, Button::new(tr_ctx("request invite, short", "Request")).icon(icons::ENVELOPE_SIMPLE).variant(Variant::Secondary).size(Size::Sm).enabled(signed_in && !busy).hint(&request_hint).id_salt(("social-request", id))) {
             send(state, cx, launcher, clock, id, SentKind::RequestInvite, Action::RequestInvite { to: id.into() });
         }
-        let boop_hint = if signed_in { tr("Boop") } else { tr("Sign in to VRChat in Settings to boop and ask for invites.") };
+        let boop_hint = if signed_in { tr("Boop") } else { no_sending };
         if button(ui, Button::new(tr("Boop")).icon(icons::HAND_WAVING).variant(Variant::Secondary).size(Size::Sm).enabled(signed_in && !busy).hint(boop_hint).id_salt(("social-boop", id))) {
             send(state, cx, launcher, clock, id, SentKind::Boop, Action::Boop { to: id.into(), emoji: None });
         }
@@ -863,7 +864,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         },
         ways: Some(super::social_composer::Ways { invite: inside, orbiters: orb.open.then_some(reachable) }),
         most: Some(if way == CW::Message { crate::parts::social::ORBITERS_TEXT_MAX } else { orbiters_core::social::MESSAGE_MAX }),
-        blocked: (!signed_in && way != CW::Message).then(|| tr("Sign in to VRChat in Settings to boop and ask for invites.").to_string()),
+        blocked: (!signed_in && way != CW::Message).then(|| no_sending.to_string()),
         busy,
         done,
         failed,

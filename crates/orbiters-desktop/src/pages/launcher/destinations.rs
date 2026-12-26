@@ -938,7 +938,8 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let (me, feed) = if log.is_some() { (None, false) } else { (me, feed) };
     let can_create = match staged {
         Some(s) => s.signed_in && me.is_some(),
-        None => me.is_some() && login.allowed,
+        // Through another computer VRChat makes none: a public one is named here, as with nobody signed in ([`launch`]).
+        None => me.is_some() && login.acting_user().is_some(),
     } && !unasked;
     Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed, unasked }
 }

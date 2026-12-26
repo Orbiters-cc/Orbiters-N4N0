@@ -713,6 +713,10 @@ pub struct LauncherState {
     /// since: when it was last live. `None` once read.
     #[serde(default)]
     pub kept: Option<i64>,
+    /// The account is signed in on another of the member's computers, and this one shows it without sending anything from it
+    /// (batch 1239): what reaches a person says so before it is pressed.
+    #[serde(default)]
+    pub elsewhere: bool,
     /// A signed-in account's list that is not following VRChat now, why, and since when (batch 1129 B: a list two days old
     /// showed as live with a small grey date). `None` while it follows VRChat.
     #[serde(default)]
@@ -785,6 +789,9 @@ pub enum BehindWhy {
     Orbiters,
     /// VRChat did not answer the last read of the list: VRChat's words (or the network's), in the page's language.
     Vrchat(String),
+    /// Nobody is signed in to VRChat here, and the computer it is used through (its name) cannot be reached: what is known
+    /// stays, and goes on by itself. Said quietly.
+    Away(String),
     /// VRChat's live updates (its pipeline) dropped and are being connected again: the list is read in full meanwhile.
     Live,
 }
@@ -792,7 +799,7 @@ pub enum BehindWhy {
 impl Behind {
     /// Whether the page says it plainly (a reason and a way out), rather than quietly as a moment of connecting.
     pub fn loud(&self) -> bool {
-        !matches!(self.why, BehindWhy::Connecting)
+        !matches!(self.why, BehindWhy::Connecting | BehindWhy::Away(_))
     }
 }
 
@@ -1092,6 +1099,7 @@ pub fn sample() -> LauncherState {
         notice: None,
         loading: false,
         kept: None,
+        elsewhere: false,
         behind: None,
         unresolved: 0,
         profiles: vec![

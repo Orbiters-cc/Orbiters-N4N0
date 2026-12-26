@@ -157,7 +157,7 @@ pub fn whereabouts(location: &str) -> Whereabouts {
 
 /// The decorations a user wears, as VRChat's inventory template ids (`iconFrame`, `nameplateEffect`, `profileEffect`): the
 /// controller resolves them to pictures (`/inventory/template/{id}`, cached). A list draws the first two only.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decorations {
     pub icon_frame: Option<String>,
     pub nameplate: Option<String>,

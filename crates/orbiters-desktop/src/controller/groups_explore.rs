@@ -300,7 +300,8 @@ impl Controller {
         input.next_in = (next > 0 && gx::next_due(&friends, &reads, at, &BUDGET).is_some()).then(|| (next - at).max(0));
         input.crawl = said(&user);
         // Opened before, the service started since: the crawl has not looked yet, and looks at once (rung above).
-        if input.crawl.doing == Doing::Off {
+        // Through another computer nothing is crawled (its friends' groups are read there): no "Starting" that never starts.
+        if input.crawl.doing == Doing::Off && self.vrchat_through_held().is_none() {
             input.crawl.doing = if gx::next_due(&friends, &reads, at, &BUDGET).is_some() { Doing::Starting } else { Doing::Done };
         }
         Ok(input)
@@ -309,7 +310,7 @@ impl Controller {
     /// A group's details for the window (kept as seen).
     pub(super) fn explore_group(&self, scope: &Scope, group: &str) -> Result<Found, Failure> {
         let found = self.groups_read(scope, "explored group", |c| c.explore_group(group))?; // i18n: not shown (the log)
-        if let Some(account) = scope.account() {
+        if let Some(account) = scope.account().filter(|_| scope.keeps()) {
             let change = Change::put(kind::SEEN_GROUP, group, now(), "a group", &found.seen()); // i18n: not shown (a record's words)
             self.kept_with(&account, |s| s.write(&change.into_iter().collect::<Vec<_>>()));
         }

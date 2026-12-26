@@ -11,6 +11,7 @@
   "For {computer}": "Fur {computer}",
   "Game keeps its FPS": "Game keeps FPS",
   "Here, about {here} · on {computer} about {time}": "Here, around {here} · on {computer} around {time}",
+  "It continues once you leave VR, or once the headset has been off a minute.": "Picks back up once you hop out of VR, or once the headset naps for a minute.",
   "It goes there once your capture is over.": "It hops over once your capture is over.",
   "It goes to {computer} once this computer is free.": "It hops over to {computer} once this PC is free.",
   "It is made here instead.": "The 3D view cooks here instead.",

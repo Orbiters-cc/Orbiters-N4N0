@@ -61,7 +61,7 @@ pub(super) const NAMES: [&str; 36] = [
 /// Batch 1129 B: a signed-in account's list that does not follow VRChat, said at its head: waiting for Orbiters out of reach
 /// (the list kept from two days before), VRChat not answering, the live updates cut, a moment of connecting (quiet), the
 /// pointer on Try again; and a session VRChat ended (the list put away, said as that).
-pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
+pub(super) const BEHIND: [&str; 7] = ["launcher-behind-away", "launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
 
 /// Stream V (sync 1130): no VRChat sign-in in N4N0, VRCX running and writing: connected through it (the friends live as its
 /// files, one quiet line instead of the sign-in prompts); the same when N4N0's own session ended; VRCX closed 4 minutes
@@ -1100,6 +1100,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             s.behind = behind(NOW - 2 * 86_400 - 3_000, BehindWhy::Orbiters);
         }
         "launcher-behind-vrchat" => s.behind = behind(NOW - 3 * 3_600, BehindWhy::Vrchat(orbiters_core::vrchat_api::Error::Unavailable.to_string())),
+        "launcher-behind-away" => (s.behind, s.elsewhere) = (behind(NOW - 14 * 60, BehindWhy::Away("Studio PC".into())), true),
         "launcher-behind-live" => s.behind = behind(NOW - 14 * 60, BehindWhy::Live),
         "launcher-behind-connecting" => {
             s.kept = Some(NOW - 40 * 60);

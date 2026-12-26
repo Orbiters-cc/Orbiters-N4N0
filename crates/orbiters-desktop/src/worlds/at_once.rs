@@ -11,7 +11,8 @@ use super::Picture;
 use crate::overlay::PaintTextures;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// What the first frames that ask may take together (a screen of rows, cards and banners), and how many those are.
@@ -19,6 +20,9 @@ const FIRST: Duration = Duration::from_millis(120);
 const FIRST_FRAMES: u32 = 4;
 /// What each later frame may.
 const EACH: Duration = Duration::from_millis(4);
+/// The longest a frame waits for one of them. A small file takes a fraction of a millisecond; on a disk that is full or busy it can take
+/// seconds, and those are never the frame's (batch 1239: a page took 5.6 s to draw once).
+const SLOWEST: Duration = Duration::from_millis(40);
 /// Textures kept for every page, at most: the ones asked longest ago go (a page that shows one keeps its own hold of it).
 const TEXTURES_MAX: usize = 16 << 20;
 
@@ -64,9 +68,55 @@ fn charged(took: Duration) -> Duration {
     took
 }
 
+type Work = Box<dyn FnOnce() + Send>;
+
+/// The thread that reads for the frames, one thing at a time, and whether it is at one that a frame stopped waiting for.
+struct Reader {
+    to: std::sync::mpsc::Sender<Work>,
+    late: Arc<AtomicBool>,
+}
+
+impl Reader {
+    fn new() -> Option<Reader> {
+        let (to, work) = std::sync::mpsc::channel::<Work>();
+        std::thread::Builder::new().name("kept-pictures".into()).spawn(move || work.into_iter().for_each(|w| w())).ok()?;
+        Some(Reader { to, late: Arc::default() })
+    }
+
+    /// What `f` finds, waited for `most` at most. None: later than that, or one before it still is; what it finds then is let go.
+    fn within<T: Send + 'static>(&self, most: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        if self.late.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tell, found) = std::sync::mpsc::sync_channel(1);
+        let late = self.late.clone();
+        self.to.send(Box::new(move || {
+            let out = f();
+            let _ = tell.send(out);
+            late.store(false, Ordering::Release);
+        })).ok()?;
+        match found.recv_timeout(most) {
+            Ok(out) => Some(out),
+            Err(_) => {
+                self.late.store(true, Ordering::Release);
+                // It may have ended between the two: then nothing is late.
+                let out = found.try_recv().ok()?;
+                self.late.store(false, Ordering::Release);
+                Some(out)
+            }
+        }
+    }
+}
+
+fn reader() -> Option<&'static Reader> {
+    static READER: OnceLock<Option<Reader>> = OnceLock::new();
+    READER.get_or_init(Reader::new).as_ref()
+}
+
 /// `f`, when the frame of `now` (egui's clock) has time left for it; `first_only`: only in the first frames (what decodes
-/// in milliseconds, not in a fraction of one).
-pub fn read<T>(now: f64, first_only: bool, f: impl FnOnce() -> T) -> Option<T> {
+/// in milliseconds, not in a fraction of one). It is read beside the frame, which waits [`SLOWEST`] for it at most: then the loaders
+/// read it, as what a frame has no time for.
+pub fn read<T: Send + 'static>(now: f64, first_only: bool, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let left = budget(|b| {
         if b.frame != now {
             b.frame = now;
@@ -82,10 +132,11 @@ pub fn read<T>(now: f64, first_only: bool, f: impl FnOnce() -> T) -> Option<T> {
         return None;
     }
     let from = Instant::now();
-    let out = f();
+    // Tests count what is read, whatever the computer's load.
+    let out = if cfg!(test) { Some(f()) } else { reader().and_then(|r| r.within(SLOWEST, f)) };
     let took = charged(from.elapsed());
     budget(|b| b.spent += took);
-    Some(out)
+    out
 }
 
 /// The next frames are a window's first again (tests, pictures of the page: each stands for a start).
@@ -188,20 +239,38 @@ pub fn keep(of: &PaintTextures, name: String, texture: &TextureHandle) {
 /// The picture as kept on this computer, read now: itself (`true`), or a person's before it.
 pub fn kept(picture: &Picture, now: f64) -> Option<(ColorImage, bool)> {
     match picture {
-        Picture::Profile { scope, url, user } => match read(now, false, || Profiles::of(scope.account().as_ref()).now(url, user.as_deref(), Size::Face))? {
-            Kept::Exact(image) => Some((image, true)),
-            Kept::Older(image) => Some((image, false)),
-            Kept::Nothing => None,
-        },
-        Picture::World { world_id, url, .. } | Picture::RemoteKept { world_id, url } => read(now, true, || super::kept_world(world_id, url))?.map(|i| (i, true)),
-        Picture::Remote { world_id, url, large: false } => read(now, true, || super::public_api().1.then(|| super::kept_world(world_id, url)).flatten())?.map(|i| (i, true)),
-        Picture::Avatar { avatar_id, url, .. } => read(now, true, || super::kept_avatar(avatar_id, url))?.map(|i| (i, true)),
-        Picture::Wide { scope, url } => match read(now, false, || Profiles::of(scope.account().as_ref()).now(url, None, Size::Wide))? {
-            Kept::Exact(image) => Some((image, true)),
-            _ => None,
-        },
+        Picture::Profile { scope, url, user } => {
+            let (account, url, user) = (scope.account(), url.clone(), user.clone());
+            match read(now, false, move || Profiles::of(account.as_ref()).now(&url, user.as_deref(), Size::Face))? {
+                Kept::Exact(image) => Some((image, true)),
+                Kept::Older(image) => Some((image, false)),
+                Kept::Nothing => None,
+            }
+        }
+        Picture::World { world_id, url, .. } | Picture::RemoteKept { world_id, url } => {
+            let (id, url) = (world_id.clone(), url.clone());
+            read(now, true, move || super::kept_world(&id, &url))?.map(|i| (i, true))
+        }
+        Picture::Remote { world_id, url, large: false } => {
+            let (id, url) = (world_id.clone(), url.clone());
+            read(now, true, move || super::public_api().1.then(|| super::kept_world(&id, &url)).flatten())?.map(|i| (i, true))
+        }
+        Picture::Avatar { avatar_id, url, .. } => {
+            let (id, url) = (avatar_id.clone(), url.clone());
+            read(now, true, move || super::kept_avatar(&id, &url))?.map(|i| (i, true))
+        }
+        Picture::Wide { scope, url } => {
+            let (account, url) = (scope.account(), url.clone());
+            match read(now, false, move || Profiles::of(account.as_ref()).now(&url, None, Size::Wide))? {
+                Kept::Exact(image) => Some((image, true)),
+                _ => None,
+            }
+        }
         // Exact, or shown until it is read again in this run (an event's cover, a shared capture).
-        p if super::kept_shown::of(p).is_some() && super::public_api().1 => read(now, true, || super::kept_shown::read(p))?,
+        p if super::kept_shown::of(p).is_some() && super::public_api().1 => {
+            let p = p.clone();
+            read(now, true, move || super::kept_shown::read(&p))?
+        }
         _ => None,
     }
 }
@@ -226,7 +295,8 @@ pub fn wide(ctx: &egui::Context, scope: &crate::controller::vrchat_data::Scope, 
     if !profiles.has(url, Size::Wide) {
         return Wide::No;
     }
-    match read(ctx.input(|i| i.time), false, || profiles.now(url, None, Size::Wide)) {
+    let asked = url.to_string();
+    match read(ctx.input(|i| i.time), false, move || profiles.now(&asked, None, Size::Wide)) {
         Some(Kept::Exact(image)) => {
             let t = of.load_texture(format!("kept {name}"), image, TextureOptions::LINEAR); // i18n: not shown (a texture's name)
             keep(&of, name, &t);
@@ -243,6 +313,25 @@ pub fn wide(ctx: &egui::Context, scope: &crate::controller::vrchat_data::Scope, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that takes seconds is not the frame's: it goes on without it, asks for nothing more meanwhile, and reads again after.
+    #[test]
+    fn a_read_that_hangs_is_left_behind() {
+        let reader = Reader::new().unwrap();
+        let slow = Duration::from_secs(20);
+        assert_eq!(reader.within(slow, || 7), Some(7));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let from = Instant::now();
+        assert_eq!(reader.within(Duration::from_millis(20), move || wait.recv().is_ok()), None);
+        assert_eq!(reader.within(slow, || 8), None, "one is still under way");
+        assert!(from.elapsed() < Duration::from_secs(10));
+        go.send(()).unwrap();
+        let until = Instant::now() + slow;
+        while reader.within(slow, || 9) != Some(9) {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn the_first_frames_read_a_screen_and_later_ones_a_little() {

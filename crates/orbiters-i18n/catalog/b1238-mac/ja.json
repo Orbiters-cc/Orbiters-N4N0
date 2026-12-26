@@ -1,0 +1,5 @@
+{
+  "macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.": "macOS がまだ N4N0 の通知を許可していません。通知センターの確認に答えるか、システム設定 › 通知 で Orbiters - N4N0 を許可してください。それまでは、N4N0 はこのウィンドウでお知らせします。",
+  "N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.": "N4N0 はダウンロードした場所から開かれていて、macOS はそこからの通知を許可しません。終了してアプリケーションフォルダに移し、そこから開いてください。それまでは、N4N0 はこのウィンドウでお知らせします。",
+  "The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.": "ランプの前に何かがあると、フレアは隠れます。書き出したファイルでは、ランプの周りの広い光になります。"
+}

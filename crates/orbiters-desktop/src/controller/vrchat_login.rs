@@ -1,7 +1,7 @@
 //! The local VRChat session, held for the Orbiters member who owns it, offered as the server's `n4n0-vrchat-login` says
 //! (open to every member). Only the feature check goes to Orbiters.
 use orbiters_core::vrchat_api::ClientLock;
-use orbiters_core::app_log::OrLog as _;
+use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::locks::*;
 use super::vrchat_scope::{enforce, Stamp};
 pub(super) use super::vrchat_scope::Owner;
@@ -9,7 +9,7 @@ use super::{Controller, Shared};
 use crate::state::AccountState;
 use orbiters_core::account::{Api, Server};
 use orbiters_core::features::Grant;
-use orbiters_core::vrchat_api::{next_device_poll_interval, Client, DeviceStatus, Error, Gate, Login, Removed, Secret, Told, TwoFactor, User};
+use orbiters_core::vrchat_api::{next_device_poll_interval, Client, DeviceStatus, Error, Gate, Login, Look, NotTaken, Removed, Secret, Told, TwoFactor, User};
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -217,7 +217,7 @@ pub enum Command {
     /// (`version`), under the Orbiters identity (`epoch`) and in the devices' share generation (`generation`, round 5) the
     /// question was asked from. Made in the service alone, never over the window's link (not serialized).
     #[serde(skip)]
-    FromDevice { session: orbiters_core::vrchat_api::Handed, user: String, version: u64, scope: super::vrchat_devices::Scope },
+    FromDevice { session: orbiters_core::vrchat_api::Handed, user: String, version: u64, scope: super::vrchat_devices::Scope, giver: super::vrchat_devices::Giver },
 }
 
 /// VRCX's saved sign-in ([`orbiters_core::vrchat_accounts::vrcx_session`]); never the person's in tests.
@@ -241,6 +241,9 @@ fn feature_said(grant: &Grant, now: Instant) -> &'static str {
 /// How long Orbiters' last yes holds while Orbiters cannot be reached (its server down, no network, a restart of it): a
 /// no ends it at once, and nothing survives the process.
 const PROOF_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Another device's session whose one look got no answer at all from VRChat is looked at again after these.
+const TAKE_AGAIN: [Duration; 2] = if cfg!(test) { [Duration::from_millis(100), Duration::from_millis(200)] } else { [Duration::from_secs(2), Duration::from_secs(5)] };
 
 /// How long after a restore that got no answer it is tried again.
 const RESTORE_AGAIN: Duration = Duration::from_secs(60);
@@ -822,8 +825,8 @@ impl Controller {
     }
     /// A session given by another of the member's devices (sync 1130 S), taken through the sign-in's own path. Whether it
     /// started (nothing else under way).
-    pub(super) fn vrchat_command_handed(self: &Shared, session: orbiters_core::vrchat_api::Handed, user: String, version: u64, scope: super::vrchat_devices::Scope) -> bool {
-        self.vrchat_start(Command::FromDevice { session, user, version, scope })
+    pub(super) fn vrchat_command_handed(self: &Shared, session: orbiters_core::vrchat_api::Handed, user: String, version: u64, scope: super::vrchat_devices::Scope, giver: super::vrchat_devices::Giver) -> bool {
+        self.vrchat_start(Command::FromDevice { session, user, version, scope, giver })
     }
     fn vrchat_start(self: &Shared, command: Command) -> bool {
         if matches!(command, Command::StartQr) {
@@ -942,6 +945,7 @@ impl Controller {
             let from_device = matches!(command, Command::FromDevice { .. });
             let mut none_saved = false;
             let mut signed_out = None;
+            let mut handed = None;
             // A shared session that became shared since admission is not signed out by the plain Sign out either (S08).
             let plain_of_shared = matches!(command, Command::SignOut) && c.shared() && !c.borrowed();
             let stale = matches!(&command, Command::SignOutHere { version } | Command::SignOutEverywhere { version } if *version != c.session_version());
@@ -960,18 +964,33 @@ impl Controller {
                     signed_out = Some(out);
                     None
                 }),
-                Command::FromDevice { session, user, version, scope: taken_for } => {
+                Command::FromDevice { session, user, version, scope: taken_for, giver } => {
                     // Kept only by the very share (and generation) the question started in, which still takes the others'
                     // sessions; checked before VRChat is asked and again around the commit itself, in the guard every
                     // invalidation takes (round 5, blocker 3).
                     let commit = |install: &mut dyn FnMut() -> bool| ctl.vrchat_commit_taking(&taken_for, install);
-                    let r = if !commit(&mut || true) { Err(Error::Disabled) } else { c.adopt_handed(session, Some(&user), version, &commit).map(Some) };
+                    let mut waits = TAKE_AGAIN.iter();
+                    let r = loop {
+                        let r = if !commit(&mut || true) {
+                            Err(NotTaken { error: Error::Disabled, look: Look { at: "before", status: None, second_step: false } }) // i18n: not shown (the log)
+                        } else {
+                            c.adopt_handed(session.clone(), Some(&user), version, &commit)
+                        };
+                        // The network gave way under the one look (batch 1239: a computer just back on it): looked again in a
+                        // moment, not in half an hour. An answer of VRChat's, whatever it says, is the answer.
+                        match (&r, waits.next()) {
+                            (Err(NotTaken { error: Error::Unavailable, look: Look { status: None, .. } }), Some(wait)) => std::thread::sleep(*wait),
+                            _ => break r,
+                        }
+                    };
+                    drop(session);
                     match &r {
                         Ok(_) => orbiters_core::log_info!("VRChat: signed in with the sign-in of another of your devices"), // i18n: not shown (the log)
-                        // Its class only: never VRChat's text (S19).
-                        Err(e) => orbiters_core::log_warn!("VRChat: the sign-in of another of your devices was not taken ({class})", class = orbiters_core::app_log::Word(e.class())), // i18n: not shown (the log)
+                        // Its class, where it stopped and VRChat's status only: never VRChat's text (S19).
+                        Err(n) => orbiters_core::log_warn!("VRChat: the sign-in of another of your devices was not taken here ({class}, at {at}, HTTP {status}, second step asked: {second})", class = Word(n.error.class()), at = Word(n.look.at), status = n.look.status.unwrap_or(0), second = n.look.second_step), // i18n: not shown (the log)
                     }
-                    r
+                    handed = Some((taken_for, giver, super::vrchat_devices::Outcome::of(r.as_ref().err())));
+                    r.map(Some).map_err(|n| n.error)
                 }
                 Command::Cancel => c.cancel_login().map(|_| None),
                 Command::Resume => c.resume(),
@@ -1003,6 +1022,10 @@ impl Controller {
             let mut untold = None;
             let ended = c.ended_user().cloned();
             drop(c);
+            // Told to the device that gave it, once nothing of the session is held here any more.
+            if let Some((scope, giver, outcome)) = handed {
+                scope.settled(giver, outcome);
+            }
             if forgotten {
                 // Everything kept of what was read with it, its pictures too (REQUEST28).
                 removed &= ctl.kept_forget(leaving.as_deref());

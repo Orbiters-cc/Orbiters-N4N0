@@ -2175,7 +2175,7 @@ impl eframe::App for App {
         if std::mem::take(&mut self.first_page_waits) {
             self.ready_first_page(ui);
         }
-        let start = std::time::Instant::now();
+        let (start, worked) = (std::time::Instant::now(), crate::flight::thread_cpu_ns());
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);
         orbiters_core::start_trace::stage("frame");
@@ -2194,7 +2194,9 @@ impl eframe::App for App {
                 Page::Automation => "Automation", // i18n: not shown (the log)
                 Page::Settings => "Settings", // i18n: not shown (the log)
             };
-            orbiters_core::log_info!("the page {page} took {ms} ms to draw", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64); // i18n: not shown (the log)
+            // How much of it was work: the rest was waited for (a file, a lock, memory that Windows had written away).
+            let worked = crate::flight::thread_cpu_ns().saturating_sub(worked) / 1_000_000;
+            orbiters_core::log_info!("the page {page} took {ms} ms to draw, {worked} ms of them at work", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64, worked = worked); // i18n: not shown (the log)
         }
         orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());

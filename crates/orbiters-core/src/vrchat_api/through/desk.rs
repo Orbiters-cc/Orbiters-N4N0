@@ -1046,7 +1046,7 @@ mod tests {
         goes("change role", &mut |c| drop(c.update_role("grp_a", "grol_a", &RoleChange { name: Some("Hosts".into()), ..Default::default() }, go())));
         goes("delete role", &mut |c| drop(c.delete_role("grp_a", "grol_a", go())));
         goes("post", &mut |c| drop(c.create_post("grp_a", &post, go())));
-        goes("delete post", &mut |c| drop(c.delete_post("grp_a", "not_a-1", go())));
+        goes("delete post", &mut |c| { let _ = c.delete_post("grp_a", "not_a-1", go()); });
     }
 
     #[test]

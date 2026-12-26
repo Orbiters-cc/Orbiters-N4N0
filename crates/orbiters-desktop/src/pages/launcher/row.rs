@@ -1368,7 +1368,7 @@ mod tests {
     /// here, as with nobody signed in; and what reaches a person is not offered as if it went.
     #[test]
     fn through_another_computer_play_starts_a_public_instance_and_nothing_is_sent() {
-        use crate::controller::vrchat_login::{Status, Through};
+        use crate::controller::vrchat_login::{Acts, Status, Through};
         let data = orbiters_core::launcher::sample();
         let orbiters_core::launcher::Source::SignedIn { user_id, name } = data.source.clone() else { panic!("a signed-in list") };
         let user = orbiters_core::vrchat_api::User { id: user_id, display_name: name, ..Default::default() };
@@ -1383,7 +1383,7 @@ mod tests {
             who.can_create
         };
         assert!(can_create(&state, None), "signed in here");
-        assert!(!can_create(&state, Some(Through { live: true, ..Default::default() })));
+        assert!(!can_create(&state, Some(Through { live: true, acts: Acts::Reads, ..Default::default() })));
         let data = Arc::make_mut(&mut state.data);
         (data.possible.invites, data.possible.request_invite, data.possible.boop) = (false, false, false);
         data.elsewhere = true;

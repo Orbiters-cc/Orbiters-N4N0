@@ -217,13 +217,14 @@ fn presses_faster_than_vrchat_queue_up() {
 /// Batch 1239: through another computer a group is left, unless that one's N4N0 only reads: the press here says so.
 #[test]
 fn a_group_is_left_through_a_computer_that_acts_alone() {
+    use crate::controller::vrchat_login::{Acts, Through};
     let (c, _, sent) = own_window(World { groups: vec![(1, B, true)], ..Default::default() });
     let asked = sent.lock().unwrap().len();
-    c.update(|s| s.vrchat_login.through = Some(Default::default()));
+    c.update(|s| s.vrchat_login.through = Some(Through { acts: Acts::Reads, ..Default::default() }));
     assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why == crate::controller::groups::older_there()));
     assert_eq!(sent.lock().unwrap().len(), asked);
     assert!(step(&c, 1).is_none());
-    c.update(|s| s.vrchat_login.through.as_mut().unwrap().acts = true);
+    c.update(|s| s.vrchat_login.through.as_mut().unwrap().acts = Acts::Does);
     leave(&c, 1);
     assert_eq!((posts(&sent), step(&c, 1)), (1, Some(LeaveStep::Left)));
 }

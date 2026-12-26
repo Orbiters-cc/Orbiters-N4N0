@@ -662,7 +662,7 @@ impl Controller {
             InviteRoute::GroupOrRequest { group_id, author_friend } => {
                 let group_inst = group_id
                     .as_deref()
-                    .and_then(|g| session.client.detached("social_group_instances", mine, |c| c.group_instances(g)).ok())
+                    .and_then(|g| session.client.detached("social_group_instances", mine, |c| Ok(c.group_instances(g))).ok()?.ok())
                     .unwrap_or_default();
                 // Unambiguous single group instance (or non-friend picking the largest active group instance):
                 // join/self-invite directly without waiting on the author!

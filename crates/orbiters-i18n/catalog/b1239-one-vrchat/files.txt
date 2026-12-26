@@ -1,1 +1,3 @@
-# Batch 1239: VRChat across a member's computers (its words are in pages/settings_devices.rs, covered by its own area).
+# Batch 1239: VRChat across a member's computers (most of its words are in pages/settings_devices.rs and devices.rs, covered by
+# their own areas).
+crates/orbiters-desktop/src/controller/vrchat_devices/through.rs

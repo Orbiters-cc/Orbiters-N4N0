@@ -775,7 +775,7 @@ fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)
     let w = (r.width() - gap * (columns - 1) as f32) / columns as f32;
     for (i, (glyph, label, value)) in facts.iter().enumerate() {
         let cell = Rect::from_min_size(r.min + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * 50.0), vec2(w, 44.0));
-        widgets::frame(&p, cell, 12.0, theme::white(0.035));
+        widgets::frame(&p, cell, 12.0, theme::white(glass::CELL));
         widgets::icon(&p, pos2(cell.left() + 18.0, cell.center().y), glyph, 15.0, theme::fg_3());
         widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(*label, 11.0).color(theme::fg_3()), w - 44.0);
         let said = Txt::new(value, 13.0).weight(weight::MEDIUM);

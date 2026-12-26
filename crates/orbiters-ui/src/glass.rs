@@ -87,25 +87,31 @@ impl Material {
         rim_base: 0.34,
         rim_width: 0.8,
         glow: 0.10,
-        brightest: 0x36,
+        brightest: 0x31,
         page_blur: 3.0,
         page_dim: 0.42,
     };
 
     /// More of the page comes through.
-    pub const CLEAR: Material = Material { blur: 14.0, clear: 0.2, high: 0.38, slope: 0.8, saturation: 1.05, tint: 0.08, brightest: 0x3b, page_blur: 2.0, page_dim: 0.36, ..Material::PANEL };
+    pub const CLEAR: Material = Material { blur: 14.0, clear: 0.2, high: 0.38, slope: 0.8, saturation: 1.05, tint: 0.08, brightest: 0x36, page_blur: 2.0, page_dim: 0.36, ..Material::PANEL };
 
     /// Less of it does: closer to the plain surface.
-    pub const FROSTED: Material = Material { blur: 48.0, clear: 0.3, high: 0.27, slope: 0.42, saturation: 0.75, tint: 0.4, brightest: 0x30, page_blur: 6.0, page_dim: 0.5, ..Material::PANEL };
+    pub const FROSTED: Material = Material { blur: 48.0, clear: 0.3, high: 0.27, slope: 0.42, saturation: 0.75, tint: 0.4, brightest: 0x2c, page_blur: 6.0, page_dim: 0.5, ..Material::PANEL };
 
     /// The luminance (WCAG) nothing in the body exceeds.
     fn ceiling(&self) -> f32 {
         look::luminance(Color32::from_gray(self.brightest))
     }
 
-    /// The ground the words' colours are chosen on (with the step its grain adds).
-    fn ground(&self) -> Color32 {
+    /// The brightest a body of it can be (with the step its grain adds).
+    #[cfg(test)]
+    fn most(&self) -> Color32 {
         Color32::from_gray(self.brightest.saturating_add(1))
+    }
+
+    /// The ground the words' colours are chosen on: that, under the faint white of a cell in it.
+    fn ground(&self) -> Color32 {
+        look::over(theme::white(CELL), Color32::from_gray(self.brightest.saturating_add(1)))
     }
 
     /// Points from the outline within which the edge is drawn; further in, the body is flat.
@@ -113,6 +119,9 @@ impl Material {
         self.depth.max(self.outer_depth).max(GLOW_REACH)
     }
 }
+
+/// How white a cell with words in it may be on glass, for its fainter words to pass there.
+pub const CELL: f32 = 0.035;
 
 /// How far inside the outline its light reaches, in points.
 const GLOW_REACH: f32 = 34.0;

@@ -186,10 +186,10 @@ fn words_are_readable_over_the_brightest_pages() {
                 }
             }
         }
-        let contrast = |c| look::contrast(c, worst.1);
+        let contrast = |c| look::contrast(c, look::over(theme::white(CELL), worst.1));
         let t = theme::tokens().over(Material::PANEL.ground());
-        eprintln!("{name}: brightest {:?} over {:?}: names {:.2}, text {:.2}, faint text {:.2}", worst.1, worst.2, contrast(t.fg), contrast(t.fg_2), contrast(t.fg_3));
-        assert!(worst.0 <= look::luminance(Material::PANEL.ground()), "{name}: {worst:?}");
+        eprintln!("{name}: brightest {:?} over {:?}: names {:.2}, text {:.2}, faint text {:.2}, in a cell", worst.1, worst.2, contrast(t.fg), contrast(t.fg_2), contrast(t.fg_3));
+        assert!(worst.0 <= look::luminance(Material::PANEL.most()), "{name}: {worst:?}");
         assert!([t.fg, t.fg_2, t.fg_3].into_iter().all(|c| contrast(c) >= look::AA), "{name}");
     }
 }

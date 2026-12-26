@@ -3747,6 +3747,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if let (Some("b1239-live"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return b1239_play::live(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
     }
+    if let (Some("b1239-pads"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::pads(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
+    }
     if let (Some(only @ ("b1239-film" | "b1239-pace")), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return b1239_play::film(gpu, &out, &settings, scale, vec2(width, height), &scenarios, only == "b1239-pace");
     }

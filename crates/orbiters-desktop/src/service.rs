@@ -1613,7 +1613,8 @@ fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 's
     started.or_log("a thread could not be started");
     let done = wait.recv_timeout(within).is_ok();
     if !done {
-        log_warn!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
+        // Provided for, and its own time is said once over: a line of the log, not a report (59209).
+        orbiters_core::log_info!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
     }
     done
 }

@@ -370,7 +370,7 @@ fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep
     if let Some(t) = banner {
         super::banner(&p, r, 14.0, t, ground, 0.05, 0.85 + 0.15 * hover);
     }
-    paint::stroke_squircle(&p, r, theme::squircle(14.0), theme::mix(theme::hairline(), theme::white(0.22), hover));
+    paint::stroke_squircle(&p, r, theme::squircle(14.0), egui::Stroke::new(theme::hairline().width, theme::mix(theme::hairline().color, theme::white(0.22), hover)));
     let ir = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 22.0), vec2(44.0, 44.0));
     p.circle_filled(ir.center(), 24.0, theme::black(0.3));
     widgets::avatar(&p, ir, icon, &g.name);

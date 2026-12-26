@@ -1074,6 +1074,7 @@ pub fn sample() -> LauncherState {
         mutual_friends: Some(12),
         mutual_groups: Some(2),
         loading: false,
+        ..Profile::default()
     };
     LauncherState {
         verified_for: None,
@@ -1117,6 +1118,7 @@ Builds quiet worlds.".into(),
             supporter: true,
             ..MyProfile::default()
         }),
+        leaving: Vec::new(),
     }
 }
 

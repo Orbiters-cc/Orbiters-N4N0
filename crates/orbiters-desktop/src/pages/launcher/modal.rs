@@ -277,7 +277,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let p = ui.painter();
     let ink = theme::surface_strong();
     let up = Rect::from_min_size(body.min, vec2(body.width() - 14.0, 12.0));
-    let shown = (scrolled.state.offset().y / 12.0).clamp(0.0, 1.0);
+    let shown = (scrolled.state.clamped_offset().y / 12.0).clamp(0.0, 1.0);
     if shown > 0.0 {
         paint::fill_convex(p, &[up.left_top(), up.right_top(), up.right_bottom(), up.left_bottom()], |at| theme::alpha(ink, shown * (1.0 - (at.y - up.top()) / up.height()).clamp(0.0, 1.0)));
     }

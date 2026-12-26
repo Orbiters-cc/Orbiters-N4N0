@@ -1455,6 +1455,8 @@ mod tests {
         assert!(!state.stale());
         state.modal = Some(Modal {
             met_name: None,
+            groups: Default::default(),
+            worn: Default::default(),
             account: Some("usr_a".into()),
             id: friend.id.clone(),
             from: Rect::NOTHING,

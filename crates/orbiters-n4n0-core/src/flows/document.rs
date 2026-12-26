@@ -500,7 +500,8 @@ impl Document {
         if format > FORMAT {
             return Err(Refused::Newer { title: text(&all, "title", TITLE_MOST), made_with: text(&all, "made_with", 40) });
         }
-        if all.values().any(|v| form::nested(v) >= NESTED_MOST) {
+        // (No fraction, no number and no key that is not written the same everywhere: the server takes none either.)
+        if all.values().any(|v| form::nested(v) >= NESTED_MOST || canonical(v, &mut String::new()).is_none()) {
             return Err(Refused::NotOne);
         }
         let list = |all: &mut Map<String, Value>, field: &str, most: usize| match all.remove(field) {

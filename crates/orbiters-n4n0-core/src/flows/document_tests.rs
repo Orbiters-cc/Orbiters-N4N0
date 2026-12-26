@@ -132,6 +132,25 @@ fn the_number_is_the_same_everywhere() {
     }
 }
 
+/// The one the server and the website check theirs against (contracts, Docs/automations.md).
+#[test]
+fn the_contracts_number_is_ours() {
+    let text = r#"{"blanks":[],"flows":[{"kind":1,"name":"","once":false,"only_if":[],"otherwise":[],"rest":0,"start":{"on":"press","v":1},"steps":[{"do":"tell","text":"é ✿","v":1}]}],"format":1,"groups":[]}"#;
+    let all: Value = serde_json::from_str(text).unwrap();
+    let mut out = String::new();
+    canonical(&all, &mut out).unwrap();
+    assert_eq!(out, text);
+    let list = |field: &str| all[field].as_array().unwrap().clone();
+    assert_eq!(hash(&list("blanks"), &list("flows"), &list("groups")).as_deref(), Some("sha256:6ad119d7826e01bb5183dcee2e48ff7baddfb0826226ee1811804b2bb2996f5a"));
+    // Our own flows hold no fraction: whatever can be made here can be shared.
+    assert!(hash(&[], &made(&[coming()]).flows, &[]).is_some());
+    for bad in ["1.5", "1.0", "1e3", "9007199254740992"] {
+        let one = text.replace("\"rest\":0", &format!("\"rest\":{bad}"));
+        assert_eq!(Document::read(one.as_bytes()), Err(Refused::NotOne), "{bad}");
+    }
+    assert!(Document::read(text.as_bytes()).is_ok());
+}
+
 #[test]
 fn a_shared_one_that_was_changed_is_refused_and_a_newer_one_is_named() {
     let mut doc = made(&[coming()]);

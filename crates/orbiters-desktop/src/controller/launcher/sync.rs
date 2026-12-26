@@ -822,8 +822,9 @@ impl Controller {
             // (Someone who is no friend is in no list: their window stays.)
             state.profile = shown.profile.clone().filter(|p| same_account && (p.stranger || state.is_friend(&p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
             // Opened while their page was still to come: a friend after all.
-            if let Some(p) = state.profile.as_mut().filter(|p| p.stranger) {
-                p.stranger = !state.is_friend(&p.friend.id);
+            let friend_after_all = state.profile.as_ref().is_some_and(|p| p.stranger && state.is_friend(&p.friend.id));
+            if let Some(p) = state.profile.as_mut().filter(|_| friend_after_all) {
+                p.stranger = false;
             }
             state.notice = shown.notice.clone();
             state.loading = false;

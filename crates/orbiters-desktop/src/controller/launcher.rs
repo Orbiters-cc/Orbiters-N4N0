@@ -456,7 +456,6 @@ impl Default for Runtime {
             pipeline_by: None,
             loaded_at: None,
             reading: None,
-            missed: Default::default(),
             failures: 0,
             retry_at: None,
             local_stamp: 0,

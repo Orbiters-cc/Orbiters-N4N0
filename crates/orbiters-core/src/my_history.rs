@@ -392,6 +392,22 @@ fn things(recs: &[Rec], cross: i64, overlap: bool) -> Vec<Vec<usize>> {
     out
 }
 
+/// The last of the `open` ones (their places, in the order they were made) that `is` the one looked for, among those something begun at `start`
+/// can still belong to. Records come by their begin, and what one reaches ([`REJOIN`] after `reach`) only grows when a record joins it: one that
+/// ended too long before this record ended too long before every later one, so it leaves `open` for good where the search passes it.
+fn last_open(open: &mut Vec<usize>, start: i64, reach: impl Fn(usize) -> i64, is: impl Fn(usize) -> bool) -> Option<usize> {
+    for i in (0..open.len()).rev() {
+        let k = open[i];
+        if start > reach(k) + REJOIN {
+            open.remove(i);
+        } else if is(k) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// `sorted`: the records of one thing by their begin ([`things`]).
 fn things_of_one_key(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) -> Vec<Vec<usize>> {
     // 1. One source's repeats, in time order.
     struct Unit {
@@ -403,12 +419,13 @@ fn things_of_one_key(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) 
         end: Option<i64>,
     }
     let mut units: Vec<Unit> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
     for &k in sorted {
         let r = &recs[k];
         let reach = r.end.unwrap_or(r.start).max(r.start);
-        let open = units.iter_mut().rev().find(|u| u.source == r.source && instances_agree(&u.instance, &r.instance) && r.start <= u.reach + REJOIN);
-        match open {
+        match last_open(&mut open, r.start, |u| units[u].reach, |u| units[u].source == r.source && instances_agree(&units[u].instance, &r.instance)) {
             Some(u) => {
+                let u = &mut units[u];
                 u.members.push(k);
                 u.reach = u.reach.max(reach);
                 u.end = match (u.end, r.end) {
@@ -419,7 +436,10 @@ fn things_of_one_key(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) 
                     u.instance = r.instance.clone();
                 }
             }
-            None => units.push(Unit { members: vec![k], source: r.source, instance: r.instance.clone(), start: r.start, reach, end: r.end }),
+            None => {
+                open.push(units.len());
+                units.push(Unit { members: vec![k], source: r.source, instance: r.instance.clone(), start: r.start, reach, end: r.end });
+            }
         }
     }
     // 2. Across sources: candidate pairs, closest first.
@@ -481,14 +501,23 @@ fn things_of_one_key(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) 
     let mut things: Vec<(i64, i64, String, Vec<usize>)> = groups.into_values().collect();
     things.sort_by(|a, b| (a.0, &a.3).cmp(&(b.0, &b.3)));
     let mut out: Vec<(i64, i64, String, Vec<usize>)> = Vec::new();
+    open.clear();
     for t in things {
-        let host = out.iter_mut().rev().find(|o| !t.2.is_empty() && o.2 == t.2 && t.0 <= o.1 + REJOIN);
-        match host {
+        // One of an unknown instance is inside no other, and no other inside it.
+        if t.2.is_empty() {
+            out.push(t);
+            continue;
+        }
+        match last_open(&mut open, t.0, |o| out[o].1, |o| out[o].2 == t.2) {
             Some(o) => {
+                let o = &mut out[o];
                 o.1 = o.1.max(t.1);
                 o.3.extend(t.3);
             }
-            None => out.push(t),
+            None => {
+                open.push(out.len());
+                out.push(t);
+            }
         }
     }
     out.into_iter().map(|t| t.3).collect()
@@ -1053,5 +1082,173 @@ mod tests {
         assert_eq!(h.met[0].seconds,4000);
     }
 
+    /// [`things_of_one_key`] as it was until 10WH: each record looked for its own among all the earlier ones. The measure of what must not change.
+    fn as_before(recs: &[Rec], sorted: &[usize], cross: i64, overlap: bool) -> Vec<Vec<usize>> {
+        // 1. One source's repeats, in time order.
+        struct Unit {
+            members: Vec<usize>,
+            source: Source,
+            instance: String,
+            start: i64,
+            reach: i64,
+            end: Option<i64>,
+        }
+        let mut units: Vec<Unit> = Vec::new();
+        for &k in sorted {
+            let r = &recs[k];
+            let reach = r.end.unwrap_or(r.start).max(r.start);
+            let open = units.iter_mut().rev().find(|u| u.source == r.source && instances_agree(&u.instance, &r.instance) && r.start <= u.reach + REJOIN);
+            match open {
+                Some(u) => {
+                    u.members.push(k);
+                    u.reach = u.reach.max(reach);
+                    u.end = match (u.end, r.end) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if u.instance.is_empty() {
+                        u.instance = r.instance.clone();
+                    }
+                }
+                None => units.push(Unit { members: vec![k], source: r.source, instance: r.instance.clone(), start: r.start, reach, end: r.end }),
+            }
+        }
+        // 2. Across sources: candidate pairs, closest first.
+        let mut pairs: Vec<(i64, i64, usize, usize)> = Vec::new();
+        for a in 0..units.len() {
+            for b in a + 1..units.len() {
+                let (x, y) = (&units[a], &units[b]);
+                if y.start > x.reach.max(x.start + cross) + cross {
+                    break;
+                }
+                if x.source == y.source || !instances_agree(&x.instance, &y.instance) {
+                    continue;
+                }
+                let near = (y.start - x.start).abs() <= cross;
+                let overlapping = overlap && y.start < x.reach && x.start < y.reach;
+                if near || overlapping {
+                    let end_gap = match (x.end, y.end) {
+                        (Some(p), Some(q)) => (p - q).abs(),
+                        _ => 0,
+                    };
+                    pairs.push(((y.start - x.start).abs() + end_gap, x.start.min(y.start), a, b));
+                }
+            }
+        }
+        pairs.sort();
+        let mut root: Vec<usize> = (0..units.len()).collect();
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        let mut sources: Vec<Vec<Source>> = units.iter().map(|u| vec![u.source]).collect();
+        for (_, _, a, b) in pairs {
+            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+            if ra == rb || sources[ra].iter().any(|s| sources[rb].contains(s)) {
+                continue;
+            }
+            let (keep, gone) = (ra.min(rb), ra.max(rb));
+            root[gone] = keep;
+            let moved = std::mem::take(&mut sources[gone]);
+            sources[keep].extend(moved);
+        }
+        // (start, reach, instance, members) of each thing so far.
+        let mut groups: BTreeMap<usize, (i64, i64, String, Vec<usize>)> = BTreeMap::new();
+        for (u, unit) in units.iter().enumerate() {
+            let r = find(&mut root, u);
+            let g = groups.entry(r).or_insert_with(|| (unit.start, unit.reach, String::new(), Vec::new()));
+            g.0 = g.0.min(unit.start);
+            g.1 = g.1.max(unit.reach);
+            if g.2.is_empty() {
+                g.2 = unit.instance.clone();
+            }
+            g.3.extend(unit.members.iter().copied());
+        }
+        // 3. A thing that begins inside another of the same instance (both known), while that one lasts: one is never in one
+        //    instance twice at once, so it is that visit (a join a recorder wrote again in the middle of it).
+        let mut things: Vec<(i64, i64, String, Vec<usize>)> = groups.into_values().collect();
+        things.sort_by(|a, b| (a.0, &a.3).cmp(&(b.0, &b.3)));
+        let mut out: Vec<(i64, i64, String, Vec<usize>)> = Vec::new();
+        for t in things {
+            let host = out.iter_mut().rev().find(|o| !t.2.is_empty() && o.2 == t.2 && t.0 <= o.1 + REJOIN);
+            match host {
+                Some(o) => {
+                    o.1 = o.1.max(t.1);
+                    o.3.extend(t.3);
+                }
+                None => out.push(t),
+            }
+        }
+        out.into_iter().map(|t| t.3).collect()
+    }
+
+    /// Made-up records of one thing, crowded so that everything meets: several sources over the same visits, unknown instances among known ones,
+    /// ends that are missing, before the begin (a clock set back) or very late, and many begins at the same second.
+    fn crowd(next: &mut impl FnMut(i64) -> i64) -> Vec<Rec> {
+        let sources = [Source::App, Source::Vrcx, Source::Vrcx0, Source::VrcNext, Source::Other(crate::history_store::Source::Timeline)];
+        let (many, over, instances, kinds) = (1 + next(40), [30, 400, 3_000, 40_000][next(4) as usize], 1 + next(4), 1 + next(5));
+        let mut at = 0;
+        let mut recs: Vec<Rec> = Vec::new();
+        for _ in 0..many {
+            // Often the very second of the one before, or [`REJOIN`] or [`SAME_START`] from it, one more or less.
+            at = match next(6) {
+                0 => at,
+                1 => at + REJOIN - 1 + next(3),
+                2 => at + SAME_START - 1 + next(3),
+                _ => next(over),
+            };
+            let length = match next(8) {
+                0 | 1 => None,
+                2 => Some(0),
+                3 => Some(-next(500)),
+                4 => Some(next(20_000)),
+                _ => Some(next(600)),
+            };
+            let instance = next(instances + 1);
+            recs.push(Rec {
+                key: W1.into(),
+                instance: if instance == 0 { String::new() } else { instance.to_string() },
+                start: at,
+                end: length.map(|l| at + l),
+                source: sources[next(kinds) as usize],
+            });
+            // The begin of the next is often counted from the end of this one.
+            if let (Some(l), 0) = (length, next(3)) {
+                at += l;
+            }
+        }
+        recs
+    }
+
+    #[test]
+    fn looking_among_the_open_ones_alone_changes_no_visit() {
+        let mut seed = 1241_u64;
+        let mut next = move |below: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as i64
+        };
+        let (mut joined, mut apart) = (0, 0);
+        for round in 0..20_000 {
+            let recs = crowd(&mut next);
+            let mut sorted: Vec<usize> = (0..recs.len()).collect();
+            sorted.sort_by(|&a, &b| {
+                let (x, y) = (&recs[a], &recs[b]);
+                (x.start, x.source, x.end, &x.instance).cmp(&(y.start, y.source, y.end, &y.instance))
+            });
+            for (cross, overlap) in [(SAME_START, false), (SAME_START, true), (SAME_PLAY, false)] {
+                let now = things_of_one_key(&recs, &sorted, cross, overlap);
+                let said = || recs.iter().map(|r| format!("{} {:?} {:?} {:?}", r.start, r.end, r.source, r.instance)).collect::<Vec<_>>();
+                assert_eq!(now, as_before(&recs, &sorted, cross, overlap), "round {round}, {cross} {overlap}: {:#?}", said());
+                joined += recs.len() - now.len();
+                apart += now.len() - 1;
+            }
+        }
+        assert!(joined > 100_000 && apart > 100_000, "the made-up histories hold both: {joined} joined, {apart} apart");
+    }
 }
 

@@ -86,7 +86,8 @@ impl Controller {
     }
 
     /// Copies of media, projects and history between the person's computers wait: they play here, or in a VRChat known to run on another
-    /// computer. A copy loads both ends, and the one that serves does not slow down for a game of its own.
+    /// computer. A copy loads both ends, and a computer that serves media or history does not slow down for a game of its
+    /// own (one that serves projects stops for it).
     pub(super) fn copies_wait(&self) -> bool {
         self.playing() || self.snapshot.locked().vrchat.running
     }

@@ -87,9 +87,10 @@ impl Signalling for Mailbox {
     }
 }
 
-/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets.
+/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets; and whether copies hold back
+/// (`Controller::copies_wait`), when it sends them gently.
 #[derive(Default)]
-pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot);
+pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot, RwLock<Option<crate::device_pictures::Current>>);
 
 impl BlobSource for Served {
     fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
@@ -99,6 +100,11 @@ impl BlobSource for Served {
 
     fn still(&self, hash: &[u8; 32]) -> bool {
         self.0.read_locked().is_some() || self.1.still(hash)
+    }
+
+    fn gently(&self) -> bool {
+        let playing = self.2.read_locked().clone();
+        playing.is_some_and(|p| p())
     }
 }
 
@@ -309,6 +315,11 @@ impl AccountLink {
         self.history.turn_with_game(&self.running, user, path, at + SERVE_GRACE, current, playing);
     }
 
+    #[cfg(test)]
+    pub fn sends_gently(&self) -> bool {
+        self.served.gently()
+    }
+
     /// What this device serves to the others (the picture index, stream P).
     pub fn serve(&self, source: Arc<dyn BlobSource>) {
         *self.served.0.write_locked() = Some(source);
@@ -322,6 +333,7 @@ impl AccountLink {
             self.mirror_sent = None;
             return;
         }
+        *self.served.2.write_locked() = Some(playing.clone());
         let me = engine.id();
         let self_said = |kind: &str| -> HashMap<String, serde_json::Value> {
             let prefix = format!("{kind}/");

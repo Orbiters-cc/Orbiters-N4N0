@@ -698,6 +698,7 @@ fn check_video_open(play: Option<fn(&mut crate::state::Snapshot)>) {
         big(dir.path(), "long.mp4", 2);
         b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
         until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
+        assert!(b.actor.direct.as_ref().unwrap().sends_gently(), "what the others fetch from it goes slowly too");
         let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
         assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
         assert_eq!(tiles(&a).len(), 1);

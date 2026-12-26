@@ -86,8 +86,8 @@ impl Controller {
     }
 
     /// Copies of media, projects and history between the person's computers wait: they play here, or in a VRChat known to run on another
-    /// computer. A copy loads both ends, and a computer that serves media or history does not slow down for a game of its
-    /// own (one that serves projects stops for it).
+    /// computer. A copy loads both ends. By the same answer this computer sends media at 10 MiB/s at most and history a page
+    /// at a time with a rest between (`device_link::Served::gently`), and sends no projects.
     pub(super) fn copies_wait(&self) -> bool {
         self.playing() || self.snapshot.locked().vrchat.running
     }

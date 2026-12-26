@@ -2,7 +2,7 @@
 
 The keyframes come from the desktop crate's export (`calcheck::motions::sandbox_keyframes`):
 
-    CALCHECK_EXPORT=<folder> cargo test -p orbiters-desktop --bin orbiters-desktop \
+    CALCHECK_EXPORT=<folder> cargo test -p orbiters-desktop --lib \
         calcheck::motions::tests::export_keyframes -- --ignored --exact
 
 then, during a sandbox turn the orchestrator granted (never outside one):

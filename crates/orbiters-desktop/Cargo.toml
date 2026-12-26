@@ -15,6 +15,7 @@ doctest = false
 name = "orbiters-desktop"
 path = "src/program.rs"
 test = false
+harness = false
 
 [features]
 default = []

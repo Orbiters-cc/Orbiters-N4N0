@@ -906,7 +906,7 @@ mod tests {
     }
 
     /// This computer's devices and defaults, read only (nothing is set):
-    /// `cargo test -p orbiters-desktop --bin orbiters-desktop lists_this_computers -- --ignored --nocapture`.
+    /// `cargo test -p orbiters-desktop --lib lists_this_computers -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn lists_this_computers_devices() {

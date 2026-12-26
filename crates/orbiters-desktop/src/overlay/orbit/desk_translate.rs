@@ -3787,7 +3787,7 @@ mod tests {
     /// follower follows it, at once when a turn slows down), the text reader, the tracker (lines in the world, kept a minute out of view), and the translations'
     /// places and fades ([`Labels`]), each drawn over its frame where its window would be. Not a test of the suite: run by hand on frames (JPEG or PNG, in name
     /// order): `ORBITERS_REPLAY_FRAMES=<folder> ORBITERS_REPLAY_OUT=<folder> [ORBITERS_REPLAY_FPS=30] [ORBITERS_REPLAY_COVERED=0-54,456-499]
-    /// [ORBITERS_REPLAY_LATE_MS=20] [ORBITERS_REPLAY_PREDICT=0] cargo test -p orbiters-desktop --bin orbiters-desktop replay_a_recording -- --ignored --nocapture`.
+    /// [ORBITERS_REPLAY_LATE_MS=20] [ORBITERS_REPLAY_PREDICT=0] cargo test -p orbiters-desktop --lib replay_a_recording -- --ignored --nocapture`.
     /// The covered frames are those a menu is up in (the desktop's watcher assumed right). The translator marks each line ("FR text") instead of translating
     /// it: what is followed is what shows.
     ///

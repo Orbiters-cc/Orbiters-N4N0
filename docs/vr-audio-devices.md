@@ -51,11 +51,11 @@ kept …", "Windows did not take …").
 
 ## Tests
 
-- `cargo test -p orbiters-desktop --bin orbiters-desktop vr_audio`: selection by id/name, setting all roles,
+- `cargo test -p orbiters-desktop --lib vr_audio`: selection by id/name, setting all roles,
   re-setting after another app changes the default (and stopping after 5 times), late and missing devices, restoring
   each role, Put back off, Don't change never touching Windows, a choice made during VR, restarts during VR, leftovers
   after a crash, Windows refusing, and `vr-audio.json` round-tripping.
-- `cargo test -p orbiters-desktop --bin orbiters-desktop lists_this_computers -- --ignored --nocapture`: lists this
+- `cargo test -p orbiters-desktop --lib lists_this_computers -- --ignored --nocapture`: lists this
   computer's devices and defaults, read only.
 
 ## Still to confirm in a real SteamVR session

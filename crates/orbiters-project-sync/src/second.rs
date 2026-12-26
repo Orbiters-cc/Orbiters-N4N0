@@ -975,16 +975,20 @@ fn deferred_replay_after_play_without_a_verification_lease() {
     let game = playing.clone();
     h.playing = Arc::new(move || game.load(SeqCst));
     d.ex.turn(&d.bg, vec![], None, || h);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !d.ex.snapshot().is_some_and(|s| s.error == Some(Reason::Paused)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // (The worker is below normal priority, and what it brings back is several renames: each step has a limit of its own, for a worker
+    // that never gets there. One of 5 s for both ended in the middle of the renames on a busy computer.)
+    let wait = |there: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !there() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(&|| d.ex.snapshot().is_some_and(|s| s.error == Some(Reason::Paused)));
     let paused = !copy.join("Assets/scene").exists();
     playing.store(false, SeqCst);
     d.ex.command(Command::Stop(key(&t, 0)));
-    while Instant::now() < deadline && d.sv.store.load().unwrap().journal.is_some() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait(&|| d.sv.store.load().unwrap().journal.is_none());
     d.ex.stop();
     assert!(paused);
     assert_eq!(scene(&copy), "new");

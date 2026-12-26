@@ -1325,13 +1325,15 @@ fn a_revocation_not_kept_is_kept_in_the_background() {
     let start = Instant::now();
     loop {
         let kept = crate::controller::vrchat_devices::load(&share.key).unwrap();
-        if matches!(kept.entries.get(&crate::controller::vrchat_devices::grant_key(&b_id, VRCHAT)), Some(crate::controller::vrchat_devices::Entry::Revoked { .. })) {
+        let kept = matches!(kept.entries.get(&crate::controller::vrchat_devices::grant_key(&b_id, VRCHAT)), Some(crate::controller::vrchat_devices::Entry::Revoked { .. }));
+        // (The marks go right after it is kept, on that other thread: both are waited for.)
+        let marks = crate::controller::vrchat_devices::marked(&share.key);
+        if kept && marks == Ok(vec![]) {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "never kept without a turn");
+        assert!(start.elapsed() < Duration::from_secs(5), "without a turn: kept {kept}, its marks {marks:?}");
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(crate::controller::vrchat_devices::marked(&share.key), Ok(vec![]), "the marks go once kept");
 }
 
 /// A device that cannot mark a revocation's intent gives nothing (an Always included) and says so.

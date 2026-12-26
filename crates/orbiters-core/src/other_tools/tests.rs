@@ -120,6 +120,8 @@ pub(super) fn make(tool: Tool, path: &Path) {
 thread_local! {
     /// How often a database was read through on this thread.
     pub static CHECKS: Cell<u32> = const { Cell::new(0) };
+    /// How often the tool is looked for on this thread while something takes long.
+    pub static LOOKS: Cell<Duration> = const { Cell::new(Duration::from_millis(40)) };
 }
 
 impl Bench {

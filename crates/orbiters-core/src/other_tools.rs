@@ -731,7 +731,16 @@ fn writable(path: &Path) -> Result<(), Why> {
 }
 
 /// How often the tool is looked for while something takes long.
-const LOOKS: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 250 });
+#[cfg(not(test))]
+fn looks() -> Duration {
+    Duration::from_millis(250)
+}
+
+/// (A test can say how often: [`tests::LOOKS`].)
+#[cfg(test)]
+fn looks() -> Duration {
+    tests::LOOKS.get()
+}
 
 /// The tool is closed, or why nothing is to be done now.
 fn closed(tool: Tool, world: &World) -> Result<(), Why> {
@@ -787,7 +796,7 @@ pub(crate) fn open_theirs(path: &Path) -> rusqlite::Result<Theirs> {
     Ok(Theirs { db, path: path.to_path_buf() })
 }
 
-/// `work` on another thread, given up as soon as `stop` says why (asked every [`LOOKS`]).
+/// `work` on another thread, given up as soon as `stop` says why (asked every [`looks`]).
 fn watched<T: Send>(db: &mut Connection, stop: impl Fn() -> Result<(), Why>, work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send) -> Result<T, Why> {
     let handle = db.get_interrupt_handle();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -798,7 +807,7 @@ fn watched<T: Send>(db: &mut Connection, stop: impl Fn() -> Result<(), Why>, wor
         });
         let mut why = None;
         loop {
-            match rx.recv_timeout(LOOKS) {
+            match rx.recv_timeout(looks()) {
                 Ok(done) => return why.map_or_else(|| done.map_err(|e| failed(&e)), Err),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Why::Failed),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -1260,7 +1269,7 @@ fn write(tx: &rusqlite::Transaction<'_>, plan: &Plan, tool: Tool, world: &World,
         if limit.is_some_and(|l| began.elapsed() > l) {
             return Ok(None);
         }
-        if looked.elapsed() > LOOKS {
+        if looked.elapsed() > looks() {
             closed(tool, world)?;
             looked = std::time::Instant::now();
         }

@@ -630,24 +630,50 @@ fn every_action(state: &str, server: &str) -> (usize, usize, Vec<String>) {
 }
 
 /// The whole of it: every action on every state. Their folder is what it was, and the action did what it says.
+///
+/// A few states at a time, as most of an action is waiting for the disk, and each part of them in a program of its own: which folders
+/// are Creator Companion's is remembered for a moment by the whole program, and two stores at once would answer for each other.
 #[test]
 fn no_action_changes_a_file_of_theirs_whatever_its_state() {
+    const PART: &str = "ORBITERS_NO_WRITE_PART";
+    const PARTS: usize = 4;
+    const RAN: &str = "runs of this part: ";
+    let Ok(part) = std::env::var(PART) else {
+        let parts: Vec<_> = (0..PARTS)
+            .map(|part| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["no_action_changes_a_file_of_theirs_whatever_its_state", "--exact", "--nocapture"])
+                    .env(PART, part.to_string())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let (mut ran, mut failed) = (0, String::new());
+        for part in parts {
+            let out = part.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            ran += said.lines().filter_map(|l| l.split_once(RAN)?.1.parse::<usize>().ok()).sum::<usize>();
+            println!("{said}");
+            if !out.status.success() {
+                failed += &format!("{said}\n{}\n", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+        assert!(failed.is_empty(), "{failed}");
+        assert_eq!(ran, STATES.len() * ACTIONS.len());
+        return;
+    };
+    let part: usize = part.parse().unwrap();
     offline();
     let server = repository::repository();
-    // Every state is a store of its own: a few of them at a time, as most of an action is waiting for the disk.
-    let (next, server) = (AtomicUsize::new(0), &server.url);
-    let parts: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..4)
-            .map(|_| scope.spawn(|| std::iter::from_fn(|| STATES.get(next.fetch_add(1, Ordering::Relaxed)).map(|state| every_action(state, server))).collect::<Vec<_>>()))
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
-    });
-    assert_eq!(parts.len(), STATES.len());
+    let states: Vec<_> = STATES.iter().skip(part).step_by(PARTS).collect();
+    let parts: Vec<_> = states.iter().map(|state| every_action(state, &server.url)).collect();
     let (ran, changed) = parts.iter().fold((0, 0), |(ran, changed), p| (ran + p.0, changed + p.1));
     let wrong: Vec<_> = parts.into_iter().flat_map(|p| p.2).collect();
-    println!("{} states, {} actions: {ran} runs; their files changed in {changed}; {} tries on their own folder, every one to be refused", STATES.len(), ACTIONS.len(), REFUSED.load(Ordering::Relaxed));
+    println!("{} states, {} actions: {ran} runs; their files changed in {changed}; {} tries on their own folder, every one to be refused", states.len(), ACTIONS.len(), REFUSED.load(Ordering::Relaxed));
     assert!(wrong.is_empty(), "{} of {ran} runs (their files changed in {changed}):\n{}", wrong.len(), wrong.join("\n"));
-    assert_eq!(ran, STATES.len() * ACTIONS.len());
+    println!("{RAN}{ran}");
 }
 
 /// What the page showed before the update is what it shows after it, whatever state their files are in.

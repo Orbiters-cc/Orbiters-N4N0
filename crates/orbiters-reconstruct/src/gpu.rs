@@ -290,8 +290,8 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-/// At most four tests have the graphics card at a time, each until it ends: with twenty, as many as `cargo test` starts here, none of them
-/// ever got on (2026-12-26). Only a test's own thread waits: one it started has its test's seat.
+/// At most four tests have the graphics card at a time, each until it ends: with twenty, as many as `cargo test` starts here, all of them
+/// together took twice as long. Only a test's own thread waits: one it started has its test's seat.
 #[cfg(test)]
 pub(crate) fn take_a_seat() {
     use std::sync::{Condvar, Mutex};
@@ -4912,12 +4912,23 @@ mod tests {
         }
     }
 
+    /// The graphics systems the app opens ([`Gpu::build`]), or the one `WGPU_BACKEND` names. Not wgpu's own choice, which opens OpenGL too:
+    /// the driver's OpenGL part ends its helper threads while it holds the lock Windows needs to end any thread, and now and then stood
+    /// still there when a test's thread ended, with the whole program (batch 1242: the stacks of every thread of such a run).
+    fn as_the_app() -> wgpu::InstanceDescriptor {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        if wgpu::Backends::from_env().is_none() {
+            desc.backends = wgpu::Backends::PRIMARY;
+        }
+        desc
+    }
+
     /// Every kernel a viewer draws with (the lens blur's shaped splats are in project, raster and the big splats' lists)
     /// compiles on the backend WGPU_BACKEND names: run in release with WGPU_DEBUG=0, on dx12 and on vulkan, the window's
     /// optimized compiles.
     #[test]
     fn every_viewer_kernel_compiles_on_the_windows_backend() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let instance = wgpu::Instance::new(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
@@ -4940,7 +4951,7 @@ mod tests {
     fn a_renderer_on_a_plain_device_draws_what_training_renders() {
         let Ok(mut trainer) = Gpu::new() else { return };
         // WGPU_BACKEND picks the viewer's backend (dx12 like the window on Windows).
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let instance = wgpu::Instance::new(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         eprintln!("viewer adapter: {:?}", adapter.get_info().backend);
         let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
@@ -5844,7 +5855,7 @@ mod tests {
     #[test]
     fn a_viewers_draw_is_its_step_and_present_within_rounding() {
         // As the 3D pictures' device has it (orbiters-desktop overlay::worlds::render::picture_flags): no check of indirect dispatches.
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        let mut desc = as_the_app();
         desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
         let instance = wgpu::Instance::new(desc);
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };

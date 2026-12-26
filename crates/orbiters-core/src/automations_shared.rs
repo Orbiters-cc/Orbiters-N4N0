@@ -172,8 +172,25 @@ pub fn not_there(e: &anyhow::Error) -> bool {
 #[serde(rename_all = "camelCase", default)]
 pub struct Creator {
     pub id: u64,
-    #[serde(deserialize_with = "null_as_default")]
+    #[serde(alias = "username", deserialize_with = "null_as_default")]
     pub name: String,
+}
+
+/// What it costs; none on a card: its creator has not said.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Price {
+    pub cents: u64,
+    pub currency: String,
+    pub free: bool,
+}
+
+/// What the reader may do with it: a version of one of these scopes is theirs to add, none: it is to be bought first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Access {
+    pub state: String,
+    pub scopes: Vec<String>,
 }
 
 /// The first blocks of a card's automation, as they stand in its document; the app reads and draws them.
@@ -192,6 +209,8 @@ pub struct Version {
     /// Its number, which is its document's.
     #[serde(deserialize_with = "number_or_text")]
     pub version: u64,
+    /// `public`, or for its testers alone.
+    pub scope: String,
     #[serde(deserialize_with = "null_as_default")]
     pub changelog: String,
     pub published_at: Option<String>,
@@ -217,6 +236,11 @@ pub struct Card {
     pub description: String,
     #[serde(deserialize_with = "null_as_default")]
     pub creator: Creator,
+    /// Its picture's address.
+    pub thumbnail: Option<String>,
+    pub price: Option<Price>,
+    #[serde(deserialize_with = "null_as_default")]
+    pub access: Access,
     pub like_count: u64,
     pub added: u64,
     pub updated_at: Option<String>,
@@ -225,6 +249,13 @@ pub struct Card {
     pub opening: Option<Opening>,
     /// Every version, newest first (its own page alone).
     pub releases: Vec<Version>,
+}
+
+impl Card {
+    /// Whether the reader may add it.
+    pub fn theirs(&self) -> bool {
+        self.release.is_some() && !self.access.scopes.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -278,6 +309,35 @@ pub struct Looking {
     pub offset: u64,
 }
 
+/// Where an automation of the store is on the website.
+pub fn store_page(asset: u64, development: bool) -> String {
+    format!("https://{}orbiters.cc/assets/{asset}", if development { "dev." } else { "" })
+}
+
+/// Whether the member likes it, and how many do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Likes {
+    pub like_count: u64,
+    #[serde(alias = "liked")]
+    pub liked_by_current_user: bool,
+}
+
+/// What is put in the store.
+#[derive(Clone, Debug, Default)]
+pub struct Publishing {
+    /// The one it is a new version of; none: a new one.
+    pub asset: Option<u64>,
+    pub name: String,
+    pub description: String,
+    /// Its picture (PNG); none: the one it has stays.
+    pub picture: Option<Vec<u8>>,
+    pub document: String,
+    pub release: u64,
+    /// What is new in this version.
+    pub changelog: String,
+}
+
 fn item_path(id: u64) -> String {
     format!("captures/automation/{id}")
 }
@@ -285,6 +345,14 @@ fn item_path(id: u64) -> String {
 #[derive(Deserialize)]
 struct ItemAnswer {
     item: Item,
+}
+
+/// What making something of the store's answers.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Made {
+    id: u64,
+    listed: bool,
 }
 
 /// What must stand in an answer for it to say who has the item.
@@ -420,6 +488,48 @@ impl Api {
         let card: Card = serde_json::from_value(value.get("asset").cloned().unwrap_or(value))?;
         anyhow::ensure!(card.id == asset, "{}", tr("Orbiters could not complete the request"));
         Ok(card)
+    }
+
+    pub fn store_likes(&self, token: &str, asset: u64) -> anyhow::Result<Likes> {
+        json(self.agent().get(&self.url(&format!("assets/{asset}/interactions"))).query("limit", "1").header("Authorization", &format!("Bearer {token}")).call()?)
+    }
+
+    pub fn store_like(&self, token: &str, asset: u64, on: bool) -> anyhow::Result<Likes> {
+        let url = self.url(&format!("assets/{asset}/interactions/like"));
+        let token = format!("Bearer {token}");
+        json(if on { self.agent().put(&url).header("Authorization", &token).send_empty()? } else { self.agent().delete(&url).header("Authorization", &token).call()? })
+    }
+
+    /// Puts a registered document in the store: its page there, then the version, then that it is out. Its number there, also when what
+    /// follows failed: a press that is made again goes on from it. Then whether it is on the list everyone sees.
+    pub fn publish_automation(&self, token: &str, p: &Publishing) -> (Option<u64>, anyhow::Result<bool>) {
+        match self.store_asset(token, p) {
+            Ok(asset) => (Some(asset), self.store_version(token, asset, p)),
+            Err(e) => (p.asset, Err(e)),
+        }
+    }
+
+    fn store_asset(&self, token: &str, p: &Publishing) -> anyhow::Result<u64> {
+        let mut about = serde_json::json!({ "name": p.name, "description": p.description, "shortDescription": p.description });
+        let parts = p.picture.iter().map(|png| crate::maps::Part::bytes("thumbnail", "automation.png", "image/png", png.clone())).collect(); // i18n: not shown (a file's name)
+        let (method, path) = match p.asset {
+            Some(asset) => ("PUT", format!("automation-assets/creator/assets/{asset}")),
+            None => {
+                // (What one costs that is there already is its creator's to change, on the website.)
+                about["free"] = true.into();
+                ("POST", "automation-assets/creator/assets".into())
+            }
+        };
+        let made: Made = json(self.multipart_with(method, token, &path, &about.to_string(), parts, |_, _| {})?)?;
+        Ok(p.asset.unwrap_or(made.id))
+    }
+
+    fn store_version(&self, token: &str, asset: u64, p: &Publishing) -> anyhow::Result<bool> {
+        let versions = format!("automation-assets/creator/assets/{asset}/versions");
+        let ask = |path: &str, body: serde_json::Value| self.agent().post(&self.url(path)).header("Authorization", &format!("Bearer {token}")).send_json(body);
+        let made: Made = json(ask(&versions, serde_json::json!({ "documentId": p.document, "release": p.release, "changelog": p.changelog, "scope": "public" }))?)?;
+        let out: Made = json(ask(&format!("{versions}/{}/publish", made.id), serde_json::json!({ "rightsConfirmed": true, "publishListing": true }))?)?;
+        Ok(out.listed)
     }
 
     /// The document of a version. `adding`: it is about to be added, which the store counts; else it is only looked at.

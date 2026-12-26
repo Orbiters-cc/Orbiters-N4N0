@@ -15,7 +15,8 @@ mod surface;
 
 use super::editor::{Editor, Field};
 use super::{Kept, Row};
-use crate::automations_view::{Command, Old, Own, Running};
+use super::travel::Adding;
+use crate::automations_view::{Came, Command, Old, Own, Running};
 use crate::controller::friend_watch;
 use crate::pages::Cx;
 use doc::{Block, Doc, Drawn, Key, Spot, Stack};
@@ -146,8 +147,12 @@ pub struct Play {
     begun: bool,
     /// The flow to be brought into sight.
     goto: Option<Own>,
-    /// Flows from a file, to be laid down.
-    incoming: Vec<Flow>,
+    /// Flows that arrived, to be laid down.
+    incoming: Vec<Adding>,
+    /// Where each stack came from: told to the service with the flow it becomes.
+    came: HashMap<Key, Came>,
+    /// The share of a friend's that "Not now" was pressed on.
+    pub(super) passed: u64,
     undo: Vec<Vec<Stack>>,
     redo: Vec<Vec<Stack>>,
     sel: Option<Key>,
@@ -261,19 +266,43 @@ impl Play {
         self.goto = Some(own(kept));
     }
 
-    /// Flows from a file: laid down as the playground is shown, off.
-    pub fn take_in(&mut self, flows: Vec<Flow>) {
+    /// Flows that arrived: laid down as the playground is shown, off.
+    pub fn take_in(&mut self, flows: Vec<Adding>) {
         self.incoming.extend(flows);
     }
 
-    /// What came from a file, side by side where nothing lies, the first in sight.
+    /// The documents, with their versions, of what lies here and is in no flow yet.
+    pub(super) fn lying(&self) -> Vec<(String, u64)> {
+        let loose = self.doc.stacks.iter().filter(|s| s.of.is_none()).filter_map(|s| self.came.get(&s.key));
+        loose.chain(self.incoming.iter().filter_map(|a| a.came.as_deref())).map(|c| (c.document.clone(), c.release)).collect()
+    }
+
+    /// Those of the account's that are drawn otherwise than they are kept.
+    pub(super) fn drafts(&self) -> Vec<Own> {
+        self.doc.stacks.iter().filter(|s| !self.drawn_as_kept(s)).filter_map(|s| s.of).collect()
+    }
+
+    /// A stack is the flow `own` from now on; the service hears where it came from.
+    fn becomes(&mut self, cx: &Cx, key: Key, own: Own) {
+        if self.owns.insert(key, own) == Some(own) {
+            return;
+        }
+        if let Some(came) = self.came.get(&key) {
+            cx.ctl.automations(Command::Came { came: Came { own, ..came.clone() } });
+        }
+    }
+
+    /// What arrived, side by side where nothing lies, the first in sight.
     fn lay_in(&mut self, ui: &Ui, sight: Rect, now: f64) {
         self.close();
         self.mark();
         let near = self.view.map_or(Pos2::ZERO, |v| (v.at + (sight.min - self.origin) / v.zoom).to_pos2() + vec2(28.0, 28.0 + layout::TOP));
         let mut first = None;
-        for flow in std::mem::take(&mut self.incoming) {
+        for Adding { flow, came, .. } in std::mem::take(&mut self.incoming) {
             let key = self.doc.add(None, [near.x, near.y], Drawn::of(&flow));
+            if let Some(came) = came {
+                self.came.insert(key, *came);
+            }
             let size = self.laid(ui, key, None).size;
             let others = self.others(ui, Some(key));
             let at = layout::beside(near, size, &others);
@@ -317,7 +346,7 @@ impl Play {
             if let Some(key) = self.sent.iter().find(|(_, s)| s.token == saved.token).map(|(k, _)| *k) {
                 let own = Own::Flow(saved.id);
                 self.sent.remove(&key);
-                self.owns.insert(key, own);
+                self.becomes(cx, key, own);
                 // (The flow is in the list it came with.)
                 if let Some(s) = self.doc.stack_mut(key) {
                     told = s.of != Some(own);
@@ -355,7 +384,7 @@ impl Play {
                     match sent {
                         Some(key) => {
                             self.sent.remove(&key);
-                            self.owns.insert(key, own);
+                            self.becomes(cx, key, own);
                             if let Some(s) = self.doc.stack_mut(key) {
                                 s.of = Some(own);
                             }

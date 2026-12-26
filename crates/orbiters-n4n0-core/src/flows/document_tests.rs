@@ -280,3 +280,21 @@ fn a_new_version_takes_over_what_was_chosen_where_it_is_surely_the_same() {
     assert!(!left_open(&next).iter().any(|b| b.of == Some(Of::Avatar)));
     assert!(left_open(&next).iter().any(|b| b.of == Some(Of::Discord)), "it was never chosen");
 }
+
+#[test]
+fn a_card_s_opening_is_drawn_without_the_document() {
+    let written: Value = serde_json::from_str(&made(&[coming()]).write()).unwrap();
+    let first = &written["flows"][0];
+    let mut steps = first["steps"].as_array().unwrap().clone();
+    // One of the second level comes without what it holds.
+    steps[0]["steps"][0] = serde_json::json!({ "do": "loop", "v": 1, "how": steps[0]["how"].clone() });
+    let flow = Document::opening(&first["start"], &steps).unwrap();
+    assert_eq!(flow.start.who().unwrap().people()[0].name, Of::Friend.name(), "left out, and called what it is");
+    assert!(!flow.later() && !flow.on);
+    let Step::Loop { steps: inner, .. } = &flow.steps[0] else { panic!("not a repeat") };
+    assert!(matches!(&inner[0], Step::Loop { steps, .. } if steps.is_empty()));
+    // A block of a later version costs itself; what is no block at all costs the drawing.
+    let later = Document::opening(&first["start"], &[serde_json::json!({ "do": "from_tomorrow", "v": 1 })]).unwrap();
+    assert!(later.later());
+    assert!(Document::opening(&Value::Null, &[]).is_none());
+}

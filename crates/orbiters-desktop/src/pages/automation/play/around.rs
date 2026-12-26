@@ -117,7 +117,7 @@ impl Play {
             Some(0) => acts.push(Act::Card(key, Of::Flow, false)),
             Some(1) => acts.push(Act::Try(key)),
             Some(2) => acts.push(Act::Duplicate(key)),
-            Some(4) => acts.push(Act::File(key, r)),
+            Some(n @ (4 | 5)) => acts.push(Act::Leave { key, at: r, to_file: n == 4 }),
             Some(_) => acts.push(Act::Remove(key)),
             None => {}
         }
@@ -466,7 +466,7 @@ fn flow_menu(whole: bool) -> Vec<(u8, &'static str, &'static str)> {
     if whole {
         all.push((1, tr("Try it now"), icons::PLAY));
     }
-    all.extend([(2, tr("Duplicate"), icons::COPY), (4, tr("Save to a file…"), icons::FLOPPY_DISK), (3, tr("Delete the flow"), icons::TRASH)]);
+    all.extend([(2, tr("Duplicate"), icons::COPY), (5, tr("Share…"), icons::PAPER_PLANE_TILT), (4, tr("Save to a file…"), icons::FLOPPY_DISK), (3, tr("Delete the flow"), icons::TRASH)]);
     all
 }
 

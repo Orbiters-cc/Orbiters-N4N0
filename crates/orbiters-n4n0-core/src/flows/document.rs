@@ -297,6 +297,16 @@ pub struct Text {
     pub personal: bool,
 }
 
+impl Text {
+    /// `own`: the names of what is left out, in small letters.
+    fn of(text: String, own: &[String]) -> Text {
+        let low = text.to_lowercase();
+        // (A name of one or two letters is in too many words to say anything.)
+        let names = own.iter().find(|n| n.chars().count() > 2 && !n.starts_with(BLANK) && low.contains(n.as_str())).cloned();
+        Text { names, personal: personal(&text), text }
+    }
+}
+
 /// Whether `text` holds the id of someone or of an avatar of VRChat's, or the address of a Discord channel, as the server looks for them.
 fn personal(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
@@ -502,13 +512,19 @@ impl Document {
                 Part::Many(..) | Part::World(_) | Part::Words(_) | Part::Parameter(_) => {}
             });
         }
-        // (A name of one or two letters is in too many words to say anything.)
-        own.retain(|n| n.chars().count() > 2 && !n.starts_with(BLANK));
-        out.texts = texts.into_iter().map(|text| {
-            let low = text.to_lowercase();
-            Text { names: own.iter().find(|n| low.contains(n.as_str())).cloned(), personal: personal(&text), text }
-        }).collect();
+        out.texts = texts.into_iter().map(|text| Text::of(text, &own)).collect();
         out
+    }
+
+    /// The same of one text more that goes with `flow`: what it is called there, the words about it.
+    pub fn look_at(flow: &Flow, text: &str) -> Text {
+        let mut own: Vec<String> = Vec::new();
+        parts(&mut flow.clone(), &mut |part| {
+            if let Part::Own(_, _, name) | Part::Named(_, name) = part {
+                own.push(name.trim().to_lowercase());
+            }
+        });
+        Text::of(text.into(), &own)
     }
 
     /// The document as it is written.
@@ -627,6 +643,36 @@ impl Document {
             });
             Some(flow)
         }).collect()
+    }
+
+    /// How a document's first flow begins, as the store says it on a card: what starts it and its first blocks, one of the second level
+    /// without what it holds. None: not to be drawn by this N4N0.
+    pub fn opening(start: &Value, steps: &[Value]) -> Option<Flow> {
+        fn whole(step: &Value) -> Value {
+            let mut step = step.clone();
+            if let Some(fields) = step.as_object_mut() {
+                let holds: &[&str] = match fields.get("do").and_then(Value::as_str) {
+                    Some("loop") => &["steps"],
+                    Some("if") => &["steps", "otherwise"],
+                    _ => &[],
+                };
+                for list in holds {
+                    let inner: Vec<Value> = fields.get(*list).and_then(Value::as_array).map(|l| l.iter().map(whole).collect()).unwrap_or_default();
+                    fields.insert((*list).into(), inner.into());
+                }
+            }
+            step
+        }
+        let flow = json!({ "id": 0, "account": "", "on": false, "start": start, "steps": steps.iter().map(whole).collect::<Vec<_>>() });
+        let mut flow = form::read(&flow.to_string())?;
+        parts(&mut flow, &mut |part| {
+            if let Part::Own(of, id, name) = part {
+                if is_blank(id) && name.is_empty() {
+                    *name = of.name().into();
+                }
+            }
+        });
+        Some(flow)
     }
 
     /// The version of N4N0 it needs, when something in it is not known to this one.

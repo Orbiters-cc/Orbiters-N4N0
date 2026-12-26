@@ -151,8 +151,8 @@ pub(super) enum Act {
     AsKept(Key),
     Try(Key),
     Moves,
-    /// To a file, from where it was asked.
-    File(Key, Rect),
+    /// To a file, or to friends, from where it was asked.
+    Leave { key: Key, at: Rect, to_file: bool },
     Lift { key: Key, rest: bool },
 }
 
@@ -249,10 +249,11 @@ impl Play {
                 Act::AsKept(key) => self.as_kept(key, now),
                 Act::Try(key) => self.try_it(cx, key),
                 Act::Moves => todo.push(Do::Tab(Tab::Vrcnext)),
-                Act::File(key, at) => {
+                Act::Leave { key, at, to_file } => {
                     // As it is drawn, also while something of it is missing.
                     if let Some(flow) = self.doc.stack(key).and_then(|s| s.drawn().onto(&Flow::new(Start::Press, Vec::new()))) {
-                        todo.push(Do::FileOf(Box::new(flow), at));
+                        let own = self.doc.stack(key).and_then(|s| s.of);
+                        todo.push(Do::ShareOf { flow: Box::new(flow), own, at, to_file });
                     }
                 }
                 Act::Lift { key, rest } => self.lift(&cam, &ctx, key, rest),

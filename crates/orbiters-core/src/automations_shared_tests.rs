@@ -130,7 +130,7 @@ fn what_is_shared_is_read_with_what_a_server_leaves_out() {
 #[test]
 fn the_store_s_cards_are_read_one_by_one() {
     let card = |id: u64| {
-        serde_json::json!({ "id": id, "name": "Karaoke night", "shortDescription": null, "thumbnail": null, "creator": { "id": 7, "name": "Pixel Fox" }, "likeCount": 4, "added": 31,
+        serde_json::json!({ "id": id, "name": "Karaoke night", "shortDescription": null, "thumbnail": null, "creator": { "id": 7, "username": "Pixel Fox" }, "price": { "cents": 0, "currency": "USD", "free": true }, "access": { "state": "free", "label": "Free", "scopes": ["public"] }, "likeCount": 4, "added": 31,
             "release": { "id": 5, "version": "3", "documentId": ID, "hash": "sha256:00", "uses": { "start.friend@1": "0.3.18" }, "flows": 1 },
             "opening": { "start": { "on": "friend", "v": 1 }, "steps": [{ "do": "tell", "v": 1 }] } })
     };
@@ -143,6 +143,7 @@ fn the_store_s_cards_are_read_one_by_one() {
     let cards = api.store_automations("t", &looking).unwrap();
     assert_eq!(cards.assets.iter().map(|c| c.id).collect::<Vec<_>>(), [41, 42], "one that does not read costs itself");
     let first = &cards.assets[0];
+    assert!(first.theirs() && first.creator.name == "Pixel Fox");
     assert_eq!((first.release.as_ref().unwrap().version, first.opening.as_ref().unwrap().steps.len(), first.added), (3, 1, 31));
     assert_eq!(api.store_automation("t", 41).unwrap().releases[0].changelog, "Tells twice");
     assert!(api.store_automation("t", 42).is_err(), "another one than asked for");
@@ -153,4 +154,33 @@ fn the_store_s_cards_are_read_one_by_one() {
     assert!(asked[0].0.starts_with("GET /automation-assets/gallery?sort=added&offset=0&q=karaoke&block=start.friend"), "{}", asked[0].0);
     assert!(asked[3].0.starts_with("GET /automation-assets/41/versions/5/document?view=1 "));
     assert!(asked[4].0.starts_with("GET /automation-assets/41/versions/5/document "), "adding it is counted");
+}
+
+#[test]
+fn what_failed_in_the_middle_of_publishing_goes_on_from_there() {
+    let said = |v: serde_json::Value| (200, v.to_string());
+    let (api, asked) = orbiters(vec![
+        said(serde_json::json!({ "id": 41, "created": true })),
+        (409, r#"{"error":"Send the automation to Orbiters first, then create its version."}"#.into()),
+        said(serde_json::json!({ "id": 41 })),
+        said(serde_json::json!({ "id": 5, "version": "2", "status": "draft" })),
+        said(serde_json::json!({ "id": 5, "status": "published", "listed": true })),
+    ]);
+    let mut p = Publishing { name: "Karaoke night".into(), description: "Sing".into(), picture: Some(vec![1, 2, 3]), document: ID.into(), release: 2, ..Default::default() };
+    let (asset, out) = api.publish_automation("t", &p);
+    assert_eq!((asset, out.is_err()), (Some(41), true));
+    p.asset = asset;
+    let (asset, out) = api.publish_automation("t", &p);
+    assert_eq!((asset, out.unwrap()), (Some(41), true));
+    let asked = asked.lock().unwrap();
+    let first: Vec<&str> = asked.iter().map(|a| a.0.lines().next().unwrap()).collect();
+    let base = "/automation-assets/creator/assets";
+    assert_eq!(first, [
+        format!("POST {base} HTTP/1.1"),
+        format!("POST {base}/41/versions HTTP/1.1"),
+        format!("PUT {base}/41 HTTP/1.1"),
+        format!("POST {base}/41/versions HTTP/1.1"),
+        format!("POST {base}/41/versions/5/publish HTTP/1.1"),
+    ]);
+    assert!(asked[0].1.contains("\"free\":true") && !asked[2].1.contains("\"free\""), "what it costs is not changed by a new version");
 }

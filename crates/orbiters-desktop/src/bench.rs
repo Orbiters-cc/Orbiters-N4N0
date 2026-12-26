@@ -24,6 +24,8 @@
 //! ([`crate::perf::own`]) and the GPU allocations of the window's device are printed at every step. With `--budget-mb`,
 //! the run fails when the commit after the last rest on Home is over it: memory a page took that did not come back.
 
+mod person;
+
 use orbiters_core::locks::*;
 use crate::app::App;
 use crate::backend::{Ctl, Local};
@@ -55,6 +57,12 @@ enum Scenario {
 static OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    // (`--sandbox <folder>` is taken before anything is read: harness.rs.)
+    let mut args = args.to_vec();
+    if let Some(at) = args.iter().position(|a| a == "--sandbox") {
+        args.drain(at..(at + 2).min(args.len()));
+    }
+    let args = args.as_slice();
     if args.first().map(String::as_str) == Some("backgrounds") {
         return crate::background_bench::run(&args[1..]);
     }
@@ -644,6 +652,95 @@ impl eframe::App for Bench {
     }
 }
 
+/// What a frame is drawn with and into, off screen (`--gpu-bench frametime`).
+struct Drawing {
+    device: eframe::wgpu::Device,
+    queue: eframe::wgpu::Queue,
+    renderer: Arc<egui::mutex::RwLock<eframe::egui_wgpu::Renderer>>,
+    target_view: eframe::wgpu::TextureView,
+    desc: eframe::egui_wgpu::ScreenDescriptor,
+    info: eframe::wgpu::AdapterInfo,
+}
+
+impl Drawing {
+    fn handles(&self) -> crate::gpu::Handles {
+        crate::gpu::Handles {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            textures: self.renderer.clone(),
+            adapter: crate::gpu::Adapter {
+                name: self.info.name.clone(),
+                integrated: self.info.device_type == eframe::wgpu::DeviceType::IntegratedGpu,
+                choice: true,
+            },
+        }
+    }
+
+    /// Draws a frame and waits for the GPU: how long its shapes took to be made, and its drawing, in ms.
+    fn present(&self, ctx: &egui::Context, mut full: egui::FullOutput) -> anyhow::Result<(f64, f64)> {
+        use eframe::wgpu;
+        let t_tess = Instant::now();
+        let jobs = ctx.tessellate(full.shapes, full.pixels_per_point);
+        let dt_tess = t_tess.elapsed().as_secs_f64() * 1e3;
+
+        let t_gpu = Instant::now();
+        {
+            let mut r = self.renderer.write();
+            for (id, deltas) in full.textures_delta.set.drain() {
+                for delta in deltas {
+                    r.update_texture(&self.device, &self.queue, id, &delta);
+                }
+            }
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("orbiters frametime"), // i18n: not shown
+        });
+        let mut commands = {
+            let mut r = self.renderer.write();
+            let cmds = r.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &self.desc);
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("orbiters frametime"), // i18n: not shown
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear({
+                            let [r, g, b, _] = orbiters_ui::theme::ink_950().to_normalized_gamma_f32();
+                            wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            r.render(&mut pass.forget_lifetime(), &jobs, &self.desc);
+            cmds
+        };
+        commands.push(encoder.finish());
+        self.queue.submit(commands);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).context("GPU frametime poll")?;
+        {
+            let mut r = self.renderer.write();
+            for id in full.textures_delta.free.drain() {
+                r.free_texture(&id);
+            }
+        }
+        let dt_gpu = t_gpu.elapsed().as_secs_f64() * 1e3;
+        Ok((dt_tess, dt_gpu))
+    }
+
+    /// Lets go of the interface's targets, so that each case starts cleanly.
+    fn shed(&self) {
+        let mut r = self.renderer.write();
+        orbiters_ui::blur::shed_all(&mut r.callback_resources);
+        orbiters_ui::background::shed_all(&mut r.callback_resources);
+    }
+}
+
 /// Unthrottled end-to-end desktop window frame generation benchmark (`--gpu-bench frametime`),
 /// measuring CPU (`logic+ui`), egui tessellation, and wgpu render+submit+GPU completion per frame
 /// across core pages (static, scrolling with progressive blur, and animated backgrounds) without
@@ -659,6 +756,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     // Explore groups alone, 2,500 made-up groups: its 2D graph dragged, its 3D one turned, and that one still (batch 1233).
     let mut groups = false;
     let mut optimized = false;
+    // A person's window with what they wear, at rest and moving ([`person`]).
+    let mut person = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -677,6 +776,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
             "--optimized" => optimized = true,
             "--groups" => groups = true,
+            "--person" => person = true,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -740,6 +840,11 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     println!("adapter {} ({:?}, {:?}) {}x{}", info.name, info.device_type, info.backend, w, h);
+    let desc = eframe::egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+    let drawing = Drawing { device, queue, renderer, target_view, desc, info };
+    if person {
+        return person::run(&drawing, size);
+    }
 
     let cases: &[(&str, Page, Background, bool, bool)] = &[
         // (name, page, background, scroll, pre_scroll_static)
@@ -768,7 +873,6 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut all_gpu_means = Vec::with_capacity(cases.len());
 
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]));
-    let desc = eframe::egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
 
     for &(name, page, bg, do_scroll, pre_scroll) in cases {
         let mut settings = Settings::default();
@@ -788,16 +892,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut app = App::offline(backend);
-        app.set_gpu(crate::gpu::Handles {
-            device: device.clone(),
-            queue: queue.clone(),
-            textures: renderer.clone(),
-            adapter: crate::gpu::Adapter {
-                name: info.name.clone(),
-                integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
-                choice: true,
-            },
-        });
+        app.set_gpu(drawing.handles());
         app.set_page(page, 0.0);
         if groups {
             crate::screenshot::b1233_groups_3d::open(&ctx, &mut app, &snapshot, name != "groups-2d-drag", orbiters_core::group_explore::View::Friends, false);
@@ -847,60 +942,10 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
 
             let t_frame = Instant::now();
             app.logic_offline(&ctx);
-            let mut full = ctx.run_ui(raw, |ui| app.draw(ui));
+            let full = ctx.run_ui(raw, |ui| app.draw(ui));
             let dt_cpu = t_frame.elapsed().as_secs_f64() * 1e3;
 
-            let t_tess = Instant::now();
-            let jobs = ctx.tessellate(full.shapes, full.pixels_per_point);
-            let dt_tess = t_tess.elapsed().as_secs_f64() * 1e3;
-
-            let t_gpu = Instant::now();
-            {
-                let mut r = renderer.write();
-                for (id, deltas) in full.textures_delta.set.drain() {
-                    for delta in deltas {
-                        r.update_texture(&device, &queue, id, &delta);
-                    }
-                }
-            }
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("orbiters frametime"), // i18n: not shown
-            });
-            let mut commands = {
-                let mut r = renderer.write();
-                let cmds = r.update_buffers(&device, &queue, &mut encoder, &jobs, &desc);
-                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("orbiters frametime"), // i18n: not shown
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear({
-                                let [r, g, b, _] = orbiters_ui::theme::ink_950().to_normalized_gamma_f32();
-                                wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }
-                            }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                    multiview_mask: None,
-                });
-                r.render(&mut pass.forget_lifetime(), &jobs, &desc);
-                cmds
-            };
-            commands.push(encoder.finish());
-            queue.submit(commands);
-            device.poll(wgpu::PollType::wait_indefinitely()).context("GPU frametime poll")?;
-            {
-                let mut r = renderer.write();
-                for id in full.textures_delta.free.drain() {
-                    r.free_texture(&id);
-                }
-            }
-            let dt_gpu = t_gpu.elapsed().as_secs_f64() * 1e3;
+            let (dt_tess, dt_gpu) = drawing.present(&ctx, full)?;
             let dt_total = t_frame.elapsed().as_secs_f64() * 1e3;
 
             if step >= warmup {
@@ -911,12 +956,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             }
         }
 
-        // Release offscreen UI targets between cases so each case starts cleanly.
-        {
-            let mut r = renderer.write();
-            orbiters_ui::blur::shed_all(&mut r.callback_resources);
-            orbiters_ui::background::shed_all(&mut r.callback_resources);
-        }
+        drawing.shed();
 
         let stats = |v: &mut Vec<f64>| -> (f64, f64, f64) {
             v.sort_by(f64::total_cmp);

@@ -647,6 +647,49 @@ fn groups_own_the_keyboard_while_they_are_up() {
     assert!(orbiters_ui::front::missing(&w.ctx).is_empty(), "no layer here that did not say so");
 }
 
+/// Batch 1239: while VRChat is used through another of the member's computers, the group is read here and changed there. What
+/// acts is greyed on every tab; a confirmation already up goes, and a change asked for all the same says where it is done.
+#[test]
+fn through_another_computer_a_group_is_read_and_nothing_acts() {
+    orbiters_ui::widgets::watch_controls();
+    let mut r = rig();
+    let Reply::Opened(page) = r.w.ask()(Request::Open { group: G.into() }) else { panic!("opened") };
+    let open = |w: &mut Window| {
+        let mut o = page::Open::new(card(), &Drafts::default());
+        o.answer(Kind::Open(G.into()), Reply::Opened(page.clone()));
+        w.state.open = Some(o);
+    };
+    open(&mut r.w);
+    let on = |w: &mut Window, tab: page::Tab, name: &str| {
+        w.state.open.as_mut().unwrap().tab = tab;
+        w.drawn(8, vec![], show_page);
+        orbiters_ui::widgets::control(&w.ctx, name).unwrap_or_else(|| panic!("{name} is drawn")).1
+    };
+    let acts = [(page::Tab::Look, "Change the banner"), (page::Tab::Look, "Change the icon"), (page::Tab::Roles, "New role"), (page::Tab::Posts, "New post")];
+    for (tab, name) in acts {
+        assert!(on(&mut r.w, tab, name), "{name}: signed in here");
+    }
+    let sealed = r.w.confirm(r.write(Wrote::EditRole));
+    let through = |on: bool| on.then(|| crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true });
+    let mut snap = (*r.w.snap).clone();
+    snap.vrchat_login.through = through(true);
+    r.w.snap = Arc::new(snap.clone());
+    r.w.frame();
+    assert!(r.w.state.flow.is_none(), "nothing up can be sent any more");
+    open(&mut r.w);
+    r.w.prepare(sealed.write);
+    assert!(r.w.state.flow.is_none() && r.w.state.said.as_deref() == Some(done_there()));
+    for (tab, name) in acts {
+        assert!(!on(&mut r.w, tab, name), "{name}: greyed");
+    }
+    assert_eq!(r.sent_writes(), 0);
+    snap.vrchat_login.through = through(false);
+    r.w.snap = Arc::new(snap);
+    r.w.frame();
+    open(&mut r.w);
+    assert!(on(&mut r.w, page::Tab::Posts, "New post"), "signed in here again");
+}
+
 /// verify3 Major 7: a confirmation that comes under a key already held down is not confirmed by it, through the page's own
 /// flow: Enter saves a role, is held while its confirmation comes and takes the focus, repeats: nothing goes. Let go and
 /// pressed again, it goes.

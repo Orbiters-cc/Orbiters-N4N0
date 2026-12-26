@@ -515,7 +515,7 @@ fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bo
 fn made_by(options: &Options, start_menu: Option<PathBuf>, desktop: Option<PathBuf>, steamvr: Option<PathBuf>) -> Vec<orbiters_update::Made> {
     use orbiters_update::Made;
     let text = |p: PathBuf| p.display().to_string();
-    let mut made = vec![Made::RegistryKey(orbiters_update::UNINSTALL_KEY.into())];
+    let mut made = vec![Made::RegistryKey(orbiters_update::UNINSTALL_KEY.into()), Made::RegistryKey(orbiters_update::AUTOMATION_KEY.into()), Made::RegistryKey(orbiters_update::LINK_KEY.into())];
     made.extend(start_menu.map(|p| Made::Shortcut(text(p))));
     made.extend(desktop.filter(|_| options.desktop_shortcut).map(|p| Made::Shortcut(text(p))));
     if options.start_with_windows {
@@ -537,6 +537,13 @@ fn integrate(dir: &Path, record: &InstallRecord, previous: Option<&InstallRecord
         }
     };
     tried(tr("The installed-apps entry cannot be written"), system::register(dir, &record.version, size));
+    // (Without it a file is opened from the Automation page all the same: nothing to tell the person.)
+    if let Err(e) = system::open_automations_with(dir) {
+        eprintln!("the .automation files: {e:#}");
+    }
+    if let Err(e) = system::open_links_with(dir) {
+        eprintln!("the app's links: {e:#}");
+    }
     if let Some(link) = system::start_menu_shortcut() {
         tried(tr("The Start menu shortcut cannot be written"), system::write_shortcut(&link, dir));
     }

@@ -14,11 +14,21 @@ pub(super) struct Window {
     recorder: Arc<Recorder>,
     pub snap: Snapshot,
     pub state: State,
-    launcher: crate::pages::launcher::State,
+    pub launcher: crate::pages::launcher::State,
     toasts: orbiters_ui::toast::Toasts,
     time: f64,
     /// How long until the window would draw again by itself, as the last frame left it.
     pub rests_for: std::time::Duration,
+    /// What the last frame wrote, and how far down.
+    pub texts: Vec<(String, f32)>,
+}
+
+fn written(shape: &egui::Shape, into: &mut Vec<(String, f32)>) {
+    match shape {
+        egui::Shape::Vec(all) => all.iter().for_each(|s| written(s, into)),
+        egui::Shape::Text(t) => into.push((t.galley.text().to_string(), t.pos.y)),
+        _ => {}
+    }
 }
 
 impl Window {
@@ -30,11 +40,11 @@ impl Window {
         widgets::watch_controls();
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State { tab, ..Default::default() }, launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
+        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State { tab, ..Default::default() }, launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default(), texts: Vec::new() };
         w.settle();
         // Whether this member has ChatGPT's tab is asked once a visit, whatever else is on the page.
         let said = w.said();
-        assert_eq!(said.iter().filter(|s| *s == "ChatGpt").count(), usize::from(matches!(w.snap.launcher.source, Source::SignedIn { .. })), "{said:?}");
+        assert_eq!(said.iter().filter(|s| *s == "ChatGpt").count(), usize::from(crate::controller::automations::signed_in(&w.snap).is_some()), "{said:?}");
         w.recorder.said.lock().unwrap().extend(said.into_iter().filter(|s| s != "ChatGpt"));
         w
     }
@@ -49,6 +59,8 @@ impl Window {
             show(ui, &mut cx, state, launcher);
         });
         output.textures_delta.clear();
+        self.texts.clear();
+        output.shapes.iter().for_each(|s| written(&s.shape, &mut self.texts));
         self.rests_for = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
     }
 
@@ -575,4 +587,19 @@ fn the_knob_turned_is_the_one_meant() {
     let r = there(&w);
     assert_eq!((&r.from, r.only.as_str()), (&From::Midi { name: "Pads".into() }, "2/control/7"));
     assert_eq!(r.change.scale.map(|s| (s.from, s.to)), Some(([0.0, 127.0], [0.0, 1.0])));
+}
+
+/// VRChat used through another of the member's computers: its automations are that one's, and nothing can be set here but by signing in.
+#[test]
+fn an_account_signed_in_elsewhere_has_its_automations_there() {
+    let (mut snap, me) = signed_in();
+    snap.automations.flows = vec![flow(1, &me)];
+    snap.automations.account = Some(me);
+    snap.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true });
+    assert_eq!(on(&snap), 0);
+    let mut w = Window::new(snap);
+    w.settle();
+    assert!(widgets::control(&w.ctx, "Sign in to VRChat").is_some());
+    w.click(w.at("New flow").center());
+    assert!(w.state.editor().is_none() && !w.said().iter().any(|s| s.starts_with("SaveFlow")));
 }

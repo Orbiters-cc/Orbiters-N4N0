@@ -6,7 +6,7 @@ use super::super::*;
 use super::*;
 use super::read;
 use crate::routes::midi::{Moved, What};
-use orbiters_core::launcher::{Friend, Presence, Status, Whereabouts};
+use orbiters_core::launcher::{Friend, Presence, Whereabouts};
 use std::collections::{BTreeSet, HashMap};
 
 const ME: &str = "usr_00000000-0000-4000-8000-0000000000aa";
@@ -89,11 +89,32 @@ fn does(flow: &Flow, sample: &Value) -> Option<Vec<Value>> {
             e.moved(&flows, "Pads", Moved { channel: 1, what, value: when["from"].as_u64().unwrap() as u16 }, NOON - 60);
             e.moved(&flows, "Pads", Moved { channel: 1, what, value: when["to"].as_u64().unwrap() as u16 }, NOON)
         }
+        "osc" => {
+            let (port, address) = (when["port"].as_u64().map(|p| p as u16), when["address"].as_str().unwrap());
+            let values = |v: &Value| v.as_array().unwrap().iter().map(osc_value).collect::<Vec<_>>();
+            assert_eq!(e.hears(&flows, NOON - 90).len(), 1);
+            e.heard(&flows, port, address, &values(&when["from"]), NOON - 60);
+            e.heard(&flows, port, address, &values(&when["to"]), NOON)
+        }
+        "felt" => {
+            let felt = crate::senses::Felt { feel: serde_json::from_value(when["feel"].clone()).unwrap(), value: when["value"].as_i64() };
+            assert_eq!(e.feels(&flows, NOON - 90), [felt.feel.clone()]);
+            e.felt(&flows, &felt, NOON)
+        }
         "press" => press(Cause::Press),
         "asked" => press(Cause::Asked { request: "r".into(), until: NOON + 60, status: when.get("status").filter(|s| !s.is_null()).map(read_as) }),
         is => panic!("{is}"),
     };
     runs.first().map(|r| run(flow, r.clone(), now))
+}
+
+fn osc_value(v: &Value) -> rosc::OscType {
+    match v {
+        Value::Bool(on) => rosc::OscType::Bool(*on),
+        Value::Number(n) if n.is_i64() => rosc::OscType::Int(n.as_i64().unwrap() as i32),
+        Value::Number(n) => rosc::OscType::Float(n.as_f64().unwrap() as f32),
+        v => rosc::OscType::String(v.as_str().unwrap().into()),
+    }
 }
 
 /// The made-up world at `at`, `now` saying what is otherwise than nothing.
@@ -107,6 +128,15 @@ fn moment(now: &Value, at: i64) -> Moment {
             "usr_00000000-0000-4000-8000-0000000000b1".to_string(),
             They { groups: them.get("groups").map(read_as), status: them.get("status").map(read_as), text: them["text"].as_str().unwrap_or_default().into(), with_me: them["with_me"].as_bool() },
         )]));
+    }
+    // What came last, and from which second on: `[port, address, value, second]`.
+    for last in now.get("osc").and_then(Value::as_array).into_iter().flatten().filter(|l| at - NOON >= l[3].as_i64().unwrap()) {
+        let key = (last[0].as_u64().map(|p| p as u16), last[1].as_str().unwrap().to_string());
+        around.osc.insert(key, osc::Arg::of(&osc_value(&last[2])).unwrap());
+    }
+    // What it feels, whether it is so, and from which second on.
+    for felt in now.get("felt").and_then(Value::as_array).into_iter().flatten().filter(|f| at - NOON >= f[2].as_i64().unwrap()) {
+        around.felt.insert(serde_json::from_value(felt[0].clone()).unwrap(), felt[1].as_bool().unwrap());
     }
     for (name, on) in now.get("switches").and_then(Value::as_object).into_iter().flatten() {
         if (on[0].as_i64().unwrap()..on[1].as_i64().unwrap()).contains(&(at - NOON)) {

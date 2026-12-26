@@ -22,6 +22,7 @@ struct Scope {
     account: String,
     until: Instant,
     current: Arc<dyn Fn() -> bool + Send + Sync>,
+    playing: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Scope {
@@ -193,6 +194,10 @@ impl Exchange {
                         // No VRChat account here (or another one): said to the asker, and no fault to note at each of its requests.
                         let scope = service.active().ok_or(Problem(HistoryState::Account, "no history account here"))?; // i18n: not shown (diagnostic)
                         ensure!(scope.account == q.account, Problem(HistoryState::Account, "history account unavailable")); // i18n: not shown (diagnostic)
+                        // Beside a game, a rest before each page, as the computer that asks takes one beside its own.
+                        if (scope.playing)() {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                         let mut db = history_store::open(&scope.path)?;
                         store::setup(&mut db)?;
                         let page = store::page(&db, &q)?;
@@ -238,7 +243,7 @@ impl Exchange {
         current: Arc<dyn Fn() -> bool + Send + Sync>,
         playing: Arc<dyn Fn() -> bool + Send + Sync>,
     ) {
-        let scope = Scope { account, path, until, current };
+        let scope = Scope { account, path, until, current, playing: playing.clone() };
         {
             let mut active = self.scope.locked();
             if active.as_ref().is_none_or(|s| s.account != scope.account) {

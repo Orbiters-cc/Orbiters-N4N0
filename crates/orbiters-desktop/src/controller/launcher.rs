@@ -247,6 +247,7 @@ pub trait Machine: Send + Sync {
 mod errand;
 mod launch;
 mod machine;
+mod person;
 mod social;
 mod sync;
 
@@ -284,6 +285,8 @@ pub(super) struct Runtime {
     lookup_failed: HashMap<String, Instant>,
     /// Profiles' details read, by person: `/profile`, `/users`, mutuals.
     profiles: HashMap<String, (Instant, serde_json::Value, serde_json::Value, Option<(u32, u32)>)>,
+    /// What a person's window read (batch 1239), and the groups being left.
+    person: person::Kept,
     /// What was put away here, kept in `launcher-dismissed.json` (`super::dismissals`); read once, before the first list shows.
     dismissed: Option<super::dismissals::Dismissals>,
     /// The boops "Dismiss all" just put away, and when: its Undo brings them back for [`UNDO_FOR`].
@@ -446,6 +449,7 @@ impl Default for Runtime {
             old_worlds: Default::default(),
             lookup_failed: HashMap::new(),
             profiles: HashMap::new(),
+            person: Default::default(),
             dismissed: None,
             undo: None,
             pipeline: None,
@@ -507,6 +511,8 @@ struct Grounds {
     read: bool,
     /// The words of the last failed read, while reads fail.
     failed: Option<String>,
+    /// VRChat is used through another of the member's computers, and that one cannot be reached: its name (batch 1239).
+    away: Option<String>,
     pipeline_up: bool,
     down_for: Option<Duration>,
 }
@@ -522,6 +528,9 @@ fn behind_why(g: &Grounds) -> Option<BehindWhy> {
     }
     if g.waiting {
         return Some(BehindWhy::Connecting);
+    }
+    if let Some(device) = &g.away {
+        return Some(BehindWhy::Away(device.clone()));
     }
     if let Some(failed) = g.failed.as_ref().filter(|_| !g.pipeline_up || !g.read) {
         return Some(BehindWhy::Vrchat(failed.clone()));

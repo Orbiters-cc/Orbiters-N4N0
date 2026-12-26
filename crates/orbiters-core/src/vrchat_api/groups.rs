@@ -355,6 +355,44 @@ pub(crate) fn parse_membership(v: &Value) -> Option<(GroupCard, String)> {
     Some((card, s(v, "ownerId")))
 }
 
+/// A group of someone's list, whole (`LimitedUserGroups`, batch 1239).
+fn parse_person_group(v: &Value) -> Option<crate::launcher::PersonGroup> {
+    let (card, owner) = parse_membership(v)?;
+    Some(crate::launcher::PersonGroup {
+        id: card.id,
+        name: card.name,
+        short_code: card.short_code,
+        discriminator: card.discriminator,
+        icon: card.icon_url,
+        banner: card.banner_url,
+        members: card.member_count,
+        owner,
+        represented: v.get("isRepresenting").and_then(Value::as_bool).unwrap_or(false),
+        shared: v.get("mutualGroup").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// Why the account did not leave a group ([`Client::leave_group`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotLeft {
+    /// It is the group's owner, or VRChat did not say who is: nothing was sent.
+    Owner,
+    /// It could not be asked or was refused; with VRChat's own words when it gave some.
+    Api(Failure, Option<Refusal>),
+}
+
+/// Where the account stands in a group read whole: `member`, or another of VRChat's words; `None` when it does not say.
+fn standing(v: &Value) -> Option<String> {
+    let mine = v.get("myMember");
+    let said = mine.map(|m| s(m, "membershipStatus")).filter(|s| !s.is_empty()).unwrap_or_else(|| s(v, "membershipStatus"));
+    match (said.is_empty(), mine) {
+        (false, _) => Some(said),
+        // (Given as null: not in it.)
+        (true, Some(Value::Null)) => Some("inactive".into()), // i18n: not shown (VRChat's state)
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_member(v: &Value) -> Option<Member> {
     let user_id = s(v, "userId");
     if !crate::vrchat_accounts::is_user_id(&user_id) {
@@ -672,6 +710,56 @@ impl Client {
         let v = self.group_read(&format!("/users/{}/groups", encode(user)))?;
         let list = v.as_array().ok_or(Failure::BadAnswer)?;
         Ok(list.iter().filter_map(parse_membership).map(|(card, _)| card).take(1000).collect())
+    }
+
+    /// `GET /users/{u}/groups`, whole: the groups `user` shows on their profile, the account's own ones when it is them (batch
+    /// 1239). The one they represent first, then those the account is in too, each by name.
+    pub fn person_groups(&mut self, user: &str) -> GroupResult<Vec<crate::launcher::PersonGroup>> {
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Failure::NotFound);
+        }
+        let v = self.group_read(&format!("/users/{}/groups", encode(user)))?;
+        let list = v.as_array().ok_or(Failure::BadAnswer)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut groups: Vec<_> = list.iter().filter_map(parse_person_group).filter(|g| seen.insert(g.id.clone())).take(1000).collect();
+        groups.sort_by_cached_key(|g| (!g.represented, !g.shared, orbiters_i18n::sort_key(&g.name), g.id.clone()));
+        Ok(groups)
+    }
+
+    /// `POST /groups/{g}/leave`: the account leaves `group`, on the person's own press (batch 1239). The group is read right
+    /// before, once the write may go: its owner never leaves it here, and an account no longer in it has nothing to send. An
+    /// answer that was lost is looked up, never sent twice.
+    pub fn leave_group(&mut self, group: &str) -> std::result::Result<(), NotLeft> {
+        let api = |f: Failure| NotLeft::Api(f, None);
+        let me = self.me().map_err(api)?;
+        let path = Self::group_path(group).map_err(api)?;
+        self.ready_to_write().map_err(api)?;
+        let now = self.group_read(&path).map_err(api)?;
+        let owner = s(&now, "ownerId");
+        if s(&now, "id") != group || !crate::vrchat_accounts::is_user_id(&owner) || owner == me {
+            return Err(NotLeft::Owner);
+        }
+        let out = |v: &Value| standing(v).is_some_and(|s| s != "member"); // i18n: not shown (VRChat's state)
+        if out(&now) {
+            return Ok(());
+        }
+        let sent = self.request_with(WRITES, "POST", format!("{BASE}{path}/leave"), None, Some("{}".into()), None, &REFUSED, None);
+        match sent.map_err(|e| Failure::of(e, true)) {
+            Ok(r) if !REFUSED.contains(&r.status) => Ok(()),
+            Ok(r) => {
+                let failure = match r.status {
+                    403 => Failure::Forbidden,
+                    404 => Failure::NotFound,
+                    _ => Failure::Invalid,
+                };
+                Err(NotLeft::Api(failure, Some(Refusal { status: r.status, words: refusal_words(&r.body) })))
+            }
+            Err(Failure::Unknown) => match self.group_read(&path) {
+                Ok(v) if out(&v) => Ok(()),
+                _ => Err(api(Failure::Unknown)),
+            },
+            Err(f) => Err(api(f)),
+        }
     }
 
     /// `GET /groups/{g}`: what Explore groups shows of a group the account may not be in (b1215): its words, pictures,
@@ -1044,6 +1132,50 @@ mod tests {
         assert_eq!(c.user_groups("not-a-user"), Err(Failure::NotFound), "nothing sent");
         let calls: Vec<String> = seen.lock().unwrap().iter().map(|r| format!("{} {}", r.method, r.url.trim_start_matches(BASE))).collect();
         assert_eq!(calls, [format!("GET /users/{U}/groups"), format!("GET /groups/{G}"), format!("POST /groups/{G}/join"), format!("POST /groups/{G}/join")]);
+    }
+
+    /// Someone's groups, whole: whose, shared, represented, in the window's order (batch 1239).
+    #[test]
+    fn a_person_s_groups_come_whole_and_in_order() {
+        let group = |n: u8, name: &str, more: Value| {
+            let mut v = json!({"id": format!("gmem_{n}"), "groupId": format!("grp_00000000-0000-4000-8000-0000000000{n:02}"), "name": name, "ownerId": U, "memberCount": n, "shortCode": "MAKE", "discriminator": "0001", "iconUrl": "https://api.vrchat.cloud/i", "bannerUrl": "https://api.vrchat.cloud/b"});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let (mut c, _) = mock_signed_in(vec![raw_response(200, &json!([group(1, "beta", json!({})), group(2, "Alpha", json!({})), group(3, "Zoo", json!({"mutualGroup": true})), group(4, "Yard", json!({"isRepresenting": true})), group(4, "Yard", json!({})), {"groupId": "nope"}]).to_string())]);
+        let groups = c.person_groups(U).unwrap();
+        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Yard", "Zoo", "Alpha", "beta"]);
+        assert_eq!((groups[0].represented, groups[1].shared, groups[2].members, groups[2].banner.as_str()), (true, true, Some(2), "https://api.vrchat.cloud/b"));
+        // Its owner never leaves it, nor does anyone when VRChat does not say who owns it.
+        assert!(!groups[0].leavable(U) && groups[0].leavable("usr_00000000-0000-4000-8000-0000000000cc"));
+        assert!(!crate::launcher::PersonGroup { owner: String::new(), ..groups[0].clone() }.leavable(U));
+        assert_eq!(c.person_groups("not-a-user"), Err(Failure::NotFound));
+    }
+
+    /// Leaving: read again right before, never its owner, nothing sent twice, a lost answer looked up (batch 1239).
+    #[test]
+    fn leaving_a_group_reads_it_first_and_never_twice() {
+        let group = |owner: &str, status: &str| raw_response(200, &json!({"id": G, "name": "N", "ownerId": owner, "myMember": {"membershipStatus": status}}).to_string());
+        let run = |answers: Vec<super::super::Response>| {
+            let (mut c, seen) = mock_signed_in(answers);
+            let left = c.leave_group(G);
+            let calls: Vec<String> = seen.lock().unwrap().iter().map(|r| format!("{} {}", r.method, r.url.trim_start_matches(BASE))).collect();
+            (left, calls)
+        };
+        let (get, post) = (format!("GET /groups/{G}"), format!("POST /groups/{G}/leave"));
+        assert_eq!(run(vec![group(U, "member"), raw_response(200, "{}")]), (Ok(()), vec![get.clone(), post.clone()]));
+        // No longer in it: nothing to send. Its owner is not said: nothing sent.
+        assert_eq!(run(vec![group(U, "inactive")]), (Ok(()), vec![get.clone()]));
+        assert_eq!(run(vec![group("", "member")]), (Err(NotLeft::Owner), vec![get.clone()]));
+        // VRChat's no, in its words.
+        let (left, _) = run(vec![group(U, "member"), raw_response(403, &json!({"error": {"message": "\"no\"", "status_code": 403}}).to_string())]);
+        assert_eq!(left, Err(NotLeft::Api(Failure::Forbidden, Some(Refusal { status: 403, words: "no".into() }))));
+        // An answer that says nothing certain: looked up, not sent again.
+        assert_eq!(run(vec![group(U, "member"), raw_response(502, ""), group(U, "inactive")]), (Ok(()), vec![get.clone(), post.clone(), get.clone()]));
+        assert_eq!(run(vec![group(U, "member"), raw_response(502, ""), group(U, "member")]).0, Err(NotLeft::Api(Failure::Unknown, None)));
+        let (mut c, seen) = mock_signed_in(vec![]);
+        assert_eq!(c.leave_group("nope"), Err(NotLeft::Api(Failure::NotFound, None)));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     /// M1: the membership list's `id` is the membership; the group is `groupId`.

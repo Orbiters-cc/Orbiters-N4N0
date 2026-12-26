@@ -8,6 +8,9 @@ const A: &str = "usr_00000000-0000-4000-8000-000000000001";
 const B: &str = "usr_00000000-0000-4000-8000-000000000002";
 const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
 
+#[path = "launcher_person_tests.rs"]
+mod person;
+
 #[derive(Default)]
 struct Pretend {
     running: Mutex<Vec<(u32, bool)>>,
@@ -4429,6 +4432,32 @@ fn mac_home_close_uses_the_named_session_and_never_restarts() {
     let asked = std::fs::read_to_string(root.join("asked")).unwrap();
     assert!(asked.contains(&format!("steam quit 438100 --session {session} --wait 60")));
     assert_eq!(asked.matches("steam play").count(), 1);
+}
+
+/// A flow's "Close VRChat" asks the session Home started and no other; with none of Home's it says so and asks nobody.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_flow_closes_the_vrchat_home_started_and_no_other() {
+    let root = crate::pages::test_root().join("flow-quit-cli");
+    let machine = Arc::new(pretend_program(&root));
+    let ctl = Controller::new(Settings::default());
+    ctl.launcher_machine(machine.clone());
+    let asked = || std::fs::read_to_string(root.join("asked")).unwrap_or_default();
+    ctl.update(|s| s.launcher.desktop_game = Some(std::process::id()));
+    assert!(ctl.close_home_vrchat().unwrap_err().contains("started from Home"));
+    assert!(!asked().contains("steam quit"));
+    let session = "5e551011-0000-4000-8000-000000000001";
+    machine.start_for(&["-screen-fullscreen".into()], &errand_of("usr_a"), None).unwrap();
+    eventually(|| machine.home_session_running(session));
+    let game = machine.play.newest().unwrap().launcher;
+    ctl.update(|s| s.launcher.desktop_game = game);
+    let closed = ctl.close_home_vrchat();
+    if machine.home_session_running(session) {
+        std::fs::write(root.join(format!("stop-{session}")), "").unwrap();
+    }
+    eventually(|| machine.play.attached().is_none());
+    assert_eq!(closed, Ok(()));
+    assert_eq!(asked().matches(&format!("steam quit 438100 --session {session} --wait 60")).count(), 1);
 }
 
 #[test]

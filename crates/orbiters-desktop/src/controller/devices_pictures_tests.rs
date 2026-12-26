@@ -642,15 +642,32 @@ fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
 
 #[test]
 fn videos_wait_for_vrchat_without_hiding_photos() {
-    check_video_open(true);
+    check_video_open(Some(|s| s.vrchat.running = !s.vrchat.running));
+}
+
+/// In VR without VRChat (another game, SteamVR's own room) copies wait too.
+#[test]
+fn videos_wait_for_vr_without_vrchat() {
+    check_video_open(Some(|s| s.steamvr.running = !s.steamvr.running));
+}
+
+/// A VRChat on another computer: the copy would load that one too.
+#[test]
+fn videos_wait_for_vrchat_on_another_computer() {
+    check_video_open(Some(|s| {
+        s.vrchat.running = !s.vrchat.running;
+        s.vrchat.remote = s.vrchat.running;
+    }));
 }
 
 #[test]
 fn videos_wait_for_vrchat_or_open_with_space_for_one_copy_in_the_cache() {
-    check_video_open(false);
+    check_video_open(None);
 }
 
-fn check_video_open(playing: bool) {
+/// `play`: what starts a game, and ends it the second time.
+fn check_video_open(play: Option<fn(&mut crate::state::Snapshot)>) {
+    let playing = play.is_some();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let dir = Scratch::new();
@@ -674,18 +691,19 @@ fn check_video_open(playing: bool) {
     crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(orbiters_link::DISK_MARGIN + (3 << 20))));
     on(&a);
     on(&b);
-    if playing {
+    if let Some(play) = play {
         until(&mut a, &mut b, "first photo cached", 30, |a, _| !tiles(a).is_empty());
-        b.ctl.update(|s| s.vrchat.running = true);
+        b.ctl.update(play);
         png(dir.path(), "new.png", 9);
         big(dir.path(), "long.mp4", 2);
         b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
         until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
+        assert!(b.actor.direct.as_ref().unwrap().sends_gently(), "what the others fetch from it goes slowly too");
         let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
         assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
         assert_eq!(tiles(&a).len(), 1);
         assert_eq!(tiles(&a)[0].entry.kind, Kind::Picture);
-        b.ctl.update(|s| s.vrchat.running = false);
+        b.ctl.update(play);
     }
     until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == if playing { 3 } else { 2 });
     let id = tiles(&a).into_iter().find(|t| t.entry.kind == Kind::Video).unwrap().entry.id;

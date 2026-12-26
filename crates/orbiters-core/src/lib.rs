@@ -21,6 +21,7 @@ pub mod frame_progress;
 pub mod folder_watch;
 pub mod picture;
 pub mod features;
+pub mod feedback;
 pub mod gallery_talk;
 pub mod event_form;
 pub mod event_sources;
@@ -90,6 +91,7 @@ pub mod presence_history;
 pub mod social;
 pub mod start_trace;
 pub mod threads;
+pub mod transfer;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;

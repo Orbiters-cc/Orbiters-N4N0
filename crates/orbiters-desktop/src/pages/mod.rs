@@ -180,9 +180,15 @@ pub enum Go {
     ExplorerPoints,
     /// Settings on a setting (its registry id, `n4n0.calls`) or a sub-tab (`n4n0`): shown, brought into view, lit.
     Settings(&'static str),
+    /// Home's page that tells the Orbiters team, on this kind.
+    Feedback(orbiters_core::feedback::Kind),
     /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
     /// its title, `picture` the world's.
     Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
+    /// Home, with this group's page open (someone's profile, batch 1239), and whether the account is in it.
+    Group { card: Box<orbiters_core::groups::GroupCard>, member: bool },
+    /// The Social page, on the conversation with this friend (their profile's Message).
+    Conversation(String),
     /// Open one particular stay in History from a person's profile.
     Shared { world_id: String, instance: String, name: String, at: u64, end: Option<u64> },
     /// Home, with a stay of History chosen in Where (Select for launch, batch 1216): that instance, or a new one of the
@@ -197,7 +203,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
+            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Feedback(_) | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } | Go::Conversation(_) | Go::Group { .. } => None,
         }
     }
 }

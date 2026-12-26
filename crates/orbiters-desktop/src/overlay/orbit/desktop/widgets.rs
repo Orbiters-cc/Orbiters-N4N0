@@ -493,6 +493,67 @@ impl Pill {
     }
 }
 
+/// That the microphone is open for a flow's phrases ([`crate::overlay::ear_mark`]), at the top of VRChat's window: its words under where the
+/// recording's badge and "Stop translating" lie, its mark beside them. The mouse goes through it.
+#[derive(Default)]
+pub(super) struct EarMark {
+    pub(super) window: Option<PanelWindow>,
+    driver: crate::overlay::ear_mark::Driver,
+    drawn: Option<(crate::overlay::ear_mark::Form, orbiters_i18n::Language, [u32; 2])>,
+}
+
+impl EarMark {
+    pub(super) fn raise(&self) {
+        if let Some(w) = self.window.as_ref().filter(|w| w.shown) {
+            w.raise();
+        }
+    }
+
+    pub(super) fn showing(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.shown)
+    }
+
+    pub(super) fn evict(&mut self) {
+        if !self.showing() {
+            (self.window, self.drawn) = (None, None);
+        }
+    }
+
+    /// `on`: it is open; `game`: VRChat's window, when it is on the screen.
+    pub(super) fn show(&mut self, on: bool, game: Option<(Pos2, Vec2)>, now: Instant, ctx: &mut WidgetCtx) {
+        use crate::overlay::ear_mark::{paint, Form};
+        let form = self.driver.step(on, now);
+        let (Some(form), Some((origin, client))) = (form, game) else {
+            if let Some(w) = self.window.as_mut() {
+                w.hide();
+            }
+            return;
+        };
+        let zoom = (client.y / 720.0).clamp(0.75, 1.4);
+        let px = [(form.size().x * zoom).ceil() as u32, (form.size().y * zoom).ceil() as u32];
+        let look = (form, orbiters_i18n::language(), px);
+        if self.drawn != Some(look) || self.window.is_none() {
+            // Another size is another window, and a picture that changes twice keeps no canvas.
+            self.window = PanelWindow::new(px[0], px[1], false).map_err(|e| log_warn!("ear mark window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
+            self.drawn = Some(look);
+            if let Some(window) = self.window.as_mut() {
+                let mut canvas = crate::overlay::Canvas::with_shared(ctx.get_or_init(), px[0], px[1], zoom);
+                let pixels = canvas.paint(0.0, |p| paint(p, egui::Rect::from_min_size(Pos2::ZERO, form.size()).shrink(0.5), form));
+                window.picture(pixels, [0, 0, px[0], px[1]]);
+            }
+        }
+        let Some(window) = self.window.as_mut() else { return };
+        let (x, y) = match form {
+            Form::Words => ((client.x - px[0] as f32) / 2.0, 58.0 * zoom),
+            Form::Mark => (client.x / 2.0 + (VideoBadge::SIZE.x / 2.0 + 12.0) * zoom, 22.0 * zoom),
+        };
+        let at = POINT { x: (origin.x + x) as i32, y: (origin.y + y) as i32 };
+        if window.stale || !window.shown || window.at.x != at.x || window.at.y != at.y {
+            window.place(at, 255);
+        }
+    }
+}
+
 /// Floating recording indicator and clickable Stop pill for desktop window video recording (`window_mode`).
 #[derive(Default)]
 pub(super) struct VideoBadge {

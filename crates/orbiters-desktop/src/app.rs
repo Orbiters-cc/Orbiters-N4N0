@@ -1242,6 +1242,13 @@ impl App {
                 p.circle_filled(at, 5.5, theme::ink_950());
                 widgets::status_dot(&p, at, tone, true);
             }
+            // Automation: the microphone is open for a flow's phrases (batch 1239).
+            if page == Page::Automation && crate::senses_view::listens(snap) {
+                let at = pos2(x + 18.0, r.center().y - 8.0);
+                p.circle_filled(at, 8.0, theme::ink_950());
+                widgets::icon(&p, at, icons::MICROPHONE, 12.0, theme::accent());
+                resp.on_hover_text(tr("N4N0 listens to your microphone"));
+            }
             // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
             let unread: usize = if page == Page::Social && snap.social.orbiters.open { snap.social.unread.values().sum() } else { 0 };
             if unread > 0 {
@@ -1658,10 +1665,22 @@ impl App {
                     self.sessions.open_storage(false);
                 }
                 pages::Go::Projects => self.set_page(Page::Projects, anim::time(&ctx)),
+                pages::Go::Feedback(kind) => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.open_feedback(kind);
+                }
                 pages::Go::Automation => self.set_page(Page::Automation, anim::time(&ctx)),
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
+                }
+                pages::Go::Group { card, member } => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.open_group(*card, member);
+                }
+                pages::Go::Conversation(user) => {
+                    self.set_page(Page::Social, anim::time(&ctx));
+                    self.social.pick(pages::social::Conv::Person(user));
                 }
                 pages::Go::Shared { world_id, instance, name, at, end } => {
                     self.set_page(Page::History, anim::time(&ctx));
@@ -2098,6 +2117,11 @@ impl eframe::App for App {
                 // "Open in Social" or a desktop notification card click: open the Social tab on that friend.
                 self.set_page(Page::Social, anim::time(ctx));
                 self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+                self.raise_to_front(ctx);
+            } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+                // The Orbiters team answered: that conversation.
+                self.set_page(Page::Home, anim::time(ctx));
+                self.home.open_feedback_talk(item);
                 self.raise_to_front(ctx);
             } else if page.starts_with("group:") {
                 // Group photo desktop notification card click: open Home › Groups.
@@ -2547,6 +2571,9 @@ impl App {
         if let Some(user_id) = page.strip_prefix("social-user:") {
             self.set_page(Page::Social, now);
             self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+        } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+            self.set_page(Page::Home, now);
+            self.home.open_feedback_talk(item);
         } else if page.starts_with("group:") {
             self.set_page(Page::Home, now);
             self.home.open_groups();

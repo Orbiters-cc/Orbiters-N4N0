@@ -179,6 +179,12 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
                 tokio::time::sleep(wait).await;
             }
         }
+        if inner.source.gently() {
+            let wait = locked(&inner.gentle).take(n);
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
         // Removed meanwhile (whatever connection this is on), or no longer served: not one more byte (review 1130, B13;
         // stream P's review B10).
         if !inner.approved(&peer) || !inner.source.still(&hash) {

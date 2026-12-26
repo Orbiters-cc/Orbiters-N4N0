@@ -141,6 +141,11 @@ fn serial(ctx: &egui::Context) -> u64 {
     n
 }
 
+/// Whether the dialog is open (what is under it leaves Escape to it).
+pub fn is_open(ctx: &egui::Context) -> bool {
+    get(ctx).is_some()
+}
+
 /// Opens the dialog for `friend` (a friend's menu), growing out of `origin`.
 pub fn open_for(ctx: &egui::Context, friend: &Friend, origin: Rect) {
     let mut e = Editor::blank(serial(ctx), origin);

@@ -203,6 +203,13 @@ impl Client {
         decoration_picture(&v).ok_or(Error::NotFound)
     }
 
+    /// The same, whole ([`decoration`]): what a person's window draws it with.
+    pub fn inventory_template_decoration(&mut self, id: &str) -> Result<crate::launcher::Decoration> {
+        self.authenticated()?;
+        let r = self.get("inventory", &format!("/inventory/template/{}", encode(id)))?;
+        decoration(&json(&r.body)?).ok_or(Error::NotFound)
+    }
+
     /// The account's own profile as it sees it (`getPublicProfile` with `asSelf=true`): bio, icon, banner type, colour
     /// and picture.
     pub fn own_profile(&mut self) -> Result<Value> {
@@ -310,6 +317,35 @@ pub fn decoration_picture(template: &Value) -> Option<String> {
             .find_map(|a| a.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")))
             .map(str::to_string)
     })
+}
+
+/// A decoration as its template says it (`metadata.assets`: `base`, `introAnimation`, `mainAnimation`; a nameplate's
+/// `gradientStart` and `gradientEnd`), as [`decoration_picture`] chooses; assets of another type say nothing here. `None` when
+/// nothing of it can be drawn.
+pub fn decoration(template: &Value) -> Option<crate::launcher::Decoration> {
+    let metadata = template.get("metadata")?;
+    let of = |kind: &str| metadata.get("assets").and_then(Value::as_array).into_iter().flatten().find(|a| {
+        a.get("type").and_then(Value::as_str) == Some(kind) && a.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("https://"))
+    });
+    let url = |a: Option<&Value>| a.and_then(|a| a.get("url")).and_then(Value::as_str).unwrap_or_default().to_string();
+    let intro = of("introAnimation");
+    let colour = |key: &str| -> Option<[u8; 3]> {
+        let hex = metadata.get(key)?.as_str()?.trim_start_matches('#');
+        (hex.len() == 6 && hex.is_ascii()).then_some(())?;
+        Some([u8::from_str_radix(&hex[0..2], 16).ok()?, u8::from_str_radix(&hex[2..4], 16).ok()?, u8::from_str_radix(&hex[4..6], 16).ok()?])
+    };
+    let mut found = crate::launcher::Decoration {
+        still: url(of("base")),
+        moving: url(of("mainAnimation")),
+        intro: url(intro),
+        intro_ms: intro.and_then(|a| a.get("totalDurationMs")).and_then(Value::as_f64).filter(|ms| (1.0..=60_000.0).contains(ms)).unwrap_or(0.0) as u32,
+        colours: colour("gradientStart").zip(colour("gradientEnd")).map(|(a, b)| [a, b]),
+    };
+    // One played once is nothing without how long it lasts, nor without what comes after it.
+    if found.intro_ms == 0 || found.moving.is_empty() {
+        (found.intro, found.intro_ms) = (String::new(), 0);
+    }
+    (!found.still.is_empty() || !found.moving.is_empty() || found.colours.is_some()).then_some(found)
 }
 
 /// The body of a status change: only VRChat's own statuses a person picks, and a text of at most
@@ -552,6 +588,20 @@ mod tests {
         assert_eq!(decoration_picture(&template(json!([asset("base", "http://insecure/base")]))), None);
         assert_eq!(decoration_picture(&template(json!([]))), None, "no asset: nothing drawn, not the preview");
         assert_eq!(decoration_picture(&json!({"imageUrl": "https://api.vrchat.cloud/api/1/file/file_preview/1/file"})), None);
+    }
+
+    #[test]
+    fn a_decoration_says_how_it_moves_and_its_colours() {
+        use serde_json::json;
+        let asset = |kind: &str| json!({"type": kind, "url": format!("https://api.vrchat.cloud/{kind}"), "frameCount": 24, "framesPerSecond": 12, "totalDurationMs": 2000});
+        let whole = decoration(&json!({"metadata": {"gradientStart": "102030", "gradientEnd": "#a0B0c0", "assets": [asset("base"), asset("introAnimation"), asset("mainAnimation"), asset("sparkles")]}})).unwrap();
+        assert_eq!((whole.still.as_str(), whole.moving.as_str(), whole.intro.as_str(), whole.intro_ms), ("https://api.vrchat.cloud/base", "https://api.vrchat.cloud/mainAnimation", "https://api.vrchat.cloud/introAnimation", 2000));
+        assert_eq!(whole.colours, Some([[0x10, 0x20, 0x30], [0xa0, 0xb0, 0xc0]]));
+        // What plays once has something to go on to; a colour that is none says nothing; nothing to draw is nothing.
+        let once = decoration(&json!({"metadata": {"gradientStart": "red", "gradientEnd": "a0b0c0", "assets": [asset("base"), asset("introAnimation")]}})).unwrap();
+        assert_eq!((once.intro.as_str(), once.colours), ("", None));
+        assert_eq!(decoration(&json!({"metadata": {"assets": [asset("sparkles")]}})), None);
+        assert_eq!(decoration(&json!({"imageUrl": "https://api.vrchat.cloud/preview"})), None);
     }
 
     #[test]

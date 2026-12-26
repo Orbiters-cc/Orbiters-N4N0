@@ -176,3 +176,59 @@ fn dictation_takes_over_a_call_s_listen() {
     assert!(last_listen(&worker).unwrap().0 > call);
     t.shutdown(&n);
 }
+
+/// Batch 1239: a flow waits for a phrase. The same worker listens for it with nobody signed in and the assistant off, says only which phrase it
+/// was, stays with its microphone closed while the person is muted, and ends with the flow.
+#[test]
+fn a_flow_s_phrases_are_heard_without_the_assistant_and_the_worker_ends_with_them() {
+    let mut settings = Settings::default();
+    settings.n4n0.assistant = false;
+    let (t, n, d) = n4n0_on(settings, Arc::new(Watcher::new(|| Box::new(NoMedia))));
+    *d.ears.allowed.lock().unwrap() = true;
+    let workers = || d.ears.workers.lock().unwrap().clone();
+    let phrases = |w: &FakeWorkerState| w.commands().into_iter().rev().find_map(|c| match c { VoiceCommand::Phrases { phrases } => Some(phrases), _ => None });
+    let lights = vec!["lights off".to_string()];
+    n.listen_for(lights.clone(), false);
+    n.voice_follow();
+    assert!(workers().is_empty(), "the speech models are not installed: nothing starts");
+    n.n4n0.lock().unwrap().voice.installed = true;
+    n.voice_follow();
+    let worker = workers().first().cloned().expect("listening");
+    assert_eq!(phrases(&worker), Some(lights.clone()));
+    assert!(matches!(&worker.commands()[0], VoiceCommand::Start { wake_word: false, .. }), "nobody calls N4N0 while the assistant is off");
+    assert!(n.n4n0.lock().unwrap().voice.phrases);
+    worker.say(VoiceEvent::Said { phrases: lights.clone(), after_ms: 300 });
+    assert_eq!(*t.phrases.lock().unwrap(), lights);
+    assert!(t.view().lines.is_empty(), "it is not said to N4N0");
+    // Muted, then not.
+    n.listen_for(Vec::new(), true);
+    n.voice_follow();
+    assert_eq!((phrases(&worker), *worker.dropped.lock().unwrap()), (Some(Vec::new()), false));
+    assert!(!n.n4n0.lock().unwrap().voice.phrases, "the app does not say that it listens");
+    n.listen_for(lights.clone(), false);
+    n.voice_follow();
+    assert_eq!((phrases(&worker), workers().len()), (Some(lights), 1));
+    // The flow is off.
+    n.listen_for(Vec::new(), false);
+    n.voice_follow();
+    assert!(*worker.dropped.lock().unwrap());
+    // Muted from the start: nothing starts to rest.
+    n.listen_for(Vec::new(), true);
+    n.voice_follow();
+    assert_eq!(workers().len(), 1);
+    t.shutdown(&n);
+}
+
+/// With the assistant on, its worker listens for the flow too: never a second one, and the assistant's own ears stay when the flow goes.
+#[test]
+fn the_assistant_and_the_flows_share_one_worker() {
+    let (t, n, worker, _) = listening_ready();
+    n.listen_for(vec!["lights off".into()], false);
+    n.voice_follow();
+    assert!(matches!(worker.commands().last(), Some(VoiceCommand::Phrases { phrases }) if phrases.len() == 1));
+    n.listen_for(Vec::new(), false);
+    n.voice_follow();
+    assert!(matches!(worker.commands().last(), Some(VoiceCommand::Phrases { phrases }) if phrases.is_empty()));
+    assert!(!*worker.dropped.lock().unwrap());
+    t.shutdown(&n);
+}

@@ -272,6 +272,8 @@ fn stage(stage: super::shares::Stage) -> PublishSeen {
         Stage::Sending { sent, total } => ("sending", sent, total),
         Stage::Replacing => ("replacing", 0, 0),
         Stage::Sharing => ("sharing", 0, 0),
+        // A download, which no publishing is.
+        Stage::Receiving { .. } => ("starting", 0, 0),
         Stage::Items { .. } => ("sharing", 0, 0),
     };
     PublishSeen::Running { stage: name.into(), sent, total }

@@ -5,7 +5,8 @@ use crate::state::Snapshot;
 
 /// Whether the desktop's panels are wanted: VRChat runs on this computer in desktop mode (without SteamVR, or with SteamVR running while VRChat
 /// says it is in desktop mode: the person is at the screen, verify2-r15 S5), and the settings say so: a menu around VRChat's, its camera's
-/// tiles, or translation (whose translations the desktop's process shows, menus or none: verify-r15).
+/// tiles, or translation (whose translations the desktop's process shows, menus or none: verify-r15). So does a flow that starts by how VRChat
+/// runs, or by what is said: that process counts its window's pictures, and shows that the microphone is open (batch 1239).
 ///
 /// On a Mac, where the app sees no process of VRChat's: the person's own VRChat runs under the engine, and a menu around VRChat's is wanted, or its camera's tiles where
 /// its engine gives VRChat's stream camera, or translation.
@@ -19,7 +20,7 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
         && snap.vrchat.running
         && !snap.vrchat.remote
         && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap))
+        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap) || snap.senses.frames || crate::senses_view::listens(snap))
 }
 
 /// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one

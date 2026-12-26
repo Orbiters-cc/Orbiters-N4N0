@@ -55,6 +55,7 @@ use super::floating::{screen::Told, space::Quad};
 use super::{Canvas, Presenter};
 use orbiters_i18n::tr;
 use crate::backend::Ctl;
+use crate::transfer_view::Followed;
 use crate::controller::vrchat_data::{Request as DataRequest, Response as DataResponse, Scope};
 use crate::ipc::N4n0Command;
 use crate::state::Snapshot;
@@ -110,6 +111,8 @@ struct Download {
     key: cache::Key,
     progress: Arc<Progress>,
     answer: mpsc::Receiver<anyhow::Result<Capture>>,
+    /// What may be said of how far it is.
+    followed: Followed,
 }
 
 /// What the overlay's 3D worlds do with the shared 3D view (`Worlds::update_shared`).
@@ -154,7 +157,7 @@ fn pane_kind(e: &Entry, vrchat: bool) -> small_pane::Kind {
 }
 
 /// What the bar shows: when it changes, it is painted again.
-type BarLook = (Option<Target>, Option<Target>, Option<u64>, bool, bool, Quality, Option<u16>, Option<String>, Option<String>);
+type BarLook = (Option<Target>, Option<Target>, Option<u64>, bool, bool, Quality, Option<orbiters_core::transfer::Reading>, Option<String>, Option<String>);
 
 /// How long a world's details show before it is Seen (batch 1215, the owner's 2 seconds).
 const SEEN_AFTER: Duration = Duration::from_secs(2);
@@ -2229,12 +2232,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             if d.progress.stage.load(Ordering::Relaxed) == catalog::STAGE_PREPARING {
                 s.stage = Some(tr("Preparing the splats").into());
             } else {
-                s.download = Some(d.progress.fraction());
-                s.stage = Some(if total > 0 {
-                    tr!("Downloading {read} of {total} MB", read = format!("{:.1}", read as f64 / 1e6), total = format!("{:.1}", total as f64 / 1e6))
-                } else {
-                    tr("Downloading").into()
-                });
+                let r = d.followed.look(read, total);
+                s.stage = Some(tr("Getting ready").into());
+                s.download = r.shows.then_some(r);
             }
         } else if self.switch.is_some() {
             s.stage = Some(tr("Opening it").into());
@@ -2610,7 +2610,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             status.shown,
             status.see_through,
             status.quality,
-            status.download.map(|f| (f * 1000.0) as u16),
+            status.download,
             status.stage.clone(),
             status.error.clone(),
         );
@@ -2690,7 +2690,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 None => source.download(&e, &p),
             });
         }).or_log("a thread could not be started");
-        self.preparing = Some(Download { id: entry.id, key: cache::Key::of(&entry), progress, answer: rx });
+        self.preparing = Some(Download { id: entry.id, key: cache::Key::of(&entry), progress, answer: rx, followed: Followed::default() });
     }
 
     /// A first picture of this computer shown around the person (batch 1231) changes to its final one there once that is there, in place
@@ -2930,7 +2930,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                             None => source.download(&e, &p),
                         });
                     }).or_log("a thread could not be started");
-                    self.download = Some(Download { id, key, progress, answer: rx });
+                    self.download = Some(Download { id, key, progress, answer: rx, followed: Followed::default() });
                     self.current = Some(entry);
                 }
                 Action::Hide => {
@@ -3476,6 +3476,9 @@ fn short_error(e: &anyhow::Error) -> String {
         tr("This capture was replaced on Orbiters: go back and pick it again").to_string()
     } else if e.chain().filter_map(|cause| cause.downcast_ref::<catalog::Answered>()).any(|a| a.status == 404) {
         tr("This capture is no longer on Orbiters").to_string()
+    } else if let Some(ended) = e.downcast_ref::<orbiters_core::transfer::Ended>() {
+        // In words for the person already.
+        ended.to_string()
     } else {
         tr!("Could not download it: {text}", text = format!("{e:#}"))
     };
@@ -3930,10 +3933,10 @@ mod carousel_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let progress = Arc::new(Progress::default());
         worlds.current = Some(private.clone());
-        worlds.download = Some(Download { id: private.id, key: cache::Key::of(&private), progress: progress.clone(), answer: rx });
+        worlds.download = Some(Download { id: private.id, key: cache::Key::of(&private), progress: progress.clone(), answer: rx, followed: Followed::default() });
         let ahead = Arc::new(Progress::default());
         let (_ahead_tx, ahead_rx) = std::sync::mpsc::channel();
-        worlds.preparing = Some(Download { id: list[1].id, key: cache::Key::of(&list[1]), progress: ahead.clone(), answer: ahead_rx });
+        worlds.preparing = Some(Download { id: list[1].id, key: cache::Key::of(&list[1]), progress: ahead.clone(), answer: ahead_rx, followed: Followed::default() });
         worlds.switch = Some((Arc::new(Capture::new(Default::default(), None, private.view)), Instant::now()));
         worlds.follow_login(&signed_in_as("usr_b", "Bob", 2));
         assert!(worlds.current.is_none() && worlds.download.is_none() && worlds.switch.is_none() && worlds.preparing.is_none());
@@ -3993,7 +3996,7 @@ mod carousel_tests {
         // B asked for: not cached, its download on its way; A still displays.
         let (tx, rx) = std::sync::mpsc::channel();
         worlds.current = Some(b.clone());
-        worlds.download = Some(Download { id: b.id, key: cache::Key::of(&b), progress: Arc::new(Progress::default()), answer: rx });
+        worlds.download = Some(Download { id: b.id, key: cache::Key::of(&b), progress: Arc::new(Progress::default()), answer: rx, followed: Followed::default() });
         // B fails.
         tx.send(Err(anyhow::anyhow!("unreachable"))).unwrap();
         assert!(worlds.settle_download().is_none(), "nothing to show");
@@ -4020,7 +4023,7 @@ mod carousel_tests {
         worlds.shown = Some(a.clone());
         let (_tx, rx) = std::sync::mpsc::channel();
         let progress = Arc::new(Progress::default());
-        worlds.download = Some(Download { id: b.id, key: cache::Key::of(&b), progress: progress.clone(), answer: rx });
+        worlds.download = Some(Download { id: b.id, key: cache::Key::of(&b), progress: progress.clone(), answer: rx, followed: Followed::default() });
         let mut taken = list.clone();
         taken[0].only_for = Some(vec!["Carol".into()]);
         worlds.listing_for_test(taken);

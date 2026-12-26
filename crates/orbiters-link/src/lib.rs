@@ -77,7 +77,16 @@ pub trait BlobSource: Send + Sync + 'static {
     fn still(&self, _hash: &[u8; 32]) -> bool {
         true
     }
+    /// Asked before every 256 KB too, from memory: somebody plays on this computer, so what all devices fetch from it
+    /// together keeps to [`GENTLE_BYTES_PER_SEC`].
+    fn gently(&self) -> bool {
+        false
+    }
 }
+
+/// What a computer sends beside a game: a photo asked for still comes at once, a long recording leaves the game its disk
+/// and its line. The same as for a 3D view made for another computer (docs/devices-sync.md).
+pub const GENTLE_BYTES_PER_SEC: u64 = 10 << 20;
 
 /// Whether the network this device is on now is metered (the platform says so: Windows' connection cost, a phone's
 /// cellular data). Background fetches wait for an unmetered one; what the person asked for goes anyway.
@@ -365,6 +374,7 @@ pub(crate) struct Inner {
     pub(crate) uploads: Semaphore,
     pub(crate) downloads: Semaphore,
     pub(crate) bucket: Option<Mutex<blobs::Bucket>>,
+    pub(crate) gentle: Mutex<blobs::Bucket>,
     pub(crate) blob_dir: PathBuf,
     pub(crate) fetching: Arc<FetchLocks>,
     pub(crate) counters: Arc<Counters>,
@@ -533,6 +543,7 @@ impl Link {
             uploads: Semaphore::new(config.limits.uploads.max(1)),
             downloads: Semaphore::new(config.limits.downloads.max(1)),
             bucket: config.limits.upload_bytes_per_sec.map(|r| Mutex::new(blobs::Bucket::new(r))),
+            gentle: Mutex::new(blobs::Bucket::new(GENTLE_BYTES_PER_SEC)),
             limits: config.limits,
             fetching: fetch_locks(&config.blob_dir),
             blob_dir: config.blob_dir,

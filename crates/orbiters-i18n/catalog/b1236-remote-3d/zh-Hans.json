@@ -11,6 +11,7 @@
   "For {computer}": "为 {computer} 制作",
   "Game keeps its FPS": "游戏帧率不变",
   "Here, about {here} · on {computer} about {time}": "这里约 {here} · 在 {computer} 上约 {time}",
+  "It continues once you leave VR, or once the headset has been off a minute.": "你退出 VR 后，或摘下头显满一分钟后继续。",
   "It goes there once your capture is over.": "捕捉结束后会发送过去。",
   "It goes to {computer} once this computer is free.": "这台电脑空闲后会发送到 {computer}。",
   "It is made here instead.": "改为在这里制作。",

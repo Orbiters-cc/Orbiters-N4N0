@@ -1343,7 +1343,7 @@ pub(super) fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]
 }
 
 /// A parameter's value in thousandths; none: it is no number.
-fn thousandths(value: &OscValue) -> Option<i64> {
+pub(super) fn thousandths(value: &OscValue) -> Option<i64> {
     match value {
         OscValue::Bool(on) => Some(i64::from(*on) * flows::ONE),
         OscValue::Int(n) => Some(i64::from(*n) * flows::ONE),

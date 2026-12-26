@@ -335,6 +335,7 @@ impl Controller {
                 rt.worlds.clear();
                 rt.lookup_failed.clear();
                 rt.profiles.clear();
+                Self::launcher_forget_people(&mut rt);
                 rt.accepted.clear();
                 dropped = rt.pending.take().is_some();
                 forgotten = rt.kept.take().is_some() || dropped;
@@ -809,7 +810,11 @@ impl Controller {
                 state.mine = shown.mine.clone();
             }
             // An open profile stays only when the list on show was this same account's, and the person is in it.
-            state.profile = shown.profile.clone().filter(|p| same_account && (state.friends.iter().any(|f| f.id == p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
+            if same_account {
+                state.leaving = shown.leaving.clone();
+            }
+            // (Someone who is no friend is in no list: their window stays.)
+            state.profile = shown.profile.clone().filter(|p| same_account && (p.stranger || state.friends.iter().any(|f| f.id == p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
             state.notice = shown.notice.clone();
             state.loading = false;
             *shown = state;

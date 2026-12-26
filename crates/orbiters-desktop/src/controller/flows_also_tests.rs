@@ -27,7 +27,7 @@ impl Outside for Made {
         *self.says.locked()
     }
 
-    fn close(&self, pid: Option<u32>) -> Result<(), String> {
+    fn close(&self, _: &Controller, pid: Option<u32>) -> Result<(), String> {
         self.closed.locked().push(pid);
         Ok(())
     }

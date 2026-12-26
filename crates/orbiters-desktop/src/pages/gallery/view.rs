@@ -46,14 +46,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         }
         state.shown_key = None;
     }
+    if let Some(e) = state.select.save_again() {
+        super::actions::save(state, &ctx, &e);
+    }
     if let Some(r) = state.download_job.take() {
+        let saving = state.select.saved();
         match r {
             Ok(path) => {
                 state.select.say(&ctx, tr("Saved in Documents › Orbiters › Downloaded pictures"));
                 let result = crate::pages::editor::files::reveal(&path);
                 cx.run(&ctx, result);
             }
-            Err(e) => state.select.say(&ctx, &tr!("The picture could not be saved: {e}", e = e)),
+            Err(e) if matches!(e.downcast_ref(), Some(orbiters_core::transfer::Ended::Stopped)) => {}
+            Err(e) => state.select.not_saved(&ctx, &e, saving),
         }
     }
     if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {

@@ -114,9 +114,18 @@ impl Controller {
             Action::InviteWithPicture { to, invite, message, picture } => Some(self.launcher_invite_with(&to, invite, message.as_deref(), Some(&picture), account)),
             Action::As { .. } => Some(changed_account()),
             Action::OpenProfile { id } => {
-                self.launcher_profile(&id, account);
+                self.launcher_profile(&id, None, account);
                 None
             }
+            Action::OpenPerson { id, name } => {
+                self.launcher_profile(&id, Some(&name), account);
+                None
+            }
+            Action::ProfileMore { id } => {
+                self.launcher_profile_more(&id, account);
+                None
+            }
+            Action::LeaveGroup { group } => self.launcher_leave_group(&group, account),
             Action::JoinAgain => {
                 let kept = self.launcher.locked().kept.clone()?;
                 let errand = Errand { again: true, running_only: false, ..kept };
@@ -635,13 +644,15 @@ impl Controller {
         }
     }
 
-    pub(super) fn launcher_profile(&self, id: &str, account: Option<&str>) {
+    /// Opens the profile of `id`, of the list on show; with the `name` they were met with, of anyone (the signed-in account's
+    /// own reads, never a copy's).
+    pub(super) fn launcher_profile(&self, id: &str, name: Option<&str>, account: Option<&str>) {
         // The row, the source it came from and this request, taken together under the launcher's lock: a press made on
         // another account's list opens nothing, and a later request (or account) makes this one write nothing.
         // The client and whose session it is are read first (never a client's lock under the launcher's).
         let session = self.launcher_client();
         let client_account = session.as_ref().map(|s| s.by.user.clone());
-        let (friend, epoch, request, session) = {
+        let (friend, stranger, epoch, request, session) = {
             let mut rt = self.launcher.locked();
             let view = self.view();
             let shown = match &view.launcher.source {
@@ -656,11 +667,14 @@ impl Controller {
             if shown.is_some() && client_account.as_deref() != account {
                 return;
             }
-            let Some(friend) = view.launcher.friend(id).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id)) else { return };
+            let listed = view.launcher.friend(id).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id));
+            let stranger = listed.is_none();
+            let met = || name.filter(|_| account.is_some() && orbiters_core::vrchat_accounts::is_user_id(id)).map(|name| orbiters_core::launcher::Friend { id: id.into(), name: name.into(), ..Default::default() });
+            let Some(friend) = listed.or_else(met) else { return };
             let session = session.filter(|_| client_account.as_deref() == account);
             rt.profile_request += 1;
             let request = rt.profile_request;
-            let mut open = Profile { friend: friend.clone(), loading: session.is_some(), ..Profile::default() };
+            let mut open = Profile { friend: friend.clone(), loading: session.is_some(), stranger, ..Profile::default() };
             // Stream V round 2: VRCX's / VRCNext's copy keeps their bio, links and pronouns (one row read; none in tests).
             if let (None, Source::Database { app, account, .. }, false) = (&session, &view.launcher.source, cfg!(test)) {
                 if let Some((bio, links, pronouns)) = orbiters_core::launcher_local::profile_of(*app, account, id) {
@@ -671,7 +685,7 @@ impl Controller {
                 Some(session) => self.publish_launcher(&session.by, |l| l.profile = Some(open)),
                 None => self.publish_local_list(|l| l.profile = Some(open)),
             };
-            (friend, rt.epoch, request, session)
+            (friend, stranger, rt.epoch, request, session)
         };
         let Some(Session { client, by }) = session else { return };
         let kept = self.launcher.locked().profiles.get(id).filter(|(at, ..)| at.elapsed() < PROFILE_FOR).map(|(_, p, u, m)| (p.clone(), u.clone(), *m));
@@ -709,15 +723,20 @@ impl Controller {
                 (public, user, mutuals)
             }
         };
-        let profile = launcher_feed::profile(friend, &public, &user, mutuals);
+        // Of someone who is in no list, their look and platform are in their own answer.
+        let friend = if stranger { launcher_feed::friend(&user, false).filter(|f| f.id == id).unwrap_or(friend) } else { friend };
+        let mut profile = launcher_feed::profile(friend, &public, &user, mutuals);
+        profile.stranger = stranger;
         // Checked and written under the launcher's lock: an account change in between writes nothing.
         let rt = self.launcher.locked();
         if rt.epoch != epoch || rt.profile_request != request {
             return;
         }
         self.publish_launcher(&by, |l| {
-            if l.profile.as_ref().is_some_and(|p| p.friend.id == profile.friend.id) {
-                l.profile = Some(profile);
+            if let Some(p) = l.profile.as_mut().filter(|p| p.friend.id == profile.friend.id) {
+                // (What the window read meanwhile stays.)
+                (profile.worn, profile.groups) = (std::mem::take(&mut p.worn), std::mem::take(&mut p.groups));
+                *p = profile;
             }
         });
         drop(rt);

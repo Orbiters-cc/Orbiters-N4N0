@@ -1,9 +1,12 @@
-//! A person's profile over the page. It grows out of the row that was pressed, its banner and picture settle, its
-//! sections come in one after the other; Escape, a press outside or × close it, back into the row.
+//! A person's profile over the page: at the left the card that says who they are ([`super::person_card`]), at the right
+//! what there is to do with them and to read about them, the one part that scrolls (batch 1239). It grows out of the row
+//! that was pressed, its sections come in one after the other; Escape, a press outside or × close it, back into the row.
+//! In a narrow window the card is the first of one column, which scrolls as a whole under its head.
 
+use super::person_card::{self, Who};
 use super::row::{boop_button, burst, emoji_icon, reach_pill};
 use super::states::{self, Reach};
-use super::{access_icon, access_name, cover_uv, person_picture, rank_color, rank_name, region_tag, status_color, status_name, Cx, State};
+use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::launcher::{Action, Friend, Platform, Profile, Whereabouts};
 use orbiters_i18n::{tr, tr_ctx};
@@ -12,14 +15,19 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{paint, widgets};
 
-const W: f32 = 580.0;
-const H: f32 = 700.0;
-const BANNER_H: f32 = 156.0;
-const PICTURE: f32 = 104.0;
-/// The banner's corners: the panel's at the top (its frame is the theme's squircle of this radius), none at its foot.
-const BANNER_CORNERS: [f32; 4] = [RADIUS, RADIUS, 0.0, 0.0];
+/// The panel at its largest, and for someone met, of whom little is known.
+const SIZE: egui::Vec2 = vec2(1160.0, 840.0);
+const MET_SIZE: egui::Vec2 = vec2(860.0, 560.0);
 /// The panel's corner radius.
 const RADIUS: f32 = 24.0;
+/// Narrower than this, one column.
+const TWO_COLUMNS: f32 = 740.0;
+/// The panel's margins, and the gap between the card and what is beside it.
+const GAP: f32 = 12.0;
+const SIDE: f32 = 20.0;
+/// The row at the top of the right side: Message, Boop, ×.
+const HEAD_H: f32 = 44.0;
+const PLACE_H: f32 = 104.0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::unique("launcher-profile"))
@@ -32,12 +40,13 @@ pub(super) fn covers(ctx: &egui::Context) -> bool {
 
 /// The profile shown: the contract's, once it is this person's; their row's meanwhile.
 fn profile(state: &State, id: &str) -> Option<Profile> {
+    let read = state.data.profile.as_ref().filter(|p| p.friend.id == id);
     if let Some(name) = state.modal.as_ref().filter(|m| m.id == id).and_then(|m| m.met_name.as_ref()) {
-        return Some(Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, ..Default::default() });
+        return Some(read.map(Profile::without_groups).unwrap_or_else(|| Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, stranger: true, ..Default::default() }));
     }
-    match &state.data.profile {
-        Some(p) if p.friend.id == id => {
-            let mut p = p.clone();
+    match read {
+        Some(p) => {
+            let mut p = p.without_groups();
             // Where they are as the list says it now: the profile was read when the window opened, and Join and Select
             // must not name an instance they have left since (REQUEST23).
             if let Some(now) = state.data.friend(id) {
@@ -69,6 +78,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         return;
     };
     let (id, from, opened, closing) = (modal.id.clone(), modal.from, modal.opened, modal.closing);
+    super::person_groups::ask_more(cx, state, &id, clock);
+    // (Enter and Escape of the question about a group are its own.)
+    let asking = closing.is_none() && super::person_groups::keys(&ctx, cx, state, clock);
+    let Some(modal) = state.modal.as_ref() else { return };
     let Some(profile) = profile(state, &id) else {
         state.modal = None;
         return;
@@ -81,17 +94,18 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         return;
     }
     ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), closing.is_none()));
-    let area = Rect::from_min_max(pos2(page.left(), page.top() + cx.top), page.max);
-    let w = W.min(area.width() - 40.0);
-    let h = H.min(area.height() - 40.0);
-    let target = Rect::from_center_size(area.center(), vec2(w, h));
+    // Over the whole window, its sides too, under the title bar.
+    let screen = ctx.content_rect();
+    let area = Rect::from_min_max(pos2(screen.left(), page.top() + cx.top), screen.max);
+    let met = modal.met_name.is_some();
+    let most = if met && !reads_people(state) { MET_SIZE } else { SIZE };
+    let target = Rect::from_center_size(area.center(), most.min(area.size() - vec2(40.0, 32.0)));
     // From the row to the middle: the rect follows the spring, the content comes once it has room.
     let k = t.clamp(0.0, 1.2);
     let rect = Rect::from_min_max(from.min.lerp(target.min, k), from.max.lerp(target.max, k));
     let content = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
 
     // The whole window dims (the sidebar too): one thing at a time.
-    let screen = ctx.content_rect();
     orbiters_ui::front::layer(&ctx, layer(), closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer()));
     over.set_clip_rect(screen);
@@ -108,8 +122,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         if scrim.clicked() && pointer.is_some_and(|p| !rect.contains(p)) {
             close = true;
         }
-        // (Escape is first of what was opened from it: the boop emojis.)
-        if !state.mine.writing_bio() && !crate::pages::boop_picker::is_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        // (Escape is first of what was opened from it: a menu, the boop emojis, an alert, an automatic answer.)
+        let above = asking || orbiters_ui::popup::any_open(&ctx) || crate::pages::boop_picker::is_open(&ctx) || crate::pages::friend_alerts::is_open(&ctx) || crate::pages::auto_accept::is_open(&ctx);
+        if !state.mine.writing_bio() && !above && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             close = true;
         }
     }
@@ -119,264 +134,272 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         let shift = rect.center() - target.center();
         let f = target.translate(shift);
         let mut inner = over.new_child(UiBuilder::new().max_rect(f).id_salt(("launcher-profile", &id)));
-        inner.set_clip_rect(rect.shrink(1.0).intersect(page));
+        inner.set_clip_rect(rect.shrink(1.0));
         inner.multiply_opacity(content);
         if body(&mut inner, cx, state, f, &profile, opened, clock) {
             close = true;
         }
         paint::stroke_squircle(over.painter(), rect, theme::squircle(RADIUS), theme::hairline());
     }
-    if close {
+    super::person_groups::dialogs(&ctx, cx, state, clock);
+    // (Closed already by what was pressed in it: Message, Select, a world's page.)
+    if close && state.modal.as_ref().is_some_and(|m| m.closing.is_none()) {
         if let Some(m) = state.modal.as_mut() {
             m.closing = Some(clock);
         }
-        if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
+        if met && !reads_people(state) {
             return;
         }
         state.act(cx, clock, Action::CloseProfile);
+        if met {
+            return;
+        }
         cx.ctl.social(crate::controller::social::Command::ClosePresence {
             surface: crate::ipc::PresenceSurface::Desktop,
         });
     }
 }
 
+/// Whether the list on show is a VRChat session's, which reads what VRChat says of anyone ([`Action::OpenPerson`]).
+pub(super) fn reads_people(state: &State) -> bool {
+    matches!(&state.data.source, orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty())
+}
+
+/// Closes the window for another page (their conversation, their world's, Home, a group's).
+fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
+    if let Some(m) = state.modal.as_mut() {
+        m.closing = Some(clock);
+    }
+    state.act(cx, clock, Action::CloseProfile);
+}
+
+/// The sections come in one after the other, rising a little.
+pub(super) struct Entrance {
+    opened: f64,
+    since: f32,
+    n: usize,
+}
+
+impl Entrance {
+    /// Draws the next one in `rect`.
+    fn at(&mut self, ui: &mut Ui, rect: Rect, f: &mut dyn FnMut(&mut Ui, Rect)) {
+        let ctx = ui.ctx().clone();
+        let delay = 0.12 + self.n as f32 * 0.05;
+        self.n += 1;
+        let k = anim::spring_from(&ctx, Id::unique(("launcher-profile-section", self.opened.to_bits(), self.n)), [0.0], [if self.since > delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
+        if self.since <= delay {
+            super::super::frame_in(&ctx, (delay - self.since) as f64);
+        }
+        let r = rect.translate(vec2(0.0, 12.0 * (1.0 - k)));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("launcher-profile-part", self.n)));
+        c.multiply_opacity(k.clamp(0.0, 1.0));
+        f(&mut c, r);
+    }
+
+    /// The same, `height` high, under what is there already.
+    pub(super) fn section(&mut self, ui: &mut Ui, height: f32, f: &mut dyn FnMut(&mut Ui, Rect)) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        self.at(ui, rect, f);
+    }
+}
+
 /// The modal's content in `f`; returns whether × was pressed.
 #[allow(clippy::too_many_arguments)]
 fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile, opened: f64, clock: f64) -> bool {
-    let ctx = ui.ctx().clone();
     let friend = &profile.friend;
-    let met = state.modal.as_ref().is_some_and(|m| m.met_name.is_some());
-    let since = (clock - opened) as f32;
-    let p = ui.painter().clone();
-
-    // The banner settles from a little larger, the picture rises into place.
-    let settle = anim::spring_from(&ctx, Id::unique(("launcher-profile-settle", opened.to_bits())), [0.0], [1.0], Spring::SOFT)[0];
-    let band = Rect::from_min_size(f.min, vec2(f.width(), BANNER_H));
-    match state.picture(&friend.look.banner) {
-        Some(texture) => {
-            let zoom = 1.0 + 0.06 * (1.0 - settle);
-            let uv = cover_uv(texture.size_vec2(), band.size());
-            let uv = Rect::from_center_size(uv.center(), uv.size() / zoom);
-            paint::squircle_texture(&p, band, BANNER_CORNERS.map(theme::squircle), texture.id(), uv, Color32::WHITE);
-        }
-        None => {
-            // Their banner's colour, else their own colour, as a soft wash.
-            let c = friend.look.banner_colour.map_or_else(|| widgets::name_color(&friend.name), |[r, g, b]| Color32::from_rgb(r, g, b));
-            paint::fill_convex(&p, &paint::squircle_points_corners(band, BANNER_CORNERS.map(theme::squircle)), |at| {
-                let x = (at.x - band.left()) / band.width();
-                let y = (at.y - band.top()) / band.height();
-                theme::mix(theme::alpha(c, 0.55), theme::alpha(theme::mix(c, theme::VIOLET, 0.5), 0.25), (x * 0.7 + y * 0.3).clamp(0.0, 1.0))
-            });
-        }
-    }
-    // The banner melts into the panel at its foot.
-    let foot = Rect::from_min_max(pos2(band.left(), band.bottom() - 60.0), band.max);
-    paint::fill_convex(&p, &[foot.left_top(), foot.right_top(), foot.right_bottom(), foot.left_bottom()], |at| {
-        theme::alpha(theme::surface_strong(), ((at.y - foot.top()) / foot.height()).clamp(0.0, 1.0))
-    });
-    let x_rect = Rect::from_center_size(pos2(f.right() - 28.0, f.top() + 28.0), vec2(34.0, 34.0));
-    let closed = widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Close")).size(34.0, 16.0).backdrop(theme::black(0.45)).id_salt("launcher-profile-close").show_at(ui, x_rect));
-    // Their link, name and ID (batch 1205), beside ×.
-    let copy_rect = Rect::from_center_size(pos2(x_rect.center().x - 42.0, x_rect.center().y), vec2(34.0, 34.0));
-    crate::pages::copy_menu::button(ui, "launcher-profile-copy", copy_rect, &crate::pages::copy_menu::Target::user(&friend.id, &friend.name));
-
-    let rise = 14.0 * (1.0 - settle);
-    let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));
-    p.circle_filled(pic.center(), PICTURE * 0.5 + 5.0, theme::surface_strong());
-    if met {
-        widgets::avatar(&p, pic, None, &friend.name);
+    let who = if own(state, friend) {
+        Who::Own
+    } else if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
+        if reads_people(state) { Who::Known } else { Who::Met }
     } else {
-        let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
-        let frame = state.picture(&friend.look.icon_frame);
-        person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
-    }
-
-    // Name, pronouns, VRC+, rank and platform.
-    let x = pic.right() + 18.0;
-    let name_y = band.bottom() + 10.0;
-    let n = widgets::text_truncated(&p, pos2(x, name_y), Align2::LEFT_CENTER, &Txt::new(&friend.name, 24.0).weight(weight::SEMIBOLD).tracking(-0.02).color(rank_color(friend.look.rank)), f.right() - x - 120.0);
-    let mut cx_ = n.right() + 10.0;
-    if !profile.pronouns.is_empty() {
-        cx_ = chip(&p, ui, pos2(cx_, name_y), &profile.pronouns, theme::fg_2(), theme::white(0.07)) + 6.0;
-    }
-    if friend.look.supporter {
-        chip(&p, ui, pos2(cx_, name_y), "VRC+", theme::WARN, theme::alpha(theme::WARN, 0.14));
-    }
-    let line_y = name_y + 26.0;
-    let mut lx = x;
-    if met {
-        chip(&p, ui, pos2(lx, line_y), tr("Not in your friends list"), theme::fg_2(), theme::white(0.07));
+        Who::Friend
+    };
+    let mut entrance = Entrance { opened, since: (clock - opened) as f32, n: 0 };
+    let two = f.width() >= TWO_COLUMNS;
+    let side = if two {
+        let card = Rect::from_min_max(f.min + vec2(GAP, GAP), pos2(f.left() + GAP + (f.width() * 0.3).clamp(272.0, 324.0), f.bottom() - GAP));
+        entrance.at(ui, card, &mut |ui, r| person_card::show(ui, cx, state, r, profile, who, opened));
+        Rect::from_min_max(pos2(card.right(), f.top()), f.max)
     } else {
-        lx = chip(&p, ui, pos2(lx, line_y), rank_name(friend.look.rank), rank_color(friend.look.rank), theme::alpha(rank_color(friend.look.rank), 0.14)) + 8.0;
+        f
+    };
+
+    // What there is to do with them, always in reach: it stays while the rest scrolls.
+    let head = Rect::from_min_max(pos2(side.left() + SIDE, side.top() + GAP), pos2(side.right() - SIDE, side.top() + GAP + HEAD_H));
+    let x_rect = Rect::from_center_size(pos2(head.right() - 13.0, head.center().y), vec2(34.0, 34.0));
+    let closed = widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Close")).size(34.0, 16.0).backdrop(theme::white(0.06)).id_salt("launcher-profile-close").show_at(ui, x_rect));
+    let doing = Rect::from_min_max(head.min, pos2(x_rect.left() - 12.0, head.bottom()));
+    match who {
+        Who::Own => entrance.at(ui, doing, &mut |ui, r| own_row(ui, state, r, clock)),
+        Who::Friend => entrance.at(ui, doing, &mut |ui, r| {
+            let message = widgets::Button::new(tr_ctx("Orbiters message, short", "Message")).icon(icons::CHAT_TEARDROP_TEXT).variant(widgets::Variant::Secondary).size(widgets::Size::Md).id_salt("launcher-profile-message");
+            let w = message.desired_width(ui);
+            if message.show_at(ui, Rect::from_min_size(pos2(r.left(), r.center().y - 20.0), vec2(w, 40.0))).clicked() {
+                cx.go = Some(super::super::Go::Conversation(friend.id.clone()));
+                leave(cx, state, clock);
+            }
+            boop_row(ui, cx, state, Rect::from_min_max(pos2(r.left() + w + 14.0, r.top()), r.max), friend, clock);
+        }),
+        // Little is known of them: what there is starts beside the ×.
+        Who::Met | Who::Known => entrance.at(ui, doing, &mut |ui, r| {
+            widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 15.0).weight(weight::SEMIBOLD), r.width());
+        }),
     }
-    if let Some((glyph, name)) = platform(friend.platform) {
-        widgets::icon(&p, pos2(lx + 7.0, line_y), glyph, 13.0, theme::fg_3());
-        widgets::text(&p, pos2(lx + 18.0, line_y), Align2::LEFT_CENTER, &Txt::new(name, 12.0).color(theme::fg_3()));
-    }
-    // Their status.
-    let status_y = pic.bottom() + 22.0;
-    if !met {
-        let dot = pos2(f.left() + 34.0, status_y);
-        p.circle_filled(dot, 5.0, status_color(friend.status));
-        let s = widgets::text(&p, pos2(dot.x + 12.0, status_y), Align2::LEFT_CENTER, &Txt::new(status_name(friend.status), 13.5).weight(weight::SEMIBOLD));
-        if !friend.status_text.is_empty() {
-            widgets::text_truncated(&p, pos2(s.right() + 8.0, status_y), Align2::LEFT_CENTER, &Txt::new(format!("· {}", friend.status_text), 13.5).color(theme::fg_2()), f.right() - s.right() - 36.0);
-        }
+    let mut top = head.bottom() + if who.stranger() { 0.0 } else { 10.0 };
+    if two && who == Who::Friend {
+        let place = Rect::from_min_size(pos2(head.left(), top), vec2(head.width(), PLACE_H));
+        entrance.at(ui, place, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
+        top = place.bottom() + 8.0;
     }
 
-    // What follows scrolls, its sections coming in one after the other.
-    let body = Rect::from_min_max(pos2(f.left(), status_y + 20.0), f.max);
+    let body = Rect::from_min_max(pos2(side.left(), top), side.max);
     let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("launcher-profile-body"));
     child.set_clip_rect(body.intersect(ui.clip_rect()));
     // Its bar stops above the panel's rounded corner (b1216/shell [8]).
     let bar = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - RADIUS));
-    egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id)).auto_shrink([false, false]).scroll_bar_rect(bar).show(&mut child, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 24 }).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 14.0);
-            let mut n = 0;
-            let mut section = |ui: &mut Ui, height: f32, f: &mut dyn FnMut(&mut Ui, Rect)| {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-                let delay = 0.12 + n as f32 * 0.06;
-                n += 1;
-                let k = anim::spring_from(&ctx, Id::unique(("launcher-profile-section", opened.to_bits(), n)), [0.0], [if since > delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
-                if since <= delay {
-                    super::super::frame_in(&ctx, (delay - since) as f64);
-                }
-                let r = rect.translate(vec2(0.0, 12.0 * (1.0 - k)));
-                let mut c = ui.new_child(UiBuilder::new().max_rect(r));
-                c.multiply_opacity(k.clamp(0.0, 1.0));
-                f(&mut c, r);
-            };
-            if own(state, friend) {
-                // One's own profile (owner, 2026-12-03): no place card to ask oneself to, no boop; the status and VRChat.
-                section(ui, 44.0, &mut |ui, r| own_row(ui, state, r, friend, clock));
-            } else {
-                if !met {
-                    section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
-                    section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
-                    if cx.snap.social.play_intents.is_eligible(&friend.id) {
-                        section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
-                    }
-                }
-                // The instances shared with them (b1217 [D1]), friend or not: early, where it is seen without looking.
-                let shown = state.shared_visits(&ctx);
-                let together_h = super::together::height(&ctx, &shown, &friend.id, opened);
-                section(ui, together_h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened));
-                // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
-                if shows_heatmap(state, friend) {
-                    let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
-                    if state.stand_in_heatmap.is_none() {
-                        let want = (friend.id.clone(), selected_period);
-                        if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
-                            if let Some(m) = state.modal.as_mut() {
-                                m.heatmap_asked = Some(want);
-                                m.heatmap_asked_at = Some(std::time::Instant::now());
-                            }
-                            cx.ctl.social(crate::controller::social::Command::Presence {
-                                surface: crate::ipc::PresenceSurface::Desktop,
-                                person: friend.id.clone(),
-                                period: selected_period,
-                            });
-                        }
-                    }
-                    // Another period of the same friend stays on show for the few milliseconds the new one takes (never
-                    // a loading frame between two grids).
-                    let hm = state
-                        .stand_in_heatmap
-                        .as_ref()
-                        .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
-                        .filter(|h| h.person == friend.id && (h.period == selected_period || !h.loading))
-                        .cloned();
-                    if let Some(h) = hm.as_ref().filter(|h| h.period == selected_period && !h.loading) {
-                        if let Some(at) = state.modal.as_mut().and_then(|m| m.heatmap_asked_at.take()) {
-                            orbiters_core::log_info!(
-                                "presence: the window had the {period:?} heatmap {ms:.1} ms after asking ({n} sessions)", // i18n: not shown (the log)
-                                period = h.period,
-                                ms = at.elapsed().as_secs_f64() * 1000.0,
-                                n = h.session_count,
-                            );
-                        }
-                    }
-                    let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref(), ui.available_width());
-                    let now_unix = state.now();
-                    let mut picked_period = None;
-                    section(ui, hm_h, &mut |ui, r| {
-                        if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period, now_unix) {
-                            picked_period = Some(p);
-                        }
-                    });
-                    if let Some(p) = picked_period {
-                        if let Some(m) = state.modal.as_mut() {
-                            m.heatmap_period = p;
-                            m.heatmap_asked = None;
-                        }
-                        let now = state.now();
-                        if let Some(s) = state.stand_in_heatmap.as_mut() {
-                            *s = orbiters_core::presence_history::sample_heatmap(&friend.id, p, now);
-                        }
-                    }
+    let scrolled = egui::ScrollArea::vertical().id_salt(("launcher-profile-scroll", &friend.id)).auto_shrink([false, false]).scroll_bar_rect(bar).show(&mut child, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { left: SIDE as i8, right: SIDE as i8, top: 6, bottom: 28 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
+            if !two {
+                let h = person_card::height(ui, state, profile, who, ui.available_width());
+                entrance.section(ui, h, &mut |ui, r| person_card::show(ui, cx, state, r, profile, who, opened));
+                if who == Who::Friend {
+                    entrance.section(ui, PLACE_H, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
                 }
             }
-            if profile.loading {
-                section(ui, 58.0, &mut shimmer);
-            }
-            if own(state, friend) {
-                // Owner, 2026-12-04: "make it so I can also change my bio from my own profile page modal".
-                let h = super::mine::own_bio_height(ui, state, ui.available_width(), &profile.bio);
-                section(ui, h, &mut |ui, r| super::mine::own_bio(ui, cx, state, r, &profile.bio, clock));
-            } else if !profile.bio.trim().is_empty() {
-                let txt = Txt::new(profile.bio.trim(), 13.5).color(theme::fg_2()).line_height(20.0);
-                let galley = ui.painter().layout_job(txt.job(ui.available_width()));
-                let h = galley.size().y + 24.0;
-                section(ui, h, &mut |ui, r| {
-                    widgets::text(ui.painter(), r.left_top() + vec2(0.0, 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Bio")));
-                    ui.painter().galley(r.left_top() + vec2(0.0, 18.0), galley.clone(), theme::fg_2());
-                });
-            }
-            if !profile.links.is_empty() {
-                section(ui, 34.0, &mut |ui, r| links(ui, r, &profile.links));
-            }
-            let facts = facts(state, profile);
-            if !facts.is_empty() {
-                let rows = facts.len().div_ceil(2);
-                section(ui, rows as f32 * 50.0 + 4.0, &mut |ui, r| fact_grid(ui, r, &facts));
-            }
-            if !profile.badges.is_empty() {
-                section(ui, 58.0, &mut |ui, r| badges(ui, state, r, profile));
-            }
-            if !friend.note.trim().is_empty() && !own(state, friend) {
-                section(ui, 52.0, &mut |ui, r| {
-                    let p = ui.painter();
-                    widgets::frame(p, r, 12.0, theme::alpha(theme::WARN, 0.08));
-                    widgets::icon(p, pos2(r.left() + 20.0, r.center().y), icons::NOTE, 15.0, theme::WARN);
-                    widgets::text(p, pos2(r.left() + 38.0, r.top() + 15.0), Align2::LEFT_CENTER, &Txt::caps(tr("Your note")));
-                    widgets::text_truncated(p, pos2(r.left() + 38.0, r.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(friend.note.trim(), 13.0).color(theme::fg()), r.width() - 52.0);
-                });
-            }
+            sections(ui, cx, state, profile, who, &mut entrance, clock);
         });
     });
-    // What scrolls on fades out at the panel's foot instead of being cut: in the panel's own foot shape (owner, 2026-12-04:
-    // "the corners are still glitched": a rectangle here put square corners over the panel's rounded ones). The band is
-    // cut from the panel's outline (b1216/shell [8]): rounded on its own, its 28 points limited its corners to 14 against
-    // the panel's 48, and it still painted past them (the owner's picture of the activity card's corners).
-    let fade = Rect::from_min_max(pos2(f.left(), body.bottom() - 28.0), f.max);
-    paint::fill_convex(&p, &paint::squircle_band_points(f, [RADIUS; 4].map(theme::squircle), fade.top(), fade.bottom()), |at| {
-        theme::alpha(theme::surface_strong(), ((at.y - fade.top()) / 27.0).clamp(0.0, 1.0))
+
+    // What scrolls fades out at both ends instead of being cut: under what stays above it, and at the panel's foot in the
+    // panel's own shape (owner, 2026-12-04: "the corners are still glitched": a rectangle here put square corners over the
+    // panel's rounded ones). The band is cut from the panel's outline (b1216/shell [8]).
+    let p = ui.painter();
+    let ink = theme::surface_strong();
+    let up = Rect::from_min_size(body.min, vec2(body.width() - 14.0, 12.0));
+    let shown = (scrolled.state.clamped_offset().y / 12.0).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        paint::fill_convex(p, &[up.left_top(), up.right_top(), up.right_bottom(), up.left_bottom()], |at| theme::alpha(ink, shown * (1.0 - (at.y - up.top()) / up.height()).clamp(0.0, 1.0)));
+    }
+    let left = if two { 0.0 } else { RADIUS };
+    let outline = Rect::from_min_max(pos2(side.left(), f.top()), f.max);
+    let fade = Rect::from_min_max(pos2(side.left(), body.bottom() - 28.0), f.max);
+    paint::fill_convex(p, &paint::squircle_band_points(outline, [0.0, RADIUS, RADIUS, left].map(theme::squircle), fade.top(), fade.bottom()), |at| {
+        theme::alpha(ink, ((at.y - fade.top()) / 27.0).clamp(0.0, 1.0))
     });
     closed
 }
 
-/// A small rounded tag at `left_center`; returns its right edge.
-fn chip(p: &egui::Painter, ui: &Ui, left_center: Pos2, text: &str, fg: Color32, bg: Color32) -> f32 {
-    let txt = Txt::new(text, 11.5).weight(weight::SEMIBOLD).color(fg);
-    let w = widgets::text_size(ui, &txt).x + 16.0;
-    let r = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));
-    p.rect_filled(r, theme::radius(10.0), bg);
-    widgets::text(p, r.center(), Align2::CENTER_CENTER, &txt);
-    r.right()
+/// What there is to read about them, in the one part that scrolls.
+#[allow(clippy::too_many_arguments)]
+fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who: Who, entrance: &mut Entrance, clock: f64) {
+    let friend = &profile.friend;
+    if who == Who::Friend && cx.snap.social.play_intents.is_eligible(&friend.id) {
+        entrance.section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+    }
+    // (Of someone who is no friend, the instances shared come first, under the head's words: they are on this computer.)
+    if who.stranger() {
+        together(ui, cx, state, friend, who, entrance);
+    }
+    if profile.loading {
+        entrance.section(ui, 58.0, &mut shimmer);
+    }
+    if who == Who::Own {
+        // Owner, 2026-12-04: "make it so I can also change my bio from my own profile page modal".
+        let h = super::mine::own_bio_height(ui, state, ui.available_width(), &profile.bio);
+        entrance.section(ui, h, &mut |ui, r| super::mine::own_bio(ui, cx, state, r, &profile.bio, clock));
+    } else if !profile.bio.trim().is_empty() {
+        let txt = Txt::new(profile.bio.trim(), 13.5).color(theme::fg_2()).line_height(20.0);
+        let galley = ui.painter().layout_job(txt.job(ui.available_width()));
+        entrance.section(ui, galley.size().y + 22.0, &mut |ui, r| {
+            widgets::text(ui.painter(), r.left_top() + vec2(0.0, 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Bio")));
+            ui.painter().galley(r.left_top() + vec2(0.0, 18.0), galley.clone(), theme::fg_2());
+        });
+    }
+    if !profile.links.is_empty() {
+        entrance.section(ui, 34.0, &mut |ui, r| links(ui, r, &profile.links));
+    }
+    let facts = facts(state, profile);
+    if !facts.is_empty() {
+        let rows = facts.len().div_ceil(fact_columns(ui.available_width(), facts.len()));
+        entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, r, &facts));
+    }
+    if who == Who::Friend {
+        together(ui, cx, state, friend, who, entrance);
+    }
+    // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
+    if shows_heatmap(state, friend) {
+        heatmap(ui, cx, state, friend, entrance);
+    }
+    super::person_groups::section(ui, cx, state, &friend.id, who, entrance, clock);
+    if matches!(cx.go, Some(super::super::Go::Group { .. })) {
+        leave(cx, state, clock);
+    }
 }
 
-fn platform(platform: Platform) -> Option<(&'static str, &'static str)> {
+/// The instances shared with them (b1217 [D1]), friend or not.
+fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, who: Who, entrance: &mut Entrance) {
+    let (ctx, opened) = (ui.ctx().clone(), entrance.opened);
+    let shown = state.shared_visits(&ctx);
+    let titled = !who.stranger();
+    let h = super::together::height(&ctx, &shown, &friend.id, opened, titled);
+    entrance.section(ui, h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened, titled));
+}
+
+fn heatmap(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, entrance: &mut Entrance) {
+    let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
+    if state.stand_in_heatmap.is_none() {
+        let want = (friend.id.clone(), selected_period);
+        if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
+            if let Some(m) = state.modal.as_mut() {
+                m.heatmap_asked = Some(want);
+                m.heatmap_asked_at = Some(std::time::Instant::now());
+            }
+            cx.ctl.social(crate::controller::social::Command::Presence {
+                surface: crate::ipc::PresenceSurface::Desktop,
+                person: friend.id.clone(),
+                period: selected_period,
+            });
+        }
+    }
+    // Another period of the same friend stays on show for the few milliseconds the new one takes (never a loading frame
+    // between two grids).
+    let hm = state
+        .stand_in_heatmap
+        .as_ref()
+        .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
+        .filter(|h| h.person == friend.id && (h.period == selected_period || !h.loading))
+        .cloned();
+    if let Some(h) = hm.as_ref().filter(|h| h.period == selected_period && !h.loading) {
+        if let Some(at) = state.modal.as_mut().and_then(|m| m.heatmap_asked_at.take()) {
+            orbiters_core::log_info!(
+                "presence: the window had the {period:?} heatmap {ms:.1} ms after asking ({n} sessions)", // i18n: not shown (the log)
+                period = h.period,
+                ms = at.elapsed().as_secs_f64() * 1000.0,
+                n = h.session_count,
+            );
+        }
+    }
+    let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref(), ui.available_width());
+    let now_unix = state.now();
+    let mut picked_period = None;
+    entrance.section(ui, hm_h, &mut |ui, r| {
+        if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period, now_unix) {
+            picked_period = Some(p);
+        }
+    });
+    if let Some(p) = picked_period {
+        if let Some(m) = state.modal.as_mut() {
+            m.heatmap_period = p;
+            m.heatmap_asked = None;
+        }
+        if let Some(s) = state.stand_in_heatmap.as_mut() {
+            *s = orbiters_core::presence_history::sample_heatmap(&friend.id, p, now_unix);
+        }
+    }
+}
+
+pub(super) fn platform(platform: Platform) -> Option<(&'static str, &'static str)> {
     match platform {
         Platform::Pc => Some((icons::DESKTOP, tr_ctx("platform", "PC"))),
         Platform::Android => Some((icons::VIRTUAL_REALITY, tr_ctx("platform", "Quest / Android"))),
@@ -466,10 +489,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let title = if crate::shared_marks::friend_world(friend).is_some() { title.color(theme::accent()) } else { title };
     let location = widgets::text_truncated(&p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &title, room);
     if super::world_link(ui, cx, friend, location, "profile") {
-        if let Some(m) = state.modal.as_mut() {
-            m.closing = Some(clock);
-        }
-        state.act(cx, clock, Action::CloseProfile);
+        leave(cx, state, clock);
     }
     // An invite asked of them within the hour (b1217 [D3]): a quiet line under Request invite, on the line of the place's
     // kind; Request invite stays as it is.
@@ -492,10 +512,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
             if reach_pill(ui, pr, ("launcher-modal-select", friend.id.as_str()), Reach::Ready, icons::CROSSHAIR, label, None, clock) {
                 super::previous::select_friend(state, cx, &friend.id, &friend.name, place);
                 // Back to Home, where Where shows it chosen.
-                if let Some(m) = state.modal.as_mut() {
-                    m.closing = Some(clock);
-                }
-                state.act(cx, clock, Action::CloseProfile);
+                leave(cx, state, clock);
             }
         } else if super::row::reach_pill_why(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(super::row::copy_reason(friend))) {
             state.act(cx, clock, Action::RequestInvite { to: friend.id.clone() });
@@ -599,17 +616,12 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
     let wr = widgets::text(&p, pos2(c.x + 32.0, c.y), Align2::LEFT_CENTER, &Txt::new(word, 14.0).weight(weight::SEMIBOLD).color(color));
     // The emojis: one press, the same boop with it.
     if reach.pressable() && !state.data.boop_emojis.is_empty() {
-        let mut x = wr.right().max(c.x + 110.0) + 12.0;
-        widgets::text(&p, pos2(x, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_4()));
-        x += 52.0;
+        let with = widgets::text(&p, pos2(wr.right() + 18.0, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_4()));
+        let mut x = with.right() + 10.0;
         let emojis = state.data.boop_emojis.clone();
-        // Every emoji the account can send (batch 1215): the choice, at the row's end.
-        let more = Rect::from_center_size(pos2(r.right() - 17.0, c.y), vec2(34.0, 34.0));
-        if widgets::activated(&widgets::IconButton::new(icons::DOTS_THREE, orbiters_i18n::mark("Boop…")).size(34.0, 16.0).backdrop(theme::white(0.06)).id_salt(("launcher-modal-boop-more", friend.id.as_str())).show_at(ui, more)) {
-            crate::pages::boop_picker::open(ui.ctx(), friend, more.left_bottom());
-        }
         for e in emojis {
-            if x + 36.0 > more.left() - 4.0 {
+            // (Room for the choice of every one, after the last.)
+            if x + 40.0 + 34.0 > r.right() {
                 break;
             }
             let er = Rect::from_center_size(pos2(x + 17.0, c.y), vec2(34.0, 34.0));
@@ -627,23 +639,23 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
             }
             x += 40.0;
         }
+        // Every emoji the account can send (batch 1215): the choice, after the usual ones.
+        let more = Rect::from_center_size(pos2(x + 17.0, c.y), vec2(34.0, 34.0));
+        if widgets::activated(&widgets::IconButton::new(icons::PLUS, orbiters_i18n::mark("Boop…")).size(34.0, 15.0).backdrop(theme::white(0.06)).id_salt(("launcher-modal-boop-more", friend.id.as_str())).show_at(ui, more)) {
+            crate::pages::boop_picker::open(ui.ctx(), friend, more.left_bottom());
+        }
     } else if let Some((at, emoji)) = booped.filter(|b| clock - b.0 < states::BOOP_FOR) {
         burst(&p, c, ((clock - at) / states::BOOP_FOR) as f32, emoji.as_deref());
     }
 }
 
-/// The account's own profile: Edit status (the menu of its row in the column, opened here) and Open on VRChat.
-fn own_row(ui: &mut Ui, state: &mut State, r: Rect, friend: &Friend, clock: f64) {
+/// The account's own profile: Edit status (the menu of its row in the column, opened here).
+fn own_row(ui: &mut Ui, state: &mut State, r: Rect, clock: f64) {
     let edit = widgets::Button::new(tr("Edit status")).icon(icons::PENCIL_SIMPLE).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("launcher-own-edit-status");
     let ew = edit.desired_width(ui);
     let er = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(ew, 32.0));
     if edit.show_at(ui, er).clicked() {
         state.mine.open_status(er, clock);
-    }
-    let open = widgets::Button::new(tr("Open on VRChat")).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-own-open-vrchat");
-    let ow = open.desired_width(ui);
-    if open.show_at(ui, Rect::from_min_size(pos2(er.right() + 8.0, r.center().y - 16.0), vec2(ow, 32.0))).clicked() && orbiters_core::vrchat_accounts::is_user_id(&friend.id) {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://vrchat.com/home/user/{}", friend.id)));
     }
 }
 
@@ -686,18 +698,13 @@ fn links(ui: &mut Ui, r: Rect, links: &[String]) {
     }
 }
 
-/// The facts in two columns: when last seen, joined, friends since, in common, languages, the groups they are in.
+/// What the card does not say, in cells: when last seen, friends since, in common, the groups they are in.
 fn facts(state: &State, profile: &Profile) -> Vec<(&'static str, &'static str, String)> {
     let mut out = Vec::new();
     let now = state.now().max(0) as u64;
     let f = &profile.friend;
     if let (Some(at), orbiters_core::launcher::Presence::Offline) = (f.last_seen, f.presence) {
         out.push((icons::CLOCK, tr("Last seen"), orbiters_ui::format::relative_time(at.max(0) as u64, now)));
-    }
-    if !profile.date_joined.is_empty() {
-        if let Some(day) = day_of(&profile.date_joined) {
-            out.push((icons::CALENDAR_BLANK, tr("Joined VRChat"), orbiters_ui::format::relative_time(day, now)));
-        }
     }
     if let Some(at) = profile.friends_since {
         out.push((icons::HEART, tr("Friends since"), orbiters_ui::format::relative_time(at.max(0) as u64, now)));
@@ -708,9 +715,6 @@ fn facts(state: &State, profile: &Profile) -> Vec<(&'static str, &'static str, S
     if let Some(n) = profile.mutual_groups {
         out.push((icons::USERS_THREE, tr("Groups in common"), n.to_string()));
     }
-    if !profile.languages.is_empty() {
-        out.push((icons::TRANSLATE, tr("Speaks"), profile.languages.iter().map(|l| language_name(l)).collect::<Vec<_>>().join(", ")));
-    }
     let groups = super::list::favourite_names(&state.data, f);
     if !groups.is_empty() {
         out.push((icons::STAR, tr("In your favourites"), groups.join(", ")));
@@ -719,7 +723,7 @@ fn facts(state: &State, profile: &Profile) -> Vec<(&'static str, &'static str, S
 }
 
 /// `YYYY-MM-DD` as Unix seconds (that day's midnight, UTC).
-fn day_of(date: &str) -> Option<u64> {
+pub(super) fn day_of(date: &str) -> Option<u64> {
     let mut parts = date.get(..10)?.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     // Days from the civil date (Howard Hinnant's algorithm).
@@ -733,7 +737,7 @@ fn day_of(date: &str) -> Option<u64> {
     u64::try_from(days * 86_400).ok()
 }
 
-fn language_name(code: &str) -> String {
+pub(super) fn language_name(code: &str) -> String {
     match code {
         "eng" => tr_ctx("language", "English").into(),
         "fra" => tr_ctx("language", "French").into(),
@@ -749,40 +753,28 @@ fn language_name(code: &str) -> String {
     }
 }
 
-fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)]) {
-    let p = ui.painter();
-    let gap = 12.0;
-    let w = (r.width() - gap) * 0.5;
-    for (i, (glyph, label, value)) in facts.iter().enumerate() {
-        let cell = Rect::from_min_size(r.min + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * 50.0), vec2(w, 44.0));
-        widgets::frame(p, cell, 12.0, theme::white(0.035));
-        widgets::icon(p, pos2(cell.left() + 18.0, cell.center().y), glyph, 15.0, theme::fg_3());
-        widgets::text_truncated(p, pos2(cell.left() + 36.0, cell.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(*label, 11.0).color(theme::fg_4()), w - 44.0);
-        widgets::text_truncated(p, pos2(cell.left() + 36.0, cell.top() + 30.0), Align2::LEFT_CENTER, &Txt::new(value, 13.0).weight(weight::MEDIUM), w - 44.0);
-    }
+/// How many of `count` facts go side by side in `width`: as many as there is room for, one less when that would leave a
+/// single one on a row of its own.
+fn fact_columns(width: f32, count: usize) -> usize {
+    let most = (((width + 12.0) / 232.0).floor() as usize).clamp(2, 4).min(count.max(2));
+    if most > 2 && count % most == 1 { most - 1 } else { most }
 }
 
-fn badges(ui: &mut Ui, state: &mut State, r: Rect, profile: &Profile) {
-    widgets::text(ui.painter(), pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Badges")));
-    let mut x = r.left();
-    for b in &profile.badges {
-        let picture = state.picture(&b.picture);
-        let p = ui.painter();
-        let txt = Txt::new(&b.name, 12.0).weight(weight::MEDIUM);
-        let w = widgets::text_size(ui, &txt).x + 40.0;
-        if x + w > r.right() {
-            break;
+fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)]) {
+    let p = ui.painter().clone();
+    let gap = 12.0;
+    let columns = fact_columns(r.width(), facts.len());
+    let w = (r.width() - gap * (columns - 1) as f32) / columns as f32;
+    for (i, (glyph, label, value)) in facts.iter().enumerate() {
+        let cell = Rect::from_min_size(r.min + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * 50.0), vec2(w, 44.0));
+        widgets::frame(&p, cell, 12.0, theme::white(0.035));
+        widgets::icon(&p, pos2(cell.left() + 18.0, cell.center().y), glyph, 15.0, theme::fg_3());
+        widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(*label, 11.0).color(theme::fg_4()), w - 44.0);
+        let said = Txt::new(value, 13.0).weight(weight::MEDIUM);
+        let at = widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 30.0), Align2::LEFT_CENTER, &said, w - 44.0);
+        if widgets::text_size(ui, &said).x > w - 44.0 {
+            ui.interact(at, Id::unique(("launcher-fact", i)), Sense::hover()).on_hover_text(value);
         }
-        let chip = Rect::from_min_size(pos2(x, r.top() + 22.0), vec2(w, 30.0));
-        p.rect_filled(chip, theme::radius(15.0), theme::white(0.06));
-        let c = pos2(chip.left() + 16.0, chip.center().y);
-        match picture {
-            Some(t) => paint::circle_texture(p, Rect::from_center_size(c, vec2(20.0, 20.0)), t.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE),
-            None => widgets::icon_fill(p, c, icons::SEAL_CHECK, 15.0, theme::CYAN),
-        }
-        widgets::text(p, pos2(chip.left() + 30.0, chip.center().y), Align2::LEFT_CENTER, &txt);
-        ui.interact(chip, Id::unique(("launcher-badge", &b.id)), Sense::hover()).on_hover_text(&b.description);
-        x += w + 8.0;
     }
 }
 
@@ -805,6 +797,12 @@ mod tests {
         Arc::make_mut(&mut state.data).source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_d".into(), name: String::new() };
         state.mask_if_stale();
         assert!(profile(&state, "usr_b").is_none());
+    }
+
+    /// Never a single fact on a row of its own where fewer columns avoid it.
+    #[test]
+    fn facts_share_their_rows() {
+        assert_eq!([(784.0, 4), (784.0, 5), (784.0, 3), (648.0, 4), (1000.0, 4), (1000.0, 5), (784.0, 1)].map(|(w, n)| fact_columns(w, n)), [2, 3, 3, 2, 4, 3, 2]);
     }
 
     #[test]

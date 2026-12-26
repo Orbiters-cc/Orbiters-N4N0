@@ -27,6 +27,33 @@ because the worker's refusal was only shown on the page and logged as informatio
   rename, so the next install unpacks it again without downloading).
 - Installs of the files of before 2026-11-07 stay installed (`ASR_SIZE_SETS` accepts both sets, never a mix).
 
+## What a flow waits to hear (batch 1239)
+
+Automation's "When I say …" uses the same worker, microphone, voice detector and recogniser as the assistant (`crates/orbiters-voice/src/ear.rs`;
+the comparing: `orbiters-n4n0-core/src/senses/phrases.rs`). While such a flow is on, the recogniser stays in memory. It recognises nothing while
+nobody speaks. What is said stays in the worker: only which phrase it was leaves it.
+
+Measured on 2026-12-26 with `orbiters-voice hear <job.json>` (it opens no microphone), a release build, on 40 read sentences a language of Google
+FLEURS (CC BY 4.0), 45 phrases of one to three words waited for at once. Read sentences are not talk in a headset, with its microphone and noise.
+
+| | Heard | Other words taken for one |
+|---|---|---|
+| English | 53 of 56 | 0 in 7.2 min |
+| French | 39 of 44 | 0 in 7.9 min |
+| German | 45 of 48 | 0 in 7.8 min |
+| Spanish | 47 of 54 | 1 in 8.2 min |
+| Portuguese (Brazil) | 47 of 48 | 0 in 8.5 min |
+| Polish | 36 of 42 | 0 in 6.9 min |
+| Russian | 45 of 47 | 0 in 8.0 min |
+
+- Processor: under half a percent of one core in silence; 14 to 40 % of one core while somebody speaks (up to 55 % with builds running beside it).
+- Memory: 740 MB with the recogniser loaded, 885 MB at most. After five minutes without a phrase to hear it is let go.
+- Delay: from the start of the phrase's last word, 2.0 to 2.6 s in the middle, 4 s for the slowest tenth, since these sentences go on without a pause.
+- Japanese, Korean and Chinese are not among the 25 languages this recogniser knows: the page says so when such a phrase is written.
+
+A smaller model was tried for it, sherpa-onnx's keyword spotter (zipformer, GigaSpeech, 3.3 M): 50 MB and 2 % of a core, but 40 to 42 of the same 56
+English phrases heard with 3 to 9 false ones, and the published ones know English or Chinese only. It is not used.
+
 ## The files
 
 | Served as (under `downloads/desktop/models/`) | Bytes | SHA-256 |

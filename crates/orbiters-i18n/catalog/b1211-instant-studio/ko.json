@@ -3,8 +3,6 @@
   "From the avatar's last build": "아바타의 마지막 빌드에서",
   "Getting {avatar} ready…": "{avatar} 준비 중…",
   "Downloading the studio (only the first time)…": "스튜디오 다운로드 중 (처음 한 번만)…",
-  "{done} of {total} MB · about {seconds} s left": "{total} MB 중 {done} · 약 {seconds}초 남음",
-  "{done} of {total} MB": "{total} MB 중 {done}",
   "Downloading {avatar} from VRChat…": "VRChat에서 {avatar} 다운로드 중…",
   "The Windows version you uploaded, with your VRChat account. Nothing is uploaded.": "내 VRChat 계정으로, 업로드한 Windows 버전이에요. 아무것도 업로드하지 않아요.",
   "Waiting for Unity to open the project…": "Unity가 프로젝트를 열기를 기다리는 중…",

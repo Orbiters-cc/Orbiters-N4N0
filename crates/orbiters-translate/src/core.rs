@@ -2289,11 +2289,19 @@ mod tests {
         core.tracker.snap = true;
         let text = "まだワールド製作者のX(@tamsco274)が凍結し";
         let mut activity = Activity::Waking;
-        for k in 0..40 {
+        let began = std::time::Instant::now();
+        // Until its answer has come and was refused, then forty looks more.
+        let (mut k, mut more) = (0, 0);
+        while more < 40 {
             let at = f64::from(k) * 0.1;
             core.tracker.update(at, vec![line(text, 0.0)], &|_| Seen::Open);
             activity = core.after_look(at, gaze(0.0), Default::default()).activity;
             std::thread::sleep(std::time::Duration::from_millis(5));
+            k += 1;
+            if !core.refused.is_empty() {
+                more += 1;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(20), "no answer");
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(matches!(activity, Activity::Looking), "nothing is awaited: {activity:?}");

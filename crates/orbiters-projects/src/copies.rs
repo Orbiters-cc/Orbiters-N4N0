@@ -128,6 +128,8 @@ fn free(app: &AppRoot, id: &str) -> std::io::Result<Option<Lock>> {
         if held.is_some() {
             break;
         }
+        #[cfg(test)]
+        tests::found_held();
         std::thread::sleep(std::time::Duration::from_millis(5));
         held = app.try_lock(&lock(id))?;
     }

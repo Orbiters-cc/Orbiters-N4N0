@@ -734,6 +734,9 @@ mod tests {
         let mut png = encode_png(&image::RgbaImage::new(1, 1)).unwrap();
         png[16..20].copy_from_slice(&30000u32.to_be_bytes());
         png[20..24].copy_from_slice(&30000u32.to_be_bytes());
+        // Its header's checksum is made anew: with the old one it was refused as damaged, whatever its size.
+        let sum = !png[12..29].iter().fold(!0u32, |c, b| (0..8).fold(c ^ *b as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }));
+        png[29..33].copy_from_slice(&sum.to_be_bytes());
         let refused = decode_bounded(&png, SOURCE_PIXELS).unwrap_err();
         // For what its header says, not for the pixels it has not got (that is a decoding error).
         assert!(matches!(refused.downcast_ref::<image::ImageError>(), Some(image::ImageError::Limits(_))), "{refused:#}");

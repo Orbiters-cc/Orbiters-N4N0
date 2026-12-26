@@ -83,6 +83,16 @@ fn a_record_that_cannot_be_read_hides_only_itself() {
     assert!(at.is_file() && dismiss(&e.app, &first.id).is_err() && dismiss(&e.app, "../x").is_err());
 }
 
+thread_local! {
+    /// A copy's lock that somebody else has until it is found held.
+    static HELD_BY: std::cell::Cell<Option<Lock>> = const { std::cell::Cell::new(None) };
+}
+
+/// The one who only asked has gone ([`free`] looks again).
+pub(super) fn found_held() {
+    drop(HELD_BY.take());
+}
+
 /// Another window, or the gallery's scan, has a copy's lock for an instant when it only asks: that is not a copy being made.
 #[test]
 fn a_copy_being_looked_at_is_not_one_being_made() {
@@ -94,13 +104,11 @@ fn a_copy_being_looked_at_is_not_one_being_made() {
     h.whole().unwrap();
     let id = h.copy.id.clone();
     drop(h);
+    // Held at the first look, let go of by the second.
     let other = AppRoot::existing(&e.app).unwrap().try_lock(&lock(&id)).unwrap().unwrap();
-    let asked = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        drop(other);
-    });
+    HELD_BY.set(Some(other));
     assert_eq!(one(&e).1, Status::Unlisted);
-    asked.join().unwrap();
+    assert!(HELD_BY.take().is_none(), "it was found held first");
     assert!(dismiss(&e.app, &id).is_ok());
 }
 

@@ -151,9 +151,10 @@ fn a_database_another_program_holds_is_left_at_once() {
         busy_day(&mut b);
         let holder = b.db();
         holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let began = std::time::Instant::now();
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Locked));
-        assert!(began.elapsed() < Duration::from_secs(2));
+        // How long a write waits for the other program's: a quarter of a second, not SQLite's or the library's own five.
+        let waits: i64 = open_theirs(&b.found.path).unwrap().query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert!(waits <= 250, "{waits} ms");
         holder.execute_batch("ROLLBACK").unwrap();
         assert!(b.wrote() > 0);
     }

@@ -313,13 +313,12 @@ fn the_first_check_is_not_made_beside_vrchat_and_stops_for_the_tool() {
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Playing), "{tool:?}");
         b.vrchat.set(false);
         if large {
-            // Closed at the first looks, open from the third: that is while the file is read.
-            let looks = Cell::new(0);
+            // Closed until the check has begun, open from then on: that is while the file is read. Looked at every millisecond.
+            CHECKS.set(0);
             CUT_SHORT.set(false);
-            let done = b.pass_with(true, &|_| {
-                looks.set(looks.get() + 1);
-                Some(looks.get() > 2)
-            });
+            let looks = LOOKS.replace(Duration::from_millis(1));
+            let done = b.pass_with(true, &|_| Some(CHECKS.get() > 0));
+            LOOKS.set(looks);
             assert_eq!(done.standing, Standing::Open, "{tool:?}");
             assert!(CUT_SHORT.get(), "the check was ended in its middle, not read to its end");
             assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");

@@ -147,7 +147,7 @@ fn paths_in(bytes: &[u8], places: &Places) -> Vec<Found> {
     let mut found = Vec::new();
     let mut at = 0;
     // Every one of them starts with a slash: the rest is compared only there (a release build reads some 300 MB this way).
-    while let Some(next) = bytes[at..].iter().position(|b| *b == b'\\' || *b == b'/') {
+    while let Some(next) = memchr::memchr2(b'\\', b'/', &bytes[at..]) {
         at += next;
         let hit = looked
             .iter()

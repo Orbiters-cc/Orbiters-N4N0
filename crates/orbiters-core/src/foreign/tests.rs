@@ -21,6 +21,16 @@ const MIN: i64 = 60;
 thread_local! {
     /// What the disk of the history has free, where a test says it.
     static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// A commit after every step of an import, and its end after so many.
+    static CUTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn cuts(step: bool) -> Option<bool> {
+    let left = CUTS.get()?;
+    if step {
+        CUTS.set(Some(left.saturating_sub(1)));
+    }
+    Some(left <= 1)
 }
 
 pub(super) fn room(folder: &Path) -> Option<u64> {
@@ -799,6 +809,9 @@ fn what_does_not_say_whose_it_is_is_asked_about() {
     let odd = format!("INSERT INTO VRChatWorldJoinLogModels (id, worldId, worldInstanceId, joinDateTime) VALUES ('a', '{W}', '1', '{} +00:00'); INSERT INTO VRChatPlayerJoinLogModels (id, playerId, playerName, joinDateTime) VALUES ('1', '{ELSE}', 'Else', 'some day')", clock(T));
     let path = b.file("odd", &[ALBUMS, &odd]);
     assert_eq!(b.refused(&path), No::OtherAccount);
+    // The visit itself has no time that can be read: who was in it says no less whose the file is.
+    let path = b.file("odd", &[TIMELINE, &nobody, &timeline_rows().replace(ME, ELSE), "UPDATE WorldVisits SET JoinedAt = 'some day' WHERE Id < 3; DELETE FROM VideoRecords;"]);
+    assert_eq!(b.refused(&path), No::OtherAccount);
     // Another account's visit in it: then that they say so does not do.
     let mut b = Bench::new();
     b.mine = true;
@@ -1182,6 +1195,94 @@ fn a_meeting_without_an_end_does_not_replace_a_known_one() {
     assert_eq!(b.everything(), was);
 }
 
+/// The same, of a file that has its meetings in a table of their own.
+#[test]
+fn vrcms_meetings_come_with_their_visit() {
+    let mut b = Bench::new();
+    let at = |s: i64| iso((T + s) * 1000);
+    let file = |b: &Bench, name: &str, secs: i64, left: bool| {
+        let log = format!(
+            "INSERT INTO vrcm_statistics VALUES ('{ME}', 1, ''); INSERT INTO gamelog_location (created_at, location, world_name, time) VALUES ('{}', '{W}:7', 'Bar', {});
+            INSERT INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time) VALUES ('{}', 'OnPlayerJoined', 'Ann', '{W}:7', '{ann}', NULL){};",
+            at(0), secs * 1000, at(60), if left { format!(", ('{}', 'OnPlayerLeft', 'Ann', '{W}:7', '{}', 540000)", at(600), who(1)) } else { String::new() }, ann = who(1)
+        );
+        b.file(name, &[VRCM_EXPORT, &log])
+    };
+    let (whole, open, shorter) = (file(&b, "1", 1800, true), file(&b, "2", 1800, false), file(&b, "3", 300, false));
+    b.import(&whole).unwrap();
+    assert_eq!((b.stays().len(), b.met()), (1, vec!["5 | 01 | 60 | 540 | Ann".to_string()]));
+    b.import(&open).unwrap();
+    assert_eq!(b.met(), ["5 | 01 | 60 | 540 | Ann"]);
+    b.import(&shorter).unwrap();
+    assert_eq!((b.met(), b.places().len()), (vec!["5 | 01 | 60 | 240 | Ann".to_string()], 1), "no longer than the visit");
+}
+
+/// A file over what an earlier one brought: once, twice, and gone on with after any of its commits, there are the same rows.
+#[test]
+fn an_import_gone_on_with_ends_as_if_it_had_run_through() {
+    let feed = |rows: &[(i32, u8, i64)]| rows.iter().map(|(kind, of, at)| format!("INSERT INTO feed (type, friendId, friendName, feedTimestamp) VALUES ({kind}, '{}', 'x', {});", who(*of), T + at)).collect::<String>();
+    // (Which visit, from when, how long, somebody with a time of their own in it.)
+    let visits = |rows: &[(i64, i64, Option<i64>, Option<i64>)]| {
+        let end = |from: i64, secs: Option<i64>| secs.map_or("NULL".into(), |s| (from + s).to_string());
+        rows.iter().map(|(id, at, secs, ann)| {
+            let (from, end, left) = (T + at, end(T + at, *secs), end(T + at + 10, *ann));
+            format!("INSERT INTO sessions VALUES ({id}, 'l', {from}, {end}, 1, '1'); INSERT INTO session_players (session_id, user_id, display_name, joined_at, left_at) VALUES ({id}, '{ME}', 'Me', {from}, {end}), ({id}, '{}', 'Ann', {from} + 10, {left});", who(1))
+        }).collect::<String>()
+    };
+    let world = format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', '');");
+    let files = [
+        // The later one saw her go at 110 and not when she went after 200: neither of the two is set against the long time that is gone by then.
+        (VRCAA, feed(&[(0, 1, 0), (1, 1, 600)]), feed(&[(0, 1, 10), (1, 1, 110), (0, 1, 200), (3, 1, 300), (3, 2, 400)])),
+        // The other way round: what has no end comes first, in the place of what the second takes away.
+        (VRCAA, feed(&[(0, 1, 0), (1, 1, 2000)]), feed(&[(0, 1, 100), (3, 1, 400), (0, 1, 900), (1, 1, 1500), (3, 2, 2500)])),
+        (PHOTON, world.clone() + &visits(&[(1, 0, Some(3600), Some(3000)), (2, 9000, Some(600), Some(500))]), world + &visits(&[(1, 100, None, None), (2, 500, Some(400), None), (3, 1500, Some(300), Some(200)), (4, 9000, Some(700), None)])),
+    ];
+    for (n, (tables, early, late)) in files.iter().enumerate() {
+        let start = || {
+            let mut b = Bench::new();
+            b.mine = n < 2;
+            let (early, late) = (b.file("early", &[tables, early]), b.file("late", &[tables, late]));
+            b.import(&early).unwrap();
+            (b, late)
+        };
+        let (mut b, late) = start();
+        b.import(&late).unwrap();
+        let once = b.everything();
+        b.import(&late).unwrap();
+        assert_eq!(b.everything(), once, "file {n}, again");
+        for commits in 1.. {
+            let (mut b, late) = start();
+            CUTS.set(Some(commits));
+            let got = b.import(&late);
+            CUTS.set(None);
+            if got.is_ok() {
+                assert!(commits > 3, "{commits}");
+                break;
+            }
+            let tool = interrupted(&b.store)[0];
+            b.resume(tool).unwrap();
+            assert_eq!(b.everything(), once, "file {n}, after {commits} commits");
+        }
+    }
+}
+
+/// VRChat Albums: a world was entered at a time that cannot be read. Who was met after that was not met in the world before it.
+#[test]
+fn a_world_entered_nobody_knows_when_ends_the_one_before() {
+    let mut b = Bench::new();
+    let z = |at: i64| format!("{}.000 +00:00", clock(T + at));
+    let sql = format!(
+        "INSERT INTO VRChatWorldJoinLogModels (id, worldId, worldName, worldInstanceId, joinDateTime) VALUES ('a', '{W}', 'Bar', '1', '{0}'), ('b', '{V}', 'Hill', '2', 'some day'), ('c', '{V}', 'Hill', '3', '{5}');
+        INSERT INTO VRChatPlayerJoinLogModels (id, playerId, playerName, joinDateTime) VALUES ('1', '{ME}', 'Me', '{0}'), ('2', '{ME}', 'Me', '{2}'), ('3', '{ann}', 'Ann', '{3}'), ('4', '{ME}', 'Me', '{5}');
+        INSERT INTO VRChatPlayerLeaveLogModels (id, playerId, playerName, leaveDateTime) VALUES ('1', '{ME}', 'Me', '{1}'), ('2', '{ann}', 'Ann', '{4}'), ('3', '{ME}', 'Me', '{4}'), ('4', '{ME}', 'Me', '{6}');",
+        z(0), z(300), z(600), z(660), z(900), z(1200), z(1500), ann = who(1)
+    );
+    let path = b.file("db.sqlite", &[ALBUMS, &sql]);
+    b.import(&path).unwrap();
+    assert_eq!(b.stays(), ["9 | 0 | 300 | Bar | W | 1", "9 | 1200 | 300 | Hill | V | 3"]);
+    assert_eq!((b.met(), b.places().len()), (vec![], 0));
+}
+
 /// Of two visits, one after the other, a later file has only the first: what belongs to the second stays, from the second it began; and a video in another
 /// world of the same name is that world's.
 #[test]
@@ -1304,6 +1405,30 @@ fn of_two_copies_the_shorter_known_one_counts() {
     let mut reader = hs::Reader::open(&b.dir.join("own.sqlite3"), ME).unwrap();
     let raw = reader.raw(&who(1), NOW).unwrap();
     assert_eq!(raw.friend_sessions.iter().chain(&raw.owner_sessions).map(|i| (i.start - T, i.end - T)).collect::<Vec<_>>(), [(650, 1750), (600, 1800)]);
+}
+
+/// What came with a visit counts in that one only: not when it is gone (taken away on one computer while the other still added to it), nor when the
+/// account was somewhere else then.
+#[test]
+fn what_came_with_a_visit_counts_in_it_only() {
+    let b = Bench::new();
+    let (me, ann) = (hs::user_idx(&b.store, ME).unwrap(), hs::user_idx(&b.store, &who(1)).unwrap());
+    b.store.execute_batch(&format!(
+        "INSERT INTO met VALUES ({ann}, {T} + 1800, 8, 300, 'Ann'); INSERT INTO places VALUES ({ann}, {T} + 1800, 1, '{W}:1', 8, 'Bar'); INSERT INTO sessions VALUES ({ann}, 8, {T} + 1800, {T} + 2100);
+        INSERT INTO watched VALUES ({T} + 1800, 'https://example.com/bar', 8, '', 'Bar'), ({T} + 1800, 'https://example.com/loose', 8, '', '');"
+    )).unwrap();
+    let counted = || {
+        let videos = hi::timeline(&b.store).videos.iter().map(|v| v.url[20..].to_string()).collect::<Vec<_>>();
+        let met = hi::part(&b.store, Source::Timeline, 0).met.len() + crate::group_explore::read_history(&b.store).0.values().filter(|s| **s > 0).count() + crate::social::shared::shared(&b.store, &who(1)).unwrap().len();
+        let mut reader = hs::Reader::open(&b.dir.join("own.sqlite3"), ME).unwrap();
+        (videos, met + hi::stored_visits(&b.store, None, &who(1), 9).len() + reader.raw(&who(1), NOW).unwrap().friend_sessions.len())
+    };
+    assert_eq!(counted(), (vec!["loose".to_string()], 0), "no visit at all");
+    // One to the same world that was over by then, and one elsewhere that was not.
+    b.store.execute_batch(&format!("INSERT INTO stays VALUES ({T}, '{W}', 8, 900, 'Bar', '1'), ({T} + 1200, '{V}', 8, 1500, 'Hill', '2'); INSERT INTO sessions VALUES ({me}, 8, {T}, {T} + 900), ({me}, 8, {T} + 1200, {T} + 2700); INSERT INTO observed VALUES (8, 1, {T}, {T} + 900), (8, 1, {T} + 1200, {T} + 2700);")).unwrap();
+    assert_eq!(counted(), (vec!["loose".to_string()], 0), "in another world");
+    b.store.execute_batch(&format!("UPDATE stays SET seconds = 3600 WHERE start_at = {T}")).unwrap();
+    assert_eq!((counted().0.len(), counted().1), (2, 5), "in this one");
 }
 
 /// `cargo test -p orbiters-core --release --lib foreign::tests::a_million_rows -- --ignored --nocapture`

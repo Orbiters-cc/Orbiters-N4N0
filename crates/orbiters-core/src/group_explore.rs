@@ -325,15 +325,16 @@ pub fn time_in_groups(mut visits: Vec<Visit>) -> HashMap<String, i64> {
 /// What the account's history knows for the crawl and the time view: seconds spent with each person (the recorder that
 /// knew the most), and every visit of a group's instance. Read only.
 pub fn read_history(conn: &rusqlite::Connection) -> (HashMap<String, i64>, Vec<Visit>) {
-    use crate::foreign::choice::{Choice, FIRST};
+    use crate::foreign::choice::{Choice, Time, FIRST, PLACES};
     let choice = Choice::of(conn);
     let mut together: HashMap<String, i64> = HashMap::new();
     // Of the tools that are only imported a time may be in the history twice, from two computers: only one of the two counts.
-    if let Ok(mut q) = conn.prepare("SELECT m.source, u.vrc_id, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source >= ?1") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map([FIRST], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?)))) {
-            let mut by: HashMap<(i64, String), Vec<(i64, i64)>> = HashMap::new();
+    if let Ok(mut q) = conn.prepare(&format!("SELECT m.source, u.vrc_id, m.start_at, m.seconds, {PLACES} FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source >= ?1")) { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([FIRST], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?, r.get(4)?)))) {
+            let mut by: HashMap<(i64, String), Vec<(i64, i64, String)>> = HashMap::new();
             rows.flatten().for_each(|(key, time)| by.entry(key).or_default().push(time));
             for ((src, who), times) in by {
+                let times: Vec<Time> = times.iter().map(|(at, secs, places)| Time { at: *at, secs: *secs, places: Some(places) }).collect();
                 let s: i64 = choice.times(src, &times).into_iter().flatten().sum();
                 let e = together.entry(who).or_default();
                 *e = (*e).max(s);

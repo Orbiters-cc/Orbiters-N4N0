@@ -3,8 +3,9 @@
 //! somebody's time with the account and their time online. Lists, hours and time with somebody all ask here.
 //!
 //! Two that begin at the same second are one row, and device sync keeps the shorter (`orbiters_records`). What belonged to the longer one is in the
-//! history still, each a row of its own: of a tool that writes its meetings and videos into visits, what lies in no visit that counts does not count,
-//! and nobody was with the account for longer than the visit.
+//! history still, each a row of its own, and so may be what belonged to one that is taken away. **Of a tool that writes its meetings, places and videos
+//! into visits each of them counts only where a visit that counts, to the same world, holds it**, and for no longer than that visit. With no such visit,
+//! also with no visit of the tool at all, it does not count.
 
 use super::file::placed;
 use crate::history_store::Source;
@@ -29,6 +30,8 @@ struct Span {
     from: i64,
     secs: Option<i64>,
     instance: String,
+    /// The world's name.
+    called: String,
 }
 
 impl Span {
@@ -102,9 +105,45 @@ impl Line {
 struct Visits {
     /// By the world: those that count, by their begin, and those that do not.
     worlds: HashMap<String, (Vec<Span>, Vec<Span>)>,
+    /// Those that count: by the world's name, which is all a video has; and when each ends, by its begin.
+    names: HashMap<String, Line>,
+    begins: HashMap<i64, i64>,
     count: Line,
     gone: Line,
 }
+
+/// Whether two places are the same, as far as both say.
+pub(crate) fn same_place(a: &str, b: &str) -> bool {
+    let (a, b) = (a.split_once(':').unwrap_or((a, "")), b.split_once(':').unwrap_or((b, "")));
+    a.0 == b.0 && (a.1.is_empty() || b.1.is_empty() || a.1 == b.1)
+}
+
+impl Visits {
+    /// The end of the visit that counts and holds what was at `location` then.
+    fn until(&self, location: &str, at: i64) -> Option<i64> {
+        let (count, _) = placed(location).and_then(|(world, _)| self.worlds.get(&world))?;
+        let instance = location.split_once(':').map_or("", |l| l.1);
+        let near = count[..count.partition_point(|s| s.from <= at)].iter().rev().take_while(|s| s.from >= at - LONGEST - CUT_OFF);
+        near.filter(|s| s.has(at, instance)).map(|s| s.to().saturating_add(CUT_OFF)).max()
+    }
+
+    /// Whether a visit that counts, to a world of this name, holds what played then: in it, or after one whose end is not known and before the next.
+    fn played(&self, world: &str, at: i64) -> bool {
+        let Some(of) = self.names.get(world) else { return false };
+        of.end(at).is_some() || of.before(at).zip(self.count.before(at)).is_some_and(|(v, last)| v.2 && v.0 == last.0)
+    }
+}
+
+/// Somebody's time with the account, as [`Choice::times`] is asked about it.
+pub(crate) struct Time<'a> {
+    pub at: i64,
+    pub secs: i64,
+    /// Where they were seen with the account then, one place a line ([`PLACES`]). None: it is the account's own time, a visit itself.
+    pub places: Option<&'a str>,
+}
+
+/// The places of a row `m` with somebody (`user_idx`) from `start_at` on.
+pub(crate) const PLACES: &str = "coalesce((SELECT group_concat(p.location, char(10)) FROM places p WHERE p.user_idx = m.user_idx AND p.at = m.start_at AND p.together = 1 AND p.source = m.source), '')"; // i18n: not shown (SQL)
 
 /// Which visits count, for all that is read of a history.
 #[derive(Default)]
@@ -115,8 +154,8 @@ pub(crate) struct Choice {
 impl Choice {
     pub(crate) fn of(conn: &Connection) -> Choice {
         let mut tools: HashMap<i64, Visits> = HashMap::new();
-        if let Ok(mut q) = conn.prepare_cached("SELECT source, world, start_at, seconds, instance FROM stays WHERE source >= ?1") { // i18n: not shown (SQL)
-            if let Ok(rows) = q.query_map([FIRST], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, Span { from: r.get(2)?, secs: Some(r.get(3)?).filter(|s| *s >= 0), instance: r.get(4)? }))) {
+        if let Ok(mut q) = conn.prepare_cached("SELECT source, world, start_at, seconds, instance, name FROM stays WHERE source >= ?1") { // i18n: not shown (SQL)
+            if let Ok(rows) = q.query_map([FIRST], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, Span { from: r.get(2)?, secs: Some(r.get(3)?).filter(|s| *s >= 0), instance: r.get(4)?, called: r.get(5)? }))) {
                 for (src, world, span) in rows.flatten() {
                     tools.entry(src).or_default().worlds.entry(world).or_default().0.push(span);
                 }
@@ -130,6 +169,13 @@ impl Choice {
                 count.sort_by_key(|s| s.from);
                 *gone = no.into_iter().map(|s| s.0).collect();
             }
+            let mut names: HashMap<&str, Vec<&Span>> = HashMap::new();
+            for s in t.worlds.values().flat_map(|w| &w.0) {
+                names.entry(&s.called).or_default().push(s);
+                let end = t.begins.entry(s.from).or_insert(s.to());
+                *end = s.to().max(*end);
+            }
+            t.names = names.into_iter().map(|(name, of)| (name.to_string(), Line::of(of.into_iter()))).collect();
             t.count = Line::of(t.worlds.values().flat_map(|w| &w.0));
             t.gone = Line::of(t.worlds.values().flat_map(|w| &w.1));
         }
@@ -141,13 +187,15 @@ impl Choice {
         self.tools.get(&src).and_then(|t| t.worlds.get(world)).is_none_or(|(count, _)| count.binary_search_by_key(&start, |s| s.from).is_ok())
     }
 
-    /// Whether somebody who was seen with the account at a place then was so in a visit that counts, or in none its tool could have put them in.
+    /// Whether somebody who was seen with the account at a place then was so in a visit that counts; of a tool that has them without visits too, also in none.
     pub(crate) fn seen(&self, src: i64, location: &str, at: i64) -> bool {
+        if in_visits(src) {
+            return self.tools.get(&src).is_some_and(|t| t.until(location, at).is_some());
+        }
         let Some(tool) = self.tools.get(&src) else { return true };
-        let Some((count, gone)) = placed(location).and_then(|(world, _)| tool.worlds.get(&world)) else { return true };
+        let Some((_, gone)) = placed(location).and_then(|(world, _)| tool.worlds.get(&world)) else { return true };
         let instance = location.split_once(':').map_or("", |l| l.1);
-        let near = &count[..count.partition_point(|s| s.from <= at)];
-        near.iter().rev().take_while(|s| s.from >= at - LONGEST - CUT_OFF).any(|s| s.has(at, instance)) || (!in_visits(src) && !gone.iter().any(|s| s.has(at, instance)))
+        tool.until(location, at).is_some() || !gone.iter().any(|s| s.has(at, instance))
     }
 
     /// Whether what happened then lies in a visit that counts, or in none at all.
@@ -157,48 +205,49 @@ impl Choice {
 
     /// Whether a video counts. One with the name of a world came in with a visit.
     pub(crate) fn video(&self, src: i64, at: i64, world: &str) -> bool {
-        match self.tools.get(&src).filter(|_| in_visits(src) && !world.is_empty()) {
-            Some(tool) => tool.count.holds(at),
-            None => self.at(src, at),
+        if in_visits(src) && !world.is_empty() {
+            return self.tools.get(&src).is_some_and(|t| t.played(world, at));
         }
+        self.at(src, at)
     }
 
-    /// Somebody's times with the account, of one tool: `(when, seconds)`. For how long each of them counts: none, not at all.
-    pub(crate) fn times(&self, src: i64, times: &[(i64, i64)]) -> Vec<Option<i64>> {
+    /// Somebody's times with the account, of one tool. For how long each of them counts: none, not at all.
+    pub(crate) fn times(&self, src: i64, times: &[Time]) -> Vec<Option<i64>> {
         if src < FIRST {
-            return times.iter().map(|t| Some(t.1)).collect();
+            return times.iter().map(|t| Some(t.secs)).collect();
         }
-        let tool = self.tools.get(&src).filter(|_| in_visits(src));
+        let tool = self.tools.get(&src);
         let mut out: Vec<Option<i64>> = times
             .iter()
-            .map(|&(at, secs)| match tool {
-                Some(t) => t.count.end(at).map(|end| secs.min(end - at)),
-                None => self.at(src, at).then_some(secs),
+            .map(|t| match t.places {
+                _ if !in_visits(src) => self.at(src, t.at).then_some(t.secs),
+                Some(places) => tool.and_then(|v| places.lines().filter_map(|l| v.until(l, t.at)).max()).map(|end| t.secs.min(end - t.at)),
+                None => tool.and_then(|v| v.begins.get(&t.at)).map(|end| t.secs.min(end - t.at)),
             })
             .map(|secs| secs.filter(|s| *s > 0))
             .collect();
         let among: Vec<usize> = (0..out.len()).filter(|&i| out[i].is_some()).collect();
-        let spans: Vec<Span> = among.iter().map(|&i| Span { from: times[i].0, secs: out[i], instance: String::new() }).collect();
+        let spans: Vec<Span> = among.iter().map(|&i| Span { from: times[i].at, secs: out[i], instance: String::new(), called: String::new() }).collect();
         for (i, _) in among.iter().zip(left_out(&spans)).filter(|(_, left)| *left) {
             out[*i] = None;
         }
         out
     }
 
-    /// Somebody's times online of one tool, those that count.
-    pub(crate) fn online(&self, src: Source, mut times: Vec<Interval>) -> Vec<Interval> {
+    /// Somebody's times online of one tool, each with where they were with the account then ([`Time::places`]): those that count.
+    pub(crate) fn online(&self, src: Source, mut times: Vec<(Interval, Option<String>)>) -> Vec<Interval> {
         if !src.import_only() {
-            return times;
+            return times.into_iter().map(|t| t.0).collect();
         }
         // One that is dated ahead of now has no length yet.
-        times.retain(|i| i.end > i.start);
-        let spans: Vec<(i64, i64)> = times.iter().map(|i| (i.start, i.end - i.start)).collect();
+        times.retain(|(i, _)| i.end > i.start);
         let count = if in_visits(src as i64) {
-            self.times(src as i64, &spans)
+            let all: Vec<Time> = times.iter().map(|(i, places)| Time { at: i.start, secs: i.end - i.start, places: places.as_deref() }).collect();
+            self.times(src as i64, &all)
         } else {
-            let all: Vec<Span> = spans.iter().map(|&(from, secs)| Span { from, secs: Some(secs), instance: String::new() }).collect();
-            spans.iter().zip(left_out(&all)).map(|(s, out)| (!out).then_some(s.1)).collect()
+            let all: Vec<Span> = times.iter().map(|(i, _)| Span { from: i.start, secs: Some(i.end - i.start), instance: String::new(), called: String::new() }).collect();
+            times.iter().zip(left_out(&all)).map(|((i, _), out)| (!out).then_some(i.end - i.start)).collect()
         };
-        times.iter().zip(count).filter_map(|(i, secs)| Some(Interval::new(i.start, i.start + secs?))).collect()
+        times.iter().zip(count).filter_map(|((i, _), secs)| Some(Interval::new(i.start, i.start + secs?))).collect()
     }
 }

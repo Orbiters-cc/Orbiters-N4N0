@@ -12,7 +12,7 @@
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
 //! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
 
-use crate::foreign::choice::Choice;
+use crate::foreign::choice::{Choice, FIRST, PLACES};
 use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
 use crate::vrchat_accounts;
@@ -1094,7 +1094,7 @@ struct Shared {
     watched: HashMap<Source, Vec<Interval>>,
     owner_sessions: Vec<Interval>,
     owner_observed: Vec<Interval>,
-    /// Which of the imported visits count, where there are any.
+    /// Which of the imported visits count.
     choice: Choice,
 }
 
@@ -1143,12 +1143,10 @@ impl Reader {
         for v in shared.watched.values_mut() {
             *v = ph::merge_intervals(std::mem::take(v), 0);
         }
-        // A tool that brought visits brought these with them: without one there are none to choose from.
-        if known.keys().any(|src| src.import_only()) {
-            shared.choice = Choice::of(&self.conn);
-        }
+        shared.choice = Choice::of(&self.conn);
         // Of the friends' tools it is when they ran: all of it.
-        let of = |(src, ivs): (Source, Vec<Interval>)| if src.keeps_friends() { ivs } else { shared.choice.online(src, ivs) };
+        let own = |ivs: Vec<Interval>| ivs.into_iter().map(|i| (i, None)).collect();
+        let of = |(src, ivs): (Source, Vec<Interval>)| if src.keeps_friends() { ivs } else { shared.choice.online(src, own(ivs)) };
         shared.owner_observed = ph::merge_intervals(known.into_iter().flat_map(of).collect(), 0);
         if let Some(owner) = find_user(&self.conn, &self.account) {
             let mut q = self.conn.prepare_cached("SELECT source, start_at, end_at FROM sessions WHERE user_idx = ?1")?; // i18n: not shown (SQL)
@@ -1158,7 +1156,7 @@ impl Reader {
                     by.entry(src).or_default().push(iv);
                 }
             }
-            shared.owner_sessions = ph::merge_intervals(by.into_iter().flat_map(|(src, ivs)| shared.choice.online(src, ivs)).collect(), 0);
+            shared.owner_sessions = ph::merge_intervals(by.into_iter().flat_map(|(src, ivs)| shared.choice.online(src, own(ivs))).collect(), 0);
         }
         self.shared = shared;
         self.data_version = Some(v);
@@ -1174,10 +1172,19 @@ impl Reader {
             ..Default::default()
         };
         let Some(u) = find_user(&self.conn, person) else { return Ok(raw) };
-        let mut sessions: HashMap<Source, Vec<Interval>> = HashMap::new();
+        let mut sessions: HashMap<Source, Vec<(Interval, Option<String>)>> = HashMap::new();
+        {
+            // Of an imported tool also where they were with the account then.
+            let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, end_at, CASE WHEN source >= {FIRST} THEN {PLACES} ELSE '' END FROM sessions m WHERE user_idx = ?1"))?; // i18n: not shown (SQL)
+            for row in q.query_map([u], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?.flatten() {
+                if let Some(src) = Source::from_i64(row.0) {
+                    sessions.entry(src).or_default().push((Interval::new(row.1, row.2.min(now)), Some(row.3)));
+                }
+            }
+        }
         let mut members: HashMap<Source, Vec<Interval>> = HashMap::new();
         let mut unknown: HashMap<Source, Vec<Interval>> = HashMap::new();
-        for (table, into) in [("sessions", &mut sessions), ("members", &mut members), ("unknown", &mut unknown)] {
+        for (table, into) in [("members", &mut members), ("unknown", &mut unknown)] {
             let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, end_at FROM {table} WHERE user_idx = ?1"))?; // i18n: not shown (SQL)
             for row in q.query_map([u], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?.flatten() {
                 if let Some(src) = Source::from_i64(row.0) {

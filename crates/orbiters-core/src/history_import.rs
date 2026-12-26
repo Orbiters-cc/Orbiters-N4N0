@@ -18,7 +18,7 @@
 //! Never sent anywhere; the recorder's database is opened read only (or copied, with room, when its app holds it).
 
 use crate::avatar_search::PublicAvatar;
-use crate::foreign::{self, choice::Choice, No};
+use crate::foreign::{self, choice::{Choice, Time, PLACES}, No};
 use crate::history_store::{self as hs, Source};
 use crate::my_history as mh;
 use crate::presence_history as ph;
@@ -607,17 +607,21 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
     let s = mh_source(src);
     let mut part = timeline_part(conn, src, since, &choice);
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
-    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
-            part.met.extend(rows.flatten());
+    let places = if src.import_only() { PLACES } else { "''" };
+    let mut met: Vec<(mh::Met, String)> = Vec::new();
+    if let Ok(mut q) = conn.prepare(&format!("SELECT u.vrc_id, m.name, m.start_at, m.seconds, {places} FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2")) { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok((mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s }, text(r, 4)?))) {
+            met.extend(rows.flatten());
         }
     }
     if src.import_only() {
-        part.met.sort_by(|a, b| (&a.user_id, a.start).cmp(&(&b.user_id, b.start)));
-        part.met = part.met.chunk_by(|a, b| a.user_id == b.user_id).flat_map(|of| {
-            let times: Vec<(i64, i64)> = of.iter().map(|m| (m.start, m.seconds)).collect();
-            of.iter().zip(choice.times(b, &times)).filter_map(|(m, secs)| Some(mh::Met { seconds: secs?, ..m.clone() }))
-        }).collect();
+        met.sort_by(|(a, _), (b, _)| (&a.user_id, a.start).cmp(&(&b.user_id, b.start)));
+        for of in met.chunk_by(|a, b| a.0.user_id == b.0.user_id) {
+            let times: Vec<Time> = of.iter().map(|(m, places)| Time { at: m.start, secs: m.seconds, places: Some(places) }).collect();
+            part.met.extend(of.iter().zip(choice.times(b, &times)).filter_map(|((m, _), secs)| Some(mh::Met { seconds: secs?, ..m.clone() })));
+        }
+    } else {
+        part.met.extend(met.into_iter().map(|m| m.0));
     }
     if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Wore { avatar_id: text(r, 0)?, name: text(r, 1)?, at: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), source: s })) {

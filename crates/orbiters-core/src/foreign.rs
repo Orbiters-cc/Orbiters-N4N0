@@ -444,6 +444,7 @@ fn written(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Pri
         let mut kept = |r: Result<(), keep::Halt>| {
             r.map_err(|halt| match halt {
                 keep::Halt::Ended(no) => no,
+                keep::Halt::Due => No::Stopped,
                 keep::Halt::Store(e) => {
                     // Broken off by us, it is no fault.
                     if watch.goes_on().is_ok() {
@@ -468,7 +469,7 @@ fn written(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Pri
         })?;
         // What is not kept yet of an import that is to end is written the next time.
         watch.goes_on()?;
-        kept(keep.flush())?;
+        kept(keep.finish())?;
         if let Some(p) = friends.filter(|_| run.mine || tool == Source::Vrcm) {
             kept(keep.presence(&p))?;
         }

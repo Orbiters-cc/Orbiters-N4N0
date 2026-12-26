@@ -1,6 +1,6 @@
 //! Shared stays read from the account store. The log follower backfills retained logs, including
 //! runs without Orbiters. A friends-list location alone is never evidence that two people met.
-use crate::foreign::choice::{Choice, FIRST};
+use crate::foreign::choice::{same_place, Choice, Time, FIRST, PLACES};
 use crate::{history_store as hs, launcher::Place};
 use std::collections::BTreeMap;
 
@@ -113,18 +113,20 @@ struct Together {
 
 /// The same of the tools that are only imported: of a visit two computers brought differently one counts, and the times in it.
 fn imported(db: &hs::Store, user: i64, choice: &Choice) -> rusqlite::Result<Vec<Together>> {
-    let mut q = db.prepare("SELECT source, start_at, seconds FROM met WHERE user_idx = ?1 AND source >= ?2 AND seconds > 0 ORDER BY source, start_at")?; // i18n: not shown (SQL)
-    let met: Vec<(i64, i64, i64)> = q.query_map([user, FIRST], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut q = db.prepare(&format!("SELECT source, start_at, seconds, {PLACES} FROM met m WHERE user_idx = ?1 AND source >= ?2 AND seconds > 0 ORDER BY source, start_at"))?; // i18n: not shown (SQL)
+    let met: Vec<(i64, i64, i64, String)> = q.query_map([user, FIRST], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
     let mut visits = db.prepare("SELECT world, instance, name, start_at, seconds FROM stays WHERE source = ?1 AND start_at BETWEEN ?2 - 604800 AND ?2 AND start_at + seconds > ?2 ORDER BY start_at DESC")?; // i18n: not shown (SQL)
     let mut out = Vec::new();
     for of in met.chunk_by(|a, b| a.0 == b.0) {
-        let times: Vec<(i64, i64)> = of.iter().map(|m| (m.1, m.2)).collect();
-        for ((source, at, _), with) in of.iter().zip(choice.times(of[0].0, &times)) {
+        let times: Vec<Time> = of.iter().map(|m| Time { at: m.1, secs: m.2, places: Some(&m.3) }).collect();
+        for ((source, at, _, places), with) in of.iter().zip(choice.times(of[0].0, &times)) {
             let Some(with) = with else { continue };
             let rows = visits.query_map([source, at], |r| {
                 Ok((r.get::<_, String>(0)?, Together { location: format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?), name: r.get(2)?, start: r.get(3)?, seconds: r.get(4)?, at: *at, with, source: *source }))
             })?;
-            let in_it: Vec<Together> = rows.flatten().filter(|(world, t)| choice.visit(*source, world, t.start)).map(|(_, t)| t).collect();
+            // Where they were is known of most: then only a visit there.
+            let there = |t: &Together| places.is_empty() || places.lines().any(|p| same_place(p, &t.location));
+            let in_it: Vec<Together> = rows.flatten().filter(|(world, t)| choice.visit(*source, world, t.start) && there(t)).map(|(_, t)| t).collect();
             // Two worlds at one moment: only a place could tell which.
             if in_it.iter().skip(1).all(|t| t.start != in_it[0].start) {
                 out.extend(in_it.into_iter().next());

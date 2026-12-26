@@ -3,12 +3,18 @@
 //! longer or shorter. One whose end is not known never takes the place of one whose end is, and the same goes for each meeting in it. What the file does not
 //! speak of stays, and a row that is there as it is now is not written again.
 //!
+//! **The same file again changes nothing**, and one that is gone on with after any commit ends as if it had run through. So what has no known end is set
+//! against what remains once all that has one is in ([`Keep::finish`], [`plan`]), never against what this import takes away; and where things are taken away
+//! after others are written, a second look at what is there by then comes to the same.
+//!
 //! **Others write into the history too**, and one of them waits only a second when the app quits. So nothing is read from the file or reckoned while the
-//! history is held ([`Keep::flush`]); it is let go every [`HOLD`] for a [`REST`], between two visits or two times of a friend; and a visit half written goes back at
+//! history is held ([`Keep::flush`]), but for whom an earlier import saw where, when somebody wrote a moment before; it is let go every [`HOLD`] for a [`REST`], between two visits or two times of a friend; and a visit half written goes back at
 //! once when the import is to end.
 
 use super::copy::Watch;
-use super::tools::{Piece, Place, There, Video, Visit};
+#[cfg(test)]
+use super::tests::cuts;
+use super::tools::{Piece, Place, There, Video, Visit, MOST_PEOPLE};
 use super::No;
 use crate::history_import::BATCH;
 use crate::history_store::{self as hs, Source, OPEN, OWNER_KNOWN, WATCHED};
@@ -16,7 +22,7 @@ use crate::presence_history::{self as ph, Interval, MIN_SESSION_SECS};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -26,6 +32,12 @@ const LONGEST: i64 = 7 * 86_400;
 const HOLD: Duration = Duration::from_millis(400);
 /// Then nobody holds it for this long: who waits looks every tenth of a second (SQLite's own pace), and would miss a shorter time for good.
 const REST: Duration = Duration::from_millis(110);
+
+/// Where a test has a commit after every step, and after which one it ends the import.
+#[cfg(not(test))]
+fn cuts(_step: bool) -> Option<bool> {
+    None
+}
 
 /// A row, by what makes it one.
 #[derive(Hash)]
@@ -108,6 +120,8 @@ struct Near {
 pub(super) enum Halt {
     /// It is to end.
     Ended(No),
+    /// Not at all: it is the others' turn, and then it goes on.
+    Due,
     Store(rusqlite::Error),
 }
 
@@ -135,6 +149,8 @@ pub(super) struct Keep<'a> {
     /// Read and not written yet, and how many rows they are.
     waiting: Vec<Piece>,
     rows: usize,
+    /// Read, and not written because something with a known end was in its place: looked at again when all that has one is in.
+    later: Vec<Piece>,
     /// What is written since the last commit goes when this does.
     now: Option<(Transaction<'a>, Instant)>,
     /// How long it was held since the last rest.
@@ -142,15 +158,17 @@ pub(super) struct Keep<'a> {
     statements: Cell<usize>,
     users: HashMap<String, i64>,
     ids: HashMap<i64, String>,
-    /// Who was with the account and when, by the place: as it was before this import.
-    were: Option<HashMap<String, Vec<(i64, i64)>>>,
+    /// Who was with the account and when, by the place; and SQLite's word for what others had written by then.
+    were: Option<(i64, HashMap<String, Vec<(i64, i64)>>)>,
+    /// There are visits to be written, for which that is needed.
+    visits: bool,
 }
 
 type Done = Result<(), Halt>;
 
 impl<'a> Keep<'a> {
     pub(super) fn new(conn: &'a Connection, watch: &'a Watch<'a>, tool: Source, account: &'a str, brings: Brings) -> Self {
-        Keep { conn, watch, tool, src: tool as i64, account, brings, wrote: HashSet::new(), waiting: Vec::new(), rows: 0, now: None, held: Duration::ZERO, statements: Cell::new(0), users: HashMap::new(), ids: HashMap::new(), were: None }
+        Keep { conn, watch, tool, src: tool as i64, account, brings, wrote: HashSet::new(), waiting: Vec::new(), rows: 0, later: Vec::new(), now: None, held: Duration::ZERO, statements: Cell::new(0), users: HashMap::new(), ids: HashMap::new(), were: None, visits: false }
     }
 
     /// One visit, or another piece, to be written whole.
@@ -164,31 +182,70 @@ impl<'a> Keep<'a> {
     pub(super) fn flush(&mut self) -> Done {
         self.rows = 0;
         let pieces = std::mem::take(&mut self.waiting);
-        if self.were.is_none() && pieces.iter().any(|p| matches!(p, Piece::Visit(_))) {
-            self.were = Some(self.places()?);
-        }
-        for piece in &pieces {
+        self.visits = pieces.iter().any(|p| matches!(p, Piece::Visit(_)));
+        for piece in pieces {
             self.turn()?;
-            match piece {
+            let written = match &piece {
                 Piece::Visit(v) => self.visit(v)?,
                 Piece::With(t, place) => self.with(t, place)?,
-                Piece::Seen { who, at, place } => self.place(who, *at, false, place)?,
-                Piece::Played(v) => self.video(v, "")?,
+                Piece::Seen { who, at, place } => self.place(who, *at, false, place).map(|()| true)?,
+                Piece::Played(v) => self.video(v, "").map(|()| true)?,
+            };
+            if !written {
+                self.later.push(piece);
             }
         }
+        self.visits = false;
         self.done()
+    }
+
+    /// Writes the rest: what has no known end and is not in the way of anything that has one and is still there.
+    pub(super) fn finish(&mut self) -> Done {
+        self.flush()?;
+        self.waiting = std::mem::take(&mut self.later);
+        for piece in &self.waiting {
+            if let Piece::Visit(v) = piece {
+                self.wrote.remove(&Key::Stay(v.at, &v.place.world).digest());
+            }
+        }
+        self.flush()?;
+        self.later.clear();
+        Ok(())
     }
 
     /// Between two things that are each whole: whether to go on, and the others' turn when they have waited long enough.
     fn turn(&mut self) -> Done {
         self.watch.goes_on()?;
-        if self.now.as_ref().is_some_and(|(_, since)| self.held + since.elapsed() >= HOLD) {
+        if self.due() {
             self.done()?;
+            if cuts(true) == Some(true) {
+                return Err(No::Stopped.into());
+            }
         }
         if self.now.is_none() {
+            self.look()?;
             // The writer's lock first: never half way on another writer's commit.
             let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
             self.now = Some((tx, Instant::now()));
+            // Nobody writes now. Who did since the look is not missed.
+            self.look()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the others have waited long enough.
+    fn due(&self) -> bool {
+        self.now.as_ref().is_some_and(|(_, since)| cuts(false).is_some() || self.held + since.elapsed() >= HOLD)
+    }
+
+    /// Who was with the account, unless nobody else wrote since it was read. (What this import writes itself is in the file, and stays.)
+    fn look(&mut self) -> Done {
+        if !self.visits {
+            return Ok(());
+        }
+        let others: i64 = self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?; // i18n: not shown (SQL)
+        if self.were.as_ref().is_none_or(|(as_of, _)| *as_of != others) {
+            self.were = Some((others, self.places()?));
         }
         Ok(())
     }
@@ -226,37 +283,49 @@ impl<'a> Keep<'a> {
         Ok(u)
     }
 
-    fn run(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Done {
-        // Also within one visit: half of it goes back when it is to end.
+    /// Also within one visit it is asked whether to go on: half of it goes back when it is to end.
+    fn step(&self) -> Done {
         self.statements.set(self.statements.get() + 1);
         if self.statements.get().is_multiple_of(256) {
             self.watch.goes_on()?;
         }
+        Ok(())
+    }
+
+    fn run(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Done {
+        self.step()?;
         self.conn.prepare_cached(sql)?.execute(args)?;
         Ok(())
     }
 
-    fn visit(&mut self, v: &Visit) -> Done {
+    /// Whether it is dealt with: not, when one with a known end is in its place.
+    fn visit(&mut self, v: &Visit) -> Result<bool, Halt> {
         if !self.wrote.insert(Key::Stay(v.at, &v.place.world).digest()) {
-            return Ok(());
+            return Ok(true);
         }
         let mut before = self.before(v)?;
         // Those of the file's own that lie in one another both stay.
         before.retain(|o| o.at == v.at || !self.brings.has(Key::Stay(o.at, &v.place.world)));
         if v.seconds.is_none() && before.iter().any(|o| o.seconds.is_some()) {
-            return Ok(());
+            return Ok(false);
         }
         let people = self.ends_known(v, &before)?;
         for o in &before {
             self.forget(o, v, &before)?;
+        }
+        // Its own time too, as when it was there before: something of a visit that is gone may lie in it.
+        if !before.iter().any(|o| o.at == v.at && o.instance == v.place.instance && o.seconds >= v.seconds) {
+            let called = before.iter().find(|o| o.at == v.at && v.place.called.is_empty()).map_or(&v.place.called, |o| &o.called).clone();
+            self.forget(&Old { at: v.at, seconds: v.seconds, instance: v.place.instance.clone(), called }, v, &before)?;
         }
         self.run(
             "INSERT INTO stays (start_at, world, source, seconds, name, instance) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (start_at, world, source) DO UPDATE SET seconds = excluded.seconds, name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END, instance = excluded.instance WHERE seconds <> excluded.seconds OR instance <> excluded.instance OR name <> CASE WHEN excluded.name = '' THEN name ELSE excluded.name END", // i18n: not shown (SQL)
             params![v.at, v.place.world, self.src, v.seconds.unwrap_or(-1), v.place.called, v.place.instance],
         )?;
         for t in people.iter() {
+            // (The friends' own times come with their feed, where there is one.)
             if self.there(t, &v.place)? {
-                if let Some(s) = t.seconds.filter(|s| *s >= MIN_SESSION_SECS) {
+                if let Some(s) = t.seconds.filter(|s| *s >= MIN_SESSION_SECS && !self.tool.keeps_friends()) {
                     let u = self.user(&t.who)?;
                     self.session(u, t.at, t.at + s)?;
                 }
@@ -267,7 +336,8 @@ impl<'a> Keep<'a> {
             self.session(me, v.at, v.at + s)?;
             self.observed(OWNER_KNOWN, v.at, v.at + s)?;
         }
-        v.videos.iter().try_for_each(|p| self.video(p, &v.place.called))
+        v.videos.iter().try_for_each(|p| self.video(p, &v.place.called))?;
+        Ok(true)
     }
 
     /// The same visit, as the tool brought it before.
@@ -280,33 +350,57 @@ impl<'a> Keep<'a> {
         Ok(rows.filter(|o| o.as_ref().map_or(true, same)).collect::<Result<_, _>>()?)
     }
 
-    /// The people of a visit that takes the place of others: who has no known end in it keeps the one that is known from before, as far as this visit
-    /// goes and until they came again.
+    /// The people of a visit whose end is known: who has no known end in it keeps the one that is known from before, as far as this visit goes and until they
+    /// came again.
     fn ends_known<'v>(&mut self, v: &'v Visit, before: &[Old]) -> Result<Cow<'v, [There]>, Halt> {
         let Some(end) = v.seconds.map(|s| v.at + s) else { return Ok(Cow::Borrowed(&v.people)) };
-        if before.iter().all(|o| o.seconds.is_none()) || v.people.iter().all(|t| t.seconds.is_some()) {
+        if v.people.iter().all(|t| t.seconds.is_some()) {
             return Ok(Cow::Borrowed(&v.people));
         }
-        let mut comings: HashMap<&str, Vec<i64>> = HashMap::new();
-        v.people.iter().for_each(|t| comings.entry(&t.who).or_default().push(t.at));
-        comings.values_mut().for_each(|c| c.sort_unstable());
+        // Everybody's comings, each once: whether the file knows its end, and which row it is.
+        let mut comings: HashMap<&str, BTreeMap<i64, (bool, usize)>> = HashMap::new();
+        for (i, t) in v.people.iter().enumerate() {
+            self.step()?;
+            comings.entry(&t.who).or_default().entry(t.at).or_insert((false, i)).0 |= t.seconds.is_some();
+        }
+        let mut whose: Vec<(&str, BTreeMap<i64, (bool, usize)>)> = comings.into_iter().filter(|(_, c)| c.values().any(|(known, _)| !known)).collect();
+        whose.sort_unstable_by_key(|w| w.0);
+        let from = before.iter().map(|o| o.at).min().map_or(v.at, |at| at.min(v.at));
+        let of_old = |o: &Old| Place { world: v.place.world.clone(), instance: o.instance.clone(), called: String::new() }.location();
+        let locations: HashSet<String> = before.iter().map(of_old).chain([v.place.location()]).collect();
         let mut people = v.people.clone();
-        for (i, t) in v.people.iter().enumerate().filter(|(_, t)| t.seconds.is_none()) {
-            let comings = &comings[t.who.as_str()];
-            let until = comings.get(comings.partition_point(|at| *at <= t.at)).map_or(end, |next| end.min(*next));
-            let user = self.user(&t.who)?;
-            for o in before {
-                let known: Vec<(i64, i64)> = {
-                    let mut q = self.conn.prepare_cached("SELECT start_at, seconds FROM met m WHERE user_idx = ?1 AND source = ?2 AND start_at BETWEEN ?3 AND ?4 AND EXISTS (SELECT 1 FROM places p WHERE p.user_idx = m.user_idx AND p.at = m.start_at AND p.together = 1 AND p.source = m.source AND p.location = ?5) ORDER BY start_at")?; // i18n: not shown (SQL)
-                    let location = Place { world: v.place.world.clone(), instance: o.instance.clone(), called: String::new() }.location();
-                    let rows = q.query_map(params![user, self.src, o.at, o.at + o.seconds.unwrap_or(0), location], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                    rows.collect::<Result<_, _>>()?
-                };
-                for (at, secs) in known.into_iter().filter(|(at, secs)| *at < until && at + secs > t.at) {
-                    let from = at.max(t.at);
-                    let there = There { at: from, seconds: Some((at + secs).min(until) - from), ..t.clone() };
+        for (who, comings) in whose {
+            let user = self.user(who)?;
+            // The times known, those that lie in one another as one.
+            let mut known = Vec::new();
+            {
+                let mut q = self.conn.prepare_cached("SELECT m.start_at, m.start_at + m.seconds, p.location FROM met m JOIN places p ON p.user_idx = m.user_idx AND p.at = m.start_at AND p.together = 1 AND p.source = m.source WHERE m.user_idx = ?1 AND m.source = ?2 AND m.start_at BETWEEN ?3 AND ?4 AND m.seconds > 0 LIMIT ?5")?; // i18n: not shown (SQL)
+                let mut rows = q.query(params![user, self.src, from, end, MOST_PEOPLE as i64])?;
+                while let Some(r) = rows.next()? {
+                    self.step()?;
+                    if locations.contains(&r.get::<_, String>(2)?) {
+                        known.push(Interval::new(r.get(0)?, r.get(1)?));
+                    }
+                }
+            }
+            let known = ph::merge_intervals(known, -1);
+            let mut next = comings.keys().skip(1);
+            for (&at, &(_, i)) in &comings {
+                let until = next.next().map_or(end, |next| end.min(*next));
+                if comings[&at].0 {
+                    continue;
+                }
+                let first = known.partition_point(|k| k.end <= at);
+                for k in known[first..].iter().take_while(|k| k.start < until) {
+                    self.step()?;
+                    let from = k.start.max(at);
+                    let there = There { at: from, seconds: Some(k.end.min(until) - from), ..v.people[i].clone() };
                     self.brings.there(&there, &v.place);
-                    if from == t.at { people[i] = there } else { people.push(there) }
+                    if from == at {
+                        people[i] = there;
+                    } else if people.len() < 2 * MOST_PEOPLE {
+                        people.push(there);
+                    }
                 }
             }
         }
@@ -334,17 +428,15 @@ impl<'a> Keep<'a> {
         let world = &v.place.world;
         // Times are cut off to the second, each by itself.
         let end = o.at + o.seconds.unwrap_or(0) + 1;
-        let near = self.near(o, end, v, before)?;
-        let is_of = |n: &Near, at: i64| n.at <= at && (at < n.end || (n.at > o.at && at <= n.end + 1));
         let location = Place { world: world.clone(), instance: o.instance.clone(), called: String::new() }.location();
-        let there = self.were.as_ref().and_then(|w| w.get(&location)).map(|w| {
+        let there = self.were.as_ref().and_then(|w| w.1.get(&location)).map(|w| {
             let (from, to) = (w.partition_point(|(at, _)| *at < o.at), w.partition_point(|(at, _)| *at <= end));
             w[from..to].to_vec()
         });
+        // What the file does not bring: mostly nothing, and then nobody has to look what else is near.
+        let mut gone = Vec::new();
         for (at, u) in there.unwrap_or_default() {
-            if near.iter().any(|n| n.same && is_of(n, at)) {
-                continue;
-            }
+            self.step()?;
             let who = match self.ids.get(&u) {
                 Some(who) => who.clone(),
                 None => {
@@ -353,7 +445,31 @@ impl<'a> Keep<'a> {
                     who
                 }
             };
-            if !self.brings.has(Key::Place(&who, at, true, &location)) {
+            let place = self.brings.has(Key::Place(&who, at, true, &location));
+            let met = self.brings.has(Key::Met(&who, at));
+            let session = self.tool.keeps_friends() || self.brings.has(Key::Session(&who, at));
+            if !(place && met && session) {
+                gone.push((at, u, place, met, session));
+            }
+        }
+        // A video has its world's name only, which another world may have too.
+        let videos: Vec<(i64, String)> = {
+            let mut q = self.conn.prepare_cached("SELECT at, url FROM watched WHERE at BETWEEN ?1 AND ?2 AND source = ?3 AND world = ?4")?; // i18n: not shown (SQL)
+            let rows = q.query_map(params![o.at, end, self.src, o.called], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            rows.filter(|r| r.as_ref().map_or(true, |(at, url)| !self.brings.has(Key::Video(*at, url)))).collect::<Result<_, _>>()?
+        };
+        let me = self.user(self.account)?;
+        let own = !self.tool.keeps_friends() && !self.brings.has(Key::Session(self.account, o.at)) && {
+            let mut q = self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM sessions WHERE user_idx = ?1 AND source = ?2 AND start_at = ?3) OR EXISTS(SELECT 1 FROM observed WHERE source = ?2 AND kind = ?4 AND start_at = ?3)")?; // i18n: not shown (SQL)
+            q.query_row(params![me, self.src, o.at, OWNER_KNOWN], |r| r.get(0))?
+        };
+        let near = if gone.is_empty() && videos.is_empty() && !own { Vec::new() } else { self.near(o, end, v, before)? };
+        let is_of = |n: &Near, at: i64| n.at <= at && (at < n.end || (n.at > o.at && at <= n.end + 1));
+        for (at, u, place, met, session) in gone {
+            if near.iter().any(|n| n.same && is_of(n, at)) {
+                continue;
+            }
+            if !place {
                 self.run("DELETE FROM places WHERE user_idx = ?1 AND at = ?2 AND together = 1 AND location = ?3 AND source = ?4", params![u, at, location, self.src])?; // i18n: not shown (SQL)
             }
             // A meeting does not say where: one at the same second somewhere else is not this visit's.
@@ -361,26 +477,19 @@ impl<'a> Keep<'a> {
             if elsewhere {
                 continue;
             }
-            if !self.brings.has(Key::Met(&who, at)) {
+            if !met {
                 self.run("DELETE FROM met WHERE user_idx = ?1 AND start_at = ?2 AND source = ?3", params![u, at, self.src])?; // i18n: not shown (SQL)
             }
-            if !self.tool.keeps_friends() && !self.brings.has(Key::Session(&who, at)) {
+            if !session {
                 self.no_session(u, at)?;
             }
         }
-        // A video has its world's name only, which another world may have too.
-        let videos: Vec<(i64, String)> = {
-            let mut q = self.conn.prepare_cached("SELECT at, url FROM watched WHERE at BETWEEN ?1 AND ?2 AND source = ?3 AND world = ?4")?; // i18n: not shown (SQL)
-            let rows = q.query_map(params![o.at, end, self.src, o.called], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<Result<_, _>>()?
-        };
         for (at, url) in videos {
-            if !self.brings.has(Key::Video(at, &url)) && !near.iter().any(|n| n.called == o.called && is_of(n, at)) {
+            if !near.iter().any(|n| n.called == o.called && is_of(n, at)) {
                 self.run("DELETE FROM watched WHERE at = ?1 AND url = ?2 AND source = ?3", params![at, url, self.src])?; // i18n: not shown (SQL)
             }
         }
-        if !self.tool.keeps_friends() && !self.brings.has(Key::Session(self.account, o.at)) && !near.iter().any(|n| n.at == o.at) {
-            let me = self.user(self.account)?;
+        if own && !near.iter().any(|n| n.at == o.at) {
             self.no_session(me, o.at)?;
             self.run("DELETE FROM observed WHERE source = ?1 AND kind = ?2 AND start_at = ?3", params![self.src, OWNER_KNOWN, o.at])?; // i18n: not shown (SQL)
         }
@@ -405,8 +514,8 @@ impl<'a> Keep<'a> {
         Ok(true)
     }
 
-    /// Time with somebody of a tool that writes no visit with it: what it brought before of the same time goes.
-    fn with(&mut self, t: &There, place: &Place) -> Done {
+    /// Time with somebody of a tool that writes no visit with it: what it brought before of the same time goes. Whether it is dealt with, as [`Keep::visit`].
+    fn with(&mut self, t: &There, place: &Place) -> Result<bool, Halt> {
         let u = self.user(&t.who)?;
         let mut before: Vec<(i64, i64)> = {
             let mut q = self.conn.prepare_cached("SELECT start_at, seconds FROM met WHERE user_idx = ?1 AND start_at BETWEEN ?2 AND ?3 AND source = ?4")?; // i18n: not shown (SQL)
@@ -415,7 +524,7 @@ impl<'a> Keep<'a> {
         };
         before.retain(|(at, s)| meet(t.at, t.seconds, *at, Some(*s)) && (*at == t.at || !self.brings.has(Key::Met(&t.who, *at))));
         if t.seconds.is_none() && !before.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         for (at, _) in before {
             if !self.brings.has(Key::Met(&t.who, at)) {
@@ -425,7 +534,7 @@ impl<'a> Keep<'a> {
                 self.run("DELETE FROM places WHERE user_idx = ?1 AND at = ?2 AND together = 1 AND source = ?3", params![u, at, self.src])?; // i18n: not shown (SQL)
             }
         }
-        self.there(t, place).map(drop)
+        self.there(t, place).map(|_| true)
     }
 
     fn place(&mut self, who: &str, at: i64, together: bool, place: &Place) -> Done {
@@ -466,34 +575,51 @@ impl<'a> Keep<'a> {
         self.turn()?;
         self.ran(WATCHED, &p.uptime)?;
         self.ran(OWNER_KNOWN, &p.owner_observed)?;
-        let me = self.user(self.account)?;
-        self.online(me, &p.owner_sessions, &[])?;
+        self.whole(self.account, |keep, me| keep.online(me, &p.owner_sessions, &[]).map(|_| ()))?;
         for person in &p.people {
-            self.turn()?;
-            let u = self.user(&person.user_id)?;
-            self.online(u, &person.online, &person.unknown)?;
-            // Silence of its own is corrected where this file has something to say. (All of these are in order and apart from one another.)
-            let ran = |at: i64| p.uptime[..p.uptime.partition_point(|t| t.start <= at)].last().is_some_and(|t| at <= t.end);
-            let old = self.stretches("SELECT start_at, end_at FROM unknown WHERE user_idx = ?1 AND source = ?2", u)?; // i18n: not shown (SQL)
-            for o in old.iter().filter(|o| ran(o.start) && person.unknown.binary_search_by_key(&o.start, |n| n.start).is_err()) {
-                self.turn()?;
-                self.run("DELETE FROM unknown WHERE user_idx = ?1 AND source = ?2 AND start_at = ?3", params![u, self.src, o.start])?; // i18n: not shown (SQL)
-            }
-            // Nor does it take the place of what is known.
-            let known = self.stretches("SELECT start_at, end_at FROM sessions WHERE user_idx = ?1 AND source = ?2 ORDER BY start_at", u)?; // i18n: not shown (SQL)
-            let in_known = |at: i64| known[..known.partition_point(|k| k.start <= at)].last().is_some_and(|k| at < k.end);
-            for n in person.unknown.iter().filter(|n| !in_known(n.start)) {
-                self.turn()?;
-                self.run("INSERT INTO unknown (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = excluded.end_at WHERE end_at <> excluded.end_at", params![u, self.src, n.start, n.end])?; // i18n: not shown (SQL)
-            }
-            if let Some(first) = person.first_seen {
-                let old = self.stretches("SELECT start_at, end_at FROM members WHERE user_idx = ?1 AND source = ?2", u)?; // i18n: not shown (SQL)
-                let first = old.iter().map(|o| o.start).min().map_or(first, |o| o.min(first));
-                self.run("DELETE FROM members WHERE user_idx = ?1 AND source = ?2 AND start_at <> ?3", params![u, self.src, first])?; // i18n: not shown (SQL)
-                self.run("INSERT OR IGNORE INTO members (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![u, self.src, first, OPEN])?; // i18n: not shown (SQL)
-            }
+            self.whole(&person.user_id, |keep, u| keep.person(u, person, &p.uptime))?;
         }
         self.done()
+    }
+
+    /// Does one person's `work` until nothing of it is left. Each time it looks at what is there by then, and writes only what is not as it is to be.
+    fn whole(&mut self, who: &str, work: impl Fn(&mut Self, i64) -> Done) -> Done {
+        loop {
+            self.turn()?;
+            let u = self.user(who)?;
+            match work(self, u) {
+                Err(Halt::Due) => {}
+                done => return done,
+            }
+        }
+    }
+
+    /// One statement of somebody's times; then it may be the others' turn.
+    fn write(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Done {
+        self.run(sql, args)?;
+        if self.due() { Err(Halt::Due) } else { Ok(()) }
+    }
+
+    fn person(&mut self, u: i64, person: &ph::PersonDerived, uptime: &[Interval]) -> Done {
+        // Silence does not take the place of what is known.
+        let known = self.online(u, &person.online, &person.unknown)?;
+        let in_known = |at: i64| known[..known.partition_point(|k| k.start <= at)].last().is_some_and(|k| at < k.end);
+        let old = self.stretches("SELECT start_at, end_at FROM unknown WHERE user_idx = ?1 AND source = ?2 ORDER BY start_at", u)?; // i18n: not shown (SQL)
+        for n in person.unknown.iter().filter(|n| !in_known(n.start) && !there(&old, n)) {
+            self.write("INSERT INTO unknown (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = excluded.end_at", params![u, self.src, n.start, n.end])?; // i18n: not shown (SQL)
+        }
+        // That of its own is corrected where this file has something to say. (All of these are in order and apart from one another.)
+        let ran = |at: i64| uptime[..uptime.partition_point(|t| t.start <= at)].last().is_some_and(|t| at <= t.end);
+        for o in old.iter().filter(|o| ran(o.start) && person.unknown.binary_search_by_key(&o.start, |n| n.start).is_err()) {
+            self.write("DELETE FROM unknown WHERE user_idx = ?1 AND source = ?2 AND start_at = ?3", params![u, self.src, o.start])?; // i18n: not shown (SQL)
+        }
+        if let Some(first) = person.first_seen {
+            let old = self.stretches("SELECT start_at, end_at FROM members WHERE user_idx = ?1 AND source = ?2", u)?; // i18n: not shown (SQL)
+            let first = old.iter().map(|o| o.start).min().map_or(first, |o| o.min(first));
+            self.run("DELETE FROM members WHERE user_idx = ?1 AND source = ?2 AND start_at <> ?3", params![u, self.src, first])?; // i18n: not shown (SQL)
+            self.run("INSERT OR IGNORE INTO members (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", params![u, self.src, first, OPEN])?; // i18n: not shown (SQL)
+        }
+        Ok(())
     }
 
     fn stretches(&self, sql: &str, subject: i64) -> Result<Vec<Interval>, Halt> {
@@ -518,33 +644,47 @@ impl<'a> Keep<'a> {
         Ok(())
     }
 
-    /// Somebody's times online: each takes the place of what the tool brought before of the same time. One whose end was not seen (what comes after it
-    /// is not known) does not take that of a longer one.
-    fn online(&mut self, user: i64, new: &[Interval], unknown: &[Interval]) -> Done {
+    /// Somebody's times online, put in order as [`plan`] says. Gives those there are then.
+    fn online(&mut self, user: i64, new: &[Interval], unknown: &[Interval]) -> Result<Vec<Interval>, Halt> {
         let old = self.stretches("SELECT start_at, end_at FROM sessions WHERE user_idx = ?1 AND source = ?2 ORDER BY start_at", user)?; // i18n: not shown (SQL)
-        // The last end of all up to each, to look back no further than one reaches.
-        let ends: Vec<i64> = old
-            .iter()
-            .scan(i64::MIN, |last, o| {
-                *last = o.end.max(*last);
-                Some(*last)
-            })
-            .collect();
-        let starts: HashSet<i64> = new.iter().map(|n| n.start).collect();
-        for n in new {
-            self.turn()?;
-            let to = old.partition_point(|o| o.start < n.end);
-            let same = (0..to).rev().take_while(|&i| ends[i] > n.start || old[i].start >= n.start).map(|i| old[i]);
-            let same: Vec<Interval> = same.filter(|o| o.start == n.start || (o.end > n.start && !starts.contains(&o.start))).collect();
-            let open = unknown.binary_search_by_key(&n.end, |u| u.start).is_ok();
-            if open && same.iter().any(|o| o.end > n.end) {
-                continue;
-            }
-            for o in same.iter().filter(|o| o.start != n.start) {
-                self.no_session(user, o.start)?;
-            }
-            self.session(user, n.start, n.end)?;
+        let all = plan(&old, new, unknown);
+        for a in all.iter().filter(|a| !there(&old, a)) {
+            self.write("INSERT INTO sessions (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = excluded.end_at", params![user, self.src, a.start, a.end])?; // i18n: not shown (SQL)
         }
-        Ok(())
+        for o in old.iter().filter(|o| all.binary_search_by_key(&o.start, |a| a.start).is_err()) {
+            self.write("DELETE FROM sessions WHERE user_idx = ?1 AND source = ?2 AND start_at = ?3", params![user, self.src, o.start])?; // i18n: not shown (SQL)
+        }
+        Ok(all)
     }
+}
+
+/// Whether `i` is one of these, which are in order.
+fn there(all: &[Interval], i: &Interval) -> bool {
+    all.binary_search_by_key(&i.start, |o| o.start).is_ok_and(|k| all[k].end == i.end)
+}
+
+/// Somebody's times online when a file is in, of those there were (`old`) and the file's (`new`, apart from one another), both in order. Each of the file's
+/// takes the place of what was there of the same time. One whose end was not seen (what comes after it is not known) does not take that of one that ends
+/// later and that nothing else takes away: first those with an end, then of the others the last end first. What comes out, put in again as `old`, or with
+/// some of `old` still beside it, comes out the same.
+fn plan(old: &[Interval], new: &[Interval], unknown: &[Interval]) -> Vec<Interval> {
+    let open = |n: &Interval| unknown.binary_search_by_key(&n.end, |u| u.start).is_ok();
+    let mut stays: BTreeMap<i64, i64> = old.iter().map(|o| (o.start, o.end)).collect();
+    let mut all: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut order: Vec<&Interval> = new.iter().collect();
+    order.sort_by_key(|n| (open(n), std::cmp::Reverse(n.end)));
+    // Of the old ones a few may lie in one another, of two computers: none reaches further than the longest.
+    let longest = old.iter().map(|o| o.end - o.start).max().unwrap_or(0);
+    for n in order {
+        let same: Vec<(i64, i64)> = stays.range(n.start - longest..n.end.max(n.start + 1)).map(|(s, e)| (*s, *e)).filter(|(s, e)| *s == n.start || *e > n.start).collect();
+        if open(n) && same.iter().any(|(_, end)| *end > n.end) {
+            continue;
+        }
+        for (start, _) in same {
+            stays.remove(&start);
+        }
+        all.insert(n.start, n.end);
+    }
+    stays.append(&mut all);
+    stays.into_iter().map(|(start, end)| Interval::new(start, end)).collect()
 }

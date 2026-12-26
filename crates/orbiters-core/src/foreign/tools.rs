@@ -10,14 +10,18 @@ use crate::presence_history::{self as ph, Interval, PresenceEvent};
 use crate::vrchat_accounts as va;
 use rusqlite::types::ValueRef;
 use rusqlite::Row;
+use std::cell::RefCell;
 use std::collections::HashMap;
+
+/// Who came to a place and was not seen leaving yet: by the place, then who, from when and by what name.
+type Came = HashMap<String, HashMap<String, (i64, String)>>;
 
 /// How many entries are taken from one file, and how much text in them.
 const MOST_ROWS: u64 = 3_000_000;
 const MOST_TEXT: u64 = 256 << 20;
 /// How many comings one visit may have: they are held at once.
 /// They are written at once too, while others who write into the history wait. The same goes for its videos.
-const MOST_PEOPLE: usize = 20_000;
+pub(super) const MOST_PEOPLE: usize = 20_000;
 /// What a clock that was wrong may be ahead of this one.
 const AHEAD: i64 = 5 * 60_000;
 /// VRChat's first day (2014-01-16), before which nothing was recorded.
@@ -187,15 +191,40 @@ fn key(r: &Row, i: usize) -> Option<i64> {
     }
 }
 
-/// The rows of one table, by the visit they belong to, one after the other.
-struct Belonging<'s, T> {
-    rows: rusqlite::Rows<'s>,
-    next: Option<(Option<i64>, T)>,
-    row: fn(&Row) -> Option<T>,
+/// Whose visits the people in them say they are: told from every row that has an id, whatever else of it or of its visit can be read. One where people are
+/// known and the account is not among them is another account's.
+#[derive(Default)]
+struct Whose {
+    /// The visit under way, and whether the account is in it. (Rows of one visit come one after the other.)
+    of: Option<(Option<i64>, bool)>,
+    others: u64,
 }
 
-impl<'s, T> Belonging<'s, T> {
-    fn new(rows: rusqlite::Rows<'s>, row: fn(&Row) -> Option<T>) -> Result<Self, No> {
+impl Whose {
+    fn saw(&mut self, visit: Option<i64>, me: bool) {
+        match &mut self.of {
+            Some((of, here)) if *of == visit => *here |= me,
+            _ => {
+                self.ended();
+                self.of = Some((visit, me));
+            }
+        }
+    }
+
+    fn ended(&mut self) {
+        self.others += u64::from(self.of.take().is_some_and(|(_, here)| !here));
+    }
+}
+
+/// The rows of one table, by the visit they belong to, one after the other.
+struct Belonging<'s, T, F> {
+    rows: rusqlite::Rows<'s>,
+    next: Option<(Option<i64>, T)>,
+    row: F,
+}
+
+impl<'s, T, F: FnMut(&Row) -> Option<T>> Belonging<'s, T, F> {
+    fn new(rows: rusqlite::Rows<'s>, row: F) -> Result<Self, No> {
         let mut b = Belonging { rows, next: None, row };
         b.go_on()?;
         Ok(b)
@@ -224,6 +253,21 @@ impl<'s, T> Belonging<'s, T> {
         self.go_on()?;
         Ok(row.map(|r| r.1))
     }
+}
+
+/// Puts it into the visit under way when it was there: no longer than the visit. Else it is given back.
+fn put(visit: &mut Option<Visit>, place: &Place, t: There) -> Result<Option<There>, No> {
+    let Some((v, end)) = visit.as_mut().and_then(|v| v.seconds.map(|s| v.at + s).map(|end| (v, end))) else { return Ok(Some(t)) };
+    let left = t.seconds.map_or(t.at, |s| t.at + s);
+    if (&v.place.world, &v.place.instance) != (&place.world, &place.instance) || t.at > end || left < v.at {
+        return Ok(Some(t));
+    }
+    if v.people.len() >= MOST_PEOPLE {
+        return Err(No::TooMuch);
+    }
+    let at = t.at.max(v.at);
+    v.people.push(There { at, seconds: t.seconds.map(|_| left.min(end) - at), ..t });
+    Ok(None)
 }
 
 /// A row of somebody in a visit.
@@ -306,8 +350,9 @@ impl Read<'_, '_> {
         }
     }
 
-    /// Someone with the account from `from`, `ms` long when that is known.
-    fn together(&mut self, place: Place, who: &str, called: &str, from: i64, ms: Option<i64>, sure: bool) -> Result<(), No> {
+    /// Someone with the account from `from`, `ms` long when that is known: in the visit under way, or by itself.
+    #[allow(clippy::too_many_arguments)]
+    fn together(&mut self, visit: &mut Option<Visit>, place: Place, who: &str, called: &str, from: i64, ms: Option<i64>, sure: bool) -> Result<(), No> {
         if !self.time(from) || !self.person(who, called) {
             return Ok(());
         }
@@ -318,7 +363,10 @@ impl Read<'_, '_> {
             self.feed.met.push((there.who.clone(), i));
             self.feed.own.push(i);
         }
-        (self.take)(sure, Piece::With(there, place))
+        match put(visit, &place, there)? {
+            Some(there) => (self.take)(sure, Piece::With(there, place)),
+            None => Ok(()),
+        }
     }
 
     /// A visit of the file, with who was in it: gives the account's part of it.
@@ -334,9 +382,7 @@ impl Read<'_, '_> {
         let own: Vec<(i64, Option<i64>)> = raw.people.iter().zip(&placed.people).filter(|(r, p)| r.who == self.account && self.time(p.0)).map(|(_, p)| *p).collect();
         let known = !raw.sometime.is_empty() || raw.people.iter().any(|p| !p.who.is_empty());
         if own.is_empty() && known {
-            // Theirs, at a time that cannot be read: left out, and it does not make the file another's.
-            let here = raw.sometime.iter().chain(raw.people.iter().map(|p| &p.who)).any(|who| who == self.account);
-            self.tally.others += u64::from(!here);
+            // Another's, or theirs at a time that cannot be read.
             return Ok(());
         }
         self.tally.nameless += raw.people.iter().filter(|p| p.who.is_empty() && !p.called.is_empty()).count() as u64;
@@ -377,8 +423,17 @@ impl Read<'_, '_> {
         let db = self.db;
         let ask = |sql: &str| db.db.prepare(sql).map_err(|_| No::Unknown);
         let (mut a, mut b, mut c) = (ask(visits)?, ask(people)?, ask(videos.unwrap_or("SELECT 0 WHERE 0"))?); // i18n: not shown (SQL)
-        let mut people = Belonging::new(b.query([])?, person)?;
-        let mut videos = Belonging::new(c.query([])?, |r| {
+        let whose = RefCell::new(Whose::default());
+        let account = self.account;
+        let mut people = Belonging::new(b.query([])?, |r: &Row| {
+            let p = person(r);
+            match &p {
+                Some(Someone::Came(RawPerson { who, .. }) | Someone::Sometime(who)) if !who.is_empty() => whose.borrow_mut().saw(key(r, 0), who == account),
+                _ => {}
+            }
+            p
+        })?;
+        let mut videos = Belonging::new(c.query([])?, |r: &Row| {
             let url = text(r, 2).trim().to_string();
             Some(RawVideo { at: Time::of(&text(r, 1))?, title: name(&text(r, 3)), url: Some(url).filter(|u| address(u))? })
         })?;
@@ -422,6 +477,14 @@ impl Read<'_, '_> {
             }
             self.visit(raw)?;
         }
+        // Those of visits that are not there say whose the file is too.
+        while people.next.is_some() {
+            self.counts(0)?;
+            people.go_on()?;
+        }
+        let mut whose = whose.borrow_mut();
+        whose.ended();
+        self.tally.others += whose.others;
         Ok(())
     }
 
@@ -468,45 +531,56 @@ impl Read<'_, '_> {
         // The game log does not say whose it is: with one account in the file it is that one's.
         let sure = owners.len() == 1;
         self.tally.others += owners.len() as u64 - 1;
+        // Everybody's times come with the visit they were in, so that the one takes the place of an earlier import's with the other; of a visit that is not in
+        // the file, or whose end is not, by themselves.
+        let mut log = Vec::new();
         if self.db.has("gamelog_location", &["created_at", "location", "world_name", "time"]) {
-            let sql = format!("SELECT created_at, location, world_name, time FROM gamelog_location WHERE {} ORDER BY rowid", once(self.db, "gamelog_location", "id")); // i18n: not shown (SQL)
-            self.each(&sql, &[], |s, r| {
-                let (Some(at), Some(place)) = (parse(&text(r, 0)).filter(|at| s.time(*at)), Place::of(&text(r, 1), &text(r, 2))) else { return Ok(()) };
-                let seconds = number(r, 3).filter(|ms| (1..=TOO_LONG).contains(ms) && s.time(at + ms)).map(|ms| ms / 1000);
-                let at = at.div_euclid(1000);
-                if let (Some(secs), true) = (seconds, sure) {
-                    s.feed.own.push(Interval::new(at, at + secs));
-                }
-                (s.take)(sure, Piece::Visit(Visit { at, seconds, place, people: Vec::new(), videos: Vec::new() }))
-            })?;
+            log.push(format!("SELECT created_at AS at, 1 AS kind, rowid AS n, '' AS type, '' AS who, world_name AS called, location, time FROM gamelog_location WHERE {}", once(self.db, "gamelog_location", "id"))); // i18n: not shown (SQL)
         }
         if self.db.has("gamelog_join_leave", &["created_at", "type", "display_name", "location", "user_id", "time"]) {
+            // At one moment first who left, then the next visit, then who came to it.
+            log.push(format!("SELECT created_at AS at, CASE type WHEN 'OnPlayerLeft' THEN 0 ELSE 2 END AS kind, rowid AS n, type, user_id AS who, display_name AS called, location, time FROM gamelog_join_leave WHERE {}", once(self.db, "gamelog_join_leave", "id"))); // i18n: not shown (SQL)
+        }
+        let mut visit: Option<Visit> = None;
+        if !log.is_empty() {
             // Who left says how long they were there; who came and was never seen leaving was there at that moment.
-            let mut there: HashMap<(String, String), (i64, String)> = HashMap::new();
-            let sql = format!("SELECT created_at, type, user_id, display_name, location, time FROM gamelog_join_leave WHERE {} ORDER BY created_at, rowid", once(self.db, "gamelog_join_leave", "id")); // i18n: not shown (SQL)
-            self.each(&sql, &[], |s, r| {
-                let (Some(at), Some(place)) = (parse(&text(r, 0)), Place::of(&text(r, 4), "")) else { return Ok(()) };
-                let (who, called) = (text(r, 2), text(r, 3));
+            let mut there = Came::new();
+            self.each(&format!("{} ORDER BY at, kind, n", log.join(" UNION ALL ")), &[], |s, r| { // i18n: not shown (SQL)
+                let (who, called) = (text(r, 4), text(r, 5));
+                if number(r, 1) == Some(1) {
+                    let (Some(at), Some(place)) = (parse(&text(r, 0)).filter(|at| s.time(*at)), Place::of(&text(r, 6), &called)) else { return Ok(()) };
+                    s.over(&mut there, &mut visit, sure)?;
+                    let seconds = number(r, 7).filter(|ms| (1..=TOO_LONG).contains(ms) && s.time(at + ms)).map(|ms| ms / 1000);
+                    let at = at.div_euclid(1000);
+                    if let (Some(secs), true) = (seconds, sure) {
+                        s.feed.own.push(Interval::new(at, at + secs));
+                    }
+                    visit = Some(Visit { at, seconds, place, people: Vec::new(), videos: Vec::new() });
+                    return Ok(());
+                }
+                let (Some(at), Some(place)) = (parse(&text(r, 0)), Place::of(&text(r, 6), "")) else { return Ok(()) };
                 s.counts(who.len() + called.len())?;
-                let here = (who.clone(), place.location());
-                match text(r, 1).as_str() {
+                let here = place.location();
+                match text(r, 3).as_str() {
                     "OnPlayerJoined" => { // i18n: not shown (the tool's own value)
                         if !va::is_user_id(&who) {
                             s.person(&who, &called);
-                        } else if there.len() < MOST_PEOPLE {
-                            if let Some((from, called)) = there.insert(here, (at, called)) {
-                                s.together(place, &who, &called, from, None, sure)?;
-                            }
-                        } else {
+                            return Ok(());
+                        }
+                        let here = there.entry(here).or_default();
+                        if here.len() >= MOST_PEOPLE {
                             return Err(No::TooMuch);
+                        }
+                        if let Some((from, called)) = here.insert(who.clone(), (at, called)) {
+                            s.together(&mut visit, place, &who, &called, from, None, sure)?;
                         }
                     }
                     "OnPlayerLeft" if va::is_user_id(&who) => { // i18n: not shown (the tool's own value)
-                        let ms = number(r, 5).filter(|ms| (1..=TOO_LONG).contains(ms));
-                        let came = there.remove(&here).map(|c| c.0);
+                        let ms = number(r, 7).filter(|ms| (1..=TOO_LONG).contains(ms));
+                        let came = there.get_mut(&here).and_then(|h| h.remove(&who)).map(|c| c.0);
                         match (ms, came) {
-                            (Some(ms), _) => s.together(place, &who, &called, at - ms, Some(ms), sure)?,
-                            (None, Some(from)) => s.together(place, &who, &called, from, Some(at - from), sure)?,
+                            (Some(ms), _) => s.together(&mut visit, place, &who, &called, at - ms, Some(ms), sure)?,
+                            (None, Some(from)) => s.together(&mut visit, place, &who, &called, from, Some(at - from), sure)?,
                             (None, None) => {}
                         }
                     }
@@ -514,18 +588,35 @@ impl Read<'_, '_> {
                 }
                 Ok(())
             })?;
-            let mut left: Vec<_> = there.into_iter().collect();
-            left.sort();
-            for ((who, location), (from, called)) in left {
-                self.counts(0)?;
-                if let Some(place) = Place::of(&location, "") {
-                    self.together(place, &who, &called, from, None, sure)?;
-                }
+            self.over(&mut there, &mut visit, sure)?;
+            let mut left: Vec<String> = there.keys().cloned().collect();
+            left.sort_unstable();
+            for location in left {
+                self.still_there(&mut there, &location, &mut None, sure)?;
             }
         }
         if !sure {
             // Whose these times are is not known.
             (self.feed.met, self.feed.own) = Default::default();
+        }
+        Ok(())
+    }
+
+    /// The visit under way is over: who came to it and was not seen leaving was there at that moment.
+    fn over(&mut self, there: &mut Came, visit: &mut Option<Visit>, sure: bool) -> Result<(), No> {
+        let Some(at) = visit.as_ref().map(|v| v.place.location()) else { return Ok(()) };
+        self.still_there(there, &at, visit, sure)?;
+        visit.take().map_or(Ok(()), |v| (self.take)(sure, Piece::Visit(v)))
+    }
+
+    fn still_there(&mut self, there: &mut Came, at: &str, visit: &mut Option<Visit>, sure: bool) -> Result<(), No> {
+        let mut left: Vec<_> = there.remove(at).into_iter().flatten().collect();
+        left.sort();
+        for (who, (from, called)) in left {
+            self.counts(0)?;
+            if let Some(place) = Place::of(at, "") {
+                self.together(visit, place, &who, &called, from, None, sure)?;
+            }
         }
         Ok(())
     }
@@ -568,7 +659,7 @@ impl Read<'_, '_> {
             let ms = to.and_then(|to| to.checked_sub(from)).filter(|ms| *ms >= 0);
             let location = Some(text(r, 5)).filter(|l| !l.is_empty()).unwrap_or_else(|| text(r, 6));
             let place = Place::of(&location, &text(r, 7)).unwrap_or_default();
-            s.together(place, &text(r, 3), &text(r, 4), from, ms, true)
+            s.together(&mut None, place, &text(r, 3), &text(r, 4), from, ms, true)
         })
     }
 
@@ -606,7 +697,13 @@ impl Read<'_, '_> {
             if !matches!(kind, Some(0 | 1 | 13)) {
                 return Ok(());
             }
-            let Some(at) = Time::of(&text(r, 1)).map(|t| s.wall.placed(t)).filter(|at| s.time(*at)) else { return Ok(()) };
+            let Some(at) = Time::of(&text(r, 1)).map(|t| s.wall.placed(t)).filter(|at| s.time(*at)) else {
+                // They went somewhere, and when is not known: what comes after it was not in the visit before.
+                return match if kind == Some(0) { there.take() } else { None } {
+                    Some(before) => (s.take)(false, Piece::Visit(before)),
+                    None => Ok(()),
+                };
+            };
             match kind {
                 Some(0) => {
                     if let Some(before) = there.take() {
@@ -693,9 +790,19 @@ impl Read<'_, '_> {
     /// VRChat Albums keeps the lines of VRChat's log: worlds entered, people come and gone. Who came and went belongs to the world entered last.
     fn albums(&mut self) -> Result<(), No> {
         let mut visit: Option<Raw> = None;
+        // Which stretch between two worlds it is, for whose they are: also before the first and after one that is not known.
+        let (mut stretch, mut whose) = (0, Whose::default());
+        // When the account itself came last.
+        let mut came: Option<i64> = None;
         // Who is there, by id or by name, and their place among the visit's people.
         let mut there: HashMap<String, usize> = HashMap::new();
         let once = |t: &str| once(self.db, t, "id");
+        // Whether some world was entered at a time that is none.
+        let mut unplaced = false;
+        self.each(&format!("SELECT joinDateTime FROM VRChatWorldJoinLogModels WHERE {}", once("VRChatWorldJoinLogModels")), &[], |s, r| { // i18n: not shown (SQL)
+            unplaced |= written(&text(r, 0)).is_none_or(|(at, _)| !s.time(at));
+            Ok(())
+        })?;
         let sql = format!(
             "SELECT joinDateTime AS at, 0 AS kind, worldId, worldInstanceId, worldName FROM VRChatWorldJoinLogModels WHERE {} \
             UNION ALL SELECT joinDateTime, 1, playerId, '', playerName FROM VRChatPlayerJoinLogModels WHERE {} \
@@ -709,18 +816,31 @@ impl Read<'_, '_> {
                 s.tally.others += u64::from(number(r, 1) == Some(1) && !who.is_empty() && who != s.account);
                 return Ok(());
             };
-            let at = Time::Sure(at);
             let (kind, id, called) = (number(r, 1), text(r, 2), text(r, 4));
             s.counts(id.len() + called.len())?;
             if kind == Some(0) {
                 there.clear();
+                (stretch, came) = (stretch + 1, None);
                 let instance = text(r, 3);
                 let location = if instance.is_empty() { id } else { format!("{id}:{instance}") };
-                let before = visit.replace(Raw { at, location, world: called, ..Raw::default() });
+                let before = visit.replace(Raw { at: Time::Sure(at), location, world: called, ..Raw::default() });
                 return before.map_or(Ok(()), |b| s.visit(b));
+            }
+            let me = id == s.account;
+            if me && kind == Some(1) && came.replace(at).is_some_and(|last| last < at) && unplaced {
+                // It came a second time, and it may have been to the world whose time is not known: what follows was in none that is.
+                there.clear();
+                stretch += 1;
+                if let Some(before) = visit.take() {
+                    s.visit(before)?;
+                }
+            }
+            if kind == Some(1) && va::is_user_id(&id) {
+                whose.saw(Some(stretch), me);
             }
             let Some(visit) = &mut visit else { return Ok(()) };
             let who = if id.is_empty() { called.clone() } else { id.clone() };
+            let at = Time::Sure(at);
             if kind == Some(1) {
                 if visit.people.len() >= MOST_PEOPLE {
                     return Err(No::TooMuch);
@@ -732,6 +852,8 @@ impl Read<'_, '_> {
             }
             Ok(())
         })?;
+        whose.ended();
+        self.tally.others += whose.others;
         match visit {
             Some(last) => self.visit(last),
             None => Ok(()),

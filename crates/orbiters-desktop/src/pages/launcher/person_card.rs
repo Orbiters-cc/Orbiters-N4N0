@@ -26,6 +26,8 @@ const NAME_H: f32 = 44.0;
 const CHIP_H: f32 = 22.0;
 const BADGE: f32 = 30.0;
 const FOOT_ROW: f32 = 26.0;
+/// How strongly an effect shows under what is written (whole over the picture).
+const EFFECT_UNDER_WORDS: f32 = 0.4;
 /// The strip in the picture's place for someone without one: their colour, room for the icon.
 const NO_PICTURE_H: f32 = 84.0;
 
@@ -273,11 +275,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         }),
     }
 
-    // Their icon over the picture's corner, in their frame.
-    let icon = Rect::from_min_size(pos2(r.left() + PAD, band.bottom() + ICON_DROP - ICON), Vec2::splat(ICON));
-    p.circle_filled(icon.center(), ICON * 0.5 + 4.0, theme::surface_strong());
-    let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
-    widgets::avatar(&p, icon, face.as_ref(), &friend.name);
     // (What they wear is read whole only here; until then, the still pictures the lists have.)
     let pixels = |points: Vec2| (points * ctx.pixels_per_point()).ceil();
     let seen = ui.is_rect_visible(r);
@@ -285,6 +282,20 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         let px = pixels(points);
         of.as_ref().filter(|_| seen).and_then(|d| super::decor::texture(&ctx, state, d, [px.x as u32, px.y as u32]))
     };
+    // Their effect, over the picture and the card's ground and under everything that is read or pressed: whole over the
+    // picture, softer under the words, so that they stay as easy to read.
+    if let Some(t) = worn(state, &profile.worn.effect, r.size()) {
+        for (part, tint) in [(Rect::everything_above(band.bottom()), Color32::WHITE), (Rect::everything_below(band.bottom()), theme::white(EFFECT_UNDER_WORDS))] {
+            let p = p.with_clip_rect(p.clip_rect().intersect(part));
+            paint::squircle_texture(&p, r, [theme::squircle(RADIUS); 4], t.id(), effect_uv(t.size_vec2(), r.size()), tint);
+        }
+    }
+
+    // Their icon over the picture's corner, in their frame.
+    let icon = Rect::from_min_size(pos2(r.left() + PAD, band.bottom() + ICON_DROP - ICON), Vec2::splat(ICON));
+    p.circle_filled(icon.center(), ICON * 0.5 + 4.0, theme::surface_strong());
+    let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
+    widgets::avatar(&p, icon, face.as_ref(), &friend.name);
     let ring = icon.expand(ICON * FRAME);
     if let Some(frame) = worn(state, &profile.worn.icon_frame, ring.size()).or_else(|| state.picture(&friend.look.icon_frame)) {
         p.image(frame.id(), ring, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
@@ -390,11 +401,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         if plan.level.id && foot_row(ui, row(1), icons::TAG, &friend.id, true, icons::COPY) {
             crate::pages::copy_menu::copy(&ctx, &target, crate::pages::copy_menu::Copy::Id);
         }
-    }
-
-    // Their effect, over the whole card and in nobody's way.
-    if let Some(t) = worn(state, &profile.worn.effect, r.size()) {
-        paint::squircle_texture(&p, r, [theme::squircle(RADIUS); 4], t.id(), effect_uv(t.size_vec2(), r.size()), Color32::WHITE);
     }
 }
 

@@ -15,8 +15,11 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{paint, widgets};
 
-/// The panel at its largest, and for someone met, of whom little is known.
+/// The panel at its largest in a window of an ordinary height ([`size`]).
 const SIZE: egui::Vec2 = vec2(1160.0, 840.0);
+/// Of a higher window's height.
+const TALL: f32 = 0.85;
+/// For someone met, of whom little is known.
 const MET_SIZE: egui::Vec2 = vec2(860.0, 560.0);
 /// The panel's corner radius.
 const RADIUS: f32 = 24.0;
@@ -65,6 +68,12 @@ fn own(state: &State, friend: &Friend) -> bool {
     state.data.me.as_ref().is_some_and(|m| m.id == friend.id)
 }
 
+/// The panel's size in `room`: it grows higher with the window, as what is read in it goes on, and no wider.
+fn size(little_known: bool, room: egui::Vec2) -> egui::Vec2 {
+    let most = if little_known { MET_SIZE } else { vec2(SIZE.x, SIZE.y.max(room.y * TALL)) };
+    most.min(room - vec2(40.0, 32.0))
+}
+
 /// Whether the profile modal shows the friend presence heatmap section:
 /// ONLY for someone in the signed-in account's friends list (never the owner's own profile, never a non-friend).
 pub(super) fn shows_heatmap(state: &State, friend: &Friend) -> bool {
@@ -98,8 +107,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     let screen = ctx.content_rect();
     let area = Rect::from_min_max(pos2(screen.left(), page.top() + cx.top), screen.max);
     let met = modal.met_name.is_some();
-    let most = if met && !reads_people(state) { MET_SIZE } else { SIZE };
-    let target = Rect::from_center_size(area.center(), most.min(area.size() - vec2(40.0, 32.0)));
+    let target = Rect::from_center_size(area.center(), size(met && !reads_people(state), area.size()));
     // From the row to the middle: the rect follows the spring, the content comes once it has room.
     let k = t.clamp(0.0, 1.2);
     let rect = Rect::from_min_max(from.min.lerp(target.min, k), from.max.lerp(target.max, k));
@@ -783,6 +791,15 @@ mod tests {
     use super::*;
     use orbiters_core::launcher::LauncherState;
     use std::sync::Arc;
+
+    /// Higher with a high window, never wider; inside a small one; as it was where little is known.
+    #[test]
+    fn the_window_grows_with_a_high_one() {
+        assert_eq!(size(false, vec2(1876.0, 1200.0)), vec2(1160.0, 1020.0));
+        assert_eq!(size(false, vec2(1280.0, 900.0)), vec2(1160.0, 840.0));
+        assert_eq!(size(false, vec2(1040.0, 660.0)), vec2(1000.0, 628.0));
+        assert_eq!(size(true, vec2(1876.0, 1200.0)), MET_SIZE);
+    }
 
     #[test]
     fn someone_met_can_open_local_history_only_for_this_account() {

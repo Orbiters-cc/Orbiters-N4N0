@@ -110,6 +110,15 @@ pub const ALLOWED: &[Rule] = &[
     action("PUT", "/auth/user/notifications/:id/hide", "notifications", &[]),
     action("POST", "/groups/:id/join", "group-writes", &[]),
     action("POST", "/groups/:id/leave", "group-writes", &[]),
+    // A group's own page, as the account's role there allows. Its pictures are not uploaded through another computer.
+    action("PUT", "/groups/:id", "group-writes", &["iconId", "bannerId"]),
+    action("PUT", "/groups/:id/members/:id/roles/:id", "group-writes", &[]),
+    action("DELETE", "/groups/:id/members/:id/roles/:id", "group-writes", &[]),
+    action("POST", "/groups/:id/roles", "group-writes", &["name", "description", "permissions", "isSelfAssignable", "isAddedOnJoin", "requiresTwoFactor"]),
+    action("PUT", "/groups/:id/roles/:id", "group-writes", &["name", "description", "isSelfAssignable", "isAddedOnJoin", "requiresTwoFactor"]),
+    action("DELETE", "/groups/:id/roles/:id", "group-writes", &[]),
+    action("POST", "/groups/:id/posts", "group-writes", &["title", "text", "visibility", "sendNotification", "roleIds"]),
+    action("DELETE", "/groups/:id/posts/:id", "group-writes", &[]),
 ];
 
 impl Rule {
@@ -427,6 +436,14 @@ mod tests {
         }
         for (path, body) in [(format!("/users/{YOU}/boop"), "{}"), ("/groups/grp_a/join".into(), "{}"), ("/groups/grp_a/leave".into(), "{}"), (format!("/invite/{YOU}"), r#"{"instanceId":"wrld_a:1","messageSlot":2}"#), ("/invite/myself/to/wrld_a:1~private(usr_a)".into(), "{}")] {
             assert!(press(1, "POST", &path, body).rule(ME).is_ok(), "{path}");
+        }
+        // A group's page: what it offers here, and nothing else of a group (its owner, its end, its bans, its gallery).
+        for (method, path, body) in [("PUT", "/groups/grp_a", r#"{"iconId":"file_a"}"#), ("PUT", "/groups/grp_a/members/usr_a/roles/grol_a", ""), ("POST", "/groups/grp_a/roles", r#"{"name":"Artists","permissions":[]}"#), ("DELETE", "/groups/grp_a/posts/not_a", ""), ("POST", "/groups/grp_a/posts", r#"{"title":"a","text":"b","visibility":"group","sendNotification":false}"#)] {
+            let asked = Asked { body: (!body.is_empty()).then(|| body.to_string()), ..press(1, method, path, "") };
+            assert!(asked.rule(ME).is_ok(), "{method} {path}");
+        }
+        for (method, path, body) in [("PUT", "/groups/grp_a", r#"{"ownerId":"usr_b"}"#), ("DELETE", "/groups/grp_a", "{}"), ("POST", "/groups/grp_a/bans", "{}"), ("DELETE", "/groups/grp_a/members/usr_a", "{}"), ("PUT", "/groups/grp_a/roles/grol_a", r#"{"permissions":["*"]}"#), ("POST", "/groups/grp_a/transfer", "{}")] {
+            assert_eq!(press(1, method, path, body).rule(ME).err(), Some(No::NotAllowed), "{method} {path}");
         }
         assert_eq!(get("/worlds/active?n=25&offset=0").rule(ME).unwrap().path, "/worlds/active", "the exact rule before the one with an id");
     }

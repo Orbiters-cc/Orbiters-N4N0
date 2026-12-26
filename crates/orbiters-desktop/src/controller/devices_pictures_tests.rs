@@ -651,6 +651,15 @@ fn videos_wait_for_vr_without_vrchat() {
     check_video_open(Some(|s| s.steamvr.running = !s.steamvr.running));
 }
 
+/// A VRChat on another computer: the copy would load that one too.
+#[test]
+fn videos_wait_for_vrchat_on_another_computer() {
+    check_video_open(Some(|s| {
+        s.vrchat.running = !s.vrchat.running;
+        s.vrchat.remote = s.vrchat.running;
+    }));
+}
+
 #[test]
 fn videos_wait_for_vrchat_or_open_with_space_for_one_copy_in_the_cache() {
     check_video_open(None);

@@ -793,7 +793,7 @@ impl Actor {
                     let active = current.clone();
                     let account = user.clone();
                     let game = self.ctl.clone();
-                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())), Arc::new(move || game.playing()));
+                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())), Arc::new(move || game.copies_wait()));
                 }
             } else {
                 direct.history.stop();
@@ -805,8 +805,8 @@ impl Actor {
             direct.projects_turn(&self.engine, view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
                 let view = project_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
-            }), Arc::new(move || game.playing()));
-            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current.clone(), Arc::new(move || ctl.playing()));
+            }), Arc::new(move || game.copies_wait()));
+            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current.clone(), Arc::new(move || ctl.copies_wait()));
             direct.reconstruction_turn(&self.engine, verified, current, self.ctl.clone(), self.generation);
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {

@@ -85,6 +85,12 @@ impl Controller {
         self.snapshot.locked().playing(on_break)
     }
 
+    /// Copies of media, projects and history between the person's computers wait: they play here, or in a VRChat known to run on another
+    /// computer. A copy loads both ends, and the one that serves does not slow down for a game of its own.
+    pub(super) fn copies_wait(&self) -> bool {
+        self.playing() || self.snapshot.locked().vrchat.running
+    }
+
     /// Another computer did not make the 3D of `dir` after all: this one does. It went there so that the game keeps its FPS, so in VR or beside a
     /// game it waits for the end of that, whatever the setting says; only a press on "Now" here, since, lets it work beside one.
     pub(super) fn make_here_instead(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {

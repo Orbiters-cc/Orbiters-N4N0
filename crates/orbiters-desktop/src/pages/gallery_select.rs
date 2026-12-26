@@ -28,6 +28,8 @@ use crate::drag_out::{self, Outcome};
 use egui::{pos2, vec2, Align2, Id, Order, Pos2, Rect, Response, Sense, Stroke, Ui};
 use orbiters_core::account::{Api, Server};
 use orbiters_core::shares::Kind;
+use crate::transfer_view;
+use orbiters_core::transfer::{Counter, Motion, Reading};
 use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::{
     anim::{self, ease, Spring},
@@ -43,6 +45,10 @@ use std::sync::{Arc, Mutex};
 const LIFT: f64 = 0.09;
 /// How long the bar says what a drag copied.
 const SAID_FOR: f64 = 2.6;
+/// How long it says what could not be saved, Try again beside it.
+const FAILED_FOR: f64 = 12.0;
+/// The width of the line that counts what comes.
+const GOING_W: f32 = 340.0;
 /// The check on a card's corner.
 pub const CHECK: f32 = 24.0;
 /// Pictures from Orbiters fetched as they are selected (more wait for a drag or a copy of them).
@@ -79,6 +85,14 @@ pub struct Selection {
     copy_loose: Option<Entry>,
     /// What the last drag copied, and when.
     said: Option<(String, f64)>,
+    /// The picture being saved from Orbiters (Save on this computer), how far it is, and which saving it is.
+    saving: Option<(Entry, Arc<Counter>, u64)>,
+    savings: u64,
+    /// Screenshots: a saving this far.
+    staged: Option<Reading>,
+    /// One that could not be saved: Try again beside why; pressed, the page saves it again.
+    failed_save: Option<Entry>,
+    again: Option<Entry>,
     /// Pictures from Orbiters fetched to hand out, and those already asked for as they were selected.
     fetches: Fetches,
     prefetched: BTreeSet<String>,
@@ -271,6 +285,44 @@ impl Selection {
     /// The bar says this for a moment (what a card's menu did).
     pub fn say(&mut self, ctx: &egui::Context, text: &str) {
         self.said = Some((text.into(), anim::time(ctx)));
+        self.failed_save = None;
+    }
+
+    /// The saving under way ended: the picture it was for.
+    pub fn saved(&mut self) -> Option<Entry> {
+        self.saving.take().map(|s| s.0)
+    }
+
+    /// Says why a picture could not be saved, Try again beside it.
+    pub fn not_saved(&mut self, ctx: &egui::Context, why: &str, e: Option<Entry>) {
+        self.say(ctx, why);
+        self.failed_save = e;
+    }
+
+    pub fn stage_going(&mut self, r: Reading) {
+        self.staged = Some(r);
+    }
+
+    /// Try again was pressed: the picture to save again.
+    pub fn save_again(&mut self) -> Option<Entry> {
+        self.again.take()
+    }
+
+    /// How far what the bar tells of is (a picture being saved: `true`, it can be cancelled; the one picture a drag or a
+    /// copy waits for), once that is worth showing.
+    fn going(&self, ctx: &egui::Context) -> Option<(Reading, bool)> {
+        if let Some(r) = self.staged {
+            return Some((r, true));
+        }
+        let (id, counter, saving) = match (&self.saving, self.waiting, &self.copying) {
+            (Some((_, c, n)), ..) => (Id::unique(("gallery-saving", n)), c.clone(), true),
+            (_, Some((1, 1)), _) => (Id::unique(("gallery-coming", &self.carried)), self.fetches.counter(self.carried.first()?)?, false),
+            (.., Some(c)) if c.waiting == 1 && c.keys.len() == 1 => (Id::unique(("gallery-coming", &c.keys)), self.fetches.counter(&c.keys[0])?, false),
+            _ => return None,
+        };
+        let (done, total) = counter.get();
+        let r = transfer_view::follow(ctx, id, done, total);
+        r.shows.then_some((r, saving))
     }
 
     /// Fetches a picture from Orbiters to hand out (again after it failed when `retry`).
@@ -370,10 +422,19 @@ impl Selection {
     }
 
     /// What saving a picture from Orbiters runs on a worker ([`download`]), when it can be fetched.
-    pub fn download_job(&self, e: &Entry) -> Option<impl FnOnce() -> anyhow::Result<PathBuf> + Send + 'static> {
+    pub fn download_job(&mut self, ctx: &egui::Context, e: &Entry) -> Option<impl FnOnce() -> anyhow::Result<PathBuf> + Send + 'static> {
         let from = remote(e, self.development)?;
         let stem = stem(e);
-        Some(move || download(&from, &stem))
+        // Another one asked for meanwhile takes its place.
+        if let Some((_, before, _)) = self.saving.take() {
+            before.stop();
+        }
+        let counter = Arc::new(Counter::default());
+        self.savings += 1;
+        self.saving = Some((e.clone(), counter.clone(), self.savings));
+        (self.said, self.failed_save) = (None, None);
+        let mut progress = transfer_view::counting(ctx, counter.clone());
+        Some(move || download(&from, &stem, &counter, &mut progress))
     }
 
     /// The page made its list again (another filter, a search, what came): [`Selection::update`] drops what left it.
@@ -573,12 +634,16 @@ impl Selection {
     pub fn bar(&mut self, ui: &mut Ui, page: Rect, order: &[Entry], pictures: &mut Option<crate::worlds::Pictures>, hidden: bool) {
         let ctx = ui.ctx().clone();
         let now = anim::time(&ctx);
-        let said = self.said.as_ref().filter(|(_, at)| now - at < SAID_FOR).map(|(s, _)| s.clone());
+        // Something to press beside it: time to read it and to press.
+        let said_for = if self.failed_save.is_some() { FAILED_FOR } else { SAID_FOR };
+        let said = self.said.as_ref().filter(|(_, at)| now - at < said_for).map(|(s, _)| s.clone());
         if let Some((_, at)) = &self.said {
-            if now - at < SAID_FOR {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(SAID_FOR - (now - at)));
+            if now - at < said_for {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(said_for - (now - at)));
             }
         }
+        let going = self.going(&ctx);
+        let retry = self.failed_save.is_some() && said.is_some() && going.is_none();
         // A drag or a copy waiting for pictures from Orbiters says so, with a spinner.
         let coming = match (self.waiting, &self.copying) {
             (Some((1, 1)), _) => Some(tr("Getting it from Orbiters…").to_string()),
@@ -589,7 +654,7 @@ impl Selection {
         let said = coming.clone().or(said);
         // Over a window it says only how a drag out of that window goes (the selection waits under the window).
         let lone = hidden;
-        let shown = if lone { self.from_window && said.is_some() } else { self.any() || said.is_some() };
+        let shown = if lone { self.from_window && said.is_some() || going.is_some() || retry } else { self.any() || said.is_some() || going.is_some() };
         let k = anim::toggle(&ctx, Id::unique("gallery-select-bar"), shown, Spring::BOUNCY);
         if k < 0.01 {
             if !lone {
@@ -606,10 +671,19 @@ impl Selection {
         let thumbs = if any { self.keys.len().min(3) } else { 0 };
         let count_w = if any { widgets::text_size(ui, &count).x } else { 0.0 };
         let narrow = page.width() < 760.0;
-        let hint_w = if narrow && said.is_none() { 0.0 } else { widgets::text_size(ui, &hint).x };
-        let all_w = if any && n < order.len() { all.desired_width(ui) } else { 0.0 };
+        // A line that counts keeps its width: the bar does not breathe with its numbers.
+        let hint_w = if going.is_some() { GOING_W.min(page.width() - 48.0 - 28.0) } else if narrow && said.is_none() { 0.0 } else { widgets::text_size(ui, &hint).x };
+        // Cancel or Try again takes Select all's place.
+        let act = match going {
+            Some((r, true)) if r.motion != Motion::Whole => Some(Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-save-cancel")),
+            _ if retry => Some(Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).size(Size::Sm).id_salt("gallery-save-again")),
+            _ => None,
+        };
+        let acts = act.is_some();
+        let all = act.unwrap_or(all);
+        let all_w = if acts || any && n < order.len() && going.is_none() { all.desired_width(ui) } else { 0.0 };
         let stack_w = if thumbs > 0 { 34.0 + 10.0 * (thumbs - 1) as f32 + 12.0 } else { 0.0 };
-        let icon_w = if coming.is_some() || said.is_some() && !any { 26.0 } else { 0.0 };
+        let icon_w = if going.is_some() { 0.0 } else if coming.is_some() || said.is_some() && !any { 26.0 } else { 0.0 };
         let inner = stack_w
             + icon_w
             + count_w
@@ -626,6 +700,7 @@ impl Selection {
         let id = Id::unique("gallery-select-bar-area");
         let mut clear = false;
         let mut select_all = false;
+        let mut acted = false;
         orbiters_ui::front::area(&ctx, id, if lone { Order::Tooltip } else { Order::Foreground }, false).fixed_pos(rect.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(rect.size());
             ui.multiply_opacity(k.clamp(0.0, 1.0));
@@ -658,7 +733,14 @@ impl Selection {
                 widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &count);
                 x += count_w + 16.0;
             }
-            if hint_w > 0.0 {
+            if let Some((r, saving)) = going {
+                let txt = |s: &str| Txt::new(s, 12.5).weight(weight::MEDIUM);
+                let doing = transfer_view::Doing { now: tr("Downloading"), then: if saving { tr("Saving…") } else { tr("Opening…") } };
+                let room = hint_w.min(rect.right() - x - 14.0 - if all_w > 0.0 { 12.0 + all_w } else { 0.0 } - if any { 40.0 } else { 0.0 });
+                let line = transfer_view::fitting(&r, doing, room, |s| widgets::text_size(ui, &txt(s)).x);
+                widgets::text_truncated(&p, pos2(x, cy - 6.0), Align2::LEFT_CENTER, &txt(&line), room);
+                transfer_view::bar(&p, Rect::from_min_size(pos2(x, cy + 9.0), vec2(room, 4.0)), &r);
+            } else if hint_w > 0.0 {
                 let room = rect.right() - x - 14.0 - if all_w > 0.0 { 12.0 + all_w } else { 0.0 } - if any { 40.0 } else { 0.0 };
                 widgets::text_truncated(&p, pos2(x, cy), Align2::LEFT_CENTER, &hint, room.max(0.0));
             }
@@ -675,11 +757,18 @@ impl Selection {
                 right = close.left() - 8.0;
             }
             if all_w > 0.0 && crate::pages::sharing::pressed(all.show_at(ui, Rect::from_min_size(pos2(right - all_w, cy - 16.0), vec2(all_w, 32.0)))) {
-                select_all = true;
+                (select_all, acted) = (!acts, acts);
             }
         });
         if clear {
             self.clear();
+        }
+        if acted {
+            match (&self.saving, retry) {
+                (_, true) => (self.again, self.said) = (self.failed_save.take(), None),
+                (Some((_, counter, _)), _) => counter.stop(),
+                _ => {}
+            }
         }
         if select_all {
             self.keys = order.iter().map(|e| e.key.clone()).collect();
@@ -1238,6 +1327,8 @@ pub struct Fetches {
 struct FetchInner {
     states: HashMap<String, Fetch>,
     small: HashMap<String, image::RgbaImage>,
+    /// How far each one asked for is.
+    counters: HashMap<String, Arc<Counter>>,
     queue: VecDeque<(String, Remote, PathBuf)>,
     workers: usize,
 }
@@ -1254,6 +1345,10 @@ impl Fetches {
         self.lock().states.get(key).cloned()
     }
 
+    fn counter(&self, key: &str) -> Option<Arc<Counter>> {
+        self.lock().counters.get(key).cloned()
+    }
+
     fn small(&self, key: &str) -> Option<image::RgbaImage> {
         self.lock().small.get(key).cloned()
     }
@@ -1267,6 +1362,7 @@ impl Fetches {
             None => {}
         }
         inner.states.insert(key.to_owned(), Fetch::Waiting);
+        inner.counters.insert(key.to_owned(), Arc::default());
         inner.queue.push_back((key.to_owned(), from, stem));
         if inner.workers < WORKERS {
             inner.workers += 1;
@@ -1296,7 +1392,9 @@ fn work(shared: &Arc<Mutex<FetchInner>>, ctx: &egui::Context) {
             }
         };
         let (key, from, stem) = job;
-        let (state, small) = match kept(&stem).map(Ok).unwrap_or_else(|| fetch(&from, &stem)) {
+        let counter = shared.locked().counters.entry(key.clone()).or_default().clone();
+        let mut progress = transfer_view::counting(ctx, counter.clone());
+        let (state, small) = match kept(&stem).map(Ok).unwrap_or_else(|| fetch(&from, &stem, &counter, &mut progress)) {
             Ok(path) => {
                 let small = image::open(&path).ok().map(|i| i.thumbnail(336, 336).to_rgba8());
                 (Fetch::Ready(path), small)
@@ -1305,6 +1403,7 @@ fn work(shared: &Arc<Mutex<FetchInner>>, ctx: &egui::Context) {
         };
         let mut inner = shared.locked();
         inner.states.insert(key.clone(), state);
+        inner.counters.remove(&key);
         if let Some(s) = small {
             inner.small.insert(key, s);
         }
@@ -1319,41 +1418,18 @@ fn kept(stem: &Path) -> Option<PathBuf> {
 }
 
 /// Fetches a picture into `stem` with the extension its bytes say (written whole, then renamed).
-fn fetch(from: &Remote, stem: &Path) -> anyhow::Result<PathBuf> {
+fn fetch(from: &Remote, stem: &Path, counter: &Counter, progress: &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<PathBuf> {
     // Tests never ask Orbiters (night4).
     if cfg!(test) {
         anyhow::bail!("tests never download"); // i18n: not shown (tests only)
     }
     let dir = stem.parent().ok_or_else(|| anyhow::anyhow!("{}", tr("no folder")))?;
     std::fs::create_dir_all(dir)?;
-    let part = with_ext(stem, "part");
-    let bytes = match from {
-        Remote::Shared { server, id } => {
-            let (api, token) = crate::member::reading(*server).ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
-            let result = api.capture_file(&token, Kind::Picture, *id, &part);
-            let bytes = result.and_then(|_| Ok(std::fs::read(&part)?));
-            let _ = std::fs::remove_file(&part);
-            bytes?
-        }
-        Remote::Gallery { server, asset, id, url } => {
-            let (api, token) = crate::member::reading(*server).ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
-            let renewed = api.picture_source(&token, *asset, *id, false).ok().unwrap_or_default();
-            let links: Vec<String> = [renewed.full_url, renewed.src, Some(url.clone())].into_iter().flatten().filter(|u| u.starts_with("https://")).collect();
-            let mut last = anyhow::anyhow!("{}", tr("Orbiters has no link for this picture"));
-            let mut got = None;
-            for link in links {
-                match api.image(&link) {
-                    Ok(b) => {
-                        got = Some(b);
-                        break;
-                    }
-                    Err(e) => last = e,
-                }
-            }
-            got.ok_or(last)?
-        }
-        Remote::Link(url) => Api::new(Server::Production).image(url)?,
-    };
+    // A name of its own: the same picture may be on its way for a drag and for saving at once.
+    let part = with_ext(stem, &format!("{}.part", uuid::Uuid::new_v4().simple()));
+    let result = fetch_part(from, &part, counter, progress).and_then(|_| Ok(std::fs::read(&part)?));
+    let _ = std::fs::remove_file(&part);
+    let bytes = result?;
     let format = image::guess_format(&bytes).map_err(|_| anyhow::anyhow!("{}", tr("Orbiters did not send a picture")))?;
     let ext = format.extensions_str().first().copied().unwrap_or("png");
     let ext = if ext == "jpeg" { "jpg" } else { ext };
@@ -1362,12 +1438,39 @@ fn fetch(from: &Remote, stem: &Path) -> anyhow::Result<PathBuf> {
     Ok(out)
 }
 
+/// The largest picture a link may give.
+const LARGEST: u64 = 16 << 20;
+
+/// Its bytes into `part`.
+fn fetch_part(from: &Remote, part: &Path, counter: &Counter, progress: &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<()> {
+    match from {
+        Remote::Shared { server, id } => {
+            let (api, token) = crate::member::reading(*server).ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
+            api.capture_file(&token, Kind::Picture, *id, part, None, counter.stopping(), progress)
+        }
+        Remote::Gallery { server, asset, id, url } => {
+            let (api, token) = crate::member::reading(*server).ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
+            let renewed = api.picture_source(&token, *asset, *id, false).ok().unwrap_or_default();
+            let links: Vec<String> = [renewed.full_url, renewed.src, Some(url.clone())].into_iter().flatten().filter(|u| u.starts_with("https://")).collect();
+            let mut last = anyhow::anyhow!("{}", tr("Orbiters has no link for this picture"));
+            for link in links {
+                match api.image_to(&link, LARGEST, part, counter, progress) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+        Remote::Link(url) => Api::new(Server::Production).image_to(url, LARGEST, part, counter, progress),
+    }
+}
+
 /// Saves a picture from Orbiters (the one fetched before, else fetched now) in `Documents/Orbiters/Downloaded
 /// pictures`, under its own name (another number when that one is taken). The saved file.
-pub fn download(from: &Remote, stem: &Path) -> anyhow::Result<PathBuf> {
+fn download(from: &Remote, stem: &Path, counter: &Counter, progress: &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<PathBuf> {
     let got = match kept(stem) {
         Some(p) => p,
-        None => fetch(from, stem)?,
+        None => fetch(from, stem, counter, progress)?,
     };
     let dir = orbiters_core::paths::documents_root().join("Downloaded pictures");
     std::fs::create_dir_all(&dir)?;

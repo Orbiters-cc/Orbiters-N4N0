@@ -663,6 +663,27 @@ impl Api {
             .with_context(|| tr("Orbiters could not be reached"))
     }
 
+    /// [`Api::image`] of at most `most` bytes into the file `to`, `counter` told how far it is and able to stop it.
+    pub fn image_to(&self, url: &str, most: u64, to: &Path, counter: &crate::transfer::Counter, progress: &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<()> {
+        anyhow::ensure!(url.starts_with("https://"), "{}", tr("not an https address"));
+        let (api, link) = (self.clone(), url.to_string());
+        let mut large = false;
+        let ask = move || api.get_transfer(&link).config().https_only(true).build();
+        let result = crate::transfer::fetch(ask, to, None, counter.stopping(), &mut |done, total| {
+            if done.max(total.unwrap_or(0)) > most {
+                large = true;
+                counter.stop();
+            }
+            counter.set(done, total);
+            progress(done, total);
+        });
+        anyhow::ensure!(!large, "{}", tr("The picture is too large"));
+        result.map_err(|e| match e {
+            crate::transfer::Ended::Refused(e) => e,
+            e => e.into(),
+        })
+    }
+
     /// A public picture (VRChat's world thumbnails), at most 16 MB, over https only: a redirect to plain http is
     /// refused too.
     pub fn image(&self, url: &str) -> anyhow::Result<Vec<u8>> {

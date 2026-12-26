@@ -676,15 +676,23 @@ impl Api {
         let required = ["/item/grants", "/item/public"];
         Ok(json_done(r, &required, |a: &Answer| unshared_as_asked(&a.item, kind, id, unshare), || Ok(Answer { item: self.capture_item_with(token, kind, id, &required)? }))?.item)
     }
-    pub fn capture_file(&self, token: &str, kind: Kind, id: u64, out: &std::path::Path) -> anyhow::Result<()> {
-        let r = self.get_transfer(&self.url(&format!("{}/file", path(kind, id)))).header("Authorization", &format!("Bearer {token}")).call()?;
-        if !r.status().is_success() {
-            json::<serde_json::Value>(r)?;
-            unreachable!();
-        }
-        let mut file = std::fs::File::create(out)?;
-        std::io::copy(&mut r.into_body().into_reader(), &mut file)?;
-        Ok(())
+    /// Downloads a shared item's file to `out` ([`crate::transfer::fetch`]): `kept` is what an earlier try left there, and
+    /// what this one leaves when its line is lost.
+    pub fn capture_file(
+        &self,
+        token: &str,
+        kind: Kind,
+        id: u64,
+        out: &std::path::Path,
+        kept: Option<&mut Option<crate::transfer::Kept>>,
+        stop: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> anyhow::Result<()> {
+        let (api, url, credential) = (self.clone(), self.url(&format!("{}/file", path(kind, id))), format!("Bearer {token}"));
+        crate::transfer::fetch(move || api.get_transfer(&url).header("Authorization", &credential), out, kept, stop, progress).map_err(|e| match e {
+            crate::transfer::Ended::Refused(e) => e,
+            e => e.into(),
+        })
     }
     pub fn capture_requests(&self, token: &str, incoming: bool) -> anyhow::Result<Requests> {
         json(

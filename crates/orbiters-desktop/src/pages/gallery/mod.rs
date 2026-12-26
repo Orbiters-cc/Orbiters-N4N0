@@ -695,6 +695,7 @@ impl State {
             "gallery-delivery",
         ]
         .contains(&name)
+            || name.starts_with("gallery-download-")
         {
             let mut item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
             if name == "gallery-delivery" {
@@ -915,6 +916,15 @@ impl State {
     /// What the last drag copied, said by the bar (screenshots).
     pub fn stage_copied(&mut self, ctx: &egui::Context, text: &str) {
         self.select.stage_said(ctx, text);
+    }
+
+    /// Screenshots: a picture of Orbiters being saved, this far, or why it was not.
+    pub fn stage_saving(&mut self, ctx: &egui::Context, how: Result<orbiters_core::transfer::Reading, String>) {
+        let entry = self.shown.first().cloned();
+        match how {
+            Ok(r) => self.select.stage_going(r),
+            Err(e) => self.select.not_saved(ctx, &tr!("The picture could not be saved: {e}", e = e), entry),
+        }
     }
 
     /// Screenshots: the open window's Copy just pressed, the bar saying so over it (the clipboard is not written).

@@ -605,16 +605,6 @@ impl Progress {
         }
         Ok(())
     }
-
-    /// 0 to 1 over the download (a capture's file is most of the wait).
-    pub fn fraction(&self) -> f32 {
-        let (read, total) = (self.read.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
-        if total == 0 {
-            0.0
-        } else {
-            (read as f64 / total as f64).clamp(0.0, 1.0) as f32
-        }
-    }
 }
 
 /// A server answered with something other than success. An error of its own, as what is done about it must not read its words, which are in the language now.

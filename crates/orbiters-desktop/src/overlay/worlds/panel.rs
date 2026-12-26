@@ -290,9 +290,9 @@ pub struct Status {
     pub current: Option<u64>,
     /// When it is a 3D picture of this computer: its session folder (the Pictures sheet lights its tile, batch 1201 B).
     pub current_local: Option<std::path::PathBuf>,
-    /// 0 to 1 while it downloads; `None` once it is past that.
-    pub download: Option<f32>,
-    /// What happens now ("Downloading 12 of 33 MB", "Getting your graphics card ready", "Appearing").
+    /// How far its download is; `None` before that is worth showing and once it is past that.
+    pub download: Option<orbiters_core::transfer::Reading>,
+    /// What happens now but a download worth showing ("Getting your graphics card ready", "Appearing").
     pub stage: Option<String>,
     /// It shows around the person.
     pub shown: bool,
@@ -2855,16 +2855,18 @@ impl Panel {
                 } else {
                     (theme::WARN, status.stage.clone().unwrap_or_else(|| tr("Getting ready").into()))
                 };
+                let arriving = status.download.filter(|_| status.error.is_none());
                 let pulse = if status.shown && status.stage.is_none() { 1.0 } else { 0.55 + 0.45 * ((time * 4.0).sin() as f32 * 0.5 + 0.5) };
                 // Clear of the carousel's neighbours over the picture's edges.
                 let inset = if vr && over_edges() { 36.0 } else { 0.0 };
                 p.circle_filled(pos2(hero.min.x + inset + 20.0, foot.center().y), 5.0, fade(dot, rest * pulse));
                 let room = if taken { small_back.min.x - hero.min.x - inset - 44.0 } else { hero.width() - 2.0 * inset - 44.0 };
-                text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y), room, orbit_look::txt(label, 15.0).weight(weight::MEDIUM).color(fade(theme::fg(), rest)));
-                if let Some(f) = status.download {
+                let txt = |s: String| orbit_look::txt(s, 15.0).weight(weight::MEDIUM).color(fade(theme::fg(), rest));
+                let label = arriving.map_or(label, |r| download_line(p, &r, room, |s| txt(s)));
+                text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y), room, txt(label));
+                if let Some(r) = arriving {
                     let track = Rect::from_min_size(pos2(hero.min.x, hero.max.y - 4.0), vec2(hero.width(), 4.0));
-                    p.tile_filled(track, CornerRadius::same(2), fade(theme::white(0.12), rest));
-                    p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 4.0)), CornerRadius::same(2), fade(orbit_look::accent(), rest));
+                    draw_arriving(p, track, &r, time, rest);
                 }
             } else if !entry.capture {
                 let line = match (entry.occupants.filter(|n| *n > 0), entry.preview) {
@@ -3410,6 +3412,32 @@ fn text(p: &Painter, at: Pos2, align: Align2, txt: Txt) {
     let galley = cached_txt_galley(p, txt, f32::INFINITY, 0, false, None);
     let rect = align.anchor_size(at, galley.size());
     p.galley(rect.min, galley, color);
+}
+
+/// How far a capture's download is, as much of it as `room` holds.
+fn download_line(p: &Painter, r: &orbiters_core::transfer::Reading, room: f32, txt: impl Fn(String) -> Txt) -> String {
+    use crate::transfer_view::{fitting, Doing};
+    fitting(r, Doing { now: tr("Downloading"), then: tr("Preparing the splats") }, room, |s| p.layout_job(txt(s.to_string()).job(f32::INFINITY)).size().x)
+}
+
+/// Its bar in `track`: its share, a light running along it while the size is not known, still while the line stands.
+fn draw_arriving(p: &Painter, track: Rect, r: &orbiters_core::transfer::Reading, time: f64, k: f32) {
+    use orbiters_core::transfer::Motion;
+    let round = CornerRadius::same((track.height() / 2.0) as u8);
+    let tone = if r.motion == Motion::Waiting { theme::fg_3() } else { orbit_look::accent() };
+    p.tile_filled(track, round, fade(theme::white(0.12), k));
+    let filled = match r.part().filter(|_| r.motion != Motion::Whole) {
+        Some(part) => Rect::from_min_size(track.min, vec2(track.width() * part, track.height())),
+        None if r.motion == Motion::Waiting => return,
+        None => {
+            let w = track.width() * 0.3;
+            let x = track.left() - w + ((time * 0.8) % 1.0) as f32 * (track.width() + w);
+            Rect::from_min_size(pos2(x, track.top()), vec2(w, track.height())).intersect(track)
+        }
+    };
+    if filled.width() > 0.0 {
+        p.tile_filled(filled, round, fade(tone, k));
+    }
 }
 
 fn text_cut(p: &Painter, at: Pos2, width: f32, txt: Txt) {
@@ -4029,15 +4057,6 @@ mod tests {
             }
         });
         out.textures_delta.clear();
-    }
-
-    /// A line with values in it (megabytes read) keeps them and takes the language's order, spacing and unit.
-    #[test]
-    fn the_status_line_of_a_download_is_said_in_the_language_chosen() {
-        let say = |read: &str, total: &str| tr!("Downloading {read} of {total} MB", read = read, total = total);
-        assert_eq!(say("1.5", "3.0"), "Downloading 1.5 of 3.0 MB");
-        in_language(Language::Fr, || assert_eq!(say("1.5", "3.0"), "Téléchargement\u{a0}: 1.5 sur 3.0 Mo"));
-        in_language(Language::Ja, || assert_eq!(say("1.5", "3.0"), "ダウンロード中 1.5 / 3.0 MB"));
     }
 
     /// Round 5's judges: beside the panel, the list lost its fifth world.

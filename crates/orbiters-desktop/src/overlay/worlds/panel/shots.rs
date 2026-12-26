@@ -316,9 +316,9 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     let none = Panel { page: Page::Typing, query: "zzz".into(), ..base.clone() };
     paint("typing-none", &entries, &none, &idle, &feedback, 5.2)?;
     let detail = Panel { page: Page::Detail, selected: Some(10), ..base.clone() };
-    // What the real download writes: megabytes read and in all, with a decimal.
-    let megabytes = ("13.8", "32.9");
-    let downloading = Status { current: Some(10), download: Some(0.42), stage: Some(tr!("Downloading {read} of {total} MB", read = megabytes.0, total = megabytes.1)), ..Default::default() };
+    use orbiters_core::transfer::{Left, Motion, Reading};
+    let arriving = |done, total, left, motion| Some(Reading { done, total, left, motion, shows: true });
+    let downloading = Status { current: Some(10), download: arriving(13_800_000, Some(32_900_000), Some(Left::Seconds(20)), Motion::Moving), stage: Some(tr("Getting ready").into()), ..Default::default() };
     paint("loading", &entries, &detail, &downloading, &feedback, 5.0)?;
     let batch = ("786k", "6.4");
     let shown = Status { current: Some(10), shown: true, stats: Some(tr!("{count} splats · {ms} ms a batch · {pixels} px", count = batch.0, ms = batch.1, pixels = 1024)), ..Default::default() };
@@ -336,8 +336,9 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
         morph.press(Target::Card(1), &d, 10.0);
     }
     paint("morph-1", &entries, &morph, &downloading, &feedback, 10.0 + 0.07)?;
-    let early = ("3.3", "33.1");
-    paint("morph-2", &entries, &morph, &Status { current: Some(11), download: Some(0.1), stage: Some(tr!("Downloading {read} of {total} MB", read = early.0, total = early.1)), ..Default::default() }, &feedback, 10.0 + 0.2)?;
+    paint("loading-waits", &entries, &detail, &Status { download: arriving(13_800_000, Some(32_900_000), None, Motion::Waiting), ..downloading.clone() }, &feedback, 5.0)?;
+    paint("loading-unknown", &entries, &detail, &Status { download: arriving(13_800_000, None, None, Motion::Moving), ..downloading.clone() }, &feedback, 5.0)?;
+    paint("morph-2", &entries, &morph, &Status { current: Some(11), download: arriving(3_300_000, Some(33_100_000), None, Motion::Moving), ..Default::default() }, &feedback, 10.0 + 0.2)?;
     // A capture standing small, seen through the side panel's hole; a hand near it; taken; a world's panel in a headset.
     let mut docked = Status { current: Some(10), shown: true, small: true, small_docked: true, headset: true, ..Default::default() };
     docked.list.vrchat = true;

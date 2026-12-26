@@ -7,11 +7,13 @@ use super::gallery::live::Over;
 use super::reconstruct_again::{self as again, Offer};
 use super::{Cx, Job};
 use crate::controller::shares::{self as controller, Entry, Operation as Action, Outcome, Request, Stage};
+use crate::transfer_view::{self, Doing};
 use orbiters_i18n::{mark, tr, tr_n};
 use egui::{pos2, vec2, Align2, Color32, Id, Order, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::{
     account::Server,
     shares::{self, Share, Shared, Unshare},
+    transfer::{Left, Motion, Reading},
     vrchat_accounts::Friend,
 };
 use orbiters_ui::{
@@ -145,6 +147,8 @@ pub struct Dialog {
     error: Option<String>,
     notice: Option<String>,
     fixture_busy: bool,
+    /// How far the download or the upload under way is, looked at once a frame.
+    reading: Option<Reading>,
     fixture_active: bool,
     rollback: Option<Entry>,
     /// A share sent and not answered yet: the friends (and Everyone) shown at once, marked on their way.
@@ -259,6 +263,7 @@ impl Dialog {
             error: None,
             notice: None,
             fixture_busy: false,
+            reading: None,
             edits_watch: Default::default(),
             fixture_active: false,
             rollback: None,
@@ -472,6 +477,26 @@ impl Dialog {
             self.optimistic(&action);
             self.last = Some(action);
             self.stage = Stage::Sending { sent: 12_400_000, total: 31_600_000 };
+            self.reading = Some(Reading { done: 12_400_000, total: Some(31_600_000), left: Some(Left::Seconds(20)), motion: Motion::Moving, shows: true });
+        }
+        // A capture shared with them, on its way here: begun, in the middle, its line standing, all of it here, cut (what
+        // came is kept), and from a server that does not say how large it is.
+        if let Some(now) = state.strip_prefix("download-") {
+            let all = 62_000_000;
+            let at = |done, total, left, motion| Some(Reading { done, total, left, motion, shows: true });
+            self.last = Some(Action::Download);
+            self.reading = match now {
+                "start" => at(1_900_000, Some(all), None, Motion::Moving),
+                "middle" => at(21_300_000, Some(all), Some(Left::Seconds(20)), Motion::Moving),
+                "waiting" => at(21_300_000, Some(all), None, Motion::Waiting),
+                "opening" => at(all, Some(all), None, Motion::Whole),
+                "unknown" => at(21_300_000, None, None, Motion::Moving),
+                _ => None,
+            };
+            self.fixture_busy = self.reading.is_some();
+            if now == "failed" {
+                self.error = Some(orbiters_core::transfer::Ended::Lost { kept: true }.to_string());
+            }
         }
         if state == "picture" {
             self.full = true;
@@ -491,6 +516,9 @@ impl Dialog {
             self.fixture_busy = true;
             self.last = Some(Action::Update);
             self.stage = if state == "updating" { Stage::Sending { sent: 38_200_000, total: 61_900_000 } } else { Stage::Replacing };
+            if state == "updating" {
+                self.reading = Some(Reading { done: 38_200_000, total: Some(61_900_000), left: Some(Left::Seconds(15)), motion: Motion::Moving, shows: true });
+            }
         }
         if state == "updated" {
             self.entry.uploaded_edits = self.entry.edits.clone().and_then(Result::ok);
@@ -629,6 +657,27 @@ impl Dialog {
         }
     }
 
+    /// Reads how far the download or the upload under way is ([`Self::reading`]).
+    fn follow(&mut self, ctx: &egui::Context) {
+        if self.fixture_busy {
+            return;
+        }
+        self.reading = self.operation_id.as_ref().and_then(|id| {
+            let (done, total) = match self.stage {
+                Stage::Receiving { done, total } => (done, total),
+                Stage::Starting if matches!(self.last, Some(Action::Download)) => (0, 0),
+                Stage::Sending { sent, total } if total > 0 => (sent, total),
+                _ => return None,
+            };
+            Some(transfer_view::follow(ctx, Id::unique(("capture-transfer", id)), done, total))
+        });
+    }
+
+    /// The download under way.
+    fn downloading(&self) -> Option<Reading> {
+        self.reading.filter(|_| matches!(self.last, Some(Action::Download)))
+    }
+
     /// A share of the member's own item shows at once: the picker folds away, the friends and Everyone appear among who
     /// sees it, marked on their way until the tray answers (a failure puts the saved entry back).
     fn optimistic(&mut self, action: &Action) {
@@ -763,6 +812,7 @@ impl Dialog {
             self.stage = j.stage;
         }
         let done = job.and_then(|j| j.outcome.clone());
+        self.follow(&ctx);
         if let Some(done) = done {
             self.operation_id = None;
             self.rollback_or_settle(&ctx, cx, done);
@@ -960,6 +1010,8 @@ impl Dialog {
                     let _ = crate::controller::open_path(&path);
                 }
             }
+            // Their own press: nothing to say of it.
+            Outcome::Stopped => {}
             Outcome::Failed { message, explicit } => {
                 // The explicit warning's Share anyway still copies the link.
                 self.copy_after &= explicit;
@@ -1311,22 +1363,29 @@ impl Dialog {
             Some(Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } | Offer::Away { fraction }) => Some(fraction),
             _ => None,
         };
-        let running = anim::toggle(ui.ctx(), Id::unique(("capture-window-busy", &self.entry.key)), busy || rebuilt.is_some(), Spring::SOFT).clamp(0.0, 1.0);
+        // A download that ends at once shows nothing.
+        let quiet = self.downloading().is_some_and(|r| !r.shows);
+        let running = anim::toggle(ui.ctx(), Id::unique(("capture-window-busy", &self.entry.key)), busy && !quiet || rebuilt.is_some(), Spring::SOFT).clamp(0.0, 1.0);
         if running > 0.01 {
             let bar = Rect::from_min_max(pos2(picture.left(), picture.bottom() - 3.0), picture.max);
-            let bp = p.with_clip_rect(bar.intersect(p.clip_rect()));
-            // A paused run's bar stands still and quiet.
-            let tone = if matches!(offer, Some(Offer::Paused { .. })) && !busy { theme::fg_3() } else { theme::accent() };
-            bp.rect_filled(bar, 0.0, theme::alpha(tone, 0.18 * running));
-            let sent = sent_part(self.stage).filter(|_| busy).or(rebuilt);
-            let shown = anim::spring(ui.ctx(), Id::unique(("capture-window-sent", &self.entry.key)), [sent.unwrap_or(0.0)], Spring::SOFT)[0].clamp(0.0, 1.0);
-            if sent.is_some() {
-                bp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * shown, 3.0)), theme::radius(1.5), theme::alpha(tone, running));
+            let mut bp = p.with_clip_rect(bar.intersect(p.clip_rect()));
+            if let Some(r) = self.reading.filter(|_| busy) {
+                bp.multiply_opacity(running);
+                transfer_view::bar(&bp, bar, &r);
             } else {
-                let k = ((anim::working(ui.ctx()) * 0.8) % 1.0) as f32;
-                let w = bar.width() * 0.35;
-                let x = bar.left() - w + k * (bar.width() + w);
-                bp.rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, 3.0)), theme::radius(1.5), theme::alpha(theme::accent(), running));
+                // A paused run's bar stands still and quiet.
+                let tone = if matches!(offer, Some(Offer::Paused { .. })) && !busy { theme::fg_3() } else { theme::accent() };
+                bp.rect_filled(bar, 0.0, theme::alpha(tone, 0.18 * running));
+                let sent = sent_part(self.stage).filter(|_| busy).or(rebuilt);
+                let shown = anim::spring(ui.ctx(), Id::unique(("capture-window-sent", &self.entry.key)), [sent.unwrap_or(0.0)], Spring::SOFT)[0].clamp(0.0, 1.0);
+                if sent.is_some() {
+                    bp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * shown, 3.0)), theme::radius(1.5), theme::alpha(tone, running));
+                } else {
+                    let k = ((anim::working(ui.ctx()) * 0.8) % 1.0) as f32;
+                    let w = bar.width() * 0.35;
+                    let x = bar.left() - w + k * (bar.width() + w);
+                    bp.rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, 3.0)), theme::radius(1.5), theme::alpha(theme::accent(), running));
+                }
             }
         }
 
@@ -1357,13 +1416,15 @@ impl Dialog {
             right = r.left() - 8.0;
         } else if !self.entry.is_picture() {
             // Not here yet (shared with you: downloaded first), or nothing to show it from.
+            // Its share alone while it comes; the line under the picture says the rest.
+            let coming = self.downloading().filter(|_| busy);
+            let share = coming.filter(|r| r.shows).map(|r| if r.motion == Motion::Whole { tr("Opening…").to_string() } else { transfer_view::short(&r, tr("View in 3D")) });
             let (label, enabled, hint) = match &self.entry.local {
                 Some(controller::Local::Session(_)) if !self.entry.ready => {
                     (tr("View in 3D"), false, Some(tr("Reconstruct it first: the 3D view comes from its splats")))
                 }
                 Some(controller::Local::Session(_)) => (tr("View in 3D"), false, None),
-                _ if busy && matches!(self.last, Some(Action::Download)) => (tr("Downloading…"), false, None),
-                _ => (tr("View in 3D"), !busy, None),
+                _ => (share.as_deref().unwrap_or(tr("View in 3D")), !busy, None),
             };
             let mut b = Button::new(label).icon(icons::CUBE_FOCUS).variant(Variant::Glass).size(Size::Sm).enabled(enabled).id_salt("capture-window-3d");
             if let Some(h) = hint {
@@ -1666,15 +1727,30 @@ impl Dialog {
                 *act = Some(Act::Update);
             }
         }
-        if busy {
+        if let Some(r) = self.reading.filter(|_| busy) {
+            let (then, download) = match &self.last {
+                Some(Action::Download) => (tr("Opening…").to_string(), true),
+                Some(Action::Update) => (tr("Replacing the shared files…").to_string(), false),
+                Some(Action::Share(s)) => (format!("{}…", sharing_to(s)), false),
+                _ => (tr("Working…").to_string(), false),
+            };
+            if r.shows || !download {
+                ui.add_space(14.0);
+                let doing = Doing { now: if download { tr("Downloading") } else { tr("Sending") }, then: &then };
+                if transfer_view::strip(ui, &r, doing, download) {
+                    *act = Some(Act::Stop);
+                }
+            }
+            if !download && mine {
+                ui.add_space(6.0);
+                paragraph(ui, tr("You can close this window: it carries on."), 11.5, theme::fg_4(), w);
+            }
+        } else if busy {
             ui.add_space(14.0);
             let what = match &self.last {
-                Some(Action::Download) => tr("Downloading…").to_string(),
                 Some(Action::Update) => match self.stage {
                     Stage::Waiting => tr("Waiting for its other change to finish…").to_string(),
                     Stage::Preparing => tr("Preparing its edited 3D view…").to_string(),
-                    Stage::Sending { sent, total } if sent > 0 && total > 0 => tr!("Sending {sent} of {total}…", sent = megabytes(sent), total = megabytes(total)),
-                    Stage::Sending { total, .. } if total > 0 => tr!("Sending {total}…", total = megabytes(total)),
                     Stage::Replacing => tr("Replacing the shared files…").to_string(),
                     _ => tr("Updating the shared capture…").to_string(),
                 },
@@ -1686,9 +1762,8 @@ impl Dialog {
                 Some(Action::Share(s)) => match self.stage {
                     Stage::Waiting => tr("Waiting for its other change to finish…").to_string(),
                     Stage::Preparing => tr("Preparing the 3D view for sharing…").to_string(),
-                    Stage::Sending { sent, total } if sent > 0 && total > 0 => tr!("Sending {sent} of {total}…", sent = megabytes(sent), total = megabytes(total)),
-                    Stage::Sending { total, .. } if total > 0 => tr!("Sending {total}…", total = megabytes(total)),
-                    Stage::Sending { .. } => tr("Sending…").to_string(),
+                    // With nothing to count yet.
+                    Stage::Sending { .. } | Stage::Receiving { .. } => tr("Sending…").to_string(),
                     Stage::Replacing => tr("Replacing the shared files…").to_string(),
                     Stage::Starting | Stage::Sharing => format!("{}…", sharing_to(s)),
                     Stage::Items { done, total } => format!("{} · {}…", sharing_to(s), tr!("{done} of {total} done", done = done, total = total)),
@@ -2313,6 +2388,11 @@ impl Dialog {
                     }
                 }
             }
+            Act::Stop => {
+                if let (Some(id), Some(backend)) = (&self.operation_id, &self.backend) {
+                    backend.stop_capture_share(id);
+                }
+            }
             Act::Retry => {
                 if let Some(a) = self.last.clone() {
                     self.start(ctx, server, a);
@@ -2357,6 +2437,8 @@ enum Act {
     Anyway,
     CancelWarning,
     Retry,
+    /// Cancel on the download.
+    Stop,
     CopyLink,
     Edit,
     Export,
@@ -2424,21 +2506,11 @@ fn paused_part(ui: &mut Ui, text: &str, part: f32) {
     widgets::text_truncated(p, pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(text, 12.5).weight(weight::MEDIUM), w - 56.0);
 }
 
-/// How far a share is: its files sent, or its items shared.
+/// How far a share is over its items (its files: [`Dialog::reading`]).
 fn sent_part(stage: Stage) -> Option<f32> {
     match stage {
-        Stage::Sending { sent, total } if sent > 0 && total > 0 => Some((sent as f64 / total as f64).clamp(0.0, 1.0) as f32),
         Stage::Items { done, total } if total > 0 => Some(done as f32 / total as f32),
         _ => None,
-    }
-}
-
-/// "31.6 MB", "820 KB".
-fn megabytes(bytes: u64) -> String {
-    if bytes >= 1_000_000 {
-        tr!("{size} MB", size = format!("{:.1}", bytes as f64 / 1e6))
-    } else {
-        tr!("{size} KB", size = bytes.div_ceil(1000))
     }
 }
 
@@ -2684,12 +2756,8 @@ mod tests {
             assert_eq!(sharing_to(&public), "Partage public");
             assert_eq!(sharing_to(&with_alex), "Partage public et avec Alex");
             assert_eq!(sharing_to(&three), "Partage avec 3 amis");
-            assert_eq!(megabytes(31_600_000), "31.6\u{a0}Mo");
         });
-        in_language(Language::Ja, || {
-            assert_eq!(sharing_to(&three), "フレンド3人に共有中");
-            assert_eq!(megabytes(820_000), "820KB");
-        });
+        in_language(Language::Ja, || assert_eq!(sharing_to(&three), "フレンド3人に共有中"));
         in_language(Language::Es, || assert_eq!(sharing_to(&with_alex), "Compartiendo públicamente y con Alex"));
     }
     use crate::controller::shares::tests::{capture_at, delete_splat, prepared, requests, stand_in, uploaded_session};
@@ -2793,6 +2861,58 @@ mod tests {
             std::fs::create_dir_all(&*dir).unwrap();
             orbiters_ui::offscreen::save_png(&dir.join(format!("window-{name}.png")), &image).unwrap();
         }
+    }
+
+    /// A capture shared with the member, opened: nothing new for a moment, then its share, how much has come and Cancel; the
+    /// button says the share alone. Cancel ends it with nothing said, and a line that is lost says so and offers Try again.
+    #[test]
+    fn a_download_says_where_it_is_and_can_be_cancelled() {
+        use crate::controller::shares::{Report, TEST_WORK};
+        use orbiters_core::transfer::Ended;
+        let mut entry = crate::controller::shares::remote_entry(Item { kind: shares::Kind::Capture, id: 9, ..Default::default() });
+        entry.key = "orbiters:download-test".into();
+        entry.world_name = "Far Planets".into();
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cut = lost.clone();
+        TEST_WORK.lock().unwrap().push((
+            entry.key.clone(),
+            Arc::new(move |request: Request, report: Report| {
+                let stop = crate::controller::shares::stop_of(&request.id);
+                for i in 0..2000u64 {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(Ended::Stopped.into());
+                    }
+                    if cut.load(Ordering::Relaxed) {
+                        return Err(Ended::Lost { kept: true }.into());
+                    }
+                    report(Stage::Receiving { done: 20_000_000 + i * 1000, total: 62_000_000 });
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                anyhow::bail!("nobody stopped it")
+            }),
+        ));
+        let mut h = Harness::new(entry);
+        h.click("View in 3D");
+        assert!(h.control("Cancel").is_none(), "nothing new for a moment");
+        h.until("the line", |h| h.control("Cancel").is_some());
+        h.settle();
+        assert!(h.control("32%").is_some_and(|(_, on)| !on), "the button says the share alone");
+        h.shoot("downloading");
+        h.click("Cancel");
+        h.until("the end", |h| h.dialog.operation_id.is_none());
+        h.settle();
+        assert!(h.dialog.error.is_none() && h.dialog.notice.is_none(), "their own press: nothing to say");
+        assert!(h.control("View in 3D").is_some_and(|(_, on)| on), "it can be asked for again");
+        // Again, and its line is lost.
+        h.click("View in 3D");
+        h.until("the line again", |h| h.control("Cancel").is_some());
+        lost.store(true, Ordering::Relaxed);
+        h.until("why it ended", |h| h.dialog.error.is_some());
+        h.settle();
+        h.shoot("download-lost");
+        assert_eq!(h.dialog.error.as_deref(), Some("The connection was lost. What already came is kept: Try again goes on from there."));
+        assert!(h.control("Try again").is_some_and(|(_, on)| on));
+        assert!(h.control("Cancel").is_none());
     }
 
     /// A capture shared publicly, then edited in its 3D view: its window says so and offers Update the shared capture;

@@ -529,6 +529,8 @@ pub enum ToService {
         #[serde(default)]
         epoch: u64,
     },
+    /// Stops a download asked for with [`ToService::CaptureShare`], by its request's id.
+    StopCaptureShare { id: String },
     /// Share to … opened on a 3D capture not uploaded yet: its upload files are made while friends are chosen.
     PrepareShare {
         session: PathBuf,

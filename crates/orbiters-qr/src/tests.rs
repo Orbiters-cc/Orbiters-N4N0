@@ -11,7 +11,6 @@
 //! seen at a steep angle, frames softened and blocky as the camera's stream is, and his two pictures of them.
 
 use super::*;
-use std::time::Instant;
 
 const W: usize = 1920;
 const H: usize = 1080;
@@ -703,48 +702,6 @@ fn enzos_codes() {
     // shot1 and shot2 are read from his pictures of them; shot4, never read in his headset, is now.
     for (shot, text) in [("shot1", known[0]), ("shot2", known[1]), ("shot4", "https://udexreal.com/discount/Popcorn")] {
         assert!(results.iter().any(|(n, _, _, after, _)| *n == shot && after.iter().any(|c| c == text)), "{shot}: {results:?}");
-    }
-}
-
-/// What a look costs: the dearest case is a picture with no code (every pass runs, then the finders are looked for).
-#[test]
-fn cost() {
-    let mut rng = Rng(7);
-    let world = Canvas::world(&mut rng).bgra();
-    let mut canvas = Canvas::world(&mut rng);
-    let mut s = style(Kind::Negative, &mut rng);
-    s.high = false;
-    s.logo = 0.0;
-    draw(&mut canvas, &s, &mut rng);
-    let negative = canvas.bgra();
-    for (what, bgra) in [("no code", &world), ("a code in negative", &negative)] {
-        let frame = Pixels { width: W, height: H, stride: W * 4, data: bgra, bgra: true };
-        let rounds = 8;
-        let t = Instant::now();
-        for _ in 0..rounds {
-            let (w, h, g) = grey(&frame, View::Whole);
-            std::hint::black_box(read(w, h, &g, true));
-        }
-        let after = t.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
-        let t = Instant::now();
-        for _ in 0..rounds {
-            let (w, h, g) = grey(&frame, View::Whole);
-            std::hint::black_box(read_with(w, h, &g, true, &PASSES_BEFORE_ZXING));
-        }
-        let before = t.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
-        let t = Instant::now();
-        for _ in 0..rounds {
-            let (w, h, g) = grey(&frame, View::Whole);
-            std::hint::black_box(read_with(w, h, &g, true, &[Pass::Zxing]));
-        }
-        let zxing = t.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
-        println!("  ZXing's pass alone, grey copy included: {zxing:.1} ms");
-        let t = Instant::now();
-        for _ in 0..rounds {
-            std::hint::black_box(grey(&frame, View::Whole));
-        }
-        let copy = t.elapsed().as_secs_f64() * 1000.0 / rounds as f64;
-        println!("a look at {what} (1920 x 1080, grey copy included): before {before:.1} ms, after {after:.1} ms (grey copy alone {copy:.1} ms)");
     }
 }
 

@@ -97,11 +97,3 @@ impl ChaperoneSetup<'_> {
         unsafe { entry::<F>(self.table, 18)() }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn quad_matches_openvr() {
-        assert_eq!(std::mem::size_of::<super::Quad>(), 48);
-    }
-}

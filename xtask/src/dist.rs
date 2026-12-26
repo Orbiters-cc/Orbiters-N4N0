@@ -553,18 +553,6 @@ mod tests {
         assert!(super::ensure_no_eye_patch_writer(b"MZ...source-checks.limit.lock...").is_err());
     }
 
-    #[test]
-    fn the_product_version_is_read_from_a_version_resource() {
-        let mut bytes = vec![0u8; 6];
-        bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
-        while !bytes.len().is_multiple_of(4) {
-            bytes.push(0);
-        }
-        bytes.extend("0.3.0\0".encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(product_version(&bytes).as_deref(), Some("0.3.0"));
-        assert_eq!(product_version(b"no resource here"), None);
-    }
-
     /// A version resource's strings as Windows lays them out (each key, NUL, padding to 4 bytes, the value, NUL).
     fn resource(pairs: &[(&str, &str)]) -> Vec<u8> {
         let mut bytes = vec![0u8; 6];

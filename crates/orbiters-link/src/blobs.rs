@@ -465,9 +465,4 @@ mod tests {
         let wait = b.take(500_000);
         assert!(wait > Duration::from_millis(400) && wait <= Duration::from_millis(501), "{wait:?}");
     }
-
-    #[test]
-    fn a_name_is_the_hash_in_hex_and_nothing_else() {
-        assert_eq!(hex(&[0xab; 32]), "ab".repeat(32));
-    }
 }

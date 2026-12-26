@@ -1567,24 +1567,6 @@ mod tests {
         assert!(!crate::coreaudio::alive("orbiters-no-such-device"));
     }
 
-    /// This computer's devices, read only:
-    /// `cargo test -p orbiters-sound lists_this_computers -- --ignored --nocapture`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore]
-    fn lists_this_computers_devices() {
-        use crate::coreaudio::{alive, default_uid, devices, mic_access, output_volume, rate_of, Flow};
-        for flow in [Flow::Output, Flow::Input] {
-            let default = default_uid(flow);
-            for d in devices(flow) {
-                let mark = if default.as_deref() == Some(d.uid.as_str()) { "default " } else { "" };
-                println!("{flow:?}: {mark}{} [{}] at {:?} Hz, alive {}", d.name, d.uid, rate_of(&d.uid), alive(&d.uid));
-            }
-        }
-        println!("volume: {:?}", output_volume());
-        println!("microphone access: {:?}", mic_access());
-    }
-
     /// Plays silence on the default output and measures that it asks for 48 kHz in real time, whatever the device's own
     /// rate: `cargo test -p orbiters-sound the_default_output_runs -- --ignored --nocapture`.
     #[cfg(target_os = "macos")]
@@ -1748,24 +1730,5 @@ mod tests {
         );
         assert!(left < RATE as usize * 3 / 10, "the queue stays short: {left}");
         assert!((rate - RATE as f32).abs() < RATE as f32 * 0.1, "{rate}");
-    }
-
-    /// The mic test as Settings starts it, with its level: the microphone you hear on the output, so it stays short:
-    /// `cargo test -p orbiters-sound the_mic_monitor -- --ignored --nocapture`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore]
-    fn the_mic_monitor_runs_or_says_why_not() {
-        match MicMonitor::start(None) {
-            Ok(monitor) => {
-                let mut peak = 0.0f32;
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    peak = peak.max(monitor.take_level());
-                }
-                println!("the monitor ran; loudest sample {peak}, trouble {:?}", monitor.error());
-            }
-            Err(e) => println!("the monitor did not start: {e:#}"),
-        }
     }
 }

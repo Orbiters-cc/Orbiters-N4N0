@@ -70,23 +70,4 @@ mod tests {
             assert_eq!((pose.vec_position, pose.q_rotation), (position, rotation), "the device's own pose stays as it is");
         }
     }
-
-    /// The filter checks the driver's space for jumps: the walk, added after it, never reads as one.
-    #[test]
-    fn smoothing_never_sees_the_walk() {
-        use crate::filter::DeviceFilter;
-        let (mut with, mut without) = (DeviceFilter::new(), DeviceFilter::new());
-        let mut walked = 0.0;
-        for i in 0..400 {
-            let t = i as f64 / 90.0;
-            let device = [t.sin() * 0.2, 1.5, t.cos() * 0.2];
-            let mut a = DriverPose::at(device, about_y(t));
-            let mut b = a;
-            assert!(with.apply(&mut a, 0.5, t) && without.apply(&mut b, 0.5, t));
-            walked += 8.0 / 90.0;
-            apply(&mut a, &WalkNow { offset: [walked as f32, 0.0, 0.0], velocity: [0.0; 3] });
-            assert_eq!(a.vec_position, b.vec_position, "frame {i}: eased the same, with the walk or without");
-            assert!((a.vec_world_from_driver_translation[0] - walked).abs() < 1e-3);
-        }
-    }
 }

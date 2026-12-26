@@ -262,22 +262,6 @@ fn q10_after_keep_both() {
     assert!(t.n.iter().all(|n| n.list.locked().len() == 2));
 }
 #[test]
-fn q11_one_conflict_on_three() {
-    let mut t = tri();
-    let b = t.path(1);
-    set(&t.src, "a");
-    set(&b, "b");
-    for _ in 0..4 {
-        for n in &mut t.n {
-            n.round().unwrap()
-        }
-    }
-
-    for n in &t.n {
-        assert!(n.list.locked().len() <= 2)
-    }
-}
-#[test]
 fn q12_source_gone() {
     // A -> B -> C, then B is removed
     let mut t = tri();

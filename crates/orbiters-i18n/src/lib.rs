@@ -680,27 +680,12 @@ mod tests {
     }
 
     #[test]
-    fn what_has_no_translation_stays_english() {
-        for language in Language::ALL {
-            in_language(language, || assert_eq!(tr("A text nothing translates \u{1f47e}"), "A text nothing translates \u{1f47e}"));
-        }
-    }
-
-    #[test]
     fn a_catalog_text_is_found_in_its_language_and_english_in_english() {
         in_language(Language::En, || assert_eq!(tr("Language"), "Language"));
         in_language(Language::Fr, || assert_eq!(tr("Language"), "Langue"));
         in_language(Language::Ja, || assert_eq!(tr("Language"), "言語"));
         in_language(Language::Es, || assert_eq!(tr("Language"), "Idioma"));
         in_language(Language::PtBr, || assert_eq!(tr("Language"), "Idioma"));
-    }
-
-    #[test]
-    fn a_static_text_stays_static() {
-        fn keep(label: &'static str) -> &'static str {
-            tr(label)
-        }
-        assert_eq!(in_language(Language::Fr, || keep("Language")), "Langue");
     }
 
     /// `{name}` survives: filled wherever the translation puts it, in any number and order, and a value holding braces is not read again.

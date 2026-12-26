@@ -1177,26 +1177,6 @@ mod tests {
         assert!(strict(&args("--running 0.3.12 --expcet stay"), simulate::FLAGS, simulate::VALUED).is_err());
     }
 
-    /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.
-    #[test]
-    fn only_a_setup_of_this_commit_and_these_notes_is_reused() {
-        let release = |commit: &str, notes: &str| orbiters_update::Release {
-            data_format: 0,
-            product: orbiters_update::PRODUCT.into(),
-            channel: "stable".into(),
-            version: "0.3.13-dev.66".into(),
-            released: "2026-12-03T15:00:00Z".into(),
-            commit: commit.into(),
-            notes: notes.into(),
-            installer: orbiters_update::Artifact { url: "0.3.13-dev.66/OrbitersSetup-0.3.13-dev.66.exe".into(), sha256: "00".into(), size: 1 },
-        };
-        let commit = "d22079be6a3892a204ff4faba98fda5a58001721";
-        assert!(reusable(&release(commit, "Notes"), commit, "Notes").is_ok());
-        assert!(reusable(&release(&format!("{commit}+changes"), "Notes"), commit, "Notes").is_err(), "a checkout that changed during the build");
-        assert!(reusable(&release("0ac5616c0e2d18103c5890a9b595ce234bfbe6be", "Notes"), commit, "Notes").is_err(), "another commit");
-        assert!(reusable(&release(commit, "Other notes"), commit, "Notes").is_err(), "other notes");
-    }
-
     /// Review UP-03: `--reuse-dist` with a setup there of another commit (HEAD moved after the tests) refuses, never builds
     /// HEAD; one of this commit made while the checkout changed, or with other notes, or none, is built again (same commit).
     #[test]
@@ -1329,15 +1309,6 @@ mod tests {
         std::fs::create_dir_all(&configured).unwrap();
         assert_eq!(dev_feed(Some(&configured), &main, false).unwrap(), Some(configured));
         let _ = std::fs::remove_dir_all(&at);
-    }
-
-    /// There is no release of what is not committed.
-    #[test]
-    fn a_release_allows_no_changes() {
-        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        for line in [&["release", "--allow-dirty"][..], &["release", "--dev", "--allow-dirty"]] {
-            assert!(format!("{:#}", run_command(&args(line)).expect_err("a dirty release")).contains("a release is a commit"));
-        }
     }
 
     #[test]

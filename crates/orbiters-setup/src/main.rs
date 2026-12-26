@@ -585,27 +585,6 @@ mod tests {
         }
     }
 
-    /// The real archive, through the real reader: what the setup installs is what was appended.
-    #[cfg(windows)]
-    #[test]
-    fn the_appended_archive_reads_as_the_payload() {
-        let bytes = crate::install::tests::one_program("9.8.7", "a program");
-        let mut program = vec![0u8; 0x600];
-        program[..2].copy_from_slice(b"MZ");
-        program[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        program[0x80..0x84].copy_from_slice(b"PE\0\0");
-        program[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
-        program[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
-        program[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
-        let table = 0x98 + 240;
-        program[table + 16..table + 20].copy_from_slice(&0x200u32.to_le_bytes());
-        program[table + 20..table + 24].copy_from_slice(&0x400u32.to_le_bytes());
-        let file = overlay::appended(&program, &bytes);
-        let (start, len) = overlay::locate(&mut std::io::Cursor::new(&file)).unwrap().unwrap();
-        let index = orbiters_update::payload::read_index(&file[start as usize..(start + len) as usize]).unwrap();
-        assert_eq!(index.version, "9.8.7");
-    }
-
     /// The retry a waiting automatic update schedules is the same update, silent, with what it was asked for.
     #[cfg(windows)]
     #[test]

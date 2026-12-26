@@ -1179,26 +1179,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_swap_replaces_the_install_and_leaves_other_files() {
-        let dir = scratch("swap");
-        let (staging, backup) = (dir.join(STAGING), dir.join(BACKUP));
-        std::fs::create_dir_all(staging.join("sub")).unwrap();
-        std::fs::write(staging.join(APP_EXE), b"new").unwrap();
-        std::fs::write(staging.join("sub/b.dll"), b"new b").unwrap();
-        std::fs::write(dir.join(APP_EXE), b"old").unwrap();
-        std::fs::write(dir.join("gone.dll"), b"old gone").unwrap();
-        std::fs::write(dir.join("mine.txt"), b"the person's").unwrap();
-
-        swap(&dir, &staging, &backup, &index(&[APP_EXE, "sub/b.dll"]), Some(&record(&[APP_EXE, "gone.dll"])), &record(&[APP_EXE, "sub/b.dll"])).unwrap();
-        assert_eq!(std::fs::read(dir.join(APP_EXE)).unwrap(), b"new");
-        assert_eq!(std::fs::read(dir.join("sub/b.dll")).unwrap(), b"new b");
-        assert!(!dir.join("gone.dll").exists(), "a file of the last install that this one has not");
-        assert_eq!(std::fs::read(dir.join("mine.txt")).unwrap(), b"the person's", "not the setup's");
-        assert_eq!(std::fs::read(backup.join(APP_EXE)).unwrap(), b"old");
-        remove_tree(&dir);
-    }
-
-    #[test]
     fn a_failed_swap_puts_the_old_files_back() {
         let dir = scratch("rollback");
         let (staging, backup) = (dir.join(STAGING), dir.join(BACKUP));

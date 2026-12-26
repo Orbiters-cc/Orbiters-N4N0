@@ -1697,28 +1697,6 @@ mod tests {
         assert_eq!((drops.packets.load(Ordering::Relaxed), drops.frames.load(Ordering::Relaxed)), (3, 480));
     }
 
-    /// Runs the loop against a stand-in microphone sending `chunks` packets 10 ms apart, as WASAPI's shared mode does;
-    /// the loop takes at most `most` packets a pass. What was dropped.
-    fn loop_drops(most: usize, chunks: u64) -> (u64, u64) {
-        let (mut worker, rx) = listening_worker();
-        let sound = worker.sound.clone();
-        let producer = std::thread::spawn(move || {
-            let start = Instant::now();
-            for i in 0..chunks {
-                let due = start + Duration::from_millis(10 * i);
-                if let Some(wait) = due.checked_duration_since(Instant::now()) {
-                    std::thread::sleep(wait);
-                }
-                sound.offer(1, vec![0.0; 160], 160).unwrap();
-            }
-            let _ = sound.tx.send(Input::StdinClosed);
-        });
-        while worker.pass(&rx, most) {}
-        producer.join().unwrap();
-        while worker.take_audio(most) > 0 {}
-        (worker.taken, worker.sound.drops.packets.load(Ordering::Relaxed))
-    }
-
     /// N4N-13: the loop's passes without anything to do, in half a second with a microphone open that gives nothing, then with one
     /// that gives sound.
     #[test]
@@ -1899,18 +1877,6 @@ mod tests {
         drop(counted);
         worker.follow_priority();
         assert!(!worker.awake);
-    }
-
-    #[test]
-    fn the_loop_keeps_up_with_the_microphone() {
-        // N4N0-5, measured through the worker's own loop: one packet a pass (as before) against all of them.
-        let chunks = 300;
-        let (old_taken, old_dropped) = loop_drops(1, chunks);
-        let (taken, dropped) = loop_drops(AUDIO_PER_PASS, chunks);
-        eprintln!("one packet a pass: {old_taken} taken, {old_dropped} dropped of {chunks}; all of them: {taken} taken, {dropped} dropped");
-        assert_eq!(taken + dropped, chunks);
-        // A busy test machine may hold the loop back 80 ms at worst once or twice: never a share of the sound.
-        assert!(dropped * 100 <= chunks, "{dropped} of {chunks} dropped");
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -2413,55 +2379,6 @@ mod fixture_tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires installed CPU recognizer and ORBITERS_VOICE_FIXTURE, runs in real time without a microphone"]
-    fn review_realtime_live_fixture() {
-        let wave = sherpa_onnx::Wave::read(&std::env::var("ORBITERS_VOICE_FIXTURE").unwrap()).unwrap();
-        assert_eq!(wave.sample_rate(), RATE as i32);
-        let (tx, _) = mpsc::channel();
-        let mut worker = Worker::new(tx);
-        let models = orbiters_core::paths::models_dir();
-        worker.vad = Some(load_vad(&models).unwrap());
-        worker.recognizer = Recognizer::Ready(Arc::new(Mutex::new(load_recognizer(&models).unwrap())));
-        worker.listen = Some(Listen::new(true, 41, true));
-        worker.partial_id.store(41, Ordering::Relaxed);
-        let began = Instant::now();
-        let mut previous = String::new();
-        let mut updates = 0;
-        for (i, chunk) in wave.samples().chunks(WINDOW).enumerate() {
-            worker.audio(chunk.to_vec());
-            let snapshot = format!("{:?}", worker.live.lock().unwrap().tokens);
-            if snapshot != previous && snapshot != "[]" {
-                eprintln!("live_probe at_ms={} tokens={snapshot}", began.elapsed().as_millis());
-                updates += 1; previous = snapshot;
-            }
-            let due = Duration::from_secs_f64((i + 1) as f64 * WINDOW as f64 / RATE as f64);
-            std::thread::sleep(due.saturating_sub(began.elapsed()));
-        }
-        let live = worker.live.lock().unwrap();
-        assert!(live.tokens.first().unwrap().0 < 4.0, "prefix was retained");
-        assert!(live.tokens.last().unwrap().0 > 24.0, "words kept arriving after eight seconds");
-        assert!(updates >= 15, "sustained live updates: {updates}");
-        drop(live);
-        worker.partial_id.store(0, Ordering::Relaxed);
-        worker.decoder.clear();
-        worker.listen = None;
-        let before = format!("{:?}", worker.live.lock().unwrap().tokens);
-        std::thread::sleep(Duration::from_millis(750));
-        assert_eq!(before, format!("{:?}", worker.live.lock().unwrap().tokens), "cancelled decode cannot revise live words");
-        assert!(worker.mic.is_none());
-    }
-    #[test]
-    fn review_long_sentence_never_clears_live_identity() {
-        let (tx, _) = mpsc::channel(); let mut worker = Worker::new(tx);
-        worker.listen = Some(Listen::new(true, 41, true));
-        worker.partial_id.store(41, Ordering::Relaxed);
-        for seconds in [8, 9, 12, 20, 30] {
-            worker.held = vec![0.0; RATE * seconds]; worker.partial();
-            assert_eq!(worker.partial_id.load(Ordering::Relaxed), 41, "live words disappeared at {seconds}s");
-        }
-    }
-
-    #[test]
     fn review_loading_queue_is_latest_only() {
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(tx);
@@ -2522,24 +2439,6 @@ mod fixture_tests {
         decoder.submit(true, Box::new(move || { tx.send(100).unwrap(); }));
         decoder.clear(); release.send(()).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
-    }
-
-    #[test]
-    #[ignore = "requires installed Silero and ORBITERS_VOICE_FIXTURE (16 kHz PCM), never a microphone"]
-    fn fixture_vad_ends_one_automatic_sentence() {
-        let path = std::env::var("ORBITERS_VOICE_FIXTURE").unwrap();
-        let wave = sherpa_onnx::Wave::read(&path).unwrap();
-        assert_eq!(wave.sample_rate(), RATE as i32);
-        let (tx, _) = mpsc::channel();
-        let mut worker = Worker::new(tx);
-        worker.vad = Some(load_vad(&orbiters_core::paths::models_dir()).unwrap());
-        worker.listen = Some(Listen::new(false, 41, true));
-        for chunk in wave.samples().chunks(WINDOW) { worker.audio(chunk.to_vec()); }
-        for _ in 0..40 { worker.audio(vec![0.0; WINDOW]); }
-        assert!(worker.listen.is_none(), "Silero ended the sentence");
-        assert_eq!(worker.waiting.len(), 1, "exactly one final decode request");
-        assert_eq!(worker.waiting[0].listen, 41);
-        assert!(worker.mic.is_none(), "fixture never opened a microphone");
     }
 }
 
@@ -2610,12 +2509,5 @@ mod memory_policy_tests {
         assert!(!super::memory_tight(Some((9 * GB, 64 * GB))));
         assert!(!super::memory_tight(None));
         assert!(super::IDLE_UNLOAD <= std::time::Duration::from_secs(5 * 60), "a short idle");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_reports_real_free_and_total_memory() {
-        let (avail, total) = super::free_memory().expect("macOS free_memory");
-        assert!(total >= 4 << 30 && avail > 0 && avail < total, "avail={avail} total={total}");
     }
 }

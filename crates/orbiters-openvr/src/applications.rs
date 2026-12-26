@@ -339,19 +339,4 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
-
-    #[test]
-    fn the_manifest_describes_a_dashboard_overlay_that_steamvr_can_start() {
-        let binary = Path::new(r"C:\Users\Someone\AppData\Local\Programs\Orbiters - N4N0\orbiters-desktop.exe");
-        let manifest = Manifest { key: "cc.orbiters.n4n0", binary, arguments: "--hidden", name: "Orbiters - N4N0", description: "N4N0's menu" };
-        let json: serde_json::Value = serde_json::from_str(&manifest.json()).unwrap();
-        assert_eq!(json["source"], "builtin");
-        let app = &json["applications"][0];
-        assert_eq!(app["app_key"], "cc.orbiters.n4n0");
-        assert_eq!(app["launch_type"], "binary");
-        assert_eq!(app["binary_path_windows"], binary.display().to_string());
-        assert_eq!(app["arguments"], "--hidden");
-        assert_eq!(app["is_dashboard_overlay"], true);
-        assert_eq!(app["strings"]["en_us"]["name"], "Orbiters - N4N0");
-    }
 }

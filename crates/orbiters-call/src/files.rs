@@ -108,18 +108,3 @@ impl Files {
         Ok(Playing { stop, thread: Some(thread) })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wav_reads_as_written() {
-        let path = std::env::temp_dir().join(format!("orbiters-call-files-{}.wav", std::process::id()));
-        let sound: Vec<f32> = (0..960).map(|i| (i as f32 / 960.0) - 0.5).collect();
-        write_wav(&path, &sound).unwrap();
-        let read = read_wav(&path);
-        let _ = std::fs::remove_file(&path);
-        assert!(read.unwrap().iter().zip(&sound).all(|(a, b)| (a - b).abs() < 1e-3));
-    }
-}

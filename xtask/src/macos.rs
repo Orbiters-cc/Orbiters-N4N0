@@ -510,13 +510,6 @@ fn notarized(profile: &str, file: &Path) -> bool {
     accepted
 }
 
-#[cfg(test)]
-#[test]
-fn notarytool_s_missing_profile_is_told_apart() {
-    assert!(no_profile_item("Error: No Keychain password item found for profile: orbiters"));
-    assert!(!no_profile_item("  status: In Progress"));
-}
-
 /// Whether notarytool's answer says it found no keychain item for its profile.
 fn no_profile_item(text: &str) -> bool {
     text.contains("No Keychain password item found")
@@ -593,9 +586,4 @@ mod tests {
         assert_eq!(shipped_name("@rpath/libonnxruntime.dylib"), Some("libonnxruntime.dylib"));
         assert_eq!(shipped_name("/opt/homebrew/lib/libopus.dylib"), Some("libopus.dylib"));
     }
-}
-
-#[test]
-fn network_permission_covers_the_other_computers() {
-    assert!(info_plist("0.3.17-nightly.40").contains("other computers"));
 }

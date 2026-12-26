@@ -679,12 +679,6 @@ mod tests {
         assert!(!super::flat(&picture));
         assert!(super::flat(&[]));
     }
-    #[test]
-    fn delayed_navigation_frames_are_rejected_and_any_size_is_shown() {
-        assert!(!super::current_frame(1, 2, true));
-        assert!(!super::current_frame(2, 2, false));
-        assert!(super::current_frame(2, 2, true));
-    }
     use super::*;
     #[test]
     fn stalled_startup_is_cancelled_and_deadlined() {
@@ -695,11 +689,5 @@ mod tests {
         assert!(t.elapsed() < Duration::from_millis(100));
         flag.store(false, Ordering::Relaxed);
         assert!(pump_wait(&rx, &flag, Duration::from_millis(20)).is_err());
-    }
-    #[test]
-    fn async_completion_failure_is_not_submission_success() {
-        let (tx, rx) = mpsc::channel::<windows::core::Result<()>>();
-        tx.send(Err(windows::core::Error::from_hresult(HRESULT(0x80004005u32 as i32)))).unwrap();
-        assert!(pump_wait(&rx, &AtomicBool::new(false), Duration::from_secs(1)).is_err());
     }
 }

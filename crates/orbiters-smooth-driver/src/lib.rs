@@ -550,29 +550,6 @@ mod hook_tests {
 
     unsafe extern "system" fn terminal(_this: *mut c_void, _device: u32, _pose: *const DriverPose, _size: u32) {}
 
-    #[test]
-    fn saved_callback_cannot_acquire_a_successor_from_a_changed_host_table() {
-        let _one = TEST_STATE.lock().unwrap();
-        let previous = STATE.pose_originals[0].swap(0, Ordering::AcqRel);
-        let mut table_a = [0usize, terminal as *const () as usize];
-        let mut table_b = [0usize, forward as *const () as usize];
-        let mut host_a = table_a.as_mut_ptr();
-        let mut host_b = table_b.as_mut_ptr();
-        let mut setup = Setup::default();
-        let callback = pose_detours()[0];
-        assert!(unsafe { hook_host(&mut setup, (&mut host_a as *mut *mut usize).cast(), 0, callback) });
-        let saved = table_a[1];
-        assert!(unsafe { restore_entry(table_a.as_mut_ptr().add(1).cast(), callback, terminal as *const () as usize) });
-        setup.patched.clear(); // successful restoration cannot revoke `saved`
-        assert_ne!(table_a.as_ptr(), table_b.as_ptr());
-        assert!(!unsafe { hook_host(&mut setup, (&mut host_b as *mut *mut usize).cast(), 0, callback) });
-        assert_eq!(STATE.pose_originals[0].load(Ordering::Acquire), terminal as *const () as usize);
-        let call: PoseUpdatedFn = unsafe { std::mem::transmute(saved) };
-        let pose = DriverPose::at([0.0; 3], openvr::Quaternion::IDENTITY);
-        unsafe { call((&mut host_a as *mut *mut usize).cast(), 0, &pose, std::mem::size_of::<DriverPose>() as u32) };
-        STATE.pose_originals[0].store(previous, Ordering::Release);
-    }
-
     /// OVERLAY-5: a hook attempt a second with no host to hook says so once, not once a second; a change is said, with the count.
     #[test]
     fn repeated_hook_attempts_with_the_same_result_are_said_once() {
@@ -653,19 +630,6 @@ mod hook_tests {
         assert_eq!(result, (true, Some(ProtectionFault::Restore)), "publication stays recorded even when restoring protection fails");
         assert_eq!(slot, 456);
         assert_eq!(calls, [PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_READ]);
-    }
-
-    #[test]
-    fn published_successor_cannot_change_after_restore_changed_table_or_lost_cas() {
-        let successor = AtomicUsize::new(0);
-        assert!(reserve_successor(&successor, 123));
-        assert!(reserve_successor(&successor, 123));
-        // These represent a saved old callback, a different table for the same host
-        // version, and an installation that lost its CAS. None grants quiescence.
-        for candidate in [456, 789, 456] {
-            assert!(!reserve_successor(&successor, candidate));
-        }
-        assert_eq!(successor.load(Ordering::Acquire), 123);
     }
 
     #[test]

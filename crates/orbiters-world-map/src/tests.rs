@@ -315,20 +315,3 @@ fn a_world_without_depth_opens_nothing() {
     assert_eq!(map.at([0.1, 3.0, -6.0]), Kind::Unknown);
     assert_eq!(map.at([-1.9, 2.4, 6.0]), Kind::Free);
 }
-
-#[test]
-#[ignore = "a table to read"]
-fn table() {
-    std::thread::scope(|scope| {
-        for world in World::all().into_iter().chain([World::without_depth()]) {
-            scope.spawn(move || {
-                let patches = world.patches();
-                for seconds in [4.0, 8.0] {
-                    let (poses, e, slowest) = fly(&world, seconds);
-                    let s = world.score(&patches, &poses, LOOK);
-                    println!("MAP   {seconds} {:38} {s} | plan {:.0} ms {:?}", world.name, slowest * 1e3, e.log);
-                }
-            });
-        }
-    });
-}

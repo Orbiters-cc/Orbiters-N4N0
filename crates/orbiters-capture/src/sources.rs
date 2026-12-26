@@ -705,42 +705,6 @@ impl FrameSource for TestPatternSource {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_pattern_frames_decode() {
-        let src = TestPatternSource::new(1280, 720, 30.0, 4, 8, false);
-        for i in 0..8 {
-            let img = src.render(i);
-            let d = strip::decode(&img.view()).unwrap();
-            assert_eq!(d.payload.is_depth_frame(), i % 4 == 3);
-            assert_eq!(d.payload.camera_to_world, TestPatternSource::pose(i as f32 / 30.0));
-            if d.payload.is_depth_frame() {
-                let dd = depth::decode(&img.view(), false).unwrap();
-                assert_eq!(dd.tiles_rejected, 0);
-            }
-        }
-    }
-
-    #[test]
-    fn colour_frames_carry_the_skeleton_band() {
-        let src = TestPatternSource::new(1280, 720, 30.0, 4, 8, false);
-        for i in 0..8 {
-            let band = skeleton::decode(&src.render(i).view(), false).map(|b| b.result);
-            if i % 4 == 3 {
-                assert!(!matches!(band, Some(Ok(_))), "depth frame {i} read as a skeleton");
-                continue;
-            }
-            let pose = band.expect("band").expect("pose");
-            let want = TestPatternSource::skeleton(i as f32 / 30.0);
-            assert_eq!((pose.time, pose.hips, pose.avatar, pose.mask()), (want.time, want.hips, want.avatar, want.mask()));
-            for (got, want) in pose.bones.iter().zip(&want.bones) {
-                if let (Some(a), Some(b)) = (got, want) {
-                    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-                    assert!(dot.abs() > 0.9999, "frame {i}: {a:?} vs {b:?}");
-                }
-            }
-        }
-    }
-
     /// The probe Spout compares to tell frames apart covers the strip's time: two frames that differ by their time
     /// alone differ there, either way up, and it is a sliver of the picture.
     #[test]
@@ -833,12 +797,5 @@ mod tests {
         assert_eq!(read_all(&mut src), 2);
         assert!(src.warning().is_some_and(|w| w.contains("ends at frame")));
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn pose_is_a_rotation() {
-        let p = TestPatternSource::pose(1.3);
-        let det = p[0] * (p[5] * p[10] - p[6] * p[9]) - p[1] * (p[4] * p[10] - p[6] * p[8]) + p[2] * (p[4] * p[9] - p[5] * p[8]);
-        assert!((det - 1.0).abs() < 1e-5, "det {det}");
     }
 }

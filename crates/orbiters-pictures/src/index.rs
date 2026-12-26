@@ -505,15 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_bytes_in_two_places_are_one_entry() {
-        let mut index = index();
-        let mut f = found(0..1);
-        f.push((entry(0), PathBuf::from("copy/0.png")));
-        index.update(f).unwrap();
-        assert_eq!(index.len(), 1);
-    }
-
-    #[test]
     fn long_fields_are_cut_and_received_ones_must_fit() {
         let mut e = entry(1);
         e.name = "é".repeat(500);

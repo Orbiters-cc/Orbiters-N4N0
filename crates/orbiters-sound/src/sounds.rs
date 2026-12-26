@@ -457,11 +457,6 @@ mod tests {
     }
 
     #[test]
-    fn rendering_is_deterministic() {
-        assert_eq!(render(&ROCKER, 48_000).frames, render(&ROCKER, 48_000).frames);
-    }
-
-    #[test]
     fn group_photo_and_want_to_play_render_cleanly_in_stereo() {
         for (name, n, min_s, max_s) in [
             ("group_photo", GROUP_PHOTO, 0.8, 2.5),

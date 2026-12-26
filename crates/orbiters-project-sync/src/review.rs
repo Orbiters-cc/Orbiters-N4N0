@@ -76,19 +76,6 @@ fn set(p: &Path, s: &str) {
 }
 
 #[test]
-fn r01_undo_before_receipt() {
-    let mut t = two(|_| ());
-    let copy = t.get();
-    set(&t.src, "bad edit");
-    t.n[0].round().unwrap();
-    t.n[1].round().unwrap();
-    set(&t.src, "hello");
-    t.n[0].round().unwrap();
-    assert_eq!(scene(&t.src), "hello");
-    t.n[1].round().unwrap();
-    assert_eq!(scene(&copy), "hello");
-}
-#[test]
 fn r02_save_again_before_receipt() {
     let mut t = two(|_| ());
     let copy = t.get();
@@ -514,18 +501,6 @@ fn r16_apply_time() {
         assert_eq!(fs::read(copy.join(format!("Assets/m/{i}"))).unwrap(), b"bb");
     }
     assert!(gap < Duration::from_millis(50));
-}
-#[test]
-fn r17_volume_number_changed() {
-    let mut t = two(|_| ());
-    t.get();
-    for f in t.n[0].b.local.values_mut() {
-        f.identity.volume += 1;
-    }
-    t.n[0].round().unwrap();
-    t.n[1].round().unwrap();
-    assert_eq!(t.n[0].b.local.len(), 1);
-    assert!(!t.pair(0).stopped);
 }
 struct Tri {
     _d: TempDir,

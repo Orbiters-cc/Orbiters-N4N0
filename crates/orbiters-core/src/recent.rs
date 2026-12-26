@@ -9,14 +9,14 @@ use std::time::Duration;
 
 const KEPT: usize = 64;
 
-static NOTED: Mutex<VecDeque<(i64, &'static str)>> = Mutex::new(VecDeque::new());
+static NOTED: Mutex<VecDeque<(u64, &'static str)>> = Mutex::new(VecDeque::new());
 
 /// Notes `what` (words of the source, never a value).
 pub fn note(what: &'static str) {
     note_at(&mut NOTED.locked(), crate::diagnostics::now_ms(), what);
 }
 
-fn note_at(noted: &mut VecDeque<(i64, &'static str)>, now: i64, what: &'static str) {
+fn note_at(noted: &mut VecDeque<(u64, &'static str)>, now: u64, what: &'static str) {
     if noted.len() >= KEPT {
         noted.pop_front();
     }
@@ -29,13 +29,13 @@ pub fn within(span: Duration) -> Recently {
 }
 
 /// By the wall clock: it goes on while a Mac sleeps.
-fn said(noted: &VecDeque<(i64, &'static str)>, now: i64, span: Duration) -> Recently {
-    let from = now - span.as_millis() as i64;
+fn said(noted: &VecDeque<(u64, &'static str)>, now: u64, span: Duration) -> Recently {
+    let from = now.saturating_sub(span.as_millis() as u64);
     Recently(noted.iter().rev().filter(|(at, _)| (from..=now).contains(at)).map(|(at, what)| (now - at, *what)).collect())
 }
 
 /// Words of the source and how long ago, in milliseconds.
-pub struct Recently(Vec<(i64, &'static str)>);
+pub struct Recently(Vec<(u64, &'static str)>);
 
 impl std::fmt::Display for Recently {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

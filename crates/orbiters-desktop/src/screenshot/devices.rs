@@ -1,4 +1,4 @@
-//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-vrchat-ask,devices-mismatch,devices-unavailable`:
+//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-vrchat-ask,devices-hand-over,devices-mismatch,devices-unavailable`:
 //! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
 //! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
 //! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
@@ -88,6 +88,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("devices-vrchat-conflict", true, Status { devices: conflicting, vrchat_asks: vec![crate::devices::VrchatAsk { conflict: true, ..ask }], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     let trouble = Some(orbiters_i18n::tr("N4N0 can't read or keep what your devices may use of your VRChat sign-in, so nothing is given or taken. It tries again by itself; Reset starts it again.").to_string());
     scenarios.push(scene("devices-vrchat-trouble", true, Status { devices, vrchat_trouble: trouble, vrchat_blocked: true, this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
+    // Batch 1239: a sign-in handed over and not taken, said on both: refused here (Try again), a second step asked here, a
+    // passing fault here, and refused on the other device.
+    use crate::devices::{HandOver, NotTaken};
+    let not = |id: &str, name: &str, here: bool, why: NotTaken| Shown { hand_over: Some(HandOver { here, why }), ..linked(id, name, "windows", LinkLine::Lan) };
+    let devices = vec![not("studio", "Studio PC", true, NotTaken::Refused), not("cabin", "Cabin PC", true, NotTaken::SecondStep), not("office", "Office PC", true, NotTaken::Passing), not("attic", "Attic PC", false, NotTaken::Refused)];
+    scenarios.push(scene("devices-hand-over", true, Status { devices, ..status(State::Member) }));
     scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

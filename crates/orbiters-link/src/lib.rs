@@ -325,6 +325,7 @@ pub(crate) type ConnKey = (DeviceId, &'static [u8]);
 pub(crate) struct Live {
     pub(crate) conn: Connection,
     pub(crate) alpn: &'static [u8],
+    since: Instant,
 }
 
 /// What one device is using now: its request tokens and its requests being handled.
@@ -566,6 +567,23 @@ impl Link {
 
     pub fn status(&self) -> watch::Receiver<LinkStatus> {
         self.inner.status.subscribe()
+    }
+
+    /// Calls `noted` each time this computer's own addresses, as the link sees them, become others: a network joined, left or
+    /// changed. Never with what they are. It ends with the link.
+    pub fn on_addresses(&self, noted: impl Fn() + Send + 'static) {
+        let mut watcher = self.inner.endpoint.watch_addr();
+        let own = |addr: EndpointAddr| addr.ip_addrs().map(|a| a.ip()).collect::<BTreeSet<_>>();
+        let task = tokio::spawn(async move {
+            let mut before = own(watcher.get());
+            while let Ok(now) = watcher.updated().await.map(own) {
+                if now != before {
+                    before = now;
+                    noted();
+                }
+            }
+        });
+        locked(&self.inner.tasks).push(task);
     }
 
     pub fn counters(&self) -> Arc<Counters> {
@@ -942,7 +960,9 @@ impl Inner {
     ///
     /// One connection per device and protocol: when both devices dialled at once, both keep the connection dialled by
     /// the device whose id is lower (the same choice on both sides), and a device that dials again (it lost the old
-    /// one) replaces its own older connection. The other is closed at once.
+    /// one) replaces its own older connection. The other is closed at once. A device that dials when the one held here is older
+    /// than two crossing dials can be lost it without a word (its app or its link died, batch 1239): its new one is kept,
+    /// whoever dialled the old.
     pub(crate) fn adopt(self: &Arc<Self>, conn: Connection, alpn: &'static [u8]) -> Option<Connection> {
         let peer = conn.remote_id();
         let me = self.endpoint.id();
@@ -961,9 +981,12 @@ impl Inner {
                 match list.iter().position(|l| l.alpn == alpn) {
                     Some(i) => {
                         let (d_old, d_new) = (dialer(&list[i].conn), dialer(&conn));
-                        let new_wins = d_old == d_new || d_new.as_bytes() < d_old.as_bytes();
+                        // Not at once with the old one: that device has none open any more (it would have used it), and only
+                        // this one still holds it, until it is found idle.
+                        let lost_there = d_new == peer && list[i].since.elapsed() > CROSSED;
+                        let new_wins = d_old == d_new || lost_there || d_new.as_bytes() < d_old.as_bytes();
                         if new_wins {
-                            let old = std::mem::replace(&mut list[i], Live { conn: conn.clone(), alpn });
+                            let old = std::mem::replace(&mut list[i], Live { conn: conn.clone(), alpn, since: Instant::now() });
                             (Some(conn.clone()), Some(old.conn))
                         } else {
                             (Some(list[i].conn.clone()), Some(conn.clone()))
@@ -971,7 +994,7 @@ impl Inner {
                     }
                     None if total >= self.limits.max_connections => (None, Some(conn.clone())),
                     None => {
-                        list.push(Live { conn: conn.clone(), alpn });
+                        list.push(Live { conn: conn.clone(), alpn, since: Instant::now() });
                         (Some(conn.clone()), None)
                     }
                 }
@@ -1108,6 +1131,8 @@ fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
     own.iter().any(|o| matches!(o, std::net::IpAddr::V6(m) if !m.is_loopback() && !m.is_unicast_link_local() && prefix(m) == prefix(&v6)))
 }
 
+/// Two devices that dial each other at once have both connections within this long; made later, they are no crossing.
+const CROSSED: Duration = Duration::from_secs(3);
 /// A device found by LAN discovery counts as on this network this long after.
 const LAN_SEEN_FOR: Duration = Duration::from_secs(15 * 60);
 

@@ -11,7 +11,7 @@ mod as_before;
 mod journal;
 pub mod shared;
 
-pub use journal::{Writing, Written};
+pub use journal::{Fold, Writing, Written};
 
 use crate::launcher::{InviteKind, LauncherState, Place, Whereabouts};
 use journal::{Change, Unwritten};
@@ -737,10 +737,12 @@ pub fn load(path: &Path, account: &str) -> Log {
     match serde_json::from_slice::<Kept>(&bytes) {
         Ok(mut kept) if kept.account == account => {
             let base = journal::replay(path, before, &bytes, &mut kept);
-            // Merged after the journal, as after the whole file it stands for. The journal's lines were made on what the file
-            // says, not on what was merged: they go on only when nothing was.
-            let tidied = kept.tidy();
-            Log { kept, unwritten: Unwritten::of(base.filter(|_| !tidied)) }
+            let mut unwritten = Unwritten::of(base);
+            // Merged after the journal, as after the whole file it stands for, and said in it: its next lines are made on this.
+            if kept.tidy() {
+                unwritten.note(Change::Tidied);
+            }
+            Log { kept, unwritten }
         }
         Ok(_) => Log::new(account),
         Err(_) => {

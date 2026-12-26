@@ -1034,8 +1034,9 @@ impl Controller {
     }
 
     /// Writes what the log of `account` held now has and the disk has not: under [`DISK`], the newest state at that moment. Mostly
-    /// a line for each change; now and then the whole log (`orbiters_core::social`, its journal). `Ok`: everything held of it is
-    /// on disk (or another account's log is held now, which was read from disk).
+    /// a line for each change (`orbiters_core::social`, its journal); the journal is put into the file on a thread of its own, what
+    /// came in is not shown later for it. `Ok`: everything held of it is on disk (or another account's log is held now, which was
+    /// read from disk).
     pub(super) fn social_commit(&self, account: &str) -> Result<(), ()> {
         let _disk = DISK.locked();
         let path = social::file(account);
@@ -1048,14 +1049,22 @@ impl Controller {
             }
         };
         let (result, written) = writing.write(&path);
+        let mut fold = None;
         {
             let mut rt = self.social.locked();
             if let Some(log) = rt.log.as_mut().filter(|l| l.account == account) {
                 log.written(written);
+                fold = log.fold_due(&path);
                 if result.is_ok() {
                     rt.saved = rt.saved.max(rev);
                 }
             }
+        }
+        if let Some(fold) = fold {
+            let _ = std::thread::Builder::new().name("social-fold".into()).spawn(move || {
+                lower_priority();
+                fold.run();
+            });
         }
         result.map_err(|e| orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e)) // i18n: not shown (the log)
     }

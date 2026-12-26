@@ -1620,17 +1620,17 @@ impl Dialog {
         let p = ui.painter().clone();
         widgets::text_truncated(&p, pos2(head.left(), head.top() + 12.0), Align2::LEFT_CENTER, &title, text_w);
         self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_deref());
-        let row = if beside {
-            Rect::from_min_size(pos2(head.right() - actions_w, head.top() + 8.0), vec2(actions_w, 32.0))
+        // On rows of their own they go on to a next one where they are wider than the window (long languages beside a tall picture).
+        let (at, rows_h) = widgets::flow(&widths, if beside { actions_w + 1.0 } else { w }, 32.0, 8.0);
+        let from = if beside {
+            pos2(head.right() - actions_w, head.top() + 8.0)
         } else {
             ui.add_space(14.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-            Rect::from_min_size(r.min, vec2(actions_w.min(w), 32.0))
+            ui.allocate_exact_size(vec2(w, rows_h), Sense::hover()).0.min
         };
-        let mut x = row.left();
         let mut copy_rect = None;
-        for ((a, b), bw) in actions.into_iter().zip(widths) {
-            let r = Rect::from_min_size(pos2(x, row.top()), vec2(bw, 32.0));
+        for ((a, b), (bw, at)) in actions.into_iter().zip(widths.into_iter().zip(at)) {
+            let r = Rect::from_min_size(from + at, vec2(bw.min(w), 32.0));
             if matches!(a, Act::CopyLink) {
                 copy_rect = Some(r);
             }
@@ -1643,7 +1643,6 @@ impl Dialog {
             if pressed(b.show_at(ui, r)) {
                 *act = Some(a);
             }
-            x += bw + 8.0;
         }
         // Copied: a ring of green leaves the button as it turns green.
         if let (Some(r), Some(at)) = (copy_rect, self.copied_at) {

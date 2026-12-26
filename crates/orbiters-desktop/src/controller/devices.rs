@@ -277,6 +277,8 @@ pub(super) struct Runtime {
     stop: bool,
     /// Whether Orbiters offers devices to the account signed in, and when that was asked: (account, offered, at).
     offered: Option<(String, bool, u64)>,
+    /// The VRChat sign-ins between the devices that were not taken (batch 1239).
+    pub(super) hand_overs: super::vrchat_devices::HandOvers,
     /// The friend alerts as last sent or applied here (source → body): what a local change is compared with.
     known_watches: Option<BTreeMap<String, Value>>,
     /// What was already told (requests by session, resets by genesis, states): once each.
@@ -510,6 +512,7 @@ fn label(a: &Action) -> &'static str {
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
         Action::VrchatStop(_) => "VRChat stop", // i18n: not shown (the log)
+        Action::VrchatTryAgain(_) => "VRChat again", // i18n: not shown (the log)
         Action::VrchatReset => "VRChat reset", // i18n: not shown (the log)
     }
 }
@@ -567,12 +570,12 @@ pub(super) struct Actor {
     session: Arc<Mutex<Option<String>>>,
     /// The direct link between the member's devices, while this device is a member.
     direct: Option<crate::device_link::AccountLink>,
-    /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
-    share: Option<Arc<super::vrchat_devices::Share>>,
-    /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
     /// When its links' workers died lately, and how many in all.
     link_deaths: Vec<Instant>,
     link_deaths_all: u32,
+    /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
+    share: Option<Arc<super::vrchat_devices::Share>>,
+    /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
     /// fresh, S01).
     synced_at: Option<std::time::Instant>,
     /// Set when this actor is retired: its connection refuses every call (shared with its handle and its connection).
@@ -634,9 +637,6 @@ impl Actor {
         self.ctl.devices_drop_share(self.generation);
     }
 
-    /// Orbiters said yes, and nothing since put that in doubt: only then is anything new applied, or anything done outside
-    /// this app (fail closed, B5).
-    fn granted(&self) -> bool {
     /// The link's worker is gone: the link is made again at the turn that follows, and the log says what else happened then.
     /// After [`LINK_DEATHS_MOST`] in [`LINK_DEATHS_IN`] it rests a while first.
     fn link_died(&mut self) {
@@ -656,6 +656,9 @@ impl Actor {
         self.link_deaths.len() >= LINK_DEATHS_MOST && self.link_deaths.last().is_some_and(|t| t.elapsed() < LINK_REST)
     }
 
+    /// Orbiters said yes, and nothing since put that in doubt: only then is anything new applied, or anything done outside
+    /// this app (fail closed, B5).
+    fn granted(&self) -> bool {
         self.capable == Some(true) && !self.doubt
     }
 
@@ -726,10 +729,10 @@ impl Actor {
                     self.act(action);
                 }
             }
+            Msg::Link(crate::device_link::ToActor::Died) => self.link_died(),
             Msg::Link(message) => {
                 let now = self.now();
                 if let Some(direct) = &mut self.direct {
-            Msg::Link(crate::device_link::ToActor::Died) => self.link_died(),
                     direct.message(message, &mut self.engine, now);
                 }
             }
@@ -1450,6 +1453,12 @@ impl Actor {
                     }
                     Ok(())
                 }
+                Action::VrchatTryAgain(_) => {
+                    if let Some(share) = &self.share {
+                        share.try_again();
+                    }
+                    Ok(())
+                }
                 Action::VrchatStop(device) => {
                     if let (Some(share), Some(scope)) = (&self.share, &scope) {
                         share.revoke(scope, device);
@@ -1625,6 +1634,7 @@ impl Actor {
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
                 history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
+                hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),
                 conflict: colliding.contains(&d),
@@ -1784,6 +1794,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
             Ok(first) => {
                 for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
                     match &msg {
+                        Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
                         Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
                         Msg::Stop | Msg::Resync | Msg::Act(_) => immediate = true,
@@ -1794,7 +1805,6 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => immediate = true,
-                        Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if !actor.current() {

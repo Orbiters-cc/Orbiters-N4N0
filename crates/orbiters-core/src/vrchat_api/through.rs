@@ -8,6 +8,9 @@
 //! that signs in or out, `GET /auth` (it answers with the session's token), and changes of an account's e-mail or password
 //! (`PUT /users/{me}` is there for the named fields alone).
 
+pub mod carry;
+pub mod desk;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -29,6 +32,8 @@ enum Does {
     Read,
     /// Changes something: only for a press, once. Its body holds these names at most.
     Action(&'static [&'static str]),
+    /// An action whose body is a form: these names as JSON in its `data`, and one PNG.
+    Photo(&'static [&'static str]),
 }
 
 const fn read(path: &'static str, family: &'static str) -> Rule {
@@ -37,6 +42,10 @@ const fn read(path: &'static str, family: &'static str) -> Rule {
 
 const fn action(method: &'static str, path: &'static str, family: &'static str, fields: &'static [&'static str]) -> Rule {
     Rule { method, path, family, does: Does::Action(fields) }
+}
+
+const fn with_photo(path: &'static str, fields: &'static [&'static str]) -> Rule {
+    Rule { method: "POST", path, family: "invites", does: Does::Photo(fields) }
 }
 
 /// Everything that may go through another computer.
@@ -82,13 +91,21 @@ pub const ALLOWED: &[Rule] = &[
     read("/file/:id", "files"),
     read("/inventory", "inventory"),
     read("/inventory/template/:id", "inventory"),
-    // What a person presses. One line each.
-    action("PUT", "/users/:me", "users", &["status", "statusDescription"]),
+    // What a person presses. One line each. Never here: sign-in, tokens, e-mail, password, the second step, an account's end,
+    // purchases, uploads of avatars and worlds.
+    action("PUT", "/users/:me", "users", &["status", "statusDescription", "homeLocation"]),
+    action("PUT", "/profile/:me", "users", &["bio", "userIcon", "bannerType", "bannerColor", "bannerCustomUrl"]),
+    action("PUT", "/avatars/:id/select", "avatars", &[]),
+    action("POST", "/favorites", "favorites", &["type", "favoriteId", "tags"]),
+    action("DELETE", "/favorites/:id", "favorites", &[]),
+    action("POST", "/instances", "instances", &["worldId", "type", "region", "ownerId", "canRequestInvite"]),
     action("POST", "/invite/:id", "invites", &["instanceId", "messageSlot"]),
     action("POST", "/invite/myself/to/:id", "invites", &[]),
     action("POST", "/invite/:id/response", "invites", &["responseSlot"]),
     action("POST", "/requestInvite/:id", "invites", &["requestSlot"]),
-    action("POST", "/users/:id/boop", "invites", &["emojiId", "inventoryItemId"]),
+    action("POST", "/users/:id/boop", "invites", &["emojiId", "emojiVersion", "inventoryItemId"]),
+    with_photo("/invite/:id/photo", &["instanceId", "messageSlot"]),
+    with_photo("/requestInvite/:id/photo", &["requestSlot"]),
     action("PUT", "/message/:me/:id/:id", "invites", &["message"]),
     action("PUT", "/auth/user/notifications/:id/hide", "notifications", &[]),
     action("POST", "/groups/:id/join", "group-writes", &[]),
@@ -97,7 +114,12 @@ pub const ALLOWED: &[Rule] = &[
 
 impl Rule {
     pub fn changes(&self) -> bool {
-        matches!(self.does, Does::Action(_))
+        !matches!(self.does, Does::Read)
+    }
+
+    /// Whether a picture goes with it (and must).
+    pub fn photo(&self) -> bool {
+        matches!(self.does, Does::Photo(_))
     }
 
     /// Whether `path` (no query) is this rule's, for the account `me`; the more exact of two rules is asked first.
@@ -166,7 +188,7 @@ impl Asked {
         match rule.does {
             Does::Read if self.body.is_none() => Ok(rule),
             Does::Read => Err(No::NotAllowed),
-            Does::Action(fields) => {
+            Does::Action(fields) | Does::Photo(fields) => {
                 let known = match self.body.as_deref().map(serde_json::from_str::<Value>) {
                     None => true,
                     Some(Ok(Value::Object(body))) => body.keys().all(|k| fields.contains(&k.as_str())),
@@ -193,11 +215,18 @@ impl Asked {
 }
 
 /// What the account read holds that no other computer needs: taken out before it leaves the signed-in one.
-pub fn without_private(path: &str, body: &[u8]) -> Vec<u8> {
-    if path.split('?').next() != Some("/auth/user") {
+///
+/// Told by what it holds, not by its path: VRChat answers a change of the status or of the avatar with the account too.
+pub fn without_private(body: &[u8]) -> Vec<u8> {
+    const ITS_OWN: [&str; 5] = ["obfuscatedEmail", "hasEmail", "emailVerified", "twoFactorAuthEnabled", "hasPassword"];
+    // Cheap first: most answers (and every picture) name none of these.
+    if !ITS_OWN.iter().any(|own| body.windows(own.len()).any(|w| w == own.as_bytes())) {
         return body.to_vec();
     }
-    let Ok(Value::Object(mut user)) = serde_json::from_slice::<Value>(body) else { return b"{}".to_vec() };
+    let Ok(Value::Object(mut user)) = serde_json::from_slice::<Value>(body) else { return body.to_vec() };
+    if !ITS_OWN.iter().any(|own| user.contains_key(*own)) {
+        return body.to_vec();
+    }
     user.retain(|name, _| {
         let name = name.to_ascii_lowercase();
         !["email", "password", "token", "auth", "steam", "oculus", "pico", "vive", "google", "username"].iter().any(|private| name.contains(private))
@@ -300,11 +329,22 @@ impl Ledger {
     /// What VRChat answered (`None`: its outcome is unknown).
     pub fn finish(&mut self, device: &str, id: &str, answer: Option<(u16, &[u8])>) {
         let Some(entry) = self.entries.get_mut(&Self::key(device, id)) else { return };
+        // Closed as not done, or known already: a late answer does not reopen it.
+        if entry.outcome != Outcome::Running {
+            return;
+        }
         entry.outcome = match answer {
             Some((status, body)) => Outcome::Done { status, body: std::str::from_utf8(body).ok().filter(|b| b.len() <= BODY_MOST).unwrap_or_default().to_string() },
             None => Outcome::Unknown,
         };
         // Not kept: after a restart it reads as unknown, never as something to do again.
+        let _ = self.keep();
+    }
+
+    /// It was begun and never sent: certain, so that whoever asks is told it was not done.
+    pub fn undone(&mut self, device: &str, id: &str) {
+        let Some(entry) = self.entries.get_mut(&Self::key(device, id)).filter(|e| e.outcome == Outcome::Running) else { return };
+        entry.outcome = Outcome::Never;
         let _ = self.keep();
     }
 
@@ -369,10 +409,10 @@ mod tests {
         for path in ["/auth", "/auth/", "/auth/user/../../auth", "/auth/twofactorauth/totp/verify", "/auth/device/code", "/logout", "/users/%2e%2e", "/users/a%2Fb", "/users/a#b", "//auth", "/users/", ""] {
             assert_eq!(get(path).rule(ME).err(), Some(No::NotAllowed), "{path}");
         }
-        for (method, path) in [("PUT", "/logout"), ("POST", "/auth/user"), ("DELETE", "/auth/user/friends/x"), ("PUT", "/avatars/avtr_a/select")] {
+        for (method, path) in [("PUT", "/logout"), ("POST", "/auth/user"), ("DELETE", "/auth/user/friends/x"), ("PUT", "/avatars/avtr_a"), ("DELETE", "/avatars/avtr_a"), ("POST", "/avatars"), ("POST", "/file"), ("POST", "/file/image"), ("PUT", "/users/usr_x/delete"), ("POST", "/groups")] {
             assert_eq!(press(1, method, path, "{}").rule(ME).err(), Some(No::NotAllowed), "{method} {path}");
         }
-        let kept = without_private("/auth/user", br#"{"id":"usr_a","displayName":"Pebble","obfuscatedEmail":"p***@x","hasPassword":true,"steamDetails":{},"twoFactorAuthEnabled":true,"friends":[]}"#);
+        let kept = without_private(br#"{"id":"usr_a","displayName":"Pebble","obfuscatedEmail":"p***@x","hasPassword":true,"steamDetails":{},"twoFactorAuthEnabled":true,"friends":[]}"#);
         assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap(), serde_json::json!({ "id": "usr_a", "displayName": "Pebble", "friends": [] }));
     }
 
@@ -382,7 +422,7 @@ mod tests {
         assert!(status.rule(ME).unwrap().changes());
         assert_eq!(Asked { pressed: false, ..status.clone() }.rule(ME).err(), Some(No::NotPressed));
         assert_eq!(Asked { id: String::new(), ..status }.rule(ME).err(), Some(No::NotAllowed), "an id to be asked about by");
-        for (path, body) in [(ME, r#"{"status":"active","email":"a@b"}"#), (ME, r#"{"password":"x"}"#), (ME, "[]"), (YOU, r#"{"status":"active"}"#)] {
+        for (path, body) in [(ME, r#"{"status":"active","email":"a@b"}"#), (ME, r#"{"password":"x"}"#), (ME, "[]"), (YOU, r#"{"status":"active"}"#), (ME, r#"{"tags":[]}"#)] {
             assert_eq!(press(1, "PUT", &format!("/users/{path}"), body).rule(ME).err(), Some(No::NotAllowed), "{path} {body}");
         }
         for (path, body) in [(format!("/users/{YOU}/boop"), "{}"), ("/groups/grp_a/join".into(), "{}"), ("/groups/grp_a/leave".into(), "{}"), (format!("/invite/{YOU}"), r#"{"instanceId":"wrld_a:1","messageSlot":2}"#), ("/invite/myself/to/wrld_a:1~private(usr_a)".into(), "{}")] {

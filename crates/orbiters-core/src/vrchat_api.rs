@@ -134,6 +134,10 @@ pub enum Error {
     Upload,
     /// VRChat did not finish checking an upload in time.
     Processing,
+    /// It goes through another of the member's computers, and this is only done on that one ([`through::ALLOWED`]).
+    NotThrough,
+    /// That computer's N4N0 is from before it could do this.
+    OlderThere,
     /// VRChat answered with an error status the request does not expect, with its message when it gave one.
     Refused(u16, String),
 }
@@ -154,6 +158,8 @@ impl std::fmt::Display for Error {
             Self::NotYours => f.write_str(tr("Only the VRChat account that uploaded it can change its picture.")),
             Self::Upload => f.write_str(tr("VRChat's storage did not accept the picture. Try again shortly.")),
             Self::Processing => f.write_str(tr("VRChat is still processing the picture. Try again in a minute.")),
+            Self::NotThrough => f.write_str(tr("This can only be done on the computer that is signed in to VRChat.")),
+            Self::OlderThere => f.write_str(tr("Update N4N0 on the computer that is signed in to VRChat.")),
             Self::Refused(status, message) if message.is_empty() => f.write_str(&tr!("VRChat refused the request (HTTP {status}). Try again shortly.", status = status)),
             Self::Refused(status, message) => f.write_str(&tr!("VRChat refused the request (HTTP {status}: {message}).", status = status, message = message)),
         }
@@ -178,6 +184,8 @@ impl Error {
             Self::NotYours => "not_yours",
             Self::Upload => "upload",
             Self::Processing => "processing",
+            Self::NotThrough => "not_through",
+            Self::OlderThere => "older_there",
             Self::Refused(..) => "refused",
         }
     }
@@ -385,6 +393,9 @@ fn shared_pace() -> &'static Mutex<Option<Arc<dyn SharedPace>>> {
 }
 /// The longest a call waits for its turn from the event host before it is refused as rate limited (S10).
 pub const SHARED_WAIT_MOST: Duration = Duration::from_secs(10);
+
+/// The longest another computer's request waits behind this one's own before it is told to come again.
+const YIELDS_MOST: Duration = Duration::from_secs(20);
 
 /// Sets (or, with `None`, ends) the shared pacing of this process's VRChat calls.
 pub fn set_shared_pace(pace: Option<Arc<dyn SharedPace>>) {
@@ -1132,6 +1143,11 @@ const PAGE: usize = 100;
 
 trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Response>;
+    /// Another computer makes the requests ([`Client::through`]): it paces them, and its errors say by themselves whether
+    /// something may have been done.
+    fn through(&self) -> bool {
+        false
+    }
     /// A large file at `url` written into `to` as it comes, with no cookie and no redirect (an own avatar's build).
     fn download(&self, _url: &str, _to: &mut dyn std::io::Write, _max: u64, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         Err(Error::Unavailable)
@@ -1290,6 +1306,8 @@ impl Http {
 #[derive(Default)]
 struct Limiter {
     next: HashMap<&'static str, Instant>,
+    /// This computer's own requests waiting for their turn, by family: the other computers' wait behind them.
+    waiting: HashMap<&'static str, usize>,
     blocked: Option<Instant>,
     /// Tests of long request sequences go without the one-second spacing.
     #[cfg(any(test, feature = "test-support"))]
@@ -1298,6 +1316,9 @@ struct Limiter {
 impl Limiter {
     fn wait(&self, family: &'static str, now: Instant) -> Duration {
         self.next.get(family).copied().into_iter().chain(self.blocked).max().map_or(Duration::ZERO, |t| t.saturating_duration_since(now))
+    }
+    fn ahead(&self, family: &'static str) -> bool {
+        self.waiting.get(family).is_some_and(|n| *n > 0)
     }
     fn used(&mut self, family: &'static str, now: Instant) {
         #[cfg(any(test, feature = "test-support"))]
@@ -1611,7 +1632,15 @@ struct ClientCaches {
     world_lists: HashMap<String, (Instant, Vec<crate::maps::FoundWorld>, bool)>,
     /// The public avatars of each avatar favourite group, by its tag ([`Client::favorite_avatars`]).
     avatar_lists: HashMap<String, (Instant, Vec<Avatar>)>,
+    /// VRChat's answers as they came, by path, while another computer goes through this one ([`Client::kept_answer`]).
+    raw: HashMap<String, (Instant, Arc<Vec<u8>>)>,
+    /// Kept until then: nobody asked lately, nothing is kept.
+    raw_until: Option<Instant>,
 }
+/// What of [`ClientCaches::raw`] is kept at most.
+const RAW_MOST: usize = 128;
+const RAW_ONE: usize = 2 * 1024 * 1024;
+const RAW_ALL: usize = 24 * 1024 * 1024;
 
 impl ClientCaches {
     fn clear(&mut self) {
@@ -1621,6 +1650,7 @@ impl ClientCaches {
         self.instances.clear();
         self.world_lists.clear();
         self.avatar_lists.clear();
+        self.raw.clear();
     }
 }
 
@@ -1669,6 +1699,8 @@ pub struct Client {
     look_said: &'static str,
     /// The session's version ([`Gate::session_version`]).
     version: u64,
+    /// Its turns come after this computer's own ([`Client::behind`]).
+    yields: bool,
     /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
     detached: Option<DetachedState>,
 }
@@ -1711,6 +1743,7 @@ impl Client {
             origin: "unknown",
             look_said: "",
             version: 0,
+            yields: false,
             detached: None,
         }
     }
@@ -1738,6 +1771,7 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            yields: false,
             detached: Some(DetachedState {
                 snap_gate_version: self.allowed.session_version(),
                 ..DetachedState::default()
@@ -1990,6 +2024,7 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            yields: false,
             detached: None,
         };
         next.allowed.version.store(next.version, Ordering::Release);
@@ -2076,7 +2111,8 @@ impl Client {
     fn pace(&self, family: &'static str) -> Result<()> {
         // One budget with the member's other devices sharing this session, while one of them holds VRChat's events (sync 1130
         // S); with no answer from it, this device paces alone.
-        let shared = shared_pace().locked().clone();
+        // One that goes through another computer is paced there.
+        let shared = shared_pace().locked().clone().filter(|_| !self.transport.through());
         if let (Some(shared), Some(user)) = (shared, self.user.as_ref().map(|u| u.id.clone())) {
             // Bounded: past it the call is refused as rate limited (it may be tried again), the client let go (S10).
             let started = Instant::now();
@@ -2095,7 +2131,29 @@ impl Client {
                 std::thread::sleep(step);
             }
         }
+        // Counted while it waits, however it ends: the other computers' requests let it go first.
+        struct Waits<'a>(&'a Mutex<Limiter>, &'static str);
+        impl Drop for Waits<'_> {
+            fn drop(&mut self) {
+                if let Some(n) = self.0.locked().waiting.get_mut(self.1) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+        }
+        let _waits = (!self.yields).then(|| {
+            *self.limiter.locked().waiting.entry(family).or_default() += 1;
+            Waits(&self.limiter, family)
+        });
+        let since = Instant::now();
         loop {
+            if self.yields && self.limiter.locked().ahead(family) {
+                self.permitted()?;
+                if since.elapsed() > YIELDS_MOST {
+                    return Err(Error::RateLimited(Duration::from_secs(5)));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             let Some(wait) = self.turn(family, true)? else { return self.permitted() };
             #[cfg(test)]
             if let Some(pause) = &self.pacing_pause { if self.operation.is_none_or(|o| o.gate == self.allowed.operations.load(Ordering::Acquire)) { pause.wait(); pause.wait(); } }
@@ -2158,6 +2216,7 @@ impl Client {
         self.permitted()?;
         let unknown = ambiguous(method, family);
         let shape_url = url.clone();
+        let changes = method != "GET";
         // The groups' own policy (verify-r22 Major 2): an invite or an instance VRChat rate-limits says so, as before.
         let group_write = method != "GET" && family == groups::WRITES;
         let handoff = self.handoff.clone().filter(|_| method != "GET");
@@ -2177,7 +2236,7 @@ impl Client {
         };
         let sent = self.transport.send(request);
         drop(held);
-        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown { Error::OutcomeUnknown } else { e })?;
+        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown && !self.transport.through() { Error::OutcomeUnknown } else { e })?;
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {
@@ -2247,10 +2306,35 @@ impl Client {
                         }
                     }
                 }
+                self.keep_answer(changes, &shape_url, &response);
                 Ok(response)
             }
             status => Err(Error::Refused(status, error_message(&response.body))),
         }
+    }
+    /// Keeps a read's answer as it came for the other computers, if one asked lately; something changed lets all of them go.
+    fn keep_answer(&self, changes: bool, url: &str, response: &Response) {
+        let mut caches = self.caches.locked();
+        if changes {
+            return caches.raw.clear();
+        }
+        let now = Instant::now();
+        if caches.version != self.version || caches.raw_until.is_none_or(|until| until < now) || response.status != 200 || response.body.len() > RAW_ONE {
+            return;
+        }
+        let Some(path) = url.strip_prefix(BASE) else { return };
+        while caches.raw.len() >= RAW_MOST || caches.raw.values().map(|(_, b)| b.len()).sum::<usize>() + response.body.len() > RAW_ALL {
+            let Some(oldest) = caches.raw.iter().min_by_key(|(_, (at, _))| *at).map(|(path, _)| path.clone()) else { break };
+            caches.raw.remove(&oldest);
+        }
+        caches.raw.insert(path.into(), (now, Arc::new(response.body.clone())));
+    }
+    /// What VRChat answered to `path` at most `fresh` ago, whoever asked; from now on such answers are kept for a while.
+    fn kept_answer(&self, path: &str, fresh: Duration) -> Option<Arc<Vec<u8>>> {
+        let mut caches = self.caches.locked();
+        caches.raw_until = Some(Instant::now() + Duration::from_secs(10 * 60));
+        let version = caches.version;
+        caches.raw.get(path).filter(|(at, _)| version == self.version && at.elapsed() <= fresh).map(|(_, body)| body.clone())
     }
     fn get(&mut self, family: &'static str, path: &str) -> Result<Response> {
         self.request(family, "GET", format!("{BASE}{path}"), None, None)

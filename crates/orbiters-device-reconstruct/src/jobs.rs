@@ -4,7 +4,6 @@ use std::{cell::Cell, io::Read};
 
 const POLL: Duration = Duration::from_millis(300);
 const HEARTBEAT: Duration = Duration::from_secs(600);
-const RETRY: Duration = Duration::from_secs(2);
 /// Making it without a cut for this long counts as getting on.
 const STEADY: Duration = Duration::from_secs(10);
 const DAY: Duration = Duration::from_secs(86400);
@@ -115,12 +114,12 @@ impl Patience {
             None => self.steady.set(Some(Instant::now())),
         }
     }
-    /// Whether that was one failure too many.
-    fn over(&self) -> bool {
+    /// Whether that was one failure too many: it has been failing for `retry`.
+    fn over(&self, retry: Duration) -> bool {
         self.steady.set(None);
         let first = self.failure.get().unwrap_or_else(Instant::now);
         self.failure.set(Some(first));
-        first.elapsed() >= if self.starting.get() { Duration::from_secs(30) } else { RETRY }
+        first.elapsed() >= if self.starting.get() { Duration::from_secs(30) } else { retry }
     }
 }
 /// A folder moved or removed that another program (an antivirus scan, an indexer, a worker just ended) holds for a moment, as Windows
@@ -485,12 +484,12 @@ impl Service {
             if e == Reason::Offline {
                 self.lost(name)
             }
-            if !r.wait && (e != Reason::Offline || patience.over()) {
+            if !r.wait && (e != Reason::Offline || patience.over(self.times.locked().retry)) {
                 return Err(e);
             }
             self.row(&r.dir, false, |j| j.state = State::Waiting(e));
             let since = Instant::now();
-            while since.elapsed() < RETRY && !stop() {
+            while since.elapsed() < self.times.locked().retry && !stop() {
                 thread::sleep(Duration::from_millis(50))
             }
         }
@@ -956,21 +955,25 @@ fn a_folder_held_for_a_moment_is_moved_and_removed() {
     let (from, to) = (tmp.path().join("ready"), tmp.path().join("reconstruction"));
     fs::create_dir(&from).unwrap();
     fs::write(from.join("report.json"), b"{}").unwrap();
-    let hold = |dir: &Path| {
-        let file = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("report.json")).unwrap();
+    let held = |dir: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("report.json")).unwrap();
+    let let_go_soon = |file: fs::File| {
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(Duration::from_millis(100));
             drop(file)
         });
     };
-    hold(&from);
+    let file = held(&from);
     assert!(fsx::rename_new(&from, &to).is_err(), "it is held");
+    let_go_soon(file);
     settled(5, || fsx::rename_new(&from, &to)).unwrap();
-    // A name that is there is not waited for.
     fs::create_dir(&from).unwrap();
-    let since = Instant::now();
-    assert!(settled(5, || fsx::rename_new(&from, &to)).is_err() && since.elapsed() < Duration::from_millis(50));
-    hold(&to);
+    let mut tries = 0;
+    let there = settled(5, || {
+        tries += 1;
+        fsx::rename_new(&from, &to)
+    });
+    assert!(there.is_err() && tries == 1, "a name that is there is not waited for");
+    let_go_soon(held(&to));
     removed(&to);
     assert!(!to.exists());
 }

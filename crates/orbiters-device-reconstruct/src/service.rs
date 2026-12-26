@@ -55,6 +55,18 @@ impl Incoming {
         *self.last.locked() = Instant::now()
     }
 }
+/// How long an answer may take, how long a lost computer is tried again before the job comes home, and how often the computers are
+/// looked at while someone chooses or a job runs. Only tests set others.
+pub struct Times {
+    pub answer: Duration,
+    pub retry: Duration,
+    pub look: Duration,
+}
+impl Default for Times {
+    fn default() -> Self {
+        Self { answer: Duration::from_secs(5), retry: Duration::from_secs(2), look: Duration::from_secs(3) }
+    }
+}
 #[derive(Clone, Default)]
 pub struct Exchange(Arc<Mutex<Option<Arc<Service>>>>);
 pub struct Service {
@@ -79,6 +91,7 @@ pub struct Service {
     reader: OnceLock<SyncSender<(Source, Range, SyncSender<Result<Vec<u8>>>)>>,
     pub ended: Mutex<BTreeMap<([u8; 32], [u8; 16], Id), (Reason, Instant)>>,
     pub commands: Mutex<Vec<Command>>,
+    pub times: Mutex<Times>,
     #[cfg(test)]
     pub traffic: Mutex<(u64, u64, Duration)>,
     /// The upload schedule's clock, where a test keeps it: it moves only as the schedule waits.
@@ -154,6 +167,7 @@ impl Exchange {
             reader: Default::default(),
             ended: Default::default(),
             commands: Default::default(),
+            times: Default::default(),
             #[cfg(test)]
             traffic: Default::default(),
             #[cfg(test)]
@@ -358,7 +372,8 @@ impl Service {
                 }
                 #[cfg(test)]
                 if let Some(rate) = *self.wire.locked() {
-                    thread::sleep(if rate == 0 { Duration::from_secs(8) } else { Duration::from_secs_f64(r.len as f64 / rate as f64) });
+                    let answer = self.times.locked().answer;
+                    thread::sleep(if rate == 0 { answer * 2 } else { Duration::from_secs_f64(r.len as f64 / rate as f64) });
                 }
                 let data = if gentle { self.read_playing(source, r) } else { source.read(r) };
                 // The line is fine, this computer's own file is not: the job ends with that reason instead of trying again. A
@@ -503,8 +518,9 @@ impl Service {
                     }
                 }
             }
+            let limit = self.times.locked().answer;
             let on_wire = Instant::now();
-            let reply = bg.try_block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await }).map_err(|_| Reason::Offline)?;
+            let reply = bg.try_block_on(|link| async { tokio::time::timeout(limit, link.call(d, RECONSTRUCT, &bytes)).await }).map_err(|_| Reason::Offline)?;
             let Ok(reply) = reply else { return if self.valid(d) { Ok(None) } else { Err(Reason::Offline) } };
             let reply = reply.map_err(|_| Reason::Offline)?;
             if !self.valid(d) {
@@ -751,7 +767,7 @@ impl Service {
                     continue;
                 }
                 self.look(reached.clone());
-                next = Instant::now() + Duration::from_secs(if busy { 3 } else { 300 });
+                next = Instant::now() + if busy { self.times.locked().look } else { Duration::from_secs(300) };
             }
             // The end of a look wakes this thread.
             let next = if looking { Duration::from_secs(60) } else { next.saturating_duration_since(Instant::now()) };

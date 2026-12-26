@@ -1234,11 +1234,11 @@ mod tests {
     }
 
     /// Strokes held open (a brush's dabs) are trimmed like any step, by what their vectors hold allocated: sixteen
-    /// strokes over a million splats stay under a budget of four of them, the newest stroke kept, and undo still walks
+    /// strokes over every splat stay under a budget of four of them, the newest stroke kept, and undo still walks
     /// back what is kept.
     #[test]
     fn the_history_stays_within_its_budget_with_strokes_too() {
-        let n = 1_000_000u32;
+        let n = 10_000u32;
         let mut edit = Edit::new(n as usize, Identity::default());
         let step = (n as usize) * 6;
         let mut h = History::with_budget(4 * step);

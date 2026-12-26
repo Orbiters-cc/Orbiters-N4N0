@@ -475,4 +475,31 @@ mod tests {
         old_owner.term = 2;
         assert_eq!(w.take(SHARE, &old_owner), Applied::Stale, "a newer revision of an older term is still stale");
     }
+
+    #[test]
+    fn the_arbiter_serialises_grabs_and_refuses_stale_terms() {
+        let mut a = Arbiter::default();
+        // The sharer's own grab comes first: the viewer's, right after, is refused (simultaneous grabs go to the sharer).
+        assert!(matches!(a.grab(Holder::Sharer, 1, 0), Grab::Granted { term: 1, holder: Holder::Sharer, lease: None }));
+        assert_eq!(a.grab(Holder::Viewer, 1, 10), Grab::Refused { term: 1, holder: Holder::Sharer });
+        assert!(a.release(Holder::Sharer, 1));
+        // Free now: the viewer takes it, in a new term, with a lease.
+        let Grab::Granted { term, holder, lease } = a.grab(Holder::Viewer, 1, 100) else { panic!() };
+        assert_eq!((term, holder, lease.map(|l| l.expires_in_ms)), (2, Holder::Viewer, Some(LEASE_MS)));
+        // While the viewer holds it, the sharer's hand cannot take it.
+        assert_eq!(a.grab(Holder::Sharer, 2, 200), Grab::Refused { term: 2, holder: Holder::Viewer });
+        // Its moves renew it; a word of term 1 (before the hand-over) changes nothing.
+        assert!(a.renew(Holder::Viewer, 2, 1_500));
+        assert!(!a.renew(Holder::Viewer, 1, 1_600));
+        assert!(!a.release(Holder::Viewer, 1));
+        // Not renewed for LEASE_MS: the sharer's again, in a new term; the old holder's late moves are refused.
+        assert!(a.expire(1_500 + LEASE_MS));
+        assert_eq!((a.term, a.holder), (3, Holder::Sharer));
+        assert!(!a.renew(Holder::Viewer, 2, 1_500 + LEASE_MS + 1));
+        // A grab naming an older term than the current one is refused.
+        assert_eq!(a.grab(Holder::Viewer, 2, 9_000), Grab::Refused { term: 3, holder: Holder::Sharer });
+        assert!(matches!(a.grab(Holder::Viewer, 3, 9_000), Grab::Granted { term: 4, .. }));
+        assert!(a.release(Holder::Viewer, 4));
+        assert_eq!((a.term, a.holder), (5, Holder::Sharer));
+    }
 }

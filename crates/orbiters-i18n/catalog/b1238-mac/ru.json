@@ -1,0 +1,4 @@
+{
+  "macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.": "macOS пока не разрешает N4N0 присылать уведомления. Ответьте на его вопрос в Центре уведомлений или разрешите Orbiters - N4N0 в «Системные настройки › Уведомления». До этого N4N0 сообщает в этом окне.",
+  "N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.": "N4N0 запущен оттуда, куда был загружен, и macOS не разрешает ему присылать уведомления оттуда. Завершите его, переместите в папку «Программы» и откройте там. До этого N4N0 сообщает в этом окне."
+}

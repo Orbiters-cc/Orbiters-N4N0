@@ -261,10 +261,10 @@ fn once(ui: &mut Ui, cx: &Cx, state: &mut State, o: &Once, account: Option<&str>
     if sure {
         line = remove_line(app, o);
     }
-    let remove = can_remove.then_some("Remove");
+    let remove = can_remove.then_some(mark("Remove"));
     let wide = match press {
-        _ if sure => room(ui, &["Remove", "Cancel"], false),
-        Press::Answer => room(ui, &[YES, "Cancel"], false),
+        _ if sure => room(ui, &[mark("Remove"), mark("Cancel")], false),
+        Press::Answer => room(ui, &[YES, mark("Cancel")], false),
         Press::Import(label) => room(ui, &[Some(label), remove].into_iter().flatten().collect::<Vec<_>>(), true),
         Press::None => room(ui, remove.as_slice(), false),
     };
@@ -322,7 +322,7 @@ fn imports(ui: &mut Ui, cx: &Cx, state: &mut State, mut first: bool) {
         (Some(FileState::Whose { tool, id, account: of }), Some(account)) if of == account => Some((*tool, id, of)),
         _ => None,
     };
-    let wide = if asks.is_some() { room(ui, &[YES, "Cancel"], false) } else { room(ui, &["Choose a file"], true) };
+    let wide = if asks.is_some() { room(ui, &[YES, mark("Cancel")], false) } else { room(ui, &[mark("Choose a file")], true) };
     widgets::field(ui, tr(FROM_FILE), Some(&file_line(cx, account)), wide, |ui| {
         if let Some((tool, id, of)) = asks {
             if let Some(yes) = answers(ui, "other-tools-file-whose") {

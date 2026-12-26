@@ -1,4 +1,12 @@
 {
+  "Changed something in a VRChat group through this computer": "通过这台电脑更改了某个 VRChat 群组的内容",
+  "Changed something on VRChat through this computer": "通过这台电脑在 VRChat 上做了更改",
+  "Changed your VRChat favorites through this computer": "通过这台电脑更改了你的 VRChat 收藏",
+  "Changed your VRChat profile or status through this computer": "通过这台电脑更改了你的 VRChat 个人资料或状态",
+  "Changed your avatar through this computer": "通过这台电脑更换了你的虚拟形象",
+  "Created an instance through this computer": "通过这台电脑创建了一个实例",
+  "Hid a VRChat notification through this computer": "通过这台电脑隐藏了一条 VRChat 通知",
+  "Sent an invite, a request or a boop through this computer": "通过这台电脑发送了邀请、请求或 Boop",
   "Signed in on another of your computers": "已在你的另一台电脑上登录",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "那台电脑暂时还无法使用你的 VRChat 登录，会自动重试。",
   "This can only be done on the computer that is signed in to VRChat.": "这只能在已登录 VRChat 的电脑上进行。",
@@ -14,6 +22,7 @@
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上要求输入验证码。请在那台电脑上登录 VRChat。",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat 在这里没有接受那台电脑的登录。请在这台电脑上登录 VRChat。",
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上没有接受你的登录。请在那台电脑上登录 VRChat。",
+  "VRChat’s answer was lost": "没有收到 VRChat 的答复",
   "{device} can't be reached right now.": "目前无法连接 {device}。",
   "{username}, through {device}": "{username}，通过 {device}"
 }

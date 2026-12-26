@@ -1,4 +1,12 @@
 {
+  "Changed something in a VRChat group through this computer": "Hat über diesen Computer etwas in einer VRChat-Gruppe geändert",
+  "Changed something on VRChat through this computer": "Hat über diesen Computer etwas auf VRChat geändert",
+  "Changed your VRChat favorites through this computer": "Hat deine VRChat-Favoriten über diesen Computer geändert",
+  "Changed your VRChat profile or status through this computer": "Hat dein VRChat-Profil oder deinen Status über diesen Computer geändert",
+  "Changed your avatar through this computer": "Hat deinen Avatar über diesen Computer gewechselt",
+  "Created an instance through this computer": "Hat über diesen Computer eine Instanz erstellt",
+  "Hid a VRChat notification through this computer": "Hat über diesen Computer eine VRChat-Benachrichtigung ausgeblendet",
+  "Sent an invite, a request or a boop through this computer": "Hat über diesen Computer eine Einladung, eine Anfrage oder einen Boop gesendet",
   "Signed in on another of your computers": "Auf einem anderen deiner Computer angemeldet",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Jener Computer konnte deine VRChat-Anmeldung noch nicht nutzen. Er versucht es erneut.",
   "This can only be done on the computer that is signed in to VRChat.": "Das geht nur auf dem Computer, der bei VRChat angemeldet ist.",
@@ -14,6 +22,7 @@
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "VRChat hat auf jenem Computer einen Code verlangt. Melde dich dort bei VRChat an.",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat hat die Anmeldung des anderen Computers hier nicht akzeptiert. Melde dich auf diesem Computer bei VRChat an.",
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat hat deine Anmeldung auf jenem Computer nicht akzeptiert. Melde dich dort bei VRChat an.",
+  "VRChat’s answer was lost": "Die Antwort von VRChat ging verloren",
   "{device} can't be reached right now.": "{device} ist gerade nicht erreichbar.",
   "{username}, through {device}": "{username}, über {device}"
 }

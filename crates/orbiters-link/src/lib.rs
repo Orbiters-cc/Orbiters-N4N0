@@ -19,7 +19,7 @@ mod store;
 pub mod wire;
 
 pub use background::{device_id_of, lan_key_from, new_secret_key, Background, THREAD as RUNTIME_THREAD};
-pub use blobs::{BlobError, FetchReason, Size, DISK_MARGIN};
+pub use blobs::{hash_of, BlobError, FetchReason, Size, DISK_MARGIN};
 pub use iroh::EndpointId as DeviceId;
 pub use rpc::{EventHandler, Handlers, RequestHandler};
 pub use wire::{Kind, KINDS};

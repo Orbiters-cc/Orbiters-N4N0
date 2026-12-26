@@ -552,7 +552,7 @@ impl Controller {
                 });
                 let ctl = self.clone();
                 let _ = std::thread::Builder::new().name("group-photo-invite-me".into()).spawn(move || {
-                    ctl.execute_group_photo_invite_me(card);
+                    orbiters_core::vrchat_api::through::carry::pressed(|| ctl.execute_group_photo_invite_me(card));
                 });
             }
             SocialNoticeCommand::StopAutoInvite => {
@@ -612,7 +612,7 @@ impl Controller {
                 });
                 let ctl = self.clone();
                 let _ = std::thread::Builder::new().name("want-to-play-invite".into()).spawn(move || {
-                    ctl.execute_want_to_play_invite(card);
+                    orbiters_core::vrchat_api::through::carry::pressed(|| ctl.execute_want_to_play_invite(card));
                 });
             }
         }

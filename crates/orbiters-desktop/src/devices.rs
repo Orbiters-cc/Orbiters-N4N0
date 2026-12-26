@@ -222,6 +222,17 @@ pub enum State {
     Cloned,
 }
 
+/// Something one device pressed that this one did at VRChat for it (batch 1239).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThroughDeed {
+    /// Unix seconds.
+    pub at: u64,
+    /// Of what kind: the family of its rule (`orbiters_core::vrchat_api::through::ALLOWED`).
+    pub family: String,
+    /// VRChat answered; otherwise it may not have been done.
+    pub sure: bool,
+}
+
 /// Another device of the member.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
@@ -237,6 +248,9 @@ pub struct Shown {
     /// It uses VRChat through this device now (batch 1239): read here, with this one's sign-in, for its pages.
     #[serde(default)]
     pub vrchat_through: bool,
+    /// What this device did at VRChat for it since N4N0 started, the newest first.
+    #[serde(default)]
+    pub vrchat_deeds: Vec<ThroughDeed>,
     /// The last VRChat sign-in between it and this device that was not taken.
     #[serde(default)]
     pub hand_over: Option<HandOver>,

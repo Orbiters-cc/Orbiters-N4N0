@@ -1,4 +1,5 @@
 use super::*;
+use orbiters_core::vrchat_api::through::carry;
 
 impl Controller {
     /// The destination that waits for a VRChat coming up: delivered once that one is up (as an invite to oneself, which VRChat
@@ -156,7 +157,7 @@ impl Controller {
             if self.launcher_game_is_anothers(machine, errand.account.as_deref()) {
                 return Some(self.launcher_not_this_game(errand.clone()));
             }
-            let notice = errand.destination.as_ref().map(|place| self.launcher_invite_self(place, errand.account.as_deref()))?;
+            let notice = errand.destination.as_ref().map(|place| carry::pressed_if(errand.pressed, || self.launcher_invite_self(place, errand.account.as_deref())))?;
             if !matches!(notice, Notice::Error(_)) {
                 self.launcher_forget_joining();
             }
@@ -182,7 +183,7 @@ impl Controller {
         let Some(place) = &errand.destination else { return no_longer_running() };
         let machine = self.launcher_machine_now();
         if machine.by_hand() {
-            return self.launcher_invite_self(place, errand.account.as_deref());
+            return carry::pressed_if(errand.pressed, || self.launcher_invite_self(place, errand.account.as_deref()));
         }
         let travel: Arc<dyn super::super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::super::travel::Real));
         let agents = self.launcher_agents(machine.as_ref());
@@ -348,7 +349,7 @@ impl Controller {
         if chosen == super::super::travel::Route::Pipe && super::super::travel::invite_in_game(&place.instance_id) {
             if let Some(account) = account {
                 if let Ok(session) = self.launcher_sender(Some(account)) {
-                    match send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id)) {
+                    match carry::pressed_if(errand.pressed, || send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id))) {
                         Ok(()) => return Ok(super::super::travel::Went::Invited(super::super::travel::Detour::InGame)),
                         Err(_) => log_info!("launcher: the invite to oneself could not be sent: the link goes (VRChat's page)"), // i18n: not shown (a log line)
                     }
@@ -392,7 +393,7 @@ impl Controller {
             Err(Err(notice)) => notice,
             Err(Ok(failure)) => match failure {
                 GoFailure::Invite(why) => match (self.launcher_sender(account), account) {
-                    (Ok(session), Some(account)) => match send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id)) {
+                    (Ok(session), Some(account)) => match carry::pressed_if(errand.pressed, || send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id))) {
                         Ok(()) => Notice::Sent { to: place.world_id, action: SentKind::Join },
                         Err(notice) => notice,
                     },
@@ -571,7 +572,7 @@ impl Controller {
             if rt.accepted.iter().any(|a| a.invite.id == invite) {
                 return Notice::Error(tr("This invite is no longer here.").into());
             }
-            rt.accepted.push(Accepted { invite: found.clone(), at: Instant::now(), owner: owner.clone(), from, hide_failures: 0, hide_again: None, moved: false });
+            rt.accepted.push(Accepted { invite: found.clone(), at: Instant::now(), owner: owner.clone(), from, hide_failures: 0, hide_again: None, moved: false, pressed: errand.pressed });
         }
         let notice = self.launcher_run(Errand { bound: true, invite: Some(invite.to_string()), ..errand.to(found.place.clone(), Some(&owner)) });
         if matches!(notice, Notice::Error(_)) {
@@ -672,7 +673,7 @@ impl Controller {
                 if self.launcher_game_is_anothers(machine.as_ref(), account) {
                     return self.launcher_not_this_game(Errand { destination: Some(place), ..errand });
                 }
-                return self.launcher_invite_self(&place, account);
+                return carry::pressed_if(errand.pressed, || self.launcher_invite_self(&place, account));
             }
             let travel: Arc<dyn super::super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::super::travel::Real));
             let agents = self.launcher_agents(machine.as_ref());
@@ -1112,9 +1113,12 @@ impl Controller {
         for mut a in hide {
             // With the owner's own session only, under the lock the hide takes.
             let done = client.is_some_and(|client| {
-                send_as(client, &a.owner, |c| match c.hide_notification(&a.invite.id) {
-                    Err(Error::NotFound) => Ok(()),
-                    other => other,
+                // Part of the press that accepted it.
+                carry::pressed_if(a.pressed, || {
+                    send_as(client, &a.owner, |c| match c.hide_notification(&a.invite.id) {
+                        Err(Error::NotFound) => Ok(()),
+                        other => other,
+                    })
                 })
                 .is_ok()
             });

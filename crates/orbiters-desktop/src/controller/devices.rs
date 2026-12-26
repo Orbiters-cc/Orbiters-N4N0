@@ -789,7 +789,7 @@ impl Actor {
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
                 self.engine.on_roster(direct.narrower());
-                share.attach(direct.background(), direct.watch(), direct.relays_off());
+                share.attach(direct.background(), direct.watch(), direct.relays_off(), direct.lent());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();
                 if let Some(h) = rt.actor.as_mut().filter(|h| h.generation == self.generation) {
@@ -1638,6 +1638,7 @@ impl Actor {
                 history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
                 vrchat_through: self.share.as_ref().is_some_and(|s| s.uses_this(&d)),
+                vrchat_deeds: self.share.as_ref().map(|s| s.deeds_of(&d)).unwrap_or_default(),
                 hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),

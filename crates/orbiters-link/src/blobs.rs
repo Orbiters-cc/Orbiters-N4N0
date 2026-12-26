@@ -450,6 +450,11 @@ fn interrupted<E>(_: E) -> BlobError {
     BlobError::Interrupted
 }
 
+/// What a blob of these bytes is asked for by.
+pub fn hash_of(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
 pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
     store::hash_file(path)
 }

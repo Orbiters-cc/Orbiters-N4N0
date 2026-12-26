@@ -86,7 +86,7 @@ impl Controller {
         let ctl = self.clone();
         let started = std::thread::Builder::new().name("wear-avatar".into()).spawn(move || {
             let same = || ctl.vrchat_shown().as_deref() == Some(account.as_str());
-            match ctl.vrchat_source().select_avatar_while(&avatar, same) {
+            match orbiters_core::vrchat_api::through::carry::pressed(|| ctl.vrchat_source().select_avatar_while(&avatar, same)) {
                 Ok(()) => ctl.notify(super::NoticeKind::Success, tr("Avatar changed")),
                 Err(e) => ctl.notify(super::NoticeKind::Error, orbiters_i18n::tr!("The avatar could not be changed: {error}", error = e)),
             }

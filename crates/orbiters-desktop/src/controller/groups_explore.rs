@@ -321,7 +321,7 @@ impl Controller {
         if !g::is_group_id(group) {
             return Err(Failure::Api(GroupFailure::NotFound));
         }
-        let status = self.groups_read(scope, "group join", |c| c.join_group(group))?; // i18n: not shown (the log)
+        let status = orbiters_core::vrchat_api::through::carry::pressed(|| self.groups_read(scope, "group join", |c| c.join_group(group)))?; // i18n: not shown (the log)
         orbiters_core::log_info!("Explore groups: a join was sent, VRChat says {status}", status = status); // i18n: not shown (the log)
         // The account's own groups are read again at the next Explore.
         if let Some(account) = scope.account() {

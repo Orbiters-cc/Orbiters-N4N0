@@ -10,7 +10,8 @@ impl Controller {
         // What it changes for the member's other devices goes under the Orbiters sign-in of the press (My devices, VERIFY5 B1).
         let stamp = self.devices_stamp();
         std::thread::Builder::new().name("launcher-action".into()).spawn(move || {
-            let Some(notice) = ctl.launcher_do_as(action, stamp) else { return };
+            // Only here is it a press: what flows and rules do goes by `launcher_do`, and never through another computer.
+            let Some(notice) = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.launcher_do_as(action, stamp)) else { return };
             ctl.launcher_notice(asked.as_ref(), notice.clone());
             std::thread::sleep(NOTICE_FOR);
             ctl.launcher_notice_over(asked.as_ref(), &notice);
@@ -382,7 +383,8 @@ impl Controller {
         if HIDE_SPY.with(|s| s.borrow().is_some()) {
             return true;
         }
-        self.launcher_sender(Some(account)).is_ok()
+        // Through another computer: that one has the session, and hides it itself.
+        self.launcher_sender(Some(account)).is_ok_and(|session| !session.client.locked().goes_through())
     }
 
     /// Hides the invite or request `id` at VRChat (nobody is told), when this computer has a session for `account`. Whether it went.

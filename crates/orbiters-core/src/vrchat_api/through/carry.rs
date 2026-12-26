@@ -34,6 +34,9 @@ pub enum Want {
         asked: Asked,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         photo: Option<Photo>,
+        /// A read that decides a change about to be sent ([`afresh`]): VRChat is asked now, whatever it said a moment ago.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     /// What became of an action whose answer was lost.
     Became { id: String },
@@ -140,19 +143,40 @@ pub trait Carrier: Send + Sync {
 
 thread_local! {
     static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with that flag of this thread set, and as it was once `f` returns, a panic included.
+fn flagged<T>(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>, f: impl FnOnce() -> T) -> T {
+    struct Back(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+    let _back = Back(flag, flag.replace(true));
+    f()
 }
 
 /// Runs `f` as what a person pressed just now: only inside it does an action go through another computer (a flow, a rule and a
 /// background pass never do). For this thread, until `f` returns.
 pub fn pressed<T>(f: impl FnOnce() -> T) -> T {
-    struct Back(bool);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            PRESSED.set(self.0);
-        }
-    }
-    let _back = Back(PRESSED.replace(true));
-    f()
+    flagged(&PRESSED, f)
+}
+
+/// Runs `f`, whose reads decide a change it is about to send: none is answered with what VRChat said some minutes ago.
+pub fn afresh<T>(f: impl FnOnce() -> T) -> T {
+    flagged(&FRESH, f)
+}
+
+/// Whether this thread is doing what a person pressed ([`pressed`]).
+pub fn is_pressed() -> bool {
+    PRESSED.get()
+}
+
+/// Runs `f` as [`pressed`] when `yes`: a press that goes on in another thread carries its [`is_pressed`] there.
+pub fn pressed_if<T>(yes: bool, f: impl FnOnce() -> T) -> T {
+    if yes { pressed(f) } else { f() }
 }
 
 pub(crate) fn random_id() -> Option<String> {
@@ -256,7 +280,7 @@ impl Through {
     /// Something a person pressed: sent once. With no answer it is asked about by its id, never sent again.
     fn act(&self, asked: Asked, photo: Option<Photo>, until: Instant) -> Result<Response> {
         let id = asked.id.clone();
-        let message = self.message(Want::Do { asked, photo })?;
+        let message = self.message(Want::Do { asked, photo, fresh: false })?;
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(Error::DeadlineExceeded);
@@ -332,7 +356,7 @@ impl Transport for Through {
         let mut asked = Asked { id: String::new(), method: r.method.into(), path, body: r.body, pressed: changes && PRESSED.get() };
         if !changes {
             asked.rule(&self.me).map_err(|no| Self::not(no.into()))?;
-            return self.read(Want::Do { asked, photo: None }, until);
+            return self.read(Want::Do { asked, photo: None, fresh: FRESH.get() }, until);
         }
         asked.id = random_id().ok_or(Error::Unavailable)?;
         let mut png = None;

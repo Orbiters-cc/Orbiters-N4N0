@@ -1970,6 +1970,7 @@ fn vrchat_with_a_friend(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Se
         match path.split('?').next().unwrap_or_default() {
             "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([nova]) } else { json!([]) }),
             "/favorite/groups" | "/favorites" | "/auth/user/notifications" | "/notifications" => Routed::Answer(200, json!([])),
+            _ if s.method != "GET" => Routed::Answer(200, json!({})),
             p if p.ends_with(NOVA) => Routed::Answer(200, nova),
             _ => account(s),
         }
@@ -2038,6 +2039,49 @@ fn a_computer_with_no_sign_in_reads_and_follows_through_the_one_that_has_it() {
     let boop = b.ctl.vrchat_session().unwrap().client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None));
     assert_eq!(boop.err(), Some(orbiters_core::vrchat_api::Error::NotThrough));
     assert!(a_sent.lock().unwrap().iter().all(|s| s.method == "GET"));
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+}
+
+#[test]
+fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is() {
+    use orbiters_core::launcher::{Action as Home, Notice};
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, a_sent, b_sent) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some());
+    let done = |a_sent: &Sents| a_sent.lock().unwrap().iter().filter(|s| s.method != "GET").cloned().collect::<Vec<_>>();
+    let boop = || Home::As { account: VRCHAT.into(), action: Box::new(Home::Boop { to: NOVA.into(), emoji: None }) };
+    // What a flow or a rule does by the launcher's own way.
+    assert!(matches!(b.ctl.launcher_do(boop()), Some(Notice::Failed { .. })));
+    assert!(done(&a_sent).is_empty());
+    // The same, pressed.
+    b.ctl.launcher_action(boop());
+    until(&mut a, &mut b, "the boop sent by a", |_, _| !done(&a_sent).is_empty());
+    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().devices.iter().any(|d| d.vrchat_deeds.len() == 1));
+    let deed = a.status().devices[0].vrchat_deeds[0].clone();
+    assert_eq!((deed.family.as_str(), deed.sure), ("invites", true));
+    assert!(b.status().devices.iter().all(|d| d.vrchat_deeds.is_empty()));
+    never(&mut a, &mut b, Duration::from_secs(1), "sent twice", |_, _| done(&a_sent).len() != 1);
+    // With a picture: over the link's own way for files, whole, and no copy of it left on either.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..300_000u32).map(|i| (i % 253) as u8));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    let hash = orbiters_link::hash_of(&png);
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.request_invite_with_photo(NOVA, None, png.clone()))).unwrap();
+    let sent = done(&a_sent);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].upload.as_ref().map(|(_, bytes)| bytes == &png), Some(true));
+    let lent = |d: &Dev| d.ctl.devices_share().unwrap().lent.locked().clone().unwrap();
+    assert!(orbiters_link::BlobSource::path_of(&*lent(&b), &hash).is_none(), "lent no longer");
+    assert!(!lent(&a).keeps(&hash), "nor kept there");
+    // Removed on a: from that press on nothing is done for it, and what was is gone with it.
+    let b_id = b.actor.engine.id().to_string();
+    a.press(Action::Remove(b_id));
+    a.pump();
+    assert!(pressed(|| client.detached("test", |_| Ok(()), |c| c.request_invite(NOVA))).is_err());
+    assert_eq!(done(&a_sent).len(), 2);
     assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
 }
 

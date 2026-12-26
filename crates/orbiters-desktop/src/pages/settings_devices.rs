@@ -328,6 +328,23 @@ fn history_line(ctx: &egui::Context, state: orbiters_records::HistoryState) -> S
     .to_string()
 }
 
+/// What another device did at VRChat through this one.
+fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String {
+    let what = match deed.family.as_str() {
+        "users" => tr("Changed your VRChat profile or status through this computer"),
+        "avatars" => tr("Changed your avatar through this computer"),
+        "favorites" => tr("Changed your VRChat favorites through this computer"),
+        "instances" => tr("Created an instance through this computer"),
+        "invites" => tr("Sent an invite, a request or a boop through this computer"),
+        "notifications" => tr("Hid a VRChat notification through this computer"),
+        "group-writes" => tr("Changed something in a VRChat group through this computer"),
+        _ => tr("Changed something on VRChat through this computer"),
+    };
+    let now = orbiters_core::diagnostics::now_ms() / 1000;
+    let when = if orbiters_ui::format::relative_time_changes_in(deed.at, now).is_some() { super::ago(ctx, deed.at, now) } else { super::local_time_unix(deed.at) };
+    if deed.sure { format!("{what} · {when}") } else { format!("{what} · {when} · {}", tr("VRChat’s answer was lost")) }
+}
+
 /// A VRChat sign-in that was not taken, on either computer's row.
 fn hand_over_line(not: HandOver) -> &'static str {
     match (not.here, not.why) {
@@ -361,6 +378,11 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
     let desc = if device.vrchat_through { format!("{desc}
 {}", tr("Uses VRChat through this computer")) } else { desc };
     let mut desc = desc;
+    // What was pressed there and done here (batch 1239): never without this computer's person seeing it.
+    for deed in &device.vrchat_deeds {
+        desc.push('\n');
+        desc.push_str(&deed_line(ui.ctx(), deed));
+    }
     if let Some(not) = device.hand_over {
         desc.push('\n');
         desc.push_str(hand_over_line(not));

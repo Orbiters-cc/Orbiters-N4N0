@@ -1180,6 +1180,7 @@ pub(crate) fn failure_text(f: Failure) -> String {
         Failure::Api(GroupFailure::Unavailable) => tr("VRChat could not be reached. Try again shortly."),
         Failure::Api(GroupFailure::Unknown) | Failure::Lost => tr("VRChat may have done it: its answer was lost. Check before trying again."),
         Failure::Api(GroupFailure::BadAnswer) => tr("VRChat's answer could not be read. Try again shortly."),
+        Failure::Api(GroupFailure::NotThrough) => tr("This can only be done on the computer that is signed in to VRChat."),
         Failure::Api(GroupFailure::SignedOut) | Failure::SignedOut => tr("Sign in to VRChat first."),
         Failure::Api(GroupFailure::Disabled) | Failure::AccountChanged => tr("The account changed: nothing was sent."),
         Failure::Busy => tr("Already busy with this. Try again in a moment."),

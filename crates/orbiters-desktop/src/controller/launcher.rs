@@ -423,6 +423,8 @@ struct Accepted {
     hide_again: Option<Instant>,
     /// The account was seen somewhere else than `from` since the press: coming back to `from` is an arrival then.
     moved: bool,
+    /// A person accepted it ([`Errand::pressed`]).
+    pressed: bool,
 }
 
 const HIDE_TRIES: u32 = 5;

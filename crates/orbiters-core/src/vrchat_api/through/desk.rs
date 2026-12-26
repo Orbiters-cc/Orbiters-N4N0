@@ -99,12 +99,14 @@ impl Desk {
                     }
                 },
             },
-            Want::Do { asked, photo } => match (own(client, &me), asked.rule(&me)) {
+            Want::Do { asked, photo, fresh } => match (own(client, &me), asked.rule(&me)) {
                 (Err(why), _) => not(why),
                 (_, Err(no)) => not(no.into()),
                 (_, Ok(rule)) if !rule.changes() => {
                     let path = asked.path.clone();
-                    self.read(device, asked.path, client, &me, move |c| c.behind(|c| c.read_for(rule, &path)))
+                    // Never joined to one that may be answered from what is kept.
+                    let key = if fresh { format!("fresh {}", asked.path) } else { asked.path }; // i18n: not shown (a key)
+                    self.read(device, key, client, &me, move |c| c.behind(|c| c.read_for(rule, &path, fresh)))
                 }
                 (_, Ok(rule)) => self.act(device, rule, asked, photo, &me, client, room),
             },
@@ -318,9 +320,9 @@ impl Client {
     }
 
     /// One read of the list for another computer: what VRChat said a moment ago, or asked now.
-    fn read_for(&mut self, rule: &'static Rule, path: &str) -> Result<(u16, Vec<u8>)> {
+    fn read_for(&mut self, rule: &'static Rule, path: &str, fresh: bool) -> Result<(u16, Vec<u8>)> {
         self.authenticated()?;
-        if let Some(body) = self.kept_answer(path, fresh_for(rule.family)) {
+        if let Some(body) = self.kept_answer(path, fresh_for(rule.family)).filter(|_| !fresh) {
             return Ok((200, body.as_ref().clone()));
         }
         let r = self.request_accepting(rule.family, "GET", format!("{BASE}{path}"), None, None, &AS_IT_IS)?;
@@ -342,7 +344,11 @@ impl Client {
             Ok(r) => Ok((r.status, r.body)),
             // A connection that broke, a 5xx: whatever kind it is of, it may have been done.
             // The grant ended or the session was over after it went: the same.
-            Err(Error::Unavailable | Error::InvalidResponse | Error::DeadlineExceeded | Error::Disabled | Error::Unauthorized) => Err(Error::OutcomeUnknown),
+            Err(Error::OutcomeUnknown | Error::Unavailable | Error::InvalidResponse | Error::DeadlineExceeded | Error::Disabled | Error::Unauthorized) => {
+                // It may have changed something: what was read before it answers nobody any more.
+                self.caches.locked().raw.clear();
+                Err(Error::OutcomeUnknown)
+            }
             Err(e) => Err(e),
         }
     }
@@ -553,10 +559,24 @@ mod tests {
         let (client, _) = signed_in(|_| panic!("nothing is sent"));
         *between.lent.locked() = Some(b"not a picture".to_vec());
         let asked = Asked { id: "0".repeat(32), method: "POST".into(), path: format!("/requestInvite/{YOU}/photo"), body: Some("{}".into()), pressed: true };
-        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Do { asked, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
+        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Do { asked, photo: Some(Photo { hash: "a".into(), size: 13 }), fresh: false } }).unwrap();
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
         let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Photo });
+    }
+
+    #[test]
+    fn a_read_that_decides_a_change_is_asked_of_vrchat_now() {
+        use super::super::carry::{afresh, is_pressed, pressed_if};
+        let (mut here, _, _, seen) = two(|_| json(serde_json::json!({ "id": YOU, "displayName": "Moss" })));
+        here.user(YOU).unwrap();
+        here.user(YOU).unwrap();
+        assert_eq!(seen.locked().len(), 1, "a page opened twice");
+        afresh(|| here.user(YOU)).unwrap();
+        assert_eq!(seen.locked().len(), 2);
+        here.user(YOU).unwrap();
+        assert_eq!(seen.locked().len(), 2, "and what it said does for the next page");
+        assert!(!is_pressed() && pressed_if(true, is_pressed) && !pressed_if(false, is_pressed) && !is_pressed());
     }
 
     #[test]

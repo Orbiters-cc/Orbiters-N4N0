@@ -551,6 +551,7 @@ fn failure_name(f: Failure) -> &'static str {
         Failure::Api(GroupFailure::RateLimited(_)) => "VRChat: rate limited", // i18n: not shown (the log)
         Failure::Api(GroupFailure::Unavailable) => "VRChat: unreachable or 5xx", // i18n: not shown (the log)
         Failure::Api(GroupFailure::Unknown) => "VRChat: answer lost", // i18n: not shown (the log)
+        Failure::Api(GroupFailure::NotThrough) => "VRChat: not through another computer", // i18n: not shown (the log)
         Failure::Api(GroupFailure::BadAnswer) => "VRChat: answer not readable", // i18n: not shown (the log)
         Failure::SignedOut => "the session: not signed in, or another account", // i18n: not shown (the log)
         Failure::AccountChanged => "the account changed", // i18n: not shown (the log)
@@ -1596,13 +1597,15 @@ impl Controller {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut beside = Beside::default();
         let mut said = None;
+        use orbiters_core::vrchat_api::through::carry;
         // The scope is looked at inside, before the request and not after: what was sent is never called "not sent".
         let sent = source.personal_until(&user, || true, deadline, |c| {
             if !self.groups_live(scope) || self.view().vrchat_login.presence() != Presence::SignedIn {
                 return Ok(Gone::Stopped(Failure::AccountChanged));
             }
             c.take_group_refusal();
-            let step = self.groups_step(c, scope, &user, intent, &mut beside);
+            // Confirmed by the person in the window, and decided on what VRChat says now: through another computer too.
+            let step = carry::pressed(|| carry::afresh(|| self.groups_step(c, scope, &user, intent, &mut beside)));
             said = c.take_group_refusal();
             Ok(match step {
                 Ok(sent) => Gone::Sent(sent),

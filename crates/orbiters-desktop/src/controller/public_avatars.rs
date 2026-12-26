@@ -211,10 +211,10 @@ impl Controller {
             .name("public-avatar-equip".into())
             .spawn(move || {
                 log_info!("public avatars: equipping {id} ({route:?}, the person's press)", id = id, route = route); // i18n: not shown (a log's line)
-                let state = match route {
+                let state = orbiters_core::vrchat_api::through::carry::pressed(|| match route {
                     Route::InGame => ctl.public_avatar_wear(&id, serial, account, undo_of.is_some()),
                     Route::Closed => ctl.public_avatar_choose(&id, serial, account, undo_of.is_some()),
-                };
+                });
                 if let EquipState::Failed(why) = &state {
                     // What VRChat does not allow or did not do is said to the person with what to do; only a failure of no known
                     // kind is a report (production 12-18 and 12-21: "… not equipped: …", both words hidden).
@@ -457,7 +457,7 @@ impl Controller {
             .name("avatar-favorite".into())
             .spawn(move || {
                 log_info!("avatar favorites: {avatar} {what} (the person's press)", avatar = avatar, what = if on { "added" } else { "taken out" }); // i18n: not shown (a log's line)
-                let words = ctl.avatar_favorite_change(&user, &avatar, group, on);
+                let words = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.avatar_favorite_change(&user, &avatar, group, on));
                 let _ = name;
                 let still = ctl.avatar_favorites_user().as_deref() == Some(user.as_str());
                 ctl.update(|s| s.public_avatars.favorites.busy = None);

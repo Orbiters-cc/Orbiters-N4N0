@@ -46,6 +46,9 @@ pub enum Failure {
     Unknown,
     /// VRChat's answer to a read could not be read.
     BadAnswer,
+    /// Not done: VRChat is used through another of the member's computers, and this is not done that way (or not by the N4N0
+    /// that one has).
+    NotThrough,
 }
 
 /// What VRChat itself answered when it refused a group call: its words as they are (cleaned as any text of VRChat's), for
@@ -71,6 +74,7 @@ impl Failure {
     fn of(e: Error, write: bool) -> Self {
         match e {
             Error::OutcomeUnknown => Failure::Unknown,
+            Error::NotThrough | Error::OlderThere => Failure::NotThrough,
             Error::Disabled | Error::DeadlineExceeded => Failure::Disabled,
             Error::Unauthorized => Failure::SignedOut,
             Error::RateLimited(d) => Failure::RateLimited(d.as_secs().max(1)),

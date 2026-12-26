@@ -87,18 +87,86 @@ impl Signalling for Mailbox {
     }
 }
 
-/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets.
-#[derive(Default)]
-pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot);
+/// Pictures sent with an action another of the member's computers does for this one (batch 1239): served by their hash, and there
+/// as files, only until it is done.
+pub struct Lent {
+    dir: std::path::PathBuf,
+    /// Each with how many actions under way it goes with.
+    files: Mutex<HashMap<[u8; 32], usize>>,
+}
+
+impl Lent {
+    /// In `dir`, emptied: what the last run left there (it stopped in the middle) goes.
+    fn new(dir: std::path::PathBuf) -> Arc<Lent> {
+        let _ = std::fs::remove_dir_all(&dir);
+        Arc::new(Lent { dir, files: Mutex::default() })
+    }
+
+    fn file(&self, hash: &[u8; 32]) -> std::path::PathBuf {
+        self.dir.join(hex(hash))
+    }
+
+    /// Whether the link keeps the blob `hash` of its own accord (a picture's copy): never thrown away with one that was lent.
+    pub fn keeps(&self, hash: &[u8; 32]) -> bool {
+        self.dir.with_file_name("blobs").join(hex(hash)).exists()
+    }
+
+    /// `bytes` can be fetched, until [`Lent::done_with`].
+    pub fn lend(&self, bytes: &[u8]) -> Option<[u8; 32]> {
+        let hash = orbiters_link::hash_of(bytes);
+        let mut files = self.files.locked();
+        if !files.contains_key(&hash) {
+            std::fs::create_dir_all(&self.dir).ok()?;
+            orbiters_core::write_atomic_private(&self.file(&hash), bytes).ok()?;
+        }
+        *files.entry(hash).or_default() += 1;
+        Some(hash)
+    }
+
+    pub fn done_with(&self, hash: &[u8; 32]) {
+        let mut files = self.files.locked();
+        let Some(uses) = files.get_mut(hash) else { return };
+        *uses -= 1;
+        if *uses == 0 {
+            files.remove(hash);
+            let _ = std::fs::remove_file(self.file(hash));
+        }
+    }
+}
+
+impl BlobSource for Lent {
+    fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
+        self.files.locked().contains_key(hash).then(|| self.file(hash))
+    }
+}
+
+/// A blob's hash in letters, and back.
+pub fn hex(hash: &[u8; 32]) -> String {
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hash = [0; 32];
+    for (byte, two) in hash.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()?;
+    }
+    Some(hash)
+}
+
+/// The files this device serves, by hash: the picture index's (stream P, `pictures`), one a test sets, and what it lends.
+pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot, Arc<Lent>);
 
 impl BlobSource for Served {
     fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
         let set = self.0.read_locked().clone();
-        set.and_then(|s| s.path_of(hash)).or_else(|| self.1.path_of(hash))
+        set.and_then(|s| s.path_of(hash)).or_else(|| self.2.path_of(hash)).or_else(|| self.1.path_of(hash))
     }
 
     fn still(&self, hash: &[u8; 32]) -> bool {
-        self.0.read_locked().is_some() || self.1.still(hash)
+        self.0.read_locked().is_some() || self.2.path_of(hash).is_some() || self.1.still(hash)
     }
 }
 
@@ -211,7 +279,7 @@ impl AccountLink {
         let roster = Arc::new(Roster { ids: RwLock::new(Vec::new()), lan_key: RwLock::new(None) });
         let records = Arc::new(Mutex::new(Vec::new()));
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
-        let served = Arc::new(Served::default());
+        let served = Arc::new(Served(RwLock::default(), Default::default(), Lent::new(data.join("link").join(id.to_string()).join("lent"))));
         // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
         let show_history = wake.clone();
         let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
@@ -459,6 +527,10 @@ impl AccountLink {
     }
 
     /// The running link, for a thread that calls the other devices (it ends when the actor drops this link).
+    pub fn lent(&self) -> Arc<Lent> {
+        self.served.2.clone()
+    }
+
     pub fn background(&self) -> Weak<Background> {
         Arc::downgrade(&self.running)
     }

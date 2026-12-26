@@ -818,6 +818,8 @@ pub(super) struct Share {
     verified: Mutex<Option<Instant>>,
     verified_cv: Condvar,
     link: Mutex<Weak<Background>>,
+    /// Where a picture sent through another computer is lent from ([`through`]).
+    lent: Mutex<Option<Arc<crate::device_link::Lent>>>,
     status: Mutex<Option<tokio::sync::watch::Receiver<LinkStatus>>>,
     relays_off: AtomicBool,
     pub(super) role: Mutex<Role>,
@@ -860,6 +862,8 @@ pub(super) struct Share {
     looks: Mutex<through::Looks>,
     /// Who used this device's VRChat, and when last.
     used_by: Mutex<BTreeMap<DeviceId, Instant>>,
+    /// What was done at VRChat for each, the newest first: shown on My devices.
+    deeds: Mutex<BTreeMap<DeviceId, Vec<crate::devices::ThroughDeed>>>,
 }
 
 impl Share {
@@ -897,6 +901,7 @@ impl Share {
             verified: Mutex::new(None),
             verified_cv: Condvar::new(),
             link: Mutex::new(Weak::new()),
+            lent: Mutex::default(),
             status: Mutex::new(None),
             relays_off: AtomicBool::new(false),
             role: Mutex::new(Role::Alone),
@@ -929,6 +934,7 @@ impl Share {
             at_desk: Default::default(),
             looks: Default::default(),
             used_by: Default::default(),
+            deeds: Default::default(),
         });
         *share.weak_self.locked() = Arc::downgrade(&share);
         share
@@ -938,7 +944,7 @@ impl Share {
         self.generation
     }
 
-    pub(super) fn attach(&self, link: Weak<Background>, status: tokio::sync::watch::Receiver<LinkStatus>, relays_off: bool) {
+    pub(super) fn attach(&self, link: Weak<Background>, status: tokio::sync::watch::Receiver<LinkStatus>, relays_off: bool, lent: Arc<crate::device_link::Lent>) {
         if let Some(running) = link.upgrade() {
             let (share, mut moved) = (self.weak_self.locked().clone(), status.clone());
             running.spawn(async move {
@@ -954,6 +960,7 @@ impl Share {
             });
         }
         *self.link.locked() = link;
+        *self.lent.locked() = Some(lent);
         *self.status.locked() = Some(status);
         self.relays_off.store(relays_off, Ordering::SeqCst);
     }
@@ -1790,6 +1797,9 @@ impl Share {
                 self.share_generation.store(next_generation(), Ordering::SeqCst);
                 machine.departed(&departed);
                 departed.iter().for_each(|d| self.desk.forget(d));
+                let member = |d: &DeviceId| t.roster.contains_key(d);
+                self.used_by.locked().retain(|d, _| member(d));
+                self.deeds.locked().retain(|d, _| member(d));
             }
             // Revocations waiting are tried again each turn (and in the background); a machine holding nothing recovers.
             if machine.pending() {

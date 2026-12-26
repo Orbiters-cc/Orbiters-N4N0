@@ -18,7 +18,8 @@ use orbiters_core::vrchat_api::through::carry::{frame, Carried, Carrier, Photo, 
 use orbiters_core::vrchat_api::through::desk::Room;
 use orbiters_core::vrchat_api::through::{Outcome as Done, Rule};
 use orbiters_core::vrchat_api::{Client, ClientLock, Error, Gate, User};
-use orbiters_link::LinkError;
+use crate::device_link::{hex, unhex};
+use orbiters_link::{FetchReason, LinkError, Size};
 
 /// A hand-over under way is waited for this long before VRChat is used through the other computer meanwhile.
 const HAND_OVER_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
@@ -30,6 +31,11 @@ const TRIES: u32 = 6;
 const SELDOM: Duration = Duration::from_secs(60);
 /// What was granted at first; the sign-in's own turns extend it with its grant.
 const GRANTED: Duration = Duration::from_secs(5 * 60);
+/// A picture sent with an action comes within this, or the action is not done (whoever asked hears within 20 s, or asks what
+/// became of it).
+const PHOTO_IN: Duration = Duration::from_secs(15);
+/// What was done for each computer, shown at most.
+const DEEDS: usize = 3;
 /// Questions of the other computers answered at once at most.
 const AT_ONCE: usize = 12;
 
@@ -66,6 +72,8 @@ pub(super) struct Looks {
 struct Over {
     ctl: Weak<Controller>,
     device: DeviceId,
+    /// What is lent now, with where: another link may run by the time it is done with.
+    lent: Mutex<Vec<(String, Arc<crate::device_link::Lent>)>>,
 }
 
 impl Carrier for Over {
@@ -77,11 +85,21 @@ impl Carrier for Over {
         share.carry(&self.device, message, within)
     }
 
-    fn lend(&self, _png: &[u8]) -> Option<Photo> {
-        None
+    fn lend(&self, png: &[u8]) -> Option<Photo> {
+        let lent = self.ctl.upgrade()?.devices_share()?.lent.locked().clone()?;
+        let hash = hex(&lent.lend(png)?);
+        self.lent.locked().push((hash.clone(), lent));
+        Some(Photo { hash, size: png.len() as u64 })
     }
 
-    fn done_with(&self, _photo: &Photo) {}
+    fn done_with(&self, photo: &Photo) {
+        let mut lent = self.lent.locked();
+        let Some(at) = lent.iter().position(|(hash, _)| *hash == photo.hash) else { return };
+        let (hash, from) = lent.swap_remove(at);
+        if let Some(hash) = unhex(&hash) {
+            from.done_with(&hash);
+        }
+    }
 }
 
 /// The desk's side of one question: who asks, and what this computer has for them.
@@ -95,8 +113,8 @@ impl Room for AtDesk {
         self.share.upgrade().is_some_and(|s| s.serves(&self.device))
     }
 
-    fn fetch(&self, _photo: &Photo) -> Option<Vec<u8>> {
-        None
+    fn fetch(&self, photo: &Photo) -> Option<Vec<u8>> {
+        self.share.upgrade()?.fetch_photo(&self.device, photo)
     }
 
     fn held_picture(&self, _url: &str) -> Option<Vec<u8>> {
@@ -113,6 +131,14 @@ impl Room for AtDesk {
             _ => "its outcome not known", // i18n: not shown (the log)
         };
         orbiters_core::log_info!("VRChat: {method} of the kind {family} for another of your devices: {how}", method = Word(rule.method), family = Word(rule.family), how = Word(how)); // i18n: not shown (the log)
+        let Some(share) = self.share.upgrade() else { return };
+        {
+            let mut deeds = share.deeds.locked();
+            let deeds = deeds.entry(self.device).or_default();
+            deeds.insert(0, crate::devices::ThroughDeed { at: orbiters_core::diagnostics::now_ms() / 1000, family: rule.family.into(), sure: matches!(outcome, Done::Done { .. }) });
+            deeds.truncate(DEEDS);
+        }
+        (share.wake)();
     }
 }
 
@@ -131,6 +157,35 @@ impl Share {
     /// Whether `device` uses this computer's VRChat now: it asked for something, or renewed its events, within their life.
     pub(in crate::controller) fn uses_this(&self, device: &DeviceId) -> bool {
         self.serves(device) && self.used_by.locked().get(device).is_some_and(|at| at.elapsed() < FOLLOW_LIFE)
+    }
+
+    /// What was done at VRChat for `device`, the newest first.
+    pub(in crate::controller) fn deeds_of(&self, device: &DeviceId) -> Vec<crate::devices::ThroughDeed> {
+        self.deeds.locked().get(device).cloned().unwrap_or_default()
+    }
+
+    /// A picture `from` lends for an action it asked for: read once, and no file of it left here.
+    fn fetch_photo(&self, from: &DeviceId, photo: &Photo) -> Option<Vec<u8>> {
+        let (to, hash) = (link_id(from)?, unhex(&photo.hash)?);
+        let link = self.link.locked().upgrade()?;
+        let size = Size::Exactly(photo.size);
+        let kept = self.lent.locked().as_ref().is_some_and(|l| l.keeps(&hash));
+        let fetched = link.try_block_on(|l| async move { tokio::time::timeout(PHOTO_IN, l.fetch_blob_sized(to, hash, FetchReason::Asked, size)).await });
+        let bytes = match fetched {
+            Ok(Ok(Ok(file))) => {
+                let bytes = std::fs::read(&file).ok();
+                if !kept {
+                    let _ = std::fs::remove_file(&file);
+                }
+                bytes
+            }
+            _ => None,
+        };
+        if bytes.is_none() {
+            link.discard_partial(&hash, Duration::ZERO);
+            orbiters_core::log_info!("VRChat: a picture another of your devices sends did not come: nothing was sent"); // i18n: not shown (the log)
+        }
+        bytes
     }
 
     /// Said on My devices from the first time on.
@@ -371,7 +426,7 @@ impl Share {
         }
         let gate = Arc::new(Gate::for_owner(GRANTED, Some(stamp.owner.member.clone())));
         let who = User { id: user.to_string(), ..Default::default() };
-        let mut client = Client::through(gate.clone(), who, Arc::new(Over { ctl: self.ctl.clone(), device }));
+        let mut client = Client::through(gate.clone(), who, Arc::new(Over { ctl: self.ctl.clone(), device, lent: Mutex::default() }));
         let signed_in = client.current_user();
         let there = match signed_in {
             Ok(there) if there.id == user => there,

@@ -134,7 +134,7 @@ impl Controller {
         std::thread::Builder::new()
             .name("world-favorite".into())
             .spawn(move || {
-                let words = ctl.world_favorite_change(&user, &world, group, on);
+                let words = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.world_favorite_change(&user, &world, group, on));
                 let still = ctl.favorites_user().as_deref() == Some(user.as_str());
                 ctl.update(|s| s.world_favorites.busy = None);
                 if still {

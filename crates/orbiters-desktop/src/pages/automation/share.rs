@@ -155,12 +155,14 @@ impl Sharing {
         let flows = std::slice::from_ref(flow);
         let name = flow.name.trim();
         let (doc, blanks) = Document::of(flows, name, orbiters_i18n::language().tag(), env!("CARGO_PKG_VERSION"))?;
+        // It leaves as the title when no name is written: said of whom it is about as the document says it, never by their name.
+        let says = doc.flows("").into_iter().flatten().next().map_or_else(|| tr("Automation").to_string(), |f| flows::plain(&f.sentence()));
         let mine = came.as_ref().filter(|c| c.mine);
         let names = vec![String::new(); blanks.len()];
         let mut s = Sharing {
             id: Id::unique(("automation-share", serial)),
             origin,
-            says: flows::plain(&flow.sentence()),
+            says,
             look: Document::look(flows),
             written: Vec::new(),
             now: Called { name: name.into(), words: String::new(), blanks: names },

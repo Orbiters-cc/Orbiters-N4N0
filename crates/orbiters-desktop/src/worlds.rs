@@ -1199,7 +1199,7 @@ impl Pictures {
                         // (Not waiting: a loader has it, or VRChat is being asked for it.)
                         if pool::pool().forward(picture) {
                         } else if let Picture::Profile { scope, url, user } = picture {
-                            profile_pictures::Profiles::of(scope.account().as_ref()).bump(url, user.as_deref());
+                            profile_pictures::Profiles::for_scope(scope).bump(url, user.as_deref());
                         }
                         interim
                     }
@@ -1268,7 +1268,7 @@ impl Pictures {
             }
         }
         if let Some(backend) = &self.backend {
-            profile_pictures::Profiles::of(scope.account().as_ref()).warm(items, profile_fetch(backend, scope));
+            profile_pictures::Profiles::for_scope(scope).warm(items, profile_fetch(backend, scope));
         }
     }
 
@@ -1341,6 +1341,16 @@ impl Drop for Pictures {
     }
 }
 
+/// [`Picture::World`] and [`Picture::Avatar`] as a loader reads them.
+#[cfg(test)]
+pub(crate) fn read_for_tests(backend: &crate::backend::Ctl, picture: &Picture) -> Option<ColorImage> {
+    match picture {
+        Picture::World { scope, world_id, url } => world_picture(Some(backend), scope, world_id, url),
+        Picture::Avatar { scope, avatar_id, url } => avatar_picture(Some(backend), scope, avatar_id, url),
+        _ => None,
+    }
+}
+
 /// Reads one picture for the pool (on one of its loaders) and hands it to every set asking for it. A decoder that panics
 /// on a file of any origin ends this picture, not the loader (three such files stopped every picture of the page).
 fn read_one(picture: &Picture, asker: &pool::Asker) {
@@ -1359,7 +1369,7 @@ fn read_one(picture: &Picture, asker: &pool::Asker) {
                 })
             };
             let via = asker.backend.as_ref().map(|b| profile_fetch(b, scope));
-            profile_pictures::Profiles::of(scope.account().as_ref())
+            profile_pictures::Profiles::for_scope(scope)
                 .load(url, user.as_deref(), via, |old| pool.deliver(picture, Ok(Some(old)), true), reply)
                 .map(|image| Some(Some(image)))
                 .unwrap_or(None)
@@ -1648,7 +1658,7 @@ fn world_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controlle
     };
     let (w, h, rgba) = decode_image(&bytes)?;
     let file = cache_dir().join("worlds").join(remote_file_name(world_id, url, false));
-    if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
+    if scope.keeps() && file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
         orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
     }
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
@@ -1716,7 +1726,7 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
     };
     let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);
-    if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
+    if scope.keeps() && file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
         orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
         trim_avatars_now_and_then();
     }

@@ -24,9 +24,14 @@ fn left(dir: &Path) -> PathBuf {
     dir.join("automations-to-open.json") // i18n: not shown (a file's name)
 }
 
+/// Whether `path` is an automation's file, by its ending.
+pub fn is_one(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(orbiters_n4n0_core::flows::document::EXTENSION))
+}
+
 /// The file at `path`, when it is an automation's.
 pub fn file(path: &Path) -> Option<Opened> {
-    crate::pages::automation::travel::is_one(path).then(|| std::path::absolute(path).ok()).flatten().map(Opened::File)
+    is_one(path).then(|| std::path::absolute(path).ok()).flatten().map(Opened::File)
 }
 
 /// The link `text` is, when it is one of the two there are.

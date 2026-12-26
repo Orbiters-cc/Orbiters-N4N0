@@ -25,10 +25,10 @@ use orbiters_n4n0_core::flows::walk::How;
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 19] = [
+const SCENES: [&str; 20] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
     "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
-    "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
+    "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one", "b1239-elsewhere",
     "b1239-mine", "b1239-mine-look",
 ];
 
@@ -157,6 +157,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         scenarios.push(scene(name, match *name {
             "b1239-arrived" => arrived.clone(),
             "b1239-mine" => owns(&empty),
+            "b1239-elsewhere" => {
+                let mut there = others.clone();
+                there.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true });
+                there
+            }
             _ => others.clone(),
         }));
     }

@@ -3257,6 +3257,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
+    // Batch 1239: nobody signed in here, VRChat used through another of the member's computers, that one out of reach, offered
+    // after a sign-out here, and that one's N4N0 too old for it.
+    for name in ["settings-vrchat-through", "settings-vrchat-through-away", "settings-vrchat-through-offer", "settings-vrchat-through-older"] {
+        use crate::controller::vrchat_login::{Through, ThroughOffer};
+        let mut snapshot = signed_in.clone();
+        let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
+        let login = &mut snapshot.vrchat_login;
+        (login.allowed, login.refused, login.user, login.known) = (true, false, None, None);
+        // For the made-up member the scene's service stands in as (`vrchat_kept::member`).
+        login.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: None });
+        match name {
+            "settings-vrchat-through-offer" => login.through_offer = Some(ThroughOffer::Use("Studio PC".into())),
+            "settings-vrchat-through-older" => login.through_offer = Some(ThroughOffer::Update("Studio PC".into())),
+            _ => {
+                login.verified_for.as_mut().unwrap().user = Some(me.id.clone());
+                login.user = Some(me);
+                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through" });
+            }
+        }
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     for (name, unavailable) in [("settings-frame", Some(false)), ("settings-input-retry", Some(true)), ("settings-walk-safety", None)] {
         let mut snapshot = signed_in.clone();
         snapshot.steamvr.running = true;

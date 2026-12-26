@@ -25,3 +25,9 @@ A flow says in `kind` which number of the language it needs (`Flow::needs`). A p
 ## Changing what a block does
 
 Add a variant named after it with the version (`Tell2`, written `tell_2` by serde), and a line in `BLOCKS` with the same name and version 2: it is stored as `"do": "tell", "v": 2`. The page offers the new one; the old one stays, with its samples, and goes on doing what it did. A new field on a released block is such a change too.
+
+## A person's own blocks
+
+`group` (kind 8) holds the blocks it is made of, written in full, with the id and the name they have as one: `{"do": "group", "v": 1, "id": …, "name": …, "steps": […]}`. A flow with one runs from what it holds itself, whatever became of the person's list of them (`flows/mine.rs`), and an older program keeps the flow whole and does not run it. The list is kept beside the flows; a change there is written into every flow that holds the id, all of them or none.
+
+In a `.automation` file the blocks stand once in `groups`, and each place in a flow has the id alone. Reading puts them back; a group that asks for values where it is used (`blanks`) is one of a later version, and is kept as rule 3 says.

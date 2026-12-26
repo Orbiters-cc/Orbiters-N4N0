@@ -131,6 +131,7 @@ pub(super) struct Read {
     pub(super) hooks: Vec<flows::also::Hook>,
     pub(super) board: Option<String>,
     pub(super) came: Vec<crate::automations_view::Came>,
+    pub(super) mine: Vec<flows::mine::Mine>,
 }
 
 impl Runtime {
@@ -199,8 +200,8 @@ impl Controller {
             let mut rt = self.automations.locked();
             (rt.account, rt.conn) = (Some(account.to_string()), Some(conn));
         }
-        let Read { flows, newer, ran, switches, hooks, board } = self.flows_read();
-        self.update(|s| s.automations = crate::automations_view::Status { account: Some(account.into()), flows, newer, ran, switches, hooks, board, ..Default::default() });
+        let Read { flows, newer, ran, switches, hooks, board, came, mine } = self.flows_read();
+        self.update(|s| s.automations = crate::automations_view::Status { account: Some(account.into()), flows, newer, ran, switches, hooks, board, came, mine, ..Default::default() });
         self.flows_were_running();
         self.start_flows();
         Ok(())
@@ -224,11 +225,13 @@ impl Controller {
             log_warn!("flows: could not be read ({e})", e = e); // i18n: not shown (the log)
             Vec::new()
         });
-        let (known, newer) = flows::read(&rows);
+        let (mut known, newer) = flows::read(&rows);
+        let mine = super::flows_mine::mine(conn);
+        known.iter_mut().for_each(|f| drop(flows::mine::agree(f, &mine)));
         let ran = store::recent_flows(conn, HISTORY_SHOWN).unwrap_or_default().iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let switches = orbiters_core::history_store::meta(conn, SWITCHES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         let came = super::flows_shared::came(conn, &known);
-        Read { flows: known, newer, ran, switches, hooks: hooks(conn), board: orbiters_core::history_store::meta(conn, BOARD), came }
+        Read { flows: known, newer, ran, switches, hooks: hooks(conn), board: orbiters_core::history_store::meta(conn, BOARD), came, mine }
     }
 
     /// The friends list, the invite requests or the account's place were published changed: what they start is queued.
@@ -1113,7 +1116,9 @@ impl Controller {
             Some(old) => old.since,
             None => now,
         };
+        flows::mine::agree(&mut flow, &st.mine);
         flow.valid().map_err(str::to_string)?;
+        self.mine_came(&flow)?;
         let id = flow.id;
         if !self.flows_put(flow) {
             return Err(Self::not_saved());
@@ -1192,8 +1197,10 @@ impl Controller {
             self.flows.locked().gone = Some((id, json, account));
             return Err(Self::not_saved());
         }
-        let (known, newer) = flows::read(&[(id, json)]);
+        let (mut known, newer) = flows::read(&[(id, json)]);
         self.update(|s| {
+            // One of the person's own blocks may have changed while it was gone.
+            known.iter_mut().for_each(|f| drop(flows::mine::agree(f, &s.automations.mine)));
             s.automations.flows.extend(known);
             s.automations.flows.sort_by_key(|f| f.id);
             s.automations.newer.extend(newer);
@@ -1325,7 +1332,7 @@ impl Controller {
 
 /// Whether what follows `step` is done in the same moment.
 fn at_once(step: &Step) -> bool {
-    !step.waits() && !matches!(step, Step::Loop { .. } | Step::If { .. })
+    !step.waits() && !matches!(step, Step::Loop { .. } | Step::If { .. } | Step::Group { .. })
 }
 
 /// Whether the sound `list[at]` was played with what was told before it in the same moment ([`Controller::flows_tell`]).

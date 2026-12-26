@@ -4,7 +4,7 @@ use super::here::{DAYS, KINDS, PARAMETERS, STATUSES};
 use super::{Book, ACTIONS_MOST, FLOWS_MOST, TRIGGERS_MOST};
 use crate::automations::{Condition, Person};
 use crate::flows::also::{BLANKS, UNTIL};
-use crate::flows::{plain, walk, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
+use crate::flows::{mine, plain, walk, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
 use crate::watches::When;
 use orbiters_core::launcher::Status;
 use orbiters_i18n::tr;
@@ -46,7 +46,8 @@ pub fn room(book: &Book, triggers: usize) -> Result<(), String> {
 /// `flow` as theirs, or all of it that does not fit; whether there is [`room`] for it is another matter. `groups`: the account's favourite groups; `on`: the switches that are on here;
 /// `now_ms`: when it is made.
 pub fn there(flow: &Flow, book: &Book, groups: &[String], on: &[String], now_ms: i64) -> Result<Fits, Vec<String>> {
-    let flow = &any_world(flow);
+    // The person's own blocks are what they hold there.
+    let flow = &any_world(&Flow { steps: mine::apart(&flow.steps, None), otherwise: mine::apart(&flow.otherwise, None), ..flow.clone() });
     let mut w = Writer { flow, groups, no: Vec::new(), made: 0, id: id(flow) };
     let roots = w.roots();
     if flow.until.is_some() || flow.once {

@@ -14,6 +14,7 @@ pub mod also;
 pub mod asked;
 pub mod document;
 pub mod form;
+pub mod mine;
 pub mod moves;
 pub mod osc;
 pub mod vrcnext;
@@ -31,7 +32,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 7;
+pub const KIND: u32 = 8;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -524,6 +525,8 @@ pub enum Step {
     },
     /// Out of the repeat it is in, on with what follows that.
     Stop,
+    /// Blocks of the person's own under a name ([`mine`]), done as if they stood there themselves.
+    Group { id: String, name: String, steps: Vec<Step> },
     /// An OSC message sent.
     Osc { to: osc::Mouth, address: String, values: Vec<osc::Arg> },
     /// Of a later version, as it came ([`form`]): never done here.
@@ -1275,6 +1278,7 @@ impl Step {
             Step::Loop { how, steps } => walk::loop_says(how, steps),
             Step::If { only_if, steps, otherwise } => walk::if_says(only_if, steps, otherwise),
             Step::Stop => tr("stop repeating").into(),
+            Step::Group { name, .. } => tr!("do “{name}”", name = named(name)),
             Step::Osc { to, address, values } => osc::step_says(to, address, values),
         }
     }
@@ -1355,8 +1359,11 @@ impl Flow {
 
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
     /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
-    /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]).
+    /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]); 7, OSC ([`osc`]); 8, the person's own blocks ([`mine`]).
     pub fn needs(&self) -> u32 {
+        if self.all_steps().any(|s| matches!(s, Step::Group { .. })) {
+            return 8;
+        }
         if osc::uses(self) {
             return 7;
         }

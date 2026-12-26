@@ -24,7 +24,7 @@ use orbiters_n4n0_core::automations::{self, Condition, Person};
 use orbiters_n4n0_core::flows::also::{self, Dial, Hook};
 use orbiters_n4n0_core::flows::asked::{self, Event, Takes};
 use orbiters_n4n0_core::flows::osc::{self, Heard};
-use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::flows::{self, document, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::flows::walk::{self, How};
 use orbiters_n4n0_core::routes::midi::What;
 use orbiters_n4n0_core::watches::{self, Watch, When};
@@ -414,6 +414,11 @@ pub(super) fn step_bits(step: &Step) -> Vec<Bit> {
         Step::Loop { how: How::While { checks, minutes }, .. } => held_bits(&tr!("Repeat while {checks}, for {time} at most", checks = CHECKS, time = TIME), checks, *minutes),
         Step::If { only_if, .. } => held_bits(&tr!("Only if {checks}", checks = CHECKS), only_if, 0),
         Step::Stop => vec![Bit::Words(tr("Stop repeating").into())],
+        Step::Group { name, steps, .. } => {
+            // With what is still to be chosen in it: that is done where it is opened.
+            let open = document::left_open(&Flow::new(Start::Press, steps.clone())).into_iter().next();
+            std::iter::once(chosen(name)).chain(open.map(|b| Bit::Value(Field::Value, b.says().into()))).collect()
+        }
         Step::Osc { to, address, values } => {
             let at = if address.is_empty() { tr("Choose").to_string() } else { std::iter::once(address.clone()).chain(values.iter().map(osc::Arg::says)).collect::<Vec<_>>().join(" ") };
             let place = match to { osc::Mouth::Program { program } if program.id.is_empty() && program.name.trim().is_empty() => tr("Choose").to_string(), to => to.says() };
@@ -473,6 +478,11 @@ pub(super) fn step_note(flow: &Flow, step: &Step) -> Option<(&'static str, &'sta
         Step::Status { .. } | Step::StatusAsked => Some((icons::EYE, tr("Your friends see it"))),
         Step::Event { .. } => Some((icons::LOCK_SIMPLE, tr("Only you see it until you publish it there"))),
         Step::Idea { .. } => Some((icons::LOCK_SIMPLE, tr("You and the board’s editors see it"))),
+        // Of all it holds, what matters most.
+        Step::Group { steps, .. } => {
+            let all: Vec<_> = flows::walk::all(steps).into_iter().filter_map(|s| step_note(flow, s)).collect();
+            all.iter().find(|n| n.0 == icons::LOCK_SIMPLE).or(all.first()).copied()
+        }
         s if s.held() == [&[] as &[Step], &[]] && s.seen() => Some((icons::EYE, tr("Others see it"))),
         _ => None,
     }

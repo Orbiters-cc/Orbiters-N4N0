@@ -47,3 +47,6 @@ crates/orbiters-desktop/src/pages/automation/share.rs
 crates/orbiters-desktop/src/pages/automation/store.rs
 crates/orbiters-n4n0-core/src/flows/osc.rs
 crates/orbiters-desktop/src/pages/automation/osc_fields.rs
+crates/orbiters-desktop/src/pages/automation/play/mine.rs
+crates/orbiters-desktop/src/controller/flows_mine.rs
+crates/orbiters-n4n0-core/src/flows/mine.rs

@@ -3,6 +3,7 @@
 
 use orbiters_n4n0_core::automations::{Acted, Person, Rule, Why};
 use orbiters_n4n0_core::flows::also::Hook;
+use orbiters_n4n0_core::flows::mine::Mine;
 use orbiters_n4n0_core::flows::moves::{Hold, Move, Stage, Way};
 use orbiters_n4n0_core::flows::{self, Flow, Parameter, Ran};
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,9 @@ pub struct Status {
     /// Which of the account's own came from Orbiters, or were shared there (`controller/flows_shared.rs`).
     #[serde(default)]
     pub came: Vec<Came>,
+    /// The person's own blocks (`controller/flows_mine.rs`), as every flow that uses them has them.
+    #[serde(default)]
+    pub mine: Vec<Mine>,
 }
 
 /// Where one of the account's own came from, or what it was shared as: the document on Orbiters it is of.
@@ -300,6 +304,9 @@ pub enum Command {
     Board { board: String },
     /// What one of the account's own is on Orbiters ([`Status::came`]).
     Came { came: Came },
+    /// A block of the person's own, new or changed: changed in every flow that uses it. One taken away: its blocks stay where it was.
+    Mine { mine: Mine },
+    MineGone { id: String },
     /// Undo: the rule or the flow deleted last put back as it was, with what it did.
     Back { id: u64 },
     BackFlow { id: u64 },

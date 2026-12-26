@@ -3,7 +3,8 @@
 //! `--only b1239-film`: worked by a pointer, a frame at a time, a picture at each stop: a value's card, a block in the hand over a stack and
 //! what it became, the palette searched and folded, a block about to be removed. `--only b1239-pace`: how long a frame takes with twenty
 //! flows, at rest, while a stack is dragged and while the surface is. `--only b1239-live`: the page with the engine behind it and a store
-//! of its own: a flow made by the pointer, run, stopped, and the program closed in the middle of a repeat.
+//! of its own: a flow made by the pointer, run, stopped, and the program closed in the middle of a repeat. `--only b1239-film-mine`: blocks
+//! chosen together, made one of the person's own, named, opened, put back and removed.
 
 use super::*;
 use crate::automations_view::Running;
@@ -17,15 +18,17 @@ use orbiters_core::automations_shared::{Access, Card, Creator, Item, Opening, Pr
 use orbiters_core::shares::Grant;
 use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::document::{Document, Refused};
+use orbiters_n4n0_core::flows::mine::Mine;
 use orbiters_n4n0_core::flows::osc::{Arg, Ear, Heard, Mouth};
 use orbiters_n4n0_core::flows::walk::How;
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 17] = [
+const SCENES: [&str; 19] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
     "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
     "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
+    "b1239-mine", "b1239-mine-look",
 ];
 
 fn now() -> i64 {
@@ -94,6 +97,30 @@ fn osc(s: &Snapshot) -> Vec<Flow> {
     ]
 }
 
+/// Two of the person's own, one in the other; two flows use the first, which lies open with a block in it that waits for Update.
+fn own() -> (Mine, Mine) {
+    let hello = Mine { id: "m1".into(), name: "Say hello".into(), steps: vec![Step::Sound { sound: Sound::Boop }, tell("{friend} is on")] }; // i18n: not shown (a made-up block's name)
+    let steps = vec![hello.step(), Step::Loop { how: How::Times { times: 3 }, steps: vec![Step::Picture, Step::Wait { seconds: 10 }] }];
+    (hello, Mine { id: "m2".into(), name: "The whole welcome".into(), steps }) // i18n: not shown (a made-up block's name)
+}
+
+fn owns(empty: &Snapshot) -> Snapshot {
+    let (hello, welcome) = own();
+    let mut s = empty.clone();
+    s.automations.flows = vec![
+        kept(empty, 1, online(Who::Favourites), vec![hello.step(), Step::Music { music: Music::Play }]),
+        kept(empty, 2, Start::World, vec![Step::Wait { seconds: 60 }, welcome.step()]),
+    ];
+    let steps = [hello.steps.clone(), vec![Step::Wait { seconds: 5 }]].concat();
+    s.automations.board = serde_json::to_string(&serde_json::json!({ "stacks": [
+        { "of": Own::Flow(1), "at": [0, 0] },
+        { "of": Own::Flow(2), "at": [0, 300] },
+        { "at": [380, 0], "mine": "m1", "drawn": { "steps": steps, "name": hello.name } },
+    ] })).ok();
+    s.automations.mine = vec![hello, welcome];
+    s
+}
+
 fn scene(name: &'static str, snapshot: Snapshot) -> Scenario {
     Scenario { name, page: Page::Automation, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
@@ -126,7 +153,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         scenarios.push(scene(name, snapshot));
     }
     for name in &SCENES[9..] {
-        scenarios.push(scene(name, if *name == "b1239-arrived" { arrived.clone() } else { others.clone() }));
+        scenarios.push(scene(name, match *name {
+            "b1239-arrived" => arrived.clone(),
+            "b1239-mine" => owns(&empty),
+            _ => others.clone(),
+        }));
     }
 }
 
@@ -170,10 +201,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         }
         app.automation_mut().share = sharing;
     }
-    if f == 40 && sc.name == "b1239-look" {
+    if f == 40 && matches!(sc.name, "b1239-look" | "b1239-mine-look") {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();
         let item = item(2, "Karaoke night", 3, "Pixel Fox");
-        let found = found_there(item, document(&travels(&sc.snapshot), "Karaoke night", 2, 3).ok_or(Refused::NotOne), &account);
+        // One of the person's own in it is drawn with all it holds.
+        let flow = if sc.name == "b1239-look" { travels(&sc.snapshot) } else { kept(&sc.snapshot, 1, online(Who::Favourites), vec![own().1.step(), Step::Music { music: Music::Play }]) };
+        let found = found_there(item, document(&flow, "Karaoke night", 2, 3).ok_or(Refused::NotOne), &account);
         app.automation_mut().files.stage(origin, vec![found]);
     }
     if f == 1 && sc.name == "b1239-lists" {
@@ -317,6 +350,17 @@ impl Hand<'_, '_> {
         self.rest(50)
     }
 
+    fn press(&mut self, at: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) -> anyhow::Result<()> {
+        for pressed in [true, false] {
+            self.run.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button, pressed, modifiers }], false)?;
+        }
+        self.rest(50)
+    }
+
+    fn menu(&mut self, at: Pos2) -> anyhow::Result<()> {
+        self.press(at, egui::PointerButton::Secondary, Default::default())
+    }
+
     /// A block searched in the palette, then pressed.
     fn pick(&mut self, label: &str) -> anyhow::Result<()> {
         let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
@@ -410,8 +454,37 @@ pub(super) fn live(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     Ok(())
 }
 
+/// `--only b1239-film-mine`: see the top.
+fn film_mine(hand: &mut Hand) -> anyhow::Result<()> {
+    let first = hand.block(0, 0)?;
+    hand.click(first)?;
+    let second = hand.block(0, 1)?;
+    hand.press(second, egui::PointerButton::Primary, egui::Modifiers::SHIFT)?;
+    hand.picture("mine-chosen")?;
+    hand.menu(first)?;
+    hand.picture("mine-menu")?;
+    hand.click(hand.at("Make one block of these")?.center())?;
+    hand.picture("mine-made")?;
+    hand.key(Key::Escape)?;
+    hand.click(hand.at("Then")?.center())?;
+    hand.picture("mine-palette")?;
+    let from = hand.block(0, 0)?;
+    hand.menu(from)?;
+    hand.click(hand.at("See its blocks")?.center())?;
+    hand.picture("mine-open")?;
+    let from = hand.at("Take a picture")?.center();
+    hand.click(from)?;
+    hand.key(Key::Escape)?;
+    hand.picture("mine-changed")?;
+    let from = hand.at("My block 1")?.center();
+    hand.menu(from)?;
+    hand.click(hand.at("Remove…")?.center())?;
+    hand.picture("mine-asked")
+}
+
 /// `--only b1239-film` and `--only b1239-pace`: see the top.
-pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, size: Vec2, scenarios: &[Scenario], pace: bool) -> anyhow::Result<()> {
+pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, size: Vec2, scenarios: &[Scenario], only: &str) -> anyhow::Result<()> {
+    let pace = only == "b1239-pace";
     let sc = scenarios.iter().find(|s| s.name == if pace { "b1239-play-many" } else { "b1239-play-simple" }).context("the playground's scene")?;
     let ctl = Controller::new(settings.clone());
     before(&ctl, sc);
@@ -445,6 +518,9 @@ pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         says("the surface dragged", hand.hold(still, still - vec2(500.0, 250.0), 300)?); // i18n: not shown (a tool's message)
         hand.button(still, false)?;
         return hand.picture("many");
+    }
+    if only == "b1239-film-mine" {
+        return film_mine(&mut hand);
     }
     // A value's card.
     let step = hand.block(0, 1)?;

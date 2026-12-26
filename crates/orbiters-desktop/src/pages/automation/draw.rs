@@ -106,6 +106,7 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Loop { .. } => icons::REPEAT,
         Step::If { .. } => icons::GIT_BRANCH,
         Step::Stop => icons::STOP,
+        Step::Group { .. } => icons::STACK,
         Step::Osc { .. } => super::osc_fields::SENDS,
     }
 }
@@ -127,6 +128,8 @@ pub enum Tint {
     Loop,
     If,
     Wait,
+    /// A block of the person's own.
+    Mine,
 }
 
 /// The playground's tint of a step.
@@ -134,6 +137,7 @@ pub fn step_tint(step: &Step) -> Tint {
     match step {
         Step::Loop { .. } | Step::Stop => Tint::Loop,
         Step::If { .. } => Tint::If,
+        Step::Group { .. } => Tint::Mine,
         Step::Wait { .. } | Step::Until { .. } => Tint::Wait,
         _ => Tint::Plain,
     }
@@ -143,6 +147,7 @@ pub fn step_tint(step: &Step) -> Tint {
 const LOOP: Color32 = Color32::from_rgb(0xa9, 0x9c, 0xf5);
 const IF: Color32 = Color32::from_rgb(0xe9, 0xb8, 0x72);
 const WAIT: Color32 = Color32::from_rgb(0x7f, 0xb6, 0xe8);
+const MINE: Color32 = Color32::from_rgb(0x7c, 0xcf, 0xb0);
 
 pub fn tile(p: &Painter, at: Rect, glyph: &str, tint: Tint) {
     let (fill, ink) = match tint {
@@ -153,6 +158,7 @@ pub fn tile(p: &Painter, at: Rect, glyph: &str, tint: Tint) {
         Tint::Loop => (theme::alpha(LOOP, 0.13), LOOP),
         Tint::If => (theme::alpha(IF, 0.12), IF),
         Tint::Wait => (theme::alpha(WAIT, 0.13), WAIT),
+        Tint::Mine => (theme::alpha(MINE, 0.13), MINE),
     };
     p.rect_filled(at, theme::radius(at.height() * 0.31), fill);
     widgets::icon(p, at.center(), glyph, at.height() * 0.47, ink);

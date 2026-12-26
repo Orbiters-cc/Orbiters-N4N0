@@ -298,3 +298,52 @@ fn a_card_s_opening_is_drawn_without_the_document() {
     assert!(later.later());
     assert!(Document::opening(&Value::Null, &[]).is_none());
 }
+
+/// The person's own blocks go once, however often they are used, and come back whole.
+#[test]
+fn own_blocks_travel_with_the_flows_that_use_them() {
+    let hello = Step::Group { id: "mine-1".into(), name: "Say hello".into(), steps: vec![Step::Bring { people: vec![kira()] }, Step::Tell { text: "Hello".into() }] };
+    let both = Step::Group { id: "mine-2".into(), name: "Both".into(), steps: vec![hello.clone(), Step::Picture] };
+    let flows = [flow(Start::Press, vec![both.clone(), hello.clone()]), flow(Start::World, vec![hello])];
+    let mut doc = made(&flows);
+    doc.call("blank:1", "my best friend");
+    let text = doc.write();
+    assert!(!text.contains("mine-") && !text.contains("usr_"), "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["groups"].as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Say hello", "Both"]);
+    assert_eq!(value["flows"][1]["steps"], json!([{ "do": "group", "v": 1, "id": "g1", "name": "Say hello" }]));
+    assert_eq!(value["groups"][1]["steps"][0]["id"], "g1");
+    let read = Document::read(text.as_bytes()).unwrap();
+    assert_eq!((&read, read.newer()), (&doc, None));
+    let mut back = read.flows(ACCOUNT).remove(0).unwrap();
+    assert_eq!(left_open(&back).iter().map(Blank::says).collect::<Vec<_>>(), ["my best friend"]);
+    // Whose blocks they are makes no difference to what a flow does.
+    let as_added = shape(&back);
+    fill_in(&mut back, &BTreeMap::from([("blank:1".to_string(), (Of::Friend, kira()))]));
+    assert_eq!((shape(&back), shape(&flows[0])), (as_added.clone(), as_added));
+    assert_eq!(mine::apart(&back.steps, None), mine::apart(&flows[0].steps, None));
+}
+
+/// A block of its own that is nowhere, that holds itself, or that a few others hold again and again: refused, and soon.
+#[test]
+fn own_blocks_cannot_run_away() {
+    let read = |groups: Value| {
+        let doc = json!({ "format": 1, "blanks": [], "flows": [{ "kind": 8, "name": "", "start": { "on": "press", "v": 1 }, "steps": [{ "do": "group", "v": 1, "id": "g0", "name": "" }] }], "groups": groups });
+        Document::read(doc.to_string().as_bytes())
+    };
+    let group = |id: usize, steps: Value| json!({ "id": format!("g{id}"), "name": "It", "blanks": [], "steps": steps });
+    let uses = |id: usize| json!({ "do": "group", "v": 1, "id": format!("g{id}"), "name": "" });
+    let tell = json!({ "do": "tell", "v": 1, "text": "" });
+    let fine = read(json!([group(0, json!([tell]))])).unwrap();
+    assert!(fine.newer().is_none() && fine.flows("")[0].as_ref().is_some_and(|f| f.valid().is_ok()));
+    assert_eq!(read(json!([])), Err(Refused::NotOne));
+    assert_eq!(read(json!([group(0, json!([uses(0)]))])), Err(Refused::NotOne));
+    assert_eq!(read(json!([group(0, json!([uses(1)])), group(1, json!([uses(0)]))])), Err(Refused::NotOne));
+    let many: Vec<Value> = (0..5).map(|n| group(n, if n == 4 { json!([tell]) } else { json!(vec![uses(n + 1); 60]) })).collect();
+    assert_eq!(read(json!(many)), Err(Refused::NotOne));
+    // One with something of a later version is kept and never run.
+    let mut later = group(0, json!([tell]));
+    later["blanks"] = json!([{ "id": "blank:9" }]);
+    let later = read(json!([later])).unwrap();
+    assert!(later.newer().is_some() && later.flows("")[0].as_ref().is_some_and(Flow::later));
+}

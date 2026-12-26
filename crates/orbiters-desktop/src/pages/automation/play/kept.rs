@@ -35,6 +35,9 @@ struct Lies {
     /// Where it came from, while it is in no flow yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     came: Option<Came>,
+    /// The block of the person's own that lies open here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mine: Option<String>,
 }
 
 impl Play {
@@ -52,6 +55,9 @@ impl Play {
                     }
                     if let Some(drawn) = lies.drawn {
                         let key = self.doc.add(lies.of, lies.at, drawn);
+                        if let Some(s) = self.doc.stack_mut(key) {
+                            s.mine = lies.mine;
+                        }
                         if let Some(own) = lies.of {
                             self.owns.insert(key, own);
                         } else if let Some(came) = lies.came {
@@ -67,7 +73,7 @@ impl Play {
 
     pub(super) fn written(&self) -> String {
         let mut stacks: Vec<Value> = self.strange.clone();
-        let here = self.doc.stacks.iter().map(|s| Lies { of: s.of, at: s.at, drawn: (!self.drawn_as_kept(s)).then(|| s.drawn()), came: self.came.get(&s.key).filter(|_| s.of.is_none()).cloned() });
+        let here = self.doc.stacks.iter().map(|s| Lies { of: s.of, at: s.at, drawn: (!self.drawn_as_kept(s)).then(|| s.drawn()), came: self.came.get(&s.key).filter(|_| s.of.is_none()).cloned(), mine: s.mine.clone() });
         stacks.extend(here.filter_map(|l| serde_json::to_value(l).ok()));
         let board = Board { view: self.view.map(|v| [v.at.x, v.at.y, v.zoom]), folded: self.folded, list: self.list, passed: self.passed, stacks };
         serde_json::to_string(&board).unwrap_or_default()

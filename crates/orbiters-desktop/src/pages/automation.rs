@@ -612,6 +612,7 @@ fn over(ui: &mut Ui, cx: &mut Cx, launcher: &mut super::launcher::State, state: 
         }
     }
     added.extend(state.store.window(ui, cx, launcher, owner, &here, account));
+    own_blocks(cx, &mut added);
     // A new version of one that was left as it came takes its place; the rest is laid down.
     for a in added.extract_if(.., |a| a.instead.is_some()) {
         let Some(id) = a.instead else { continue };
@@ -660,7 +661,7 @@ fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], 
         Do::ReadyAsked(i, at) => state.editor = Some(Editor::of(state.serial, at, Flow { on: false, ..chatgpt::ready_made().swap_remove(i).2 }, None, None)),
         Do::Ready(i, at) => state.editor = Some(Editor::ready_made(state.serial, at, ready_made(default_who(cx.snap)).swap_remove(i).2)),
         // Blocks that hold others are changed where they are seen to.
-        Do::Edit(i, _) if list[i].flow.steps.iter().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Stop)) => {
+        Do::Edit(i, _) if list[i].flow.steps.iter().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Group { .. } | Step::Stop)) => {
             state.tab = Tab::Play;
             state.play.look_at(list[i].kept);
         }
@@ -753,6 +754,33 @@ fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], 
         }
         Do::Ask(command) => cx.ctl.automations(command),
         Do::SignIn => cx.go = Some(super::Go::VrchatAccount),
+    }
+}
+
+/// The blocks of their own that what arrives came with, as this person's. In a new version of one that is here, a block it had already is that
+/// one, changed, when no other flow uses it.
+fn own_blocks(cx: &Cx, added: &mut [travel::Adding]) {
+    use orbiters_n4n0_core::flows::mine;
+    let st = &cx.snap.automations;
+    let mut flows: Vec<Flow> = added.iter().map(|a| a.flow.clone()).collect();
+    let mut new = Vec::new();
+    mine::taken_in(&mut flows, &st.mine, &mut || {
+        new.push(uuid::Uuid::new_v4().simple().to_string());
+        new.last().cloned().unwrap_or_default()
+    });
+    for (a, flow) in added.iter_mut().zip(flows) {
+        a.flow = flow;
+        let Some(old) = a.instead.and_then(|id| st.flows.iter().find(|f| f.id == id)) else { continue };
+        let had = [mine::held(&old.steps), mine::held(&old.otherwise)].concat();
+        let has = [mine::held(&a.flow.steps), mine::held(&a.flow.otherwise)].concat();
+        for one in has.iter().filter(|m| new.contains(&m.id)) {
+            let alone = |id: &str| !st.flows.iter().any(|f| f.id != old.id && mine::uses(f, id)) && !st.mine.iter().any(|m| mine::holds(&m.steps, id));
+            let Some(was) = had.iter().find(|h| h.name == one.name && alone(&h.id) && !has.iter().any(|m| m.id == h.id)) else { continue };
+            for list in [&mut a.flow.steps, &mut a.flow.otherwise] {
+                mine::each(list, &mut |id, _, _| if *id == one.id { id.clone_from(&was.id) });
+            }
+            cx.ctl.automations(Command::Mine { mine: mine::Mine { id: was.id.clone(), ..one.clone() } });
+        }
     }
 }
 

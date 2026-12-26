@@ -7,6 +7,8 @@ use super::*;
 use egui::{Event, Key as Code, Modifiers, PointerButton};
 use orbiters_n4n0_core::flows::{Sound, Went};
 
+mod mine;
+
 fn tell(text: &str) -> Step {
     Step::Tell { text: text.into() }
 }

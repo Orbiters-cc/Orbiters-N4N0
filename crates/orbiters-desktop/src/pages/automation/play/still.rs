@@ -43,6 +43,7 @@ impl Still {
         let blanks = document::left_open(flow).iter().map(|b| b.says().to_string()).collect();
         let mut doc = Doc::default();
         let key = doc.add(None, [0.0, 0.0], Drawn::of(flow));
+        doc.shown_whole();
         let at = doc.stacks.iter().position(|s| s.key == key).unwrap_or(0);
         let stack = doc.stacks.swap_remove(at);
         let laid = layout::lay_still(&stack, wide, &mut |of, w| line(ui, &of, w));

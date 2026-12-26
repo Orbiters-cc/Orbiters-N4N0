@@ -5,7 +5,7 @@
 //! whoever adds it fills in. What comes out of one is a flow that is off; as long as a blank is left it cannot be turned on.
 
 use super::osc::{Arg, Ear, Heard, Mouth};
-use super::{form, Check, Flow, More, Start, Step, Who, Wrong, NAME_MOST};
+use super::{form, mine, Check, Flow, More, Start, Step, Who, Wrong, NAME_MOST};
 use crate::automations::{Condition, Person};
 use orbiters_i18n::{tr, tr_ctx};
 use serde_json::{json, Map, Value};
@@ -186,6 +186,10 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
                 }
                 steps.iter_mut().for_each(|s| step(s, f));
             }
+            Step::Group { name, steps, .. } => {
+                f(Part::Words(name));
+                steps.iter_mut().for_each(|s| step(s, f));
+            }
             Step::If { only_if, steps, otherwise } => {
                 only_if.iter_mut().for_each(|c| check(c, f));
                 steps.iter_mut().chain(otherwise).for_each(|s| step(s, f));
@@ -359,6 +363,9 @@ pub fn shape(flow: &Flow) -> String {
         Part::World(w) => w.name.clear(),
         Part::Words(_) | Part::Parameter(_) => {}
     });
+    for list in [&mut flow.steps, &mut flow.otherwise] {
+        mine::each(list, &mut |id, _, _| id.clear());
+    }
     let mut value = serde_json::to_value(&flow).unwrap_or_default();
     if let Some(fields) = value.as_object_mut() {
         OWN.iter().chain(&["kind"]).for_each(|f| drop(fields.remove(*f)));
@@ -464,7 +471,7 @@ impl Document {
             blanks.push((of, id.into(), made.clone()));
             made
         };
-        let mut out = Vec::new();
+        let (mut out, mut groups) = (Vec::new(), Vec::new());
         let (mut needs, mut uses) = (1, BTreeMap::new());
         for flow in flows {
             let mut flow = flow.clone();
@@ -482,6 +489,7 @@ impl Document {
             let mut value = serde_json::to_value(&flow).unwrap_or_default();
             if let Some(fields) = value.as_object_mut() {
                 OWN.iter().for_each(|f| drop(fields.remove(*f)));
+                fields.values_mut().for_each(|v| grouped(v, &mut groups));
             }
             out.push(value);
         }
@@ -495,12 +503,12 @@ impl Document {
             release: 0,
             blanks,
             flows: out,
-            groups: Vec::new(),
+            groups,
             uses,
             needs,
             more: Map::new(),
         };
-        if made.blanks.len() > BLANKS_MOST || made.uses.len() > USES_MOST || made.write().len() > LONG_MOST {
+        if made.groups.len() > GROUPS_MOST || made.blanks.len() > BLANKS_MOST || made.uses.len() > USES_MOST || made.write().len() > LONG_MOST {
             return Err(tr("This is too much for one file"));
         }
         Ok((made, own))
@@ -522,7 +530,7 @@ impl Document {
         }
         let name: String = name.trim().chars().take(NAME_MOST).collect();
         self.blanks.iter_mut().filter(|b| b.id == id).for_each(|b| b.name.clone_from(&name));
-        self.flows.iter_mut().for_each(|f| each(f, id, &name));
+        self.flows.iter_mut().chain(&mut self.groups).for_each(|f| each(f, id, &name));
     }
 
     /// What to look over before it leaves; `flows`: those it was made of.
@@ -614,6 +622,11 @@ impl Document {
         if !flows_ok || !groups.iter().all(|g| g.is_object() && lists_ok(g)) {
             return Err(Refused::NotOne);
         }
+        // Every block of its own that it uses is in it, and none holds itself.
+        let mut left = GROUPED_MOST;
+        if !flows.iter().all(|f| whole(f, &groups, &mut Vec::new(), &mut left).is_some()) {
+            return Err(Refused::NotOne);
+        }
         let id = all.get("id").and_then(Value::as_str).map(str::to_string);
         // (A file that was never shared may be written by hand: then there is nothing its contents must agree with.)
         if id.is_some() && (said.is_none() || said != hash(&blanks, &flows, &groups)) {
@@ -654,6 +667,7 @@ impl Document {
     /// N4N0 does not know.
     pub fn flows(&self, account: &str) -> Vec<Option<Flow>> {
         self.flows.iter().map(|value| {
+            let value = whole(value, &self.groups, &mut Vec::new(), &mut GROUPED_MOST.clone())?;
             let mut fields = value.as_object()?.clone();
             fields.insert("id".into(), 0.into());
             fields.insert("account".into(), account.into());
@@ -679,7 +693,7 @@ impl Document {
             let mut step = step.clone();
             if let Some(fields) = step.as_object_mut() {
                 let holds: &[&str] = match fields.get("do").and_then(Value::as_str) {
-                    Some("loop") => &["steps"],
+                    Some("loop" | "group") => &["steps"],
                     Some("if") => &["steps", "otherwise"],
                     _ => &[],
                 };
@@ -704,10 +718,71 @@ impl Document {
 
     /// The version of N4N0 it needs, when something in it is not known to this one.
     pub fn newer(&self) -> Option<String> {
-        let unknown = self.flows("").iter().any(|f| f.as_ref().is_none_or(Flow::later)) || !self.groups.is_empty();
+        let unknown = self.flows("").iter().any(|f| f.as_ref().is_none_or(Flow::later));
         let number = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
         unknown.then(|| self.uses.iter().filter(|(name, _)| !form::has(name)).map(|(_, first)| first.as_str()).chain([self.made_with.as_str()].into_iter().filter(|_| self.uses.keys().all(|n| form::has(n)))).max_by_key(|v| number(v)).unwrap_or_default().to_string())
     }
+}
+
+/// The most values a document's flows are with the blocks of its own in their places: a few that hold each other many times are more than
+/// any computer holds.
+const GROUPED_MOST: usize = 60_000;
+
+fn is_group(value: &Value) -> bool {
+    value.get("do").and_then(Value::as_str) == Some("group") && value.get("v").and_then(Value::as_u64) == Some(1)
+}
+
+/// Takes what each of the person's own blocks in `value` holds out into `groups`, once however often it stands there: the block itself says
+/// which one it is, and its name.
+fn grouped(value: &mut Value, groups: &mut Vec<Value>) {
+    let group = is_group(value);
+    match value {
+        Value::Array(all) => all.iter_mut().for_each(|v| grouped(v, groups)),
+        Value::Object(fields) => {
+            fields.values_mut().for_each(|v| grouped(v, groups));
+            if !group {
+                return;
+            }
+            let (name, steps) = (fields.get("name").cloned().unwrap_or_default(), fields.remove("steps").unwrap_or_default());
+            let same = groups.iter().find(|g| g["name"] == name && g["steps"] == steps).map(|g| g["id"].clone());
+            let id = same.unwrap_or_else(|| {
+                let id = Value::from(format!("g{}", groups.len() + 1));
+                groups.push(json!({ "id": id, "name": name, "blanks": [], "steps": steps }));
+                id
+            });
+            fields.insert("id".into(), id);
+        }
+        _ => {}
+    }
+}
+
+/// `value` with what its own blocks hold in them again. One that says more than this N4N0 knows stays as it is, and is then a block of a newer
+/// one. None: one that is nowhere, that holds itself, or more than `left` values in all.
+fn whole<'a>(value: &Value, groups: &'a [Value], inside: &mut Vec<&'a str>, left: &mut usize) -> Option<Value> {
+    *left = left.checked_sub(1)?;
+    Some(match value {
+        Value::Array(all) => Value::Array(all.iter().map(|v| whole(v, groups, inside, left)).collect::<Option<_>>()?),
+        Value::Object(fields) => {
+            let mut out = fields.iter().map(|(k, v)| Some((k.clone(), whole(v, groups, inside, left)?))).collect::<Option<Map<_, _>>>()?;
+            if is_group(value) && !fields.contains_key("steps") {
+                let id = fields.get("id").and_then(Value::as_str)?;
+                let group = groups.iter().find(|g| g.get("id").and_then(Value::as_str) == Some(id))?.as_object()?;
+                let known = group.iter().all(|(k, v)| matches!(k.as_str(), "id" | "name" | "steps") || k == "blanks" && v.as_array().is_some_and(Vec::is_empty));
+                if inside.contains(&id) || inside.len() >= super::walk::DEEP_MOST {
+                    return None;
+                }
+                if known {
+                    inside.push(group.get("id").and_then(Value::as_str)?);
+                    let steps = whole(group.get("steps")?, groups, inside, left)?;
+                    inside.pop();
+                    out.insert("steps".into(), steps);
+                    out.insert("name".into(), group.get("name").and_then(Value::as_str)?.chars().take(NAME_MOST).collect::<String>().into());
+                }
+            }
+            Value::Object(out)
+        }
+        plain => plain.clone(),
+    })
 }
 
 /// Whether every list of blocks in `value` is of a length a flow may have.

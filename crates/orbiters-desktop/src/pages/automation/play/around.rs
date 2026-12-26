@@ -198,7 +198,7 @@ impl Play {
             [one] => Some(one),
             _ => None,
         };
-        let chosen = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).map(|s| self.flow_of(s).map(|_| s.key));
+        let chosen = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).filter(|s| s.mine.is_none()).map(|s| self.flow_of(s).map(|_| s.key));
         let able = chosen.and_then(Result::ok);
         let try_b = Button::new(tr("Try it now")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).enabled(able.is_some()).id_salt("play-try");
         let try_w = try_b.desired_width(ui);
@@ -269,7 +269,8 @@ impl Play {
     }
 
     /// The card beside a block, and the one that goes back into its own.
-    pub(super) fn cards(&mut self, ui: &Ui, cx: &Cx, cam: &Cam, area: Rect, sight: Rect, now: f64) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cards(&mut self, ui: &Ui, cx: &Cx, cam: &Cam, area: Rect, sight: Rect, now: f64, acts: &mut Vec<Act>) {
         if let Some(mut card) = self.closing.take() {
             if self.card_shown(ui, cx, cam, area, sight, &mut card) {
                 self.closing = Some(card);
@@ -277,6 +278,7 @@ impl Play {
         }
         if let Some(mut card) = self.card.take() {
             let stays = self.card_shown(ui, cx, cam, area, sight, &mut card);
+            acts.extend(card.wants.take().map(|w| Act::Does(card.key, w)));
             self.card = Some(card);
             self.write_back(now);
             if !stays {
@@ -293,7 +295,12 @@ impl Play {
         let z = cam.view.zoom;
         // The value it changes, or the stack's name.
         let anchor = match card.of {
-            Of::Flow => {
+            Of::Mine if self.doc.block(card.key).is_some() => {
+                let laid = self.laid(ui, key, None);
+                let Some(l) = laid.of(card.key) else { return false };
+                Rect::from_min_size(at + l.rect.min.to_vec2() * z, vec2(l.rect.width(), l.head) * z)
+            }
+            Of::Flow | Of::Mine => {
                 let h = 46.0 * z.clamp(0.72, 1.1);
                 Rect::from_min_size(at - vec2(0.0, h), vec2(W * z, h - 6.0))
             }
@@ -356,6 +363,7 @@ impl Play {
                         }
                         self.card_note(ui, card, of);
                     }
+                    Of::Mine => done = self.mine_card(ui, card),
                     Of::Flow => {
                         let old = match of {
                             Some(Own::Rule(id)) => Some(Old::Rule(id)),
@@ -404,19 +412,19 @@ fn runs(ctx: &egui::Context, run: &Running, now_s: i64) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Pill {
+pub(super) enum Pill {
     Quiet,
     Go,
     Stop,
 }
 
-fn pill_width(ui: &Ui, label: &str, glyph: bool, h: f32) -> f32 {
+pub(super) fn pill_width(ui: &Ui, label: &str, glyph: bool, h: f32) -> f32 {
     widgets::text_size(ui, &Txt::new(label, letters(12.0, h)).weight(weight::SEMIBOLD)).x + (22.0 + if glyph { 16.0 } else { 0.0 }) * h
 }
 
 /// A small button over a stack, as large as the stack is seen.
 #[allow(clippy::too_many_arguments)]
-fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str>, kind: Pill, able: bool, h: f32) -> bool {
+pub(super) fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str>, kind: Pill, able: bool, h: f32) -> bool {
     let resp = ui.interact(r, id, if able { Sense::click() } else { Sense::hover() });
     widgets::note_control(ui.ctx(), label, r, able);
     let hover = anim::toggle(ui.ctx(), id.with("hover"), able && (resp.hovered() || resp.has_focus()), Spring::SNAPPY).clamp(0.0, 1.0);

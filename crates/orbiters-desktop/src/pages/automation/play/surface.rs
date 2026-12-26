@@ -25,7 +25,7 @@ const ROUND: f32 = 62.0;
 
 /// A stack of nothing.
 pub(super) fn empty() -> Laid<Piece> {
-    let nothing = Stack { key: 0, at: [0.0, 0.0], start: None, blocks: Vec::new(), of: None, name: String::new(), once: false, until: None, rest: 0 };
+    let nothing = Stack { key: 0, at: [0.0, 0.0], start: None, blocks: Vec::new(), of: None, mine: None, name: String::new(), once: false, until: None, rest: 0 };
     layout::lay(&nothing, None, &mut |_, _| Head { h: HEAD, pieces: Vec::new() })
 }
 
@@ -155,6 +155,13 @@ pub(super) enum Act {
     /// To friends, to a file or into the store, from where it was asked.
     Leave { key: Key, at: Rect, to: To },
     Lift { key: Key, rest: bool },
+    /// Shift and a press: from the block chosen to this one.
+    Reach(Key),
+    /// Several blocks become one of the person's own; one of those opened; one asked to go, from where; what its card or its menu asks.
+    MakeOne(Key),
+    OpenMine(String),
+    LetGo { id: String, from: Rect },
+    Does(Key, mine::Wants),
 }
 
 impl Play {
@@ -213,12 +220,13 @@ impl Play {
             self.nothing_yet(&mut su, cx, sight, now);
         }
 
-        self.palette(&mut su, cx, palette, &cam, sight, now);
+        self.palette(&mut su, cx, palette, &cam, sight, now, &mut acts);
         self.bin(&su, palette);
         self.bar(&mut su, cx, area, sight, now);
         let arrived = Some(&cx.snap.shared_inbox.automations).filter(|a| a.latest != self.passed);
         around::asks(&mut su, launcher, cx, sight, now_s, auto_invite, arrived, todo);
-        self.cards(ui, cx, &cam, area, sight, now);
+        self.cards(ui, cx, &cam, area, sight, now, &mut acts);
+        self.going(&ctx, cx, now);
 
         for act in acts {
             let flow = |s: &Self, key: Key| match s.doc.stack(key).and_then(|s| s.of) {
@@ -247,8 +255,15 @@ impl Play {
                     }
                 }
                 Act::Turn(key, on) => self.turn(cx, key, on, now),
+                Act::Update(key) if self.doc.stack(key).is_some_and(|s| s.mine.is_some()) => self.update_mine(cx, key, now),
                 Act::Update(key) => self.save(cx, key, true, now),
+                Act::AsKept(key) if self.doc.stack(key).is_some_and(|s| s.mine.is_some()) => self.mine_as_kept(key, now),
                 Act::AsKept(key) => self.as_kept(key, now),
+                Act::Reach(key) => self.reach(key),
+                Act::MakeOne(key) => self.make_one(cx, key, now),
+                Act::OpenMine(id) => self.open_mine(ui, &id, None, sight, now),
+                Act::LetGo { id, from } => self.asks_to_go(id, from),
+                Act::Does(key, wants) => self.does(ui, key, wants, sight, now),
                 Act::Try(key) => self.try_it(cx, key),
                 Act::Moves => todo.push(Do::Tab(Tab::Vrcnext)),
                 Act::Leave { key, at, to } => {
@@ -379,6 +394,17 @@ impl Play {
             self.find = true;
         }
         let Some(sel) = self.sel.filter(|k| self.doc.stack_of(*k).is_some()) else { return };
+        // Shift and an arrow: one more, or one less, of the blocks chosen together.
+        for (key, by) in [(Code::ArrowDown, 1), (Code::ArrowUp, -1)] {
+            if press(Modifiers::SHIFT, key) {
+                let to = self.upto.filter(|(from, _)| *from == sel).map_or(sel, |(_, to)| to);
+                let next = self.doc.spot_of(to).and_then(|s| self.doc.list(s.holder, s.other)?.get(s.at.checked_add_signed(by)?).map(|b| b.key));
+                if let Some(next) = next {
+                    self.upto = Some((sel, next));
+                }
+                return;
+            }
+        }
         if press(Modifiers::NONE, Code::Delete) || press(Modifiers::NONE, Code::Backspace) {
             self.remove(cx, sel, now);
         } else if press(command, Code::D) {
@@ -412,7 +438,7 @@ impl Play {
         let Some(from) = ctx.input(|i| i.pointer.press_origin()).map(|p| cam.surface(p)) else { return };
         let Some(s) = self.doc.stack_of(key) else { return };
         let (stack, at) = (s.key, pos2(s.at[0], s.at[1]));
-        let first = s.start.is_none() && s.of.is_none() && s.blocks.first().is_some_and(|b| b.key == key) && (rest || s.blocks.len() == 1);
+        let first = s.start.is_none() && s.of.is_none() && s.mine.is_none() && s.blocks.first().is_some_and(|b| b.key == key) && (rest || s.blocks.len() == 1);
         let whole = key == stack || s.start.as_ref().is_some_and(|b| b.0 == key) || first;
         self.sel = Some(if key == stack { s.head() } else { key });
         let before = self.doc.stacks.clone();
@@ -464,6 +490,10 @@ impl Play {
                 let hole = hole.filter(|(s, _)| self.doc.stack_of(s.holder).is_some_and(|t| t.key == key));
                 let laid = self.laid(ui, key, hole);
                 let Some(spot) = laid.spot((p - at).to_pos2()) else { continue };
+                // A block of the person's own starts nothing, and does not hold itself.
+                if d.start.is_some() && self.doc.stack(key).is_some_and(|s| s.mine.is_some()) || self.holds_itself(key, &d.blocks) {
+                    continue;
+                }
                 if d.start.is_some() {
                     d.onto = Some(key);
                 } else {
@@ -614,7 +644,7 @@ impl Play {
             at: cam.screen(pos2(stack.at[0], stack.at[1])),
             marks: row.filter(|_| as_kept).map(|r| marks(stack, &r.flow, running(cx, stack.of))).unwrap_or_default(),
             flow: row.map(|r| &r.flow),
-            loose: stack.start.is_none(),
+            loose: stack.start.is_none() && stack.mine.is_none(),
             ghost: false,
             blanks: &[],
         };
@@ -666,7 +696,8 @@ impl Play {
                         acts.push(Act::Lift { key: if locked { key } else { l.key }, rest: ctx.input(|i| i.modifiers.shift) });
                     } else if resp.clicked_by(PointerButton::Primary) {
                         resp.request_focus();
-                        acts.push(if locked { Act::Moves } else { Act::Select(l.key) });
+                        let shift = ctx.input(|i| i.modifiers.shift) && l.what == What::Block;
+                        acts.push(if locked { Act::Moves } else if shift { Act::Reach(l.key) } else { Act::Select(l.key) });
                     } else if resp.clicked() {
                         // By key: what it holds opens.
                         acts.push(match first {
@@ -676,7 +707,9 @@ impl Play {
                     }
                     let block = stack.block(l.key);
                     let splits = block.is_some() && self.doc.spot_of(l.key).is_some_and(|s| s.at > 0 || s.holder != key || stack.start.is_some());
-                    let choices = || if locked { Vec::new() } else { menu(block.is_some(), splits, first.is_some()) };
+                    let own = block.is_some_and(|b| matches!(b.step, Step::Group { .. }));
+                    let together = self.chosen_together().is_some() && self.is_among(l.key);
+                    let choices = || if locked { Vec::new() } else { menu(block.is_some(), splits, first.is_some(), own, together) };
                     let picked = popup::context_menu(ui, &resp, "play-menu", choices, |(_, name, glyph)| {
                         let item = Item::new(name).icon(glyph);
                         if *glyph == icons::TRASH { item.danger() } else { item }
@@ -685,6 +718,9 @@ impl Play {
                         Some(0) => acts.extend(first.map(|f| Act::Card(l.key, of(f), false))),
                         Some(1) => acts.push(Act::Duplicate(l.key)),
                         Some(2) => acts.push(Act::Split(l.key)),
+                        Some(4) => acts.push(Act::MakeOne(l.key)),
+                        Some(5) => acts.push(Act::Does(l.key, mine::Wants::Open)),
+                        Some(6) => acts.push(Act::Does(l.key, mine::Wants::Apart)),
                         Some(_) => acts.push(Act::Remove(l.key)),
                         None => {}
                     }
@@ -713,7 +749,7 @@ impl Play {
                         let mark = Rect::from_center_size(pos2(head.right() - 15.0 * z, head.top() + HEAD * 0.5 * z), vec2(24.0, 24.0) * z);
                         ui.interact(mark, id.with("note"), Sense::hover()).on_hover_text(says);
                     }
-                    let sel = anim::toggle(&ctx, id.with("sel"), self.sel == Some(l.key), Spring::SNAPPY).clamp(0.0, 1.0);
+                    let sel = anim::toggle(&ctx, id.with("sel"), self.sel == Some(l.key) || self.is_among(l.key), Spring::SNAPPY).clamp(0.0, 1.0);
                     if sel > 0.01 {
                         let ring = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
                         p.rect_stroke(ring, theme::radius(16.0 * z), Stroke::new(1.5, theme::white(0.62 * sel)), egui::StrokeKind::Inside);
@@ -749,7 +785,11 @@ impl Play {
                 let on = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
                 p.rect_stroke(on, theme::radius(16.0 * z), Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
             }
-            self.over_stack(ui, cx, cam, sight, key, row, as_kept, locked, now_s, acts);
+            if stack.mine.is_some() {
+                self.over_mine(ui, cam, sight, key, acts);
+            } else {
+                self.over_stack(ui, cx, cam, sight, key, row, as_kept, locked, now_s, acts);
+            }
         }
         if focus.is_some_and(|k| laid.of(k).is_some()) {
             self.focus = None;
@@ -853,7 +893,7 @@ fn lay_before(d: &Drag) -> bool {
 
 /// What is in the hand, as a stack of its own.
 fn held(d: &Drag) -> Option<Stack> {
-    d.stack.is_none().then(|| Stack { key: Key::MAX, at: [0.0, 0.0], start: d.start.clone(), blocks: d.blocks.clone(), of: None, name: String::new(), once: false, until: None, rest: 0 })
+    d.stack.is_none().then(|| Stack { key: Key::MAX, at: [0.0, 0.0], start: d.start.clone(), blocks: d.blocks.clone(), of: None, mine: None, name: String::new(), once: false, until: None, rest: 0 })
 }
 
 /// Where a run is, on the blocks: the one it is at, the rounds, and the one that failed last.
@@ -921,7 +961,7 @@ fn add(ui: &mut Ui, at: Rect, z: f32, salt: (Key, bool), text: &str, dragging: b
     pressed
 }
 
-fn menu(held: bool, splits: bool, values: bool) -> Vec<(u8, &'static str, &'static str)> {
+fn menu(held: bool, splits: bool, values: bool, own: bool, together: bool) -> Vec<(u8, &'static str, &'static str)> {
     let mut all = Vec::new();
     if values {
         all.push((0, tr("Edit"), icons::PENCIL_SIMPLE));
@@ -929,6 +969,12 @@ fn menu(held: bool, splits: bool, values: bool) -> Vec<(u8, &'static str, &'stat
     all.push((1, tr("Duplicate"), icons::COPY));
     if splits {
         all.push((2, tr("Split from here"), icons::SCISSORS));
+    }
+    if own {
+        all.extend([(5, tr("See its blocks"), icons::STACK), (6, tr("Put its blocks here"), icons::ROWS)]);
+    }
+    if held {
+        all.push((4, if together { tr("Make one block of these") } else { tr("Make one block from here on") }, icons::STACK));
     }
     all.push((3, if held { tr("Remove") } else { tr("Delete the flow") }, icons::TRASH));
     all

@@ -9,6 +9,7 @@ mod around;
 pub mod doc;
 mod kept;
 pub mod layout;
+mod mine;
 mod palette;
 pub mod still;
 mod surface;
@@ -24,6 +25,7 @@ use egui::{pos2, vec2, Id, Pos2, Rect, Ui, Vec2};
 use layout::{Laid, What, W};
 use palette::{start_asks, step_asks, Thing};
 use orbiters_i18n::tr;
+use orbiters_n4n0_core::flows::mine::Mine;
 use orbiters_n4n0_core::flows::walk::How;
 use orbiters_n4n0_core::flows::{document, Flow, Start, Step};
 use orbiters_ui::anim::{self, Spring};
@@ -92,6 +94,8 @@ enum Of {
     Start(Field),
     Step(Field),
     Flow,
+    /// A block of the person's own, in a flow or open as a stack.
+    Mine,
 }
 
 struct Card {
@@ -105,6 +109,8 @@ struct Card {
     marked: bool,
     /// It was drawn once.
     shown: bool,
+    /// What was pressed in it.
+    wants: Option<mine::Wants>,
 }
 
 /// A flow on its way to be kept.
@@ -155,6 +161,15 @@ pub struct Play {
     passed: u64,
     /// This member sees the store: flows can be published there.
     pub(super) store: bool,
+    /// The person's own blocks; those sent and not answered yet, and when (none: one that goes); those renamed since they were kept; those
+    /// made since the page was opened; the one that is asked about before it goes.
+    mine: Vec<Mine>,
+    fresh: HashMap<String, (Option<Mine>, f64)>,
+    named: Vec<String>,
+    made: Vec<String>,
+    going: Option<mine::Going>,
+    /// Blocks chosen together: from the one chosen to this one, in the same list.
+    upto: Option<(Key, Key)>,
     undo: Vec<Vec<Stack>>,
     redo: Vec<Vec<Stack>>,
     sel: Option<Key>,
@@ -350,6 +365,7 @@ impl Play {
         self.sent.retain(|_, s| now - s.at < ANSWERS);
         self.leaving.retain(|_, t| now - *t < ANSWERS);
         self.back.retain(|_, t| now - *t < ANSWERS);
+        self.follow_mine(&st.mine, now);
         let mut told = false;
         if let Some(saved) = &st.saved {
             if let Some(key) = self.sent.iter().find(|(_, s)| s.token == saved.token).map(|(k, _)| *k) {
@@ -505,6 +521,7 @@ impl Play {
         for (key, on) in keep {
             self.save(cx, key, on, now);
         }
+        self.keep_mine(cx, now);
         self.keep_board(cx);
     }
 
@@ -611,9 +628,17 @@ impl Play {
             let key = s.key;
             return self.remove_stack(cx, key, now);
         }
-        let spot = self.doc.spot_of(key);
+        let together = self.chosen_together().filter(|_| self.is_among(key));
+        let spot = together.map(|t| t.0).or(self.doc.spot_of(key));
         self.mark();
-        self.doc.take(key, false);
+        match together {
+            Some((from, n)) => {
+                self.doc.take_some(from, n);
+                self.doc.tidy();
+            }
+            None => drop(self.doc.take(key, false)),
+        }
+        self.upto = None;
         // The keyboard goes on from the block that took its place.
         let next = spot.and_then(|s| self.doc.list(s.holder, s.other).and_then(|l| l.get(s.at).or(l.last())).map(|b| b.key).or(self.doc.stack_of(s.holder).map(|t| if t.key == s.holder { t.head() } else { s.holder })));
         (self.sel, self.focus) = (next, next);
@@ -653,7 +678,7 @@ impl Play {
     /// Blocks on the bare surface: a stack of their own.
     fn lay_down(&mut self, blocks: Vec<Block>, start: Option<(Key, Start)>, at: Pos2) -> Key {
         let key = self.doc.key();
-        self.doc.stacks.push(Stack { key, at: [at.x, at.y], start, blocks, of: None, name: String::new(), once: false, until: None, rest: 0 });
+        self.doc.stacks.push(Stack { key, at: [at.x, at.y], start, blocks, of: None, mine: None, name: String::new(), once: false, until: None, rest: 0 });
         key
     }
 
@@ -666,7 +691,7 @@ impl Play {
         self.starts = Some(false);
         let key = match thing {
             Thing::Start(start) => {
-                let loose = self.sel.and_then(|k| self.doc.stack_of(k)).filter(|s| s.start.is_none()).map(|s| s.key);
+                let loose = self.sel.and_then(|k| self.doc.stack_of(k)).filter(|s| s.start.is_none() && s.mine.is_none()).map(|s| s.key);
                 let (key, field) = (self.doc.key(), start_asks(&start));
                 match loose {
                     Some(stack) => {
@@ -692,7 +717,7 @@ impl Play {
                     [one] if !fresh => Some(one.key),
                     _ => None,
                 };
-                let spot = place.or_else(|| self.sel.or(only).and_then(|k| self.doc.after(k)));
+                let spot = place.or_else(|| self.sel.or(only).and_then(|k| self.doc.after(k))).filter(|s| !self.holds_itself(s.holder, std::slice::from_ref(&block)));
                 match spot {
                     Some(spot) if self.doc.list(spot.holder, spot.other).is_some() => drop(self.doc.put(spot, vec![block])),
                     _ => {
@@ -728,12 +753,14 @@ impl Play {
                 let base = s.of.and_then(|o| self.based.get(&o)).cloned().unwrap_or_else(|| Flow::new(Start::Press, Vec::new()));
                 match s.drawn().onto(&base) { Some(flow) => flow, None => return }
             }
+            Of::Mine => match self.mine_at(key) { Some(step) => Flow { id, ..Flow::new(start, vec![step]) }, None => return },
+            Of::Step(_) if matches!(self.doc.block(key), Some(Block { step: Step::Group { .. }, .. })) => return self.open(key, Of::Mine, by_key),
             Of::Start(_) => Flow { id, ..Flow::new(start, Vec::new()) },
             Of::Step(_) => match self.doc.block(key) { Some(b) => Flow { id, ..Flow::new(start, vec![b.step.clone()]) }, None => return },
         };
         self.close();
         let serial = self.number();
-        self.card = Some(Card { key, of, was: flow.clone(), editor: Editor::card(serial, flow, by_key), serial, closing: false, marked: false, shown: false });
+        self.card = Some(Card { key, of, was: flow.clone(), editor: Editor::card(serial, flow, by_key), serial, closing: false, marked: false, shown: false, wants: None });
         self.sel = Some(if of == Of::Flow { head } else { key });
         self.place = None;
     }
@@ -748,6 +775,16 @@ impl Play {
     fn write_back(&mut self, now: f64) {
         let Some(card) = self.card.as_mut() else { return };
         if card.editor.flow == card.was {
+            return;
+        }
+        if card.of == Of::Mine {
+            // (Its name alone is changed there.)
+            let step = card.editor.flow.steps.first().cloned();
+            card.was.clone_from(&card.editor.flow);
+            if let Some(Step::Group { id, name, .. }) = step {
+                self.call_mine(&id, &name, now);
+                self.touch(now);
+            }
             return;
         }
         // What is chosen for something left open is chosen wherever that stands in the flow.
@@ -775,6 +812,7 @@ impl Play {
                     (s.name, s.once, s.until, s.rest) = (flow.name, flow.once, flow.until, flow.rest);
                 }
             }
+            Of::Mine => {}
         }
         if let Some((stack, mut drawn)) = self.doc.stack_of(key).filter(|_| !found.is_empty()).map(|s| (s.key, s.drawn())) {
             let mut all = Flow::new(drawn.start.clone().unwrap_or(Start::Press), std::mem::take(&mut drawn.steps));
@@ -823,6 +861,7 @@ impl Play {
         self.close();
         self.place = None;
         self.sel = self.sel.filter(|k| self.doc.stack_of(*k).is_some());
+        self.tie(cx, now);
         self.touch(now);
     }
 

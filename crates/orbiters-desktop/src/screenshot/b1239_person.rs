@@ -50,7 +50,7 @@ const GROUP_SCENES: [(&str, &str); 6] = [
     ("b1239-group-visitor-elsewhere", "groups-home-several"),
     ("b1239-group-elsewhere", "groups-members-roles"),
     ("b1239-group-through", "groups-members-roles"),
-    ("b1239-group-role-through", "groups-roles-edit"),
+    ("b1239-group-role-through", "groups-roles-edit-managing"),
     ("b1239-group-post-through", "groups-posts-group-photo"),
 ];
 

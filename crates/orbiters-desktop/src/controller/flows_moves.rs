@@ -68,6 +68,10 @@ fn found(account: &str) -> Option<file::File> {
         let dir = super::automations::test_folder(account);
         return file::File::find(&dir.join("VRCNext"), &dir.join("copies"));
     }
+    // There is no VRCNext for a Mac: a folder of it was copied there, and nothing would run what moved to it.
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     file::File::find(&file::folder()?, &backup::folder())
 }
 

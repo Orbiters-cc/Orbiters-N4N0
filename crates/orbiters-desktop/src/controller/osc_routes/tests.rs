@@ -124,7 +124,7 @@ impl Kit {
     }
 
     fn held(&self, held: Vec<(u16, u32)>) {
-        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect();
+        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect(); // network: not a socket (a port another program is said to hold)
         self.ctl.osc_routes.rt.locked().held_by = Arc::new(move || held.clone());
     }
 }
@@ -217,7 +217,7 @@ fn a_taken_port_is_said_with_its_program_and_taken_once_it_is_let_go() {
     assert!(matches!(k.state(id), State::Taken { program: None, .. }), "{:?}", k.state(id));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_system_says_who_holds_a_port() {
     let p = program();
@@ -227,6 +227,38 @@ fn the_system_says_who_holds_a_port() {
     let name = crate::roster::program_name(std::process::id()).unwrap();
     assert!(name.starts_with("orbiters") && !name.ends_with(".exe"), "{name}");
     assert!(crate::roster::program_name(u32::MAX - 3).is_none());
+    let waits = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = waits.local_addr().unwrap().port();
+    assert!(crate::roster::tcp_held().iter().any(|h| (h.at, h.port, h.pid) == (Ipv4Addr::LOCALHOST, port, std::process::id())));
+}
+
+/// Another program's connection port, listened on everywhere: macOS would let the route in beside it and give it that program's calls.
+/// The program is a stand-in (a list of ours): one that really listened everywhere would have macOS ask about it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_leaves_a_connection_port_to_the_program_that_has_it() {
+    let k = kit("tcp-held");
+    let port = unheld_tcp();
+    let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = other.id();
+    k.ctl.osc_routes.rt.locked().held_tcp = Arc::new(move || vec![UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }]); // network: not a socket (as above)
+    let id = k.save(made(From::Wire(Wire { to: None, port, slip: false, others: false }), "", to(unheld()), ""));
+    let state = k.state(id);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(matches!(&state, State::Taken { port: p, program: Some(name), .. } if *p == port && name == "sleep"), "{state:?}");
+}
+
+/// The port offered is one the system lets a route have, whatever the list of ports held says.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_offers_a_port_that_can_be_listened_on() {
+    let k = kit("offered");
+    let there = program();
+    k.ctl.osc_routes.rt.locked().held_by = Arc::new(Vec::new);
+    let free = k.ctl.osc_routes.rt.locked().free(&[], there.port - 1).unwrap();
+    assert!(free > there.port, "{free} is held");
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, free)).is_ok());
 }
 
 /// A program that sends back all it is sent, as some do.

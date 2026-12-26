@@ -10,6 +10,7 @@ mod translate_card;
 mod live_chart;
 pub mod capture;
 pub mod capture_people;
+pub(crate) mod columns;
 pub mod community;
 pub mod community_talk;
 pub mod editor;

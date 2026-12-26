@@ -12,6 +12,7 @@ use orbiters_core::launcher::{Action, LeaveStep, Leaving, PersonGroup, PersonGro
 use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::dialog::{self, Dialog, Part};
+use orbiters_ui::feedback::shimmer;
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Variant};
@@ -233,6 +234,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
             let rows = list.len().div_ceil(columns(ui.available_width()));
             rows as f32 * (CARD_H + GAP) - GAP
         }
+        PersonGroups::Unread | PersonGroups::Reading => CARD_H,
         _ => NOTE_H,
     };
     entrance.section(ui, CAPTION_H + body, &mut |ui, r| {
@@ -243,11 +245,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
         }
         let area = Rect::from_min_max(pos2(r.left(), r.top() + CAPTION_H), r.max);
         match groups {
-            PersonGroups::Unread | PersonGroups::Reading => {
-                let t = ((anim::working(ui.ctx()) * 0.8) % 1.0) as f32;
-                let a = 0.035 + 0.03 * ((t * std::f32::consts::TAU).sin() * 0.5 + 0.5);
-                widgets::frame(&p, Rect::from_min_size(area.min, vec2(area.width(), NOTE_H)), 14.0, theme::white(a));
-            }
+            PersonGroups::Unread | PersonGroups::Reading => coming(&p, area),
             PersonGroups::Failed(why) => {
                 note(ui, area, icons::WARNING_CIRCLE, why, theme::WARN, 130.0);
                 let b = Button::new(tr("Try again")).variant(Variant::Secondary).size(widgets::Size::Sm).id_salt("person-groups-again");
@@ -295,6 +293,20 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
     }
     if let Some(m) = state.modal.as_mut() {
         m.groups = s;
+    }
+}
+
+/// A row of cards still being read, in the place and shape of the ones coming.
+fn coming(p: &egui::Painter, area: Rect) {
+    let cols = columns(area.width());
+    let w = (area.width() - GAP * (cols - 1) as f32) / cols as f32;
+    for i in 0..cols {
+        let r = Rect::from_min_size(area.min + vec2(i as f32 * (w + GAP), 0.0), vec2(w, CARD_H));
+        widgets::frame(p, r, 14.0, theme::surface_soft());
+        let piece = |x: f32, y: f32, w: f32, h: f32| shimmer(p, Rect::from_min_size(r.min + vec2(x, y), vec2(w, h)), h * 0.5);
+        piece(12.0, (CARD_H - 44.0) * 0.5, 44.0, 44.0);
+        piece(68.0, 20.0, w * 0.4, 12.0);
+        piece(68.0, 42.0, w * 0.24, 9.0);
     }
 }
 

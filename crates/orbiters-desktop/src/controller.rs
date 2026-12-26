@@ -225,6 +225,8 @@ pub struct Controller {
     explorer: Mutex<explorer::ExplorerState>,
     /// What friends share with the member, as it arrives (controller/shared_inbox.rs).
     shared_inbox: Mutex<shared_inbox::Inbox>,
+    /// What the Orbiters team said of what the member sent it (feedback_news.rs).
+    feedback_news: Mutex<feedback_news::State>,
     /// Linking the VRChat account played here to the member (controller/vrchat_link.rs).
     vrchat_link: Mutex<vrchat_link::Linker>,
     /// VRChat's frame rate per world, gathered for Orbiters (controller/performance.rs).
@@ -472,6 +474,7 @@ pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
 pub mod shared_inbox;
+pub mod feedback_news;
 mod window_rest;
 mod world_anchor;
 mod world_captures;
@@ -608,6 +611,7 @@ impl Controller {
             menu_shares: Mutex::new(menu_shares::MenuShares::default()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
             shared_inbox: Mutex::new(shared_inbox::Inbox::default()),
+            feedback_news: Mutex::default(),
             vrchat_link: Mutex::new(vrchat_link::Linker::default()),
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
@@ -764,6 +768,7 @@ impl Controller {
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
+        feedback_news::spawn(self.clone());
         vrchat_link::spawn(self.clone());
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
@@ -810,6 +815,7 @@ impl Controller {
     pub fn subscribe(&self, mailbox: Arc<Mailbox>) {
         // A window shows nothing queued for an identity before this one (controller/shared_inbox.rs).
         self.shared_inbox_prune();
+        self.feedback_prune();
         let _turn = self.publishing.locked();
         mailbox.post_snapshot(self.view());
         mailbox.post(ToClient::Library { version: self.library_version() });

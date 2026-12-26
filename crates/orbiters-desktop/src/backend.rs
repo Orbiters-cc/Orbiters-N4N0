@@ -238,6 +238,8 @@ pub trait Backend: Send + Sync {
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
     /// Public Avatars: Equip pressed (controller/public_avatars.rs).
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
+    /// What the Orbiters team answered was read here (controller/feedback_news.rs).
+    fn feedback_read(&self) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     fn automations(&self, _command: controller::automations::Command) {}
@@ -659,6 +661,9 @@ impl Backend for Remote {
     fn public_avatars(&self, command: controller::public_avatars::Command) {
         self.0.send(&ToService::PublicAvatars { command });
     }
+    fn feedback_read(&self) {
+        self.0.send(&ToService::FeedbackRead);
+    }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
@@ -1077,6 +1082,9 @@ impl Backend for Local {
     }
     fn cancel_quit(&self) {
         self.ctl.cancel_quit();
+    }
+    fn feedback_read(&self) {
+        self.ctl.feedback_ask();
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);

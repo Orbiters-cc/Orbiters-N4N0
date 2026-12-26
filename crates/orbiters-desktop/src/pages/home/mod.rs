@@ -344,6 +344,13 @@ impl State {
         self.feedback_asked = true;
     }
 
+    /// The conversation about something sent to the Orbiters team (its notification).
+    pub fn open_feedback_talk(&mut self, item: u64) {
+        self.back_home();
+        self.feedback.want(item);
+        self.feedback_asked = true;
+    }
+
     /// What is written there (the screenshot review stages it, tests).
     pub fn feedback_mut(&mut self) -> &mut feedback::State {
         &mut self.feedback

@@ -2,6 +2,8 @@
 //! said beside Send before it goes; for an idea that is the person's own switch, on by default. A problem takes the app's last lines
 //! along, and what it takes can be read first: the very bytes ([`Sealed`]).
 
+pub mod mine;
+
 use super::super::{Go, Job};
 use super::*;
 use crate::problem_report::{self, What};
@@ -56,6 +58,8 @@ pub struct State {
     open: Option<(String, bool)>,
     asking: Job<(String, bool)>,
     visit: Option<u64>,
+    /// What was sent, and the conversation about each.
+    pub(super) mine: mine::State,
     /// Reading the lines or asking Orbiters broke: not again on this visit.
     gave_up: bool,
     /// Shown for a picture or a test: nothing is asked of Orbiters, read or sent; who is signed in.
@@ -117,7 +121,18 @@ impl State {
 
     /// Words not sent yet, or on their way.
     pub fn holds(&self) -> bool {
-        self.sending.running() || (!matches!(self.went, Some(Went::Sent { .. })) && (!self.text.trim().is_empty() || self.picture.is_some()))
+        self.mine.holds() || self.sending.running() || (!matches!(self.went, Some(Went::Sent { .. })) && (!self.text.trim().is_empty() || self.picture.is_some()))
+    }
+
+    /// The conversation about this one, from its notification.
+    pub fn want(&mut self, item: u64) {
+        self.mine.want(item);
+    }
+
+    /// What was sent, and one of them open (the screenshot review, tests).
+    pub fn stage_mine(&mut self, list: feedback::mine::Page, talk: Option<feedback::mine::Talk>) {
+        let member = self.staged.clone().flatten();
+        self.mine.stage(member.as_deref(), list, talk);
     }
 
     /// Nothing outside is touched from here on: `member` is signed in, Orbiters takes these when `open`, the report is made of `lines`.
@@ -245,6 +260,9 @@ impl State {
             Went::Refused(_) if self.staged.is_none() => self.open = None,
             _ => {}
         }
+        if matches!(went, Went::Sent { .. }) {
+            self.mine.stale();
+        }
         self.went = Some(went);
     }
 
@@ -336,6 +354,24 @@ pub(super) fn page(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<A
     let ctx = ui.ctx().clone();
     let member = state.member(cx);
     state.follow(&ctx, member.as_ref(), cx.visit);
+    let alone = state.alone();
+    let open = state.open.as_ref().is_some_and(|(of, open)| *open && Some(of) == member.as_ref());
+    state.mine.follow(&ctx, member.as_ref(), open, cx.visit, cx.snap.feedback.latest, alone);
+    if std::mem::take(&mut state.mine.told) {
+        cx.ctl.feedback_read();
+    }
+    if state.mine.talks() {
+        return mine::talk(ui, cx, &mut state.mine, alone);
+    }
+    written_page(ui, cx, state, member, open, acts);
+    if open {
+        mine::list(ui, cx, &mut state.mine, alone);
+    }
+}
+
+/// What is written to the team: the top of the page.
+fn written_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, member: Option<String>, open: bool, acts: &mut Vec<Act>) {
+    let ctx = ui.ctx().clone();
     top(ui, cx, tr("Tell the Orbiters team"), tr("An idea, a problem with the app, or anything else you want to say"), acts);
     if let Some(Went::Sent { picture, url }) = state.went.clone() {
         return sent(ui, cx, state, picture, url);
@@ -348,7 +384,6 @@ pub(super) fn page(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<A
         Kind::Problem => tr("What went wrong?"),
         Kind::Feedback => tr("What do you want to say?"),
     };
-    let open = state.open.as_ref().is_some_and(|(of, open)| *open && Some(of) == member.as_ref());
     section(ui, cx, 1, glyph, title, None, |ui| {
         ui.add_space(8.0);
         let kinds = Kind::ALL.map(|kind| {

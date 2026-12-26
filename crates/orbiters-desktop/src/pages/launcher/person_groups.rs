@@ -304,7 +304,7 @@ fn coming(p: &egui::Painter, area: Rect) {
         let r = Rect::from_min_size(area.min + vec2(i as f32 * (w + GAP), 0.0), vec2(w, CARD_H));
         widgets::frame(p, r, 14.0, theme::surface_soft());
         let piece = |x: f32, y: f32, w: f32, h: f32| shimmer(p, Rect::from_min_size(r.min + vec2(x, y), vec2(w, h)), h * 0.5);
-        piece(12.0, (CARD_H - 44.0) * 0.5, 44.0, 44.0);
+        p.circle_filled(pos2(r.left() + 34.0, r.center().y), 22.0, theme::white(0.05));
         piece(68.0, 20.0, w * 0.4, 12.0);
         piece(68.0, 42.0, w * 0.24, 9.0);
     }

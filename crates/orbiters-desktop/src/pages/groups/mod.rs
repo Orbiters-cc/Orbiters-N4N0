@@ -596,10 +596,12 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
-        self.through = cx.snap.vrchat_login.through.is_some();
         if self.staged {
+            // (A scene has no other computer behind it, which the service would look for: its scope says so.)
+            self.through = self.scope.as_ref().is_some_and(|s| !s.keeps());
             return;
         }
+        self.through = cx.snap.vrchat_login.through.is_some();
         // Signed in; or on its way back, as the service verified it for this very member: shown as it was, nothing asked.
         let signed = Self::signed(cx);
         let held = signed.is_none() && cx.snap.vrchat_login.presence() == Presence::Connecting && cx.snap.vrchat_login.known.is_some();

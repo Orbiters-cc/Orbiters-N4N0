@@ -75,7 +75,13 @@ impl Controller {
     }
 
     pub(super) fn game_here(&self) -> bool {
-        self.snapshot.locked().vrchat.runs_here() || self.game_on_this_mac()
+        self.snapshot.locked().game_here()
+    }
+
+    /// The person plays on this computer ([`Snapshot::playing`]).
+    pub(super) fn playing(&self) -> bool {
+        let on_break = self.headset_on_break();
+        self.snapshot.locked().playing(on_break)
     }
 
     /// Another computer did not make the 3D of `dir` after all: this one does. It went there so that the game keeps its FPS, so in VR or beside a

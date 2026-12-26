@@ -155,6 +155,13 @@ impl Controller {
         self.settings().reconstruct_while_playing == WhilePlaying::AfterVrchat && runs_here && !self.headset_on_break()
     }
 
+    /// Whether a run of `dir` belongs on the integrated GPU now: beside VRChat when the settings say so. For another computer's (batch 1236)
+    /// VR without VRChat counts too, as for all it does here ([`Self::playing`]); the person's own runs go by what the setting says, VRChat.
+    fn on_integrated(&self, dir: &Path) -> bool {
+        let vrchat = self.snapshot.locked().vrchat.runs_here();
+        self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && (vrchat || self.borrowed(dir) && self.in_vr())
+    }
+
     /// The person's own VRChat runs on this Mac, through the engine (elsewhere its process is seen).
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn own_game(&self) -> bool {
@@ -194,7 +201,7 @@ impl Controller {
             return;
         }
         let Some((integrated, dir)) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| (r.integrated, r.dir.clone())) else { return };
-        let playing_there = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
+        let playing_there = self.on_integrated(&dir);
         let after_vr = self.snapshot.locked().chosen_when(&dir) == Some(crate::state::MakeWhen::AfterVr);
         let says = if after_vr && self.in_vr() {
             Some(tr("This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute."))
@@ -379,7 +386,7 @@ impl Controller {
         if self.is_capturing() {
             anyhow::bail!("{}", tr("Finish the capture first: reconstruction takes the whole GPU."));
         }
-        let integrated = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
+        let integrated = self.on_integrated(&dir);
         let mut guard = self.reconstruction.locked();
         if guard.is_some() {
             anyhow::bail!("{}", tr("A reconstruction is already running."));
@@ -764,7 +771,7 @@ impl Controller {
         let there = self.made_there_waits();
         let here = {
             let s = self.snapshot.locked();
-            s.vrchat.runs_here() && !s.steamvr.running
+            s.game_here() && !s.steamvr.running
         };
         move |dir| if made_there(dir) { there } else { here }
     }
@@ -774,10 +781,10 @@ impl Controller {
         self.made_there_waits() && made_there(dir)
     }
 
-    /// The person is in VR or in a game here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
+    /// The person plays here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
     /// another computer. A minute without the headset is a break here too.
     fn made_there_waits(&self) -> bool {
-        self.in_vr() || self.game_here() && !self.headset_on_break()
+        self.playing() && !self.headset_on_break()
     }
 
     /// Whether what was made on another computer has to stop now (true) or may go on (false): once, when that changes.

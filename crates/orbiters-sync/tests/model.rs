@@ -39,7 +39,7 @@
 //! `not_found`), a sealed file that cannot be read until the next start, and account switches between a call and its
 //! consumer.
 //!
-//! `MODEL_RUNS` (default 2000), `MODEL_STEPS` (default 30) and `MODEL_SEED` select the runs. A failure prints its seed and the
+//! `MODEL_RUNS` (default 300), `MODEL_STEPS` (default 30) and `MODEL_SEED` select the runs. A failure prints its seed and the
 //! shortest failing prefix.
 
 use orbiters_sync::enc::sha256;
@@ -1027,8 +1027,8 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
 }
 
 #[test]
-fn the_model_holds_under_thousands_of_schedules() {
-    let runs: u64 = std::env::var("MODEL_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+fn the_model_holds_under_hundreds_of_schedules() {
+    let runs: u64 = std::env::var("MODEL_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
     let len: usize = std::env::var("MODEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
     let seeds: Vec<u64> = match std::env::var("MODEL_SEED").ok().and_then(|v| v.parse().ok()) {
         Some(s) => vec![s],

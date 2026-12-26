@@ -1518,7 +1518,7 @@ mod tests {
                     beat.shown(now_ns());
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                // Publish: 0.4s @ ~90Hz, 0.4s @ ~45Hz, 0.4s @ ~144Hz, then 1.0s static hold.
+                // Publish: 0.2s @ ~90Hz, 0.2s @ ~45Hz, then 0.6s static hold. (Every rate and the hold, by made-up times: pacing.rs.)
                 let mut frame_n = 1u8;
                 let mut push_for = |dur: Duration, interval: Duration| {
                     let until = Instant::now() + dur;
@@ -1529,11 +1529,10 @@ mod tests {
                         std::thread::sleep(interval);
                     }
                 };
-                push_for(Duration::from_millis(400), Duration::from_millis(11)); // ~90 Hz
-                push_for(Duration::from_millis(400), Duration::from_millis(22)); // ~45 Hz
-                push_for(Duration::from_millis(400), Duration::from_millis(7));  // ~144 Hz
-                // Static 1.0 s hold: sender stays open & accessible, publishes NOTHING new.
-                let hold_until = Instant::now() + Duration::from_secs(1);
+                push_for(Duration::from_millis(200), Duration::from_millis(11)); // ~90 Hz
+                push_for(Duration::from_millis(200), Duration::from_millis(22)); // ~45 Hz
+                // Static 0.6 s hold: sender stays open & accessible, publishes NOTHING new.
+                let hold_until = Instant::now() + Duration::from_millis(600);
                 while Instant::now() < hold_until && !done.load(Ordering::Acquire) {
                     beat.shown(now_ns());
                     std::thread::sleep(Duration::from_millis(40));
@@ -1550,10 +1549,9 @@ mod tests {
         });
         let res = result.expect("Source FPS Spout recording must succeed");
         let info = crate::probe_mp4(&res.path).unwrap();
-        // With 1.2s active (~90/45/120Hz -> ~80-115 frames) + 1.0s static (~4 heartbeats),
-        // total frames must be well below 120*2.2=264 (proving the 1s static hold did NOT record 120 duplicates!).
-        assert!(info.video_frames >= 25 && info.video_frames < 170, "unexpected Source frame count (duplicates?): {}", info.video_frames);
-        assert!(info.duration_s >= 1.8 && info.duration_s <= 3.0, "duration should match ~2.2s real time, got {:.2}s", info.duration_s);
+        // At most 28 pictures were sent, and the hold adds a few heartbeats: at 120 a second it alone would add 72.
+        assert!(info.video_frames >= 6 && info.video_frames < 60, "unexpected Source frame count (duplicates?): {}", info.video_frames);
+        assert!(info.duration_s >= 0.6 && info.duration_s <= 1.8, "duration should match ~1s real time, got {:.2}s", info.duration_s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1717,25 +1715,20 @@ mod tests {
     /// The tests that put windows on the screen and record it, one at a time: one's windows would be in the other's picture.
     static ON_SCREEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Proves single-window WGC records ONLY the target window's client pixels, excludes an overlapping
-    /// topmost window marked `WDA_EXCLUDEFROMCAPTURE`, and survives a mid-recording resize with letterboxing
-    /// at the fixed starting output dimensions.
-    #[test]
-    fn window_capture_records_only_target_window_excludes_overlay_and_survives_resize() {
-        let _screen = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
-        use windows::core::w;
+    /// Windows of one colour, for those tests: each paints its client area in the colour it keeps as its user data.
+    mod painted {
+        use super::*;
+        use windows::core::{w, PCWSTR};
         use windows::Win32::Foundation::{COLORREF, LRESULT, WPARAM};
-        use windows::Win32::Graphics::Gdi::{
-            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
-        };
+        use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT};
         use windows::Win32::UI::WindowsAndMessaging::{
-            AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW,
-            SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HWND_TOPMOST, MSG, PM_REMOVE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
-            WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+            AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW, SetWindowLongPtrW,
+            TranslateMessage, GWLP_USERDATA, MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
         };
 
-        unsafe extern "system" fn solid_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        const CLASS: PCWSTR = w!("OrbitersVideoPaintedTestWin");
+
+        unsafe extern "system" fn paint(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             match msg {
                 WM_ERASEBKGND => LRESULT(1),
                 WM_PAINT => {
@@ -1756,6 +1749,48 @@ mod tests {
             }
         }
 
+        /// Not shown yet; `color` is 0x00BBGGRR.
+        pub(super) fn window(title: PCWSTR, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, (x, y): (i32, i32), (width, height): (i32, i32), color: u32) -> HWND {
+            let wc = WNDCLASSW { lpfnWndProc: Some(paint), lpszClassName: CLASS, ..Default::default() };
+            unsafe {
+                // Refused from the second window on: the class is there.
+                RegisterClassW(&wc);
+                let hwnd = CreateWindowExW(ex, CLASS, title, style, x, y, width, height, None, None, None, None).unwrap();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, color as isize);
+                hwnd
+            }
+        }
+
+        /// The size of an overlapped window whose client area is `width` by `height`.
+        pub(super) fn around(width: i32, height: i32, ex: WINDOW_EX_STYLE) -> (i32, i32) {
+            let mut wr = RECT { left: 0, top: 0, right: width, bottom: height };
+            let _ = unsafe { AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, ex) };
+            (wr.right - wr.left, wr.bottom - wr.top)
+        }
+
+        /// Handles what this thread's windows were sent.
+        pub(super) fn pump() {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                let _ = unsafe { TranslateMessage(&msg) };
+                unsafe { DispatchMessageW(&msg) };
+            }
+        }
+    }
+
+    /// Proves single-window WGC records ONLY the target window's client pixels, excludes an overlapping
+    /// topmost window marked `WDA_EXCLUDEFROMCAPTURE`, and survives a mid-recording resize with letterboxing
+    /// at the fixed starting output dimensions.
+    #[test]
+    fn window_capture_records_only_target_window_excludes_overlay_and_survives_resize() {
+        let _screen = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+        use windows::core::w;
+        use windows::Win32::Graphics::Gdi::InvalidateRect;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+            WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        };
+
         let (ready_tx, ready_rx) = mpsc::sync_channel::<(isize, isize)>(1);
         let stop_ui = Arc::new(AtomicBool::new(false));
         let resize_now = Arc::new(AtomicBool::new(false));
@@ -1763,55 +1798,17 @@ mod tests {
         let resize_t = resize_now.clone();
 
         let ui_thread = std::thread::spawn(move || {
-            let class_name = w!("OrbitersVideoWgcTestWin");
-            let wc = WNDCLASSW { lpfnWndProc: Some(solid_wnd_proc), lpszClassName: class_name, ..Default::default() };
-            unsafe { RegisterClassW(&wc) };
-
             // Target window: standard top-level window (WS_OVERLAPPEDWINDOW + WS_EX_APPWINDOW, shown via
             // SW_SHOWNOACTIVATE so it never steals focus) with exact 320x240 client area painted solid bright
             // green (BGR = 0x0028DC00 -> R=0, G=220, B=40). This also tests client-area cropping of the title bar.
-            let mut wr = RECT { left: 0, top: 0, right: 320, bottom: 240 };
-            let _ = unsafe { AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW) };
-            let target = unsafe {
-                CreateWindowExW(
-                    WS_EX_APPWINDOW,
-                    class_name,
-                    w!("OrbitersWgcTarget"),
-                    WS_OVERLAPPEDWINDOW,
-                    60,
-                    60,
-                    wr.right - wr.left,
-                    wr.bottom - wr.top,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .unwrap();
-            unsafe { SetWindowLongPtrW(target, GWLP_USERDATA, 0x0028_DC00isize) };
+            let size = painted::around(320, 240, WS_EX_APPWINDOW);
+            let target = painted::window(w!("OrbitersWgcTarget"), WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, (60, 60), size, 0x0028_DC00);
 
             // Overlapping topmost overlay window: solid bright magenta (BGR = 0x00FF00FF -> R=255, G=0, B=255),
             // explicitly excluded from capture with WDA_EXCLUDEFROMCAPTURE.
-            let overlay = unsafe {
-                CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    class_name,
-                    w!("OrbitersWgcExcludedOverlay"),
-                    WS_POPUP,
-                    90,
-                    90,
-                    200,
-                    160,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .unwrap();
+            let overlay =
+                painted::window(w!("OrbitersWgcExcludedOverlay"), WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, (90, 90), (200, 160), 0x00FF_00FF);
             unsafe {
-                SetWindowLongPtrW(overlay, GWLP_USERDATA, 0x00FF_00FFisize);
                 let _ = SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE);
                 let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
                 let _ = ShowWindow(overlay, SW_SHOWNOACTIVATE);
@@ -1820,31 +1817,23 @@ mod tests {
                 let _ = InvalidateRect(Some(overlay), None, true);
             }
 
-            let mut msg = MSG::default();
             let settle = Instant::now() + Duration::from_millis(120);
             while Instant::now() < settle {
-                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                    let _ = unsafe { TranslateMessage(&msg) };
-                    unsafe { DispatchMessageW(&msg) };
-                }
+                painted::pump();
                 std::thread::sleep(Duration::from_millis(5));
             }
             let _ = ready_tx.send((target.0 as isize, overlay.0 as isize));
 
             let mut resized = false;
             while !stop_ui_t.load(Ordering::Acquire) {
-                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                    let _ = unsafe { TranslateMessage(&msg) };
-                    unsafe { DispatchMessageW(&msg) };
-                }
+                painted::pump();
                 if !resized && resize_t.load(Ordering::Acquire) {
                     resized = true;
                     // Resize target to narrower client aspect (180x240) mid-recording -> must keep 320x240 output with pillarbox.
-                    let mut rr = RECT { left: 0, top: 0, right: 180, bottom: 240 };
-                    let _ = unsafe { AdjustWindowRectEx(&mut rr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW) };
+                    let (width, height) = painted::around(180, 240, WS_EX_APPWINDOW);
                     unsafe {
                         SetWindowDisplayAffinity(overlay, WDA_NONE).unwrap();
-                        let _ = SetWindowPos(target, None, 0, 0, rr.right - rr.left, rr.bottom - rr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        let _ = SetWindowPos(target, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                         let _ = InvalidateRect(Some(target), None, true);
                     }
                 }
@@ -1972,33 +1961,11 @@ mod tests {
     fn screen_capture_keeps_what_lies_over_the_game_and_window_capture_does_not() {
         let _screen = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         use windows::core::w;
-        use windows::Win32::Foundation::{COLORREF, LRESULT, WPARAM};
-        use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT};
+        use windows::Win32::Graphics::Gdi::InvalidateRect;
         use windows::Win32::UI::WindowsAndMessaging::{
-            AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW,
-            SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
-            WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+            DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
         };
-        unsafe extern "system" fn solid(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-            match msg {
-                WM_ERASEBKGND => LRESULT(1),
-                WM_PAINT => {
-                    let color = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as u32;
-                    let mut ps = PAINTSTRUCT::default();
-                    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-                    let brush = unsafe { CreateSolidBrush(COLORREF(color)) };
-                    let mut rc = RECT::default();
-                    let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-                    unsafe {
-                        FillRect(hdc, &rc, brush);
-                        let _ = DeleteObject(brush.into());
-                        let _ = EndPaint(hwnd, &ps);
-                    }
-                    LRESULT(0)
-                }
-                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-            }
-        }
         let (ready_tx, ready_rx) = mpsc::sync_channel::<(isize, isize)>(1);
         let stop_ui = Arc::new(AtomicBool::new(false));
         let stop_ui_t = stop_ui.clone();
@@ -2006,53 +1973,32 @@ mod tests {
         let wiggle = Arc::new(AtomicBool::new(false));
         let wiggle_t = wiggle.clone();
         let ui = std::thread::spawn(move || {
-            let class_name = w!("OrbitersVideoScreenTestWin");
-            let wc = WNDCLASSW { lpfnWndProc: Some(solid), lpszClassName: class_name, ..Default::default() };
-            unsafe { RegisterClassW(&wc) };
-            let mut wr = RECT { left: 0, top: 0, right: 320, bottom: 240 };
-            let _ = unsafe { AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW | WS_EX_TOPMOST) };
-            let game = unsafe {
-                CreateWindowExW(WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class_name, w!("OrbitersScreenGame"), WS_OVERLAPPEDWINDOW, 80, 80, wr.right - wr.left, wr.bottom - wr.top, None, None, None, None)
-            }
-            .unwrap();
-            unsafe { SetWindowLongPtrW(game, GWLP_USERDATA, 0x0028_DC00isize) };
+            let size = painted::around(320, 240, WS_EX_APPWINDOW | WS_EX_TOPMOST);
+            let game = painted::window(w!("OrbitersScreenGame"), WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, (80, 80), size, 0x0028_DC00);
             let mut corner = POINT::default();
             let _ = unsafe { ClientToScreen(game, &mut corner) };
+            let over = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             // A panel of ours in the middle of the game's client area, shown in captures (WDA_NONE, the default).
-            let panel = unsafe {
-                CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class_name, w!("OrbitersScreenPanel"), WS_POPUP, corner.x + 110, corner.y + 80, 100, 80, None, None, None, None)
-            }
-            .unwrap();
+            let panel = painted::window(w!("OrbitersScreenPanel"), over, WS_POPUP, (corner.x + 110, corner.y + 80), (100, 80), 0x00FF_00FF);
             // Another program's window (a chat, say) over the game's lower-left part.
-            let other = unsafe {
-                CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class_name, w!("OrbitersScreenOther"), WS_POPUP, corner.x + 10, corner.y + 150, 60, 60, None, None, None, None)
-            }
-            .unwrap();
+            let other = painted::window(w!("OrbitersScreenOther"), over, WS_POPUP, (corner.x + 10, corner.y + 150), (60, 60), 0x00FF_FF00);
             unsafe {
-                SetWindowLongPtrW(panel, GWLP_USERDATA, 0x00FF_00FFisize);
-                SetWindowLongPtrW(other, GWLP_USERDATA, 0x00FF_FF00isize);
                 let _ = ShowWindow(game, SW_SHOWNOACTIVATE);
                 let _ = ShowWindow(panel, SW_SHOWNOACTIVATE);
                 let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
             }
-            let mut msg = MSG::default();
             let _ = ready_tx.send((game.0 as isize, other.0 as isize));
             let mut step = 0i32;
             while !stop_ui_t.load(Ordering::Acquire) {
                 if wiggle_t.load(Ordering::Acquire) {
-                    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
                     step += 1;
                     let x = corner.x + 10 + (step * 23) % 220;
                     let _ = unsafe { SetWindowPos(other, None, x, corner.y + 90 + (step * 11) % 60, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
                 } else if step != 0 {
-                    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
                     step = 0;
                     let _ = unsafe { SetWindowPos(other, None, corner.x + 10, corner.y + 150, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
                 }
-                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                    let _ = unsafe { TranslateMessage(&msg) };
-                    unsafe { DispatchMessageW(&msg) };
-                }
+                painted::pump();
                 unsafe {
                     let _ = InvalidateRect(Some(game), None, false);
                     let _ = InvalidateRect(Some(panel), None, false);

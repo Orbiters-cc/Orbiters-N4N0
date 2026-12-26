@@ -1804,74 +1804,46 @@ mod tests {
         assert!(should_tell_about_editor(Some(9), &mut told), "another Unity");
     }
 
-    #[test]
-    fn an_unreadable_capture_still_ends_the_wait_with_an_error() {
-        let (ep, server) = mock_unity_welcoming(VERSION);
-        let target = AvatarTarget {
-            project: PathBuf::from("C:/Fake"),
-            project_name: "Fake".into(),
-            blueprint_id: "avtr_1".into(),
-            scene: String::new(),
-            path: String::new(),
-            name: "A".into(),
-            player: None,
-            background_unity: true,
-        };
-        let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
-        let mut sock = server.join().unwrap();
-        let _open = read_frame(&mut sock).unwrap();
-        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 4, height: 3, local_path: None, arrangement_saved: false, warning: None, staged: Default::default() };
-        sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, b"not a png").unwrap()).unwrap()).unwrap();
-        let start = Instant::now();
-        let mut got = None;
-        while start.elapsed() < Duration::from_secs(5) && got.is_none() {
-            for u in worker.drain() {
-                if let WorkerUpdate::Error(e) = u {
-                    got = Some(e);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(got.map(|e| e.code).as_deref(), Some("capture_unreadable"));
-        drop(sock);
-        worker.close_and_wait();
-    }
-
     /// A build the player refuses (Quest, a newer Unity) ends the opening at once with the player's words, not with "timed
-    /// out" 30 s later (batch 1211, seen with a real Quest bundle and a newer-Unity one).
+    /// out" 30 s later (batch 1211, seen with a real Quest bundle and a newer-Unity one). A capture that cannot be read ends
+    /// the wait too, with an error.
     #[test]
     fn a_refused_build_ends_the_opening_at_once_in_the_players_words() {
-        let (ep, server) = mock_unity_welcoming(VERSION);
-        let target = AvatarTarget {
-            project: PathBuf::from("C:/Fake"),
-            project_name: "Fake".into(),
-            blueprint_id: "avtr_1".into(),
-            scene: String::new(),
-            path: String::new(),
-            name: "A".into(),
-            player: None,
-            background_unity: true,
-        };
-        let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
-        let mut sock = server.join().unwrap();
-        let _open = read_frame(&mut sock).unwrap();
         let words = "This build can't be opened here: it was made for another platform (such as Quest).";
         let err = ErrorPayload { seq: 0, code: "bundle_refused".into(), message: words.into() };
-        sock.write_all(&encode_frame(FrameType::Error as u8, "", &serde_json::to_vec(&err).unwrap()).unwrap()).unwrap();
-        let start = Instant::now();
-        let mut failed = None;
-        while start.elapsed() < Duration::from_secs(5) && failed.is_none() {
-            for u in worker.drain() {
-                if let WorkerUpdate::Phase(WorkerPhase::Failed { message }) = u {
-                    failed = Some(message);
-                }
+        let refused = encode_frame(FrameType::Error as u8, "", &serde_json::to_vec(&err).unwrap()).unwrap();
+        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 4, height: 3, local_path: None, arrangement_saved: false, warning: None, staged: Default::default() };
+        let unreadable = encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, b"not a png").unwrap()).unwrap();
+        let failed = |update: WorkerUpdate| if let WorkerUpdate::Phase(WorkerPhase::Failed { message }) = update { Some(message) } else { None };
+        let error = |update: WorkerUpdate| if let WorkerUpdate::Error(e) = update { Some(e.code) } else { None };
+        let cases: [(Vec<u8>, fn(WorkerUpdate) -> Option<String>, &str); 2] = [(refused, failed, words), (unreadable, error, "capture_unreadable")];
+        for (frame, end_in, expected) in cases {
+            let (ep, server) = mock_unity_welcoming(VERSION);
+            let target = AvatarTarget {
+                project: PathBuf::from("C:/Fake"),
+                project_name: "Fake".into(),
+                blueprint_id: "avtr_1".into(),
+                scene: String::new(),
+                path: String::new(),
+                name: "A".into(),
+                player: None,
+                background_unity: true,
+            };
+            let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
+            let mut sock = server.join().unwrap();
+            let _open = read_frame(&mut sock).unwrap();
+            sock.write_all(&frame).unwrap();
+            // Long before the load's own wait of 30 s ends.
+            let start = Instant::now();
+            let mut end = None;
+            while start.elapsed() < Duration::from_secs(5) && end.is_none() {
+                end = worker.drain().into_iter().find_map(end_in);
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(end.as_deref(), Some(expected));
+            drop(sock);
+            worker.close_and_wait();
         }
-        assert_eq!(failed.as_deref(), Some(words));
-        assert!(start.elapsed() < Duration::from_secs(3), "at once, not after the load's wait");
-        drop(sock);
-        worker.close_and_wait();
     }
 
     /// The hidden Unity of a studio just closed still holds the project's lock for a few seconds: a new start waits for
@@ -1892,7 +1864,9 @@ mod tests {
         assert!(crate::unity_open(&p));
         let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into(), player: None, background_unity: true };
         let worker = PhotoshootWorker::start(target, || {});
-        std::thread::sleep(Duration::from_millis(1500));
+        // Longer than one look at the lock (250 ms).
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!worker.is_finished(), "it waits for the lock");
         drop(lock);
         let start = Instant::now();
         let mut last = None;

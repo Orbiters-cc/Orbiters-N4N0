@@ -601,17 +601,17 @@ mod tests {
     /// no silence is inserted into continuous sound (it was, 20 ms of it every 100 s).
     #[test]
     fn clock_drift_is_recorded_not_filled() {
-        let (dir, mut w) = temp_track("drift", 48_000, 1);
-        let tone = vec![0.5f32; 480];
+        let (dir, mut w) = temp_track("drift", 1000, 1);
+        let tone = vec![0.5f32; 10];
         let packets = 20_000u64; // 200 s
         for i in 0..packets {
-            w.packet(1_000_000 + i * 10_002_000, 480, Some(&tone), PLAIN).unwrap();
+            w.packet(1_000_000 + i * 10_002_000, 10, Some(&tone), PLAIN).unwrap();
         }
-        assert_eq!(w.frames, packets * 480, "no frame was added");
+        assert_eq!(w.frames, packets * 10, "no frame was added");
         // A pair about every second, the last one carrying the 40 ms of drift.
         assert!((195..=205).contains(&w.sync.len()), "{} sync pairs", w.sync.len());
         let [frame, time] = *w.sync.last().unwrap();
-        let nominal = 1_000_000 + frame * 1_000_000_000 / 48_000;
+        let nominal = 1_000_000 + frame * 1_000_000_000 / 1000;
         assert!((time - nominal - 39_000_000).abs() < 2_000_000, "drift {} ns", time - nominal);
         std::fs::remove_dir_all(&dir).ok();
     }

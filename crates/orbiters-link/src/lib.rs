@@ -191,6 +191,9 @@ pub struct Config {
     /// The address is published again after this long even when it did not change (less up to an eighth, at random),
     /// well before the mailbox's `link` item expires (7 days, F-api.md §4).
     pub refresh_interval: Duration,
+    /// How long a device whose dial failed is left alone before the next one ([`Background::maintain_peers`]); twice as long
+    /// after each further miss, up to five minutes.
+    pub redial_after: Duration,
     /// Whether this computer lets other devices connect to the endpoint's UDP port (the platform's firewall), asked with
     /// the port once bound and at each [`Link::peers_changed`]. `Blocked`: the link runs outbound-only.
     pub inbound: InboundCheck,
@@ -212,6 +215,7 @@ impl Config {
             free_space: Arc::new(|_| None),
             publish_interval: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(24 * 3600),
+            redial_after: Duration::from_secs(2),
             inbound: Arc::new(|_| Inbound::Unknown),
             insecure_relay_tls_for_tests: false,
         }

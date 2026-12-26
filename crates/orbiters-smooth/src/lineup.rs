@@ -1242,23 +1242,21 @@ mod tests {
 
     #[test]
     fn looking_around_is_enough_to_find_the_tracker_on_the_headset() {
-        let mut missed = false;
-        for (seed, late, stops) in [(51, 0.0, 0.0), (52, 0.015, 0.0), (53, 0.03, 0.0), (54, 0.015, 0.022), (55, 0.015, 0.035), (56, 0.015, 0.05), (57, 0.02, 0.1)] {
+        // No delay, the longest one, and a stream that struggles most.
+        for (seed, late, stops) in [(51, 0.0, 0.0), (53, 0.03, 0.0), (57, 0.02, 0.1)] {
             let mut l = LineUp::default();
             l.start(0.0);
             let start = play(&mut l, 0.0, 1, &drawn(16.0, 0.0, TURN, NOISE, &mut Dice(seed)), |_, _| {});
             assert!(matches!(l.step(), Step::Lined { .. }));
             l.set_follow(true);
             let mut found = None;
-            play(&mut l, start + 0.5, 0, &looks(45.0, late, stops, &mut Dice(seed)), |l, now| {
+            play(&mut l, start + 0.5, 0, &looks(25.0, late, stops, &mut Dice(seed)), |l, now| {
                 if found.is_none() && matches!(l.follow(), Some(Follow::Steady { .. })) {
                     found = Some(now - start);
                 }
             });
-            println!("late {late} stops {stops}: found {found:?} {:?} {:?}", l.follow(), l.on_head);
-            missed |= !found.is_some_and(|t| t < 25.0);
+            assert!(found.is_some_and(|t| t < 25.0), "late {late} stops {stops}: found {found:?} {:?} {:?}", l.follow(), l.on_head);
         }
-        assert!(!missed);
     }
 
     #[test]

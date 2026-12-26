@@ -135,11 +135,15 @@ async fn an_outbound_only_device_calls_out_and_is_not_dialled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_address_is_published_again_before_it_expires() {
     let board = MemoryBoard::new();
-    let a = device(1, &board, &[2], Handlers::new(), Setup { refresh: Some(Duration::from_millis(600)), ..Setup::default() }).await;
+    let a = device(1, &board, &[2], Handlers::new(), Setup { refresh: Some(Duration::from_millis(250)), ..Setup::default() }).await;
     published(&board, a.id()).await;
     let first = board.publishes.load(Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert!(board.publishes.load(Ordering::Relaxed) >= first + 2, "refreshed");
+    let again = async {
+        while board.publishes.load(Ordering::Relaxed) < first + 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), again).await.expect("refreshed");
 }
 
 /// S06: a relay named in another device's record is used only when it is one of this device's own relays.

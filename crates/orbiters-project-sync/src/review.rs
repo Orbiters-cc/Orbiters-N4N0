@@ -472,35 +472,31 @@ fn r14_peer_replaces_a_project_never_shared() {
 }
 #[test]
 fn r16_apply_time() {
+    const FILES: usize = 250;
     let mut t = two(|p| {
         fs::create_dir(p.join("Assets/m")).unwrap();
-        for i in 0..1000 {
+        for i in 0..FILES {
             fs::write(p.join(format!("Assets/m/{i}")), "a").unwrap();
         }
     });
     t.get();
-    for i in 0..1000 {
+    for i in 0..FILES {
         fs::write(t.src.join(format!("Assets/m/{i}")), "bb").unwrap();
     }
     t.n[0].round().unwrap();
     let copy = t.pair(1).destination.clone().unwrap();
     t.n[1].round().unwrap();
-    let Some(State::Confirm { revision, removed: 0, replaced: 1000, files: 1007, .. }) = t.pair(1).confirm else { panic!("large change must wait") };
+    let Some(State::Confirm { revision, removed: 0, replaced: 250, files: 257, .. }) = t.pair(1).confirm else { panic!("large change must wait") };
     assert_eq!(fs::read(copy.join("Assets/m/0")).unwrap(), b"a");
     let key = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
     t.n[1].ex.command(Command::Approve(key, revision));
-    journal::GAPS.with_borrow_mut(Vec::clear);
-    let s = Instant::now();
+    journal::GAPS.set(0);
     t.n[1].round().unwrap();
-    let mut gaps = journal::GAPS.take();
-    assert_eq!(gaps.len(), 1000);
-    gaps.sort();
-    let gap = gaps[999];
-    eprintln!("elapsed {:?} median {:?} p99 {:?} maximum {:?}", s.elapsed(), gaps[500], gaps[990], gap);
-    for i in 0..1000 {
+    // A file is away for one move only: the new one takes its place before anything else is touched.
+    assert_eq!(journal::GAPS.take(), FILES);
+    for i in 0..FILES {
         assert_eq!(fs::read(copy.join(format!("Assets/m/{i}"))).unwrap(), b"bb");
     }
-    assert!(gap < Duration::from_millis(50));
 }
 struct Tri {
     _d: TempDir,

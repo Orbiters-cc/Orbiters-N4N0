@@ -444,12 +444,16 @@ impl Openings {
     /// Waits, before a package change of `project`, while Unity is opening it; at once when it is not (but a request cancelled or
     /// out of time is refused).
     pub async fn clear_of_opening(&self, system: &dyn System, project: &Path, request: &Request) -> anyhow::Result<()> {
+        self.clear_of_opening_every(system, project, request, EVERY).await
+    }
+
+    async fn clear_of_opening_every(&self, system: &dyn System, project: &Path, request: &Request, every: Duration) -> anyhow::Result<()> {
         if let Some(end) = Self::over(Waiting::ForUnity, request, self.opening(system, project)) {
             return end;
         }
         let _wait = self.register(project, Waiting::ForUnity, request);
         loop {
-            tokio::time::sleep(EVERY).await;
+            tokio::time::sleep(every).await;
             if let Some(end) = Self::over(Waiting::ForUnity, request, self.opening(system, project)) {
                 return end;
             }

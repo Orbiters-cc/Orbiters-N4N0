@@ -179,14 +179,15 @@ fn a_change_waits_while_unity_opens_then_runs() {
         let fake = Arc::new(Fake::with(10, &project(), face));
         let waiting = {
             let (o, fake) = (o.clone(), fake.clone());
-            std::thread::spawn(move || block(o.clear_of_opening(&*fake, &project(), &Request::new())))
+            std::thread::spawn(move || block(o.clear_of_opening_every(&*fake, &project(), &Request::new(), Duration::from_millis(10))))
         };
         let began = Instant::now();
         while o.waiting(&project()) != Some(Waiting::ForUnity) {
             assert!(began.elapsed() < Duration::from_secs(10), "the wait is shown");
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        // Long enough for many looks.
+        std::thread::sleep(Duration::from_millis(200));
         assert!(!waiting.is_finished(), "{face:?}: still waiting");
         fake.set(10, |l| l.face = Some(Face::Open));
         waiting.join().unwrap().unwrap();

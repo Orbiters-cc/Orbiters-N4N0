@@ -1025,8 +1025,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         std::fs::create_dir_all(temp.path().join(FOLDER)).unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the folder made");
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        while rx.try_recv().is_ok() {}
+        // Quiet again: it now looks at the new folder.
+        while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
         std::fs::write(temp.path().join(FOLDER).join("a.preview"), b"x").unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the preview written");
     }

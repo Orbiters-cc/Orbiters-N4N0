@@ -246,10 +246,10 @@ mod tests {
     /// PRJ-22: an archive that keeps coming is never cut, however long it takes; one that stops coming is given up.
     #[test]
     fn an_archive_is_given_up_when_it_stops_and_not_when_it_is_long() {
-        let client = client_of(Duration::from_millis(1500));
+        let client = client_of(Duration::from_millis(800));
         crate::runtime().unwrap().block_on(async {
-            let (slow, _) = server(|s| parts(s, 20, 20, Duration::from_millis(200)));
-            assert_eq!(download(&client, &slow).await.unwrap(), 200, "four seconds, never one and a half without a byte");
+            let (slow, _) = server(|s| parts(s, 12, 12, Duration::from_millis(100)));
+            assert_eq!(download(&client, &slow).await.unwrap(), 120, "longer than the limit in all, never that long without a byte");
             let started = std::time::Instant::now();
             let (stuck, _) = server(|s| parts(s, 20, 3, Duration::from_millis(50)));
             assert!(download(&client, &stuck).await.is_err());

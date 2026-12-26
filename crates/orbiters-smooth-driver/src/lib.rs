@@ -55,7 +55,7 @@ const MAX_HOOKS: usize = 2;
 const HOOK_RETRY_MS: u64 = 1000;
 
 /// Whether the process writing Fast walk still runs is looked at this often (milliseconds).
-const WALK_WRITER_CHECK_MS: u64 = 500;
+static WALK_WRITER_CHECK_MS: AtomicU64 = AtomicU64::new(500);
 
 /// The crate version, reported in the control block's heartbeat.
 // The release's version (`.cargo/config.toml` [env], set by `cargo xtask bump`): this DLL is a program of its own.
@@ -296,6 +296,12 @@ static CONTROL_NAME_OVERRIDE: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 #[doc(hidden)]
 pub fn use_control_name_for_tests(name: &str) {
     *CONTROL_NAME_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(orbiters_smooth::win::wide(name));
+}
+
+/// Tests only: every frame looks whether Fast walk's writer still runs, instead of one each half second.
+#[doc(hidden)]
+pub fn look_for_the_walk_writer_every_frame_for_tests() {
+    WALK_WRITER_CHECK_MS.store(0, Ordering::Relaxed);
 }
 
 /// The pose hook for one host index: copy the pose, smooth it, call the host's original. `extern "system"` is the
@@ -987,7 +993,7 @@ fn refresh_from_control(setup: &mut Setup) {
     let alive = setup.owner.alive(block.owner_pid.load(Ordering::Acquire));
     let wanted = block.is_valid() && alive && settings.map(|s| s.enabled).unwrap_or(false);
     // Fast walk has its own writer, the overlay: when that process goes, its last step coasts to a stop and remains in this driver session.
-    if now.saturating_sub(setup.last_walk_check_ms) >= WALK_WRITER_CHECK_MS {
+    if now.saturating_sub(setup.last_walk_check_ms) >= WALK_WRITER_CHECK_MS.load(Ordering::Relaxed) {
         setup.last_walk_check_ms = now;
         let pid = block.walk_pid.load(Ordering::Acquire);
         let writer = block.is_valid() && pid != 0 && process_alive(pid);

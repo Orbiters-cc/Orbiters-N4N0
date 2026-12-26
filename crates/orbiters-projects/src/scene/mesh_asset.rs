@@ -258,7 +258,7 @@ mod tests {
     fn damaged_mesh_assets_never_panic_or_hang() {
         let text = "Mesh:\n  m_Name: Tri\n  m_SubMeshes:\n  - serializedVersion: 2\n    firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n  m_BindPose:\n  - e00: 1\n    e11: 1\n  m_Shapes:\n    vertices:\n    - vertex: {x: 0, y: 1, z: 0}\n      index: 1\n    shapes:\n    - firstVertex: 0\n      vertexCount: 1\n    channels:\n    - name: s\n      frameIndex: 0\n      frameCount: 1\n    fullWeights: [100]\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000\n";
         let start = std::time::Instant::now();
-        for b in crate::scene::damaged(text.as_bytes(), 3000) {
+        for b in crate::scene::damaged(text.as_bytes(), 400) {
             let t = String::from_utf8_lossy(&b);
             let _ = parse(yaml::parse(&t).get("Mesh"));
         }

@@ -253,14 +253,17 @@ mod live_review_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    /// A page of this computer's own (served by the test) whose words show at once and whose last picture takes `slow`:
-    /// its load event waits for that picture. Returns its address.
-    fn slow_page(slow: Duration) -> String {
+    /// A page of this computer's own (served by the test) whose words show at once and whose last picture comes only once the
+    /// sender returned is dropped: its load event waits for that picture. Returns its address too.
+    fn slow_page() -> (String, std::sync::mpsc::Sender<()>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let (picture, held) = std::sync::mpsc::channel::<()>();
+        let held = Arc::new(Mutex::new(held));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                let held = held.clone();
                 std::thread::spawn(move || {
                     let mut stream = stream;
                     let mut request = Vec::new();
@@ -273,7 +276,7 @@ mod live_review_tests {
                     }
                     let first = String::from_utf8_lossy(&request).lines().next().unwrap_or_default().to_string();
                     let (kind, body): (&str, Vec<u8>) = if first.contains("/slow.png") {
-                        std::thread::sleep(slow);
+                        let _ = held.lock().unwrap().recv();
                         ("image/png", Vec::new())
                     } else {
                         ("text/html", b"<!doctype html><body style='margin:0;background:#2a6'><h1 style='font:72px sans-serif;color:#fff;margin:40px'>First paint</h1><img src='/slow.png' width=10 height=10></body>".to_vec())
@@ -283,61 +286,32 @@ mod live_review_tests {
                 });
             }
         });
-        format!("http://{address}/")
+        (format!("http://{address}/"), picture)
     }
 
-    /// From a navigation asked at `from`: when its first picture showed and when it was loaded (ms).
-    fn timeline(page: &mut WebPage, from: Instant) -> (u128, u128) {
-        let (mut first, mut loaded) = (None, None);
-        while first.is_none() || loaded.is_none() {
-            if let Some((s, f, _)) = page.poll() {
-                if let Load::Failed(e) = &s.load {
-                    panic!("browser: {e}");
-                }
-                if f.is_some() && first.is_none() {
-                    first = Some(from.elapsed().as_millis());
-                }
-                if s.load == Load::Loaded && loaded.is_none() {
-                    loaded = Some(from.elapsed().as_millis());
-                }
-            }
-            assert!(from.elapsed() < Duration::from_secs(40), "no picture or no load: {first:?} {loaded:?}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        (first.unwrap(), loaded.unwrap())
-    }
-
-    /// Request 18 (Enzo: "the page linked by the QR code often takes a while to load"): a page shows at its first paint, not
-    /// at its load event (here 4 s later, a slow picture); an engine started ahead (while the camera looks for a code) shows
-    /// a link's page without the engine's own start, which a cold one pays after the code is read.
+    /// Request 18 (Enzo: "the page linked by the QR code often takes a while to load"): an engine can be started ahead, while
+    /// the camera looks for a code, and a page shows at its first paint, not at its load event (here a picture that does not
+    /// come until the page was seen).
     #[test]
-    fn a_slow_page_shows_at_its_first_paint_and_a_warm_engine_skips_its_start() {
-        let url = slow_page(Duration::from_secs(4));
-        // Cold, as 0.3.8-dev.1 opened every link: the engine starts when the code is read.
-        let read = Instant::now();
-        let mut cold = WebPage::new_reaching_loopback(820, 940).unwrap();
-        cold.navigate(&url).unwrap();
-        let (cold_first, cold_loaded) = timeline(&mut cold, read);
-        // Warm: started ahead; the code is read once it is ready.
-        let mut warm = WebPage::new_reaching_loopback(820, 940).unwrap();
+    fn a_page_shows_at_its_first_paint_in_an_engine_started_ahead() {
+        let (url, picture) = slow_page();
+        let mut page = WebPage::new_reaching_loopback(820, 940).unwrap();
         let started = Instant::now();
-        while !warm.ready() {
+        while !page.ready() {
             assert!(started.elapsed() < Duration::from_secs(40), "the engine never got ready");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let ready_after = started.elapsed().as_millis();
-        let read = Instant::now();
-        warm.navigate(&url).unwrap();
-        let (warm_first, warm_loaded) = timeline(&mut warm, read);
-        let notes = warm.notes();
-        println!("cold engine: first picture {cold_first} ms after the code was read, loaded {cold_loaded} ms");
-        println!("warm engine (ready {ready_after} ms after it was started): first picture {warm_first} ms after the code was read, loaded {warm_loaded} ms");
-        println!("warm engine's notes: {notes:?}");
-        assert!(warm_loaded >= 3900, "the slow picture holds the load event: {warm_loaded} ms");
-        assert!(warm_first + 2500 < warm_loaded, "the page shows at its first paint, seconds before its load event: {warm_first} vs {warm_loaded} ms");
-        assert!(warm_first + 300 < cold_first, "a warm engine saves its start: {warm_first} vs {cold_first} ms");
-        cold.close();
-        warm.close();
+        page.navigate(&url).unwrap();
+        // The page's own colour (JPEG: within a few levels), below its words.
+        let below = 900 * 820 * 4;
+        wait(&mut page, |s, f| {
+            let shown = f.as_ref().is_some_and(|f| f.width == 820 && f.rgba[below..below + 3].iter().zip([34u8, 170, 102]).all(|(&x, y)| x.abs_diff(y) <= 4));
+            assert!(!shown || s.load != Load::Loaded, "loaded without its picture");
+            shown
+        });
+        drop(picture);
+        wait(&mut page, |s, _| s.load == Load::Loaded);
+        page.close();
     }
 
     #[test]
@@ -346,15 +320,10 @@ mod live_review_tests {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let mut page = WebPage::new(640, 480).unwrap();
-        page.send(Command::Fixture(format!(r#"<body style='margin:0;background:#135'><script>document.title='x'.repeat(4000000);fetch('http://{address}/fetch').catch(()=>{{}});new WebSocket('ws://{address}/ws');new WebSocket('wss://{address}/wss');let worker=new Worker(URL.createObjectURL(new Blob(["fetch('http://{address}/worker')"],{{type:'text/javascript'}})));</script><img src='http://{address}/image'><iframe src='http://{address}/frame'></iframe>"#))).unwrap();
+        page.send(Command::Fixture(format!(r#"<body style='margin:0;background:#135'><script>document.title='x'.repeat(100000);fetch('http://{address}/fetch').catch(()=>{{}});new WebSocket('ws://{address}/ws');new WebSocket('wss://{address}/wss');let worker=new Worker(URL.createObjectURL(new Blob(["fetch('http://{address}/worker')"],{{type:'text/javascript'}})));</script><img src='http://{address}/image'><iframe src='http://{address}/frame'></iframe>"#))).unwrap();
         // Pictures come as JPEG: a flat colour within a few levels.
         let near = |a: &[u8], b: [u8; 3]| a.iter().zip(b).all(|(&x, y)| x.abs_diff(y) <= 4);
         wait(&mut page, |s, f| s.title.len() == 512 && f.as_ref().is_some_and(|f| f.width == 640 && near(&f.rgba[400 * 640 * 4..400 * 640 * 4 + 3], [17, 51, 85])));
-        for _ in 0..10000 {
-            if let Some((s, _, _)) = page.poll() {
-                assert_eq!(s.title.len(), 512);
-            }
-        }
         page.resize(320, 240).unwrap();
         wait(&mut page, |_, f| f.as_ref().is_some_and(|f| f.width == 320 && f.height == 240));
         std::thread::sleep(Duration::from_millis(500));

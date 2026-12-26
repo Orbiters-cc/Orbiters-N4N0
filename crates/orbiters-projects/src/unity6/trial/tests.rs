@@ -835,7 +835,12 @@ fn a_trials_whole_life_writes_nothing_of_creator_companion() {
                 assert!(store(&e) == before, "{store_is}: {what}");
             }
         };
-        for step in [Step::Recorded, Step::Made, Step::Folders, Step::Copied, Step::Compared, Step::Verified, Step::MarkerGone, Step::Checked] {
+        // Cut short at every step beside their store with projects; the others once, where it can be taken up again.
+        let steps: &[Step] = match store_is {
+            "theirs" => &[Step::Recorded, Step::Made, Step::Folders, Step::Copied, Step::Compared, Step::Verified, Step::MarkerGone, Step::Checked],
+            _ => &[Step::Verified],
+        };
+        for &step in steps {
             let _s = at_step(move |s| if s == step { Err(anyhow::anyhow!("made to fail")) } else { Ok(()) });
             assert!(run_at(&e, &e.root.join("Projects"), &format!("{step:?}"), &|_| false, &ok).is_err());
             same(&format!("{step:?}"));

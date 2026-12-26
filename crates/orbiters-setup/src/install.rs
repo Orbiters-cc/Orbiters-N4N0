@@ -23,6 +23,8 @@ pub(crate) const STAGING: &str = ".setup-new";
 pub(crate) const BACKUP: &str = ".setup-old";
 /// How long the app gets to quit before the window offers to close it (it finishes saving a recording first).
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How much longer an automatic update waits for the app to quit by itself.
+const SILENT_PATIENCE: Duration = Duration::from_secs(120);
 /// Space kept free beyond the files themselves.
 const MARGIN: u64 = 64 << 20;
 
@@ -171,6 +173,11 @@ pub(crate) fn own_programs<'a>(dir: &Path, files: impl Iterator<Item = &'a str>)
 /// [`PATIENCE`] the window offers to close what is left; `silent` (an automatic update, nobody to ask) closes nothing:
 /// the update waits for another time.
 pub(crate) fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool) -> anyhow::Result<()> {
+    close_app_within(dir, programs, progress, silent, PATIENCE, SILENT_PATIENCE)
+}
+
+/// [`close_app`], waiting this long, and `longer` after it when `silent`.
+fn close_app_within(dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool, patience: Duration, longer: Duration) -> anyhow::Result<()> {
     if system::processes_of(programs).is_empty() {
         return Ok(());
     }
@@ -179,11 +186,11 @@ pub(crate) fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, s
         system::ask_app_to_quit();
     }
     let stop = || progress.forced() || progress.cancelled();
-    if !system::wait_for_programs(programs, PATIENCE, stop) {
+    if !system::wait_for_programs(programs, patience, stop) {
         if silent {
             // Nobody to ask and nothing closed by force: the app may be saving a recording. It gets longer, then the
             // update waits for another time (`main.rs` schedules it at the next sign-in).
-            system::wait_for_programs(programs, silent_patience(), || false);
+            system::wait_for_programs(programs, longer, || false);
         } else {
             progress.stuck(true);
             while !system::wait_for_programs(programs, Duration::from_secs(1), stop) && !stop() {}
@@ -196,15 +203,6 @@ pub(crate) fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, s
         return Err(StillRunning(dir.to_path_buf()).into());
     }
     Ok(())
-}
-
-/// How much longer an automatic update waits for the app to quit by itself.
-fn silent_patience() -> Duration {
-    if cfg!(test) {
-        Duration::from_secs(1)
-    } else {
-        Duration::from_secs(120)
-    }
 }
 
 /// The install's programs did not quit: nothing was changed, the update can be tried again.
@@ -1400,7 +1398,8 @@ pub(crate) mod tests {
         let own = dir.join("orbiters-capture.exe");
         std::fs::copy(&ping, &own).unwrap();
         let mut mine = std::process::Command::new(&own).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        assert!(close_app(&dir, &programs, &Progress::default(), true).is_err());
+        let short = Duration::from_millis(200);
+        assert!(close_app_within(&dir, &programs, &Progress::default(), true, short, short).is_err());
         assert!(mine.try_wait().unwrap().is_none(), "not closed by an automatic update");
         let _ = mine.kill();
         let _ = other.kill();

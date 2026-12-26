@@ -161,7 +161,8 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
 | Blob throughput | **≈ 200 MB/s** (200 MB with a drop at 60 MB, resumed, verified) | soak, release, loopback, upload budget lifted (40 MB/s by default) |
 
 On a LAN the first answer is the network's round trips (one for the QUIC handshake, one for the request) plus the
-mailbox read when the address is not yet known; not measured here (no second computer).
+mailbox read when the address is not yet known; not measured here (no second computer). The soak's numbers come from a longer
+form of that test (5 000 requests and a 200 MB blob, timed); the one kept checks the same without timings.
 
 ## What a relay or a third party can observe, by mode
 

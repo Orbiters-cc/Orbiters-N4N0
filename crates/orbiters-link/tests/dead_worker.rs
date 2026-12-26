@@ -25,10 +25,10 @@ static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `own_end`: whether what waits may have ended before the look (its thread met the closed queue itself).
 fn ends_what_waits(link: &Arc<Background>, own_end: bool) {
     let waiting = link.clone();
-    let waits = std::thread::spawn(move || waiting.try_block_on(|_| async { tokio::time::timeout(Duration::from_secs(1), std::future::pending::<()>()).await }));
-    std::thread::sleep(Duration::from_millis(2500));
+    let waits = std::thread::spawn(move || waiting.try_block_on(|_| async { tokio::time::timeout(Duration::from_millis(200), std::future::pending::<()>()).await }));
+    std::thread::sleep(Duration::from_millis(600));
     assert!(own_end || !waits.is_finished(), "its own timeout does not end it: that is the fault");
-    assert!(!link.alive(Duration::from_secs(1)) && link.died());
+    assert!(!link.alive(Duration::from_millis(300)) && link.died());
     assert!(matches!(waits.join().unwrap(), Err(LinkError::Stopped)));
     assert!(matches!(link.try_block_on(|l| async { l.id() }), Err(LinkError::Stopped)));
 }
@@ -39,11 +39,15 @@ fn a_worker_that_is_gone_is_found_and_nothing_waits_on_it() {
     let dir = tempfile::tempdir().unwrap();
     let link = alone(dir.path(), 1);
     assert!(link.alive(Duration::from_secs(5)) && !link.died());
-    link.spawn(async {
+    // Its only worker is held for good before anything waits on it.
+    let (held, holding) = std::sync::mpsc::channel();
+    link.spawn(async move {
+        held.send(()).unwrap();
         loop {
             std::thread::park();
         }
     });
+    holding.recv_timeout(Duration::from_secs(20)).unwrap();
     ends_what_waits(&link, false);
     let began = Instant::now();
     drop(link);

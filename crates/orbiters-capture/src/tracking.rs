@@ -443,6 +443,15 @@ mod tests {
         }
     }
 
+    /// Waits for what the recorder says of itself.
+    fn until(rec: &TrackingRecorder, what: &str, done: impl Fn(&TrackingRecorder) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(rec) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {:?}", rec.counts());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn records_devices_and_catches_a_t_pose() {
         let dir = std::env::temp_dir().join(format!("orbiters-tracking-{}", std::process::id()));
@@ -451,19 +460,24 @@ mod tests {
         // 100 Hz sampling with a stand-in whose clock advances 30 ms a sample: 3 s of motion in ~1 s.
         let mut once = Some(Box::new(StandIn { t: 0.0, step: 0.03 }) as Box<dyn PoseSource>);
         let rec = TrackingRecorder::start(Box::new(move || once.take()), &dir, orbiters_core::clock::now_ns(), 100.0).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        until(&rec, "no device", |r| r.found().0.len() == 3);
         assert!(rec.counts().connected);
         // While recording, tracking.json already names every device (a session that never finishes keeps them).
         let early: Devices = serde_json::from_slice(&std::fs::read(dir.join("tracking.json")).unwrap()).unwrap();
         assert_eq!(early.devices.len(), 3);
-        std::thread::sleep(Duration::from_millis(1200));
+        // To 2.85 s of the motion, past the T-pose: held on after it was caught, it is not caught again.
+        until(&rec, "no T-pose, or no samples", |r| r.counts().calibrations > 0 && r.counts().samples >= 3 * 95);
         let (devices, caught) = rec.found();
         assert_eq!((devices.len(), caught.len()), (3, 1));
         let result = rec.finish().unwrap();
         assert_eq!(result.devices.len(), 3, "base station left out");
         let samples = tracking::read(&std::fs::read(dir.join("tracking.bin")).unwrap()).unwrap();
         assert_eq!(samples.len() as u64, result.samples);
-        assert!(samples.len() >= 3 * 80, "{} samples", samples.len());
+        // Near the 100 Hz asked for; the middle gap, which a stall of the computer does not change.
+        let times: Vec<u64> = samples.iter().filter(|s| s.device == 0).map(|s| s.time_ns).collect();
+        let mut gaps: Vec<u64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_unstable();
+        assert!(gaps[gaps.len() / 2] < 16_000_000, "{} ns between samples", gaps[gaps.len() / 2]);
         assert!(samples.iter().all(|s| s.device <= 2 && s.pose_valid()), "devices are numbered 0..3, base station skipped");
         // Unity conventions: the headset at 1.62 m, OpenVR -Z forward becomes +Z.
         let head = samples.iter().find(|s| s.device == 0).unwrap();
@@ -516,7 +530,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut once = Some(Box::new(LateRoles { inner: StandIn { t: 0.0, step: 0.03 }, samples: 0, changed: false }) as Box<dyn PoseSource>);
         let rec = TrackingRecorder::start(Box::new(move || once.take()), &dir, orbiters_core::clock::now_ns(), 100.0).unwrap();
-        std::thread::sleep(Duration::from_millis(1300));
+        until(&rec, "no T-pose", |r| r.counts().calibrations > 0);
         let result = rec.finish().unwrap();
         assert_eq!(result.devices.iter().map(|d| d.role.as_str()).collect::<Vec<_>>(), ["head", "left_hand", "right_hand"]);
         // The T-pose came after the hands were named: caught.

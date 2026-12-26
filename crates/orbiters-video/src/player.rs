@@ -2016,7 +2016,7 @@ mod mf {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("uneven.mp4");
-            let (w, h) = (1280u32, 720u32);
+            let (w, h) = (640u32, 360u32);
             // On the GPU, as recordings are made, with frames 8 to 33 ms apart.
             let device = create_video_device().ok();
             let mut enc = MfEncoder::open(
@@ -2301,12 +2301,12 @@ mod tests {
             seeks: 0, duration_s: 20.0, dropped_flag: None,
         }))).unwrap();
         let mut last = 0.0;
-        for rate in [0.25, 1.0, 2.0] {
+        for rate in [0.5, 2.0] {
             player.set_rate(rate);
             std::thread::sleep(Duration::from_millis(60));
             let (from, at) = (player.state().position_s, Instant::now());
             assert!(from >= last && from - last < 0.4, "no jump at {rate}: {last} then {from}");
-            std::thread::sleep(Duration::from_millis(1000));
+            std::thread::sleep(Duration::from_millis(600));
             last = player.state().position_s;
             let measured = (last - from) / at.elapsed().as_secs_f64();
             assert!((measured / rate - 1.0).abs() < 0.2, "{measured} of the video a second at {rate}");

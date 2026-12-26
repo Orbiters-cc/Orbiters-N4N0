@@ -2135,6 +2135,13 @@ mod tests {
         /// A clip with frames at `pts` (100 ns; each lasting until the next, the last `last_dur`) and bursts on the
         /// frames `bursts`.
         fn make_clip(path: &Path, w: u32, h: u32, fps: u32, pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>) -> Clip {
+            let (enc, clip) = write_clip(path, w, h, fps, pts, last_dur, bursts);
+            enc.finalize().unwrap();
+            clip
+        }
+
+        /// The same, its file still to be ended.
+        fn write_clip(path: &Path, w: u32, h: u32, fps: u32, pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>) -> (MfEncoder, Clip) {
             let end = pts.last().unwrap() + last_dur;
             let total = (end as i128 * 48_000 / 10_000_000) as usize;
             let mut pcm = vec![0i16; total * 2];
@@ -2171,8 +2178,7 @@ mod tests {
                 write_audio_until(&mut enc, t, &mut chunk);
             }
             write_audio_until(&mut enc, i64::MAX, &mut chunk);
-            enc.finalize().unwrap();
-            Clip { path: path.to_path_buf(), pts, end, bursts }
+            (enc, Clip { path: path.to_path_buf(), pts, end, bursts })
         }
 
         /// Every decoded frame: (pts 100 ns, number) through Media Foundation's own reader.
@@ -2495,7 +2501,7 @@ mod tests {
             eprintln!("empty file: close took {:?}", t.elapsed());
             assert!(t.elapsed() < Duration::from_millis(500), "closing took {:?}", t.elapsed());
 
-            let clip = make_clip(&dir.join("whole.mp4"), 640, 360, 30, (0..150).map(|i| i * 333_333).collect(), 333_333, vec![]);
+            let clip = make_clip(&dir.join("whole.mp4"), 640, 360, 30, (0..90).map(|i| i * 333_333).collect(), 333_333, vec![]);
             let bytes = std::fs::read(&clip.path).unwrap();
             for cut in [bytes.len() / 2, bytes.len() * 9 / 10, 4096] {
                 let short = dir.join(format!("cut-{cut}.mp4"));
@@ -2653,8 +2659,8 @@ mod tests {
 
         /// Item 6 + Item 8: Non-keyframe Smart-Trim re-encodes only the leading partial GOP and stream-copies the
         /// rest losslessly, producing a strict progressive faststart MP4 (`moof == 0`, `mvex == false`, `moov` before
-        /// `mdat`, valid `avc1` + `mp4a`, accurate durations, non-black first frame, exact A/V sync) and finishes
-        /// significantly faster than full re-encoding. Also verifies finalized recordings produce faststart MP4s.
+        /// `mdat`, valid `avc1` + `mp4a`, accurate durations, non-black first frame, exact A/V sync).
+        /// Also verifies finalized recordings produce faststart MP4s.
         #[test]
         fn smart_trim_and_finalized_recording_produce_strict_faststart_progressive_mp4() {
             let dir = std::env::temp_dir().join(format!("orbiters-edit-smart-{}", std::process::id()));
@@ -2663,62 +2669,9 @@ mod tests {
 
             // 1. Create a 6-second 640x360 @ 30fps multi-GOP recording and finalize it cleanly via `finish_recording`.
             let pts: Vec<i64> = (0..180).map(|i| i * 10_000_000 / 30).collect();
-            let rec_path = dir.join("rec.mp4");
-            let clip = {
-                let last_dur = 333_333i64;
-                let bursts = vec![45usize, 95, 145];
-                let end = pts.last().unwrap() + last_dur;
-                let total = (end as i128 * 48_000 / 10_000_000) as usize;
-                let mut pcm = vec![0i16; total * 2];
-                for &f in &bursts {
-                    let at = (pts[f] as i128 * 48_000 / 10_000_000) as usize;
-                    for k in 0..960usize {
-                        let v = ((k as f32 / 48.0 * std::f32::consts::TAU).sin() * 20_000.0) as i16;
-                        if at + k < total {
-                            pcm[(at + k) * 2] = v;
-                            pcm[(at + k) * 2 + 1] = v;
-                        }
-                    }
-                }
-                let d3d = crate::encoder::create_video_device().ok();
-                let mut enc = MfEncoder::open(
-                    EncoderConfig {
-                        path: rec_path.clone(),
-                        out_width: 640,
-                        out_height: 360,
-                        fps: 30,
-                        bitrate_bps: 4_000_000,
-                        with_audio: true,
-                        fragmented: true,
-                    },
-                    d3d,
-                )
-                .unwrap();
-                let crop = CropRect { x: 0, y: 0, width: 640, height: 360 };
-                let mut chunk = 0usize;
-                let chunks = total.div_ceil(960);
-                for (i, &t) in pts.iter().enumerate() {
-                    let dur = pts.get(i + 1).map_or(last_dur, |n| n - t);
-                    enc.write_rgba_frame(&frame_pixels(640, 360, i as u32), 640, 360, 640 * 4, true, crop, t, dur).unwrap();
-                    while chunk < chunks && (chunk as i64) * 200_000 <= t {
-                        let a = chunk * 960;
-                        let b = (a + 960).min(total);
-                        let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
-                        enc.write_audio_pcm(&bytes, (chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
-                        chunk += 1;
-                    }
-                }
-                while chunk < chunks {
-                    let a = chunk * 960;
-                    let b = (a + 960).min(total);
-                    let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
-                    enc.write_audio_pcm(&bytes, (chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
-                    chunk += 1;
-                }
-                let stats = enc.finish_recording().expect("finish_recording");
-                assert!(!stats.fragmented, "finalized recording must be de-fragmented");
-                Clip { path: rec_path, pts, end, bursts }
-            };
+            let (enc, clip) = write_clip(&dir.join("rec.mp4"), 640, 360, 30, pts, 333_333, vec![45, 95, 145]);
+            let stats = enc.finish_recording().expect("finish_recording");
+            assert!(!stats.fragmented, "finalized recording must be de-fragmented");
             let rec_cmp = crate::mp4_edit::inspect_compliance(&clip.path).expect("inspect finalized recording");
             assert!(rec_cmp.is_progressive_faststart(), "finalized recording must be progressive faststart: {rec_cmp:?}");
             assert!(rec_cmp.has_audio_mp4a, "finalized recording keeps AAC track");
@@ -2730,14 +2683,8 @@ mod tests {
             let mid = (10usize..40).find(|f| !keys.iter().any(|&k| near(k, clip.pts[*f]))).expect("non-keyframe");
             let end_f = 165usize;
 
-            let t0 = std::time::Instant::now();
             let smart = export(&clip.path, clip.pts[mid], clip.pts[end_f], FramingGuide::None, true);
-            let smart_ms = t0.elapsed().as_millis();
-
-            let t1 = std::time::Instant::now();
             let full = export(&clip.path, clip.pts[mid], clip.pts[mid + 20], FramingGuide::Ratio1x1, false);
-            let full_ms = t1.elapsed().as_millis();
-            eprintln!("6s 360p mid-GOP Smart-Trim={smart_ms}ms (smart_trimmed={}) | 0.7s 1:1 crop re-encode={full_ms}ms", smart.smart_trimmed);
 
             assert!(smart.smart_trimmed || smart.stream_copied, "mid-GOP multi-GOP trim must use Smart-Trim");
             check_trim(&clip, &smart.path, mid, end_f, "smart mid-GOP");

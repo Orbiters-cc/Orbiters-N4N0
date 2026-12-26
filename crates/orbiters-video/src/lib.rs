@@ -930,23 +930,20 @@ mod tests {
             assert_eq!((first.width, first.height), (w, h));
             assert_eq!(first.rgba.len(), (w * h * 4) as usize);
 
-            // Step forward one frame.
+            let until = |what: &str, done: &dyn Fn() -> bool| {
+                let asked = std::time::Instant::now();
+                while !done() {
+                    assert!(asked.elapsed() < Duration::from_secs(20), "{what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
             player.step_frame(1);
-            std::thread::sleep(Duration::from_millis(120));
-            let after_step = player.current_frame().unwrap();
-            assert!(after_step.serial > first.serial, "step_frame advances serial");
-
-            // Seek to 1.0 s.
+            until("step_frame advances serial", &|| player.current_frame().is_some_and(|f| f.serial > first.serial));
             player.seek(1.0);
-            std::thread::sleep(Duration::from_millis(180));
-            let after_seek = player.state();
-            assert!(after_seek.position_s >= 0.75, "seek moved position to {:.2}s", after_seek.position_s);
-
-            // Play briefly and verify audio flows to sink.
+            until("seek moves the position", &|| player.state().position_s >= 0.75);
             player.play();
-            std::thread::sleep(Duration::from_millis(260));
+            until("audio frames must be delivered to AudioSink", &|| sink.0.load(Ordering::Relaxed) > 0);
             player.pause();
-            assert!(sink.0.load(Ordering::Relaxed) > 0, "audio frames must be delivered to AudioSink");
             assert!(repaints.load(Ordering::Relaxed) > 0);
         }
 

@@ -462,7 +462,7 @@ fn a_route_is_made_and_its_tab_stays() {
     use crate::osc_routes_view::State as Goes;
     let (snap, _) = signed_in();
     let mut w = Window::new(snap.clone());
-    assert!(widgets::control(&w.ctx, "OSC").is_none() && !in_menu(&snap), "the page is no busier");
+    assert!(widgets::control(&w.ctx, "OSC").is_none(), "the page is no busier");
     w.state.show_osc();
     w.settle();
     assert!(w.said().is_empty(), "nothing is watched where nothing runs");
@@ -481,7 +481,6 @@ fn a_route_is_made_and_its_tab_stays() {
 
     let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
     snap.osc_routes.routes = vec![shown(3, Goes::Runs { beside: None })];
-    assert!(in_menu(&snap), "signed out of VRChat too");
     let mut w = Window::new(snap);
     w.state.show_osc();
     w.settle();

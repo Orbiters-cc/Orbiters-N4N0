@@ -26,7 +26,7 @@ pub(crate) fn is_tag(tag: &str) -> bool {
 }
 
 /// A favourite's id: `fvrt_` and a plain id, never a path.
-fn is_favorite_id(id: &str) -> bool {
+pub(crate) fn is_favorite_id(id: &str) -> bool {
     id.strip_prefix("fvrt_").is_some_and(|rest| !rest.is_empty() && rest.len() <= 64 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 

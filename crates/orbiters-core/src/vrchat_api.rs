@@ -1151,6 +1151,10 @@ trait Transport: Send + Sync {
     fn through(&self) -> bool {
         false
     }
+    /// [`Client::acts_there`].
+    fn acts(&self) -> Result<bool> {
+        Err(Error::NotThrough)
+    }
     /// The friends' list the other computer has ([`Client::home`]).
     fn home(&self) -> Result<Vec<u8>> {
         Err(Error::NotThrough)

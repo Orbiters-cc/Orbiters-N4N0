@@ -92,16 +92,19 @@ struct AtHome {
 }
 
 /// [`read_signed_in`] through another of the member's computers: what that one has already, no request to VRChat at all.
-fn read_through(client: &ClientLock, user: &str) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+/// `acts`: that one does what is pressed here.
+fn read_through(client: &ClientLock, user: &str, acts: bool) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
     let bytes = client.detached("launcher_home", |_| Ok(()), Client::home)?;
     let AtHome { mut list, favourites, worn } = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
     if !matches!(&list.source, Source::SignedIn { user_id, .. } if user_id == user) {
         return Err(Error::InvalidResponse);
     }
     list.boop_emojis = emojis::offered(Some(user));
-    // What reaches a person is sent on that computer, not from here ([`LauncherState::elsewhere`]).
-    (list.possible.invites, list.possible.request_invite, list.possible.boop) = (false, false, false);
-    list.elsewhere = true;
+    // What reaches a person is sent on that computer, when it only reads for this one ([`LauncherState::elsewhere`]).
+    if !acts {
+        (list.possible.invites, list.possible.request_invite, list.possible.boop) = (false, false, false);
+    }
+    list.elsewhere = !acts;
     Ok((list, favourites, worn))
 }
 
@@ -717,7 +720,8 @@ impl Controller {
 
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
         let through = client.locked().goes_through();
-        let read = if through { read_through(client, &by.user) } else { read_signed_in(client) };
+        let acts = self.view().vrchat_login.through.as_ref().is_some_and(|t| t.acts);
+        let read = if through { read_through(client, &by.user, acts) } else { read_signed_in(client) };
         // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
         // next look starts again.
         if !self.launcher_client().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {

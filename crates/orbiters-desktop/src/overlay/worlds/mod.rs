@@ -1567,7 +1567,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.scope = Some(scope);
         self.vrchat = snap.vrchat_login.allowed && snap.vrchat_login.user.is_some();
-        self.vrchat_through = snap.vrchat_login.through.is_some();
+        self.vrchat_through = snap.vrchat_login.through.as_ref().is_some_and(|t| !t.acts);
         // r21: a saved session being restored: its lists say so instead of offering the sign-in.
         self.vrchat_connecting = snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::Connecting;
         self.account_unreadable = snap.account.unreadable;

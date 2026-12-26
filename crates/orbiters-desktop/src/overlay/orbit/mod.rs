@@ -2283,7 +2283,7 @@ fn page_target(title: &str) -> Option<Target> {
 
 fn visit_star(snap: &Snapshot, world: &str) -> panels::VisitStar {
     use crate::controller::world_favorites::Star;
-    let Some(user) = snap.vrchat_login.own_user().map(|u| u.id.as_str()) else { return panels::VisitStar::None };
+    let Some(user) = snap.vrchat_login.changing_user().map(|u| u.id.as_str()) else { return panels::VisitStar::None };
     let favorites = &snap.world_favorites;
     match favorites.star(Some(user), world) {
         Star::On { name, .. } => panels::VisitStar::On(name),

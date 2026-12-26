@@ -3129,7 +3129,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             _ => {
                 login.verified_for.as_mut().unwrap().user = Some(me.id.clone());
                 login.user = Some(me);
-                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through" });
+                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through", acts: true });
             }
         }
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });

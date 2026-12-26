@@ -363,7 +363,7 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static str {
         match self {
             MessageKind::Invite => "message",
             MessageKind::Request => "request",

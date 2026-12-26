@@ -17,7 +17,7 @@ use crate::controller::vrchat_login::{Picture, Through, ThroughOffer};
 use crate::controller::vrchat_scope::Stamp;
 use orbiters_core::vrchat_api::through::carry::{frame, Carried, Carrier, Photo, Said, Why};
 use orbiters_core::vrchat_api::through::desk::Room;
-use orbiters_core::vrchat_api::through::{Outcome as Done, Rule};
+use orbiters_core::vrchat_api::through::{deed::Made, Outcome as Done};
 use orbiters_core::vrchat_api::{Client, ClientLock, Error, Gate, User};
 use crate::device_link::{hex, unhex};
 use orbiters_link::{FetchReason, LinkError, Size};
@@ -133,11 +133,6 @@ impl Room for AtDesk {
         }
     }
 
-    /// This computer reads for the others; what a person presses there is not done here yet.
-    fn acts(&self) -> bool {
-        false
-    }
-
     fn signed_out(&self, me: &str) -> bool {
         self.share.upgrade().and_then(|s| s.ctl()).is_some_and(|ctl| signed_out(&ctl, Some(me)))
     }
@@ -154,17 +149,17 @@ impl Room for AtDesk {
         self.share.upgrade()?.ctl()?.launcher_home(me)
     }
 
-    fn did(&self, rule: &'static Rule, outcome: &Done) {
+    fn did(&self, made: &Made, outcome: &Done) {
         let how = match outcome {
             Done::Done { .. } => "done", // i18n: not shown (the log)
             _ => "its outcome not known", // i18n: not shown (the log)
         };
-        orbiters_core::log_info!("VRChat: {method} of the kind {family} for another of your devices: {how}", method = Word(rule.method), family = Word(rule.family), how = Word(how)); // i18n: not shown (the log)
+        orbiters_core::log_info!("VRChat: something of the kind {family} for another of your devices: {how}", family = Word(made.family), how = Word(how)); // i18n: not shown (the log)
         let Some(share) = self.share.upgrade() else { return };
         {
             let mut deeds = share.deeds.locked();
             let deeds = deeds.entry(self.device).or_default();
-            deeds.insert(0, crate::devices::ThroughDeed { at: orbiters_core::diagnostics::now_ms() / 1000, family: rule.family.into(), sure: matches!(outcome, Done::Done { .. }) });
+            deeds.insert(0, crate::devices::ThroughDeed { at: orbiters_core::diagnostics::now_ms() / 1000, family: made.family.into(), sure: matches!(outcome, Done::Done { .. }) });
             deeds.truncate(DEEDS);
         }
         (share.wake)();
@@ -467,6 +462,7 @@ impl Share {
             match (direct, next) {
                 (true, _) => {
                     if !live {
+                        self.asks_whether_it_acts(&ctl, device);
                         ctl.vrchat_through_says(device, true);
                         ctl.rests.wake("launcher");
                         self.portrait(&ctl, device);
@@ -527,7 +523,7 @@ impl Share {
         };
         let gate = Arc::new(Gate::for_owner(GRANTED, Some(stamp.owner.member.clone())));
         let client = Client::through(gate.clone(), kept.user.clone(), Arc::new(Over { ctl: self.ctl.clone(), device, lent: Mutex::default() }));
-        let shown = Through { device: kept.device, name: self.name_of(&device), live: false };
+        let shown = Through { device: kept.device, name: self.name_of(&device), live: false, acts: false };
         let held = Held { shown, user: kept.user, picture: login.picture.clone(), client: Arc::new(ClientLock::new(client)), gate };
         let started = self.on().is_some() && ctl.vrchat_through_starts(stamp, held);
         if started {
@@ -543,6 +539,18 @@ impl Share {
         if let Some(picture) = client.detached("through_portrait", |_| Ok(()), |c| c.image(&url)).ok().and_then(crate::controller::vrchat_login::picture) {
             ctl.vrchat_through_shows(device, picture);
         }
+    }
+
+    /// Reached (again), maybe with another version of N4N0: whether it does what is pressed here.
+    fn asks_whether_it_acts(&self, ctl: &Shared, device: &str) {
+        let Some(client) = ctl.vrchat_login.locked().through.as_ref().filter(|h| h.shown.device == device).map(|h| h.client.clone()) else { return };
+        let Ok(acts) = client.detached("through_acts", |_| Ok(()), Client::acts_there) else { return };
+        let Some(stamp) = ctl.vrchat_now() else { return };
+        ctl.publish_login(&stamp, |_, rt| {
+            if let Some(held) = rt.through.as_mut().filter(|h| h.shown.device == device) {
+                held.shown.acts = acts;
+            }
+        });
     }
 
     /// From now on VRChat through `device`, once it answered who is signed in there.
@@ -563,8 +571,10 @@ impl Share {
                 return self.missed_one();
             }
         };
+        // One that does not say is taken for one that only reads: what cannot be done says so before the press.
+        let acts = client.acts_there().unwrap_or(false);
         let client = Arc::new(ClientLock::new(client));
-        let shown = Through { device: device.to_string(), name: self.name_of(&device), live: true };
+        let shown = Through { device: device.to_string(), name: self.name_of(&device), live: true, acts };
         let held = Held { shown, user: there, picture: ctl.vrchat_through_picture(user), client, gate };
         if self.on().is_none() || !ctl.vrchat_through_starts(stamp, held) {
             return;

@@ -6,6 +6,7 @@
 
 use super::carry::{frame, Message, Photo, Said, Want, Why, PART, VERSION};
 use super::wall::{carries_a_session, is_picture, Served};
+use super::deed::{Deed, Made};
 use super::{Asked, Ledger, Outcome, Rule, Turn};
 use crate::locks::*;
 use crate::vrchat_api::{Client, ClientLock, Error, Form, Result, BASE};
@@ -31,8 +32,6 @@ pub trait Room: Send + Sync {
     /// Why the asking computer is not answered (one of this member's, sharing on, and known to be so now: none). Asked before
     /// and after everything.
     fn refuses(&self) -> Option<Why>;
-    /// Whether this computer does what a person presses on another one; if not, it reads for them and no more.
-    fn acts(&self) -> bool;
     /// Whether nobody is signed in here as `me` for certain: not a sign-in on its way back, or being renewed.
     fn signed_out(&self, me: &str) -> bool;
     /// The bytes of a picture that computer lends.
@@ -42,7 +41,7 @@ pub trait Room: Send + Sync {
     /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
     fn home(&self, me: &str) -> Option<Vec<u8>>;
     /// An action was done for it, or may have been.
-    fn did(&self, rule: &'static Rule, outcome: &Outcome);
+    fn did(&self, made: &Made, outcome: &Outcome);
 }
 
 type Answer = std::result::Result<(u16, Arc<Vec<u8>>), Why>;
@@ -78,12 +77,13 @@ pub struct Desk {
     ledger: Mutex<Ledger>,
     reads: Mutex<HashMap<String, Arc<Read>>>,
     held: Mutex<HashMap<String, Held>>,
-    acting: Mutex<usize>,
+    /// Whom each action under way is done for.
+    acting: Mutex<Vec<String>>,
 }
 
 impl Desk {
     pub fn new(ledger: Ledger) -> Arc<Desk> {
-        Arc::new(Desk { ledger: Mutex::new(ledger), reads: Mutex::default(), held: Mutex::default(), acting: Mutex::new(0) })
+        Arc::new(Desk { ledger: Mutex::new(ledger), reads: Mutex::default(), held: Mutex::default(), acting: Mutex::default() })
     }
 
     /// Everything of a computer that was removed.
@@ -154,7 +154,7 @@ impl Desk {
             return (me, not(why));
         }
         let out = match want {
-            Want::Became { .. } if !room.acts() => not(Why::NotAllowed),
+            Want::Acts => Out::Answer(200, Arc::new(b"true".to_vec())),
             // An action's outcome is said whoever is signed in by now: it was done, or not.
             Want::Became { id } => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
             Want::More { token, from } => match own(client, &me) {
@@ -176,17 +176,24 @@ impl Desk {
                     None => self.read(device, format!("picture {}", served.url), client, &me, move |c| c.behind(|c| c.picture_for(served)).map(|bytes| (200, bytes))), // i18n: not shown (a key)
                 },
             },
-            Want::Do { asked, photo, fresh } => match (own(client, &me), asked.rule(&me)) {
+            Want::Do { asked, fresh } => match (own(client, &me), asked.rule(&me)) {
                 (Err(why), _) => not(why),
-                (_, Err(no)) => not(no.into()),
-                (_, Ok(rule)) if !rule.changes() => {
-                    let path = asked.path.clone();
+                (_, None) => not(Why::NotAllowed),
+                (_, Some(rule)) => {
+                    let Asked { path, .. } = asked;
                     // Never joined to one that may be answered from what is kept.
-                    let key = if fresh { format!("fresh {}", asked.path) } else { asked.path }; // i18n: not shown (a key)
+                    let key = if fresh { format!("fresh {path}") } else { path.clone() }; // i18n: not shown (a key)
                     self.read(device, key, client, &me, move |c| c.behind(|c| c.read_for(rule, &path, fresh)))
                 }
-                (_, Ok(_)) if !room.acts() => not(Why::NotAllowed),
-                (_, Ok(rule)) => self.act(device, rule, asked, photo, &me, client, room),
+            },
+            // `me` is the account signed in here by now, and the request this computer's own making.
+            Want::Act { id, deed, photo } => match (own(client, &me), deed.made(&me, photo.is_some())) {
+                (Err(why), _) => not(why),
+                (_, None) => not(Why::NotAllowed),
+                (_, Some(made)) => {
+                    let digest = deed.digest(&me, photo.as_ref().map(|p| p.hash.as_str()));
+                    self.act(device, id, digest, made, photo, &me, client, room)
+                }
             },
         };
         (me, out)
@@ -273,11 +280,11 @@ impl Desk {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn act(self: &Arc<Self>, device: &str, rule: &'static Rule, asked: Asked, photo: Option<Photo>, me: &str, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Out {
+    fn act(self: &Arc<Self>, device: &str, id: String, digest: String, made: Made, photo: Option<Photo>, me: &str, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Out {
         // Its picture before it is written down as begun: without it nothing was.
-        let png = match (rule.photo(), photo) {
-            (false, None) => None,
-            (true, Some(photo)) if photo.size <= PHOTO_MOST => match room.fetch(&photo).filter(|png| png.len() as u64 == photo.size && png.starts_with(crate::vrchat_api::social::PNG_SIGNATURE)) {
+        let png = match photo {
+            None => None,
+            Some(photo) if photo.size <= PHOTO_MOST => match room.fetch(&photo).filter(|png| png.len() as u64 == photo.size && png.starts_with(crate::vrchat_api::social::PNG_SIGNATURE)) {
                 Some(png) => Some(png),
                 None => return not(Why::Photo),
             },
@@ -285,19 +292,22 @@ impl Desk {
         };
         {
             let mut acting = self.acting.locked();
-            if *acting >= UNDER_WAY {
+            if acting.len() >= UNDER_WAY || acting.iter().filter(|d| *d == device).count() >= OF_ONE {
                 return not(Why::Busy);
             }
-            *acting += 1;
+            acting.push(device.into());
         }
-        struct One(Arc<Desk>);
+        struct One(Arc<Desk>, String);
         impl Drop for One {
             fn drop(&mut self) {
-                *self.0.acting.locked() -= 1;
+                let mut acting = self.0.acting.locked();
+                if let Some(at) = acting.iter().position(|d| *d == self.1) {
+                    acting.swap_remove(at);
+                }
             }
         }
-        let one = One(self.clone());
-        let turn = self.ledger.locked().begin(device, &asked, crate::diagnostics::now_ms() as i64);
+        let one = One(self.clone(), device.into());
+        let turn = self.ledger.locked().begin(device, &id, digest, crate::diagnostics::now_ms() as i64);
         match turn {
             Turn::Refused => return not(Why::NotAllowed),
             Turn::Before(Outcome::Done { status, body }) => return Out::Answer(status, Arc::new(body.into_bytes())),
@@ -305,39 +315,39 @@ impl Desk {
             Turn::Go => {}
         }
         let (tx, rx) = std::sync::mpsc::sync_channel::<std::result::Result<(u16, Vec<u8>), Why>>(1);
-        let (desk, from, id, me, client, room) = (self.clone(), device.to_string(), asked.id.clone(), me.to_string(), client.clone(), room.clone());
+        let (desk, from, asked, me, client, room) = (self.clone(), device.to_string(), id.clone(), me.to_string(), client.clone(), room.clone());
         let started = crate::threads::start("vrchat-through", move || {
             let _one = one;
             // Asked last, as it is about to go: taken back meanwhile, it is not done.
             let still = room.clone();
-            let made = client.detached(
+            let sent = client.detached(
                 "through_action",
                 |c| signed(c, &me),
                 |c| {
                     if still.refuses().is_some() {
                         return Err(Error::Disabled);
                     }
-                    c.act_for(rule, &asked, png)
+                    c.behind(|c| c.act_for(&made, png))
                 },
             );
-            let (outcome, said) = match made {
+            let (outcome, said) = match sent {
                 Ok((status, body)) => {
                     let body = super::without_private(&body, &me);
-                    desk.ledger.locked().finish(&from, &asked.id, Some((status, &body)));
+                    desk.ledger.locked().finish(&from, &asked, Some((status, &body)));
                     (Outcome::Done { status, body: String::new() }, Some(Ok((status, body))))
                 }
                 // VRChat said no, or it was never sent: certain.
                 Err(e) if certain(&e) => {
-                    desk.ledger.locked().undone(&from, &asked.id);
+                    desk.ledger.locked().undone(&from, &asked);
                     (Outcome::Never, Some(Err(why(&e))))
                 }
                 Err(_) => {
-                    desk.ledger.locked().finish(&from, &asked.id, None);
+                    desk.ledger.locked().finish(&from, &asked, None);
                     (Outcome::Unknown, None)
                 }
             };
             if outcome != Outcome::Never {
-                room.did(rule, &outcome);
+                room.did(&made, &outcome);
             }
             if let Some(said) = said {
                 let _ = tx.try_send(said);
@@ -409,17 +419,17 @@ impl Client {
         }
     }
 
-    /// One action of the list for another computer, as this one would send it.
-    fn act_for(&mut self, rule: &'static Rule, asked: &Asked, png: Option<Vec<u8>>) -> Result<(u16, Vec<u8>)> {
+    /// One action for another computer, as this one would send it.
+    fn act_for(&mut self, made: &Made, png: Option<Vec<u8>>) -> Result<(u16, Vec<u8>)> {
         self.authenticated()?;
         let (body, form) = match png {
             Some(bytes) => {
-                let data = asked.body.clone().unwrap_or_else(|| "{}".into());
+                let data = made.body.clone().unwrap_or_else(|| "{}".into());
                 (None, Some(Form { fields: vec![("data", data)], file_field: "image", file_name: "image.png", mime: "image/png", bytes }))
             }
-            None => (asked.body.clone(), None),
+            None => (made.body.clone(), None),
         };
-        let sent = self.request_with(rule.family, rule.method, format!("{BASE}{}", asked.path), None, body, form, &AS_IT_IS, None);
+        let sent = self.request_with(made.family, made.method, format!("{BASE}{}", made.path), None, body, form, &AS_IT_IS, None);
         match sent {
             Ok(r) => Ok((r.status, r.body)),
             // A connection that broke, a 5xx: whatever kind it is of, it may have been done.
@@ -503,9 +513,6 @@ mod tests {
         fn refuses(&self) -> Option<Why> {
             self.0.off.load(Ordering::SeqCst).then_some(Why::Off)
         }
-        fn acts(&self) -> bool {
-            true
-        }
         fn signed_out(&self, _: &str) -> bool {
             true
         }
@@ -518,8 +525,8 @@ mod tests {
         fn home(&self, me: &str) -> Option<Vec<u8>> {
             (me == ME).then(|| b"the list".to_vec())
         }
-        fn did(&self, rule: &'static Rule, outcome: &Outcome) {
-            self.0.did.locked().push((rule.method, outcome.clone()));
+        fn did(&self, made: &Made, outcome: &Outcome) {
+            self.0.did.locked().push((made.method, outcome.clone()));
         }
     }
     struct Link {
@@ -623,7 +630,7 @@ mod tests {
     }
 
     fn get(path: &str) -> Want {
-        Want::Do { asked: Asked { id: String::new(), method: "GET".into(), path: path.into(), body: None, pressed: false }, photo: None }
+        Want::Do { asked: Asked::get(path), fresh: false }
     }
 
     /// Whatever a computer asks for, by whatever words: no answer holds the session.
@@ -729,6 +736,66 @@ mod tests {
         assert!(seen.locked().is_empty());
     }
 
+    /// Every change this app's own client makes for a person has its name in [`Deed`]: one written another way stays behind.
+    #[test]
+    fn what_the_app_does_goes_through_as_the_app_does_it() {
+        use crate::groups::{ArtSlot, PostDraft, RoleChange, RoleDraft, Visibility};
+        use crate::launcher::{BannerChoice, ProfileEdit};
+        use crate::vrchat_api::social::own_profile_body;
+        use crate::vrchat_api::{CreateAccess, InstanceRegion, Leave, MessageKind};
+        const WORLD: &str = "wrld_00000000-0000-4000-8000-000000000003";
+        const AVATAR: &str = "avtr_00000000-0000-4000-8000-000000000004";
+        const FILE: &str = "https://api.vrchat.cloud/api/1/file/file_a/1/file";
+        let instance = format!("12345~private({YOU})~region(eu)~nonce(ab-1)");
+        let place = format!("{WORLD}:{instance}");
+        let (mut here, _, _, seen) = two(|_| json(serde_json::json!({})));
+        let go = || -> Leave<'static> { Box::new(|| Some(Box::new(()))) };
+        let banner = |choice, colour, custom: &str| own_profile_body(&ProfileEdit::Banner { choice, colour, custom: custom.into() }).unwrap();
+        let role = RoleDraft { name: "Hosts".into(), description: "They host".into(), permissions: vec!["group-members-viewall".into()], ..Default::default() };
+        let post = PostDraft { title: "Tonight".into(), text: "At nine".into(), visibility: Visibility::Group, role_ids: vec!["grol_a".into()], group_photo: true, ..Default::default() };
+        let profile = [own_profile_body(&ProfileEdit::Bio("hello".into())).unwrap(), own_profile_body(&ProfileEdit::Picture(FILE.into())).unwrap(), own_profile_body(&ProfileEdit::Picture(String::new())).unwrap(), banner(BannerChoice::Colour, Some([1, 2, 255]), ""), banner(BannerChoice::Avatar, None, ""), banner(BannerChoice::Custom, None, FILE)];
+        let mut sent = 0;
+        // Whatever the empty answer is worth to the client: that VRChat was asked is what counts.
+        let mut goes = |what: &str, done: &mut dyn FnMut(&mut Client)| {
+            pressed(|| done(&mut here));
+            sent += 1;
+            assert_eq!(seen.locked().len(), sent, "{what}");
+        };
+        for body in &profile {
+            goes(&body.to_string(), &mut |c| drop(c.update_own_profile(body)));
+        }
+        goes("status", &mut |c| drop(c.update_own_status(Some("join me"), Some("hi"))));
+        goes("home world", &mut |c| drop(c.set_home_world(WORLD)));
+        goes("wear", &mut |c| drop(c.select_avatar(AVATAR)));
+        goes("favourite world", &mut |c| drop(c.add_world_favorite(WORLD, "worlds1")));
+        goes("favourite avatar", &mut |c| drop(c.add_avatar_favorite(AVATAR, "avatars1")));
+        goes("unfavourite", &mut |c| drop(c.remove_favorite("fvrt_a-1")));
+        for access in [CreateAccess::Public, CreateAccess::FriendsPlus, CreateAccess::Friends, CreateAccess::InvitePlus, CreateAccess::Invite] {
+            goes("instance", &mut |c| drop(c.create_instance(WORLD, access, InstanceRegion::Eu)));
+        }
+        goes("private instance", &mut |c| drop(c.create_private_instance(WORLD, "eu")));
+        goes("invite self", &mut |c| drop(c.invite_self(WORLD, &instance)));
+        goes("invite", &mut |c| drop(c.invite(YOU, &place, Some(3))));
+        goes("request saying", &mut |c| drop(c.request_invite_saying(YOU, 3)));
+        goes("answer", &mut |c| drop(c.answer_invite("not_a-1", 3)));
+        goes("hide", &mut |c| drop(c.hide_notification("not_a-1")));
+        for kind in [MessageKind::Invite, MessageKind::Request, MessageKind::Answer, MessageKind::RequestAnswer] {
+            goes("saved message", &mut |c| drop(c.write_saved_message(kind, 2, "soon")));
+        }
+        for emoji in ["default_heart", "file_a-1@2", "inv_a-1"] {
+            goes(emoji, &mut |c| drop(c.boop(YOU, Some(emoji))));
+        }
+        goes("join group", &mut |c| drop(c.join_group("grp_a")));
+        goes("group art", &mut |c| drop(c.set_group_art("grp_a", ArtSlot::Banner, "file_a", go())));
+        goes("give role", &mut |c| drop(c.set_member_role("grp_a", YOU, "grol_a", true, go())));
+        goes("take role", &mut |c| drop(c.set_member_role("grp_a", YOU, "grol_a", false, go())));
+        goes("new role", &mut |c| drop(c.create_role("grp_a", &role, go())));
+        goes("change role", &mut |c| drop(c.update_role("grp_a", "grol_a", &RoleChange { name: Some("Hosts".into()), ..Default::default() }, go())));
+        goes("delete role", &mut |c| drop(c.delete_role("grp_a", "grol_a", go())));
+        goes("post", &mut |c| drop(c.create_post("grp_a", &post, go())));
+        goes("delete post", &mut |c| drop(c.delete_post("grp_a", "not_a-1", go())));
+    }
+
     #[test]
     fn a_picture_goes_with_an_invite_and_is_looked_at_again_there() {
         let (mut here, between, _, seen) = two(|_| json(serde_json::json!({})));
@@ -739,8 +806,8 @@ mod tests {
         assert!(between.lent.locked().is_none(), "not lent any longer");
         let (client, _) = signed_in(|_| panic!("nothing is sent"));
         *between.lent.locked() = Some(b"not a picture".to_vec());
-        let asked = Asked { id: "0".repeat(32), method: "POST".into(), path: format!("/requestInvite/{YOU}/photo"), body: Some("{}".into()), pressed: true };
-        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Do { asked, photo: Some(Photo { hash: "a".into(), size: 13 }), fresh: false } }).unwrap();
+        let deed = Deed::RequestInvite { user: YOU.into(), slot: None };
+        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: "0".repeat(32), deed, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
         let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Photo });

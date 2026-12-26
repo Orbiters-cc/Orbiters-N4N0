@@ -8,6 +8,7 @@ use crate::pages::auto_accept::{heading, para};
 use crate::pages::launcher;
 use egui::{pos2, vec2, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::tr;
+use orbiters_n4n0_core::flows::osc::Mouth;
 use orbiters_n4n0_core::flows::{self, Flow, Step};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
@@ -35,7 +36,10 @@ pub struct Notice {
 pub fn noticed(flow: &Flow) -> Vec<Notice> {
     let mut out: Vec<Notice> = Vec::new();
     for step in flow.all_steps().filter(|s| leaves(s)) {
-        let note = step_note(flow, step).map(|n| n.1).filter(|n| *n != tr("Others see it"));
+        let note = match step {
+            Step::Osc { to: Mouth::Program { .. }, .. } => Some(tr("Another program gets it")),
+            _ => step_note(flow, step).map(|n| n.1).filter(|n| *n != tr("Others see it")),
+        };
         let one = Notice { glyph: draw::step_glyph(step), says: flows::plain(&step.says()), note };
         if !out.contains(&one) {
             out.push(one);
@@ -45,7 +49,7 @@ pub fn noticed(flow: &Flow) -> Vec<Notice> {
 }
 
 fn leaves(step: &Step) -> bool {
-    step.held().iter().all(|l| l.is_empty()) && (step.seen() || step.on_orbiters())
+    step.held().iter().all(|l| l.is_empty()) && (step.seen() || step.on_orbiters() || matches!(step, Step::Osc { .. }))
 }
 
 /// Two columns that are as high as the higher one: the window scrolls, nothing in it does.
@@ -155,6 +159,7 @@ pub fn sentences(ui: &mut Ui, flow: &Flow) {
 mod tests {
     use super::*;
     use orbiters_core::launcher::Status;
+    use orbiters_n4n0_core::automations::Person;
     use orbiters_n4n0_core::flows::also::Hook;
     use orbiters_n4n0_core::flows::walk::How;
     use orbiters_n4n0_core::flows::{Sound, Start};
@@ -167,9 +172,11 @@ mod tests {
             Step::Status { status: Status::AskMe },
             Step::Loop { how: How::Times { times: 2 }, steps: vec![post.clone(), Step::Invite, Step::Wait { seconds: 5 }] },
             post,
+            Step::Osc { to: Mouth::Program { program: Person::new("", "Lights") }, address: "/on".into(), values: Vec::new() },
         ]);
         let all = noticed(&flow);
-        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all[3].note, Some(tr("Another program gets it")));
         assert_eq!(all.iter().filter(|n| n.note == Some(tr("Asks you first, every time"))).count(), 2);
         assert!(noticed(&Flow::new(Start::Press, vec![Step::Sound { sound: Sound::Notice }])).is_empty());
     }

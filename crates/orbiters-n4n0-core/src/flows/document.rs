@@ -4,6 +4,7 @@
 //! What is the person's own (a friend, an avatar, the address of a Discord channel…) never goes into one: each is a blank there, that
 //! whoever adds it fills in. What comes out of one is a flow that is off; as long as a blank is left it cannot be turned on.
 
+use super::osc::{Arg, Ear, Heard, Mouth};
 use super::{form, Check, Flow, More, Start, Step, Who, Wrong, NAME_MOST};
 use crate::automations::{Condition, Person};
 use orbiters_i18n::{tr, tr_ctx};
@@ -39,10 +40,14 @@ pub enum Of {
     Commission,
     Discord,
     Midi,
+    /// A port of this computer something sends to.
+    Port,
+    /// A program, here or on another device, that is sent to.
+    Program,
 }
 
 impl Of {
-    pub const ALL: [Of; 9] = [Of::Friend, Of::Favourites, Of::Avatar, Of::State, Of::Community, Of::Board, Of::Commission, Of::Discord, Of::Midi];
+    pub const ALL: [Of; 11] = [Of::Friend, Of::Favourites, Of::Avatar, Of::State, Of::Community, Of::Board, Of::Commission, Of::Discord, Of::Midi, Of::Port, Of::Program];
 
     /// As a document writes it. Never changed.
     pub fn key(self) -> &'static str {
@@ -56,6 +61,8 @@ impl Of {
             Of::Commission => "commission", // i18n: not shown (a key)
             Of::Discord => "discord", // i18n: not shown (a key)
             Of::Midi => "midi", // i18n: not shown (a key)
+            Of::Port => "port", // i18n: not shown (a key)
+            Of::Program => "program", // i18n: not shown (a key)
         }
     }
 
@@ -71,6 +78,8 @@ impl Of {
             Of::Commission => tr_ctx("blank", "the commission you choose"),
             Of::Discord => tr_ctx("blank", "the Discord channel you choose"),
             Of::Midi => tr_ctx("blank", "the MIDI device you choose"),
+            Of::Port => tr_ctx("blank", "the port you choose"),
+            Of::Program => tr_ctx("blank", "the program you choose"),
         }
     }
 }
@@ -107,6 +116,15 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
             Who::Anyone | Who::Favourites | Who::Everyone => {}
         }
     }
+    fn ear(ear: &mut Ear, address: &mut String, is: &mut Heard, f: &mut dyn FnMut(Part<'_>)) {
+        if let Ear::Port { port, .. } = ear {
+            own(Of::Port, port, f);
+        }
+        f(Part::Parameter(address));
+        if let Heard::Text { text } = is {
+            f(Part::Words(text));
+        }
+    }
     fn check(c: &mut Check, f: &mut dyn FnMut(Part<'_>)) {
         match c {
             Check::There(Condition::Present { people } | Condition::Absent { people }) => all(Of::Friend, people, f),
@@ -117,6 +135,7 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
                 More::Avatar { avatars, .. } => all(Of::Avatar, avatars, f),
                 More::World { worlds, .. } => worlds.iter_mut().for_each(|w| f(Part::World(w))),
                 More::TheirText { contains, .. } | More::MyText { contains, .. } | More::Switch { name: contains, .. } => f(Part::Words(contains)),
+                More::Osc { from, address, is, .. } => ear(from, address, is, f),
                 More::Friend { .. } | More::Favourite { group: None, .. } | More::Theirs { .. } | More::WithMe { .. } | More::Access { .. } => {}
             },
         }
@@ -152,6 +171,13 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
                 f(Part::Own(Of::Discord, &mut hook.id, &mut hook.name));
                 f(Part::Words(text));
             }
+            Step::Osc { to, address, values } => {
+                if let Mouth::Program { program } = to {
+                    own(Of::Program, program, f);
+                }
+                f(Part::Parameter(address));
+                values.iter_mut().for_each(|v| if let Arg::Text { to } = v { f(Part::Words(to)) });
+            }
             Step::Until { check: c, .. } => check(c, f),
             Step::Loop { how, steps } => {
                 match how {
@@ -178,6 +204,7 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
         Start::Parameter { name, .. } => f(Part::Parameter(name)),
         Start::Asked { name, .. } => f(Part::Words(name)),
         Start::Midi { dial, .. } => f(Part::Named(Of::Midi, &mut dial.device)),
+        Start::Osc { from, address, is } => ear(from, address, is, f),
         Start::At { .. } | Start::Every { .. } | Start::World | Start::MyStatus { .. } | Start::Press | Start::Later(_) => {}
     }
     flow.only_if.iter_mut().for_each(|c| check(c, f));

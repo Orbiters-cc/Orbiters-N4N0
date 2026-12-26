@@ -15,6 +15,7 @@ mod learn;
 pub mod look;
 pub mod osc;
 mod osc_editor;
+mod osc_fields;
 pub mod play;
 pub mod share;
 pub mod store;
@@ -240,6 +241,9 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
         if let Some(d) = st.away.iter().find(|d| flow.on && d.name == dial.device) {
             return osc::not_heard(&d.name, d.held);
         }
+    }
+    if let Some(why) = osc_fields::not_heard(flow, &st.deaf) {
+        return why;
     }
     let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
     // What went wrong stands alone: the rest is in the flow.

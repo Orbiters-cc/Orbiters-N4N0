@@ -17,12 +17,14 @@ use orbiters_core::automations_shared::{Access, Card, Creator, Item, Opening, Pr
 use orbiters_core::shares::Grant;
 use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::document::{Document, Refused};
+use orbiters_n4n0_core::flows::osc::{Arg, Ear, Heard, Mouth};
 use orbiters_n4n0_core::flows::walk::How;
-use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 17] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
+    "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
     "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
 ];
 
@@ -76,6 +78,22 @@ fn loops(s: &Snapshot) -> Vec<Flow> {
     ]
 }
 
+fn lamp(id: &str, name: &str) -> Ear {
+    Ear::Port { port: Person::new(id, name), others: false }
+}
+
+fn osc(s: &Snapshot) -> Vec<Flow> {
+    let desk = || Mouth::Program { program: Person::new("9011", "Lights") };
+    let send = |to: Mouth, address: &str, values: Vec<Arg>| Step::Osc { to, address: address.into(), values };
+    vec![
+        Flow { ran: 6, last: Some(Last { at: now() - 300, went: Went::Done }), ..kept(s, 1, Start::Osc { from: lamp("9010", "Heart rate"), address: "/heart/bpm".into(), is: Heard::Number { is: Goes::Above { than: 120_000 } } }, vec![tell("{value} beats a minute"), send(desk(), "/lamp/level", vec![Arg::Decimal { to: 500 }, Arg::Text { to: "calm".into() }])]) },
+        Flow {
+            only_if: vec![Check::More(More::Osc { from: lamp("9010", "Heart rate"), address: "/heart/on".into(), is: Heard::Number { is: Goes::On }, not: false })],
+            ..kept(s, 2, Start::Osc { from: lamp("9020", "Deck"), address: "/deck/*".into(), is: Heard::Any }, vec![send(desk(), "/copy", vec![Arg::Came]), send(Mouth::Avatar, "/avatar/parameters/Glow", vec![Arg::OnOff { to: true }])])
+        },
+    ]
+}
+
 fn scene(name: &'static str, snapshot: Snapshot) -> Scenario {
     Scenario { name, page: Page::Automation, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
@@ -102,10 +120,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut arrived = others.clone();
     arrived.shared_inbox.automations.latest = 12;
     arrived.shared_inbox.automations.newest = Some(Newest { item: 9, by: "Pixel Fox".into(), title: "Karaoke night".into() });
-    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty))]) {
+    let mut hears = with(osc(&empty));
+    hears.automations.deaf = vec![(9020, crate::osc_routes_view::State::Taken { port: 9020, program: Some("Mixer".into()), free: Some(9021) })];
+    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty)), hears.clone(), hears.clone(), hears]) {
         scenarios.push(scene(name, snapshot));
     }
-    for name in &SCENES[6..] {
+    for name in &SCENES[9..] {
         scenarios.push(scene(name, if *name == "b1239-arrived" { arrived.clone() } else { others.clone() }));
     }
 }
@@ -163,8 +183,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         state.shared.stage(vec![item(1, "Tell me who is on", 3, "Pixel Fox"), item(2, "Karaoke night", 1, "Kira")], vec![mine]);
     }
     if f == 1 && sc.name.starts_with("b1239-store") {
-        let open = (sc.name == "b1239-store-one").then(|| cards(&sc.snapshot).swap_remove(1)).and_then(|c| Some((c, document(&evening(), "Movie night host", 4, 3)?)));
+        let open = (sc.name == "b1239-store-one").then(|| cards(&sc.snapshot).swap_remove(1)).and_then(|c| Some((c, document(&evening(), "Movie night host", 2, 3)?)));
         app.automation_mut().stage_store().stage(cards(&sc.snapshot), open);
+    }
+    if f == 40 && sc.name.starts_with("b1239-osc-") {
+        let all = osc(&sc.snapshot);
+        let (n, block) = if sc.name == "b1239-osc-start" { (1, None) } else { (0, Some((false, 1))) };
+        app.automation_mut().stage(origin, Some(all[n].clone())).stage(block, false);
     }
     if f == 40 && sc.name == "b1239-file-in" {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();

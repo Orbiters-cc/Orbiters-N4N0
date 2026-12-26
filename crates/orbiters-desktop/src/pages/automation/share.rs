@@ -785,6 +785,7 @@ pub(super) fn glyph_of(of: Of) -> &'static str {
         Of::Board | Of::Commission => icons::PENCIL_SIMPLE,
         Of::Discord => icons::DISCORD_LOGO,
         Of::Midi => icons::SLIDERS_HORIZONTAL,
+        Of::Port | Of::Program => icons::BROADCAST,
     }
 }
 

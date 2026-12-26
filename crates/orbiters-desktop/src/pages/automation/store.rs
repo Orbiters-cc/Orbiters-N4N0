@@ -62,6 +62,7 @@ fn glyph_of(name: &str) -> &'static str {
         (_, "midi" | "parameter" | "switch") => icons::SLIDERS_HORIZONTAL,
         (_, "avatar" | "state") => icons::PERSON_ARMS_SPREAD,
         (_, "discord") => icons::DISCORD_LOGO,
+        (_, "osc") => icons::BROADCAST,
         (_, "tell" | "status_text" | "bio" | "status" | "my_status" | "my_text") => icons::CHAT_CIRCLE_TEXT,
         (_, "press") => icons::PLAY,
         _ => icons::MAGIC_WAND,
@@ -654,6 +655,7 @@ fn uses_says(name: &str) -> &'static str {
         Some((says, _)) => says,
         None if glyph_of(name) == icons::DISCORD_LOGO => "Discord", // i18n: not shown (a name)
         None if block.ends_with(".midi") => "MIDI", // i18n: not shown (a name)
+        None if block.ends_with(".osc") => "OSC", // i18n: not shown (a name)
         None => tr("Something else"),
     }
 }

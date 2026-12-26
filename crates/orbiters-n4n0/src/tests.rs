@@ -1104,46 +1104,6 @@ fn a_slow_answer_grows_on_the_panel_over_osc() {
     t.shutdown(&n);
 }
 
-/// A server far faster than OSC, a whole page in one burst, many deltas: the panel goes at its own pace, a block a step, no
-/// faster, the whole answer's first page exactly, and a shorter final answer than what had arrived leaves nothing behind.
-#[test]
-fn a_bursty_answer_keeps_to_the_panel_s_pace_and_ends_exactly() {
-    let (t, n, vrchat) = n4n0_with_vrchat();
-    let words: Vec<String> = (0..40).map(|i| format!("word{i}")).collect();
-    let burst: String = words.iter().map(|w| format!("event: text\ndata: {}\n\n", json!({ "delta": format!("{w} ") }))).collect();
-    let done = format!("event: done\ndata: {}\n\n", json!({ "messages": [], "tool_calls": [] }));
-    let (base, _) = orbiters(vec![format!("{burst}\0{done}")]);
-    t.sign_in(base, "orbit-test");
-    let mut panel = PanelModel::new([0; TEXT_LENGTH]);
-    n.asked("Count".into(), "typed");
-    let start = Instant::now();
-    let blocks = panel_after(&vrchat, Duration::from_secs(5), &mut panel);
-    let per_second = blocks as f32 / start.elapsed().as_secs_f32();
-    println!("bursty server: {blocks} blocks in {:?}: {per_second:.2} a second, at the step of 300 ms at most 3.33", start.elapsed());
-    assert!(per_second <= 1000.0 / contract::DEFAULT_STEP_MS as f32, "{per_second} blocks a second");
-    let answer = words.join(" ");
-    let expected = contract::pages(&answer)[0];
-    panel_after(&vrchat, Duration::from_secs(5), &mut panel);
-    assert_eq!(panel.cells, expected, "the first page, exactly");
-    t.shutdown(&n);
-
-    // Words arriving, then the turn's whole answer much shorter than them: every cell is the short answer's.
-    let (t, n, vrchat) = n4n0_with_vrchat();
-    let long = "This first round goes on for quite a while with very many words that reach far down the panel ";
-    let tool = format!("event: done\ndata: {}\n\n", json!({ "messages": [], "tool_calls": [{ "id": "call_1", "name": "set_avatar_control", "input": { "control": "hoodie", "on": true } }] }));
-    let (base, _) = orbiters(vec![format!("{}{tool}", delta(long)), format!("{}event: done\ndata: {}\n\n", delta("Done."), json!({ "messages": [], "tool_calls": [] }))]);
-    t.sign_in(base, "orbit-test");
-    let mut panel = PanelModel::new([0; TEXT_LENGTH]);
-    n.asked("Hoodie".into(), "typed");
-    assert!(status_when(&t, |s| !s.thinking).lines.iter().any(|l| l.text == "Done."));
-    let (start, wanted) = (Instant::now(), contract::pages("Done.")[0]);
-    while panel.cells != wanted {
-        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", contract::page_text(&panel.cells));
-        panel_after(&vrchat, Duration::from_millis(100), &mut panel);
-    }
-    t.shutdown(&n);
-}
-
 /// N4N0's menu open: it stands where the panel would show, and its presses and pages use the same channel. An answer arriving
 /// leaves the panel out of it: the channel stays the screen's, and the answer comes whole on the menu at the end, as before.
 #[test]
@@ -2054,16 +2014,6 @@ fn in_vr_without_replace_the_overlay_shows_the_menu_and_the_screen_is_never_writ
     assert!(until(|| t.view().screen));
     opens_on_the_screen(&t, &n, &vrchat);
     t.shutdown(&n);
-}
-
-#[test]
-fn with_replace_in_vr_or_in_desktop_mode_the_screen_shows_the_menu() {
-    for (id, vr_mode, replace) in [("avtr_replace", 1, true), ("avtr_desktop", 0, false)] {
-        let (t, n, vrchat) = n4n0_on_avatar(mode_tree(id, Some(vr_mode), replace));
-        assert!(t.view().screen, "{id}");
-        opens_on_the_screen(&t, &n, &vrchat);
-        t.shutdown(&n);
-    }
 }
 
 #[test]

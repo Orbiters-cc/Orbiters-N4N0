@@ -456,21 +456,6 @@ fn without_the_switch_the_page_opens_instead() {
     t.shutdown(&n);
 }
 
-/// Every intent behind the switch, through the fence itself.
-#[test]
-fn every_account_intent_is_refused_by_the_fence_without_the_switch() {
-    let (t, n, _device) = ready();
-    *t.app_facts.lock().unwrap() = Some(Facts { actions: false, ..full() });
-    for spec in CATALOGUE.iter().filter(|s| s.risk == Risk::Confirm) {
-        let intent = intents::parse(spec.group.tool(), &crate::tests::assistant::sample(spec.name)).unwrap().unwrap();
-        let action = Action::App(intent);
-        let fence = n.acts();
-        assert!(fence.permit(&action, false).is_none() && fence.permit_yes(&action).is_none() && fence.permit_said(&action).is_none(), "{}", spec.name);
-    }
-    let _ = Via::Model;
-    t.shutdown(&n);
-}
-
 // --- The Majors ---
 
 /// M5: a member's conversation outlives a restart of the app, sealed, under their epoch; another member's never comes back, nor

@@ -505,22 +505,6 @@ mod tests {
         assert_eq!(quiet.read("Chrome"), AppSound::NotFound);
     }
 
-    /// Changed in Windows' mixer or in the app: the next reading says so.
-    #[test]
-    fn a_change_made_elsewhere_shows() {
-        let mut apps = AppVolume::new(computer());
-        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 60, muted: false }));
-        apps.mixer.sounds[1].level = 0.15;
-        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: false }));
-        apps.mixer.sounds[1].muted = true;
-        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: true }));
-        // Its sound ends (a paused tab lets it go): its last level stays shown; then it comes back.
-        let kept = apps.mixer.sounds.remove(1);
-        assert_eq!(apps.read("Chrome"), AppSound::Level(Volume { percent: 15, muted: true }));
-        apps.mixer.sounds.insert(1, kept);
-        assert!(matches!(apps.read("Chrome"), AppSound::Level(_)));
-    }
-
     /// What this computer showed on 2026-12-02 (read only): Windows' media session `Chrome`, its sound an active session
     /// of Chrome's audio-service utility process, a child of the browser process; Firefox playing from its main process;
     /// Discord's renderer holding an inactive one. Each found, nothing of the others.

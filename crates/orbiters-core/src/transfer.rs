@@ -318,8 +318,8 @@ type Request = ureq::RequestBuilder<ureq::typestate::WithoutBody>;
 /// times; `kept`, for who can go on another time, holds what came when it ends unfinished (and what an earlier try left
 /// there, on the way in). `progress`
 /// is told the bytes here and in all. Reading waits on a thread of its own, so `stop` ends it within a moment whatever
-/// the line does.
-pub fn fetch(ask: impl Fn() -> Request + Send + Sync + 'static, to: &Path, mut kept: Option<&mut Option<Kept>>, stop: &AtomicBool, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), Ended> {
+/// the line does. Whole, it gives the server's name of the version that came (its strong `ETag`), when it has one.
+pub fn fetch(ask: impl Fn() -> Request + Send + Sync + 'static, to: &Path, mut kept: Option<&mut Option<Kept>>, stop: &AtomicBool, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Option<String>, Ended> {
     let ask = Arc::new(ask);
     let disk = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::StorageFull {
@@ -387,7 +387,7 @@ pub fn fetch(ask: impl Fn() -> Request + Send + Sync + 'static, to: &Path, mut k
                     // Of a file whose size was not told, the answer's end is all there is to go by.
                     if had.as_ref().is_some_and(|k| k.total.is_none_or(|t| t == k.have)) {
                         out.flush().map_err(disk)?;
-                        return Ok(());
+                        return Ok(had.and_then(|k| k.version));
                     }
                     break;
                 }
@@ -645,7 +645,7 @@ mod tests {
     fn got(name: &str, answers: Vec<(String, Vec<u8>, bool)>) -> (Result<Vec<u8>, Ended>, Vec<String>, Option<Kept>, Vec<u64>) {
         let (url, asked) = server(answers);
         let (to, mut kept, mut came) = (file(name), None, Vec::new());
-        let r = fetch(ask(&url), &to, Some(&mut kept), &AtomicBool::new(false), &mut |n, _| came.push(n)).map(|()| std::fs::read(&to).unwrap());
+        let r = fetch(ask(&url), &to, Some(&mut kept), &AtomicBool::new(false), &mut |n, _| came.push(n)).map(|_| std::fs::read(&to).unwrap());
         let _ = std::fs::remove_file(&to);
         let asked = asked.locked().clone();
         (r, asked, kept, came)

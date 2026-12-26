@@ -11,12 +11,12 @@ use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use super::cache::{Disk, Validators};
 use super::stereo::{self, StartView, V3};
-use orbiters_core::account::{Api, Server};
+use orbiters_core::account::{Api, ApiError, Server};
+use orbiters_core::transfer::Ended;
 use orbiters_reconstruct::gaussians::Gaussians;
 use orbiters_reconstruct::sky::SkyMap;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -492,83 +492,87 @@ impl Source {
     /// The file at `url`: the one kept on disk as `name` when it is still the storage's (asked when the storage said
     /// how, a `304` sending nothing; trusted otherwise, its name being its upload's), else downloaded and kept.
     fn fetch_kept(&self, url: &str, name: &str, progress: &Progress) -> anyhow::Result<Vec<u8>> {
-        let Some(disk) = self.disk.as_deref() else { return self.fetch(url, None, progress).map(|(b, _)| b.unwrap_or_default()) };
-        let kept = disk.read(name).filter(|(_, v)| v.url == url);
-        let whole = |bytes: &[u8]| {
-            progress.total.store(bytes.len() as u64, Ordering::Relaxed);
-            progress.read.store(bytes.len() as u64, Ordering::Relaxed);
-        };
-        // Nothing to ask the storage with: the kept file as it is (moved out, not copied: it can be tens of MB).
-        if kept.as_ref().is_some_and(|(_, validators)| !validators.askable()) {
-            let (bytes, _) = kept.expect("just looked");
-            disk.touch(name);
-            whole(&bytes);
-            return Ok(bytes);
-        }
-        match self.fetch(url, kept.as_ref().map(|(_, v)| v), progress) {
-            Ok((None, _)) => {
-                // Not modified.
-                let (bytes, _) = kept.expect("asked with what was kept");
+        let Some(disk) = self.disk.as_deref() else { return self.fetch(url, progress).map(|(bytes, _)| bytes) };
+        if let Some((bytes, validators)) = disk.read(name).filter(|(_, v)| v.url == url) {
+            let still = !validators.askable()
+                || match self.unchanged(url, &validators) {
+                    Ok(same) => same,
+                    Err(e) if refused(&e) => return Err(e),
+                    // Unreachable: what was kept is the listing's upload all the same.
+                    Err(_) => true,
+                };
+            if still {
                 disk.touch(name);
-                whole(&bytes);
-                Ok(bytes)
+                progress.total.store(bytes.len() as u64, Ordering::Relaxed);
+                progress.read.store(bytes.len() as u64, Ordering::Relaxed);
+                return Ok(bytes);
             }
-            Ok((Some(bytes), validators)) => {
-                disk.write(name, &bytes, &validators);
-                Ok(bytes)
-            }
-            // Unreachable: what was kept is the listing's upload all the same.
-            Err(e) => match kept {
-                Some((bytes, _)) if !refused(&e) => {
-                    disk.touch(name);
-                    whole(&bytes);
-                    Ok(bytes)
-                }
-                _ => Err(e),
-            },
         }
+        let (bytes, validators) = self.fetch(url, progress)?;
+        disk.write(name, &bytes, &validators);
+        Ok(bytes)
     }
 
-    /// Downloads `url` (`None` when `kept` is still what the storage has), with what the storage said of it.
-    fn fetch(&self, url: &str, kept: Option<&Validators>, progress: &Progress) -> anyhow::Result<(Option<Vec<u8>>, Validators)> {
-        // Up to tens of MB: a download's time, not an API call's 90 s.
+    /// Whether `kept` is still what the storage has at `url`.
+    fn unchanged(&self, url: &str, kept: &Validators) -> anyhow::Result<bool> {
         let mut request = self.api.get_transfer(url);
-        if let Some(v) = kept {
-            if let Some(etag) = &v.etag {
-                request = request.header("If-None-Match", etag);
-            }
-            if let Some(date) = &v.last_modified {
-                request = request.header("If-Modified-Since", date);
-            }
+        if let Some(etag) = &kept.etag {
+            request = request.header("If-None-Match", etag);
         }
-        let response = request.call()?;
-        let status = response.status().as_u16();
-        if status == 304 && kept.is_some() {
-            return Ok((None, kept.cloned().unwrap_or_default()));
+        if let Some(date) = &kept.last_modified {
+            request = request.header("If-Modified-Since", date);
         }
-        if !(200..300).contains(&status) {
+        let status = request.call()?.status().as_u16();
+        if status != 304 && !(200..300).contains(&status) {
             return Err(answered(Answered { url: Some(url.to_string()), status }));
         }
-        let header = |k: &str| response.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let validators = Validators { url: url.to_string(), etag: header("etag"), last_modified: header("last-modified") };
-        let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-        if let Some(total) = total {
-            anyhow::ensure!(total <= MAX_FILE, "{}", tr!("{url} is {total} bytes", url = url, total = total));
-            progress.total.store(total, Ordering::Relaxed);
-        }
-        let mut reader = response.into_body().into_with_config().limit(MAX_FILE).reader();
-        let mut out = Vec::with_capacity(total.unwrap_or(0) as usize);
-        let mut buf = vec![0u8; 256 << 10];
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
+        Ok(status == 304)
+    }
+
+    /// Downloads `url`, with what the storage said of it. A line that is cut or falls silent is taken up where it was,
+    /// as every download's ([`orbiters_core::transfer::fetch`]).
+    fn fetch(&self, url: &str, progress: &Progress) -> anyhow::Result<(Vec<u8>, Validators)> {
+        let to = Coming::new();
+        let (api, address) = (self.api.clone(), url.to_string());
+        let mut large = None;
+        let result = orbiters_core::transfer::fetch(move || api.get_transfer(&address), &to.0, None, &progress.stop, &mut |done, total| {
+            if done.max(total.unwrap_or(0)) > MAX_FILE {
+                large = Some(done.max(total.unwrap_or(0)));
+                progress.stop.store(true, Ordering::Relaxed);
             }
-            out.extend_from_slice(&buf[..n]);
-            progress.read.store(out.len() as u64, Ordering::Relaxed);
-            progress.check()?;
+            progress.total.store(total.unwrap_or(0), Ordering::Relaxed);
+            progress.read.store(done, Ordering::Relaxed);
+        });
+        if let Some(total) = large {
+            // Nobody left: a sky that is too large does not end its world.
+            progress.stop.store(false, Ordering::Relaxed);
+            anyhow::bail!("{}", tr!("{url} is {total} bytes", url = url, total = total));
         }
-        Ok((Some(out), validators))
+        let etag = result.map_err(|e| match e {
+            Ended::Refused(e) => match e.downcast_ref::<ApiError>() {
+                Some(a) => answered(Answered { url: Some(url.to_string()), status: a.status }),
+                None => e,
+            },
+            Ended::Stopped => progress.check().err().unwrap_or(Ended::Stopped.into()),
+            e => e.into(),
+        })?;
+        Ok((std::fs::read(&to.0)?, Validators { url: url.to_string(), etag, last_modified: None }))
+    }
+}
+
+/// Where a file is written as it comes, gone with this.
+struct Coming(std::path::PathBuf);
+
+impl Coming {
+    fn new() -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        Self(std::env::temp_dir().join(format!("orbiters-world-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))))
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -1362,5 +1366,37 @@ mod tests {
         let (fresh, recovered) = handle_feedback_result(&q_outage, at(LIVE_SAID_AFTER.as_secs() + 60), Ok(cached.clone()));
         assert_eq!(fresh, Some(cached));
         assert!(recovered, "recovery logged once streak ends");
+    }
+
+    /// A world whose line is cut on the way goes on where it was, and is kept as the version it is: asked for again, the
+    /// storage sends nothing.
+    #[test]
+    fn a_world_cut_on_the_way_goes_on_where_it_was() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let answers = [
+                "200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\n0123",
+                "206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n456789",
+                "304 Not Modified\r\nETag: \"v1\"\r\n\r\n",
+            ];
+            answers.map(|answer| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+                let said: Vec<String> = lines.map(|l| l.to_ascii_lowercase()).filter(|l| l.starts_with("range:") || l.starts_with("if-")).collect();
+                write!(stream, "HTTP/1.1 {}", answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)).unwrap();
+                said.join(" ")
+            })
+        });
+        let dir = std::env::temp_dir().join(format!("orbiters-world-cut-{}", std::process::id()));
+        let source = Source { api: Api::at(&base), files: None, disk: Some(Arc::new(Disk::new(dir.clone(), 1 << 20, 0))), server: None };
+        for _ in 0..2 {
+            let progress = Progress::default();
+            assert_eq!(source.fetch_kept(&format!("{base}world"), "a", &progress).unwrap(), b"0123456789");
+            assert_eq!((progress.read.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed)), (10, 10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(asked.join().unwrap(), ["", "range: bytes=4- if-range: \"v1\"", "if-none-match: \"v1\""]);
     }
 }

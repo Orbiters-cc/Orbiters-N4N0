@@ -678,7 +678,7 @@ impl Api {
             progress(done, total);
         });
         anyhow::ensure!(!large, "{}", tr("The picture is too large"));
-        result.map_err(|e| match e {
+        result.map(|_| ()).map_err(|e| match e {
             crate::transfer::Ended::Refused(e) => e,
             e => e.into(),
         })

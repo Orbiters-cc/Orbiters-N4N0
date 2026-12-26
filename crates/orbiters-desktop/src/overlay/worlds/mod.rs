@@ -3469,6 +3469,9 @@ fn short_error(e: &anyhow::Error) -> String {
         tr("This capture was replaced on Orbiters: go back and pick it again").to_string()
     } else if e.chain().filter_map(|cause| cause.downcast_ref::<catalog::Answered>()).any(|a| a.status == 404) {
         tr("This capture is no longer on Orbiters").to_string()
+    } else if let Some(ended) = e.downcast_ref::<orbiters_core::transfer::Ended>() {
+        // In words for the person already.
+        ended.to_string()
     } else {
         tr!("Could not download it: {text}", text = format!("{e:#}"))
     };

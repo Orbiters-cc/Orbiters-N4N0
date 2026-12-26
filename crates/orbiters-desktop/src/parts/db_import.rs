@@ -102,6 +102,13 @@ pub struct Status {
     pub called: String,
 }
 
+impl Status {
+    /// Whether what is said here is of `account`: another one may have come on show since, whose look is not done yet.
+    pub fn is_of(&self, account: Option<&str>) -> bool {
+        self.whose.is_empty() || account.is_none_or(|a| a == self.whose)
+    }
+}
+
 /// A surface's press.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {

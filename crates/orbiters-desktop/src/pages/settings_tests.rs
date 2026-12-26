@@ -1807,6 +1807,12 @@ fn the_smaller_tools_are_imported_when_asked() {
     assert!(button(&h, "Choose a file").unwrap().1);
     assert_eq!(*h.recorder.db_import.lock().unwrap(), [Ask::Look], "once for each account and visit");
     assert_eq!(press(&mut h, "Import again"), Some(Ask::Import(Tool::Timeline)));
+    // Another account came on show and its look is not done: the rows are still the first one's, and none can be pressed for this one.
+    h.snap.db_import.whose = "usr_before".into();
+    h.settle_a_little();
+    assert!(button(&h, "Remove").is_none() && button(&h, "Import again").is_none());
+    h.snap.db_import.whose = "usr_me".into();
+    h.settle_a_little();
     // Taken out at the second press, never at the first, and not after a "Cancel".
     let removed = |h: &Harness| h.recorder.db_import.lock().unwrap().iter().filter(|a| matches!(a, Ask::Remove { .. })).count();
     press(&mut h, "Remove");

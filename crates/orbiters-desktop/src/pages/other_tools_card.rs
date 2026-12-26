@@ -215,7 +215,7 @@ fn once_line(cx: &Cx, o: &Once, state: Option<&CardState>) -> (String, Press) {
 
 /// What the row a file is picked in says.
 fn file_line(cx: &Cx, account: Option<&str>) -> String {
-    match (&cx.snap.db_import.file, account) {
+    match (cx.snap.db_import.file.as_ref().filter(|_| cx.snap.db_import.is_of(account)), account) {
         (_, None) => tr("Sign in to VRChat first: what a file holds goes into an account's history").into(),
         (Some(FileState::Reading { total: 0, .. }), _) => tr("Reading the file…").into(),
         (Some(FileState::Reading { done, total }), _) => db_import_card::line(&CardState::Importing { done: *done, total: *total }),
@@ -291,7 +291,8 @@ fn once(ui: &mut Ui, cx: &Cx, state: &mut State, o: &Once, account: Option<&str>
 fn imports(ui: &mut Ui, cx: &Cx, state: &mut State, mut first: bool) {
     let status = &cx.snap.db_import;
     let account = crate::controller::social::any_account_of(cx.snap);
-    for o in &status.once {
+    // Another account's rows never stand beside buttons that act on this one's history.
+    for o in status.once.iter().filter(|_| status.is_of(account)) {
         if !std::mem::take(&mut first) {
             widgets::separator(ui);
         }

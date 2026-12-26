@@ -349,7 +349,12 @@ impl Controller {
 
     fn show_file(&self, account: &str, file: Option<FileState>) {
         if self.account_on_show().as_deref() == Some(account) {
-            self.update(|s| s.db_import.file = file);
+            self.update(|s| {
+                if s.db_import.whose.is_empty() {
+                    s.db_import.whose = account.into();
+                }
+                s.db_import.file = file;
+            });
         }
     }
 

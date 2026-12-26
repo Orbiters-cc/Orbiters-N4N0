@@ -284,13 +284,51 @@ pub fn trim_folder(dir: &std::path::Path, files: usize, bytes: u64) -> usize {
 
 /// never mix their bytes: the last rename wins whole.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_as(path, bytes, false).map(|_| ())
+}
+
+/// Which file is at a path and how it was last written: its number on its disk, its length and its date. Every whole write
+/// ([`write_atomic`]) puts another file there, with a number of its own: the same stamp means the content read there before.
+/// (Length and date alone do not: Windows' dates may move in steps of 15 ms, and two processes write the same length.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    file: (u64, u64),
+    length: u64,
+    written: (i64, i64),
+}
+
+impl FileStamp {
+    /// The stamp of the file at `path` now; none when there is none or it does not say.
+    pub fn of(path: &std::path::Path) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let i = folder_watch::information(path)?;
+            let two = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+            Some(Self {
+                file: (u64::from(i.dwVolumeSerialNumber), two(i.nFileIndexHigh, i.nFileIndexLow)),
+                length: two(i.nFileSizeHigh, i.nFileSizeLow),
+                written: (i64::from(i.ftLastWriteTime.dwHighDateTime), i64::from(i.ftLastWriteTime.dwLowDateTime)),
+            })
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::metadata(path).ok()?;
+            Some(Self { file: (m.dev(), m.ino()), length: m.len(), written: (m.mtime(), m.mtime_nsec()) })
+        }
+    }
+}
+
+/// [`write_atomic`], with the [`FileStamp`] of the file it wrote, asked before it takes its place: asked at `path`
+/// afterwards, it could be of what another process wrote there right after.
+pub fn write_atomic_stamped(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<Option<FileStamp>> {
     write_atomic_as(path, bytes, false)
 }
 
 /// [`write_atomic`] for a file only its owner may read (Unix permissions 0600; on Windows the folder's, which is the
 /// user's own): a credential.
 pub fn write_atomic_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_as(path, bytes, true)
+    write_atomic_as(path, bytes, true).map(|_| ())
 }
 
 /// The files [`read_text`] last failed to read (locked by another program for longer than it waits, access denied):
@@ -330,7 +368,7 @@ fn preserve_unreadable(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn write_atomic_as(path: &std::path::Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+fn write_atomic_as(path: &std::path::Path, bytes: &[u8], private: bool) -> std::io::Result<Option<FileStamp>> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     preserve_unreadable(path)?;
@@ -352,7 +390,8 @@ fn write_atomic_as(path: &std::path::Path, bytes: &[u8], private: bool) -> std::
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        rename_retrying(&tmp, path)
+        let stamp = FileStamp::of(&tmp);
+        rename_retrying(&tmp, path).map(|()| stamp)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);

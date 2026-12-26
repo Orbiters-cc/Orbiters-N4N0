@@ -16,10 +16,11 @@ use super::*;
 use crate::controller::vrchat_login::{Acts, Picture, Through, ThroughOffer};
 use crate::controller::vrchat_scope::Stamp;
 use orbiters_core::vrchat_api::through::carry::{frame, Carried, Carrier, Photo, Said, Why};
-use orbiters_core::vrchat_api::through::desk::{Names, Room};
-use orbiters_core::vrchat_api::through::{deed::Deed, Outcome as Done};
+use orbiters_core::vrchat_api::through::desk::{refused, Names, Room, What};
+use orbiters_core::vrchat_api::through::Outcome as Done;
 use orbiters_core::vrchat_api::{Client, ClientLock, Error, Gate, User};
 use crate::device_link::{hex, unhex};
+use crate::devices::ThroughDeed;
 use orbiters_link::{FetchReason, LinkError, Size};
 
 /// A hand-over under way is waited for this long before VRChat is used through the other computer meanwhile.
@@ -39,8 +40,6 @@ const PHOTO_IN: Duration = Duration::from_secs(15);
 const DESK_FRESH: Duration = if cfg!(test) { Duration::from_secs(20) } else { ROSTER_FRESH };
 /// The size VRChat is asked for a face in.
 const FACE: u32 = 256;
-/// Questions of the other computers answered at once at most.
-const AT_ONCE: usize = 12;
 
 /// VRChat through another computer: its client, and who is signed in there.
 pub(in crate::controller) struct Held {
@@ -88,12 +87,12 @@ struct Over {
 }
 
 impl Carrier for Over {
-    fn carry(&self, message: &[u8], within: Duration) -> Carried {
+    fn carry(&self, message: &[u8], within: Duration, still: &dyn Fn() -> bool) -> Carried {
         let Some(share) = self.ctl.upgrade().and_then(|c| c.devices_share()) else { return Carried::NotSent };
         if share.on().is_none() || !share.roster.locked().contains_key(&self.device) || share.removed.locked().contains(&self.device) {
             return Carried::NotSent;
         }
-        share.carry(&self.device, message, within)
+        share.carry(&self.device, message, within, still)
     }
 
     fn lend(&self, png: &[u8]) -> Option<Photo> {
@@ -133,6 +132,10 @@ impl Room for AtDesk {
         }
     }
 
+    fn permission(&self) -> u64 {
+        self.share.upgrade().map_or(0, |s| s.permission(&self.device))
+    }
+
     fn signed_out(&self, me: &str) -> bool {
         self.share.upgrade().and_then(|s| s.ctl()).is_some_and(|ctl| signed_out(&ctl, Some(me)))
     }
@@ -154,16 +157,19 @@ impl Room for AtDesk {
         self.share.upgrade()?.ctl()?.launcher_home(me)
     }
 
-    fn did(&self, deed: &Deed, names: &Names, outcome: &Done) {
-        let sure = matches!(outcome, Done::Done { .. });
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Done) {
         let Some((share, ctl)) = self.share.upgrade().and_then(|s| s.ctl().map(|ctl| (s, ctl))) else { return };
         let friend = |user: &str| ctl.view().launcher.friends.iter().find(|f| f.id == user).map(|f| f.name.clone());
-        let line = super::deeds::line(deed, names, friend, share.name_of(&self.device), sure);
-        orbiters_core::log_info!("VRChat: something {what} for another of your devices: {how}", what = Word(if line.kind.of_a_group() { "in a group" } else { "of the account" }), how = Word(if sure { "done" } else { "its outcome not known" })); // i18n: not shown (the log)
-        share.deeds.locked().add(line.clone());
+        let deed = ThroughDeed { line: format!("{} {line}", self.device), device: clean_name(&share.name_of(&self.device)), code: code_of(&self.device), id: self.device.to_string(), sure: matches!(outcome, Done::Done { .. }), ..super::deeds::line(what, names, friend) }; // i18n: not shown (a key)
+        if *outcome == Done::Running || refused(outcome) {
+            share.deeds.locked().told(deed, outcome);
+            return (share.wake)();
+        }
+        orbiters_core::log_info!("VRChat: something {what} for another of your devices: {how}", what = Word(if deed.kind.of_a_group() { "in a group" } else { "of the account" }), how = Word(if deed.sure { "done" } else { "its outcome not known" })); // i18n: not shown (the log)
+        share.deeds.locked().told(deed.clone(), outcome);
         // Others feel what is done in a group: said at once, and where the person is not in front of N4N0 too.
-        if line.kind.of_a_group() {
-            let text = fill(&tr("Your computer {device} did this in a VRChat group: {what}"), &[("device", &line.device), ("what", &line.what())]);
+        if deed.kind.of_a_group() {
+            let text = fill(&tr("Your computer {device} did this in a VRChat group: {what}"), &[("device", &deed.by()), ("what", &deed.what())]);
             crate::system_notice::told("VRChat", tr("VRChat through this computer"), &text);
             ctl.notify(NoticeKind::Info, text);
         }
@@ -238,14 +244,10 @@ impl Share {
         self.serves(device) && self.used_by.locked().get(device).is_some_and(|at| at.elapsed() < FOLLOW_LIFE)
     }
 
-    /// What was done at VRChat for the other computers, the newest first.
-    pub(in crate::controller) fn deeds_done(&self) -> Vec<crate::devices::ThroughDeed> {
-        self.deeds.locked().list().to_vec()
-    }
-
-    /// This computer left the member's devices.
-    pub(in crate::controller) fn left(&self) {
-        self.deeds.locked().end();
+    /// How often the person changed what `device` may do here ([`Room::permission`]).
+    pub(in crate::controller) fn permission(&self, device: &DeviceId) -> u64 {
+        let permits = self.permits.locked();
+        [device.to_string().as_str(), ""].iter().filter_map(|d| permits.get(*d)).sum()
     }
 
     /// A picture `from` lends for an action it asked for: read once, in a folder of its own that goes with it.
@@ -274,21 +276,13 @@ impl Share {
 
     /// One question of another computer, answered on a thread of its own: the link's few are never held by VRChat.
     pub(super) async fn through_request(self: Arc<Self>, from: orbiters_link::DeviceId, body: Vec<u8>) -> Vec<u8> {
-        struct One(Arc<Share>);
-        impl Drop for One {
-            fn drop(&mut self) {
-                self.0.at_desk.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
         let busy = || frame(&Said::Not { why: Why::Busy }, &[]);
-        let before = self.at_desk.fetch_add(1, Ordering::SeqCst);
-        let one = One(self);
-        if before >= AT_ONCE {
-            return busy();
-        }
+        let Some(device) = self.known(&from) else { return frame(&Said::Not { why: Why::Off }, &[]) };
+        let Some(seat) = self.desk.seat(&device.to_string()) else { return busy() };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let started = orbiters_core::threads::start("vrchat-desk", move || {
-            let reply = one.0.through_answer(&from, &body);
+            let _seat = seat;
+            let reply = self.through_answer(&from, &body);
             let _ = tx.send(reply);
         });
         if !started {
@@ -332,21 +326,21 @@ impl Share {
     }
 
     /// One message to `peer`, and whether it can have arrived.
-    fn carry(&self, peer: &DeviceId, message: &[u8], within: Duration) -> Carried {
+    fn carry(&self, peer: &DeviceId, message: &[u8], within: Duration, still: &dyn Fn() -> bool) -> Carried {
         let Some(to) = link_id(peer) else { return Carried::NotSent };
         let Some(link) = self.link.locked().upgrade() else { return Carried::NotSent };
         // Without a way there now it would wait for a new one: whoever asks hears at once, and the way back is noticed.
         if !self.direct(peer) {
             return Carried::NotSent;
         }
-        let reply = link.try_block_on(|l| async move { tokio::time::timeout(within, l.call(to, wire::VRCHAT_THROUGH, message)).await });
+        let reply = link.try_block_on(|l| async move { tokio::time::timeout(within, l.call_while(to, wire::VRCHAT_THROUGH, message, still)).await });
         drop(link);
         match reply {
             Ok(Ok(Ok(Reply::Ok(bytes)))) => Carried::Answer(bytes.to_vec()),
             Ok(Ok(Ok(Reply::Ignored | Reply::Version(_)))) => Carried::Older,
             // Turned away before anybody read it.
             Ok(Ok(Ok(Reply::Busy | Reply::NotApproved))) => Carried::NotSent,
-            Ok(Ok(Err(LinkError::NotApproved | LinkError::Unreachable | LinkError::OutboundOnly | LinkError::BothOutboundOnly | LinkError::NotDirect | LinkError::TooLarge | LinkError::Start(_)))) => Carried::NotSent,
+            Ok(Ok(Err(LinkError::NotApproved | LinkError::Unreachable | LinkError::OutboundOnly | LinkError::BothOutboundOnly | LinkError::NotDirect | LinkError::CalledOff | LinkError::TooLarge | LinkError::Start(_)))) => Carried::NotSent,
             _ => Carried::Lost,
         }
     }
@@ -577,6 +571,7 @@ impl Share {
                 held.shown.acts = acts;
             }
         });
+        ctl.launcher_there_says(acts);
     }
 
     /// From now on VRChat through `device`, once it answered who is signed in there.
@@ -700,6 +695,9 @@ impl Controller {
                 }
             }
         });
+        if !live {
+            self.launcher_there_says(Acts::Unknown);
+        }
     }
 
     fn vrchat_through_shows(&self, device: &str, picture: Picture) {

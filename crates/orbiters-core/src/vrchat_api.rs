@@ -140,6 +140,8 @@ pub enum Error {
     OlderThere,
     /// That computer could not write down first what it was to do, so it did not do it.
     NotWrittenThere,
+    /// That computer has done as much for this one as it does in a minute or a day ([`through::A_MINUTE`], [`through::A_DAY`]).
+    EnoughThere,
     /// None of the account's saved messages says it, and VRChat lets none change for this many minutes: nothing was sent.
     MessagesWait(u32),
     /// VRChat answered with an error status the request does not expect, with its message when it gave one.
@@ -165,6 +167,7 @@ impl std::fmt::Display for Error {
             Self::NotThrough => f.write_str(tr("This can only be done on the computer that is signed in to VRChat.")),
             Self::OlderThere => f.write_str(tr("Update N4N0 on the computer that is signed in to VRChat.")),
             Self::NotWrittenThere => f.write_str(tr("The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?")),
+            Self::EnoughThere => f.write_str(&tr!("The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.", minute = through::A_MINUTE, day = through::A_DAY)),
             Self::MessagesWait(minutes) => f.write_str(&tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes)),
             Self::Refused(status, message) if message.is_empty() => f.write_str(&tr!("VRChat refused the request (HTTP {status}). Try again shortly.", status = status)),
             Self::Refused(status, message) => f.write_str(&tr!("VRChat refused the request (HTTP {status}: {message}).", status = status, message = message)),
@@ -193,13 +196,14 @@ impl Error {
             Self::NotThrough => "not_through",
             Self::OlderThere => "older_there",
             Self::NotWrittenThere => "not_written_there",
+            Self::EnoughThere => "enough_there",
             Self::MessagesWait(_) => "messages_wait",
             Self::Refused(..) => "refused",
         }
     }
     /// Whether it says for certain that nothing reached VRChat (a refusal of VRChat's own did).
     pub fn never_left(&self) -> bool {
-        matches!(self, Self::Disabled | Self::DeadlineExceeded | Self::Unavailable | Self::Upload | Self::NotThrough | Self::OlderThere | Self::NotWrittenThere | Self::MessagesWait(_))
+        matches!(self, Self::Disabled | Self::DeadlineExceeded | Self::Unavailable | Self::Upload | Self::NotThrough | Self::OlderThere | Self::NotWrittenThere | Self::EnoughThere | Self::MessagesWait(_))
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1058,9 +1062,9 @@ impl Form {
 }
 /// Sends whose effect VRChat may have made before its answer was lost (a dropped connection, a timeout, a 5xx, a body
 /// that could not be read, the grant ending meanwhile): their outcome is unknown, never "not sent" (B2). Every group
-/// write is one, beside instance creation and invites.
+/// write is one, beside instance creation, invites and favorites.
 fn ambiguous(method: &str, family: &str) -> bool {
-    (method == "POST" && matches!(family, "instances" | "invites")) || (method != "GET" && family == groups::WRITES)
+    (method == "POST" && matches!(family, "instances" | "invites")) || (method != "GET" && (family == groups::WRITES || family == "favorites"))
 }
 struct Upload {
     mime: &'static str,
@@ -2292,6 +2296,11 @@ impl Client {
         let sent = self.transport.send_while(request, &|| self.permitted());
         drop(held);
         let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown && !self.transport.through() { Error::OutcomeUnknown } else { e })?;
+        // VRChat's own no to a change another computer sent: known, whatever its number. The pause that goes with it is kept
+        // there, and the session is that one's.
+        if changes && self.transport.through() && matches!(response.status, 401 | 429) {
+            return Err(Error::Refused(response.status, error_message(&response.body)));
+        }
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {

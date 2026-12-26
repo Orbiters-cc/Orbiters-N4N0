@@ -47,7 +47,7 @@ pub enum Want {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         photo: Option<Photo>,
     },
-    /// Whether that computer does what is pressed here at all (one of batch 1239's first part reads only), and the number the
+    /// Whether that computer does what is pressed here at all (one of batch 1239's first part reads only), and what the
     /// next one's id begins with ([`Next`]): asked before each.
     Acts,
     /// What became of an action whose answer was lost.
@@ -64,6 +64,8 @@ pub enum Want {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Next {
     pub next: u64,
+    /// The mark of its list of what was done ([`super::Ledger`]).
+    pub mark: String,
 }
 
 /// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
@@ -112,6 +114,8 @@ pub enum Why {
     Refused(u16, String),
     /// It could not be written down first ([`super::Turn::Unwritten`]).
     Unwritten,
+    /// As much as is done for one computer in a minute or a day ([`super::A_MINUTE`], [`super::A_DAY`]).
+    Enough,
     /// No saved message says it, and none may change for so many minutes.
     Words(u32),
     /// What was asked for more of is not held any more.
@@ -155,7 +159,9 @@ pub enum Carried {
 
 /// What brings a message to the signed-in computer: the member's own sealed link, never a server.
 pub trait Carrier: Send + Sync {
-    fn carry(&self, message: &[u8], within: Duration) -> Carried;
+    /// `still` is asked as late as it can be, right before the first byte goes: not so any more, nothing goes
+    /// ([`Carried::NotSent`]).
+    fn carry(&self, message: &[u8], within: Duration, still: &dyn Fn() -> bool) -> Carried;
     /// Holds `png` ready to be fetched by that computer, until [`Carrier::done_with`].
     fn lend(&self, png: &[u8]) -> Option<Photo>;
     fn done_with(&self, photo: &Photo);
@@ -233,6 +239,7 @@ impl Through {
             Why::Refused(status, words) => Error::Refused(status, words),
             Why::Photo => Error::Upload,
             Why::Unwritten => Error::NotWrittenThere,
+            Why::Enough => Error::EnoughThere,
             Why::Words(minutes) => Error::MessagesWait(minutes),
             // Never this computer's "session expired": it has none.
             Why::SignedOut | Why::Off | Why::Busy | Why::Unavailable | Why::Gone => Error::Unavailable,
@@ -252,7 +259,7 @@ impl Through {
                 return Err(Error::Unavailable);
             }
             let more = self.message(Want::More { token: token.into(), from: body.len() as u64 })?;
-            match self.carrier.carry(&more, left) {
+            match self.carrier.carry(&more, left, &|| true) {
                 Carried::Answer(reply) => match unframe(&reply) {
                     Some((Said::Answer { size: same, .. }, part)) if same == size && !part.is_empty() && body.len() as u64 + part.len() as u64 <= size => {
                         body.extend_from_slice(part);
@@ -286,7 +293,7 @@ impl Through {
             if left.is_zero() {
                 return Err(if misses > 0 { Error::Unavailable } else { Error::DeadlineExceeded });
             }
-            match self.carrier.carry(&message, left) {
+            match self.carrier.carry(&message, left, &|| true) {
                 Carried::Older => return Err(Error::OlderThere),
                 Carried::NotSent | Carried::Lost => {
                     misses += 1;
@@ -314,8 +321,8 @@ impl Through {
             return Err(Error::NotThrough);
         }
         let next = self.read(Want::Acts, until)?;
-        let Next { next } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
-        let id = super::deed_id(next).ok_or(Error::Unavailable)?;
+        let Next { next, mark } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
+        let id = super::deed_id((next, &mark)).ok_or(Error::Unavailable)?;
         let photo = match png {
             Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
             None => None,
@@ -325,7 +332,7 @@ impl Through {
         done
     }
 
-    /// [`Self::press`]: sent once. With no answer it is asked about by its id, never sent again.
+    /// [`Self::press`]: sent once. With no answer, or one that does not say, it is asked about by its id, never sent again.
     fn act(&self, id: String, deed: Deed, photo: Option<Photo>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
         let message = self.message(Want::Act { id: id.clone(), deed, photo })?;
         let carried = loop {
@@ -333,9 +340,10 @@ impl Through {
             if left.is_zero() {
                 return Err(Error::DeadlineExceeded);
             }
-            // Signed out, another account, or taken back while it waited: it does not go any more.
+            // Signed out, another account, or taken back while it waited: it does not go any more. Asked again once there is a
+            // way to that computer; what happens between that and its arrival there is not seen here (docs/devices-sync.md).
             still()?;
-            let carried = self.carrier.carry(&message, left);
+            let carried = self.carrier.carry(&message, left, &|| still().is_ok());
             // Full there for a moment, and nothing was begun: the same again.
             if !matches!(&carried, Carried::Answer(reply) if matches!(unframe(reply), Some((Said::Not { why: Why::Busy }, _)))) {
                 break carried;
@@ -343,7 +351,7 @@ impl Through {
             std::thread::sleep(AGAIN.min(until.saturating_duration_since(Instant::now())));
         };
         match carried {
-            Carried::NotSent => return Err(Error::Unavailable),
+            Carried::NotSent => return Err(still().err().unwrap_or(Error::Unavailable)),
             Carried::Older => return Err(Error::OlderThere),
             Carried::Lost => {}
             Carried::Answer(reply) => match unframe(&reply) {
@@ -353,6 +361,8 @@ impl Through {
                 }
                 Some((Said::Not { why }, _)) => return Err(self.told(why)),
                 Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
+                // It says no more in this answer (it may be that it could not give it then): that is asked about too.
+                Some((Said::Became { outcome: Outcome::Unknown }, _)) => {}
                 Some((Said::Became { outcome }, _)) => {
                     if let Some(known) = Self::known(outcome) {
                         return known;
@@ -370,7 +380,7 @@ impl Through {
             if left.is_zero() {
                 return Err(Error::OutcomeUnknown);
             }
-            if let Carried::Answer(reply) = self.carrier.carry(&ask, left) {
+            if let Carried::Answer(reply) = self.carrier.carry(&ask, left, &|| true) {
                 match unframe(&reply) {
                     Some((Said::Became { outcome }, _)) => {
                         if let Some(known) = Self::known(outcome) {

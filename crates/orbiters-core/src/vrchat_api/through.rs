@@ -220,6 +220,8 @@ pub enum Turn {
     Refused,
     /// It is not done: it could not be written down first.
     Unwritten,
+    /// It is not done: that computer's share of a minute or a day is used up ([`A_MINUTE`], [`A_DAY`]).
+    Enough,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -236,19 +238,33 @@ struct Book {
     /// Up to this number an id that is not in `entries` was forgotten: it may have been done.
     floor: u64,
     entries: BTreeMap<String, Entry>,
+    /// Since when its actions are counted for [`A_DAY`], and how many.
+    #[serde(default)]
+    day: (i64, u32),
 }
 
-/// The number an action's id begins with ([`deed_id`]); none for what is no such id.
-fn number_of(id: &str) -> Option<u64> {
-    if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The number an action's id begins with, and the mark of the ledger that gave it ([`deed_id`]); none for what is no such id.
+fn parts_of(id: &str) -> Option<(u64, &str)> {
+    if id.len() != 48 || !is_hex(id) {
         return None;
     }
-    u64::from_str_radix(&id[..16], 16).ok()
+    Some((u64::from_str_radix(&id[..16], 16).ok()?, &id[16..32]))
 }
 
-/// The id of an action: the number the signed-in computer gave ([`Ledger::next`]), and eight random bytes.
-pub(crate) fn deed_id(number: u64) -> Option<String> {
-    Some(format!("{number:016x}{}", carry::random_id()?.get(..16)?)) // i18n: not shown (an id)
+fn number_of(id: &str) -> Option<u64> {
+    parts_of(id).map(|(number, _)| number)
+}
+
+/// The id of an action: the number and the mark the signed-in computer gave ([`Ledger::next`]), and eight random bytes.
+pub(crate) fn deed_id((number, mark): (u64, &str)) -> Option<String> {
+    if mark.len() != 16 || !is_hex(mark) {
+        return None;
+    }
+    Some(format!("{number:016x}{mark}{}", carry::random_id()?.get(..16)?)) // i18n: not shown (an id)
 }
 
 impl Book {
@@ -269,6 +285,33 @@ impl Book {
         }
         true
     }
+
+    /// The answers' bodies past their time go; whether there was one.
+    fn fades(&mut self, now: i64) -> bool {
+        let mut faded = false;
+        for old in self.entries.values_mut().filter(|e| now.abs_diff(e.at) > DAY_MS) {
+            if let Outcome::Done { body, .. } = &mut old.outcome {
+                faded |= !std::mem::take(body).is_empty();
+            }
+        }
+        faded
+    }
+}
+
+/// So many of something in a minute, by computer.
+#[derive(Default)]
+struct Minute(BTreeMap<String, (Instant, u32)>);
+
+impl Minute {
+    /// One more of `device`, if it is not past `most`.
+    fn one(&mut self, device: &str, most: u32) -> bool {
+        let (since, times) = self.0.entry(device.to_string()).or_insert_with(|| (Instant::now(), 0));
+        if since.elapsed() >= Duration::from_secs(60) {
+            (*since, *times) = (Instant::now(), 0);
+        }
+        *times = times.saturating_add(1);
+        *times <= most
+    }
 }
 
 /// The actions done for the other computers, each once: kept sealed on disk, so that a restart in the middle never does one
@@ -276,16 +319,22 @@ impl Book {
 ///
 /// Only the newest are kept, each computer's by themselves. What was forgotten never counts as new, nor as never done: an id
 /// begins with a number this computer gave ([`Ledger::next`]), and up to the highest one forgotten the answer is "unknown".
+/// The same goes for the whole file: an id bears the mark made with it, and one of another mark is of a file that was lost.
+///
+/// One for a file in the process ([`desk::Desk::of`]): a second would write over what this one wrote down.
 pub struct Ledger {
     file: Option<PathBuf>,
+    /// Random, made with the file; an id is good for this file alone.
+    mark: String,
     books: BTreeMap<String, Book>,
     /// The file is there and could not be read: nothing is done until it can be (it may name what would be done twice).
     unreadable: bool,
-    /// Ids written down only because they were asked about, by computer: since when, and how many.
-    asked: BTreeMap<String, (Instant, u32)>,
+    /// Ids written down only because they were asked about.
+    asked: Minute,
+    begun: Minute,
 }
 
-const LEDGER_ENTROPY: &[u8] = b"orbiters-vrchat-through/2";
+const LEDGER_ENTROPY: &[u8] = b"orbiters-vrchat-through/3";
 const LEDGER_MAX: usize = 32 * 1024 * 1024;
 /// Of each computer: actions, and ids that were only asked about.
 const KEPT_MOST: usize = 128;
@@ -294,38 +343,52 @@ const ASKED_MOST: usize = 32;
 const AHEAD_MOST: u64 = 1024;
 /// So many ids of one computer are written down in a minute only because they were asked about: each is a write to the disk.
 const ASKED_A_MINUTE: u32 = 30;
-/// An answer's body is not kept longer than this (what became of the action is).
-const BODY_KEPT_MS: u64 = 24 * 60 * 60 * 1000;
+/// So many actions are done for one computer at most: more than anybody presses, and too few to write a list full unseen.
+pub const A_MINUTE: u32 = 30;
+pub const A_DAY: u32 = 300;
+/// The day [`A_DAY`] counts, and how long an answer's body is kept at most (what became of the action is kept on).
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// A longer body of an answer is not kept (the asking computer reads the thing again).
 const BODY_MOST: usize = 8 * 1024;
 
 impl Ledger {
     /// Of a file (`None`: in memory, tests).
     pub fn open(file: Option<PathBuf>) -> Ledger {
-        let mut ledger = Ledger { file, books: BTreeMap::new(), unreadable: false, asked: BTreeMap::new() };
+        let mark = carry::random_id().map(|id| id[..16].to_string());
+        let mut ledger = Ledger { file, unreadable: mark.is_none(), mark: mark.unwrap_or_default(), books: BTreeMap::new(), asked: Minute::default(), begun: Minute::default() };
         let Some(file) = &ledger.file else { return ledger };
         match super::read_at_most(file, LEDGER_MAX) {
             Ok(sealed) => match crate::dpapi::crypt(&sealed, LEDGER_ENTROPY, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok()) {
-                Some(books) => ledger.books = books,
+                Some((mark, books)) => (ledger.mark, ledger.books) = (mark, books),
                 None => ledger.unreadable = true,
             },
-            Err(e) => ledger.unreadable = e.kind() != std::io::ErrorKind::NotFound,
+            Err(e) => ledger.unreadable |= e.kind() != std::io::ErrorKind::NotFound,
         }
         // Whatever ran when the last run ended: nobody can say.
         ledger.books.values_mut().flat_map(|b| b.entries.values_mut()).filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
+        // (An action may be a long time away: what is past its time does not wait for it.)
+        let now = crate::diagnostics::now_ms() as i64;
+        if ledger.books.values_mut().fold(false, |faded, b| b.fades(now) || faded) {
+            let _ = ledger.keep();
+        }
         ledger
     }
 
-    /// The number `device`'s next action begins with: above every one it used, whatever either computer forgot or restarted.
-    pub fn next(&self, device: &str) -> u64 {
-        self.books.get(device).map_or(0, Book::highest).saturating_add(1)
+    /// The number `device`'s next action begins with, above every one it used, whatever either computer forgot or restarted;
+    /// and this ledger's mark.
+    pub fn next(&self, device: &str) -> (u64, &str) {
+        (self.books.get(device).map_or(0, Book::highest).saturating_add(1), &self.mark)
     }
 
     /// What `digest` says whole ([`deed::Deed::digest`]) is about to be done for `device`, by the id it gave it.
     pub fn begin(&mut self, device: &str, id: &str, digest: String, now: i64) -> Turn {
-        let Some(number) = number_of(id) else { return Turn::Refused };
+        let Some((number, mark)) = parts_of(id) else { return Turn::Refused };
         if self.unreadable {
             return Turn::Unwritten;
+        }
+        // Given by a ledger that is lost: it may have been done.
+        if mark != self.mark {
+            return Turn::Before(Outcome::Unknown);
         }
         let book = self.books.entry(device.to_string()).or_default();
         if let Some(entry) = book.entries.get(id) {
@@ -338,14 +401,17 @@ impl Ledger {
         if number > book.highest().saturating_add(AHEAD_MOST) {
             return Turn::Refused;
         }
+        if now.abs_diff(book.day.0) > DAY_MS {
+            book.day = (now, 0);
+        }
+        if book.day.1 >= A_DAY || !self.begun.one(device, A_MINUTE) {
+            return Turn::Enough;
+        }
         if !book.room(false) {
             return Turn::Unwritten;
         }
-        for old in book.entries.values_mut().filter(|e| now.abs_diff(e.at) > BODY_KEPT_MS) {
-            if let Outcome::Done { body, .. } = &mut old.outcome {
-                body.clear();
-            }
-        }
+        book.day.1 += 1;
+        book.fades(now);
         book.entries.insert(id.to_string(), Entry { at: now, digest, outcome: Outcome::Running });
         if self.keep() {
             Turn::Go
@@ -387,7 +453,8 @@ impl Ledger {
     /// What became of `id`, asked after its answer was lost. One that never came is closed: late on its way, it is not done.
     /// "Never" is said only of one that is written down as that, or whose number is above every one forgotten.
     pub fn ask(&mut self, device: &str, id: &str, now: i64) -> Outcome {
-        let Some(number) = number_of(id).filter(|_| !self.unreadable) else { return Outcome::Unknown };
+        // One of another ledger's: that one is lost, and with it what became of it.
+        let Some(number) = parts_of(id).filter(|(_, mark)| !self.unreadable && *mark == self.mark).map(|(number, _)| number) else { return Outcome::Unknown };
         let book = self.books.entry(device.to_string()).or_default();
         if let Some(entry) = book.entries.get(id) {
             return entry.outcome.clone();
@@ -395,12 +462,7 @@ impl Ledger {
         if number <= book.floor || number > book.highest().saturating_add(AHEAD_MOST) {
             return Outcome::Unknown;
         }
-        let (since, times) = self.asked.entry(device.to_string()).or_insert_with(|| (Instant::now(), 0));
-        if since.elapsed() >= Duration::from_secs(60) {
-            (*since, *times) = (Instant::now(), 0);
-        }
-        *times += 1;
-        if *times > ASKED_A_MINUTE || !book.room(true) {
+        if !self.asked.one(device, ASKED_A_MINUTE) || !book.room(true) {
             return Outcome::Unknown;
         }
         book.entries.insert(id.to_string(), Entry { at: now, digest: String::new(), outcome: Outcome::Never });
@@ -412,11 +474,11 @@ impl Ledger {
         }
     }
 
-    /// Everything of a computer that was removed, but for the number it had come to: linked again, what it asked for before is
-    /// still not new.
+    /// Everything of a computer that was removed, but for the number it had come to and its day: linked again, what it asked for
+    /// before is still not new.
     pub fn forget(&mut self, device: &str) {
         let Some(book) = self.books.get_mut(device) else { return };
-        *book = Book { floor: book.highest(), entries: BTreeMap::new() };
+        *book = Book { floor: book.highest(), entries: BTreeMap::new(), day: book.day };
         let _ = self.keep();
     }
 
@@ -425,7 +487,7 @@ impl Ledger {
         if self.unreadable {
             return false;
         }
-        let Ok(plain) = serde_json::to_vec(&self.books) else { return false };
+        let Ok(plain) = serde_json::to_vec(&(&self.mark, &self.books)) else { return false };
         let Ok(sealed) = crate::dpapi::crypt(&plain, LEDGER_ENTROPY, true) else { return false };
         // (One that could not be read again would stop everything.)
         sealed.len() <= LEDGER_MAX && file.parent().is_none_or(|dir| std::fs::create_dir_all(dir).is_ok()) && crate::write_atomic_private(file, &sealed).is_ok()

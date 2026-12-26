@@ -579,6 +579,8 @@ pub(super) struct Actor {
     link_deaths_all: u32,
     /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
     share: Option<Arc<super::vrchat_devices::Share>>,
+    /// What was done at VRChat for the other devices: read with or without a share, whatever this one's standing.
+    deeds: Arc<Mutex<super::vrchat_devices::deeds::Deeds>>,
     /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
     /// fresh, S01).
     synced_at: Option<std::time::Instant>,
@@ -624,7 +626,8 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone(), seen.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
+        let deeds = super::vrchat_devices::deeds::Deeds::of(super::vrchat_devices::deeds::file_of(&account));
+        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, deeds, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -777,7 +780,7 @@ impl Actor {
                     let _ = tx.locked().send(Msg::Sync);
                 });
                 let genesis = self.engine.st.chain.as_ref().map(|c| c.genesis);
-                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.key().to_bytes(), self.engine.ctx.clone(), genesis, wake)
+                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.key().to_bytes(), self.engine.ctx.clone(), genesis, wake, self.deeds.clone())
             };
             let tx = Mutex::new(tx);
             let wake: crate::device_link::Wake = Arc::new(move |m| {
@@ -1481,9 +1484,7 @@ impl Actor {
         match &action {
             Action::Forget => self.forget(),
             Action::Leave if result.is_ok() => {
-                if let Some(share) = &self.share {
-                    share.left();
-                }
+                self.deeds.locked().end();
             }
             Action::Rename(_) | Action::Retry => {
                 self.engine.resync();
@@ -1540,7 +1541,6 @@ impl Actor {
                 }
             });
         }
-        super::vrchat_devices::deeds::forget(&self.account, &self.engine.id(), self.engine.st.chain.as_ref().map(|c| c.genesis));
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
         self.intents.locked().clear();
@@ -1696,7 +1696,7 @@ impl Actor {
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
-            vrchat_deeds: self.share.as_ref().map(|s| s.deeds_done()).unwrap_or_default(),
+            vrchat_deeds: self.deeds.locked().list().to_vec(),
             vrchat_asks: vrchat_asks
                 .into_iter()
                 .filter_map(|q| {

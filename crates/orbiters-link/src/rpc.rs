@@ -252,7 +252,8 @@ fn closed(e: impl std::fmt::Display) -> LinkError {
     LinkError::Closed(e.to_string())
 }
 
-pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
+/// `still`: asked with the way there and a stream on it, right before the first byte is written.
+pub(crate) async fn call<S: Fn() -> bool + ?Sized>(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8], still: &S) -> Result<Reply, LinkError> {
     if body.len() as u64 > kind.max_request as u64 {
         return Err(LinkError::TooLarge);
     }
@@ -274,6 +275,10 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
         };
         if let Some(path) = direct {
             send.set_affinity(StreamAffinity::Sticky(path)).map_err(|_| LinkError::NotDirect)?;
+        }
+        if !still() {
+            let _ = send.reset(VarInt::from_u32(0));
+            return Err(LinkError::CalledOff);
         }
         let exchange = async {
             send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;

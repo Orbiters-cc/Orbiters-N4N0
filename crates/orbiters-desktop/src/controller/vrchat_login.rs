@@ -99,7 +99,7 @@ pub struct Through {
 /// Whether the computer VRChat is used through does what is pressed here.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Acts {
-    /// It did not say yet, or could not since it was last reached: nothing is greyed, and a press it does not do says so.
+    /// It did not say yet, or could not since it was last reached: asked again until it does ([`Through::why_not`] says so).
     #[default]
     Unknown,
     /// Its N4N0 (the first version of this) only reads for others.
@@ -108,8 +108,18 @@ pub enum Acts {
 }
 
 impl Through {
-    pub fn only_reads(&self) -> bool {
-        self.acts == Acts::Reads
+    /// Whether it does what is pressed here, by its own word.
+    pub fn acts(&self) -> bool {
+        self.acts == Acts::Does
+    }
+
+    /// What is said where something is greyed because it does not.
+    pub fn why_not(&self) -> Option<&'static str> {
+        match self.acts {
+            Acts::Does => None,
+            Acts::Reads => Some(super::groups::older_there()),
+            Acts::Unknown => Some(tr("Checking the other computer…")),
+        }
     }
 }
 
@@ -173,9 +183,9 @@ impl Status {
         self.user.as_ref().filter(|_| self.through.is_none())
     }
     /// Whose account a press here can change something of in VRChat: nobody while VRChat is used through another computer that
-    /// only reads for this one. Whatever a press would send is offered by this, not by `user`.
+    /// did not say it does that for this one. Whatever a press would send is offered by this, not by `user`.
     pub fn changing_user(&self) -> Option<&User> {
-        self.user.as_ref().filter(|_| self.through.as_ref().is_none_or(|t| !t.only_reads()))
+        self.user.as_ref().filter(|_| self.through.as_ref().is_none_or(Through::acts))
     }
     /// [`Status::changing_user`], while Orbiters lets this feature be used.
     pub fn acting_user(&self) -> Option<&User> {

@@ -146,6 +146,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             State::Outside => {
                 widgets::separator(ui);
                 note(ui, tr("Waiting for another device to come online. If none connects for 24 hours, this device starts a new group."), theme::fg_3());
+                deeds(ui, status, ui_state);
             }
             State::Member => {
                 member(ui, cx, status, ui_state, &send);
@@ -216,6 +217,8 @@ fn stopped(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi, label: &str, 
             ui_state.confirm_forget = true;
         }
     });
+    // It may tell why it stopped.
+    deeds(ui, status, ui_state);
 }
 
 fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
@@ -358,7 +361,7 @@ fn deeds(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi) {
 fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String {
     let now = orbiters_core::diagnostics::now_ms() / 1000;
     let when = if orbiters_ui::format::relative_time_changes_in(deed.at, now).is_some() { super::ago(ctx, deed.at, now) } else { super::local_time_unix(deed.at) };
-    let line = format!("{} · {} · {when}", deed.what(), deed.device);
+    let line = format!("{} · {} · {when}", deed.what(), deed.by());
     if deed.sure { line } else { format!("{line} · {}", tr("VRChat’s answer was lost")) }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::vrchat_login::Acts;
 
 /// Everything VRChat says, read once: friends (online pages then offline pages), the account, favourite groups and who
 /// is in them, invites and boops waiting. Each call is paced by the client (one a second per kind).
@@ -92,19 +93,19 @@ struct AtHome {
 }
 
 /// [`read_signed_in`] through another of the member's computers: what that one has already, no request to VRChat at all.
-/// `acts`: that one does what is pressed here.
-fn read_through(client: &ClientLock, user: &str, acts: bool) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+/// `acts`: whether that one does what is pressed here.
+fn read_through(client: &ClientLock, user: &str, acts: Acts) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
     let bytes = client.detached("launcher_home", |_| Ok(()), Client::home)?;
     let AtHome { mut list, favourites, worn } = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
     if !matches!(&list.source, Source::SignedIn { user_id, .. } if user_id == user) {
         return Err(Error::InvalidResponse);
     }
     list.boop_emojis = emojis::offered(Some(user));
-    // What reaches a person is sent on that computer, when it only reads for this one ([`LauncherState::elsewhere`]).
-    if !acts {
-        (list.possible.invites, list.possible.request_invite, list.possible.boop) = (false, false, false);
+    // What reaches a person is sent on that computer, unless it does that for this one ([`LauncherState::elsewhere`]).
+    (list.elsewhere, list.checking) = (false, false);
+    if acts != Acts::Does {
+        list.only_shows(acts == Acts::Unknown);
     }
-    list.elsewhere = !acts;
     Ok((list, favourites, worn))
 }
 
@@ -721,7 +722,8 @@ impl Controller {
 
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
         let through = client.locked().goes_through();
-        let acts = self.view().vrchat_login.through.as_ref().is_some_and(|t| !t.only_reads());
+        let says = || self.view().vrchat_login.through.as_ref().map(|t| t.acts).unwrap_or_default();
+        let acts = says();
         let read = if through { read_through(client, &by.user, acts) } else { read_signed_in(client) };
         // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
         // next look starts again.
@@ -760,6 +762,10 @@ impl Controller {
                     rt.pipeline.is_none()
                 };
                 self.launcher_commit_read(by, state);
+                // It said so, or could not be reached any more, while this was read.
+                if through && says() != acts {
+                    self.launcher_there_says(says());
+                }
                 if pipeline {
                     self.launcher_pipeline(client.clone(), by.clone());
                 }
@@ -977,6 +983,20 @@ impl Controller {
         let mut rt = self.launcher.locked();
         rt.loaded_at = None;
         rt.failures
+    }
+
+    /// Whether the computer VRChat is used through does what is pressed here has changed: what it would send is offered, once the
+    /// list is read again from there, only when it does.
+    pub(in crate::controller) fn launcher_there_says(&self, acts: Acts) {
+        if acts != Acts::Does {
+            self.update_if(|s| {
+                let was = (s.launcher.elsewhere, s.launcher.checking, s.launcher.possible);
+                s.launcher.only_shows(acts == Acts::Unknown);
+                was != (s.launcher.elsewhere, s.launcher.checking, s.launcher.possible)
+            });
+        }
+        self.launcher.locked().resync.store(true, Ordering::Release);
+        self.rests.wake("launcher"); // i18n: not shown (a worker's name)
     }
 
     /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.

@@ -253,6 +253,9 @@ pub enum LinkError {
     /// connection not possible right now". Nothing of the request was sent.
     #[error("direct connection not possible right now")]
     NotDirect,
+    /// Whoever asked wants it no more ([`Link::call_while`]). Nothing of the request was sent.
+    #[error("called off before it was sent")]
+    CalledOff,
     #[error("could not start the endpoint: {0}")]
     Start(String),
 }
@@ -622,7 +625,13 @@ impl Link {
 
     /// Asks `to` and waits for its answer.
     pub async fn call(&self, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
-        rpc::call(&self.inner, to, kind, body).await
+        self.call_while(to, kind, body, &|| true).await
+    }
+
+    /// [`Link::call`], if `still` says so once there is a way to `to`, however long that took: otherwise nothing of it is sent
+    /// ([`LinkError::CalledOff`]).
+    pub async fn call_while<S: Fn() -> bool + ?Sized>(&self, to: DeviceId, kind: Kind, body: &[u8], still: &S) -> Result<Reply, LinkError> {
+        rpc::call(&self.inner, to, kind, body, still).await
     }
 
     /// Tells `to` something, without an answer (an event).

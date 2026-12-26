@@ -163,8 +163,8 @@ impl Controller {
             Ok(session) => session.by,
             Err(why) => return Some(why),
         };
-        if self.view().vrchat_login.changing_user().is_none() {
-            return Some(Notice::Error(super::super::groups::older_there().into()));
+        if let Some(why) = self.view().vrchat_login.through.as_ref().and_then(|t| t.why_not()) {
+            return Some(Notice::Error(why.into()));
         }
         let first = {
             let mut rt = self.launcher.locked();

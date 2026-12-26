@@ -124,7 +124,7 @@ fn cause(error: &anyhow::Error) -> Cause {
             E::Closed(_) => "connection closed".into(),     // i18n: not shown (diagnostic)
             E::Start(_) => "link start failed".into(),      // i18n: not shown (diagnostic)
             // Each named: a kind added later with a text in it cannot slip through.
-            E::NotApproved | E::Unreachable | E::OutboundOnly | E::BothOutboundOnly | E::Timeout | E::TooLarge | E::Stopped | E::NotDirect => e.to_string(),
+            E::NotApproved | E::Unreachable | E::OutboundOnly | E::BothOutboundOnly | E::Timeout | E::TooLarge | E::Stopped | E::NotDirect | E::CalledOff => e.to_string(),
         }
     } else if error.is::<tokio::time::error::Elapsed>() {
         "no answer in time".into() // i18n: not shown (diagnostic)

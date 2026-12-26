@@ -249,6 +249,8 @@ pub enum DeedKind {
     DeleteRole,
     NewPost,
     DeletePost,
+    /// One of the account's saved messages was written over, for the words of an invitation.
+    SavedMessage,
     /// Of a later version.
     #[default]
     #[serde(other)]
@@ -263,13 +265,21 @@ impl DeedKind {
     }
 }
 
-/// Something one device pressed that this one did at VRChat for it (batch 1239). Names are empty where they are not known.
+/// Something one device pressed that this one did at VRChat for it (batch 1239). A name that is not known is VRChat's id of it,
+/// or empty where there is none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThroughDeed {
     /// Unix seconds.
     pub at: u64,
-    /// The device's name then.
+    /// The device's name then, which it gives itself; its key's code, which it cannot choose; and its id.
     pub device: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub id: String,
+    /// Which action this is the line of ([`orbiters_core::vrchat_api::through::desk::Room::did`]).
+    #[serde(default)]
+    pub line: String,
     pub kind: DeedKind,
     #[serde(default)]
     pub person: String,
@@ -277,15 +287,35 @@ pub struct ThroughDeed {
     pub group: String,
     #[serde(default)]
     pub role: String,
+    /// The role's new name, where it was given one.
+    #[serde(default)]
+    pub now: String,
+    /// The role manages or moderates the group.
+    #[serde(default)]
+    pub manages: bool,
     /// VRChat answered; otherwise it may not have been done.
     pub sure: bool,
 }
 
 impl ThroughDeed {
+    /// The device it was done for, with its code: a name alone may be another one's.
+    pub fn by(&self) -> String {
+        match (self.device.is_empty() || self.device == self.code, self.code.is_empty()) {
+            (_, true) => self.device.clone(),
+            (true, _) => self.code.clone(),
+            _ => format!("{} ({})", self.device, self.code),
+        }
+    }
+
     /// What was done, as the person reads it.
     pub fn what(&self) -> String {
+        let what = self.said();
+        if self.manages { format!("{what} · {}", tr("a role that manages the group")) } else { what }
+    }
+
+    fn said(&self) -> String {
         use DeedKind::*;
-        let with = |text: &str| fill(text, &[("person", &self.person), ("group", &self.group), ("role", &self.role)]);
+        let with = |text: &str| fill(text, &[("person", &self.person), ("group", &self.group), ("role", &self.role), ("now", &self.now)]);
         let (person, group, role) = (!self.person.is_empty(), !self.group.is_empty(), !self.role.is_empty());
         match self.kind {
             Profile => tr("Changed your VRChat profile or status through this computer").into(),
@@ -298,12 +328,15 @@ impl ThroughDeed {
             Invite | RequestInvite | Boop | AnswerInvite => tr("Sent an invite, a request or a boop through this computer").into(),
             InviteSelf => tr("Invited you to an instance").into(),
             Notification => tr("Hid a VRChat notification through this computer").into(),
+            SavedMessage => tr("Wrote over one of your saved VRChat messages for an invitation").into(),
+            JoinGroup if group => with(&tr("Joined the group {group}")),
             JoinGroup => tr("Joined a VRChat group").into(),
             LeaveGroup if group => with(&tr("Left the group {group}")),
             GroupPicture if group => with(&tr("Changed the pictures of the group {group}")),
             RoleGiven if person && group && role => with(&tr("Gave {person} the role {role} in {group}")),
             RoleTaken if person && group && role => with(&tr("Took the role {role} from {person} in {group}")),
             NewRole if group && role => with(&tr("Created the role {role} in {group}")),
+            ChangeRole if group && role && !self.now.is_empty() => with(&tr("Changed the role {role} in {group}, now called {now}")),
             ChangeRole if group && role => with(&tr("Changed the role {role} in {group}")),
             DeleteRole if group && role => with(&tr("Deleted the role {role} in {group}")),
             NewPost if group => with(&tr("Posted in the group {group}")),

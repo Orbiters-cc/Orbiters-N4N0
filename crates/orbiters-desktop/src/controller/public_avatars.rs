@@ -29,7 +29,7 @@ pub fn route(snap: &crate::state::Snapshot) -> Result<Route, Why> {
     }
     let Some(user) = snap.vrchat_login.user.as_ref() else { return Err(Why::SignIn) };
     if snap.vrchat_login.acting_user().is_none() {
-        return Err(Why::Elsewhere);
+        return Err(if snap.vrchat_login.through.as_ref().is_some_and(|t| t.acts == super::vrchat_login::Acts::Unknown) { Why::Checking } else { Why::Elsewhere });
     }
     if !snap.vrchat.running {
         return Ok(Route::Closed);
@@ -520,6 +520,7 @@ impl Controller {
                 let name = now.map_or_else(String::new, |g| view.public_avatars.favorites.group_name(&g).to_string());
                 Ok(orbiters_i18n::fill(tr(if on { FAV_ADDED } else { FAV_REMOVED }), &[("group", &name)]))
             }
+            (Err(e), None) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::OutcomeUnknown)) => Err(tr(super::world_favorites::NOT_KNOWN).to_string()),
             (Err(e), _) => Err(failed(&e)),
         }
     }

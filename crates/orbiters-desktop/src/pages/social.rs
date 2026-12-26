@@ -651,7 +651,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let busy = state.sending.as_ref().is_some_and(|s| s.to == id);
     let inside = crate::controller::social::own_instance(cx.snap).is_some();
     let signed_in = matches!(data.source, orbiters_core::launcher::Source::SignedIn { .. }) && !data.elsewhere;
-    let no_sending = if data.elsewhere { tr("This can only be done on the computer that is signed in to VRChat.") } else { tr("Sign in to VRChat in Settings to boop and ask for invites.") };
+    let no_sending = if data.elsewhere { data.elsewhere_why() } else { tr("Sign in to VRChat in Settings to boop and ask for invites.") };
     let mut x = h.right();
     // Their link, name and ID (batch 1205): the rightmost of the head's buttons.
     let copy_target = super::copy_menu::Target::user(id, &name);

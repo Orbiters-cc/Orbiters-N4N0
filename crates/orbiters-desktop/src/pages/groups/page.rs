@@ -1754,11 +1754,11 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
     let widens = |change: RoleChange, new: &dyn Fn(&mut RoleDraft)| {
         o.through
             && match &ed.form {
-                RoleForm::Of(b, _) => g::widens(&Action::EditRole { role: &b.id, change: &change }, roles),
+                RoleForm::Of(b, _) => g::widens(&Action::EditRole { role: &b.id, change: &change }, roles, catalogue),
                 RoleForm::New(draft) => {
                     let mut draft = draft.clone();
                     new(&mut draft);
-                    g::widens(&Action::CreateRole { draft: &draft }, roles)
+                    g::widens(&Action::CreateRole { draft: &draft }, roles, catalogue)
                 }
             }
     };

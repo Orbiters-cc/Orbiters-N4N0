@@ -310,6 +310,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         // Batch 1239: VRChat used through another of the person's computers: its line on Home, and an invite asked for through it.
         ("launcher-through", None, 0.0),
         ("launcher-through-asked", None, 0.0),
+        // That computer did not say yet whether it does what is pressed here.
+        ("launcher-through-checking", None, 0.0),
         ("launcher-b1217-asked-rows", None, 0.0),
     ] {
         let mut snapshot = with_alerts(&base, name);
@@ -322,6 +324,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000005".into(), NOW - 48 * 60);
         if name.starts_with("launcher-through") {
             snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts: crate::controller::vrchat_login::Acts::Does });
+        }
+        if name == "launcher-through-checking" {
+            snapshot.vrchat_login.through.as_mut().unwrap().acts = crate::controller::vrchat_login::Acts::Unknown;
+            snapshot.launcher.only_shows(true);
         }
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }

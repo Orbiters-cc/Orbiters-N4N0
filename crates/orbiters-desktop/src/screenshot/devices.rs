@@ -77,15 +77,15 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     // time takes that back).
     // Two devices whose names look alike: the question says so, each row shows its code.
     use crate::devices::DeedKind;
-    let deed = |ago: u64, kind: DeedKind, person: &str, group: &str, role: &str, sure: bool| crate::devices::ThroughDeed { at: (orbiters_core::diagnostics::now_ms() / 1000).saturating_sub(ago), device: "Studio PC".into(), kind, person: person.into(), group: group.into(), role: role.into(), sure };
-    let deeds = vec![deed(130, DeedKind::RoleGiven, "Nova", "Night Garden", "Host", true), deed(400, DeedKind::Invite, "Nova", "", "", true), deed(4000, DeedKind::Profile, "", "", "", false), deed(90_000, DeedKind::Avatar, "", "", "", true)];
+    let deed = |ago: u64, kind: DeedKind, person: &str, group: &str, role: &str, sure: bool| crate::devices::ThroughDeed { at: (orbiters_core::diagnostics::now_ms() / 1000).saturating_sub(ago), device: "Studio PC".into(), code: "R8VW-2JN5-D5GE-K1AH".into(), kind, person: person.into(), group: group.into(), role: role.into(), manages: kind == DeedKind::RoleGiven, sure, ..Default::default() };
+    let deeds = vec![deed(130, DeedKind::RoleGiven, "Nova", "Night Garden", "Host", true), deed(400, DeedKind::Invite, "Nova", "", "", true), deed(401, DeedKind::SavedMessage, "", "", "", true), deed(4000, DeedKind::Profile, "", "", "", false), deed(90_000, DeedKind::Avatar, "", "", "", true)];
     let ask = crate::devices::VrchatAsk { question: "q1".into(), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: true, account: "Sample Me".into(), conflict: false, borrowed: false };
     let devices = vec![
         Shown { look_alike: true, ..laptop() },
         Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: false, vrchat_through: false, vrchat_refused: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
         Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: true, vrchat_through: true, vrchat_refused: false, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
     ];
-    scenarios.push(scene("devices-vrchat-ask", true, Status { devices: devices.clone(), vrchat_deeds: deeds, vrchat_asks: vec![ask.clone()], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
+    scenarios.push(scene("devices-vrchat-ask", true, Status { devices: devices.clone(), vrchat_deeds: deeds.clone(), vrchat_asks: vec![ask.clone()], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     // Round 3: two devices showing one code (a conflict: no approval offered), and a store that cannot be read (Reset).
     let conflicting = vec![Shown { conflict: true, code: "7KQ2-M9XD-4HZ8-PV31".into(), ..devices[0].clone() }, Shown { conflict: true, code: "7KQ2-M9XD-4HZ8-PV31".into(), ..devices[1].clone() }];
     scenarios.push(scene("devices-vrchat-conflict", true, Status { devices: conflicting, vrchat_asks: vec![crate::devices::VrchatAsk { conflict: true, ..ask }], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
@@ -101,5 +101,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let devices = vec![not("studio", "Studio PC", true, NotTaken::Refused), not("cabin", "Cabin PC", true, NotTaken::SecondStep), not("office", "Office PC", true, NotTaken::Passing), not("attic", "Attic PC", false, NotTaken::Refused)];
     scenarios.push(scene("devices-hand-over", true, Status { devices, ..status(State::Member) }));
     scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
+    // Removed by another device, or replaced: what was done through this computer stays to be read.
+    let deeds = vec![crate::devices::ThroughDeed { now: "Friends".into(), ..deed(60, DeedKind::ChangeRole, "", "Night Garden", "Host", false) }].into_iter().chain(deeds).collect::<Vec<_>>();
+    scenarios.push(scene("devices-removed-deeds", true, Status { vrchat_deeds: deeds.clone(), ..status(State::Removed) }));
+    scenarios.push(scene("devices-replaced-deeds", true, Status { vrchat_deeds: deeds, ..status(State::Replaced) }));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

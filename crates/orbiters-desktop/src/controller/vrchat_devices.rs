@@ -856,26 +856,28 @@ pub(super) struct Share {
     settled_cv: Condvar,
     /// Rounds in a row that brought nothing for a passing reason.
     missed: AtomicU64,
-    /// VRChat through one another (batch 1239, [`through`]): what is asked of this computer, how much of it now, and this
-    /// one's own looks for a computer to go through.
+    /// VRChat through one another (batch 1239, [`through`]): what is asked of this computer, and this one's own looks for a
+    /// computer to go through.
     desk: Arc<orbiters_core::vrchat_api::through::desk::Desk>,
-    at_desk: std::sync::atomic::AtomicUsize,
+    /// How often the person changed what a device may do here, by its id; of every one of them, by none.
+    permits: Mutex<BTreeMap<String, u64>>,
     looks: Mutex<through::Looks>,
     /// Who used this device's VRChat, and when last.
     used_by: Mutex<BTreeMap<DeviceId, Instant>>,
     /// What was done at VRChat for them: shown on My devices.
-    deeds: Mutex<deeds::Deeds>,
+    deeds: Arc<Mutex<deeds::Deeds>>,
 }
 
 impl Share {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(ctl: &Shared, account: &str, generation: u64, fence: Arc<AtomicBool>, epoch: u64, me: DeviceId, secret: zeroize::Zeroizing<[u8; 32]>, ctx: Ctx, genesis: Option<[u8; 32]>, wake: Box<dyn Fn() + Send + Sync>) -> Arc<Share> {
+    pub(super) fn new(ctl: &Shared, account: &str, generation: u64, fence: Arc<AtomicBool>, epoch: u64, me: DeviceId, secret: zeroize::Zeroizing<[u8; 32]>, ctx: Ctx, genesis: Option<[u8; 32]>, wake: Box<dyn Fn() + Send + Sync>, deeds: Arc<Mutex<deeds::Deeds>>) -> Arc<Share> {
         let key = StoreKey::of(account, &me, genesis);
         // The machine starts by reading the marks of a revocation not kept, then the store (round 5).
         let machine = Machine::start(key.clone());
         // Each action another device asks for is done once, a restart of this app in between included.
-        let ledger = orbiters_core::vrchat_api::through::Ledger::open((!cfg!(test)).then(|| mark_dirs(&key)[0].join("through.bin")));
-        let deeds = Mutex::new(deeds::Deeds::of(&key));
+        // (Not "through.bin", which 0.3.18-nightly.17 wrote in another form.)
+        use orbiters_core::vrchat_api::through::{desk::Desk, Ledger};
+        let desk = if cfg!(test) { Desk::new(Ledger::open(None)) } else { Desk::of(mark_dirs(&key)[0].join("acts.bin")) };
         let share = Arc::new(Share {
             ctl: Arc::downgrade(ctl),
             generation,
@@ -932,8 +934,8 @@ impl Share {
             settled: Mutex::new(None),
             settled_cv: Condvar::new(),
             missed: AtomicU64::new(0),
-            desk: orbiters_core::vrchat_api::through::desk::Desk::new(ledger),
-            at_desk: Default::default(),
+            desk,
+            permits: Default::default(),
             looks: Default::default(),
             used_by: Default::default(),
             deeds,
@@ -1095,11 +1097,17 @@ impl Share {
         self.share_generation.store(next_generation(), Ordering::SeqCst);
     }
 
+    /// The person changed what `device` (none: every one) may do here: what it asked before is not done any more.
+    fn permits_anew(&self, device: Option<&str>) {
+        *self.permits.locked().entry(device.unwrap_or_default().to_string()).or_default() += 1;
+    }
+
     /// This PC removes `device`: from now (before the server is asked), nothing is handed to it (round 6, blocker A).
     pub(super) fn removing(&self, device: &str) {
         let _m = self.machine.locked();
         if let Ok(id) = device.parse::<DeviceId>() {
             self.removed.locked().insert(id);
+            self.permits_anew(Some(device));
             self.desk.let_go(|d| d != device);
         }
     }
@@ -1108,6 +1116,7 @@ impl Share {
     pub(super) fn fence_all(&self) {
         let _m = self.machine.locked();
         self.fenced.store(true, Ordering::SeqCst);
+        self.permits_anew(None);
     }
 
     /// A new share generation, taken in the machine's lock: a give or a taking in progress under the old one never completes.
@@ -1811,7 +1820,10 @@ impl Share {
             if !departed.is_empty() {
                 self.share_generation.store(next_generation(), Ordering::SeqCst);
                 machine.departed(&departed);
-                departed.iter().for_each(|d| self.desk.forget(d));
+                departed.iter().for_each(|d| {
+                    self.desk.forget(d);
+                    self.permits_anew(Some(d));
+                });
                 let member = |d: &DeviceId| t.roster.contains_key(d);
                 self.used_by.locked().retain(|d, _| member(d));
             }
@@ -1886,6 +1898,7 @@ impl Share {
         }
         self.share_generation.store(next_generation(), Ordering::SeqCst);
         machine.reset();
+        self.permits_anew(None);
     }
 
     /// This device's `vrcstate`: when what it says changed, when its evidence is due again while it wants to follow, or before
@@ -2283,6 +2296,7 @@ impl Share {
             return;
         };
         self.told.locked().remove(&question.id);
+        self.permits_anew(None);
         let kept = machine.answer(&question, consent, Instant::now());
         drop(machine);
         if !kept {
@@ -2314,6 +2328,7 @@ impl Share {
             if !still_current(&ctl, scope) {
                 return;
             }
+            self.permits_anew(Some(device));
             machine.allow(device)
         };
         if kept {
@@ -2333,6 +2348,7 @@ impl Share {
             if scope.share_ref.upgrade().is_none_or(|s| !Arc::ptr_eq(&s, self)) {
                 return;
             }
+            self.permits_anew(Some(device));
             machine.revoke(device)
         };
         if !kept {

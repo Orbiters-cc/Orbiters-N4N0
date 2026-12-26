@@ -162,7 +162,7 @@ impl Deed {
                 in_group(group, "POST", "/roles".into(), Some(groups::role_create_body(role)))
             }
             Deed::ChangeRole { group, role, change }
-                if g::is_role_id(role) && change.name.as_ref().is_none_or(|n| fits(n, g::ROLE_NAME_MAX)) && change.description.as_ref().is_none_or(|d| fits(d, g::ROLE_DESCRIPTION_MAX)) =>
+                if g::is_role_id(role) && !change.is_empty() && change.name.as_ref().is_none_or(|n| fits(n, g::ROLE_NAME_MAX)) && change.description.as_ref().is_none_or(|d| fits(d, g::ROLE_DESCRIPTION_MAX)) =>
             {
                 in_group(group, "PUT", format!("/roles/{}", encode(role)), Some(groups::role_update_body(change)))
             }

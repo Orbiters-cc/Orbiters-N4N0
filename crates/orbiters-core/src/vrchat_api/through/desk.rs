@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 /// A question is answered within this, if only with "under way" (the link gives one up after 20 s).
 const ANSWER_IN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+/// Questions of the other computers answered at once at most, all together and of one: the others' keep their places.
+const SEATS: usize = 12;
+const SEATS_OF_ONE: usize = 4;
 /// Requests under way for the other computers at most, all together: what is read and what is done, each from its first step
 /// to its last (a picture on its way is one).
 const UNDER_WAY: usize = 8;
@@ -40,6 +43,11 @@ pub trait Room: Send + Sync {
     /// Why the asking computer is not answered (one of this member's, sharing on, and known to be so now: none). Asked before
     /// and after everything.
     fn refuses(&self) -> Option<Why>;
+    /// Another number whenever the person changed what the asking computer may do here: what was asked before a "stop" does not
+    /// go after an "allow again".
+    fn permission(&self) -> u64 {
+        0
+    }
     /// Whether nobody is signed in here as `me` for certain: not a sign-in on its way back, or being renewed.
     fn signed_out(&self, me: &str) -> bool;
     /// Whether the person lets that computer act here, and not only read. Sharing the sign-in includes it: nobody is asked
@@ -53,8 +61,22 @@ pub trait Room: Send + Sync {
     fn held_picture(&self, me: &str, url: &str) -> Option<Vec<u8>>;
     /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
     fn home(&self, me: &str) -> Option<Vec<u8>>;
-    /// An action was done for it, or may have been; to what, where that was read on the way.
-    fn did(&self, deed: &Deed, names: &Names, outcome: &Outcome);
+    /// Something is done for it: said the moment before it goes ([`Outcome::Running`]), so that nothing is done unseen, and by
+    /// the same `line` again once it is known what became of it ([`refused`]: nothing after all).
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Outcome);
+}
+
+/// What is done for another computer, as the person is told.
+#[derive(Clone, Copy, Debug)]
+pub enum What<'a> {
+    Deed(&'a Deed),
+    /// One of the account's saved messages is written over, for the words of an invitation; whatever becomes of that one.
+    Words,
+}
+
+/// Whether nothing was changed: it did not go, or VRChat said no.
+pub fn refused(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Never | Outcome::Done { status: 400.., .. })
 }
 
 type Answer = std::result::Result<(u16, Arc<Vec<u8>>), Why>;
@@ -71,6 +93,17 @@ struct Places {
     taken: Vec<String>,
     /// The computers whose press found none, and when.
     pressed: HashMap<String, Instant>,
+}
+
+/// One question's seat, given back when it is answered.
+pub struct Seat(Arc<Desk>, String);
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut seats = self.0.seats.locked();
+        if let Some(at) = seats.iter().position(|d| *d == self.1) {
+            seats.swap_remove(at);
+        }
+    }
 }
 
 /// One request's place, given back when it is over.
@@ -116,8 +149,10 @@ fn not(why: Why) -> Out {
     Out::Say(Said::Not { why })
 }
 
+/// The list of what was done, and every limit on what is: one for a file in the process ([`Desk::of`]).
 pub struct Desk {
     ledger: Mutex<Ledger>,
+    seats: Mutex<Vec<String>>,
     reads: Mutex<HashMap<String, Arc<Read>>>,
     held: Mutex<HashMap<String, Held>>,
     places: Mutex<Places>,
@@ -125,7 +160,31 @@ pub struct Desk {
 
 impl Desk {
     pub fn new(ledger: Ledger) -> Arc<Desk> {
-        Arc::new(Desk { ledger: Mutex::new(ledger), reads: Mutex::default(), held: Mutex::default(), places: Mutex::default() })
+        Arc::new(Desk { ledger: Mutex::new(ledger), seats: Mutex::default(), reads: Mutex::default(), held: Mutex::default(), places: Mutex::default() })
+    }
+
+    /// The desk whose ledger is `file`: the same one for as long as anybody has it, an action still under way included. Whoever
+    /// takes over from another writes no older list over the newer, and shares its limits.
+    pub fn of(file: std::path::PathBuf) -> Arc<Desk> {
+        static DESKS: Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Weak<Desk>>> = Mutex::new(std::collections::BTreeMap::new());
+        let mut desks = DESKS.locked();
+        desks.retain(|_, d| d.strong_count() > 0);
+        if let Some(desk) = desks.get(&file).and_then(std::sync::Weak::upgrade) {
+            return desk;
+        }
+        let desk = Desk::new(Ledger::open(Some(file.clone())));
+        desks.insert(file, Arc::downgrade(&desk));
+        desk
+    }
+
+    /// A seat for one more question of `device`, if there is one.
+    pub fn seat(self: &Arc<Self>, device: &str) -> Option<Seat> {
+        let mut seats = self.seats.locked();
+        if seats.len() >= SEATS || seats.iter().filter(|d| *d == device).count() >= SEATS_OF_ONE {
+            return None;
+        }
+        seats.push(device.into());
+        Some(Seat(self.clone(), device.into()))
     }
 
     /// Everything of a computer that was removed.
@@ -212,14 +271,17 @@ impl Desk {
             return (String::new(), Out::Say(Said::Version { v: VERSION }), false);
         }
         let Ok(Message { me, want, .. }) = serde_json::from_slice::<Message>(message) else { return (String::new(), not(Why::NotAllowed), false) };
+        // (Before it is asked whether it may: a change in between counts.)
+        let permission = room.permission();
         if let Some(why) = room.refuses() {
             return (me, not(why), false);
         }
         let acts = matches!(want, Want::Act { .. });
         let out = match want {
             Want::Acts => {
-                let next = Next { next: self.ledger.locked().next(device) };
-                Out::Answer(200, Arc::new(serde_json::to_vec(&next).unwrap_or_default()))
+                let ledger = self.ledger.locked();
+                let (next, mark) = ledger.next(device);
+                Out::Answer(200, Arc::new(serde_json::to_vec(&Next { next, mark: mark.into() }).unwrap_or_default()))
             }
             // An action's outcome is said whoever is signed in by now: it was done, or not.
             Want::Became { id } => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
@@ -253,12 +315,12 @@ impl Desk {
                 }
             },
             // `me` is the account signed in here by now, and the request this computer's own making.
-            Want::Act { id, deed, photo } => match own(client, &me) {
+            Want::Act { id, deed, photo } => match signed_since(client, &me) {
                 Err(why) => not(why),
-                Ok(()) if !deed.is_right(&me, photo.is_some()) => not(Why::NotAllowed),
-                Ok(()) => match room.lets_act() {
+                Ok(_) if !deed.is_right(&me, photo.is_some()) => not(Why::NotAllowed),
+                Ok(session) => match room.lets_act() {
                     Some(why) => not(why),
-                    None => self.act(device, id, deed, photo, &me, client, room),
+                    None => self.act(device, id, deed, photo, &me, Since { session, permission }, client, room),
                 },
             },
         };
@@ -363,15 +425,17 @@ impl Desk {
         }
     }
 
-    /// Something a person pressed on `device`: its place, then its line in the ledger, then all the rest of it.
+    /// Something a person pressed on `device`: its place, then its line in the ledger, then all the rest of it. It is for the
+    /// sign-in and the permission of `since`, and for none that follows them.
     #[allow(clippy::too_many_arguments)]
-    fn act(self: &Arc<Self>, device: &str, id: String, deed: Deed, photo: Option<Photo>, me: &str, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Out {
+    fn act(self: &Arc<Self>, device: &str, id: String, deed: Deed, photo: Option<Photo>, me: &str, since: Since, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Out {
         let Some(place) = self.place(device, true) else { return not(Why::Busy) };
         let digest = deed.digest(me, photo.as_ref().map(|p| p.hash.as_str()));
         let turn = self.ledger.locked().begin(device, &id, digest, crate::diagnostics::now_ms() as i64);
         match turn {
             Turn::Refused => return not(Why::NotAllowed),
             Turn::Unwritten => return not(Why::Unwritten),
+            Turn::Enough => return not(Why::Enough),
             Turn::Before(Outcome::Done { status, body }) => return Out::Answer(status, Arc::new(body.into_bytes())),
             Turn::Before(outcome) => return Out::Say(Said::Became { outcome }),
             Turn::Go => {}
@@ -381,7 +445,7 @@ impl Desk {
         let started = crate::threads::start("vrchat-through", move || {
             let _place = place;
             let mut acting = Acting { desk, device: from, id: asked, deed, names: Names::default(), room: their_room, over: false };
-            let went = acting.goes(photo, &me, &client);
+            let went = acting.goes(photo, &me, since, &client);
             acting.ends(&went);
             let _ = tx.try_send(went);
         });
@@ -398,12 +462,59 @@ impl Desk {
     }
 }
 
+/// The sign-in ([`Client`]'s version) and the permission ([`Room::permission`]) there were when an action was taken.
+#[derive(Clone, Copy)]
+struct Since {
+    session: u64,
+    permission: u64,
+}
+
 /// How an action went.
 enum Went {
+    /// VRChat answered, if only with a no.
     Answered(u16, Vec<u8>),
-    /// Certain: VRChat was not asked, or said no.
+    /// Certain: nothing of it was handed to VRChat.
     Not(Why),
     Unknown,
+}
+
+/// The way out of an action's requests: each is in the person's list before it goes, and asked about for the last time then.
+struct Way<'a> {
+    room: &'a dyn Room,
+    line: &'a str,
+    deed: &'a Deed,
+    names: Names,
+    permission: u64,
+    /// Why one did not go.
+    stopped: std::cell::RefCell<Option<Why>>,
+}
+
+impl Way<'_> {
+    /// Taken back meanwhile, if only for a moment, it does not go any more.
+    fn open(&self) -> bool {
+        let why = self.room.refuses().or_else(|| (self.room.permission() != self.permission).then_some(Why::Unavailable));
+        let open = why.is_none();
+        *self.stopped.borrow_mut() = why;
+        open
+    }
+
+    fn goes(&self) -> bool {
+        self.open() && {
+            self.room.did(self.line, What::Deed(self.deed), &self.names, &Outcome::Running);
+            self.open()
+        }
+    }
+
+    fn words(&self, outcome: &Outcome) {
+        self.room.did(&format!("{} words", self.line), What::Words, &Names::default(), outcome); // i18n: not shown (a key)
+    }
+
+    fn words_go(&self) -> bool {
+        self.open() && {
+            self.words(&Outcome::Running);
+            self.open()
+        }
+    }
 }
 
 /// An action under way. However its thread ends, the ledger and the person's list have what became of it.
@@ -419,7 +530,7 @@ struct Acting {
 
 impl Acting {
     /// Its picture, a look at whether it may be done, and the request.
-    fn goes(&mut self, photo: Option<Photo>, me: &str, client: &ClientLock) -> Went {
+    fn goes(&mut self, photo: Option<Photo>, me: &str, since: Since, client: &ClientLock) -> Went {
         let png = match photo {
             None => None,
             Some(photo) if photo.size > PHOTO_MOST => return Went::Not(Why::Photo),
@@ -428,27 +539,26 @@ impl Acting {
                 None => return Went::Not(Why::Photo),
             },
         };
-        // Asked last, its turn come: taken back meanwhile, it is not done.
-        let refused = std::cell::RefCell::new(None);
-        let room = self.room.clone();
-        let leave = || {
-            *refused.borrow_mut() = room.refuses();
-            refused.borrow().is_none()
-        };
+        let mut way = Way { room: &*self.room, line: &self.id, deed: &self.deed, names: Names::default(), permission: since.permission, stopped: Default::default() };
         let mut went = None;
-        let ran = client.detached("through_action", |c| signed(c, me), |c| {
+        // Signed out meanwhile, and in again: that is another sign-in, which nobody pressed this for. (From here on the client
+        // sees to that itself.)
+        let the_same = |c: &Client| signed(c, me).and_then(|()| if c.version == since.session { Ok(()) } else { Err(Error::Unauthorized) });
+        let ran = client.detached("through_action", the_same, |c| {
             went = Some(c.behind(|c| Ok(match rules::look(c, me, &self.deed) {
                 Err(why) => Went::Not(why),
                 Ok(names) => {
-                    self.names = names;
-                    c.act_for(&self.deed, me, png, &leave)
+                    way.names = names;
+                    c.act_for(&self.deed, me, png, &way)
                 }
             }))?);
             Ok(())
         });
+        let stopped = way.stopped.into_inner();
+        self.names = way.names;
         // Whatever the client says of itself after it: what was done was done.
         let went = went.unwrap_or_else(|| Went::Not(ran.err().map_or(Why::Unavailable, |e| why(&e))));
-        match (went, refused.into_inner()) {
+        match (went, stopped) {
             (Went::Not(_), Some(why)) => Went::Not(why),
             (Went::Answered(status, body), _) => Went::Answered(status, super::without_private(&body, me)),
             (went, _) => went,
@@ -474,10 +584,7 @@ impl Acting {
                 }
             }
         };
-        // One VRChat refused changed nothing: it is not said to have been done.
-        if !matches!(outcome, Outcome::Never | Outcome::Done { status: 400.., .. }) {
-            self.room.did(&self.deed, &self.names, &outcome);
-        }
+        self.room.did(&self.id, What::Deed(&self.deed), &self.names, &outcome);
     }
 }
 
@@ -496,7 +603,13 @@ fn signed(c: &Client, me: &str) -> Result<()> {
 }
 
 fn own(client: &ClientLock, me: &str) -> std::result::Result<(), Why> {
-    signed(&client.locked_as("through_check"), me).map_err(|_| Why::SignedOut)
+    signed_since(client, me).map(drop)
+}
+
+/// [`own`], and which sign-in that is.
+fn signed_since(client: &ClientLock, me: &str) -> std::result::Result<u64, Why> {
+    let client = client.locked_as("through_check");
+    signed(&client, me).map(|()| client.version).map_err(|_| Why::SignedOut)
 }
 
 fn why(e: &Error) -> Why {
@@ -539,16 +652,15 @@ impl Client {
         }
     }
 
-    /// One action for another computer, as this one would do it: each request of it only if `leave` says so once its turn has
-    /// come.
-    fn act_for(&mut self, deed: &Deed, me: &str, png: Option<Vec<u8>>, leave: &dyn Fn() -> bool) -> Went {
+    /// One action for another computer, as this one would do it: each request of it only by its `way`, once its turn has come.
+    fn act_for(&mut self, deed: &Deed, me: &str, png: Option<Vec<u8>>, way: &Way) -> Went {
         // Its words' place among the saved messages, theirs until it went.
         let mut _turn = None;
         let slot = match deed.words() {
             None => None,
             Some((kind, text)) => {
                 _turn = Some(crate::vrchat_api::social::words_turn());
-                match self.slot_saying(kind, text, Some(Box::new(|| let_out(leave)))) {
+                match self.slot_saying(kind, text, Some(Box::new(|| let_out(way.words_go()))), &mut |outcome| way.words(outcome)) {
                     Ok(slot) => Some(slot),
                     Err(e) => return Went::Not(why(&e)),
                 }
@@ -562,14 +674,18 @@ impl Client {
             }
             None => (made.body.clone(), None),
         };
-        self.one_for(&made, body, form, leave)
+        self.one_for(&made, body, form, way)
     }
 
-    fn one_for(&mut self, made: &Made, body: Option<String>, form: Option<Form>, leave: &dyn Fn() -> bool) -> Went {
-        match self.request_with(made.family, made.method, format!("{BASE}{}", made.path), None, body, form, &AS_IT_IS, Some(Box::new(|| let_out(leave)))) {
+    fn one_for(&mut self, made: &Made, body: Option<String>, form: Option<Form>, way: &Way) -> Went {
+        match self.request_with(made.family, made.method, format!("{BASE}{}", made.path), None, body, form, &AS_IT_IS, Some(Box::new(|| let_out(way.goes())))) {
             Ok(r) => Went::Answered(r.status, r.body),
-            // It never left this computer, or VRChat itself said no.
-            Err(e) if !self.went || matches!(e, Error::RateLimited(_) | Error::Refused(..) | Error::NotFound) => Went::Not(why(&e)),
+            // It never left this computer.
+            Err(e) if !self.went => Went::Not(why(&e)),
+            // VRChat itself said no: known, and nothing to send again by itself, as a wait of this computer's own would be.
+            Err(Error::RateLimited(_)) => Went::Answered(429, Vec::new()),
+            Err(Error::NotFound) => Went::Answered(404, Vec::new()),
+            Err(Error::Refused(status, words)) => Went::Answered(status, serde_json::json!({ "error": { "message": words } }).to_string().into_bytes()),
             // A connection that broke, a 5xx, the grant or the session over after it went: it may have been done, and what was
             // read before it answers nobody any more.
             Err(_) => {
@@ -580,8 +696,8 @@ impl Client {
     }
 }
 
-fn let_out<'a>(leave: &dyn Fn() -> bool) -> Option<Box<dyn Leaving + 'a>> {
-    leave().then(|| Box::new(()) as Box<dyn Leaving>)
+fn let_out<'a>(goes: bool) -> Option<Box<dyn Leaving + 'a>> {
+    goes.then(|| Box::new(()) as Box<dyn Leaving>)
 }
 
 /// How old an answer of VRChat's to this computer may be to do for the other one too: a second screen on the same page is no

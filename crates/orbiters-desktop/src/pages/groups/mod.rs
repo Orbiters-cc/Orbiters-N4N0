@@ -363,9 +363,9 @@ pub struct State {
     scope: Option<Scope>,
     /// The saved session is being restored: what was last read shows, nothing is asked.
     held: bool,
-    /// VRChat is used through another of the member's computers (batch 1239), and whether that one does what is pressed here:
-    /// what it does not is greyed and says so ([`State::blocked`]).
-    through: Option<bool>,
+    /// VRChat is used through another of the member's computers (batch 1239), and why that one does not do what is pressed here
+    /// ([`State::blocked`]); none when it does.
+    through: Option<Option<&'static str>>,
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
@@ -596,7 +596,7 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
-        self.through = cx.snap.vrchat_login.through.as_ref().map(|t| !t.only_reads());
+        self.through = cx.snap.vrchat_login.through.as_ref().map(|t| t.why_not());
         if self.staged {
             return;
         }
@@ -813,9 +813,9 @@ impl State {
     }
 
     /// Why nothing here can be changed from this computer, whatever the account's role: VRChat is used through one whose N4N0
-    /// only reads for others.
+    /// only reads for others, or did not say yet.
     pub(crate) fn blocked(&self) -> Option<&'static str> {
-        (self.through == Some(false)).then(older_there)
+        self.through.flatten()
     }
 
     /// Why no picture is uploaded from this computer: none goes through another one

@@ -6,6 +6,7 @@
 //! its text), `updateProfile` (bio, icon, banner), `getPublicProfile` with `asSelf`, `getFiles` (icons, gallery). Every request goes through the client's pacing (one a second per family) and
 //! its 429 back-off; the answers are read by [`crate::launcher_feed`].
 use super::through::deed::Deed;
+use super::through::Outcome;
 use super::*;
 use serde_json::Value;
 
@@ -200,18 +201,30 @@ impl Client {
     }
 
     /// The saved message of `kind` that says `text`: as VRChat has them now, one that does already, else one it is written into
-    /// first. Whatever goes wrong here, the message it is for was not sent.
+    /// first, and says it by VRChat's own answer. Whatever goes wrong here, the message it is for was not sent. `wrote` hears
+    /// what became of the one written over.
     ///
-    /// Only under [`words_turn`], held until that message went: another of the same moment would write over it.
-    pub(super) fn slot_saying(&mut self, kind: MessageKind, text: &str, leave: Option<Leave>) -> Result<u8> {
+    /// Only under [`words_turn`], held until that message went: another of the same moment would write over it. (Changed in
+    /// VRChat itself in the second between, it says that: docs/devices-sync.md.)
+    pub(super) fn slot_saying(&mut self, kind: MessageKind, text: &str, leave: Option<Leave>, wrote: &mut dyn FnMut(&Outcome)) -> Result<u8> {
         match choose_slot(&self.saved_messages(kind)?, text) {
             Slot::Use(slot) => Ok(slot),
-            Slot::Write(slot) => match self.write_saved_message_if(kind, slot, text, leave) {
-                Ok(_) => Ok(slot),
-                // Whether it says it now is not known: it is not sent with something else.
-                Err(Error::OutcomeUnknown) => Err(Error::Unavailable),
-                Err(e) => Err(e),
-            },
+            Slot::Write(slot) => {
+                self.went = false;
+                let written = self.write_saved_message_if(kind, slot, text, leave);
+                wrote(&match &written {
+                    Ok(_) => Outcome::Done { status: 200, body: String::new() },
+                    Err(Error::RateLimited(_) | Error::Refused(..) | Error::NotFound) => Outcome::Never,
+                    Err(_) if self.went => Outcome::Unknown,
+                    Err(_) => Outcome::Never,
+                });
+                match written {
+                    Ok(now) if now.iter().any(|m| m.slot == slot && m.text.trim() == text.trim()) => Ok(slot),
+                    // It says something else, or whether it says it is not known: nothing is sent with that.
+                    Ok(_) | Err(Error::OutcomeUnknown) => Err(Error::Unavailable),
+                    Err(e) => Err(e),
+                }
+            }
             Slot::Wait(minutes) => Err(Error::MessagesWait(minutes)),
         }
     }
@@ -248,7 +261,7 @@ impl Client {
             return self.does(deed, png);
         }
         let _turn = words_turn();
-        let slot = self.slot_saying(kind, text, None)?;
+        let slot = self.slot_saying(kind, text, None, &mut |_| {})?;
         send(self, slot, png)
     }
 

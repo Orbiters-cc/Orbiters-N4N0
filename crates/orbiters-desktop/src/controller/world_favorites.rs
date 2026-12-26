@@ -23,6 +23,8 @@ pub const NO_GROUP: &str = mark("VRChat shows no world favorite list for your ac
 pub const SIGN_IN: &str = mark("Sign in to VRChat in Settings to keep worlds in your favorites.");
 pub const NOT_ADDED: &str = mark("Not added to your favorites: {error}");
 pub const NOT_REMOVED: &str = mark("Not removed from your favorites: {error}");
+/// Its answer was lost, and so was the look at what became of it.
+pub const NOT_KNOWN: &str = mark("VRChat's answer was lost, and your favorites could not be read again: whether this one changed is not known. Look again in a moment.");
 
 pub use crate::world_favorites::{Said, Star, Status};
 
@@ -196,6 +198,7 @@ impl Controller {
                 let name = self.view().world_favorites.group_name(&group).to_string();
                 Ok(fill(tr(if on { ADDED } else { REMOVED }), &[("group", &name)]))
             }
+            (Err(e), None) if matches!(e.downcast_ref::<Error>(), Some(Error::OutcomeUnknown)) => Err(tr(NOT_KNOWN).to_string()),
             (Err(e), _) => Err(fill(tr(if on { NOT_ADDED } else { NOT_REMOVED }), &[("error", &said_of(&e))])),
         }
     }
@@ -410,7 +413,7 @@ mod tests {
     #[test]
     fn its_words_are_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [ADDED, REMOVED, GONE, FULL, NO_GROUP, SIGN_IN, NOT_ADDED, NOT_REMOVED] {
+            for words in [ADDED, REMOVED, GONE, FULL, NO_GROUP, SIGN_IN, NOT_ADDED, NOT_REMOVED, NOT_KNOWN] {
                 let said = orbiters_i18n::in_language(language, || tr(words).to_string());
                 assert!(said != words, "{language:?}: {words}");
             }

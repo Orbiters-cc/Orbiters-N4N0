@@ -1124,10 +1124,12 @@ pub fn can(action: Action, actor: Result<Actor, Missing>, catalogue: &Catalogue)
 
 /// Whether `action` gives power to people nobody chose: a role with a right that manages or moderates ([`MANAGING`]) that members
 /// take themselves or that everyone who joins gets, or a role's two-factor requirement taken away. [`can`] lets the account
-/// do that; through another of the member's computers it is not done (batch 1239, B). A role that is not among `roles`, or whose
-/// rights are not known, counts as one that manages.
-pub fn widens(action: &Action, roles: Option<&[Role]>) -> bool {
-    let manages = |rights: &[String]| rights.iter().any(|r| MANAGING.contains(&r.as_str()));
+/// do that; through another of the member's computers it is not done (batch 1239, B). A right VRChat's own list (`permissions`)
+/// calls one of management, or does not name, is one that manages; so is a role that is not among `roles`, or whose rights are
+/// not known.
+pub fn widens(action: &Action, roles: Option<&[Role]>, permissions: Option<&[PermissionInfo]>) -> bool {
+    let harmless = |right: &String| permissions.and_then(|l| l.iter().find(|p| p.name == *right)).is_some_and(|p| !p.management);
+    let manages = |rights: &[String]| rights.iter().any(|r| MANAGING.contains(&r.as_str()) || !harmless(r));
     match action {
         Action::CreateRole { draft } => (draft.self_assignable || draft.added_on_join) && manages(&draft.permissions),
         Action::EditRole { role, change } => {
@@ -1137,6 +1139,11 @@ pub fn widens(action: &Action, roles: Option<&[Role]>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a role manages or moderates its group, as far as the role itself says it.
+pub fn is_managing(role: &Role) -> bool {
+    !role.known || role.management || role.permissions.iter().any(|r| MANAGING.contains(&r.as_str()))
 }
 
 /// Whether the signed-in account may upload to its own inventory: by its own tags, all of them read.

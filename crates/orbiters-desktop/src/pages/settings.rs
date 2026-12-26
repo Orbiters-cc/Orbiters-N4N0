@@ -2640,8 +2640,10 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
 fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status, busy: bool, command: &mut Option<crate::controller::vrchat_login::Command>) {
     use crate::controller::vrchat_login::{Command, ThroughOffer};
     if let Some(through) = &status.through {
-        let hint = if through.live && !through.only_reads() {
+        let hint = if through.live && through.acts() {
             tr("This computer uses VRChat through that one, and your sign-in stays there. To sign in on this computer, use the form below.").to_string()
+        } else if through.live && through.acts == crate::controller::vrchat_login::Acts::Unknown {
+            tr("Checking the other computer…").to_string()
         } else if through.live {
             tr("This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.").to_string()
         } else {

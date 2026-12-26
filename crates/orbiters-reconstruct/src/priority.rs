@@ -16,6 +16,15 @@
 //! user-interactive thread. On other systems this does nothing: their schedulers share by weight and never starve a
 //! process.
 
+/// The programs a worker keeps out of the way of: VRChat, and SteamVR's server, which runs while somebody is in VR in whatever it is. The app
+/// decides by the same two what may start (`Snapshot::playing`). "VRChat" stands for both of them in this crate's words on pacing.
+pub const GAMES: [&str; 2] = ["vrchat.exe", "vrserver.exe"];
+
+#[cfg(any(windows, test))]
+fn is_game(name: &std::ffi::OsStr) -> bool {
+    GAMES.iter().any(|g| name.eq_ignore_ascii_case(g))
+}
+
 /// Most keyframe-decoding threads while VRChat runs.
 pub const VRCHAT_LOADING_THREADS: usize = 4;
 
@@ -37,7 +46,7 @@ mod imp {
     fn vrchat_running(system: &mut sysinfo::System) -> bool {
         // Names only: the default refresh also reads every process's command line and environment.
         system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-        system.processes().values().any(|p| p.name().eq_ignore_ascii_case("vrchat.exe"))
+        system.processes().values().any(|p| super::is_game(p.name()))
     }
 
     fn set_class(class: PROCESS_CREATION_FLAGS) {
@@ -131,7 +140,7 @@ fn is_unhurried() -> bool {
     UNHURRIED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether VRChat runs, as [`govern`] last looked (false before it ran, and on other systems).
+/// Whether VRChat or SteamVR runs ([`GAMES`]), as [`govern`] last looked (false before it ran, and on other systems).
 pub fn vrchat() -> bool {
     #[cfg(windows)]
     return imp::vrchat();
@@ -208,6 +217,14 @@ impl Drop for CpuWork {
             qos(libc::qos_class_t::QOS_CLASS_USER_INITIATED);
         }
     }
+}
+
+/// VR without VRChat paces the worker too, and no other program does.
+#[test]
+fn vr_counts_as_a_game() {
+    let game = |name: &str| is_game(name.as_ref());
+    assert!(game("VRChat.exe") && game("vrserver.exe"));
+    assert!(!game("vrmonitor.exe") && !game("explorer.exe"));
 }
 
 #[cfg(all(test, windows))]

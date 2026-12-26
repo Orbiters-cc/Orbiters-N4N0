@@ -969,7 +969,7 @@ impl Controller {
                     match &r {
                         Ok(_) => orbiters_core::log_info!("VRChat: signed in with the sign-in of another of your devices"), // i18n: not shown (the log)
                         // Its class only: never VRChat's text (S19).
-                        Err(e) => orbiters_core::log_warn!("VRChat: the sign-in of another of your devices was not taken ({class})", class = e.class()), // i18n: not shown (the log)
+                        Err(e) => orbiters_core::log_warn!("VRChat: the sign-in of another of your devices was not taken ({class})", class = orbiters_core::app_log::Word(e.class())), // i18n: not shown (the log)
                     }
                     r
                 }
@@ -1162,7 +1162,7 @@ impl Controller {
                 return;
             }
             Err(e) => {
-                orbiters_core::log_warn!("VRChat QR sign-in start failed ({class})", class = e.class()); // i18n: not shown (the log)
+                orbiters_core::log_warn!("VRChat QR sign-in start failed ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)
                 self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
                 return;
             }
@@ -1252,7 +1252,7 @@ impl Controller {
                     orbiters_core::log_warn!("VRChat QR sign-in poll: transient error"); // i18n: not shown (the log)
                 }
                 Err(e) => {
-                    orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = e.class()); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)
                     drop(auth);
                     self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
                     return;

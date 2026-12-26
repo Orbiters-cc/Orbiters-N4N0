@@ -2,6 +2,11 @@
 use super::*;
 use serde_json::json;
 
+/// A message of VRChat's pipeline: its content is JSON written as a text.
+fn message(kind: &str, content: Value) -> String {
+    json!({"type": kind, "content": content.to_string()}).to_string()
+}
+
 const A: &str = "usr_00000000-0000-4000-8000-000000000001";
 const B: &str = "usr_00000000-0000-4000-8000-000000000002";
 const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
@@ -169,7 +174,6 @@ fn the_pipeline_keeps_the_list_live() {
     a.look.nameplate = "https://api.vrchat.cloud/plate".into();
     state.friends = vec![a];
     regroup(&mut state, &groups);
-    let message = |kind: &str, content: Value| json!({"type": kind, "content": content.to_string()}).to_string();
 
     let moved = apply(&mut state, &groups, &message("friend-location", json!({"userId": A, "location": format!("{W}:9~region(us)"), "travelingToLocation": "", "worldId": W, "canRequestInvite": true, "user": {"id": A, "displayName": "Nova Sample", "status": "busy", "statusDescription": "afk", "tags": []}, "world": {"id": W, "name": "Sample Lounge", "thumbnailImageUrl": "https://api.vrchat.cloud/w"}})), 100);
     assert!(moved.changed);
@@ -337,7 +341,6 @@ fn a_message_without_a_picture_keeps_the_known_one_and_a_new_picture_replaces_it
     let mut state = LauncherState::default();
     let first = json!({"id": A, "displayName": "Nova Sample", "location": "private", "state": "online", "iconUrl": pic(10, 1), "currentAvatarImageUrl": pic(11, 1)});
     state.friends = vec![friend(&first, true).unwrap()];
-    let message = |kind: &str, content: Value| json!({"type": kind, "content": content.to_string()}).to_string();
     let icon = |state: &LauncherState| state.friend(A).unwrap().look.icon.clone();
     assert_eq!(icon(&state), pic(10, 1));
 
@@ -403,7 +406,6 @@ fn the_accounts_own_lists_decide_the_section_as_vrcx_does() {
 /// A `friend-location` to `offline` is no place in the game: it made a person on the website show in a private instance.
 #[test]
 fn a_move_to_offline_is_not_a_private_instance() {
-    let message = |kind: &str, content: Value| json!({"type": kind, "content": content.to_string()}).to_string();
     let mut state = LauncherState::default();
     state.friends = vec![friend(&json!({"id": A, "displayName": "Nova", "location": "offline", "state": "active"}), true).unwrap()];
     apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": "offline", "user": {"id": A, "displayName": "Nova", "status": "active", "tags": []}})), 100);

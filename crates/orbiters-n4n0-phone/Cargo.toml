@@ -17,3 +17,7 @@ zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Its tests stay off the network (`no_network_listening`).
+orbiters-core = { workspace = true, features = ["test-support"] }

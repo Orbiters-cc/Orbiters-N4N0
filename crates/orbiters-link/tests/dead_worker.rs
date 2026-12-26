@@ -2,24 +2,32 @@
 //! own timeout never ends. Found, said, and let go of (batch 1239).
 
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs};
-use orbiters_link::{device_id_of, Background, Bind, Config, Handlers, LinkError};
+use orbiters_link::{device_id_of, wire, Background, Bind, Config, Handlers, LinkError, Reply};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn alone(dir: &std::path::Path, seed: u8) -> Arc<Background> {
+    with(dir, seed, &MemoryBoard::new(), &[])
+}
+
+fn with(dir: &std::path::Path, seed: u8, board: &Arc<MemoryBoard>, peers: &[u8]) -> Arc<Background> {
     let mut config = Config::new([seed; 32], dir.join(seed.to_string()));
     config.bind = Bind::Loopback;
     config.lan_discovery = false;
     config.port_mapping = false;
     let id = device_id_of(&[seed; 32]);
-    Arc::new(Background::start(config, MemoryPeers::new([]), MemoryBoard::new().device(id), Arc::new(NoBlobs), Arc::new(FixedCost::default()), Handlers::new()).unwrap())
+    Arc::new(Background::start(config, MemoryPeers::new(peers.iter().map(|p| device_id_of(&[*p; 32]))), board.device(id), Arc::new(NoBlobs), Arc::new(FixedCost::default()), Handlers::new()).unwrap())
 }
 
-fn ends_what_waits(link: &Arc<Background>) {
+/// One at a time: the second closes the event queues made while it starts its link, which must be its own alone.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `own_end`: whether what waits may have ended before the look (its thread met the closed queue itself).
+fn ends_what_waits(link: &Arc<Background>, own_end: bool) {
     let waiting = link.clone();
     let waits = std::thread::spawn(move || waiting.try_block_on(|_| async { tokio::time::timeout(Duration::from_secs(1), std::future::pending::<()>()).await }));
     std::thread::sleep(Duration::from_millis(2500));
-    assert!(!waits.is_finished(), "its own timeout does not end it: that is the fault");
+    assert!(own_end || !waits.is_finished(), "its own timeout does not end it: that is the fault");
     assert!(!link.alive(Duration::from_secs(1)) && link.died());
     assert!(matches!(waits.join().unwrap(), Err(LinkError::Stopped)));
     assert!(matches!(link.try_block_on(|l| async { l.id() }), Err(LinkError::Stopped)));
@@ -27,6 +35,7 @@ fn ends_what_waits(link: &Arc<Background>) {
 
 #[test]
 fn a_worker_that_is_gone_is_found_and_nothing_waits_on_it() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let link = alone(dir.path(), 1);
     assert!(link.alive(Duration::from_secs(5)) && !link.died());
@@ -35,10 +44,41 @@ fn a_worker_that_is_gone_is_found_and_nothing_waits_on_it() {
             std::thread::park();
         }
     });
-    ends_what_waits(&link);
+    ends_what_waits(&link, false);
     let began = Instant::now();
     drop(link);
     assert!(began.elapsed() < Duration::from_secs(2), "dropped without the polite end");
+}
+
+/// The device that came back without a goodbye is let in at once, whoever dialled the connection it lost: the other one held on
+/// to that until it was found idle, half a minute later, and closed every new one meanwhile.
+#[test]
+fn a_device_whose_link_died_is_let_in_again_at_once() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let board = MemoryBoard::new();
+    // The one that stays has the lower id and dialled: the connection it would keep.
+    let (stays, dies) = if device_id_of(&[1; 32]).as_bytes() < device_id_of(&[2; 32]).as_bytes() { (1, 2) } else { (2, 1) };
+    let (ids, idd) = (device_id_of(&[stays; 32]), device_id_of(&[dies; 32]));
+    let staying = with(dir.path(), stays, &board, &[dies]);
+    let dying = with(dir.path(), dies, &board, &[stays]);
+    let published = Instant::now();
+    while !matches!(staying.block_on(|l| l.call(idd, wire::PING, &[])), Ok(Reply::Ok(_))) {
+        assert!(published.elapsed() < Duration::from_secs(20));
+    }
+    std::thread::sleep(Duration::from_millis(3500));
+    dying.spawn(async {
+        loop {
+            std::thread::park();
+        }
+    });
+    drop(dying);
+    let back = with(dir.path(), dies, &board, &[stays]);
+    let began = Instant::now();
+    while !matches!(back.block_on(|l| l.call(ids, wire::PING, &[])), Ok(Reply::Ok(_))) {
+        assert!(began.elapsed() < Duration::from_secs(8), "refused for the connection that died");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The real fault: the event queue of the runtime closed under it. tokio ends the whole process then in a build with debug
@@ -64,6 +104,7 @@ fn a_closed_event_queue_is_found() {
     unsafe extern "C" {
         fn close(fd: i32) -> i32;
     }
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let before = queues();
     let link = alone(dir.path(), 9);
@@ -72,7 +113,11 @@ fn a_closed_event_queue_is_found() {
     made.iter().for_each(|fd| assert_eq!(unsafe { close(*fd) }, 0));
     // A worker asleep in the queue is woken by its close.
     std::thread::sleep(Duration::from_millis(500));
-    ends_what_waits(&link);
+    ends_what_waits(&link, true);
+    // Nothing that uses it may end its caller.
+    link.spawn(async {});
+    link.peers_changed();
+    link.maintain_peers(&[], &[]);
     // Its descriptors may be another's by now: left as they are.
     std::mem::forget(link);
 }

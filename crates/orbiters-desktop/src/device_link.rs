@@ -240,6 +240,8 @@ impl AccountLink {
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
         orbiters_core::recent::note("the device link started"); // i18n: not shown (the log)
+        // Beside a fault of the link in the log: the network it was on may have gone just before.
+        running.on_addresses(|| orbiters_core::recent::note("this computer's network addresses changed")); // i18n: not shown (the log)
         watch_worker(&running, wake.clone());
         #[cfg(target_os = "macos")]
         let local_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));

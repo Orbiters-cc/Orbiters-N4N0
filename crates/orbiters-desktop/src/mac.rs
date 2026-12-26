@@ -56,7 +56,7 @@ define_class!(
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _: &NSApplication, _: bool) -> bool {
             if let Some(service) = SERVICE.get() {
-                service.show_window();
+                service.started_again();
             }
             false
         }
@@ -136,7 +136,7 @@ fn tray() -> anyhow::Result<TrayIcon> {
             "quit" => {
                 let service = service.clone();
                 // Not started: the icon stays, to press again.
-                if orbiters_core::threads::start("mac-quit", move || service.quit()) {
+                if orbiters_core::threads::start("mac-quit-menu", move || service.quit_by_person()) {
                     SHOWN.with(|shown| {
                         if let Some(icon) = shown.borrow().as_ref() {
                             let _ = icon.set_visible(false);

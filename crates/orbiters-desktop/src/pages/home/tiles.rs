@@ -189,6 +189,15 @@ pub(super) fn soon_pill(ui: &Ui, r: Rect, alpha: f32, hover: f32) {
     widgets::text(&p, pill.center(), Align2::CENTER_CENTER, &txt);
 }
 
+/// The Orbiters team answered something the member sent it, not read yet: a dot on its chip.
+fn news_dot(p: &Painter, cx: &Cx, target: Target, chip: Rect) {
+    if target == Target::Suggest && cx.snap.feedback.unread > 0 {
+        let at = chip.right_top() + vec2(-2.0, 2.0);
+        p.circle_filled(at, 6.5, theme::surface());
+        p.circle_filled(at, 4.5, theme::accent());
+    }
+}
+
 /// One of Home's features: its icon chip, its name and what it says now, with a switch for what turns on and off (fast
 /// walk, the light), the Copy link of the YouTube video playing (music), or an arrow for what opens a page.
 pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text, Tint), rect: Rect, menu: &Menu, copied: Option<&str>, acts: &mut Vec<Act>) {
@@ -231,6 +240,7 @@ pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text,
     let chip = Rect::from_min_size(r.min + vec2(INSET, 22.0), vec2(36.0, 36.0));
     p.rect_filled(chip, theme::radius(11.0), bg);
     widgets::icon(&p, chip.center(), menu_ui::glyph(icon), 17.0, fg);
+    news_dot(&p, cx, target, chip);
 
     let x = r.left() + INSET;
     widgets::text(&p, pos2(x, r.bottom() - 46.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD));
@@ -330,6 +340,7 @@ pub(super) fn feature_compact(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Ico
     let chip = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 16.0), vec2(32.0, 32.0));
     p.rect_filled(chip, theme::radius(10.0), bg);
     widgets::icon(&p, chip.center(), menu_ui::glyph(icon), 15.0, fg);
+    news_dot(&p, cx, target, chip);
     let active = state.on
         || match target {
             Target::Call => menu.call.is_some(),

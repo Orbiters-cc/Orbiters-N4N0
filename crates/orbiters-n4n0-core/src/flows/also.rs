@@ -87,6 +87,9 @@ fn number_ok(n: &str) -> bool {
 pub(super) fn midi_says(dial: &Dial, is: Goes) -> String {
     let name = marked(&dial.says());
     match (dial.what, is) {
+        // None chosen yet.
+        (What::Note(_), Goes::On) if dial.device.trim().is_empty() => tr("When I press a MIDI pad").into(),
+        (What::Note(_), Goes::Off) if dial.device.trim().is_empty() => tr("When I let go of a MIDI pad").into(),
         (What::Note(_), Goes::On) => tr!("When I press {pad}", pad = name),
         (What::Note(_), Goes::Off) => tr!("When I let go of {pad}", pad = name),
         _ => is.says(&name),

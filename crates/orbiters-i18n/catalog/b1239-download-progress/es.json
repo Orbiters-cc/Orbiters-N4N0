@@ -1,0 +1,15 @@
+{
+  "size\u0004{done} of {total}": "{done} de {total}",
+  "less than 5 s left": "quedan menos de 5 s",
+  "about {seconds} s left": "quedan unos {seconds} s",
+  "about {hours} h left": "quedan unas {hours} h",
+  "Waiting for the network…": "Esperando a la red…",
+  "{size} so far": "{size} por ahora",
+  "Opening…": "Abriendo…",
+  "Sending": "Enviando",
+  "The connection was lost. What already came is kept: Try again goes on from there.": "Se perdió la conexión. Lo que ya llegó se conserva: Reintentar sigue desde ahí.",
+  "The connection was lost. Check your network, then try again.": "Se perdió la conexión. Revisa tu red y vuelve a intentarlo.",
+  "Not enough space on this computer. Make some room, then try again.": "No hay espacio suficiente en este ordenador. Haz sitio y vuelve a intentarlo.",
+  "The file could not be written: {e}": "No se pudo escribir el archivo: {e}",
+  "The picture is too large": "La imagen es demasiado grande"
+}

@@ -1205,5 +1205,7 @@
   "“{name}” could not run like that: {why}": "“{name}”这样无法运行：{why}",
   "flow\u0004Ask": "请求",
   "flow\u0004Send": "发送",
-  "flow\u0004Close": "关闭"
+  "flow\u0004Close": "关闭",
+  "When I press a MIDI pad": "当我按下 MIDI 打击垫时",
+  "When I let go of a MIDI pad": "当我松开 MIDI 打击垫时"
 }

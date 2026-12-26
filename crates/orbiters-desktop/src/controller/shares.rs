@@ -12,9 +12,11 @@ use orbiters_core::{
 };
 use serde::{Deserialize, Serialize};
 use orbiters_i18n::{mark, tr};
-use std::collections::BTreeSet;
+use orbiters_core::transfer::{Ended, Kept};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 /// The sharing contract keeps the member's world captures wanted while they are in VRChat. Screenshots do not
@@ -171,6 +173,8 @@ pub enum Outcome {
     Shared(shares::Shared),
     Unshared(Item),
     Downloaded(PathBuf),
+    /// A download stopped by the person ([`stop`]).
+    Stopped,
     Answered(shares::ShareRequest),
     /// Its files on Orbiters replaced ([`Operation::Update`]): its item at the new revision and the splat edits they were
     /// made with.
@@ -218,6 +222,8 @@ pub enum Stage {
     Waiting,
     /// Making a 3D capture's upload files, or waiting for their background preparation.
     Preparing,
+    /// Its file coming from Orbiters: bytes here of all (0: not known).
+    Receiving { done: u64, total: u64 },
     /// Sending its files: bytes sent of all.
     Sending { sent: u64, total: u64 },
     /// Its files all sent to replace those of the shared capture: Orbiters checks them and switches to them.
@@ -284,6 +290,19 @@ pub(super) fn signed_out() -> anyhow::Error {
     anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first."))
 }
 
+/// The downloads under way, by their request's id, each with what stops it.
+static STOPS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
+
+/// Stops the download asked for as `id`: it ends as [`Outcome::Stopped`]. Anything else goes on.
+pub fn stop(id: &str) {
+    // It may still wait for its turn: it finds itself stopped then.
+    stop_of(id).store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn stop_of(id: &str) -> Arc<AtomicBool> {
+    STOPS.locked().entry(id.to_string()).or_default().clone()
+}
+
 fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Result<Outcome> {
     match request.operation {
         Operation::Share(r) if request.extra.is_empty() => share_as(whose, Leave::Person, request.entry, r, report).map(Outcome::Shared),
@@ -295,7 +314,11 @@ fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Resul
         Operation::Answer { id, approve, acknowledge_explicit } => {
             Ok(Outcome::Answered(whose.api.answer_capture_request(&whose.token, id, approve, acknowledge_explicit)?.request))
         }
-        Operation::Download => download(whose, *request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?).map(Outcome::Downloaded),
+        Operation::Download => {
+            let item = *request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?;
+            let stop = stop_of(&request.id);
+            download(whose, item, &stop, report).map(Outcome::Downloaded)
+        }
         Operation::Update => update(whose, request.entry, report).map(|(item, edits)| Outcome::Updated { item, edits }),
     }
 }
@@ -364,12 +387,12 @@ impl super::Controller {
         let ctl = self.clone();
         let id = request.id.clone();
         orbiters_core::threads::start("capture-share-with", move || {
-            // Every change goes to every window: bytes at most every 100 ms, the other stages as they come.
+            // Every change goes to every window: bytes at most four times a second, the other stages as they come.
             let last = Mutex::new(ago(std::time::Duration::from_secs(1)));
             let report = |stage: Stage| {
-                if let Stage::Sending { sent, total } = stage {
+                if let Stage::Sending { sent: done, total } | Stage::Receiving { done, total } = stage {
                     let mut last = last.locked();
-                    if sent < total && last.elapsed().as_millis() < 100 {
+                    if (done < total || total == 0) && last.elapsed().as_millis() < 250 {
                         return;
                     }
                     *last = std::time::Instant::now();
@@ -393,9 +416,12 @@ impl super::Controller {
             let items = 1 + request.extra.len();
             let started = std::time::Instant::now();
             let result = work(request, &report);
+            STOPS.locked().remove(&id);
+            let stopped = result.as_ref().is_err_and(|e| matches!(e.downcast_ref(), Some(Ended::Stopped)));
             let ended = match &result {
                 Ok(_) => "done", // i18n: not shown (a diagnostics event)
                 Err(e) if e.downcast_ref::<shares::ExplicitAcknowledgement>().is_some() => "waits for the explicit item's confirmation", // i18n: not shown (a diagnostics event)
+                Err(_) if stopped => "stopped", // i18n: not shown (a diagnostics event)
                 Err(_) => "failed", // i18n: not shown (a diagnostics event)
             };
             {
@@ -404,7 +430,8 @@ impl super::Controller {
                 orbiters_core::diagnostics::event("capture sharing", &facts); // i18n: not shown (a diagnostics event)
             } // i18n: not shown (a diagnostics event)
             let refused = result.as_ref().err().and_then(refusal);
-            let outcome = result.unwrap_or_else(|e| Outcome::Failed { explicit: e.downcast_ref::<shares::ExplicitAcknowledgement>().is_some(), message: e.to_string() });
+            let outcome = if stopped { Ok(Outcome::Stopped) } else { result };
+            let outcome = outcome.unwrap_or_else(|e| Outcome::Failed { explicit: e.downcast_ref::<shares::ExplicitAcknowledgement>().is_some(), message: e.to_string() });
             let (kind, message) = match &outcome {
                 Outcome::Failed { message, explicit: false } => (super::NoticeKind::Error, message.clone()),
                 Outcome::Failed { explicit: true, .. } => {
@@ -429,6 +456,10 @@ impl super::Controller {
                     }
                 }
             });
+            // Stopped by the person who watched it: nothing changed, and nothing is news.
+            if stopped {
+                return;
+            }
             ctl.notify(kind, message);
             ctl.bump_library();
             ctl.refresh_maps();
@@ -1728,17 +1759,40 @@ fn unshare(whose: &Whose, entry: Entry, request: shares::Unshare) -> anyhow::Res
     save_record(whose.records().as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, &item)?;
     Ok(item)
 }
-fn download(whose: &Whose, item: Item) -> anyhow::Result<PathBuf> {
-    let dir = orbiters_core::paths::documents_root().join("Shared captures");
-    std::fs::create_dir_all(&dir)?;
-    let out =
-        dir.join(format!("{}-{}-{}.{}", item.kind.path(), item.id, uuid::Uuid::new_v4().simple(), if item.kind == Kind::Picture { "webp" } else { "splat" }));
-    let temp = out.with_extension("download");
-    let result = whose.api.capture_file(&whose.token, item.kind, item.id, &temp);
+fn download(whose: &Whose, item: Item, stop: &AtomicBool, report: Report) -> anyhow::Result<PathBuf> {
+    download_into(&orbiters_core::paths::documents_root().join("Shared captures"), &whose.api, &whose.token, &item, stop, report)
+}
+
+/// What downloads whose line was lost left, for their Try again: by the file's address, where it is and what it holds.
+static UNFINISHED: Mutex<BTreeMap<String, (PathBuf, Kept)>> = Mutex::new(BTreeMap::new());
+
+fn download_into(dir: &Path, api: &Api, token: &str, item: &Item, stop: &AtomicBool, report: Report) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    // What a run that ended in the middle of a download left behind.
+    for old in std::fs::read_dir(dir)?.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "download")) {
+        if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > 24 * 3600)) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let of = api.url(&format!("{}/{}", item.kind.path(), item.id));
+    let (temp, mut kept) = match UNFINISHED.locked().remove(&of).filter(|(p, _)| p.starts_with(dir)) {
+        Some((path, kept)) => (path, Some(kept)),
+        None => (dir.join(format!("{}-{}-{}.download", item.kind.path(), item.id, uuid::Uuid::new_v4().simple())), None),
+    };
+    report(Stage::Receiving { done: kept.as_ref().map_or(0, |k| k.have), total: kept.as_ref().and_then(|k| k.total).unwrap_or(0) });
+    let result = api.capture_file(token, item.kind, item.id, &temp, Some(&mut kept), stop, &mut |done, total| report(Stage::Receiving { done, total: total.unwrap_or(0) }));
     if let Err(e) = result {
-        let _ = std::fs::remove_file(&temp);
+        match kept {
+            Some(kept) => {
+                UNFINISHED.locked().insert(of, (temp, kept));
+            }
+            None => {
+                let _ = std::fs::remove_file(&temp);
+            }
+        }
         return Err(e);
     }
+    let out = temp.with_extension(if item.kind == Kind::Picture { "webp" } else { "splat" });
     std::fs::rename(temp, &out)?;
     Ok(out)
 }
@@ -1915,6 +1969,53 @@ pub(crate) mod tests {
             }
         });
         (api, seen)
+    }
+
+    /// A shared capture's file whose line is cut in the middle goes on where it was and lands whole under its own name; one
+    /// stopped leaves nothing behind; what a run that crashed left goes.
+    #[test]
+    fn a_download_goes_on_after_a_cut_and_leaves_nothing_when_stopped() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let whole: Vec<u8> = (0..400_000u32).map(|i| i as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::at(&format!("http://{}/", listener.local_addr().unwrap()));
+        let (body, asked) = (whole.clone(), Arc::new(Mutex::new(Vec::new())));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for n in 0.. {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let lines: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let from = lines.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=")?.trim_end_matches('-').parse::<usize>().ok());
+                log.locked().push(from);
+                let status = match from {
+                    Some(f) => format!("206 Partial Content\r\nContent-Range: bytes {f}-{}/{}", body.len() - 1, body.len()),
+                    None => "200 OK".into(),
+                };
+                let rest = &body[from.unwrap_or(0)..];
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nETag: \"one\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len());
+                // The first is cut in the middle.
+                let _ = stream.write_all(if n == 0 { &rest[..150_000] } else { rest });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("orbiters-download-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let left = dir.join("capture-1-old.download");
+        std::fs::File::create(&left).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600)).unwrap();
+        let item = Item { kind: Kind::Capture, id: 9, ..Default::default() };
+        let said = Mutex::new(Vec::new());
+        let out = download_into(&dir, &api, "token", &item, &AtomicBool::new(false), &|s| said.locked().push(s)).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), whole);
+        assert_eq!(out.extension().unwrap(), "splat");
+        assert_eq!(*asked.locked(), [None, Some(150_000)], "it goes on where it was cut");
+        let said = said.into_inner().unwrap();
+        assert_eq!(said.last(), Some(&Stage::Receiving { done: 400_000, total: 400_000 }));
+        assert!(!left.exists(), "what a crash left goes");
+        // Stopped as it comes.
+        let stop = AtomicBool::new(false);
+        let e = download_into(&dir, &api, "token", &item, &stop, &|s| if matches!(s, Stage::Receiving { total: 1.., .. }) { stop.store(true, std::sync::atomic::Ordering::Relaxed) }).unwrap_err();
+        assert!(matches!(e.downcast_ref(), Some(Ended::Stopped)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing of it stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An item answer of the capture `id` at `revision`, its owner's.
@@ -2514,7 +2615,7 @@ pub(crate) mod tests {
         println!("3. updated in {:.1} s; stages {:?}", t.elapsed().as_secs_f32(), stages.lock().unwrap().iter().filter(|s| !matches!(s, Stage::Sending { .. })).collect::<Vec<_>>());
         // What the website loads: none of the deleted splats.
         let web = std::env::temp_dir().join(format!("orbiters-e2e-{id}.splat"));
-        api.capture_file(&token, Kind::Capture, id, &web).unwrap();
+        api.capture_file(&token, Kind::Capture, id, &web, None, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         let web = std::fs::read(web).unwrap();
         let (found, total) = removed_in(&orbiters_reconstruct::web::read_splat(&web).unwrap(), &removed);
         assert_eq!(found, 0, "the website's .splat holds none of the {} deleted splats ({total} splats)", removed.len());

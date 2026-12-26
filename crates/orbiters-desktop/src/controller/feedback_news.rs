@@ -1,30 +1,20 @@
 //! What the Orbiters team said of what the member sent it (contract `Docs/n4n0-feedback.md`): asked every [`EVERY`] while signed in,
-//! and at once when the calls' event stream says so (`feedback_changed`) or a window read something. The window shows [`Status`] (a
+//! and at once when the calls' event stream says so (`feedback_changed`) or a window read something. The window shows [`Waiting`] (a
 //! dot, the conversation read anew); something newer than the last known **for this account**, kept in a file so that an answer that
 //! came while the app was closed is said too, is a notification that opens its conversation. It never says what was written.
 
 use super::rest::Part;
 use super::{NoticeKind, Shared};
 use crate::desktop_notify::{DesktopNotice, NotifyKind};
-use orbiters_core::feedback::mine::{self, Fail, From, News};
+use orbiters_core::feedback::mine::{self, Fail, From, News, Waiting};
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
 /// Orbiters does not take these from this member, or was not reached many times: asked again this much later at most.
 const REST: Duration = Duration::from_secs(60 * 60);
-
-/// What every window shows of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Status {
-    /// Items with something the member has not read.
-    pub unread: u32,
-    /// The newest of the team's (0: none).
-    pub latest: u64,
-}
 
 /// The loop's own state, for the member it asks for.
 #[derive(Default)]
@@ -113,7 +103,7 @@ impl super::Controller {
             }
             std::mem::replace(&mut *state, State { member, ..State::default() }).said
         };
-        self.update_if(|s| std::mem::take(&mut s.feedback) != Status::default());
+        self.update_if(|s| std::mem::take(&mut s.feedback) != Waiting::default());
         self.retract_notices(said);
     }
 
@@ -156,7 +146,7 @@ impl super::Controller {
             Err(Fail::Gone) => News::default(),
             Err(_) => return wait,
         };
-        let status = Status { unread: news.unread, latest: news.latest.as_ref().map_or(0, |l| l.message) };
+        let status = Waiting { unread: news.unread, latest: news.latest.as_ref().map_or(0, |l| l.message) };
         self.update_if(|s| std::mem::replace(&mut s.feedback, status) != status);
         let known = know(file, member, status.latest);
         if let Some((item, from)) = to_say(known, &news) {
@@ -220,7 +210,7 @@ mod tests {
         ctl.take_notices();
         crate::desktop_notify::take_captured();
         ctl.feedback_landed(epoch, &a, Ok(news(1, 901)), &file);
-        assert_eq!(ctl.view().feedback, Status { unread: 1, latest: 901 });
+        assert_eq!(ctl.view().feedback, Waiting { unread: 1, latest: 901 });
         let ours = |cards: Vec<DesktopNotice>| cards.into_iter().filter(|c| c.route == "feedback:41").count();
         let toasts = |notices: Vec<super::super::Notice>| notices.into_iter().filter(|n| matches!(n, super::super::Notice::Toast { message, .. } if message.contains("Orbiters team"))).count();
         assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 1, "a card, or a word in the window where cards are kept quiet");
@@ -228,9 +218,9 @@ mod tests {
         assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 0, "said once");
         ctl.sign_in_for_test("b");
         ctl.feedback_prune();
-        assert_eq!(ctl.view().feedback, Status::default(), "nothing of the one before");
+        assert_eq!(ctl.view().feedback, Waiting::default(), "nothing of the one before");
         ctl.feedback_landed(epoch, &a, Ok(news(1, 950)), &file);
-        assert_eq!(ctl.view().feedback, Status::default());
+        assert_eq!(ctl.view().feedback, Waiting::default());
         assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 0);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

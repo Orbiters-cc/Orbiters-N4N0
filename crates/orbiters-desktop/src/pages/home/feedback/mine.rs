@@ -78,8 +78,8 @@ impl State {
         self.wanted = Some(id);
     }
 
-    pub(super) fn talks(&self) -> bool {
-        self.shown.is_some()
+    pub(super) fn shown(&self) -> Option<u64> {
+        self.shown
     }
 
     /// Words not sent yet, or something under way.
@@ -257,11 +257,10 @@ impl Open {
         if let Some(answer) = self.asking.take() {
             self.fail = None;
             match answer {
-                Ok(talk) => {
+                Ok(mut talk) => {
                     // One said meanwhile and not in it yet stays.
-                    let said = self.talk.take().into_iter().flat_map(|old| old.messages).filter(|m| talk.messages.iter().all(|new| new.id != m.id && m.id > new.id));
-                    let mut talk = talk;
-                    talk.messages.extend(said.collect::<Vec<_>>());
+                    let said: Vec<Message> = self.talk.take().into_iter().flat_map(|old| old.messages).filter(|m| talk.messages.iter().all(|new| new.id != m.id && m.id > new.id)).collect();
+                    talk.messages.extend(said);
                     item = Some(talk.item.clone());
                     self.talk = Some(talk);
                 }

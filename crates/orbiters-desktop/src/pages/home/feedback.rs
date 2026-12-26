@@ -124,6 +124,11 @@ impl State {
         self.mine.holds() || self.sending.running() || (!matches!(self.went, Some(Went::Sent { .. })) && (!self.text.trim().is_empty() || self.picture.is_some()))
     }
 
+    /// The conversation shown in the page's place.
+    pub(super) fn talk(&self) -> Option<u64> {
+        self.mine.shown()
+    }
+
     /// The conversation about this one, from its notification.
     pub fn want(&mut self, item: u64) {
         self.mine.want(item);
@@ -360,7 +365,7 @@ pub(super) fn page(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<A
     if std::mem::take(&mut state.mine.told) {
         cx.ctl.feedback_read();
     }
-    if state.mine.talks() {
+    if state.mine.shown().is_some() {
         return mine::talk(ui, cx, &mut state.mine, alone);
     }
     written_page(ui, cx, state, member, open, acts);

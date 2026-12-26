@@ -539,7 +539,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let margin_right = if right_margin.is_some() { 20 } else { 32 };
     // A friend's instance just chosen with Select (REQUEST23): Home's top, where Where shows it chosen.
     // At once on a page that just came, a short scroll where Home was already in front.
-    let mut scroll = egui::ScrollArea::vertical().id_salt(("home", page));
+    // (A conversation with the Orbiters team starts at its own top, and the list it was opened from stays where it was.)
+    let talk = (page == Page::Suggest).then(|| feedback.talk()).flatten();
+    let mut scroll = egui::ScrollArea::vertical().id_salt(("home", page, talk));
     let mut to_top = false;
     if page == Page::Home && launcher.places.take_to_home() && *all_tools {
         *all_tools = false;

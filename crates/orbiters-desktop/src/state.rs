@@ -1117,7 +1117,7 @@ pub struct Snapshot {
     pub shared_inbox: crate::controller::shared_inbox::Status,
     /// The Orbiters team's answers to what the member sent it (controller/feedback_news.rs).
     #[serde(default)]
-    pub feedback: crate::controller::feedback_news::Status,
+    pub feedback: orbiters_core::feedback::mine::Waiting,
     /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]

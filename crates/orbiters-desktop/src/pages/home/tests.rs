@@ -2734,7 +2734,8 @@ fn what_was_sent_is_listed_and_one_opens_with_its_conversation() {
     assert!(texts.contains("Would twice the size be enough") && texts.contains("Orbiters team") && !texts.contains("Your idea"), "{texts}");
     press_on(&mut h, "Back");
     assert_eq!(h.page(), Page::Suggest);
-    assert!(h.texts().contains("Your idea"));
+    let texts = h.texts();
+    assert!(texts.contains("What you sent") && !texts.contains("Would twice the size be enough"), "{texts}");
     // Signed out, nothing of it stays.
     h.state.feedback_mut().stage(None, false, &[]);
     h.settle();

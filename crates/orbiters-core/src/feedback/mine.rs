@@ -4,7 +4,7 @@
 use super::{sign_in, Kind, TIMEOUT};
 use crate::account::Api;
 use orbiters_i18n::tr;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +125,15 @@ pub struct News {
     pub unread: u32,
     #[serde(default)]
     pub latest: Option<Latest>,
+}
+
+/// What waits for the member, as every window shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// Items with something not read.
+    pub unread: u32,
+    /// The newest of the team's messages (0: none).
+    pub latest: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

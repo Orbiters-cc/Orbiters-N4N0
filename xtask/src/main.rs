@@ -30,7 +30,9 @@ mod commit;
 mod dist;
 mod feed_policy;
 mod models;
+mod private;
 mod simulate;
+mod symbols;
 mod licenses;
 mod macos;
 mod pe;
@@ -104,6 +106,9 @@ cargo xtask <command>
   check-models [--dev]         Orbiters' copies of the speech models (orbiters.cc's, or the development server's) against
                                their pins (docs/voice-models.md); warns when the publisher's files drifted. Every
                                release runs it first and stops when a copy is not the pinned file
+  symbolize <version> <program> <offset>… [--commit <sha>]
+                               the function at an address of a crash report (orbiters-desktop.exe+0x77214C1), from what
+                               `dist` kept in ~/.orbiters-release/symbols (private, on this computer alone)
   github [--notes <file>] [--unsigned]
                                the GitHub release of target/dist/<version>/'s setup (its tag pushed already)
 
@@ -527,6 +532,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("keygen") => keygen(&Config::load()?, flag(rest, "--force")),
         Some("bump") if flag(rest, "--dev") || flag(rest, "--nightly") => bump(&next_dev_version(&release_version()?, newest_stable().as_deref())?),
         Some("bump") => bump(rest.first().context("cargo xtask bump <version>")?),
+        Some("dist") if flag(rest, "--build-only") => dist::build_only(&Config::load()?, Profile::of(rest).for_version(&version()?)?),
         Some("dist") => {
             // On Windows and on a Mac alike, before a setting is read or a program built.
             let profile = Profile::of(rest).for_version(&version()?)?;
@@ -576,6 +582,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") => release(&Config::load()?, &Run { channel: &channel, notes: notes()?, resume: resume_of(rest), expect: value(rest, "--expect-commit") }, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
         Some("check-dist") => check_dist(&release_version()?, &channel, value(rest, "--keep").map(PathBuf::from)),
+        Some("symbolize") => symbols::symbolize(rest),
         Some("check-models") => models::check(flag(rest, "--dev")).map(drop),
         _ => {
             println!("{HELP}");

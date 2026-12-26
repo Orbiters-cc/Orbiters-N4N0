@@ -138,6 +138,10 @@ struct Shared {
     stop: AtomicBool,
     #[cfg(test)]
     waiting_for_game: AtomicBool,
+    /// What happens between a download's end and its publication (a removal, an account switch): this device's own, never
+    /// another test's.
+    #[cfg(test)]
+    before_place: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     cancels: Mutex<HashSet<Id>>,
     /// The incomplete blob can be a file inside the capture, not its tile id.
     partials: Mutex<HashMap<Id, Id>>,
@@ -155,8 +159,8 @@ struct Shared {
     tiles_key: [u8; 32],
     current: Current,
     free: Free,
-    /// Whether a device is a member now: the link's roster, which the actor changes before anything else when it learns a
-    /// removal (B07).
+    /// Whether a device is a member now: the link's roster, which loses a removed device the moment the actor's engine learns
+    /// the removal, before its next request (`AccountLink::narrower`, B07).
     member: Member,
     /// Bytes reserved by the transfers under way, all of them in one ledger (B05).
     reserved: Mutex<u64>,
@@ -293,6 +297,8 @@ impl Pictures {
             stop: AtomicBool::new(false),
             #[cfg(test)]
             waiting_for_game: AtomicBool::new(false),
+            #[cfg(test)]
+            before_place: Mutex::default(),
             cancels: Mutex::default(),
             partials: Mutex::default(),
             view: Mutex::new(PicturesView {
@@ -411,6 +417,21 @@ impl Pictures {
         let _ = self.tx.send(cmd);
     }
 
+    /// Only a hint. The reconstruction receiver checks each candidate by
+    /// size and BLAKE3, and never trains inside a gallery or cache folder.
+    pub fn capture_lookup(&self) -> orbiters_device_reconstruct::FindCopy {
+        let shared = Arc::downgrade(&self.shared);
+        let slot = self.slot.clone();
+        let index = Mutex::new(orbiters_device_reconstruct::FrameIndex::default());
+        Arc::new(move |hash, stop| {
+            let s = shared.upgrade()?;
+            index.locked().find(&s.copies, hash, stop).or_else(|| {
+                let frames = orbiters_link::BlobSource::path_of(&slot, hash)?;
+                (frames.file_name()? == "frames.bin").then(|| frames.parent().map(Path::to_owned)).flatten()
+            })
+        })
+    }
+
     pub fn view(&self) -> PicturesView {
         self.shared.view.locked().clone()
     }
@@ -429,6 +450,16 @@ impl Pictures {
     #[cfg(test)]
     pub(crate) fn transferring(&self, id: &Id) -> bool {
         self.shared.in_flight.locked().contains_key(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transferring_to_keep(&self, id: &Id) -> bool {
+        self.shared.in_flight.locked().get(id).is_some_and(|i| i.keeps())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_place(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.shared.before_place.locked() = Some(Arc::new(hook));
     }
 
     #[cfg(test)]
@@ -659,6 +690,15 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
     }
 }
 
+/// Whether a picture or video came, changed or went since it was last asked, given by the program where nobody else follows their folders (Linux: the menus do
+/// not run there). Without it one just saved is known to the other devices at the next scan, up to [`SCAN_EVERY`] later.
+static CHANGED: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+const ASKED_EVERY: Duration = Duration::from_secs(5);
+
+pub fn ask_changes_of(changed: fn() -> bool) {
+    let _ = CHANGED.set(changed);
+}
+
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>, retry: mpsc::Sender<Cmd>) {
     let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, pending: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), retry, deferred: HashMap::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
@@ -666,7 +706,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
         if w.s.stopped() {
             break;
         }
-        let wait = w.rest(next_scan);
+        let wait = if CHANGED.get().is_some() { w.rest(next_scan).min(ASKED_EVERY) } else { w.rest(next_scan) };
         w.s.turns.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(wait) {
             Ok(cmd) => w.command(cmd),
@@ -679,6 +719,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
         if w.s.stopped() {
             break;
         }
+        w.rescan |= CHANGED.get().is_some_and(|changed| changed());
         if Instant::now() >= next_scan || std::mem::take(&mut w.rescan) {
             let _ = request.try_send(());
             next_scan = Instant::now() + SCAN_EVERY;
@@ -1202,10 +1243,6 @@ pub(crate) fn valid_capture(dir: &Path) -> bool {
     all(m::KEYFRAMES_DIR, man.stats.keyframes, orbiters_core::bundle::keyframe_file) && all(m::DEPTH_DIR, man.stats.depth_frames, orbiters_core::bundle::depth_file)
 }
 
-/// Tests: what happens between a download's end and its publication (a removal, an account switch).
-#[cfg(test)]
-pub(crate) static BEFORE_PLACE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
-
 /// One picture or capture brought here for what its record asks (Open, Keep, keep everything: read at placement, so a Keep
 /// arriving meanwhile keeps), then placed: opened pictures in the app's cache, kept ones (and every capture) in From my
 /// devices, each complete and checked before ONE publication under a new name, at which moment the account must still be
@@ -1331,7 +1368,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
         }
     };
     #[cfg(test)]
-    if let Some(hook) = BEFORE_PLACE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(hook) = s.before_place.locked().clone() {
         hook();
     }
     // The commit's fence, asked right before the one publication: still this account, not stopped, and every device the
@@ -1601,7 +1638,10 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
                 Local::Session(p) => (p.clone(), Kind::Capture),
                 Local::Video { path, .. } => (path.clone(), Kind::Video),
             };
-            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
+            // The words of a picture whose world is not known are not a name: each device says them in its own language.
+            let unnamed = [orbiters_i18n::tr("Pictures without a world"), orbiters_i18n::tr("Unnamed world")].contains(&e.world_name.as_str());
+            let world_name = if unnamed { String::new() } else { e.world_name };
+            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name, instance: e.instance, people: e.people, dims: e.size })
         })
         .collect()
 }

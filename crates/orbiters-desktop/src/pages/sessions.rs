@@ -63,6 +63,8 @@ struct Detail {
     wearer_row: Option<Option<orbiters_core::picture::WearerRow>>,
     /// Opened before the list came (from the menus around VRChat): its view is chosen once the list says whether it has a 3D view.
     view_waits: bool,
+    /// How high the lines that say where its 3D view is made are, as the last frame laid them out.
+    where_h: f32,
 }
 
 /// What the area under the stats shows.
@@ -280,6 +282,7 @@ impl State {
             reconstructing: false,
             wearer_row: None,
             view_waits: self.sessions.is_none(),
+            where_h: 0.0,
         });
     }
 }
@@ -502,7 +505,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     if let Some(v) = state.viewer.as_mut() {
-        v.follow_run(cx.snap.reconstruction.as_ref());
+        v.follow_run(cx.snap);
         let integrated = super::splats::on_integrated(cx);
         let window = ctx.content_rect();
         let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
@@ -709,13 +712,18 @@ fn waits_for_vr(snap: &crate::state::Snapshot) -> bool {
     snap.steamvr.running && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterVr))
 }
 
+/// Another computer was to make the one on show for the game's sake, and did not (batch 1236).
+fn waits_for_game(snap: &crate::state::Snapshot) -> bool {
+    snap.playing_here() && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterGame))
+}
+
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("A capture needs the graphics card. It continues when the capture ends.")
     } else if waits_for_vr(snap) {
         tr("You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("VRChat is running. It continues once VRChat closes or the headset has been off a minute.")
     } else {
         tr("It continues in a moment.")
@@ -728,7 +736,7 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
         tr("continues after the capture")
     } else if waits_for_vr(snap) {
         tr("continues once you leave VR")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("continues when VRChat closes")
     } else {
         tr("continues in a moment")
@@ -737,7 +745,9 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
 
 /// What a card's badge says of a run on show.
 pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) -> (String, Color32) {
-    if j.paused {
+    if let Some(away) = snap.away(&j.session_dir) {
+        (away.short(), if j.paused { theme::fg_2() } else { theme::accent() })
+    } else if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
     } else if j.improve {
         (tr!("Improving {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
@@ -760,7 +770,7 @@ pub(crate) fn job_bar(j: &ReconstructionJob) -> Color32 {
 
 /// The reconstruction: its preview (a render of a keyframe it never trained on) with its scores, or the run's
 /// progress over the previous result.
-fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, why: &str) {
+fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, away: Option<&crate::made_on::Away>, why: &str) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     widgets::frame(&p, rect, theme::TILE_RADIUS, theme::surface_soft());
     if let Some(t) = tex {
@@ -771,7 +781,10 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
     }
     if let Some(j) = job {
         let c = rect.center();
-        let title = if j.paused {
+        let elsewhere = away.map(|a| a.short());
+        let title = if let Some(words) = &elsewhere {
+            words
+        } else if j.paused {
             tr("Paused")
         } else if j.resuming {
             tr("Continuing from where it paused")
@@ -785,7 +798,9 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
         if f > 0.001 {
             p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * f).max(6.0), 6.0)), theme::radius(3.0), job_bar(j));
         }
-        let detail = if j.paused {
+        let detail = if let Some(away) = away {
+            away.sentence()
+        } else if j.paused {
             let percent = format!("{:.0}", overall_progress(j) * 100.0);
             if j.gaussians > 0 {
                 tr!("{percent}% · {count} splats, kept", percent = percent, count = format::integer(j.gaussians as f64))
@@ -808,7 +823,7 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
             format!("{:.0}%", overall_progress(j) * 100.0)
         };
         widgets::text(&p, pos2(c.x, c.y + 24.0), Align2::CENTER_CENTER, &Txt::new(detail, 12.0).color(theme::fg_3()));
-        if j.paused {
+        if j.paused && away.is_none() {
             widgets::text(&p, pos2(c.x, c.y + 44.0), Align2::CENTER_CENTER, &Txt::new(why, 12.0).color(theme::fg_2()));
         }
         return;
@@ -890,7 +905,8 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     );
     let w =
         badge(&p, ui, pos2(thumb.left() + 12.0, thumb.top() + 12.0), &format::duration(s.manifest.stats.duration_s), theme::black(0.55), theme::fg_2(), false);
-    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == s.dir);
+    let job = cx.snap.run_of(&s.dir);
+    let job = job.as_ref();
     let cleaning = cx.snap.cleanup.as_ref().is_some_and(|j| j.of(&s.dir).is_some());
     let splats = match job {
         Some(j) => Some(job_badge(j, cx.snap)),
@@ -1173,7 +1189,8 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     let target_w = (page.width() - 64.0).min(980.0);
     // What stands under the picture says how high the detail is: its two columns are laid out before it is drawn.
     let ruler = ctx.layer_painter(egui::LayerId::background());
-    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == session.dir);
+    let made = cx.snap.run_of(&session.dir);
+    let job = made.as_ref();
     if d.reconstructing && job.is_none() {
         // A new result: what can be asked about its wearer may have changed.
         d.wearer_row = None;
@@ -1187,7 +1204,9 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     // What was done about the wearer, and a world that gave no depth, in their own words.
     let lines = session.reconstruction.as_ref().map(|r| [orbiters_core::picture::wearer_line(r), orbiters_core::picture::depth_line(r)]).unwrap_or_default();
     let lines: Vec<_> = lines.into_iter().flatten().map(|l| ruler.layout_job(Txt::new(l, 12.0).color(theme::fg_3()).line_height(17.0).job(SIDE_W - 8.0))).collect();
-    let side_h = INFO_H + 12.0 + 52.0 * (2.0 + wearer.is_some() as u8 as f32) + lines.iter().map(|l| l.size().y + 12.0).sum::<f32>() + 40.0;
+    // Made on another of the person's computers: a row that says which, and where one can be made, the lines that say so.
+    let info_h = INFO_H + if session.reconstruction.as_ref().is_some_and(|r| r.computer.is_some()) { 22.0 } else { 0.0 };
+    let side_h = info_h + 12.0 + d.where_h + 52.0 * (2.0 + wearer.is_some() as u8 as f32) + lines.iter().map(|l| l.size().y + 12.0).sum::<f32>() + 40.0;
     let stat_names = [tr("Duration"), tr("Frames"), tr("Keyframes"), tr_ctx("stat tile", "Depth frames")];
     let numbers = &session.manifest.stats;
     let decoded = tr!("{percent} decoded", percent = format::percent(numbers.strip_ok as f64, numbers.frames.max(1) as f64));
@@ -1287,7 +1306,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (icons::CPU, format::integer(st.depth_frames as f64), None),
         ];
         for (i, ((glyph, value, sub), label)) in minis.iter().zip(stat_names).enumerate() {
-            mini_stat(&cp, stats.tile(main, i), glyph, label, value, sub.as_deref());
+            mini_stat(&cp, stats.tile(main, i), glyph, label, value, sub.as_deref(), false);
         }
         let map = Rect::from_min_max(pos2(main.left(), main.top() + stats.height() + 16.0), main.max);
         // A run of this session starting brings its progress up.
@@ -1316,7 +1335,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
             View::Splats => {
                 let tex = preview(ctx, d, &session);
-                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, pause_why(cx.snap));
+                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, cx.snap.away(&session.dir).as_ref(), pause_why(cx.snap));
                 // Its first picture opens too while it sharpens (batch 1231).
                 let first = session.reconstruction.is_none() && job.is_some_and(|j| j.first);
                 if ((session.reconstruction.is_some() && job.is_none()) || first) && cx.gpu.is_some() {
@@ -1337,11 +1356,18 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if splats {
             let bar = Rect::from_min_max(pos2(map.left() + 10.0, map.top() + 10.0), pos2(map.right() - 10.0, map.top() + 50.0));
             let mut bu = cu.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)).id_salt("view-switch"));
-            widgets::segmented(&mut bu, "view", &mut d.view, &[SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))], true);
+            let options = [SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))];
+            // Over the picture its track lets a bright one through, and the other view's name is not readable: dark under it, as
+            // the button beside it.
+            if d.view == View::Splats {
+                let track = Rect::from_min_max(pos2(bar.right() - widgets::segmented_width(&bu, &options, true).min(bar.width()), bar.top()), pos2(bar.right(), bar.top() + 36.0));
+                bu.painter().rect_filled(track, theme::radius(18.0), theme::ink_900());
+            }
+            widgets::segmented(&mut bu, "view", &mut d.view, &options, true);
         }
 
         let c = &session.manifest.capture;
-        let rows = [
+        let mut rows = vec![
             (tr("Captured"), super::local_time(&session.manifest.created_utc)),
             (tr("Source"), if c.source_name.is_empty() { c.source.clone() } else { c.source_name.clone() }),
             (tr("Resolution"), if c.width > 0 { format!("{}×{}", c.width, c.height) } else { "–".into() }),
@@ -1356,12 +1382,14 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (tr("Size"), format::bytes(session.size_bytes as f64)),
             (tr("Format"), tr!("session v{version} · contracts {contracts}", version = session.manifest.version, contracts = session.manifest.contracts_version)),
         ];
-        let info = Rect::from_min_size(side.min, vec2(side.width(), INFO_H));
+        // Made on another of the person's computers: which.
+        rows.extend(session.reconstruction.as_ref().and_then(|r| r.computer.clone()).map(|computer| (tr("3D view made on"), computer)));
+        let info = Rect::from_min_size(side.min, vec2(side.width(), info_h));
         widgets::card(&cp, info, 16.0);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = info.top() + 16.0 + 11.0 + i as f32 * 22.0;
             widgets::text(&cp, pos2(info.left() + 16.0, y), Align2::LEFT_CENTER, &Txt::new(*k, 12.5).color(theme::fg_3()));
-            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 120.0);
+            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 132.0);
         }
         let mut y = info.bottom() + 12.0;
         let full = |y: f32| Rect::from_min_size(pos2(side.left(), y), vec2(side.width(), 40.0));
@@ -1383,6 +1411,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
                 Offer::Paused { why, .. } => {
                     if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).hint(why).width(side.width()).show_at(&mut cu, full(y)).clicked() {
                         cx.ctl.stop_reconstruction();
+                    }
+                }
+                Offer::Away { .. } => {
+                    if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).width(side.width()).show_at(&mut cu, full(y)).clicked() {
+                        cx.ctl.unqueue_reconstruction(session.dir.clone());
                     }
                 }
                 Offer::Waiting { hint } => {
@@ -1412,6 +1445,15 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
         }
         y += 52.0;
+        // Where its first 3D view is made, on one line, with the other ways.
+        d.where_h = 0.0;
+        if session.reconstruction.is_none() && !view_only {
+            let mut wu = cu.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(side.left() + 4.0, y - 4.0), side.max)).id_salt("made-where"));
+            if super::reconstruct_again::where_row(&mut wu, cx, &session.dir, offer) {
+                d.where_h = wu.min_rect().bottom() + 12.0 - y;
+                y += d.where_h;
+            }
+        }
         if let Some(row) = wearer {
             let b = Button::new(row.label()).icon(if row.takes_out() { icons::USER_MINUS } else { icons::USER_PLUS }).variant(Variant::Ghost).width(side.width()).id_salt("wearer-row").hint(if row.takes_out() {
                 tr("A new 3D view with the avatar you wore taken out: what stood behind it comes from other frames, where they saw it. Anyone touching your avatar comes out with it")
@@ -1560,10 +1602,19 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     }
 }
 
-pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>) {
+/// Whether one of a row's labels does not fit beside its icon in a box `width` wide: the whole row then has plain ones, without icons.
+pub(super) fn minis_tight<'a>(p: &egui::Painter, width: f32, mut labels: impl Iterator<Item = &'a str>) -> bool {
+    labels.any(|label| p.layout_job(Txt::caps(label).job(f32::INFINITY)).size().x > width - 32.0 - 10.0)
+}
+
+pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>, tight: bool) {
     widgets::frame(p, r, 16.0, theme::surface_soft());
-    widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
-    widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    if tight {
+        widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(label, 10.5).color(theme::fg_3()), r.width() - 16.0);
+    } else {
+        widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
+        widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    }
     widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 44.0), Align2::LEFT_CENTER, &Txt::new(value, 18.0).weight(weight::SEMIBOLD), r.width() - 24.0);
     if let Some(sub) = sub {
         widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 64.0), Align2::LEFT_CENTER, &Txt::new(sub, 11.0).color(theme::fg_3()), r.width() - 24.0);

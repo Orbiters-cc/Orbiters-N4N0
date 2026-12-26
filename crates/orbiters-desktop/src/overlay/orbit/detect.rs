@@ -1099,10 +1099,10 @@ mod tests {
             let found = found.unwrap_or_else(|| panic!("{name}: the panel was not found"));
             // Measured by hand on each: the rim's outside.
             let want = match name.as_str() {
-                "panel-enzo-cut" => Rect::from_min_max(pos2(329.0, 174.0), pos2(947.0, 530.0)),
+                "panel-full-cut" => Rect::from_min_max(pos2(329.0, 174.0), pos2(947.0, 530.0)),
                 "panel-forest-960" => Rect::from_min_max(pos2(249.0, 138.0), pos2(711.0, 403.0)),
                 // His second window (`logs7/two-vrchats.png`, cut to its client area).
-                "panel-enzo-1066" => Rect::from_min_max(pos2(276.0, 154.0), pos2(790.0, 446.0)),
+                "panel-full-1066" => Rect::from_min_max(pos2(276.0, 154.0), pos2(790.0, 446.0)),
                 _ => Rect::from_min_max(pos2(332.0, 185.0), pos2(948.0, 535.0)),
             };
             assert!((found.min - want.min).length() <= 2.5 && (found.max - want.max).length() <= 2.5, "{name} ({client:?}): {found:?}, not {want:?}");
@@ -1307,7 +1307,7 @@ mod tests {
                 }
             }
         }
-        let two = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-enzo-1066.jpg");
+        let two = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-full-1066.jpg");
         let (client, found) = panel_on(&two);
         assert_eq!(client, vec2(1066.0, 600.0));
         let found = found.expect("his second window");

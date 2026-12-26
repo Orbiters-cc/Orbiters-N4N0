@@ -260,9 +260,10 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
 
     // What it is (top left), who sees it (top right).
     let job = match &e.local {
-        Some(controller::Local::Session(d)) => cx.snap.reconstruction.as_ref().filter(|j| &j.session_dir == d),
+        Some(controller::Local::Session(d)) => cx.snap.run_of(d),
         _ => None,
     };
+    let job = job.as_ref();
     let queued = matches!(&e.local, Some(controller::Local::Session(d)) if cx.snap.reconstruct_queue.contains(d));
     let video_badge;
     let (kind_label, kind_color) = if e.is_video() {

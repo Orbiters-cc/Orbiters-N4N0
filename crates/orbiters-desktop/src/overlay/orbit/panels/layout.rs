@@ -439,6 +439,9 @@ pub enum Look {
     /// The links' card and one of its rows.
     LinksCard,
     LinkRow(usize),
+    /// Under a picture's links: where that picture goes, and "Keep the picture".
+    LinksPicture,
+    PictureKeep,
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
     CameraTranslate,
     /// The two tiles beside the locked 3D pictures while the avatar has no capture kit (batch 1209).
@@ -1162,18 +1165,22 @@ pub fn head_tab_font(size: f32, on: bool) -> FontId {
     look::font(size, if on { weight::BOLD } else { weight::MEDIUM })
 }
 
-/// The size of the tabs' names in the language now, for a row from `start` to `end`: one size for all six, whatever the page.
+/// A tab with its name at `size`: whole units, so a row of them is a little longer than its names.
+fn named_tab_width(facts: &Facts, label: &str, size: f32) -> f32 {
+    let compact_w = if facts.desktop { 36.0 } else { COMPACT_TAB_VR };
+    (TAB_LEAD + measure(label, &head_tab_font(size, true)) + TAB_TRAIL).ceil().max(compact_w)
+}
+
+/// The size of the tabs' names in the language now, for a row from `start` to `end`: one size for all six, whatever the page. The largest
+/// whose tabs, as wide as they are drawn, lie whole in the row (Russian's names fitted by two units less than its tabs, and gave way to icons).
 pub(super) fn tab_font_size(facts: &Facts, start: f32, end: f32) -> f32 {
-    let words: f32 = HEAD_TOOLS.iter().map(|t| measure(tr_ctx("tile", t.2), &head_tab_font(TAB_FONT, true))).sum();
-    let fixed = HEAD_TOOLS.len() as f32 * (TAB_LEAD + TAB_TRAIL + TAB_GAP) - TAB_GAP;
-    let room = end - start - fixed;
-    if words <= room { TAB_FONT } else { (TAB_FONT * room / words).floor().max(TAB_FONT_LEAST) }
+    let row = |size: f32| HEAD_TOOLS.iter().map(|t| named_tab_width(facts, tr_ctx("tile", t.2), size) + TAB_GAP).sum::<f32>() - TAB_GAP;
+    [TAB_FONT, 13.0, 12.0].into_iter().find(|size| start + row(*size) <= end).unwrap_or(TAB_FONT_LEAST)
 }
 
 /// The six tools along a sheet's head, from `start`: each its icon and its name, as wide as its name lit measures, or (`icons`) each its icon alone at one width.
 pub fn tab_row(facts: &Facts, start: f32, end: f32, icons: bool) -> Vec<Item> {
     let (top, tall) = if facts.desktop { (7.0, 30.0) } else { (4.0, 36.0) };
-    let compact_w = if facts.desktop { 36.0 } else { COMPACT_TAB_VR };
     // As icons, a little narrower in a headset, still wider than a laser's dot: beside Hide 3D, Small here and a recording's Stop in the longest languages.
     let (icon_w, gap) = if facts.desktop { (36.0, TAB_GAP) } else { (ICON_TAB_VR, 2.0) };
     let size = tab_font_size(facts, start, end);
@@ -1181,7 +1188,7 @@ pub fn tab_row(facts: &Facts, start: f32, end: f32, icons: bool) -> Vec<Item> {
     let mut tabs = Vec::with_capacity(HEAD_TOOLS.len());
     for (action, icon, label) in HEAD_TOOLS {
         let label = tr_ctx("tile", label);
-        let width = if icons { icon_w } else { (TAB_LEAD + measure(label, &head_tab_font(size, true)) + TAB_TRAIL).ceil().max(compact_w) };
+        let width = if icons { icon_w } else { named_tab_width(facts, label, size) };
         tabs.push(Item { action, rect: r(x, top, width, tall), look: Look::HeadTab { icon, label, on: tab_lit(facts, action), named: !icons, size } });
         x += width + if icons { gap } else { TAB_GAP };
     }

@@ -183,6 +183,8 @@ pub struct Dialog {
     again_button: Rect,
     /// What can be asked about this result's wearer and what was done about them, read once per result (its creation time).
     wearer: Option<(Option<String>, Option<orbiters_core::picture::WearerRow>, Option<&'static str>)>,
+    /// The other computer its 3D view was made on, read with it.
+    made_on: Option<String>,
     /// Edit on a 3D capture: its 3D view to open in Edit in 3D (it takes the window's GPU, known when it is drawn).
     edit_3d: bool,
     /// The library as last seen, and its session read again when that changes: a reconstruction that finished while the
@@ -279,6 +281,7 @@ impl Dialog {
             again: None,
             again_button: Rect::NOTHING,
             wearer: None,
+            made_on: None,
             edit_3d: false,
             library: None,
             session_job: Job::default(),
@@ -429,11 +432,11 @@ impl Dialog {
             self.message = "A little moment from last night ✨".into();
             if state == "friends-search" {
                 // VRChat names as people decorate them, and what someone types to find one of them.
-                let names = ["\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}", "Neon Fox", "\u{2727} \u{0274}\u{1D07}\u{1D0F} \u{2727}", "n e o n i x \u{1F338}"]; // i18n: not shown (people's names)
+                let names = ["\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}", "Neon Fox", "\u{2727} \u{0274}\u{1D07}\u{1D0F} \u{2727}", "n e o n i k \u{1F338}"]; // i18n: not shown (people's names)
                 self.friends_list.extend(names.iter().enumerate().map(|(i, n)| Friend { id: format!("usr_s{i}"), name: (*n).into(), image: None }));
                 self.selected.clear();
                 self.message.clear();
-                self.query = "neonix".into();
+                self.query = "neonik".into();
             }
             // Two of them were there when it was taken: one known by id, one by the name the picture gave.
             if state == "friends-there" {
@@ -636,7 +639,7 @@ impl Dialog {
         self.rollback = Some(self.entry.clone());
         self.picker = false;
         let kind = if self.entry.is_picture() { shares::Kind::Picture } else { shares::Kind::Capture };
-        let item = self.entry.remote.get_or_insert_with(|| shares::Item { kind, mine: true, can_share: true, ..Default::default() });
+        let item = self.entry.remote.get_or_insert_with(|| Box::new(shares::Item { kind, mine: true, can_share: true, ..Default::default() }));
         if s.public && !item.public {
             item.public = true;
             self.public_on_its_way = true;
@@ -823,7 +826,7 @@ impl Dialog {
     /// that has a GPU to draw them.
     fn viewable(&self, cx: &Cx) -> Option<std::path::PathBuf> {
         let Some(controller::Local::Session(dir)) = self.entry.local.as_ref().filter(|_| !self.fixture_active && cx.gpu.is_some()) else { return None };
-        let first = || cx.snap.reconstruction.as_ref().is_some_and(|j| &j.session_dir == dir && j.first);
+        let first = || cx.snap.run_of(dir).is_some_and(|j| j.first);
         (self.entry.ready || first()).then(|| dir.clone())
     }
 
@@ -858,7 +861,7 @@ impl Dialog {
             }
         }
         if let Some(v) = self.viewer.as_mut() {
-            v.follow_run(cx.snap.reconstruction.as_ref());
+            v.follow_run(cx.snap);
         }
     }
 
@@ -896,7 +899,7 @@ impl Dialog {
                     Some(Action::Unshare(_)) => tr("Sharing updated").to_string(),
                     _ => tr("Sharing updated").to_string(),
                 };
-                self.entry.remote = Some(item);
+                self.entry.remote = Some(Box::new(item));
                 self.changed = true;
                 self.picker = false;
                 self.rollback = None;
@@ -922,7 +925,7 @@ impl Dialog {
                 });
             }
             Outcome::Updated { item, edits } => {
-                self.entry.remote = Some(item);
+                self.entry.remote = Some(Box::new(item));
                 self.entry.uploaded_edits = Some(edits);
                 self.changed = true;
                 self.rollback = None;
@@ -935,7 +938,7 @@ impl Dialog {
             Outcome::Answered(request) => {
                 self.notice = Some(tr("Share request answered").into());
                 if let Some(item) = request.item {
-                    self.entry.remote = Some(item);
+                    self.entry.remote = Some(Box::new(item));
                     self.changed = true;
                 }
             }
@@ -1305,7 +1308,7 @@ impl Dialog {
         // reconstruction: how far it got.
         let offer = again::offer_of(&self.entry, cx.snap);
         let rebuilt = match offer {
-            Some(Offer::Running { fraction, .. } | Offer::Paused { fraction, .. }) => Some(fraction),
+            Some(Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } | Offer::Away { fraction }) => Some(fraction),
             _ => None,
         };
         let running = anim::toggle(ui.ctx(), Id::unique(("capture-window-busy", &self.entry.key)), busy || rebuilt.is_some(), Spring::SOFT).clamp(0.0, 1.0);
@@ -1403,12 +1406,13 @@ impl Dialog {
         }
         // Beside what shows its 3D view, what makes it again: while it has one, and while a run goes on (a capture without
         // one has Reconstruct to share among its actions).
-        if let Some(o) = offer.filter(|o| self.entry.ready || matches!(o, Offer::Running { .. } | Offer::Paused { .. } | Offer::Waiting { .. })) {
+        if let Some(o) = offer.filter(|o| self.entry.ready || matches!(o, Offer::Running { .. } | Offer::Paused { .. } | Offer::Away { .. } | Offer::Waiting { .. })) {
             let (glyph, hint, pressed_does) = match o {
                 Offer::Start { .. } => (icons::MAGIC_WAND, tr("Trains a new 3D view from its frames: it replaces this one once it is done"), Some(Act::Reconstruct)),
                 Offer::Blocked { reason, .. } => (icons::MAGIC_WAND, tr(reason), None),
                 Offer::Running { .. } => (icons::X, tr("Stops it: the 3D view stays as it is"), Some(Act::StopReconstruct)),
                 Offer::Paused { .. } => (icons::X, tr("Stops it, and what it has done so far goes: the 3D view stays as it is"), Some(Act::StopReconstruct)),
+                Offer::Away { .. } => (icons::X, tr("Stops it on the other computer too"), Some(Act::Unqueue)),
                 Offer::Waiting { hint } => (icons::X, tr(hint), Some(Act::Unqueue)),
             };
             let b = Button::new(o.label()).icon(glyph).variant(Variant::Glass).size(Size::Sm).enabled(pressed_does.is_some()).hint(hint).id_salt("capture-window-again");
@@ -1493,18 +1497,15 @@ impl Dialog {
         let edited = mine && self.entry.edited_since_upload();
         let updating = busy && matches!(self.last, Some(Action::Update));
 
+        // Its files are made on this computer when it is shared: beside a game that is said, as where a 3D view is made.
+        let costs = can_share && cx.snap.share_costs() && item.is_none() && matches!(self.entry.local, Some(controller::Local::Session(_)));
         // The actions this item has.
         let mut actions: Vec<(Act, Button)> = Vec::new();
         if mine {
             if self.entry.no_keyframes {
                 // Nothing to reconstruct or share: the card says why.
             } else if !self.entry.ready && matches!(self.entry.local, Some(controller::Local::Session(_))) {
-                let (label, can, hint) = match offer {
-                    Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
-                    Some(Offer::Running { .. } | Offer::Waiting { .. }) => (tr("Reconstructing…"), false, None),
-                    Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
-                    _ => (tr("Reconstruct to share"), true, again::note(self.entry.no_depth)),
-                };
+                let (label, can, hint) = to_share(offer, self.entry.no_depth);
                 let mut b = Button::new(label).icon(icons::MAGIC_WAND).variant(Variant::Primary).enabled(can);
                 if let Some(h) = hint {
                     b = b.hint(h);
@@ -1514,9 +1515,9 @@ impl Dialog {
                 if !public {
                     let label = if busy && matches!(&self.last, Some(Action::Share(s)) if s.public) { tr("Sharing…") } else { tr("Share publicly") };
                     let variant = if edited { Variant::Secondary } else { Variant::Primary };
-                    actions.push((Act::Public, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy)));
+                    actions.push((Act::Public, priced(costs, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy))));
                 }
-                actions.push((Act::ShareTo, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
+                actions.push((Act::ShareTo, priced(costs, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy))));
                 if !self.entry.is_picture() {
                     actions.push((Act::CopyLink, self.copy_button(ui, busy, can_share)));
                 }
@@ -1557,7 +1558,7 @@ impl Dialog {
         let text_w = if beside { w - actions_w - 24.0 } else { w };
         let p = ui.painter().clone();
         widgets::text_truncated(&p, pos2(head.left(), head.top() + 12.0), Align2::LEFT_CENTER, &title, text_w);
-        self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_ref());
+        self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_deref());
         let row = if beside {
             Rect::from_min_size(pos2(head.right() - actions_w, head.top() + 8.0), vec2(actions_w, 32.0))
         } else {
@@ -1611,10 +1612,16 @@ impl Dialog {
         // A result the wearer was taken out of says so, and any result of this computer can be made again with or without them.
         if let (true, true, Some(controller::Local::Session(dir))) = (mine, self.entry.ready, &self.entry.local) {
             if self.wearer.as_ref().is_none_or(|(of, _, _)| *of != self.entry.result) {
-                let line = orbiters_core::reconstruction::read_report(dir).as_ref().and_then(orbiters_core::picture::wearer_line);
+                let report = orbiters_core::reconstruction::read_report(dir);
+                let line = report.as_ref().and_then(orbiters_core::picture::wearer_line);
+                self.made_on = report.and_then(|r| r.computer);
                 self.wearer = Some((self.entry.result.clone(), orbiters_core::picture::wearer_row(dir), line));
             }
             let (_, row, line) = self.wearer.clone().expect("just read");
+            if let Some(computer) = &self.made_on {
+                ui.add_space(12.0);
+                paragraph(ui, &tr!("3D view made on {computer}.", computer = computer), 12.0, theme::fg_3(), w);
+            }
             if let Some(line) = line {
                 ui.add_space(14.0);
                 feedback::banner(ui, Id::unique(("capture-wearer", &self.entry.key)), Tone::Info, line, false);
@@ -1702,6 +1709,12 @@ impl Dialog {
                 ui.add_space(6.0);
                 paragraph(ui, tr("You can close this window: it carries on. Its 3D view stays as it is until the new one is ready."), 11.5, theme::fg_4(), w);
             }
+            Some(Offer::Away { fraction }) => {
+                if let Some(away) = self.entry.local.as_ref().and_then(|l| cx.snap.away(l.path())) {
+                    ui.add_space(14.0);
+                    working_part(ui, &away.short(), Some(fraction));
+                }
+            }
             Some(Offer::Paused { fraction, why }) => {
                 ui.add_space(14.0);
                 paused_part(ui, &tr!("Paused · {percent}% kept", percent = format!("{:.0}", fraction * 100.0)), fraction);
@@ -1717,6 +1730,13 @@ impl Dialog {
                 paragraph(ui, &tr!("{reason}.", reason = tr(reason)), 12.0, theme::fg_3(), w);
             }
             _ => {}
+        }
+        // Where its first 3D view is made, on one line, with the other ways.
+        if let (false, Some(offer), Some(controller::Local::Session(dir))) = (self.entry.ready, offer, self.entry.local.clone()) {
+            ui.scope(|ui| {
+                ui.add_space(12.0);
+                again::where_row(ui, cx, &dir, offer);
+            });
         }
         let panel = self.panel();
         let key = (panel as u8, self.panel_key.1);
@@ -2201,13 +2221,13 @@ impl Dialog {
             Act::Download => self.start(ctx, server, Action::Download),
             Act::Reconstruct => {
                 if let Some(controller::Local::Session(path)) = self.entry.local.clone() {
-                    self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_ref(), self.again_button);
+                    self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_deref(), self.again_button);
                 }
             }
             Act::ReconstructWearer(row) => {
                 if let Some(controller::Local::Session(path)) = self.entry.local.clone() {
                     match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&path) {
-                        Ok(()) => self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_ref(), self.again_button),
+                        Ok(()) => self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_deref(), self.again_button),
                         Err(e) => {
                             cx.run(ctx, Err(e));
                         }
@@ -2563,9 +2583,38 @@ pub fn morph(ui: &mut Ui, id: Id, right: egui::Pos2, expanded_width: f32, enable
     result
 }
 
+/// `b`, saying what a press costs the game when it costs it something.
+fn priced(costs: bool, b: Button<'_>) -> Button<'_> {
+    if costs {
+        b.hint(tr(crate::made_on::NOW_COST))
+    } else {
+        b
+    }
+}
+
+/// The green button of a capture without a 3D view: what it says, whether it can be pressed, and its hint.
+fn to_share(offer: Option<Offer>, no_depth: bool) -> (&'static str, bool, Option<&'static str>) {
+    match offer {
+        Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
+        Some(Offer::Running { .. } | Offer::Away { .. }) => (tr("Reconstructing…"), false, None),
+        Some(Offer::Waiting { hint }) => (tr("Waiting"), false, Some(tr(hint))),
+        Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
+        _ => (tr("Reconstruct to share"), true, again::note(no_depth)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It says that it is made only while it is.
+    #[test]
+    fn a_capture_that_waits_says_so_on_its_green_button() {
+        assert_eq!(to_share(Some(Offer::Waiting { hint: "Starts when the capture ends" }), false), ("Waiting", false, Some("Starts when the capture ends")));
+        assert_eq!(to_share(Some(Offer::Running { fraction: 0.4, stage: "" }), false).0, "Reconstructing…");
+        assert_eq!(to_share(Some(Offer::Away { fraction: 0.4 }), false).0, "Reconstructing…");
+        assert!(to_share(Some(Offer::Start { again: false }), false).1);
+    }
 
     /// Batch 1129 H: the sender sees where each share stands, grouped and in the order a share goes; a server that says
     /// nothing gets no line, and one person's hover says only them.
@@ -2754,9 +2803,9 @@ mod tests {
     #[test]
     fn the_capture_window_updates_the_shared_capture_and_recovers_from_a_failure() {
         let (dir, session, records, mut entry) = uploaded_session("window", None);
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.taken = controller::unix("2026-11-02T13:30:00Z");
-        entry.remote = Some(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, public: true, ..Default::default() });
+        entry.remote = Some(Box::new(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, public: true, ..Default::default() }));
         entry.edits = Some(Ok(orbiters_reconstruct::edit::UNEDITED.into()));
         if let Some(picture) = std::env::var_os("ORBITERS_TEST_PICTURE") {
             entry.picture = Some(crate::worlds::Picture::Session(PathBuf::from(picture)));
@@ -2932,7 +2981,7 @@ mod tests {
     #[test]
     fn the_update_states_of_the_screenshot_fixtures() {
         let mut entry = crate::controller::shares::remote_entry(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, ..Default::default() });
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.taken = controller::unix("2026-11-02T13:30:00Z");
         if let Some(picture) = std::env::var_os("ORBITERS_TEST_PICTURE") {
             entry.picture = Some(crate::worlds::Picture::Session(PathBuf::from(picture)));
@@ -2996,23 +3045,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Enzo typed "neonix" and his friend, whose VRChat name is written in full-width letters, was not found
-    /// ("No friend called "neonix"."): the share sheet finds a friend however the name is written, best match first.
+    /// "neonik" was typed and a friend, whose VRChat name is written in full-width letters, was not found
+    /// ("No friend called "neonik"."): the share sheet finds a friend however the name is written, best match first.
     #[test]
     fn the_share_sheet_finds_a_friend_whose_name_is_decorated() {
         let friend = |id: &str, name: &str| Friend { id: id.into(), name: name.into(), image: None };
         let list = [
             friend("usr_a", "Neon Fox"),
-            friend("usr_b", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}"),
+            friend("usr_b", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}"),
             friend("usr_c", "Alex"),
-            friend("usr_d", "n e o n i x \u{1F338}"),
-            friend("usr_e", "\u{1D40D}\u{1D41E}\u{1D428}\u{1D427}\u{1D422}\u{1D431}"),
+            friend("usr_d", "n e o n i k \u{1F338}"),
+            friend("usr_e", "\u{1D40D}\u{1D41E}\u{1D428}\u{1D427}\u{1D422}\u{1D424}"),
         ];
         let ids = |typed: &str| found_friends(&list, &orbiters_core::search::Query::new(typed)).into_iter().map(|f| f.id).collect::<Vec<_>>();
-        assert_eq!(ids("neonix"), ["usr_b", "usr_d", "usr_e"], "the full-width name first, as it is an exact match");
-        assert_eq!(ids("  NEONIX "), ["usr_b", "usr_d", "usr_e"]);
+        assert_eq!(ids("neonik"), ["usr_b", "usr_d", "usr_e"], "the full-width name first, as it is an exact match");
+        assert_eq!(ids("  NEONIK "), ["usr_b", "usr_d", "usr_e"]);
         assert_eq!(ids("neon"), ["usr_a", "usr_b", "usr_d", "usr_e"]);
         assert_eq!(ids(""), ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e"], "nothing typed: everyone, in the list's order");
-        assert!(ids("neonixx").is_empty());
+        assert!(ids("neonikk").is_empty());
     }
 }

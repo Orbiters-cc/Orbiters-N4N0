@@ -17,6 +17,8 @@ pub(super) enum Menu {
     Reconstruct,
     StopReconstruct,
     Unqueue,
+    /// Its first 3D view on another of the person's computers (`made_on::key`), or here (0).
+    MakeOn(u64),
     Download,
     OnOrbiters,
     Instance,
@@ -40,6 +42,7 @@ pub(super) fn again_row(o: Offer, ready: bool) -> Option<(Menu, String, &'static
         Offer::Start { .. } => Some((Menu::Reconstruct, o.label().into(), icons::MAGIC_WAND, None)),
         Offer::Blocked { short, .. } => ready.then(|| (Menu::Reconstruct, o.label().into(), icons::MAGIC_WAND, Some(short))),
         Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } => Some((Menu::StopReconstruct, tr!("Stop reconstruction · {percent}%", percent = format!("{:.0}", fraction * 100.0)), icons::X, None)),
+        Offer::Away { fraction } => Some((Menu::Unqueue, tr!("Stop reconstruction · {percent}%", percent = format!("{:.0}", fraction * 100.0)), icons::X, None)),
         Offer::Waiting { .. } => Some((Menu::Unqueue, o.label().into(), icons::X, None)),
     }
 }
@@ -139,6 +142,11 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
                         off = Some((acts.len(), why));
                     }
                     acts.push((m, label, glyph));
+                }
+                // Where else it can be made, while it has none yet.
+                if let Some(controller::Local::Session(dir)) = e.local.as_ref().filter(|_| !e.ready && row.as_ref().is_some_and(|r| r.3.is_none())) {
+                    let ways = cx.snap.plan(dir).map(|p| p.ways).unwrap_or_default();
+                    acts.extend(ways.into_iter().take(2).map(|w| (Menu::MakeOn(w.device.as_deref().map_or(0, crate::made_on::key)), w.label, icons::DESKTOP)));
                 }
             };
             // Without a 3D view it is the first thing to do; with one, it stands with what else is done to it.
@@ -420,13 +428,13 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
         }
         Menu::Reconstruct => {
             if let Some(controller::Local::Session(dir)) = &e.local {
-                state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_ref(), thumb);
+                state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_deref(), thumb);
             }
         }
         Menu::ReconstructWearer(row) => {
             if let Some(controller::Local::Session(dir)) = &e.local {
                 match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(dir) {
-                    Ok(()) => state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_ref(), thumb),
+                    Ok(()) => state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_deref(), thumb),
                     Err(e) => {
                         cx.run(ctx, Err(e));
                     }
@@ -439,6 +447,14 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
         Menu::Unqueue => {
             if let Some(controller::Local::Session(dir)) = &e.local {
                 cx.ctl.unqueue_reconstruction(dir.clone());
+            }
+        }
+        Menu::MakeOn(computer) => {
+            if let Some(controller::Local::Session(dir)) = &e.local {
+                let device = cx.snap.computer_of(computer);
+                if computer == 0 || device.is_some() {
+                    cx.ctl.reconstruct_on(dir.clone(), device);
+                }
             }
         }
         Menu::Download => {

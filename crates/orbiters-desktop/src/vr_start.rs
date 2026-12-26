@@ -659,6 +659,11 @@ fn start_missing(
                 log_info!("VR play's tools: {name} asked to start: SteamVR had not started it", name = app.name); // i18n: not shown (a log's line)
                 asked.push(app);
             }
+            // Removed from the computer since it was ticked (59163): the person is told, and nothing failed here.
+            Err(why @ Why::Gone) => {
+                log_info!("VR play's tools: {name} did not start: {why}", name = app.name, why = orbiters_core::app_log::Word(why.word())); // i18n: not shown (a log's line)
+                failed.push(why.says(&app.name));
+            }
             Err(why) => {
                 log_warn!("VR play's tools: {name} did not start: {why}", name = app.name, why = orbiters_core::app_log::Word(why.word())); // i18n: not shown (a log's line)
                 failed.push(why.says(&app.name));

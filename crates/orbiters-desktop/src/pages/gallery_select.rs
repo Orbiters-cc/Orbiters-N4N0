@@ -1459,7 +1459,7 @@ mod tests {
         // A picture from Orbiters counts as a picture.
         let mut shared = entry("picture:4", true);
         shared.local = None;
-        shared.remote = Some(orbiters_core::shares::Item { kind: Kind::Picture, id: 4, ..Default::default() });
+        shared.remote = Some(Box::new(orbiters_core::shares::Item { kind: Kind::Picture, id: 4, ..Default::default() }));
         assert_eq!(copied(&[shared], &keys(&["picture:4"])), "Copied a picture");
     }
 
@@ -1483,7 +1483,7 @@ mod tests {
         let mut e = entry(key, true);
         e.local = None;
         e.picture = picture;
-        e.remote = item;
+        e.remote = item.map(Box::new);
         e.world_name = "Midnight Rooftop".into();
         e.taken = crate::controller::shares::unix("2026-10-28T21:30:00Z");
         e

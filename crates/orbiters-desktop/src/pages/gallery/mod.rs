@@ -343,8 +343,8 @@ struct PendingVideoDelete {
 /// (L-no-thumbnails): two worlds, private uploads and one public per world, each with its picture on Orbiters.
 fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core::shares::Item> {
     use orbiters_core::shares;
-    let worlds = [("wrld_6f3c1a8e-2b1d-4c55-9f00-3a5e8d7c1b21", "Audience Anarchy"), ("wrld_0a9d7e2c-5f4b-4e1a-8c3d-7b6a5f4e3d21", "Freddy's Custom Pizzeria 2.0")]; // i18n: not shown (VRChat world names: data, never translated)
-    let made = [(66, 0, true, "2026-11-15T12:27:33.000Z"), (65, 0, false, "2026-11-15T12:26:56.000Z"), (61, 1, true, "2026-11-15T12:24:21.000Z"), (62, 1, false, "2026-11-15T12:24:40.000Z"), (64, 1, false, "2026-11-15T12:23:08.000Z"), (63, 1, false, "2026-11-15T12:22:47.000Z")];
+    let worlds = [("wrld_6f3c1a8e-2b1d-4c55-9f00-3a5e8d7c1b21", "Paper Theater"), ("wrld_0a9d7e2c-5f4b-4e1a-8c3d-7b6a5f4e3d21", "Robin's Little Pizzeria 2.0")]; // i18n: not shown (VRChat world names: data, never translated)
+    let made = [(66, 0, true, "2026-11-10T18:27:33.000Z"), (65, 0, false, "2026-11-10T18:26:56.000Z"), (61, 1, true, "2026-11-10T18:24:21.000Z"), (62, 1, false, "2026-11-10T18:24:40.000Z"), (64, 1, false, "2026-11-10T18:23:08.000Z"), (63, 1, false, "2026-11-10T18:22:47.000Z")];
     made.into_iter()
         .map(|(id, world, public, taken)| {
             let mut item = template.clone();
@@ -357,7 +357,7 @@ fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core
             item.world = shares::World { id: worlds[world].0.into(), name: worlds[world].1.into(), thumbnail_url: None };
             item.taken_at = Some(taken.into());
             item.created_at = taken.into();
-            item.instance_id = Some(format!("{}~hidden(usr_3f0d9d62-6a55-4f07-9a0e-5b1d2b7f6c11)~region(eu)", 30000 + world * 7));
+            item.instance_id = Some(format!("{}~hidden(usr_c3e5a7b9-4d6f-4b8c-8e2a-3c4d5e6f7081)~region(eu)", 30000 + world * 7));
             item.source_key = None;
             let mut capture = item.capture.clone().unwrap_or_default();
             capture.picture_url = Some(format!("/captures/capture/{id}/file?part=picture"));
@@ -421,7 +421,7 @@ impl State {
         !self.fixture
             && !self.holds()
             && self.video_viewer.is_none()
-            && (self.pictures.is_some() || self.live.is_some() || !self.kept_faces.is_empty())
+            && (self.pictures.is_some() || self.live.is_some() || !self.kept_faces.is_empty() || !self.shown.is_empty())
     }
 
     /// Releases the gallery's picture loader (its textures and 3 worker threads) and cached face textures while unseen
@@ -436,6 +436,10 @@ impl State {
             self.kept_faces.clear();
             shed = true;
         }
+        // The list as the filter shows it: a second copy of the library's, made again in the page's first frame back.
+        shed |= !self.shown.is_empty();
+        self.shown = Vec::new();
+        self.shown_key = None;
         self.cards.clear();
         self.cards.shrink_to_fit();
         self.instance_buttons.clear();
@@ -699,7 +703,7 @@ impl State {
                     id,
                     vrchat_user_id: format!("usr_00000000-0000-4000-8000-00000000000{id}"),
                     display_name: Some(name.into()),
-                    granted_by: 7,
+                    granted_by: 57,
                     created_at: "2026-11-28T21:05:00Z".into(),
                     delivered_at: Some(delivered.then(|| "2026-11-28T21:05:40Z".into())),
                     seen_at: Some(seen.then(|| "2026-11-28T21:09:00Z".into())),

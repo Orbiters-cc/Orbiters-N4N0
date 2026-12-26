@@ -161,6 +161,15 @@ impl Viewer {
         self.edit3d.editing.as_mut().map(|e| &mut e.editor)
     }
 
+    /// Whether the view shows the lamps as they are, and whether with every shadow (screenshots time both). On the window's device they are in
+    /// the frame that asks for them.
+    pub fn lamps_shown(&self) -> (bool, bool) {
+        match self.loaded.as_ref().map(|l| &l.source) {
+            Some(Source::Integrated(worker)) => worker.lights_shown(),
+            _ => (true, true),
+        }
+    }
+
     /// Turns the camera about its pivot by `yaw` and `pitch` radians (screenshots shoot two angles).
     pub fn turn(&mut self, yaw: f32, pitch: f32) {
         if let Some(o) = self.orbit.as_mut() {
@@ -297,6 +306,19 @@ pub(super) fn probe_pixel(edit: &Edit, full: (u32, u32), input: (u32, u32), poin
     ((0.0..=1.0).contains(&s[0]) && (0.0..=1.0).contains(&s[1])).then(|| [s[0] * input.0 as f32 - 0.5, s[1] * input.1 as f32 - 0.5])
 }
 
+/// How long a lamp's light may take to show before its ring says that it is on its way.
+const LATE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Whether the lamps' light is missing in the view: the capture's surfaces are still being read, or the integrated GPU is at it.
+fn late(l: &Loaded) -> bool {
+    match &l.source {
+        _ if l.lights.error.is_some() => false,
+        _ if l.lights.place.is_none() => true,
+        Source::Integrated(worker) => worker.error().is_none() && worker.unlit_for() > LATE,
+        Source::Window(_) => false,
+    }
+}
+
 /// Edit in 3D over `rect` while it is open: Some(whether the view stays open), else None (the view draws itself).
 pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
     let ctx = ui.ctx().clone();
@@ -305,7 +327,7 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
     let ed = v.edit3d.editing.as_mut()?;
     if let (Some(live), Some(orbit), Some(l)) = (ed.editor.live_mut(), v.orbit.as_ref(), v.loaded.as_ref()) {
         live.camera = Some(orbit.camera(ed.full.0, ed.full.1));
-        live.lamps = allowed.then(|| LampsAt { ahead: (0.7 * orbit.distance).clamp(0.8, 4.0), ready: l.lights.place.is_some(), error: l.lights.error.clone() });
+        live.lamps = allowed.then(|| LampsAt { ahead: (0.7 * orbit.distance).clamp(0.8, 4.0), ready: l.lights.place.is_some(), error: l.lights.error.clone(), late: late(l) });
     }
     let open = ed.editor.show(ui, rect);
     let (slot, free, asked) = match ed.editor.live_mut() {
@@ -414,6 +436,9 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
                     worker.set_marks(version, m);
                 }
                 worker.set_lit(lit);
+                if !worker.unlit_for().is_zero() {
+                    ctx.request_repaint_after(LATE);
+                }
                 worker.ask(Request { camera, confidence, far, dof: depth, probe, marks: worker.marks(), lit: worker.lit() });
                 (Inner::Integrated(Box::new(worker.callback()), worker.shown()), worker.error())
             }
@@ -623,7 +648,6 @@ struct Show {
 
 impl Show {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
-        use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("edit in 3D"), source: wgpu::ShaderSource::Wgsl(SHOW.into()) }); // i18n: not shown
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -663,7 +687,7 @@ impl Show {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("edit in 3D"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }); // i18n: not shown
         let linear = if target.format.is_srgb() { 1.0f32 } else { 0.0 };
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("edit in 3D"), // i18n: not shown
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,

@@ -790,6 +790,51 @@ pub struct OscService {
 fn udp_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
     #[cfg(any(test, feature = "test-support"))]
     let bind = TEST_BUSY.get().unwrap_or(bind);
+    big_socket(bind)
+}
+
+/// The messages of a datagram, those in its bundles included, in its order; none of one that cannot be read or nests too deep.
+pub fn messages_in(datagram: &[u8]) -> Vec<OscMessage> {
+    let mut out = Vec::new();
+    if !nesting_within_limit(datagram) {
+        return out;
+    }
+    let mut todo: Vec<OscPacket> = rosc::decoder::decode_udp(datagram).map(|(_, p)| p).into_iter().collect();
+    while let Some(packet) = todo.pop() {
+        match packet {
+            OscPacket::Message(m) => out.push(m),
+            OscPacket::Bundle(b) => todo.extend(b.content.into_iter().rev()),
+        }
+    }
+    out
+}
+
+/// Where a route of the person's listens (`orbiters_n4n0_core::routes`): this computer only, or with `others` its networks too,
+/// which Windows' firewall asks about, so never in a run that must not listen there ([`no_network_listening`]).
+pub fn route_listener(port: u16, others: bool) -> std::io::Result<UdpSocket> {
+    let ip = if others && !no_network_listening() { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
+    big_socket(SocketAddr::from((ip, port)))
+}
+
+/// What routes send from: to this computer's programs, or to the one device `to`. It listens nowhere: a socket that only knows who
+/// it talks to hears nobody else, and the firewall has nothing to ask.
+pub fn route_sender(to: Option<SocketAddr>) -> std::io::Result<UdpSocket> {
+    let Some(to) = to else { return UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) };
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    // (Art-Net's lights are spoken to all at once.)
+    if to.ip() == std::net::IpAddr::V4(Ipv4Addr::BROADCAST) {
+        socket.set_broadcast(true)?;
+    }
+    socket.connect(&to.into())?;
+    Ok(socket.into())
+}
+
+/// Has the system notice that the other end of a connection is gone without a word, within half a minute.
+pub fn notices_the_end(stream: &std::net::TcpStream) -> std::io::Result<()> {
+    socket2::SockRef::from(stream).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(3)))
+}
+
+fn big_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if let Err(e) = socket.set_recv_buffer_size(4 << 20) {
         eprintln!("OSC receive buffer: {e}");

@@ -45,7 +45,7 @@ pub(crate) fn busy_evening() -> Snapshot {
     let world = &mut s.vrchat.world;
     world.world_id = Some("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b".into());
     world.world_name = Some("The Black Cat".into());
-    world.instance = Some("48213~hidden(usr_3f0d9d62-6a55-4f07-9a0e-5b1d2b7f6c11)~region(eu)".into());
+    world.instance = Some("48213~hidden(usr_c3e5a7b9-4d6f-4b8c-8e2a-3c4d5e6f7081)~region(eu)".into());
     world.in_world = true;
     world.log_file = Some(PathBuf::from(r"C:\Users\Someone\AppData\LocalLow\VRChat\VRChat\output_log_2026-11-10_20-12-44.txt"));
     world.local_player = Some("Orbit".into());

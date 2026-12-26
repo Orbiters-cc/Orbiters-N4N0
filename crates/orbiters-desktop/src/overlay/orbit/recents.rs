@@ -664,6 +664,9 @@ pub(super) fn making_3d(key: &std::path::Path, snap: &Snapshot) -> Option<Option
     if let Some(job) = snap.reconstruction.as_ref().filter(|j| j.session_dir == key) {
         return Some(Some(job.progress.clamp(0.0, 1.0)));
     }
+    if let Some(away) = snap.away(key) {
+        return Some(Some(away.fraction));
+    }
     snap.reconstruct_queue.iter().any(|dir| dir == key).then_some(None)
 }
 
@@ -677,6 +680,10 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
     // A picture says when in the same form as a capture beside it.
     if !r.session {
         return taken_when(r.taken, now);
+    }
+    // On another computer (batch 1236): which, and how far.
+    if let Some(away) = snap.away(&r.key) {
+        return away.short();
     }
     // Whole sentences for each kind: the word order of "3D picture, waiting" is not the same everywhere.
     if let Some(job) = snap.reconstruction.as_ref().filter(|j| j.session_dir == r.key) {

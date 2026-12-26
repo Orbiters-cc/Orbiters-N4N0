@@ -682,7 +682,7 @@ fn what_was_asked_of_the_states_ends_on_the_cards_too_and_the_page_rests() {
             states: states.clone(),
             avatars: vec![
                 AvatarView { id: "avtr_a".into(), name: Some("Rexouium".into()), worn: true, states },
-                AvatarView { id: "avtr_b".into(), name: Some("Ultirex ✨".into()), worn: false, states: vec![party] },
+                AvatarView { id: "avtr_b".into(), name: Some("Astrorex ✨".into()), worn: false, states: vec![party] },
             ],
             ..Default::default()
         };
@@ -692,7 +692,7 @@ fn what_was_asked_of_the_states_ends_on_the_cards_too_and_the_page_rests() {
         h.release(card);
         h.settle();
         // The other avatar's states, and its default set: asked, and the service here never says it.
-        let (other, _) = widgets::control(&h.ctx, "Ultirex ✨").expect("its card");
+        let (other, _) = widgets::control(&h.ctx, "Astrorex ✨").expect("its card");
         h.press(other.center());
         h.release(other.center());
         h.settle();
@@ -737,7 +737,7 @@ fn the_states_page_saves_and_its_default_acts_on_the_press() {
         states: states.clone(),
         avatars: vec![
             AvatarView { id: "avtr_a".into(), name: Some("Rexouium".into()), worn: true, states },
-            AvatarView { id: "avtr_b".into(), name: Some("Ultirex ✨".into()), worn: false, states: vec![party] },
+            AvatarView { id: "avtr_b".into(), name: Some("Astrorex ✨".into()), worn: false, states: vec![party] },
         ],
         ..Default::default()
     };
@@ -750,7 +750,7 @@ fn the_states_page_saves_and_its_default_acts_on_the_press() {
     h.settle();
     assert!(widgets::control(&h.ctx, "Set as default").is_none(), "the avatars' cards first");
     // Another avatar's card: its states, which apply only once it is worn; its default is its own.
-    let (other, _) = widgets::control(&h.ctx, "Ultirex ✨").expect("its card");
+    let (other, _) = widgets::control(&h.ctx, "Astrorex ✨").expect("its card");
     h.press(other.center());
     h.release(other.center());
     h.settle();

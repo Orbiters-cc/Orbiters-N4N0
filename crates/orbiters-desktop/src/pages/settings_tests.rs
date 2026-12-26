@@ -203,7 +203,7 @@ impl Harness {
         // The other VRChat tools here, each with a copy of its database.
         {
             use crate::parts::other_tools::{Row, Standing, Status, Tool};
-            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
+            snap.other_tools = Status { called: String::new(), rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
         }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
@@ -260,7 +260,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -270,6 +270,7 @@ impl Harness {
         s.n4n0.calls = false;
         s.n4n0.player_room_light = false;
         s.floating.watch = false;
+        s.floating.screen.button = false;
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
         s.orbit.closing = orbiters_core::settings::ClosingEffect::None;
@@ -1101,7 +1102,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
-        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
+        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| { h.snap.settings.floating.watch = false; h.snap.settings.floating.screen.button = false; }, Some("Shown when Orbiters watch is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("capture.voice-mic", vec![("voice on", |h| h.snap.settings.performance.record_mic = true, None), ("voice off", |h| h.snap.settings.performance.record_mic = false, Some("Shown when Your voice is on"))]),
@@ -1313,6 +1314,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("settings_device_projects.rs"),
+        include_str!("settings_device_captures.rs"),
         include_str!("vrchat_link_card.rs"),
         // Account actions use the same labels in Settings and both popups.
         include_str!("../vrchat_link_ui.rs"),

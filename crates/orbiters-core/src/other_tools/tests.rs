@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod others;
+mod fourth;
 mod random;
 mod review;
 mod safety;
@@ -102,12 +103,14 @@ pub(super) fn make(tool: Tool, path: &Path) {
     let sql = match tool {
         Tool::Vrcx => layout::VRCX,
         Tool::Vrcx0 => layout::VRCX0,
+        Tool::Vrcx0Nanashi => layout::NANASHI,
         _ => layout::VRCNEXT,
     };
     db.execute_batch(&sql.replace("{u}", U)).unwrap();
     match tool {
         Tool::Vrcx => db.execute_batch("INSERT INTO configs VALUES ('config:vrcx_databaseversion', '18')").unwrap(),
         Tool::Vrcx0 => db.execute_batch("INSERT INTO configs VALUES ('config:vrcx_0_databaseversion', '18'); PRAGMA user_version = 1").unwrap(),
+        Tool::Vrcx0Nanashi => db.execute_batch("INSERT INTO configs VALUES ('config:vrcx_0_databaseversion', '18'); INSERT INTO gamelog_revision VALUES (1, 0); PRAGMA user_version = 2").unwrap(),
         _ => {}
     }
 }
@@ -237,9 +240,23 @@ impl Bench {
         Connection::open(&self.found.path).unwrap()
     }
 
-    /// Every value of `sql`, a row a line.
+    /// The moment `ms` as the tool keeps it.
+    pub fn moment(&self, ms: i64) -> Value {
+        if self.found.tool == Tool::Vrcx0Nanashi { Value::Integer(ms / 1000) } else { Value::Text(iso(ms)) }
+    }
+
+    /// The same in an SQL text.
+    pub fn literal(&self, ms: i64) -> String {
+        match self.moment(ms) {
+            Value::Integer(s) => s.to_string(),
+            _ => format!("'{}'", iso(ms)),
+        }
+    }
+
+    /// Every value of `sql`, a row a line; times as text, also of the tool that keeps numbers.
     pub fn rows(&self, sql: &str) -> Vec<String> {
         let db = self.db();
+        va::readable_times(&db);
         let mut q = db.prepare(sql).unwrap();
         let n = q.column_count();
         q.query_map([], |r| {

@@ -719,7 +719,9 @@ impl Service {
             ToService::StopVideo { session } => ctl.stop_video_session(session),
             ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
+            ToService::CameraPictureTake => ctl.camera_picture_take(),
             ToService::CameraLinks { active } => ctl.camera_links(active),
+            ToService::CameraPictureKeep { id } => ctl.camera_picture_keep(id),
             ToService::CameraLinkOpen { url } => {
                 ctl.camera_link_open(&url);
             }
@@ -772,6 +774,7 @@ impl Service {
             ToService::CleanUp { trim, delete, .. } => report(ctl.clean_up(trim, delete)),
             ToService::Reconstruct { dir } => report(ctl.reconstruct(dir)),
             ToService::ReconstructWhen { dir, when } => report(ctl.reconstruct_when(dir, when)),
+            ToService::ReconstructOn { dir, device } => report(ctl.reconstruct_on(dir, device)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
                 if let Some(hold) = *tests::FILE_WORK_TAKES.lock().unwrap() {
@@ -938,6 +941,7 @@ impl Service {
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::Automations { command } => ctl.automations_command(command),
+            ToService::OscRoutes { command } => ctl.osc_routes_command(command),
             ToService::SocialNotice { command } => ctl.social_notice_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
@@ -1290,6 +1294,7 @@ fn is_file_work(msg: &ToService) -> bool {
             | ToService::CleanUp { .. }
             | ToService::Reconstruct { .. }
             | ToService::ReconstructWhen { .. }
+            | ToService::ReconstructOn { .. }
             | ToService::StopReconstruction
             | ToService::Unqueue { .. }
             | ToService::UploadPictures { .. }
@@ -1599,8 +1604,11 @@ impl Door {
 fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 'static) -> bool {
     let (over, wait) = mpsc::channel::<()>();
     let started = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let started = Instant::now();
         work();
-        let _ = over.send(());
+        if over.send(()).is_err() {
+            orbiters_core::log_info!("start: {name} was over after {ms} ms", name = orbiters_core::app_log::Word(name), ms = started.elapsed().as_millis()); // i18n: not shown (the log)
+        }
     });
     started.or_log("a thread could not be started");
     let done = wait.recv_timeout(within).is_ok();
@@ -1802,7 +1810,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     require_idle_host()?;
     if crate::children::sandboxed_service().is_none() {
         // (its own lock keeps the account's worker off the same files if it goes on past its time)
-        at_most("project-recovery", RECOVERY_WITHIN, crate::device_projects::recover); // i18n: not shown (a thread's name)
+        at_most("project-recovery", RECOVERY_WITHIN, || crate::device_projects::recover(RECOVERY_WITHIN)); // i18n: not shown (a thread's name)
     }
     let unmade = folders.recv_timeout(FOLDERS_WITHIN);
     orbiters_core::start_trace::stage("settings");
@@ -1836,6 +1844,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         std::thread::Builder::new().name("tmp-sweep".into()).spawn(move || {
             remove_stale_temporaries(&dir, Duration::from_secs(24 * 3600));
         }).or_log("a thread could not be started");
+    }
+    if !orbiters_core::here::HERE.around() {
+        crate::device_pictures::ask_changes_of(crate::worlds::followed::changed);
     }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)

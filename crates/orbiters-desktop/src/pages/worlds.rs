@@ -3,7 +3,7 @@
 //! there. A visit of History's timeline flies into the world's page, where pictures are picked and shared on the Orbiters
 //! Map explorer, along with a session's 3D preview. Uploads run in the tray service.
 
-use super::sessions::{badge, cover_uv, mini_stat, overall_progress, stage_label, thumb_shape};
+use super::sessions::{badge, cover_uv, mini_stat, minis_tight, overall_progress, stage_label, thumb_shape};
 use super::{Cx, Job};
 use crate::controller;
 use crate::state::{UploadKind, UploadState, UploadStatus};
@@ -788,9 +788,10 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                     ),
                 ];
                 let mw = (w - 48.0) / 5.0;
+                let tight = minis_tight(cu.painter(), mw, minis.iter().map(|m| m.1));
                 for (i, (glyph, label, value, sub)) in minis.iter().enumerate() {
                     let r = Rect::from_min_size(pos2(stats_r.left() + i as f32 * (mw + 12.0), stats_r.top()), vec2(mw, 78.0));
-                    mini_stat(cu.painter(), r, glyph, label, value, sub.as_deref());
+                    mini_stat(cu.painter(), r, glyph, label, value, sub.as_deref(), tight);
                 }
                 ui.add_space(32.0);
 
@@ -1232,10 +1233,14 @@ fn session_row(ui: &mut Ui, cx: &Cx, rect: Rect, s: &SessionSummary, tex: Option
     if s.trimmed && s.reconstruction.is_some() {
         line.push_str(&format!(" · {}", tr("3D view only")));
     }
-    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == s.dir);
+    let job = cx.snap.run_of(&s.dir);
+    let job = job.as_ref();
+    let away = cx.snap.away(&s.dir);
     let upload = sharing.preview_upload(&s.dir);
     let waiting = cx.snap.reconstruct_queue.contains(&s.dir);
-    let (state_text, state_color) = if let Some(j) = job {
+    let (state_text, state_color) = if let Some(away) = &away {
+        (away.short(), theme::accent())
+    } else if let Some(j) = job {
         (format!("{} · {:.0}%", stage_label(j.stage), overall_progress(j) * 100.0), theme::accent())
     } else if waiting {
         (tr("Waiting to reconstruct").to_string(), theme::fg_2())
@@ -1276,7 +1281,7 @@ fn session_row(ui: &mut Ui, cx: &Cx, rect: Rect, s: &SessionSummary, tex: Option
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, 3.0)), theme::radius(1.5), theme::accent());
     }
 
-    if let (Offer::Running { fraction, .. } | Offer::Paused { fraction, .. }, Some(j)) = (offer, job) {
+    if let (Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } | Offer::Away { fraction }, Some(j)) = (offer, job) {
         let bar = Rect::from_min_size(pos2(x, rect.bottom() - 6.0), vec2(rect.right() - x - right_w - 16.0, 3.0));
         let f = anim::spring_from(ui.ctx(), Id::unique(("row-reconstruct", &j.session_dir)), [0.0], [fraction], Spring::SOFT)[0].clamp(0.0, 1.0);
         p.rect_filled(bar, theme::radius(1.5), theme::white(0.08));
@@ -1297,6 +1302,12 @@ fn session_row(ui: &mut Ui, cx: &Cx, rect: Rect, s: &SessionSummary, tex: Option
         Offer::Paused { why, .. } => {
             if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).hint(why).width(b.width()).id_salt(salt).show_at(ui, b).clicked() {
                 return Some(RowAction::Stop);
+            }
+        }
+        Offer::Away { .. } => {
+            let hint = away.map(|a| a.sentence()).unwrap_or_default();
+            if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).hint(&hint).width(b.width()).id_salt(salt).show_at(ui, b).clicked() {
+                return Some(RowAction::Unqueue);
             }
         }
         Offer::Waiting { hint } => {

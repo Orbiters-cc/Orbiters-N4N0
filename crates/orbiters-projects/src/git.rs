@@ -324,7 +324,7 @@ mod tests {
         for (remote, page) in [
             ("git@github.com:Orbiters-cc/Toolkit.git", Some("https://github.com/Orbiters-cc/Toolkit")),
             ("https://github.com/Orbiters-cc/Toolkit.git", Some("https://github.com/Orbiters-cc/Toolkit")),
-            ("https://enzo:ghp_secret@github.com/Orbiters-cc/Toolkit", Some("https://github.com/Orbiters-cc/Toolkit")),
+            ("https://juno:ghp_secret@github.com/Orbiters-cc/Toolkit", Some("https://github.com/Orbiters-cc/Toolkit")),
             ("ssh://git@gitlab.com:2222/group/sub/project.git", Some("https://gitlab.com/group/sub/project")),
             ("git@bitbucket.org:team/repo.git/", Some("https://bitbucket.org/team/repo")),
             ("https://git.example.com:8443/me/world", Some("https://git.example.com:8443/me/world")),

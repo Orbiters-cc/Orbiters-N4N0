@@ -1,0 +1,6 @@
+# Batch 1237: QR codes read from the pictures taken with VRChat's camera (its words are in overlay/orbit/panels/{camera_draw,caption,links_picker}.rs and
+# controller/camera_tools.rs, covered by their own), and marked in the headset's view (its switch is in pages/settings.rs).
+crates/orbiters-desktop/src/controller/picture_scan.rs
+crates/orbiters-desktop/src/overlay/codes.rs
+crates/orbiters-desktop/src/overlay/codes/look.rs
+crates/orbiters-desktop/src/overlay/codes/marks.rs

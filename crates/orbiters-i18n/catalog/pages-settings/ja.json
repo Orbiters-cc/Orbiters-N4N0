@@ -153,6 +153,9 @@
   "How much faster than VRChat's own walking.": "VRChat本来の歩行より、どれだけ速くするかです。",
   "How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.": "固定された要素が手にどれだけなめらかに追従するかです。VRChatのメニューの前に開くものには常に、タイルにはVRChatに合わせているときに適用されます。約35 msでVRChatと揃います。",
   "How they follow your hand in VR": "VRでの手への追従のしかた",
+  "Smoother pages on the hand": "手の上のページをなめらかに",
+  "The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.": "VRChatのクイックメニューに重なるページが、ヘッドセットのリフレッシュレートで動きます。VRChatのメニューと少しずれて見えることがあります。",
+  "smooth smoother page quick menu controller hand headset rate judder": "なめらか ページ クイックメニュー コントローラー 手 ヘッドセット リフレッシュレート カクつき",
   "Idle": "待機中",
   "If they sit too near or too far from VRChat's menu in your headset.": "ヘッドセットで見たとき、VRChatのメニューに近すぎたり遠すぎたりする場合に調整します。",
   "In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer.": "VRでは1分ごとに、ワールド、FPS、アバター、その場にいた人数とそれぞれのアバター名（誰かは分かりません）、さらにグラフィックスカード、プロセッサー、ヘッドセットの概要を送ります。これにより、マップエクスプローラーでどのワールドが快適に動くかが分かります。",
@@ -245,7 +248,7 @@
   "No N4N0 on this avatar: add it from My Avatar's gallery": "このアバターにN4N0はいません：My Avatarのギャラリーから追加してください",
   "No N4N0 prop on this avatar": "このアバターにN4N0プロップはありません",
   "No T-pose needed in VRChat: it sends its head and hand poses": "VRChatではTポーズ不要です：頭と手の姿勢が送られてきます",
-  "No avatar yet": "アバターはまだありません",
+  "No avatar yet": "アバターなし",
   "No capture files are left in this session.": "このセッションにキャプチャファイルは残っていません。",
   "No friend with Orbiters and N4N0 on right now": "いまOrbitersとN4N0を起動しているフレンドはいません",
   "No limit": "無制限",
@@ -660,5 +663,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "「Nano、パーカーを着せて」「Nano、土曜に映画の夜を計画して」「Nano、この動画を保存して」",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "「{avatar}」にN4N0がいません：My Avatarのギャラリーから追加してください",
   "…or after it turns this much.": "…またはこの角度だけ回転したとき。",
-  "…or after this long, whatever happens.": "…または何があってもこの時間が経ったとき。"
+  "…or after this long, whatever happens.": "…または何があってもこの時間が経ったとき。",
+  "QR codes in view": "視界のQRコード",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "ヘッドセットで、見ているQRコードの場所に、開くサイトの名前つきで印を表示します。印を指してトリガーを引くと、そのページが開きます。自動で開くことはありません。",
+  "qr code scan always on poster link world highlight": "QRコード スキャン 常時 ポスター リンク ワールド 強調"
 }

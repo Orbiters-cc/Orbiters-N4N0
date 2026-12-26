@@ -22,9 +22,9 @@ fn registry_binary() {
 fn scene_avatar() {
     let a = avatars::extract(include_str!("fixtures/avatar.unity"), "Assets/Canine.unity");
     assert_eq!(a.len(), 1);
-    assert_eq!(a[0].name, "MasculineCanine");
-    assert_eq!(a[0].path, "Scene root/MasculineCanine");
-    assert_eq!(a[0].id, "avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c");
+    assert_eq!(a[0].name, "MoonlitCanine");
+    assert_eq!(a[0].path, "Scene root/MoonlitCanine");
+    assert_eq!(a[0].id, "avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c");
     assert!(avatars::extract("binary scene", "scene").is_empty());
 }
 #[test]
@@ -34,15 +34,15 @@ fn prefab_override() {
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(
         assets.join("Canine.prefab"),
-        include_str!("fixtures/avatar.unity").replace("blueprintId: avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c", "blueprintId:"),
+        include_str!("fixtures/avatar.unity").replace("blueprintId: avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c", "blueprintId:"),
     )
     .unwrap();
     std::fs::write(assets.join("Canine.prefab.meta"), "guid: d557a5d29fcedd044a0ecae138acff81\n").unwrap();
-    std::fs::write(assets.join("Scene.unity"),"%YAML 1.1\n--- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n    - target: {fileID: 6583202450129855070, guid: d557a5d29fcedd044a0ecae138acff81, type: 3}\n      propertyPath: blueprintId\n      value: avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c\n      objectReference: {fileID: 0}\n  m_SourcePrefab: {fileID: 100100000, guid: d557a5d29fcedd044a0ecae138acff81, type: 3}\n").unwrap();
+    std::fs::write(assets.join("Scene.unity"),"%YAML 1.1\n--- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n    - target: {fileID: 6583202450129855070, guid: d557a5d29fcedd044a0ecae138acff81, type: 3}\n      propertyPath: blueprintId\n      value: avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c\n      objectReference: {fileID: 0}\n  m_SourcePrefab: {fileID: 100100000, guid: d557a5d29fcedd044a0ecae138acff81, type: 3}\n").unwrap();
     let mut cache = Default::default();
     let a = avatars::in_project(temp.path(), &mut cache);
     assert_eq!(a.len(), 1);
-    assert_eq!(a[0].name, "MasculineCanine");
+    assert_eq!(a[0].name, "MoonlitCanine");
     assert_eq!(avatars::in_project(temp.path(), &mut cache), a);
 }
 #[test]
@@ -70,7 +70,7 @@ Transform:
 --- !u!114 &12
 MonoBehaviour:
   m_GameObject: {fileID: 10}
-  blueprintId: wrld_20495852-08c6-4632-9dba-f4320a155e80
+  blueprintId: wrld_5a3b000b-1a2b-4c3d-8e4f-0a1b2c3d000b
 --- !u!114 &13
 MonoBehaviour:
   m_GameObject: {fileID: 10}
@@ -117,10 +117,10 @@ fn skip_rules() {
 fn setup_request_matches_contract() {
     let temp = tempfile::tempdir().unwrap();
     let avatar = avatars::Avatar {
-        id: "avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c".into(),
-        name: "MasculineCanine".into(),
-        scene: "Assets/MasculineCanine/Canine.unity".into(),
-        path: "MasculineCanine".into(),
+        id: "avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c".into(),
+        name: "MoonlitCanine".into(),
+        scene: "Assets/MoonlitCanine/Canine.unity".into(),
+        path: "MoonlitCanine".into(),
         ..Default::default()
     };
     let mut r = setup::request(avatar, 30, "https://api.orbiters.cc/", "0.3.3").unwrap();
@@ -135,7 +135,7 @@ fn setup_request_matches_contract() {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"schema":1,"id":"5f0c4d1e-8a8b-4d58-9a3a-2b7c1c4f0e11","createdUtc":"2026-10-29T01:50:00Z","from":"Orbiters - N4N0 0.3.3","server":"https://api.orbiters.cc/","avatar":{"id":"avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c","name":"MasculineCanine","scene":"Assets/MasculineCanine/Canine.unity","path":"MasculineCanine"},"items":[{"kind":"gallery","assetId":30,"version":null,"name":"N4N0"}],"then":["save-scene","open-build-panel"]})
+        serde_json::json!({"schema":1,"id":"5f0c4d1e-8a8b-4d58-9a3a-2b7c1c4f0e11","createdUtc":"2026-10-29T01:50:00Z","from":"Orbiters - N4N0 0.3.3","server":"https://api.orbiters.cc/","avatar":{"id":"avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c","name":"MoonlitCanine","scene":"Assets/MoonlitCanine/Canine.unity","path":"MoonlitCanine"},"items":[{"kind":"gallery","assetId":30,"version":null,"name":"N4N0"}],"then":["save-scene","open-build-panel"]})
     );
     assert!(!p.with_extension("json.tmp").exists());
 }

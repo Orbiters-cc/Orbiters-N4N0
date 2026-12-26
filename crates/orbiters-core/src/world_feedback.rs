@@ -637,8 +637,8 @@ mod tests {
         let account = crate::account::read(server).expect("an Orbiters account saved for the development server");
         let api = crate::account::Api::new(server);
         let client = Client { api: &api, token: Some(&account.token) };
-        // Silent Beach, one of VRChat's popular worlds (find_worlds popular, page 20, 2026-11-15).
-        let world = "wrld_99a5eb21-1d58-4f13-b66a-73d327c42705";
+        // VRChat Home: everyone's.
+        let world = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
         let mine = |view: &ServerView| view.mine.as_ref().is_some_and(|m| m.labels.iter().any(|l| l == "chill"));
         let count = |view: &ServerView| view.labels.iter().find(|l| l.id == "chill").map_or(0, |l| l.count);
         let before = client.read(world).expect("read");
@@ -702,7 +702,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    const WORLD: &str = "wrld_99a5eb21-1d58-4f13-b66a-73d327c42705";
+    const WORLD: &str = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
 
     /// One action that does not read, or that names no world, costs only itself: the others are kept as they were, and
     /// the file is kept beside before the next save replaces it.
@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn only_world_ids_go_into_the_apis_paths() {
         assert_eq!(world_path(&WORLD.to_uppercase().replace("WRLD", "wrld")).unwrap(), WORLD);
-        for bad in ["", "w", "wrld_../../maps/comments/1", "wrld_99a5eb21-1d58-4f13-b66a-73d327c42705/x"] {
+        for bad in ["", "w", "wrld_../../maps/comments/1", "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd/x"] {
             assert!(matches!(world_path(bad), Err(Failure::Refused { code: None, .. })), "{bad}");
         }
     }

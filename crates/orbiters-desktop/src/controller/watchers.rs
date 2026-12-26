@@ -496,6 +496,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     if (running && ctl.headset_on_break()) || ctl.after_vr_due() {
                         ctl.next_reconstruction();
                     }
+                    ctl.follow_preparing();
                     // Microphones come and go (headsets): ask the worker only while it is running or an interface/game needs them.
                     if !private && tick.is_multiple_of(15) && tick > 0 {
                         if ctl.worker_alive() || running || ctl.shown() {
@@ -668,7 +669,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     }
                     let values = osc.latest.len();
                     drop(osc);
-                    if tick.is_multiple_of(3) { ctl.keep_osc(); }
+                    if tick.is_multiple_of(3) { ctl.keep_osc(); ctl.osc_routes_look(); ctl.flows_devices_look(); }
                     let (query, received, advertising, target) = ctl.osc.locked().as_ref().map_or((None, None, false, None), |o| {
                         (o.vrchat_query(), o.last_received_ns(), o.advertising(), o.vrchat_target())
                     });

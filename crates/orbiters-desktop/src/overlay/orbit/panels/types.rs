@@ -43,6 +43,8 @@ pub enum TileAct {
 /// What is asked for the 3D of a capture from VR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Make {
+    /// On another of the person's computers, by its key ([`crate::made_on::key`]; batch 1236).
+    Away(u64),
     Now,
     AfterVr,
     Stop,
@@ -113,6 +115,8 @@ pub enum Action {
     CameraLinkOpen(usize),
     /// The links' list put away.
     CameraLinksClose,
+    /// "Keep the picture" a QR code was read in, rather than to the Recycle Bin.
+    CameraPictureKeep,
     /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
     CameraVideo,
     /// "Record 1st person video" beside VRChat's camera (batch 1233): starts one, or stops it.
@@ -846,6 +850,10 @@ pub struct Facts {
     pub recent_making: Vec<(usize, Option<f32>)>,
     /// Those of them that wait for the end of VR.
     pub recent_later: Vec<usize>,
+    /// Those of them another computer makes.
+    pub recent_away: Vec<usize>,
+    /// The other computer that can make one now, or makes one: its key and its name.
+    pub make_away: Option<(u64, String)>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
     pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,
@@ -1131,6 +1139,9 @@ pub struct CameraNow {
     pub qr: CameraQr,
     /// Its Links button's read (batch 1215).
     pub links: CameraLinks,
+    /// The QR code button reads the pictures taken too, beside the camera's stream (batch 1237); the picture the links shown come from.
+    pub qr_by_pictures: bool,
+    pub picture: Option<crate::controller::camera_tools::ScannedPicture>,
     /// The page a code opened, over the camera.
     pub web: Option<WebPage>,
     /// The tiles are on the camera's right: what they say lines up on that side.
@@ -1207,6 +1218,11 @@ pub enum LineUp {
 }
 
 impl CameraNow {
+    /// The QR code button's scan reads the pictures taken too: a press of it takes one.
+    pub fn qr_takes_a_picture(&self) -> bool {
+        self.qr_by_pictures && self.qr != CameraQr::Off
+    }
+
     /// The state of the 1st person video, or of VRChat's camera's: one records at a time.
     pub fn video_of(&self, first_person: bool) -> crate::state::VideoRecState {
         if self.video_first_person == first_person { self.video_state } else { crate::state::VideoRecState::Idle }
@@ -1248,6 +1264,8 @@ pub enum CameraQr {
     Unclear,
     /// Looking: a code was read that holds no web link.
     NotALink,
+    /// Looking in the pictures the person takes.
+    Pictures(crate::controller::camera_tools::ByPicture),
 }
 
 /// What the camera's Links button is doing (batch 1215).

@@ -8,6 +8,7 @@
 //! Nothing is asked of VRChat to judge a request: the account's status is the list's, the instance and who is in it the
 //! game's log's ([`automations::room_of`]). What cannot be checked never invites.
 
+use super::flows_moves::Press;
 use super::{unix_ms, Controller, NoticeKind};
 use crate::state::Snapshot;
 use orbiters_core::launcher::{Action, InviteKind, Notice, Source, Status as Dot};
@@ -25,12 +26,16 @@ pub use crate::automations_view::{Command, Status};
 #[derive(Default)]
 pub(super) struct Runtime {
     /// The account whose rules are loaded, and its store.
-    account: Option<String>,
-    conn: Option<Connection>,
+    pub(super) account: Option<String>,
+    pub(super) conn: Option<Connection>,
     /// Requests dealt with in this run (also in the store).
     done: HashSet<String>,
     /// Requests whose rule could not check its conditions yet, since when (Unix seconds).
     waiting: HashMap<String, i64>,
+    /// The rule deleted last, for Undo.
+    gone: Option<Rule>,
+    /// The flows that move to and from VRCNext (`flows_moves.rs`).
+    pub(super) moves: super::flows_moves::Runtime,
 }
 
 fn now_s() -> i64 {
@@ -38,7 +43,7 @@ fn now_s() -> i64 {
 }
 
 /// The account signed in here whose list is on show: rules act only with its session.
-fn signed_in(s: &Snapshot) -> Option<&str> {
+pub(super) fn signed_in(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         _ => None,
@@ -55,11 +60,28 @@ pub fn here(s: &Snapshot, account: &str, now: i64) -> Here {
     Here { now, my_status, room }
 }
 
+/// The invite an automatic rule answers request `request` of `from` with, sent or about to be: a flow then leaves it to the rule.
+pub(super) fn rule_answers(s: &Snapshot, account: &str, request: &str, from: &str, now: i64) -> bool {
+    let st = &s.automations;
+    st.history.iter().any(|a| a.request == request && a.outcome == Outcome::Invited)
+        || matches!(automations::decide(&st.rules, account, from, &here(s, account, now)), Some((_, Verdict::Act)))
+}
+
+/// [`open_store`] before anyone signs in (an older program's store made up).
+#[cfg(test)]
+pub(super) fn open_store_for_tests(account: &str) -> Connection {
+    open_store(account).unwrap()
+}
+
+/// The folder a test has for `account`.
+pub(super) fn test_folder(account: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account)))
+}
+
 /// The store the account's rules are kept in (a folder of its own in tests: never the person's).
 fn open_store(account: &str) -> Result<Connection, StoreError> {
     if cfg!(test) {
-        let dir = std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account)));
-        return orbiters_core::history_store::open(&dir.join("history.sqlite3"));
+        return orbiters_core::history_store::open(&test_folder(account).join("history.sqlite3"));
     }
     orbiters_core::history_store::open_account(account)
 }
@@ -226,7 +248,7 @@ impl Controller {
         self.automations.locked().account = Some(account.to_string());
     }
 
-    fn automations_load(&self, account: Option<&str>) {
+    pub(super) fn automations_load(&self, account: Option<&str>) {
         let (conn, rules, history, problem) = match account {
             None => (None, Vec::new(), Vec::new(), None),
             Some(a) => match open_store(a).and_then(|c| read_rules(&c).map(|r| (c, r))) {
@@ -246,9 +268,18 @@ impl Controller {
             rt.conn = conn;
             rt.done.clear();
             rt.waiting.clear();
+            rt.gone = None;
+            rt.moves = Default::default();
         }
+        let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
+        let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
-        self.update(|s| s.automations = Status { account, rules, history, problem });
+        let super::flows::Read { flows, newer, ran, switches, hooks } = self.flows_read();
+        let chatgpt = self.chatgpt_read();
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.messages_look_again();
+        self.moves_ask(asks);
+        self.moves_go_on();
     }
 
     /// The assistant's auto_accept (after the owner's yes): the names said found among the friends (and, for who must be
@@ -313,7 +344,10 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let _ = self.automations_do(command, SetBy::Me);
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. } | Command::HookAdd { .. } | Command::HookRemove { .. });
+        if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
+            self.notify(NoticeKind::Error, why);
+        }
     }
 
     /// Carries out `command` for the account signed in, made by `by` (a new rule only). The rule kept, or why not.
@@ -347,21 +381,75 @@ impl Controller {
                 rules.sort_by_key(|r| r.id);
                 Some(rule)
             }
+            // The flows' (controller/flows.rs).
+            Command::SaveFlow { flow, instead_of, token } => {
+                let id = self.flows_save(*flow, instead_of, by)?;
+                self.update(|s| s.automations.saved = Some(crate::automations_view::Saved { token, id }));
+                return Ok(None);
+            }
+            Command::FlowOn { id, on } => return self.flows_switch(id, on).map(|()| None),
+            Command::RemoveFlow { id } => return self.flows_remove(id).map(|()| None),
+            Command::BackFlow { id } => return self.flows_back(id).map(|()| None),
+            Command::RunFlow { id } => return self.flows_press(id).map(|()| None),
+            Command::Parameters => {
+                self.flows_look();
+                return Ok(None);
+            }
+            // ChatGPT (controller/chatgpt.rs).
+            Command::ChatGpt | Command::Orbiters => {
+                if let Some(ctl) = self.self_weak.upgrade() {
+                    if command == Command::ChatGpt { ctl.chatgpt_look() } else { ctl.chatgpt_choices() }
+                }
+                return Ok(None);
+            }
+            Command::ChatGptOn { on } => return self.chatgpt_switch(on).map(|()| None),
+            // Discord's channels (controller/flows_also.rs).
+            Command::HookAdd { address, name } => return self.flows_hook_add(&address.0, &name).map(|()| None),
+            Command::HookRemove { id } => return self.flows_hook_remove(&id).map(|()| None),
+            // Those that move to and from VRCNext (controller/flows_moves.rs).
+            Command::Vrcnext => {
+                self.moves_look();
+                return Ok(None);
+            }
+            Command::Bring { theirs } => return self.moves_press(Press::Bring(theirs)).map(|()| None),
+            Command::Give { own } => return self.moves_press(Press::Give(own)).map(|()| None),
+            Command::MoveBack { id } => return self.moves_press(Press::Back(id)).map(|()| None),
+            Command::MoveStop { id } => return self.moves_press(Press::Stop(id)).map(|()| None),
+            Command::MoveKeep { id, way } => return self.moves_press(Press::Keep(id, way)).map(|()| None),
+            Command::Try { flow, token } => {
+                self.flows_try(*flow, token);
+                return Ok(None);
+            }
+            Command::Answer { ask, yes } => {
+                self.flows_answer(ask, yes);
+                return Ok(None);
+            }
             Command::Pause { id, paused } => {
                 let r = rules.iter_mut().find(|r| r.id == id).ok_or_else(|| tr("That automation is gone").to_string())?;
                 r.paused = paused;
                 Some(r.clone())
             }
-            Command::Remove { id } => {
-                let before = rules.len();
-                rules.retain(|r| r.id != id);
-                if rules.len() == before {
-                    return Err(tr("That automation is gone").into());
+            Command::Back { id } => {
+                let gone = self.automations.locked().gone.take_if(|r| r.id == id && r.account == account);
+                let mut rule = gone.ok_or_else(|| tr("That automation is gone").to_string())?;
+                // Another one was made meanwhile and took its number.
+                if rules.iter().any(|r| r.id == rule.id) {
+                    rule.id = rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
                 }
-                let rt = self.automations.locked();
+                rules.push(rule.clone());
+                rules.sort_by_key(|r| r.id);
+                Some(rule)
+            }
+            Command::Remove { id } => {
+                let Some(at) = rules.iter().position(|r| r.id == id) else {
+                    return Err(tr("That automation is gone").into());
+                };
+                let gone = rules.remove(at);
+                let mut rt = self.automations.locked();
                 if let Some(conn) = rt.conn.as_ref() {
                     orbiters_core::automation_store::remove(conn, id).map_err(|_| tr("Your automations could not be saved on this computer.").to_string())?;
                 }
+                rt.gone = Some(gone);
                 drop(rt);
                 self.update(|s| s.automations.rules = rules);
                 return Ok(None);

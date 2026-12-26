@@ -1293,7 +1293,7 @@ mod setup_stage_tests {
         super::super::state::Flow {
             project,
             avatar: Default::default(),
-            request: Some("3b1f83d0-478a-4421-b5fa-07cd659d29dc".into()),
+            request: Some("3b1f0000-0000-4000-8000-000000000001".into()),
             unity_open: true,
             result: None,
             packages_only: false,

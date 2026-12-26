@@ -134,6 +134,9 @@
   "How much faster than VRChat's own walking.": "VRChat 기본 걷기보다 얼마나 빠른지.",
   "How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.": "고정된 것이 손을 얼마나 부드럽게 따라오는지: VRChat 메뉴 앞에 열리는 것은 항상, 타일은 맞출 때. 약 35ms면 VRChat과 맞아요.",
   "How they follow your hand in VR": "VR에서 손을 따라오는 방식",
+  "Smoother pages on the hand": "손 위의 페이지를 더 부드럽게",
+  "The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.": "VRChat 퀵 메뉴 위의 페이지가 헤드셋의 주사율로 움직여요. VRChat 메뉴와 조금 어긋나 보일 수 있어요.",
+  "smooth smoother page quick menu controller hand headset rate judder": "부드럽게 페이지 퀵 메뉴 컨트롤러 손 헤드셋 주사율 끊김",
   "Idle": "대기",
   "If they sit too near or too far from VRChat's menu in your headset.": "헤드셋에서 VRChat 메뉴보다 너무 가깝거나 멀게 놓일 때.",
   "In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer.": "VR에서는 1분마다 월드, FPS, 아바타, 있던 사람 수와 그 아바타 이름(누군지는 절대 안 남김), 그래픽 카드, 프로세서, 헤드셋을 요약해요. 맵 탐색기에서 어떤 월드가 잘 돌아가는지 보여 줘요.",
@@ -575,5 +578,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "\"Nano, 후드티 입혀 줘.\" \"Nano, 토요일에 영화의 밤 계획해 줘.\" \"Nano, 이 동영상 저장해 줘.\"",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "\"{avatar}\"에 N4N0이 없어요: My Avatar의 갤러리에서 추가하세요",
   "…or after it turns this much.": "…또는 이만큼 돌아간 뒤.",
-  "…or after this long, whatever happens.": "…또는 무슨 일이 있든 이만큼 지난 뒤."
+  "…or after this long, whatever happens.": "…또는 무슨 일이 있든 이만큼 지난 뒤.",
+  "QR codes in view": "시야의 QR 코드",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "헤드셋에서 바라보는 QR 코드가 있는 자리에 열리는 사이트와 함께 표시됩니다. 하나를 가리키고 트리거를 당기면 페이지가 열리며, 저절로 열리는 것은 없습니다.",
+  "qr code scan always on poster link world highlight": "QR 코드 스캔 항상 켜짐 포스터 링크 월드 강조"
 }

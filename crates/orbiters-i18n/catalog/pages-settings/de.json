@@ -153,6 +153,9 @@
   "How much faster than VRChat's own walking.": "Wie viel schneller als VRChats eigenes Gehen.",
   "How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.": "Wie weich das Starre deiner Hand folgt: immer das, was sich vor VRChats Menü öffnet, und die Kacheln, wenn sie zu ihm passen. Etwa 35 ms passt zu VRChat.",
   "How they follow your hand in VR": "Wie sie in VR deiner Hand folgen",
+  "Smoother pages on the hand": "Flüssigere Seiten an der Hand",
+  "The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.": "Die Seite über VRChats Schnellmenü bewegt sich im Takt deines Headsets; sie kann sich ein wenig gegen VRChats Menü verschieben.",
+  "smooth smoother page quick menu controller hand headset rate judder": "flüssig flüssiger seite schnellmenü controller hand headset bildrate ruckeln",
   "Idle": "Ruhig",
   "If they sit too near or too far from VRChat's menu in your headset.": "Falls sie im Headset zu nah an VRChats Menü sind oder zu weit weg.",
   "In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer.": "In VR eine Zusammenfassung pro Minute: die Welt, deine FPS, dein Avatar, wie viele Leute da waren und die Namen ihrer Avatare, nie, wer sie sind, dazu Grafikkarte, Prozessor und Headset. So zeigt der Karten-Explorer, welche Welten gut laufen.",
@@ -660,5 +663,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "„Nano, zieh mir den Hoodie an.“ „Nano, plan einen Filmabend am Samstag.“ „Nano, speichere dieses Video.“",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "„{avatar}“ hat kein N4N0: Füg es aus der Galerie von My Avatar hinzu",
   "…or after it turns this much.": "…oder wenn sie sich so weit gedreht hat.",
-  "…or after this long, whatever happens.": "…oder nach dieser Zeit, egal was passiert."
+  "…or after this long, whatever happens.": "…oder nach dieser Zeit, egal was passiert.",
+  "QR codes in view": "QR-Codes im Blick",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "Im Headset werden die QR-Codes, die du ansiehst, dort markiert, wo sie sind, mit der Website, die sie öffnen. Zeig auf einen und drück den Trigger, um seine Seite zu öffnen; nichts öffnet sich von selbst.",
+  "qr code scan always on poster link world highlight": "qr-code scannen immer an plakat link welt markieren"
 }

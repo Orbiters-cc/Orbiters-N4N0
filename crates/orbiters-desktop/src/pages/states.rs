@@ -696,7 +696,7 @@ mod tests {
         let unnamed = AvatarView { id: "avtr_0123456789abcdef".into(), name: None, worn: false, states: Vec::new() };
         assert_eq!(avatar_name(&unnamed), "Avatar avtr_01234567…");
         assert_eq!(avatar_name(&AvatarView { worn: true, ..unnamed.clone() }), "This avatar");
-        assert_eq!(avatar_name(&AvatarView { name: Some("Ultirex ✨".into()), ..unnamed }), "Ultirex ✨");
+        assert_eq!(avatar_name(&AvatarView { name: Some("Astrorex ✨".into()), ..unnamed }), "Astrorex ✨");
         assert_eq!((count(0).as_str(), count(1).as_str(), count(3).as_str()), ("Nothing saved yet", "1 saved state", "3 saved states"));
     }
 
@@ -712,7 +712,7 @@ mod tests {
         });
         in_language(Language::Ja, || assert_eq!(count(2), "保存済みの状態 2件"));
         // A name the person chose is theirs, in any language.
-        in_language(Language::Es, || assert_eq!(avatar_name(&AvatarView { name: Some("Ultirex ✨".into()), ..unnamed }), "Ultirex ✨"));
+        in_language(Language::Es, || assert_eq!(avatar_name(&AvatarView { name: Some("Astrorex ✨".into()), ..unnamed }), "Astrorex ✨"));
     }
 }
 
@@ -723,7 +723,7 @@ mod destructive_tests {
     /// step the editor can undo.
     #[test]
     fn every_destructive_button_takes_a_press_of_its_own() {
-        const NOT: [(&str, &str); 5] = [
+        const NOT: [(&str, &str); 9] = [
             ("pages/editor/controls.rs", "b = b.danger();"),
             ("pages/editor/looks.rs", "Item::new(r).icon(orbiters_ui::icons::TRASH).danger()"),
             ("pages/projects/menus.rs", "Item::new("),
@@ -731,6 +731,11 @@ mod destructive_tests {
             // (`widgets::pressed`), after a press of its own opened it (batch 1216's lists, batch 1214).
             ("pages/launcher/vr_start.rs", "Option_::Remove => Item::new("),
             ("pages/public_avatars.rs", "FavoriteRow::Remove { label } => Item::new(label)"),
+            // The same: rows of the "…" menu of a flow and of a block (`popup::menu_button`).
+            ("pages/automation.rs", "Item::new(tr(\"Delete\"))"),
+            ("pages/automation/editor.rs", "vec![Item::new(tr(\"Remove\"))"),
+            ("pages/automation/osc.rs", "Item::new(tr(\"Delete\"))"),
+            ("pages/automation/osc_editor.rs", "&[Item::new(tr(\"Remove\"))"),
         ];
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

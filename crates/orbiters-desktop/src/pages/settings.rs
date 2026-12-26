@@ -1241,6 +1241,14 @@ fn osc_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             return;
         }
         widgets::separator(ui);
+        let routes = snap.osc_routes.routes.len();
+        let about = if routes == 0 { tr("Send what one program says to another, or to your avatar, under other names and in other ranges.").to_string() } else { tr_n("{count} route on this computer", "{count} routes on this computer", routes as u64) };
+        widgets::field(ui, tr("OSC routes"), Some(&about), 120.0, |ui| {
+            if widgets::Button::new(tr("Open")).icon(icons::ARROW_RIGHT).size(widgets::Size::Sm).id_salt("osc-routes").show(ui).clicked() {
+                super::automation::osc::open(ui.ctx());
+            }
+        });
+        widgets::separator(ui);
         if orbiters_core::here::HERE.camera_frames {
             camera_rows(ui, draft, &mut apply);
             widgets::separator(ui);
@@ -1384,7 +1392,14 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "floating-watch", &mut draft.floating.watch);
             },
         );
-        if draft.floating.watch {
+        use crate::computer_screen as screen;
+        if screen::OFFERED {
+            widgets::separator(ui);
+            widgets::field(ui, tr(screen::TITLE), Some(tr(screen::WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "floating-screen", &mut draft.floating.screen.button);
+            });
+        }
+        if draft.floating.watch || (screen::OFFERED && draft.floating.screen.button) {
             widgets::separator(ui);
             use orbiters_core::settings::Hand;
             let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];
@@ -1900,7 +1915,12 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     use crate::update_pending::{self, PendingUpdate};
     let u = &snap.update;
     if !u.enabled {
-        widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
+        let why = if orbiters_core::here::LINUX {
+            tr("Orbiters - N4N0 does not update itself on Linux yet.")
+        } else {
+            tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")
+        };
+        widgets::field(ui, tr("Updates"), Some(why), 0.0, |_| {});
         whats_new_row(ui);
         return;
     }
@@ -2917,6 +2937,12 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
             *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
         });
     }
+    if orbiters_core::here::HERE.eye_picture {
+        widgets::separator(ui);
+        widgets::field(ui, tr("QR codes in view"), Some(tr("In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.")), 48.0, |ui| {
+            *apply |= widgets::toggle(ui, "orbit-codes-in-view", &mut orbit.codes_in_view);
+        });
+    }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {
         widgets::separator(ui);
         widgets::field(ui, tr("The camera's tiles, right now"), Some(tr(why)), 48.0, |_| {});
@@ -3044,6 +3070,10 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     };
     widgets::field(ui, tr("How they follow your hand in VR"), Some(said), 300.0, |ui| {
         *apply |= widgets::segmented(ui, "orbit-vr-motion", &mut orbit.vr_motion, &motions, true);
+    });
+    widgets::separator(ui);
+    widgets::field(ui, tr(registry::PAGES_ON_HAND), Some(tr(registry::PAGES_ON_HAND_WHY)), 48.0, |ui| {
+        *apply |= widgets::toggle(ui, "orbit-vr-pages-on-controller", &mut orbit.vr_pages_on_controller);
     });
     widgets::separator(ui);
     if crate::closing_look::DRAWN_HERE {

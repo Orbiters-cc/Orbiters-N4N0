@@ -497,6 +497,35 @@ impl Controller {
     /// cool-down. Only with the press's account, checked under the lock the send takes.
     /// An invite or an invite request, with `message` in a saved message, and `picture` (a file on this computer) when one
     /// was chosen: made ready by [`super::super::invite_picture::prepare`] and sent in the same request to VRChat (VRChat Plus).
+    /// The account's home world set, for a flow of the person's that says so.
+    pub(in crate::controller) fn launcher_home_world(&self, world: &str, account: &str) -> Result<(), String> {
+        let session = self.launcher_sender(Some(account)).map_err(said)?;
+        send_as(&session.client, account, |c| c.set_home_world(world)).map_err(said)
+    }
+
+    /// The invite, or the request, `id` answered with `message`: in one of the account's saved answers, as an invite's message goes
+    /// ([`Self::launcher_invite_with`]).
+    pub(in crate::controller) fn launcher_answer(&self, id: &str, request: bool, message: &str, account: &str) -> Result<(), String> {
+        use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
+        let session = self.launcher_sender(Some(account)).map_err(said)?;
+        let kind = if request { MessageKind::RequestAnswer } else { MessageKind::Answer };
+        let text = orbiters_core::social::message(message);
+        let mut waits = None;
+        send_as(&session.client, account, |c| {
+            let slot = match choose_slot(&c.saved_messages(kind)?, &text) {
+                Slot::Use(slot) => slot,
+                Slot::Write(slot) => c.write_saved_message(kind, slot, &text).map(|_| slot)?,
+                Slot::Wait(minutes) => {
+                    waits = Some(minutes);
+                    return Ok(());
+                }
+            };
+            c.answer_invite(id, slot)
+        })
+        .map_err(said)?;
+        waits.map_or(Ok(()), |minutes| Err(tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes)))
+    }
+
     pub(super) fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, picture: Option<&std::path::Path>, account: Option<&str>) -> Notice {
         use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
         let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
@@ -695,5 +724,13 @@ impl Controller {
     #[cfg(test)]
     pub(in crate::controller) fn launcher_machine(&self, machine: Arc<dyn Machine>) {
         *self.launcher_machine.lock().unwrap() = machine;
+    }
+}
+
+/// Why nothing was sent.
+fn said(notice: Notice) -> String {
+    match notice {
+        Notice::Error(text) | Notice::Failed { text, .. } => text,
+        _ => tr("VRChat did not take the change. Try again in a moment.").into(),
     }
 }

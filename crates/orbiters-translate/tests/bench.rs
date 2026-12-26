@@ -8,11 +8,15 @@ use orbiters_translate::picture::{draw_text, plain_room, render_eye, Picture, Si
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// The folder of that round, in the home of whoever runs this.
+fn kept() -> PathBuf {
+    std::env::home_dir().expect("a home folder").join(".orbiters-build/vr-feedback-1111")
+}
 fn models() -> PathBuf {
-    std::env::var_os("ORBITERS_TRANSLATE_MODELS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:/Users/Enzo/.orbiters-build/vr-feedback-1111/translate3/models"))
+    std::env::var_os("ORBITERS_TRANSLATE_MODELS").map(PathBuf::from).unwrap_or_else(|| kept().join("translate3/models"))
 }
 fn frames() -> PathBuf {
-    PathBuf::from("C:/Users/Enzo/.orbiters-build/vr-feedback-1111/sandbox-camera")
+    kept().join("sandbox-camera")
 }
 
 fn ms(t: Instant) -> f64 {

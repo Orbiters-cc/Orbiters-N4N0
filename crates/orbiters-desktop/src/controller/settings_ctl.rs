@@ -229,7 +229,7 @@ impl Controller {
         if previous.world_performance && !settings.world_performance {
             self.performance_forget();
         }
-        if previous.reconstruct_while_playing != settings.reconstruct_while_playing {
+        if previous.reconstruct_while_playing != settings.reconstruct_while_playing || previous.devices.accept_during_play != settings.devices.accept_during_play {
             // One running where the setting no longer has it pauses; those held while VRChat runs may start now.
             self.follow_while_playing();
             self.next_reconstruction();

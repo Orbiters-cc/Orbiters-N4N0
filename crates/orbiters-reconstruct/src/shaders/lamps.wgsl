@@ -12,7 +12,8 @@ struct Spot {
     size: f32,
     shadows: u32,
     moved: u32,
-    pad: u32,
+    // Which of the maps is its own.
+    map: u32,
 }
 
 struct Lights {
@@ -76,7 +77,7 @@ fn seen(k: u32, at: vec3<f32>) -> f32 {
         let r = 0.02 * sqrt((f32(i) + 0.5) / 64.0);
         let w = f32(i) * 2.399963;
         let p = min(vec2<u32>(octahedron(a + (t * cos(w) + b * sin(w)) * r) * f32(SHADOW)), vec2(SHADOW - 1u));
-        let near = maps[(k * SHADOW + p.y) * SHADOW + p.x];
+        let near = maps[(lights.spots[k].map * SHADOW + p.y) * SHADOW + p.x];
         if (near == 0u || 1.0 / bitcast<f32>(near) > d - 0.12) {
             n += 1.0;
         }

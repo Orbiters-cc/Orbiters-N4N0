@@ -102,6 +102,12 @@ pub struct Controller {
     headset_off_since: Mutex<Option<Instant>>,
     /// Sessions waiting to be reconstructed, first first: 3D pictures taken while one ran, and a run a capture stopped.
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
+    borrowed_reconstruction: Mutex<Option<PathBuf>>,
+    /// Captures moving between this computer's line and another's, each with its latest move ([`make_where`]).
+    moves: Mutex<HashMap<PathBuf, u64>>,
+    borrowed_stop: Mutex<Option<PathBuf>>,
+    borrowed_parking: AtomicBool,
+    reconstruction_speed: Mutex<Option<u32>>,
     /// VRChat's camera as it was before any Orbiters feature switched it to Stream mode (put back only when the last owner releases).
     camera_before: Mutex<Option<CameraState>>,
     /// Single shared owner set for VRChat's Stream Camera (`/usercamera/Mode = 2`, `/usercamera/Streaming = true`):
@@ -116,6 +122,8 @@ pub struct Controller {
     /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
     camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
+    /// The camera scan (its generation) a picture was asked of, until its thread takes it.
+    camera_picture_asked: AtomicU64,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
     /// Bumped whenever the VRChat whose camera the app shows changes (OSC started again, another VRChat followed): a
@@ -187,6 +195,8 @@ pub struct Controller {
     reconstructions_held_until: Mutex<Option<Instant>>,
     /// A discrete-GPU reconstruction made no progress in VR because VRChat saturated the GPU: held until VR ends or the headset takes a break.
     vr_stall_held: AtomicBool,
+    /// The background preparation of uploads waited for the end of the game, last looked at.
+    preparing_waited: AtomicBool,
     /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
     camera_loan: Mutex<Option<camera_loan::Loan>>,
     camera_loans: AtomicU64,
@@ -241,6 +251,18 @@ pub struct Controller {
     social_notice: Mutex<social_notice::Runtime>,
     /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
     automations: Mutex<automations::Runtime>,
+    /// The computer's OSC routes (controller/osc_routes.rs).
+    osc_routes: osc_routes::Routes,
+    /// The MIDI devices routes and flows hear (controller/midi.rs).
+    midi: midi::Hub,
+    /// The Automation page's flows (controller/flows.rs): what they keep between two looks, the runs that wait.
+    flows: Mutex<flows::Runtime>,
+    /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
+    flow_writes: Mutex<()>,
+    /// ChatGPT's requests of the person's flows (controller/chatgpt.rs).
+    chatgpt: Mutex<chatgpt::Runtime>,
+    /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
+    flows_listen: std::sync::atomic::AtomicBool,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -302,6 +324,9 @@ pub struct Controller {
     /// What the camera's Links button reads in tests (its thread takes it instead of a picture of the camera).
     #[cfg(test)]
     test_links_read: Mutex<Option<Result<crate::camera_links::Read, String>>>,
+    /// Where the pictures scanned for codes are in tests, and the folder that stands in for the Recycle Bin: never the person's.
+    #[cfg(test)]
+    test_pictures: Mutex<Option<(PathBuf, PathBuf)>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
     stopping_since: Mutex<Option<Instant>>,
     /// The thread that does what OSC messages ask for, in their order ([`Controller::osc_action`]).
@@ -337,7 +362,10 @@ mod capture_ctl;
 mod osc_ctl;
 mod improve_ctl;
 mod make_when;
+mod make_where;
 mod reconstruct_ctl;
+#[path = "device_reconstruct.rs"]
+pub(crate) mod device_reconstruct;
 mod settings_ctl;
 mod watchers;
 
@@ -374,6 +402,12 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+mod midi;
+pub mod osc_routes;
+pub mod flows;
+pub mod chatgpt;
+mod flows_moves;
+mod flows_also;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -432,6 +466,7 @@ mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
+mod picture_scan;
 pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
@@ -499,12 +534,18 @@ impl Controller {
             reconstruction: Mutex::new(None),
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
+            borrowed_reconstruction: Mutex::default(),
+            moves: Mutex::default(),
+            borrowed_stop: Mutex::default(),
+            borrowed_parking: AtomicBool::new(false),
+            reconstruction_speed: Mutex::default(),
             camera_before: Mutex::new(None),
             camera_stream_owners: Mutex::new([false; 5]),
             video_rec: Mutex::new(video_rec::ActiveVideo::default()),
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
+            camera_picture_asked: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),
@@ -549,6 +590,7 @@ impl Controller {
             travel: Mutex::new(None),
             reconstructions_held_until: Mutex::new(None),
             vr_stall_held: AtomicBool::new(false),
+            preparing_waited: AtomicBool::new(false),
             camera_loan: Mutex::new(None),
             camera_loans: AtomicU64::new(0),
             world_motion: AtomicBool::new(false),
@@ -580,6 +622,12 @@ impl Controller {
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
             automations: Mutex::new(automations::Runtime::default()),
+            osc_routes: osc_routes::Routes::new(),
+            midi: midi::Hub::new(),
+            flows: Mutex::new(flows::Runtime::default()),
+            flow_writes: Mutex::new(()),
+            chatgpt: Mutex::new(chatgpt::Runtime::default()),
+            flows_listen: std::sync::atomic::AtomicBool::new(false),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -617,6 +665,8 @@ impl Controller {
             test_qr_events: Mutex::new(None),
             #[cfg(test)]
             test_links_read: Mutex::new(None),
+            #[cfg(test)]
+            test_pictures: Mutex::new(None),
             stopping_since: Mutex::new(None),
             osc_actions: orbiters_n4n0::Actions::default(),
             record_toggle: AtomicU8::new(TOGGLE_NONE),
@@ -718,6 +768,9 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.start_flows();
+        self.osc_routes_start();
+        self.start_moves();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
         stage("account loops"); // i18n: not shown (the start trace)
@@ -887,6 +940,8 @@ impl Controller {
             self.friend_watch_observe(&s);
             // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
             self.automations_observe(&s);
+            // The Automation page's flows (batch 1237).
+            self.flows_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).
@@ -1001,6 +1056,7 @@ impl Controller {
         self.camera_translate_ends(false);
         self.await_flight();
         self.put_vrchat_back();
+        self.osc_routes_end();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = {
             let _one = self.osc_starting.locked();

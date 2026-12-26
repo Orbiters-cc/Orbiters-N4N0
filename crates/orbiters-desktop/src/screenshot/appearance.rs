@@ -29,7 +29,7 @@ pub(super) fn sample_picture() -> Option<String> {
 
 /// A made-up video of one's own (the tests' two seconds of dusk), kept as the app keeps a chosen one: its name.
 pub(super) fn sample_video() -> Option<String> {
-    let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+    let dusk = crate::screenshot::crate_folder().join("src/controller/testdata/dusk-320x180-2s.mp4");
     crate::wallpaper_picture::keep_any(&dusk).ok()
 }
 

@@ -1,10 +1,10 @@
-//! Settings' "Other VRChat tools" card (batch 1235): one switch for each of VRCX, VRCX-0 and VRCNext found on this computer, off until
-//! turned on, that lets N4N0 write what the tool missed while it was closed into its database, with where it stands and the way back to the
-//! copy made before. The work is the service's (`controller/other_tools.rs`); nothing here opens a database.
+//! Settings' "Other VRChat tools" card (batch 1235): one switch for each of VRCX, VRCX-0, VRCX-0-Nanashi and VRCNext found on this
+//! computer, off until turned on, that lets N4N0 write what the tool missed while it was closed into its database, with where it stands and the
+//! way back to the copy made before. The work is the service's (`controller/other_tools.rs`); nothing here opens a database.
 
 use super::db_backup_card::when;
 use super::{section, Cx};
-use crate::parts::other_tools::{Ask, Restored, Row, Standing, Tool, Wait, Which, Why};
+use crate::parts::other_tools::{name, Ask, Restored, Row, Standing, Tool, Wait, Which, Why};
 use egui::Ui;
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_n};
@@ -13,7 +13,7 @@ use orbiters_ui::{format, icons};
 
 pub const CARD: &str = mark("Other VRChat tools");
 /// The tools' names, as Settings' search lists them.
-pub const NAMES: [&str; 3] = [mark("VRCX"), mark("VRCX-0"), mark("VRCNext")];
+pub const NAMES: [&str; 4] = [mark("VRCX"), mark("VRCX-0"), mark("VRCX-0-Nanashi"), mark("VRCNext")];
 pub const RESTORE: &str = mark("Restore the backup");
 
 #[derive(Default)]
@@ -22,14 +22,6 @@ pub struct State {
     looked: Option<u64>,
     /// The tool whose "Restore" waits for its second press.
     pub(super) confirm: Option<Tool>,
-}
-
-fn name(tool: Tool) -> &'static str {
-    match tool {
-        Tool::Vrcx => NAMES[0],
-        Tool::Vrcx0 => NAMES[1],
-        _ => NAMES[2],
-    }
 }
 
 /// Why nothing is written.
@@ -132,12 +124,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut S
             if i > 0 {
                 widgets::separator(ui);
             }
-            let app = name(r.tool);
+            let app = name(&cx.snap.other_tools.called, r.tool);
             let mut on = draft.other_tools.of(r.tool);
-            widgets::field(ui, tr(app), Some(&line(app, on, r)), 60.0, |ui| {
+            widgets::field(ui, app, Some(&line(app, on, r)), 60.0, |ui| {
                 let salt = match r.tool {
                     Tool::Vrcx => "other-tools-vrcx",
                     Tool::Vrcx0 => "other-tools-vrcx0",
+                    Tool::Vrcx0Nanashi => "other-tools-vrcx0nanashi",
                     _ => "other-tools-vrcnext",
                 };
                 if widgets::toggle(ui, salt, &mut on) {

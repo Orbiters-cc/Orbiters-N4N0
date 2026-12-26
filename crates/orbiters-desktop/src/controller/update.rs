@@ -690,8 +690,9 @@ impl Controller {
             let notes = began.elapsed();
             ctl.start_updates();
             if began.elapsed() >= Duration::from_secs(2) {
+                // A line of the log, no report: nothing waits for this thread (production 12-24: 11 of 10 people, 2 to 75 s of a busy disk).
                 // i18n: not shown (the log)
-                log_warn!("updates: their start took {all} ms, the release notes {notes} ms of it", all = began.elapsed().as_millis() as u64, notes = notes.as_millis() as u64);
+                log_info!("updates: their start took {all} ms, the release notes {notes} ms of it", all = began.elapsed().as_millis() as u64, notes = notes.as_millis() as u64);
             }
         }).or_log("a thread could not be started");
     }

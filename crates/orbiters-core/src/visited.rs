@@ -1449,7 +1449,7 @@ mod tests {
         history.read_logs(&dir);
         assert_eq!(history.logs.len(), 1);
         // Its end, later, is no line; what follows it is.
-        let world = "wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f";
+        let world = "wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008";
         let join = |world: &str| format!("2026.10.18 20:23:20 Debug      -  [Behaviour] Joining {world}:1\n");
         use std::io::Write;
         let mut more = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
@@ -1521,13 +1521,13 @@ mod tests {
         let month = dir.join("2026-10");
         std::fs::create_dir_all(&month).unwrap();
         let xmp = "<x:xmpmeta><rdf:Description><xmp:CreateDate>2026-10-18T20:37:41.2922427+02:00</xmp:CreateDate>\
-                   <vrc:WorldID>wrld_99123966-6b37</vrc:WorldID><vrc:WorldDisplayName>Tom &amp; Jerry</vrc:WorldDisplayName></rdf:Description></x:xmpmeta>";
+                   <vrc:WorldID>wrld_5a3b0008-1a2b</vrc:WorldID><vrc:WorldDisplayName>Tom &amp; Jerry</vrc:WorldDisplayName></rdf:Description></x:xmpmeta>";
         let path = month.join("VRChat_2026-10-18_20-37-40.794_3840x2160.png");
         std::fs::write(&path, png_with_xmp(xmp)).unwrap();
         std::fs::write(month.join("notes.txt"), "x").unwrap();
         let info = read_shot(&path).unwrap();
         assert_eq!((info.width, info.height), (3840, 2160));
-        assert_eq!(info.world_id.as_deref(), Some("wrld_99123966-6b37"));
+        assert_eq!(info.world_id.as_deref(), Some("wrld_5a3b0008-1a2b"));
         assert_eq!(info.world_name.as_deref(), Some("Tom & Jerry"));
         assert_eq!(info.taken, 1_792_348_661);
 
@@ -1611,7 +1611,7 @@ mod tests {
         assert!(batches > 1);
     }
 
-    const A: &str = "wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f";
+    const A: &str = "wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008";
     const B: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
 
     #[test]

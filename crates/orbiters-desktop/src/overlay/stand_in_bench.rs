@@ -3,6 +3,9 @@
 //! SteamVR, and a thread of its own drives the state asked for, measures and writes what it saw to a file, then ends the
 //! process. Never on outside the bench: [`on`] wants both the bench's variable and a sandboxed account.
 //!
+//! State `hands` (batch 1237) measures nothing: a test outside moves the headset and the hands, presses VRChat's menu button and reads what shows,
+//! by two files ([`hands`]), so that a headset turn's steps are gone through with the real overlay before SteamVR is started for them.
+//!
 //! What it measures, over the seconds asked for after a settling time: each thread's processor time and how often it was switched
 //! to (Windows' counts, as `--idle-service`), every call into SteamVR by interface and entry (`orbiters_openvr::calls`), and this
 //! process's memory; then, when asked, the time from a press of VRChat's menu button to the first answer of ours SteamVR is given
@@ -79,6 +82,12 @@ pub fn start() {
     let out = std::env::var_os("ORBITERS_STANDIN_REPORT").map(std::path::PathBuf::from);
     let pid = number("ORBITERS_STANDIN_SCENE_PID", 0) as u32;
     stand_in::controls().scene_pid.store(pid, std::sync::atomic::Ordering::Relaxed);
+    if state == "hands" {
+        if let Some(file) = std::env::var_os("ORBITERS_STANDIN_HANDS").map(std::path::PathBuf::from) {
+            let _ = std::thread::Builder::new().name("stand-in-hands".into()).spawn(move || hands(&file));
+        }
+        return;
+    }
     let _ = std::thread::Builder::new().name("stand-in-bench".into()).spawn(move || {
         let report = drive(&state);
         if let Some(out) = out {
@@ -86,6 +95,42 @@ pub fn start() {
         }
         std::process::exit(0);
     });
+}
+
+/// `file`, written over by the test as often as it likes: the headset's, the left and the right hand's places (twelve `f32` each, as SteamVR's
+/// matrices), then VRChat's left menu button and the right hand's grip (`f32`, down above a half), then the game's frames a second, then how fast each
+/// hand goes, left and right (three `f32` each, metres a second: SteamVR foresees them by it). Beside it, `<file>.shown` says every overlay of ours as JSON: its key,
+/// whether it shows, the device it is on, its place.
+fn hands(file: &std::path::Path) {
+    const WORDS: usize = 45;
+    let c = stand_in::controls();
+    let (shown, half) = (file.with_extension("shown"), file.with_extension("half"));
+    c.lasers.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut down, mut said) = ([false; 2], Instant::now());
+    loop {
+        if let Some(words) = std::fs::read(file).ok().filter(|b| b.len() == WORDS * 4) {
+            let word = |i: usize| f32::from_le_bytes([words[i * 4], words[i * 4 + 1], words[i * 4 + 2], words[i * 4 + 3]]);
+            let place = |d: usize| orbiters_openvr::Matrix34 { m: std::array::from_fn(|r| std::array::from_fn(|k| word(d * 12 + r * 4 + k))) };
+            *c.poses.locked() = std::array::from_fn(place);
+            *c.speeds.locked() = [[0.0; 3], std::array::from_fn(|k| word(39 + k)), std::array::from_fn(|k| word(42 + k))];
+            for (n, actions) in [&["/actions/orbit/in/menu_left"][..], &["/grip_right", "/grab_right"]].into_iter().enumerate() {
+                let press = word(36 + n) > 0.5;
+                if std::mem::replace(&mut down[n], press) != press {
+                    actions.iter().for_each(|a| c.press(a, press));
+                }
+            }
+            c.game_hz.store(word(38) as u32, std::sync::atomic::Ordering::Relaxed);
+        }
+        if said.elapsed() > Duration::from_millis(20) {
+            said = Instant::now();
+            let all: Vec<_> = c.overlays().into_iter().map(|(key, up, at)| serde_json::json!({ "key": key, "up": up, "on": at.and_then(|a| a.0), "at": at.map(|a| a.1.m) })).collect();
+            // (Whole or not at all: the test reads it at any moment.)
+            if std::fs::write(&half, serde_json::to_vec(&all).unwrap_or_default()).is_ok() {
+                let _ = std::fs::rename(&half, &shown);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
 }
 
 fn tap(action: &str, held: Duration) -> Instant {
@@ -246,7 +291,7 @@ fn watch_pose(head: &orbiters_openvr::Matrix34) -> orbiters_openvr::Matrix34 {
 
 /// Each thread's processor cycles so far (`QueryThreadCycleTime`), by its id.
 #[cfg(windows)]
-fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
+pub(crate) fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
     use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
@@ -264,12 +309,12 @@ fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u
 }
 
 #[cfg(not(windows))]
-fn thread_cycles(_: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
+pub(crate) fn thread_cycles(_: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
     Default::default()
 }
 
 /// The time stamp counter's ticks a millisecond (the unit of the cycle counts), measured over a fifth of a second.
-fn tsc_per_ms() -> f64 {
+pub(crate) fn tsc_per_ms() -> f64 {
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: reading the time stamp counter has no precondition on x86_64.

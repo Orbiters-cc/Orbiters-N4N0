@@ -206,5 +206,6 @@
   "CPU {cpu} % · GPU {gpu} %": "CPU {cpu} % · GPU {gpu} %",
   "CPU {cpu} %": "CPU {cpu} %",
   "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "Jego udział w procesorze i karcie graficznej tego komputera, wszystkie procesy razem. Naciśnij, aby zobaczyć też pamięć.",
-  "Pending items": "Oczekujące elementy"
+  "Pending items": "Oczekujące elementy",
+  "Several VRChats run on this computer, and which one is this account's is not known": "Na tym komputerze działa kilka VRChatów i nie wiadomo, który należy do tego konta"
 }

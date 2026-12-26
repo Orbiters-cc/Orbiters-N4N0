@@ -392,8 +392,8 @@ impl Viewer {
     }
 
     /// The run that sharpens what it shows, as the page sees it now (its job, when it is this session's).
-    pub fn follow_run(&mut self, job: Option<&crate::state::ReconstructionJob>) {
-        self.run = job.filter(|j| j.session_dir == self.session).map(|j| Run { progress: super::sessions::overall_progress(j), paused: j.paused });
+    pub fn follow_run(&mut self, snap: &crate::state::Snapshot) {
+        self.run = snap.run_of(&self.session).as_ref().map(|j| Run { progress: super::sessions::overall_progress(j), paused: j.paused });
     }
 
     /// A first picture changes for the final one once that is there, in place: the same camera, the same recorded view, and
@@ -1439,7 +1439,6 @@ pub(super) struct Blit {
 
 impl Blit {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
-        use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("splat blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) }); // i18n: not shown
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("splat blit"), // i18n: not shown
@@ -1496,7 +1495,7 @@ impl Blit {
             ..Default::default()
         });
         let linear = if target.format.is_srgb() { 1.0f32 } else { 0.0 };
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("splat blit"), // i18n: not shown
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,

@@ -42,6 +42,7 @@ mod gallery_folders;
 mod gallery_assets;
 mod gallery_talk;
 mod projects_panel;
+mod made_on;
 mod projects_elsewhere;
 mod editor;
 mod capture_background;
@@ -98,7 +99,9 @@ mod b1235_play_space;
 mod b1235_quality;
 mod b1229_measure;
 mod b1235_tools;
+mod b1236_other_tools;
 mod b1235_effects;
+mod b1237_automation;
 mod b1237_calls;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -113,6 +116,8 @@ mod b1234_rows;
 mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
+
+pub(crate) use crate::developer_run::crate_folder;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -319,6 +324,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("made-on") {
+        return made_on::walk(&mut Offscreen::new()?, &out, &settings, scale);
+    }
     if only.as_deref() == Some("first-picture") {
         return first_picture::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
@@ -499,6 +507,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1213_footprint_shots(&out);
     }
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
+    if only.as_deref() == Some("b1237-qr") {
+        return orbit::b1237_qr_shots(&out);
+    }
     if only.as_deref() == Some("b1215-link") {
         return orbit::b1215_link_shots(&out);
     }
@@ -628,7 +639,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     picture_people.capture.picture = Some(orbiters_core::settings::PictureMode::People);
     picture_people.capture.left_out = Default::default();
     picture_people.capture.people = Some((5, 3));
-    let cannot: &'static str = Box::leak(crate::controller::hide_self::cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.11")).into_boxed_str());
+    let cannot: &'static str = Box::leak(crate::controller::hide_self::cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.11")).into_boxed_str());
     let mut picture_world_shows = picture_world.clone();
     picture_world_shows.capture.left_out = crate::state::LeftOut { wearer: orbiters_core::picture::Left::InPicture, others: orbiters_core::picture::Left::Out, why: Some(cannot.to_string()) };
     let mut idle_after = idle.clone();
@@ -643,10 +654,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     let vrchats = |target: u32, chosen: bool, own_camera: bool, tour: crate::state::VrchatDriverShown| {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
         let mut s = idle.clone();
-        let own = VrchatRunShown { pid: 37076, profile: 0, profile_known: true, account: Some("blackorbit".into()), world: Some("FRONTLINE KIZUNA".into()), desktop: Some(true), camera: Some(own_camera), driver: VrchatDriverShown::Person, target: target == 37076, chosen: false, ..VrchatRunShown::default() };
-        let tour = VrchatRunShown { pid: 8244, profile: 1, profile_known: true, account: Some("Orbiters".into()), world: Some("Audience Anarchy".into()), desktop: Some(true), camera: Some(!own_camera || target == 8244), driver: tour, target: target == 8244, chosen, ..VrchatRunShown::default() };
+        let own = VrchatRunShown { pid: 37076, profile: 0, profile_known: true, account: Some("junowave".into()), world: Some("NEON HARBOR".into()), desktop: Some(true), camera: Some(own_camera), driver: VrchatDriverShown::Person, target: target == 37076, chosen: false, ..VrchatRunShown::default() };
+        let tour = VrchatRunShown { pid: 8244, profile: 1, profile_known: true, account: Some("Orbiters".into()), world: Some("Paper Theater".into()), desktop: Some(true), camera: Some(!own_camera || target == 8244), driver: tour, target: target == 8244, chosen, ..VrchatRunShown::default() };
         s.vrchat.runs = vec![tour, own];
-        let world = if target == 8244 { ("wrld_81800175-2fdb-4e77-b602-c7fa35f33c0c", "Audience Anarchy") } else { ("wrld_a51861e9-85a8-43da-85a3-854a184b2fc1", "FRONTLINE KIZUNA") };
+        let world = if target == 8244 { ("wrld_5a3b0001-1a2b-4c3d-8e4f-0a1b2c3d0001", "Paper Theater") } else { ("wrld_5a3b0002-1a2b-4c3d-8e4f-0a1b2c3d0002", "NEON HARBOR") };
         s.vrchat.world.world_id = Some(world.0.into());
         s.vrchat.world.world_name = Some(world.1.into());
         s
@@ -1985,7 +1996,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             snapshot: vrchats_closed,
             frames: 90,
             open_detail: false,
-            toasts: vec![(toast::Kind::Error, Box::leak(orbiters_i18n::tr!("Open the camera in {who}'s VRChat first", who = "blackorbit").into_boxed_str()))],
+            toasts: vec![(toast::Kind::Error, Box::leak(orbiters_i18n::tr!("Open the camera in {who}'s VRChat first", who = "junowave").into_boxed_str()))],
             pointer: None,
             scroll: 0.0,
             world: None,
@@ -3618,6 +3629,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1222: the apps that start with VRChat, on a Mac.
     mac_b1222::append(&mut scenarios);
     projects_elsewhere::append(&mut scenarios);
+    made_on::append(&mut scenarios);
 
     // Translation on a Mac's desktop: off, macOS not letting the app see the game, the models on their way, a download that failed, and translating. Sample figures.
     #[cfg(target_os = "macos")]
@@ -3648,6 +3660,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1235_tools::append(&mut scenarios);
     b1235_effects::append(&mut scenarios);
     b1237_calls::append(&mut scenarios);
+    b1236_other_tools::append(&mut scenarios);
+    // Batch 1237: the Automation page, its editor, and the ways in.
+    b1237_automation::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3668,6 +3683,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The SteamVR dashboard's tab, the window's Home: its scenes beside the window's (batch 1130 P).
     if let (Some("dashboard"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return dashboard::shots(gpu, &out, &scenarios, scale);
+    }
+    if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
+        return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
     }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
@@ -3823,6 +3842,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             .or_else(|| mac_b1222::fixture(sc.name)),
     );
     b1216_shell::before(&ctl, sc);
+    b1236_other_tools::before(sc.name);
+    b1237_automation::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3943,7 +3964,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1236_other_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);
@@ -3990,6 +4011,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1219_tools::stage(&ctx, sc.name, f);
         b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
+        b1237_automation::stage(&ctx, &mut app, sc, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
@@ -4097,7 +4119,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         ui_window::stage_app(&ctx, sc.name, f);
         b1214_clean::stage_app(&ctx, sc.name, f);
-        b1215_auto::stage(&mut app, &ctx, sc.name, f);
+        b1215_auto::stage(&ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -4369,7 +4391,7 @@ fn stage_history(ctx: &egui::Context, app: &mut App, name: &str) {
     // (id, name, the launcher's sample picture).
     let worlds: [(&str, &str, u32); 7] = [
         ("wrld_4cf1a2b3-1111-4c2d-8e3f-5a6b7c8d9e01", "The Black Cat", 1),
-        ("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f", "Movie Night", 2),
+        ("wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008", "Movie Night", 2),
         ("wrld_2b7e8f90-2222-4d3e-9f40-6b7c8d9e0f12", "Japan Shrine", 3),
         ("wrld_5d6e7f80-3333-4e4f-a051-7c8d9e0f1a23", "Lakeside Cabin at Dusk", 4),
         ("wrld_6e7f8091-4444-4f50-b162-8d9e0f1a2b34", "Udon Arcade", 5),
@@ -5150,7 +5172,7 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         orbiters_n4n0_core::videos::SavedVideo {
             url: "https://youtu.be/pUaeOcyzDrA".into(),
             title: None,
-            world: Some("Palm Point - Night".into()),
+            world: Some("Palm Bay - Night".into()),
             saved_utc: "2026-10-18T21:33:48Z".into(),
         },
     ];
@@ -5190,7 +5212,7 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
     let mut avatars = vec![
         crate::state::AvatarView {
             id: "avtr_2b8e41c7-5f1a-4d90-8e3b-77a1c0d4e9f2".into(),
-            name: Some("Ultirex ✨ Noir".into()),
+            name: Some("Astrorex ✨ Noir".into()),
             worn: false,
             states: vec![
                 state("u1", "Club night", "2026-10-22T23:10:00Z", true, false, false, 88, 0),
@@ -5234,7 +5256,7 @@ pub(crate) fn idle_snapshot(settings: &Settings, sessions: &[orbiters_core::bund
         world_name: Some("Canine Test Lab".into()),
         instance: Some("12345~private".into()),
         in_world: true,
-        log_file: Some(PathBuf::from(r"C:\Users\Enzo\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
+        log_file: Some(PathBuf::from(r"C:\Users\Orbit\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
         ..Default::default()
     };
     *s.sources = vec![SpoutSourceInfo { name: "VRChat".into(), width: 1920, height: 1080, format: 87, description: String::new() }];
@@ -5580,7 +5602,7 @@ fn with_calls(snap: &Snapshot, ringing: bool) -> Snapshot {
     use crate::state::{CallContact, CallLink, CallPhase, CallView};
     let mut s = snap.clone();
     s.settings.n4n0.calls = true;
-    s.n4n0.calls.link = CallLink::Linked { account: "usr_1339e525-d75d-4832-9104-98dd89287681".into() };
+    s.n4n0.calls.link = CallLink::Linked { account: "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f".into() };
     s.n4n0.calls.contacts =
         ["Kiri", "Nova Fox", "Rexouium Fan"].iter().enumerate().map(|(i, n)| CallContact { id: format!("c_{i}"), name: n.to_string() }).collect();
     if ringing {

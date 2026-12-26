@@ -86,6 +86,19 @@ impl Controller {
         s.vrchat.running || s.steamvr.running || s.is_capturing() || self.quitting.load(Ordering::Relaxed)
     }
 
+    /// Something of the person's runs, or a 3D view waits for the graphics card: their own, or one for another of their computers (batch 1236).
+    /// Asked while it trains too: what came into line just as this started found nothing to stop.
+    fn better_things(&self) -> bool {
+        self.computer_wanted() || !self.reconstruct_queue.locked().is_empty()
+    }
+
+    /// Whether `dir` may be trained on now: a finished result, and neither being made on another computer nor on its way back from it.
+    fn may_train_on(&self, dir: &Path) -> bool {
+        let begun = orbiters_reconstruct::checkpoint::peek(dir).is_some_and(|h| h.improves());
+        // (One the person's own run left paused is theirs, and in their queue.)
+        self.view().away(dir).is_none() && orbiters_core::reconstruction::may_improve(dir) && (begun || !orbiters_reconstruct::checkpoint::exists(dir))
+    }
+
     /// The capture more training is under way for.
     pub(super) fn improving(&self) -> Option<PathBuf> {
         self.reconstruction.locked().as_ref().filter(|r| r.improve).map(|r| r.dir.clone())
@@ -101,10 +114,9 @@ impl Controller {
     fn improve_next(self: &Shared) {
         let sessions = list_sessions(&self.settings().sessions_dir);
         let begun = |dir: &Path| orbiters_reconstruct::checkpoint::peek(dir).is_some_and(|h| h.improves());
-        // (One the person's own run left paused is theirs, and in their queue.)
-        let may = |dir: &Path| orbiters_core::reconstruction::may_improve(dir) && (begun(dir) || !orbiters_reconstruct::checkpoint::exists(dir));
+        let may = |dir: &Path| self.may_train_on(dir);
         let Some(dir) = next_of(&sessions, begun, may) else { return };
-        if self.computer_wanted() || away::since_input().is_none_or(|t| t < away::AWAY) {
+        if self.better_things() || away::since_input().is_none_or(|t| t < away::AWAY) {
             return;
         }
         if let Err(e) = self.start_improving(dir.clone()) {
@@ -114,7 +126,7 @@ impl Controller {
         }
         // Somebody back is seen within a fifth of a second, whatever the watchers are busy with.
         while self.improving().is_some() {
-            if self.computer_wanted() || away::since_input().is_none_or(|t| t < Duration::from_secs(1)) {
+            if self.better_things() || away::since_input().is_none_or(|t| t < Duration::from_secs(1)) {
                 self.stop_improving();
                 return;
             }
@@ -144,6 +156,49 @@ mod tests {
         let mut manifest = orbiters_contracts::manifest::SessionManifest::default();
         (manifest.stats.frames, manifest.stats.keyframes) = (100, 10);
         SessionSummary { dir: name.into(), manifest, has_thumbnail: false, size_bytes: 0, capture_bytes: 1, trimmed: false, picture: None, modified: 0, reconstruction: Some(Default::default()), damaged: None }
+    }
+
+    /// A view made on another computer (batch 1236): not trained on while it is made there or comes back, whatever is on the disk by then; once it
+    /// is here it is a finished result like any other.
+    #[test]
+    fn a_view_from_another_computer_is_trained_on_only_once_it_is_here() {
+        use crate::made_on::made_up;
+        use orbiters_core::reconstruction as rec;
+        use orbiters_device_reconstruct::{Reason, State};
+        let dir = std::env::temp_dir().join(format!("orbiters-improve-remote-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctl = Controller::new(Settings::default());
+        ctl.update(|s| made_up::with_helpers(s));
+        let at = |state: State| ctl.update(|s| made_up::job(s, &dir, false, state, 400));
+        let under_way = [State::Preparing, State::Sending, State::Queued, State::Running, State::Paused, State::Returning, State::Waiting(Reason::Offline)];
+        for state in under_way {
+            at(state);
+            assert!(!ctl.may_train_on(&dir), "{state:?}: nothing to train on yet");
+        }
+        // As the link installs it: the other computer's report, with what the link wrote into it.
+        let result = rec::dir(&dir);
+        std::fs::create_dir_all(&result).unwrap();
+        std::fs::write(result.join(rec::PLY_FILE), b"ply").unwrap();
+        std::fs::write(result.join(rec::REPORT_FILE), r#"{"gaussians":9,"psnr_held_out":30.0,"held_out_keyframes":[0,8,16,24],"computer":"Studio PC","made_on":"studio","remote_job":"a","input_hash":"b"}"#).unwrap();
+        for state in under_way {
+            at(state);
+            assert!(!ctl.may_train_on(&dir), "{state:?}: the link still writes");
+        }
+        at(State::Finished);
+        assert!(ctl.may_train_on(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Neither waits for the other without end: a view in line, the person's own or one for another computer, ends the training, and nothing starts
+    /// beside it.
+    #[test]
+    fn a_view_in_line_goes_before_more_training() {
+        let ctl = Controller::new(Settings::default());
+        assert!(!ctl.better_things());
+        ctl.change_queue(|q| q.push_back("in-private-lent-id".into()));
+        assert!(ctl.better_things());
+        ctl.change_queue(|q| q.clear());
+        assert!(!ctl.better_things());
     }
 
     #[test]

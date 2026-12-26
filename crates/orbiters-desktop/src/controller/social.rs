@@ -306,7 +306,7 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
                 );
                 // A recorder already imported is in the store: never read where it is.
                 let imported = |s| reader.as_ref().is_some_and(|r| orbiters_core::history_import::imported(r.conn(), s).is_some());
-                let skip = ph::Sources { n4n0: false, vrcx: imported(history_store::Source::Vrcx), vrcx0: imported(history_store::Source::Vrcx0), vrcnext: imported(history_store::Source::Vrcnext) };
+                let skip = ph::Sources { n4n0: false, vrcx: imported(history_store::Source::Vrcx), vrcx0: imported(history_store::Source::Vrcx0), vrcnext: imported(history_store::Source::Vrcnext), others: u32::from(imported(history_store::Source::Vrcx0Nanashi)) << history_store::Source::Vrcx0Nanashi as u32 };
                 let live = ph::load_raw_presence_but(&ask.account, &ask.person, ask.now_ts, ask.friend_online, ask.owner_online, skip);
                 history_store::merge_raw(stored, live)
             } else {
@@ -910,7 +910,8 @@ pub fn observe_with(
             }
         }
     }
-    if let Some(alert) = &s.friend_watch.alert {
+    // What a flow tells (controller/flows.rs) is no line of a conversation, and plays its own sound.
+    if let Some(alert) = s.friend_watch.alert.as_ref().filter(|a| !a.flow) {
         if *alert_seen != Some(alert.id) {
             *alert_seen = Some(alert.id);
             let alert_kind = Kind::Alert { text: alert.text.clone() };
@@ -1713,7 +1714,7 @@ mod tests {
         l.boops.push(Boop { id: "not_1".into(), from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), emoji: None, received_at: 10 });
         l.friends[0].whereabouts = Whereabouts::World(orbiters_core::launcher_feed::place(&format!("{WORLD}:777"), "Cafe").unwrap());
         s.launcher.set(l);
-        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 4, friend: A.into(), text: "Nova is online".into(), until_ms: 0, for_ms: 0 });
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 4, friend: A.into(), text: "Nova is online".into(), until_ms: 0, for_ms: 0, flow: false, ask: None, yes: String::new() });
         let mut world = (*s.vrchat.world).clone();
         world.world_id = Some(WORLD.into());
         world.world_name = Some("Lounge".into());
@@ -2139,7 +2140,7 @@ mod tests {
         s.launcher.kept = Some(1);
         assert_eq!(journal_account(&s), None, "a kept list");
         s.launcher.kept = None;
-        for app in [DatabaseApp::Vrcx, DatabaseApp::Vrcx0, DatabaseApp::VrcNext] {
+        for app in [DatabaseApp::Vrcx, DatabaseApp::Vrcx0, DatabaseApp::Vrcx0Nanashi, DatabaseApp::VrcNext] {
             s.launcher.source = Source::Database { app, read_at: 1, following: true, account: ME.into() };
             assert_eq!(account_of(&s), Some(ME), "on show, live");
             assert_eq!(journal_account(&s), None, "but a tool's own");

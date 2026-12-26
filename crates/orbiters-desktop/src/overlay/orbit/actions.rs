@@ -1292,7 +1292,11 @@ impl Panels {
             }
             // The camera's own scan: around the camera, no page (Enzo, F17).
             Action::CameraQr => {
-                self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                if self.facts.camera.qr_takes_a_picture() {
+                    self.backend.camera_picture_take();
+                } else {
+                    self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                }
                 self.camera_dirty();
             }
             // The camera's Links button (batch 1215): one read on a press; pressed again while it reads or its links show, they go.
@@ -1303,6 +1307,12 @@ impl Panels {
             }
             Action::CameraLinksClose => {
                 self.backend.camera_links(false);
+                self.camera_dirty();
+            }
+            Action::CameraPictureKeep => {
+                if let Some(picture) = self.facts.camera.picture {
+                    self.backend.camera_picture_keep(picture.id);
+                }
                 self.camera_dirty();
             }
             // A link picked: the service opens it as a QR code's link (`Qr::Found`, which [`Panels::follow`] opens over the camera or in the browser).

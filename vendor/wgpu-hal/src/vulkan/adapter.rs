@@ -2305,6 +2305,11 @@ impl super::Instance {
                 super::Workarounds::FORCE_FILL_BUFFER_WITH_SIZE_GREATER_4096_ALIGNED_OFFSET_16,
                 phd_capabilities.properties.vendor_id == db::nvidia::VENDOR,
             );
+            // Orbiters - N4N0
+            workarounds.set(
+                super::Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION,
+                phd_capabilities.properties.vendor_id == db::broadcom::VENDOR,
+            );
         };
 
         if let Some(driver) = phd_capabilities.driver {

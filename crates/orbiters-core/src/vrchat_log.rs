@@ -601,6 +601,13 @@ fn menu_page(message: &[u8], line: &[u8]) -> Option<LogEvent> {
     named.then(|| LogEvent::MenuPage { page: String::from_utf8_lossy(page).into_owned(), shown, at: crate::visited::log_time(stamp) })
 }
 
+/// The file VRChat's log says its camera just wrote, from that line ([`LogEvent::PictureTaken`] keeps no name). A world's scripts can write to the
+/// same log: what it names is only ever a hint, to be checked on the disk.
+pub fn picture_file(line: &[u8]) -> Option<&str> {
+    let file = std::str::from_utf8(message(line)?.strip_prefix(PICTURE_TAKEN)?).ok()?.trim();
+    (!file.is_empty()).then_some(file)
+}
+
 /// The message of a line in VRChat's own shape ([`message_start`]).
 pub(crate) fn message(line: &[u8]) -> Option<&[u8]> {
     message_start(line).map(|start| &line[start..])
@@ -1136,8 +1143,8 @@ mod tests {
     /// Batch 1206: VRChat's tracking scale, as the owner's log of 2026-12-05 and the sandbox's say it.
     #[test]
     fn spawning_in_the_same_poll_as_join_closes_the_loading_window_before_player_api() {
-        let join = "2026.12.08 03:30:07 Log        -  [Behaviour] Joining wrld_00000000-0000-0000-0000-000000000001:123";
-        let spawn = "2026.12.08 03:30:15 Log        -  [Behaviour] Spawning players";
+        let join = "2026.10.19 03:30:07 Log        -  [Behaviour] Joining wrld_00000000-0000-0000-0000-000000000001:123";
+        let spawn = "2026.10.19 03:30:15 Log        -  [Behaviour] Spawning players";
         let mut world = WorldState::default();
         for line in [join, spawn] { world.apply(&parse_line(line).unwrap()); }
         assert!(world.in_world && world.spawn_started && !world.arrived);
@@ -1149,17 +1156,17 @@ mod tests {
 
     #[test]
     fn vrchat_s_tracking_scale_is_read() {
-        let line = "2026.12.05 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:1.063266 eye height:1.624643";
+        let line = "2026.10.19 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:1.063266 eye height:1.624643";
         assert_eq!(parse_line(line), Some(LogEvent::TrackingScale { millionths: 1_063_266 }));
-        assert_eq!(parse_line("2026.12.05 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:nope"), None);
+        assert_eq!(parse_line("2026.10.19 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:nope"), None);
         // Said by a world script, not VRChat: not at the message's start.
-        assert_eq!(parse_line("2026.12.05 19:02:12 Debug      -  [Udon] [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:3"), None);
+        assert_eq!(parse_line("2026.10.19 19:02:12 Debug      -  [Udon] [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:3"), None);
     }
 
-    const WORLD_A: &str = "wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f";
+    const WORLD_A: &str = "wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008";
     const WORLD_B: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
     const ME: &str = "usr_8784f94a-27ed-4a3b-9c1d-112233445566";
-    const FRIEND: &str = "usr_1339e525-d75d-4832-9104-98dd89287681";
+    const FRIEND: &str = "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f";
 
     /// A line as VRChat writes it, at 20:23:20.
     fn line(message: &str) -> String {
@@ -1175,7 +1182,7 @@ mod tests {
         let mut t = Travels::default();
         assert!(!t.read);
         let start = [
-            line("[Behaviour] Going to Home Location: wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f"),
+            line("[Behaviour] Going to Home Location: wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008"),
             line(&format!("[Behaviour] Destination set: {home}")),
             line("[Behaviour] Entering Room: Sample Home"),
             line(&format!("[Behaviour] Joining {home}")),
@@ -1228,34 +1235,34 @@ mod tests {
         assert_eq!(parse_line(&line(&long)), None);
     }
 
-    /// VRChat's Main Menu as its log tells it, in the order of Enzo's log of 2026-11-29 (01:38 and 02:03 to 02:05): opened from
+    /// VRChat's Main Menu as its log tells it, in the order a log had them (the day and the ids made up): opened from
     /// the Quick Menu on Social, a tab to Worlds, a user's page over it, closed; opened again and gone with a world change.
     #[test]
     fn the_main_menu_is_up_from_its_first_page_shown_to_its_last_hidden() {
         let recorded = [
-            "2026.11.29 01:38:13 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting controller (ignoreTrackers: False) visibility: True",
-            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageAddedToStack()",
-            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial AboutToNavigate() MainMenuSocial",
-            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial Start()",
-            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageAboutToShow()",
-            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageShown()",
-            "2026.11.29 02:03:35 Warning    -  VP MainMenuSocial OnPageAboutToHide()",
-            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds AboutToNavigate() MainMenuWorlds",
-            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
-            "2026.11.29 02:03:35 Warning    -  VP MainMenuSocial OnPageHidden()",
-            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds OnPageShown()",
-            "2026.11.29 02:03:48 Warning    -  VP MainMenuUserDetails AboutToNavigate() MainMenuUserDetails?id=usr_8784f94a-27ed-4a3b-9c1d-112233445566",
-            "2026.11.29 02:03:48 Warning    -  VP MainMenuUserDetails OnPageAboutToShow()",
-            "2026.11.29 02:03:48 Warning    -  VP MainMenuWorlds OnPageHidden()",
-            "2026.11.29 02:03:58 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
-            "2026.11.29 02:03:58 Warning    -  VP MainMenuUserDetails OnPageHidden()",
-            "2026.11.29 02:03:58 Warning    -  VP MainMenuWorlds OnPageShown()",
-            "2026.11.29 02:04:10 Warning    -  VP QuickMenuSelectedUserVN OnPageShown()",
-            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnWillCloseAllChildPages()",
-            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageAboutToHide()",
-            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
-            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
-            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds Finish()",
+            "2026.10.19 01:38:13 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting controller (ignoreTrackers: False) visibility: True",
+            "2026.10.19 01:38:13 Warning    -  VP MainMenuSocial OnPageAddedToStack()",
+            "2026.10.19 01:38:13 Warning    -  VP MainMenuSocial AboutToNavigate() MainMenuSocial",
+            "2026.10.19 01:38:13 Warning    -  VP MainMenuSocial Start()",
+            "2026.10.19 01:38:13 Warning    -  VP MainMenuSocial OnPageAboutToShow()",
+            "2026.10.19 01:38:13 Warning    -  VP MainMenuSocial OnPageShown()",
+            "2026.10.19 02:03:35 Warning    -  VP MainMenuSocial OnPageAboutToHide()",
+            "2026.10.19 02:03:35 Warning    -  VP MainMenuWorlds AboutToNavigate() MainMenuWorlds",
+            "2026.10.19 02:03:35 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
+            "2026.10.19 02:03:35 Warning    -  VP MainMenuSocial OnPageHidden()",
+            "2026.10.19 02:03:35 Warning    -  VP MainMenuWorlds OnPageShown()",
+            "2026.10.19 02:03:48 Warning    -  VP MainMenuUserDetails AboutToNavigate() MainMenuUserDetails?id=usr_8784f94a-27ed-4a3b-9c1d-112233445566",
+            "2026.10.19 02:03:48 Warning    -  VP MainMenuUserDetails OnPageAboutToShow()",
+            "2026.10.19 02:03:48 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.10.19 02:03:58 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
+            "2026.10.19 02:03:58 Warning    -  VP MainMenuUserDetails OnPageHidden()",
+            "2026.10.19 02:03:58 Warning    -  VP MainMenuWorlds OnPageShown()",
+            "2026.10.19 02:04:10 Warning    -  VP QuickMenuSelectedUserVN OnPageShown()",
+            "2026.10.19 02:04:41 Warning    -  VP MainMenuWorlds OnWillCloseAllChildPages()",
+            "2026.10.19 02:04:41 Warning    -  VP MainMenuWorlds OnPageAboutToHide()",
+            "2026.10.19 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.10.19 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.10.19 02:04:41 Warning    -  VP MainMenuWorlds Finish()",
         ];
         let mut world = WorldState::default();
         let mut seen = Vec::new();
@@ -1273,11 +1280,11 @@ mod tests {
         assert!(seen[4..seen.len() - 3].iter().all(|up| *up), "{seen:?}");
         assert!(!world.main_menu.up());
         assert_eq!(world.main_menu.changes, 2, "up once, down once: a tab or a page over it is no change");
-        assert_eq!(world.main_menu.at, crate::visited::log_time("2026.11.29 02:04:41"));
+        assert_eq!(world.main_menu.at, crate::visited::log_time("2026.10.19 02:04:41"));
         // A Quick Menu page is no Main Menu.
         assert!(matches!(parse_line(recorded[17]), Some(LogEvent::MenuPage { shown: true, .. })));
         // Up again, and a world change takes it away whatever its pages said.
-        world.apply(&parse_line("2026.11.29 02:05:00 Warning    -  VP MainMenuLiveNowV2 OnPageShown()").unwrap());
+        world.apply(&parse_line("2026.10.19 02:05:00 Warning    -  VP MainMenuLiveNowV2 OnPageShown()").unwrap());
         assert!(world.main_menu.up());
         world.apply(&LogEvent::LeftRoom { at: None });
         assert!(!world.main_menu.up());
@@ -1289,14 +1296,14 @@ mod tests {
     }
 
     /// VRChat holding the player still (batch 1235): said for its Main Menu, on a page its log does not name, and for its camera set flying, which is told
-    /// apart by its own line in the same second. The lines are the owner's logs' own.
+    /// apart by its own line in the same second. The lines are as logs have them, on a made-up day.
     #[test]
     fn the_player_held_still_is_told_and_not_when_the_camera_flies() {
         const HELD: &str = "Debug      -  [VRCVrIkController] [IK Debug Log] Immobile status changed to:";
         const FLIES: &str = "Debug      -  [VRC_Camera]Toggle: Flying";
         let mut world = WorldState::default();
         let mut say = |l: &str| {
-            world.apply(&parse_line(&format!("2026.12.23 {l}")).expect(l));
+            world.apply(&parse_line(&format!("2026.10.19 {l}")).expect(l));
             (world.held_still.still, world.held_still.flying, world.held_still.changes)
         };
         assert_eq!(say(&format!("12:49:12 {HELD} True")), (true, false, 1));
@@ -1334,12 +1341,15 @@ mod tests {
     fn a_picture_vrchat_s_camera_took_is_counted() {
         let mut world = WorldState::default();
         for n in 1..=2 {
-            let taken = parse_line(&line("[VRC Camera] Took screenshot to: D:\\Pictures\\VRChat\\2026-12\\VRChat_2026-12-21_23-30-32.123_3840x2160.png")).unwrap();
+            let taken = parse_line(&line("[VRC Camera] Took screenshot to: D:\\Pictures\\VRChat\\2026-10\\VRChat_2026-10-19_20-30-32.123_3840x2160.png")).unwrap();
             assert_eq!(taken, LogEvent::PictureTaken);
             world.apply(&taken);
             assert_eq!(world.pictures_taken, n);
         }
         assert_eq!(parse_line(&line("[World] [VRC Camera] Took screenshot to: x")), None);
+        assert_eq!(picture_file(line("[VRC Camera] Took screenshot to: D:\\P\\VRChat_a.png\r").as_bytes()), Some("D:\\P\\VRChat_a.png"));
+        assert_eq!(picture_file(line("[World] [VRC Camera] Took screenshot to: x").as_bytes()), None);
+        assert_eq!(picture_file(line("[VRC Camera] Took screenshot to: ").as_bytes()), None);
     }
 
     /// Enzo, 2026-12-08: "When I click the button respawn in the quick menu it closes it but not the overlay menu." VRChat names no
@@ -1347,25 +1357,25 @@ mod tests {
     /// when the room is left (Go Home, a join, a portal) counts as VRChat moving the player, with the line's time.
     #[test]
     fn a_respawn_or_a_room_left_is_vrchat_moving_the_player() {
-        let respawn = "2026.12.08 03:47:44 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting seated play mode: False";
+        let respawn = "2026.10.19 03:47:44 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting seated play mode: False";
         let mut world = WorldState::default();
         assert_eq!(world.moves.count, 0);
         let placed = parse_line(respawn).unwrap();
-        assert_eq!(placed, LogEvent::Placed { at: crate::visited::log_time("2026.12.08 03:47:44") });
+        assert_eq!(placed, LogEvent::Placed { at: crate::visited::log_time("2026.10.19 03:47:44") });
         world.apply(&placed);
-        let respawned = crate::visited::log_time("2026.12.08 03:47:44");
+        let respawned = crate::visited::log_time("2026.10.19 03:47:44");
         assert_eq!(world.moves.recent, vec![PlayerMove { n: 1, room: false, at: respawned }]);
         // A seat takes the player: the same line, True; told from rooms left, as it says less (a seat may leave the Quick Menu up).
         world.apply(&parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: True")).unwrap());
         assert_eq!(world.moves.recent.iter().map(|m| (m.n, m.room)).collect::<Vec<_>>(), vec![(1, false), (2, false)]);
         // Leaving the room (Go Home, a join, a rejoin), with its line's time, and the join that follows: each a room change.
-        let left = parse_line("2026.12.08 03:50:02 Log        -  [Behaviour] OnLeftRoom").unwrap();
-        assert_eq!(left, LogEvent::LeftRoom { at: crate::visited::log_time("2026.12.08 03:50:02") });
+        let left = parse_line("2026.10.19 03:50:02 Log        -  [Behaviour] OnLeftRoom").unwrap();
+        assert_eq!(left, LogEvent::LeftRoom { at: crate::visited::log_time("2026.10.19 03:50:02") });
         world.apply(&left);
-        world.apply(&parse_line(&format!("2026.12.08 03:50:03 Debug      -  [Behaviour] Joining {WORLD_A}:1")).unwrap());
+        world.apply(&parse_line(&format!("2026.10.19 03:50:03 Debug      -  [Behaviour] Joining {WORLD_A}:1")).unwrap());
         // Each with its own time, in the log's order: two of a kind read together are two (batch 1208 re-check, c).
         let rooms: Vec<_> = world.moves.after(2).map(|m| (m.n, m.room, m.at)).collect();
-        assert_eq!(rooms, vec![(3, true, crate::visited::log_time("2026.12.08 03:50:02")), (4, true, crate::visited::log_time("2026.12.08 03:50:03"))]);
+        assert_eq!(rooms, vec![(3, true, crate::visited::log_time("2026.10.19 03:50:02")), (4, true, crate::visited::log_time("2026.10.19 03:50:03"))]);
         assert_eq!(world.moves.after(4).count(), 0);
         // Only the latest are kept, with their places.
         for _ in 0..PlayerMoves::KEPT {
@@ -1401,10 +1411,10 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            parse_line("2026.10.18 20:23:20 Debug      -  [Behaviour] Entering Room: VRC Volleyball"),
-            Some(LogEvent::EnteringRoom { name: "VRC Volleyball".into() })
+            parse_line("2026.10.18 20:23:20 Debug      -  [Behaviour] Entering Room: Beach Volleyball"),
+            Some(LogEvent::EnteringRoom { name: "Beach Volleyball".into() })
         );
-        assert_eq!(event("[Behaviour] Joining or Creating Room: VRC Volleyball"), LogEvent::JoinedRoom { name: "VRC Volleyball".into() });
+        assert_eq!(event("[Behaviour] Joining or Creating Room: Beach Volleyball"), LogEvent::JoinedRoom { name: "Beach Volleyball".into() });
         assert_eq!(parse_line("2026.10.18 20:59:59 Log        -  [Behaviour] OnLeftRoom\r"), Some(LogEvent::LeftRoom { at: crate::visited::log_time("2026.10.18 20:59:59") }));
         assert_eq!(parse_line("2026.10.18 20:23:18 Warning    -  Path already exists, skipping: /usercamera/Pose"), None);
     }
@@ -1419,7 +1429,7 @@ mod tests {
         assert_eq!(parse_line(&format!("2026.10.18 20:23:20 -  {join}")), None, "no level");
         assert!(matches!(parse_line(&line(&format!("[Behaviour] OnPlayerJoined x {join} (usr_x)"))), Some(LogEvent::PlayerJoined { .. })));
         // Ids that are not VRChat's.
-        assert_eq!(parse_line(&line("[Behaviour] Joining wrld_99123966-6b37:1")), None);
+        assert_eq!(parse_line(&line("[Behaviour] Joining wrld_5a3b0008-1a2b:1")), None);
         assert_eq!(parse_line(&line("[Behaviour] Joining wrld_../../x:1")), None);
         assert_eq!(parse_line(&line(&format!("[Behaviour] Joining {}:1", WORLD_A.to_uppercase().replace("WRLD", "wrld")))), None);
         assert_eq!(parse_line(&line(&format!("[Behaviour] Joining {WORLD_A}:1\"/../x"))), None, "an instance with a quote");
@@ -1763,21 +1773,21 @@ mod tests {
     #[test]
     fn local_avatar_data_line_tracks_worn_avatar_id() {
         let mut world = WorldState::default();
-        let line = "2026.12.16 13:15:50 Debug      -  Loading Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf";
+        let line = "2026.10.19 13:15:50 Debug      -  Loading Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf";
         let ev = parse_line(line).expect("parses Loading Avatar Data");
         assert_eq!(ev, LogEvent::LocalAvatar { avatar_id: "avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf".into() });
         world.apply(&ev);
         assert_eq!(world.local_avatar_id.as_deref(), Some("avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf"));
         // Rejects malformed / non-avatar lines.
-        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:not_an_avatar").is_none());
-        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:avtr_bad space").is_none());
-        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:local:").is_none());
+        assert!(parse_line("2026.10.19 13:15:50 Debug      -  Loading Avatar Data:not_an_avatar").is_none());
+        assert!(parse_line("2026.10.19 13:15:50 Debug      -  Loading Avatar Data:avtr_bad space").is_none());
+        assert!(parse_line("2026.10.19 13:15:50 Debug      -  Loading Avatar Data:local:").is_none());
         // A Build & Test avatar put on after it is the one worn, whatever its name holds (batch 1233).
         for id in ["local:sdk_PlayerB1217", "local:sdk_M3 edge marks", "local:sdk_\u{30ad}\u{30c4}\u{30cd}"] {
-            world.apply(&parse_line(&format!("2026.12.22 02:23:23 Debug      -  Loading Avatar Data:{id}")).expect("a local avatar"));
+            world.apply(&parse_line(&format!("2026.10.19 02:23:23 Debug      -  Loading Avatar Data:{id}")).expect("a local avatar"));
             assert_eq!(world.local_avatar_id.as_deref(), Some(id));
         }
         // Saving the last avatar's data is no change of avatar.
-        assert!(parse_line("2026.12.22 02:23:21 Debug      -  Saving Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf").is_none());
+        assert!(parse_line("2026.10.19 02:23:21 Debug      -  Saving Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf").is_none());
     }
 }

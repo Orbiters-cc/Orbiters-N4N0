@@ -113,8 +113,8 @@ mod tests {
     #[test]
     fn rows_are_the_history_s_instances_newest_first_with_their_world() {
         let mut history = History::default();
-        history.record("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f", 100);
-        history.record_instance("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f", "1~region(eu)", 100);
+        history.record("wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008", 100);
+        history.record_instance("wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008", "1~region(eu)", 100);
         history.record_instance("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b", "2~hidden(usr_x)", 200);
         let rows = rows(&history);
         assert_eq!(rows.len(), 2);

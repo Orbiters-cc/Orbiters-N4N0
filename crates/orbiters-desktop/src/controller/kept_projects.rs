@@ -114,7 +114,7 @@ impl super::Controller {
         let window = self.subscribers.locked().iter().any(|m| m.shows_notices() && !m.closed());
         for (updated, text) in says(done) {
             let title = if updated { tr("Unity projects updated") } else { tr("Unity project not updated") };
-            let shown = !window && crate::system_notice::here() && crate::system_notice::show(title, &text).map_err(|e| orbiters_core::log_warn!("kept projects: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            let shown = !window && crate::system_notice::told("kept projects", title, &text); // i18n: not shown (the log)
             if !shown {
                 self.notify(if updated { super::NoticeKind::Success } else { super::NoticeKind::Warning }, text);
             }

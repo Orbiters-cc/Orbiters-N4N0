@@ -7,6 +7,8 @@
 //! refusal or a failure there falls back to the window's own notice, as everywhere (`show` says so with an error).
 //! Tests never reach the system: what would be shown is kept for them to read.
 
+use orbiters_core::app_log::{Fault, Plain};
+
 /// This app's id for Windows' notifications.
 pub const APP_ID: &str = "Orbiters.N4N0";
 
@@ -75,18 +77,70 @@ pub fn fail_for(key: &str) {
 #[cfg(test)]
 static SHOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// What tests would have had shown, taken.
+/// What tests would have had shown whose title says `what`, taken: tests run side by side, each with its own words.
 #[cfg(test)]
-pub fn take_shown() -> Vec<(String, String)> {
-    std::mem::take(&mut *SHOWN.lock().unwrap())
+pub fn take_shown_of(what: &str) -> Vec<(String, String)> {
+    SHOWN.lock().unwrap().extract_if(.., |(title, _)| title.contains(what)).collect()
+}
+
+/// Why a notification was not shown, in words the log keeps (a `String`'s are left out of a report: 58938, 58965, 58973 and
+/// 59130 said "not shown (…)" and nothing of why).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotShown {
+    pub why: Fault,
+    /// The person turned the app's notifications off, or has yet to answer the system: nothing failed.
+    pub chosen: bool,
+}
+
+impl NotShown {
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    fn chosen(why: &'static str) -> Self {
+        Self { why: Fault { what: why, code: None }, chosen: true }
+    }
+
+    fn failed(why: &'static str, code: Option<i64>) -> Self {
+        Self { why: Fault { what: why, code }, chosen: false }
+    }
+}
+
+impl std::fmt::Display for NotShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.why, f)
+    }
+}
+
+impl Plain for NotShown {
+    fn plain(&self) -> String {
+        self.why.plain()
+    }
+}
+
+/// `title` over `body` as the system's notification, for `who`: whether it was shown. When not, the log says why, as a report
+/// only when something failed; the caller tells it in the window.
+pub fn told(who: &'static str, title: &str, body: &str) -> bool {
+    if !here() {
+        return false;
+    }
+    let who = orbiters_core::app_log::Word(who);
+    match show(title, body) {
+        Ok(()) => true,
+        Err(e) if e.chosen => {
+            orbiters_core::log_info!("{who}: the notification was not shown ({e})", who = who, e = e); // i18n: not shown (the log)
+            false
+        }
+        Err(e) => {
+            orbiters_core::log_warn!("{who}: the notification was not shown ({e})", who = who, e = e); // i18n: not shown (the log)
+            false
+        }
+    }
 }
 
 /// `title` over `body`, as a notification of the system's.
-pub fn show(title: &str, body: &str) -> Result<(), String> {
+pub fn show(title: &str, body: &str) -> Result<(), NotShown> {
     #[cfg(test)]
     {
         if FAILS.lock().unwrap().iter().any(|k| title.contains(k.as_str())) {
-            return Err("refused (a test)".into()); // i18n: not shown (a test)
+            return Err(NotShown::failed("refused (a test)", None)); // i18n: not shown (a test)
         }
         SHOWN.lock().unwrap().push((title.to_string(), body.to_string()));
         Ok(())
@@ -103,13 +157,13 @@ pub fn show(title: &str, body: &str) -> Result<(), String> {
     // Linux: the desktop's notifications through `notify-send` (libnotify), where it is installed; else the window's.
     #[cfg(all(target_os = "linux", not(test)))]
     {
-        let status = std::process::Command::new("notify-send").arg("--app-name=Orbiters - N4N0").arg("--").arg(title).arg(body).status().map_err(|e| e.to_string())?; // i18n: not shown (a command)
-        if status.success() { Ok(()) } else { Err(format!("notify-send ended with {status}")) } // i18n: not shown (the log)
+        let status = std::process::Command::new("notify-send").arg("--app-name=Orbiters - N4N0").arg("--").arg(title).arg(body).status().map_err(|e| NotShown::failed("notify-send did not start", e.raw_os_error().map(i64::from)))?; // i18n: not shown (a command)
+        if status.success() { Ok(()) } else { Err(NotShown::failed("notify-send ended with", status.code().map(i64::from))) } // i18n: not shown (the log)
     }
     #[cfg(all(not(any(windows, target_os = "macos", target_os = "linux")), not(test)))]
     {
         let _ = (title, body);
-        Err("This system shows no notifications of Orbiters - N4N0 yet.".into()) // i18n: not shown (the log)
+        Err(NotShown::failed("this system shows no notifications of the app yet", None)) // i18n: not shown (the log)
     }
 }
 
@@ -125,7 +179,7 @@ pub fn route_clicks(open: std::sync::Arc<dyn Fn(String) + Send + Sync>) {
 /// `title` over `body` as the system's notification with no sound of the system's (the app's own already played), a click on
 /// it opening the window on `route` where the system says which one was clicked (a Mac; elsewhere [`show`]).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn show_routed(title: &str, body: &str, route: &str) -> Result<(), String> {
+pub fn show_routed(title: &str, body: &str, route: &str) -> Result<(), NotShown> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         mac::post(title, body, false, Some(route))
@@ -167,7 +221,7 @@ fn toast_xml(title: &str, body: &str) -> String {
 #[cfg_attr(test, allow(dead_code))]
 pub mod mac {
     use orbiters_core::locks::Locked;
-    use super::{verdict, Allowed, Reach};
+    use super::{verdict, Allowed, NotShown, Reach};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -267,14 +321,14 @@ pub mod mac {
     }
 
     /// What macOS says now (waits for its answer, a short while).
-    fn settings(center: &UNUserNotificationCenter) -> Result<Allowed, String> {
+    fn settings(center: &UNUserNotificationCenter) -> Result<Allowed, NotShown> {
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
             // SAFETY: the settings macOS passes live for the call.
             let _ = tx.send(allowed_of(unsafe { s.as_ref() }));
         });
         center.getNotificationSettingsWithCompletionHandler(&done);
-        let allowed = rx.recv_timeout(ANSWER_WITHIN).map_err(|_| "macOS did not say whether the app may notify".to_string())?; // i18n: not shown (the log)
+        let allowed = rx.recv_timeout(ANSWER_WITHIN).map_err(|_| NotShown::failed("macOS did not say whether the app may notify", None))?; // i18n: not shown (the log)
         remember(Some(allowed));
         Ok(allowed)
     }
@@ -312,18 +366,18 @@ pub mod mac {
         ROUTES.locked().iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
     }
 
-    pub fn show(title: &str, body: &str) -> Result<(), String> {
+    pub fn show(title: &str, body: &str) -> Result<(), NotShown> {
         post(title, body, true, None)
     }
 
     /// One notification: with macOS's sound or none, and the page a click on it opens.
-    pub fn post(title: &str, body: &str, sound: bool, route: Option<&str>) -> Result<(), String> {
-        let center = center().ok_or("this program runs outside its application, and macOS gives notifications to applications only")?; // i18n: not shown (the log)
+    pub fn post(title: &str, body: &str, sound: bool, route: Option<&str>) -> Result<(), NotShown> {
+        let center = center().ok_or(NotShown::failed("this program runs outside its application, and macOS gives notifications to applications only", None))?; // i18n: not shown (the log)
         let (allowed, ask_now) = verdict(settings(&center)?, ASKED.load(Ordering::SeqCst));
         if ask_now && !ASKED.swap(true, Ordering::SeqCst) {
             ask(&center);
         }
-        allowed?;
+        allowed.map_err(NotShown::chosen)?;
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
@@ -343,13 +397,13 @@ pub mod mac {
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |e: *mut NSError| {
             // SAFETY: the error, if any, lives for the call.
-            let _ = tx.send(named(unsafe { e.as_ref() }));
+            let _ = tx.send(unsafe { e.as_ref() }.map(|e| e.code() as i64));
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
         match rx.recv_timeout(ANSWER_WITHIN) {
             Ok(None) => Ok(()),
-            Ok(Some(e)) => Err(format!("macOS did not take the notification ({e})")), // i18n: not shown (the log)
-            Err(_) => Err("macOS did not take the notification in time".into()), // i18n: not shown (the log)
+            Ok(Some(code)) => Err(NotShown::failed("macOS did not take the notification, its number", Some(code))), // i18n: not shown (the log)
+            Err(_) => Err(NotShown::failed("macOS did not take the notification in time", None)), // i18n: not shown (the log)
         }
     }
 
@@ -412,7 +466,7 @@ fn registers() -> bool {
 
 #[cfg(all(windows, not(test)))]
 mod win {
-    use super::APP_ID;
+    use super::{NotShown, APP_ID};
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -458,7 +512,7 @@ mod win {
         Some(path)
     }
 
-    pub fn show(title: &str, body: &str) -> Result<(), String> {
+    pub fn show(title: &str, body: &str) -> Result<(), NotShown> {
         register();
         let shown = || -> windows::core::Result<()> {
             let doc = XmlDocument::new()?;
@@ -466,7 +520,7 @@ mod win {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
         };
-        shown().map_err(|e| e.to_string())
+        shown().map_err(|e| NotShown::failed("Windows did not take it, its number", Some(i64::from(e.code().0 as u32)))) // i18n: not shown (the log)
     }
 }
 
@@ -480,6 +534,19 @@ mod tests {
     fn a_run_in_its_own_folders_names_no_app_in_the_registry() {
         assert!(orbiters_core::paths::roots().is_some(), "folders of its own (precondition)");
         assert!(!registers());
+    }
+
+    /// Why one was not shown is in the log's own words, a report's too; the person's own choice is no report.
+    #[test]
+    fn why_a_notification_was_not_shown_is_kept_by_the_log() {
+        assert_eq!(NotShown::failed("Windows did not take it, its number", Some(2_147_944_453)).plain(), "Windows did not take it, its number 2147944453");
+        for asked in [Allowed::Refused, Allowed::NotAsked, Allowed::Yes { shown: false }] {
+            let why = verdict(asked, true).0.map_err(NotShown::chosen).unwrap_err();
+            assert!(why.chosen && !why.plain().contains('…') && why.plain().len() > 20, "{why:?}");
+        }
+        fail_for("Told Sparrow");
+        assert!(!told("a test", "Told Sparrow", ""), "the caller tells it in the window");
+        assert!(told("a test", "Told Finch", "") && take_shown_of("Told Finch").len() == 1);
     }
 
     #[test]

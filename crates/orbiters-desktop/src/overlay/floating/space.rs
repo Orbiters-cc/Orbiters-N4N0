@@ -77,6 +77,51 @@ impl Quad {
         inside.then_some(hit)
     }
 
+    /// [`Quad::plane_hit`] on a face bent round the viewer as SteamVR bends an overlay (`bend`: how much of a full turn its width goes
+    /// round, 0 flat; its middle stays where the flat one's is and its sides come forward).
+    pub fn bent_hit(&self, bend: f32, origin: V3, direction: V3) -> Option<Hit> {
+        if bend < 0.001 {
+            return self.plane_hit(origin, direction);
+        }
+        let radius = self.width / (std::f32::consts::TAU * bend);
+        let local = inverse(&self.transform);
+        let (o, d) = (apply(&local, origin), rotate(&local, direction));
+        // The cylinder stands upright round (0, _, radius); its far side, seen from inside, is the face.
+        let (oz, a) = (o[2] - radius, d[0] * d[0] + d[2] * d[2]);
+        let (b, c) = (o[0] * d[0] + oz * d[2], o[0] * o[0] + oz * oz - radius * radius);
+        let inside = b * b - a * c;
+        if a < 1e-9 || inside < 0.0 {
+            return None;
+        }
+        let distance = (-b + inside.sqrt()) / a;
+        let (x, y, z) = (o[0] + d[0] * distance, o[1] + d[1] * distance, oz + d[2] * distance);
+        if !(distance > 0.0) || z >= 0.0 {
+            return None;
+        }
+        let uv = [x.atan2(-z) * radius / self.width + 0.5, 0.5 - y / self.height];
+        Some(Hit { distance, point: add(origin, scale(direction, distance)), uv })
+    }
+
+    /// Where `uv` is on the face, bent as [`Quad::bent_hit`] has it.
+    pub fn point(&self, bend: f32, uv: [f32; 2]) -> V3 {
+        let (along, y) = ((uv[0] - 0.5) * self.width, (0.5 - uv[1]) * self.height);
+        if bend < 0.001 {
+            return apply(&self.transform, [along, y, 0.0]);
+        }
+        let radius = self.width / (std::f32::consts::TAU * bend);
+        let (s, c) = (along / radius).sin_cos();
+        apply(&self.transform, [radius * s, y, radius * (1.0 - c)])
+    }
+
+    /// Something of it is before the eyes of `head`, or would be with a small turn of it.
+    pub fn in_sight(&self, head: &Matrix34) -> bool {
+        const WIDE: f32 = 0.42; // 65°: past the edge of the widest of these headsets' views.
+        let eyes = position(head);
+        (0..=4).flat_map(|i| (0..=4).map(move |j| [i as f32 / 4.0, j as f32 / 4.0])).any(|uv| {
+            unit(sub(eyes, self.point(0.0, uv))).is_none_or(|back| dot(axis(head, 2), back) > WIDE)
+        })
+    }
+
     /// The point on the quad nearest `p` and how far `p` is from it (a fingertip at the watch).
     pub fn nearest(&self, p: V3) -> (Hit, f32) {
         let local = apply(&inverse(&self.transform), p);
@@ -124,6 +169,34 @@ pub fn carry(hand: V3, head: &Matrix34) -> Matrix34 {
 /// the carry frame moved and turned since.
 pub fn carried(carry_now: &Matrix34, carry_then: &Matrix34, taken: &Matrix34) -> Matrix34 {
     compose(carry_now, &compose(&inverse(carry_then), taken))
+}
+
+/// How soon what a hand holds faces the eyes again after the wrist turned it.
+const FACES_IN_S: f32 = 0.3;
+
+/// What a hand holds, `on_hand` in its space, `seconds` later with the hand at `hand`: its middle stays where the hand has it, as on a stick, and it turns
+/// about that middle to face `eyes`, upright. It is said to SteamVR on the controller, which then moves it at the headset's own rate: only this turn is
+/// ever seen late, so it is a slow one (the corner of a metre wide screen is 1 cm off at worst, against 12 in the room; batch 1237).
+pub fn held_on_hand(hand: &Matrix34, on_hand: &Matrix34, eyes: V3, seconds: f32) -> Matrix34 {
+    // (Right above or below the eyes nothing faces them: it stays as it is.)
+    let Some(facing) = facing(position(&compose(hand, on_hand)), eyes, [0.0, 1.0, 0.0]) else { return *on_hand };
+    turned_on_hand(hand, on_hand, &facing, seconds)
+}
+
+/// The same for what turns to the way `like` is turned instead (where that is says nothing).
+pub fn turned_on_hand(hand: &Matrix34, on_hand: &Matrix34, like: &Matrix34, seconds: f32) -> Matrix34 {
+    let at = compose(hand, on_hand);
+    let mut to = *like;
+    for row in 0..3 {
+        to.m[row][3] = at.m[row][3];
+    }
+    let turned = crate::overlay::orbit::camera_reposition::between(&at, &to, 1.0 - (-seconds.max(0.0) / FACES_IN_S).exp());
+    let mut next = compose(&inverse(hand), &turned);
+    // Its middle is said once, when it is taken: no rounding moves it.
+    for row in 0..3 {
+        next.m[row][3] = on_hand.m[row][3];
+    }
+    next
 }
 
 /// How near and how far a panel may be left and still open where it was, and how far off where the eyes look.
@@ -186,6 +259,21 @@ pub fn upright(m: &Matrix34, up: V3) -> Matrix34 {
 /// in that space, [`eyes_in`]).
 pub fn watch_upright(right: bool, up: V3) -> Matrix34 {
     upright(&on_wrist(right), up)
+}
+
+/// The middle of a button beside the watch from the watch's: along the arm towards the elbow, clear of the watch's disc.
+const BESIDE_M: f32 = super::watch::WIDTH_M + 0.007;
+
+/// [`watch_upright`] for the button beside the watch (batch 1237): on the same wrist, turned the same way.
+pub fn beside_watch(right: bool, up: V3) -> Matrix34 {
+    let mut watch = on_wrist(right);
+    let z = axis(&watch, 2);
+    let elbow = unit(sub([0.0, 0.0, 1.0], scale(z, z[2]))).expect("the watch does not face the elbow");
+    let at = add(position(&watch), scale(elbow, BESIDE_M));
+    for (row, x) in at.into_iter().enumerate() {
+        watch.m[row][3] = x;
+    }
+    upright(&watch, up)
 }
 
 /// A quad `height` tall that faces `eyes` (in the controller's space, as `up`), just over the watch as the eyes see it:
@@ -289,6 +377,43 @@ mod tests {
         };
         let m = from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
         about(&about(&about(&m, 1, yaw), 0, pitch), 2, roll)
+    }
+
+    #[test]
+    fn a_bent_face_is_met_where_it_is() {
+        let quad = Quad { transform: before_eyes(&turned(0.4, 0.0, 0.0, [0.2, 1.6, 0.1]), 1.3, 0.1), width: 1.2, height: 0.7 };
+        let eyes = [0.25, 1.5, 0.05];
+        for bend in [0.0, 0.05, 0.12, 0.2] {
+            for uv in [[0.5, 0.5], [0.02, 0.1], [0.97, 0.9], [0.3, 0.5]] {
+                let at = quad.point(bend, uv);
+                let hit = quad.bent_hit(bend, eyes, unit(sub(at, eyes)).unwrap()).unwrap();
+                assert!((hit.uv[0] - uv[0]).abs() < 1e-3 && (hit.uv[1] - uv[1]).abs() < 1e-3, "{bend} {uv:?}: {hit:?}");
+                assert!(length(sub(hit.point, at)) < 1e-3);
+            }
+            assert!(quad.bent_hit(bend, eyes, axis(&quad.transform, 2)).is_none(), "looking away from it, {bend}");
+        }
+        // Bent, its sides are nearer the viewer than its middle's plane.
+        assert!(dot(sub(quad.point(0.2, [0.0, 0.5]), position(&quad.transform)), axis(&quad.transform, 2)) > 0.05);
+    }
+
+    #[test]
+    fn a_screen_is_in_sight_before_the_eyes_and_not_behind_them() {
+        let head = turned(0.0, 0.0, 0.0, [0.0, 1.6, 0.0]);
+        let quad = Quad { transform: before_eyes(&head, 1.2, 0.0), width: 1.0, height: 0.56 };
+        let looking = |yaw: f32| quad.in_sight(&turned(yaw.to_radians(), 0.0, 0.0, [0.0, 1.6, 0.0]));
+        assert!(looking(0.0) && looking(50.0) && looking(80.0), "a side of it is still near the edge of the view");
+        assert!(!looking(120.0) && !looking(180.0));
+    }
+
+    #[test]
+    fn the_button_beside_the_watch_is_clear_of_it_on_both_wrists() {
+        for right in [false, true] {
+            let up = [0.0, 1.0, 0.0];
+            let (watch, beside) = (watch_upright(right, up), beside_watch(right, up));
+            let away = sub(position(&beside), position(&watch));
+            assert!((length(away) - BESIDE_M).abs() < 1e-5 && away[2] > 0.0, "towards the elbow: {away:?}");
+            assert!(dot(away, axis(&watch, 2)).abs() < 1e-5, "on the watch's plane");
+        }
     }
 
     /// Batch 1230 idle: the loop that sleeps while nothing of ours shows is woken whenever the watch would start to show,

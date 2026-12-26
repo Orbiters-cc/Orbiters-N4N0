@@ -581,6 +581,16 @@ pub(super) fn leaving(sent: &Sent, up: &[Zone]) -> Vec<Zone> {
     gone
 }
 
+/// The standalone menu closed by its page's closing: its tiles leave in the turn the page does, as one with it (a turn later, their closing took
+/// the place of the page's, which was gone after two pictures). Only the camera's tools stay, and all of it where another menu of ours shows
+/// from the next turn on (`after`).
+pub(super) fn leaves_with_its_page(panels: &mut Panels, after: Option<Around>, snap: &Snapshot) {
+    let tools = panels.all().map(|p| p.placed).filter(|p| Zone::CAMERA.contains(&p.zone)).collect();
+    if !matches!(after, Some(Around::QuickMenu | Around::Wheel)) {
+        panels.set_open(Some(Around::QuickMenu), tools, snap);
+    }
+}
+
 /// Whether an overlay of ours is up: one SteamVR took the show of, and was not told to hide since. VRChat's own menu, or a part whose show it
 /// refused, is not (R7: what the records called "menu panels up" was the list of what a capture must not cover, VRChat's menu with it).
 pub(super) fn ours_up(sent: &Sent) -> bool {
@@ -940,6 +950,36 @@ pub fn compose_sheet(back: &[u8], back_px: [u32; 2], page: &[u8], page_px: [u32;
 #[cfg(test)]
 mod leaving_tests {
     use super::*;
+
+    /// The standalone menu closed by its page's X, or by Back: page and tiles go together, in one closing, and nothing is left for a second one;
+    /// the camera's tools stay. Where VRChat's own Quick Menu is up under it, the tiles stay for that.
+    #[test]
+    fn a_page_that_closes_its_menu_leaves_with_the_tiles() {
+        let _alone = super::super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        for (after, stays) in [(None, false), (Some(Around::Camera), false), (Some(Around::QuickMenu), true)] {
+            let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, true);
+            let page = 1.0;
+            panels.takeover_place = Some(sheet_place_at(Zone::Takeover, page));
+            panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
+            let turn = |panels: &mut Panels| panels.set_open(Some(Around::QuickMenu), quick_menu_places(1), &snap);
+            turn(&mut panels);
+            panels.open_all_tools(&snap);
+            turn(&mut panels);
+            let zones = |panels: &Panels| panels.all().map(|p| p.zone).collect::<Vec<_>>();
+            let whole = zones(&panels);
+            assert!(whole.contains(&Zone::SheetBack) && whole.contains(&Zone::WingAll), "{whole:?}");
+            let sent = up(&whole);
+            // As in a turn: the press, this, and then what shows is told.
+            panels.close_sheet();
+            leaves_with_its_page(&mut panels, after, &snap);
+            let left = zones(&panels);
+            let gone = leaving(&sent, &left);
+            assert!(gone.contains(&Zone::SheetBack), "{after:?}: {gone:?}");
+            assert_eq!(!gone.contains(&Zone::WingAll), stays, "{after:?}: {gone:?}, still up {left:?}");
+            assert_eq!(!panels.is_empty(), stays, "{after:?}: still up {left:?}");
+        }
+    }
 
     fn up(zones: &[Zone]) -> Sent {
         let mut sent = Sent::default();

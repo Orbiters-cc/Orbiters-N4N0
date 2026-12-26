@@ -208,8 +208,10 @@ impl Controller {
     pub(in crate::controller) fn launcher_tick(self: &Shared) {
         let woke = {
             let rt = self.launcher.locked();
-            rt.following.looked.is_some_and(|(at, wall)| slept(at.elapsed(), now() - wall))
+            rt.following.looked.filter(|(at, wall)| slept(at.elapsed(), now() - wall)).map(|(_, wall)| wall)
         };
+        self.flows_clock(woke);
+        let woke = woke.is_some();
         if woke {
             log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
         }

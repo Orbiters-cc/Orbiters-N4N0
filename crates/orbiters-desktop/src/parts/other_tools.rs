@@ -1,5 +1,5 @@
 //! `controller::other_tools`' part of the state, and what a surface asks of it (below the service: `layers`): the other VRChat tools on this
-//! computer (VRCX, VRCX-0, VRCNext) whose databases N4N0 keeps up to date while they are closed (batch 1235).
+//! computer (VRCX and its forks, VRCX-0, VRCX-0-Nanashi, VRCNext) whose databases N4N0 keeps up to date while they are closed (batch 1235).
 
 pub use orbiters_core::other_tools::{Standing, Tool, Wait, Why};
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,17 @@ pub enum Which {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub rows: Vec<Row>,
+    /// What the program is called that VRCX's file here is of ([`name`]).
+    #[serde(default)]
+    pub called: String,
+}
+
+/// A tool's name as this computer has it: `called` is VRCX, or the fork of it that is installed (empty: not looked for yet).
+pub fn name(called: &str, tool: Tool) -> &str {
+    match tool {
+        Tool::Vrcx if !called.is_empty() => called,
+        _ => orbiters_core::history_import::app_name(tool),
+    }
 }
 
 /// A surface's press.

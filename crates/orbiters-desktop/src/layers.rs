@@ -21,18 +21,24 @@ const LAYERS: &[(&str, &[&str])] = &[
         "panels_wanted",
         // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
         "automations_view",
+        // Batch 1237: the OSC routes' status and commands, carried the same way.
+        "osc_routes_view",
         // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
         "release_notes",
         // Tracking math and raw window frames have no overlay dependency.
         "space", "window_frames", "window_place",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.
+        "made_on",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
         "away",
+        // The driver's cleared block given back after a new device (std, Windows and `threads`).
+        "cleared_memory",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "device_projects", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "device_projects", "device_reconstruct", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
         // Batch 1215's camera Links (one picture of VRChat's camera, read; the scanner's choice of sender moved here from `qr`
         // in batch 1214), run by the controller.
         "camera_links",
@@ -61,6 +67,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "eye_mirror",
         // Batch 1235: how a closing menu's effects look (its shader and small pictures), shown by the window's settings and drawn by the overlay.
         "closing_look",
+        // Batch 1237: whether this computer's screen is offered in the headset, and its button's words: the window's settings and the overlay.
+        "computer_screen",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).

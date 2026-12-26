@@ -465,6 +465,20 @@ impl N4n0 {
         });
     }
 
+    /// The parameters of the avatar worn as VRChat's OSCQuery has them now, each with whether OSC may set it: asked over the
+    /// network, so never from a frame.
+    pub fn avatar_parameters(&self) -> Vec<(String, OscValue, bool)> {
+        let (all, ..) = self.vrchat_nodes().map(split).unwrap_or_default();
+        all.into_iter().map(|(name, c)| (name, c.value, c.writable)).collect()
+    }
+
+    /// The state `id` of the avatar worn put back, for a flow of the Automation page: said there how it went, not here.
+    pub fn state_put_on(self: &Shared, id: &str) -> Result<(), String> {
+        let done = self.states_apply_now(id).map(drop);
+        self.publish();
+        done
+    }
+
     fn states_apply_now(self: &Shared, id: &str) -> Result<String, String> {
         let (avatar, state) = {
             let mut rt = self.n4n0.locked();

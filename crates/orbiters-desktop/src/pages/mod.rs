@@ -58,6 +58,7 @@ pub mod settings;
 mod settings_n4n0;
 pub mod settings_sounds;
 mod settings_devices;
+mod settings_device_captures;
 mod settings_device_pictures;
 mod settings_device_projects;
 pub mod settings_registry;
@@ -170,6 +171,8 @@ pub enum Go {
     FreeSpace,
     /// Unity projects (the capture element's avatar picker, when it has no avatar to offer).
     Projects,
+    /// The Automation page (its tile on Home, its card among All tools).
+    Automation,
     /// Settings, where the VRChat account is signed in (the launcher's "Sign in to VRChat").
     VrchatAccount,
     /// Settings, where the Explorer points are with the Orbiters account (Home's points, REQUEST19 1).
@@ -195,7 +198,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Feedback(_) | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
+            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Feedback(_) | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
         }
     }
 }
@@ -667,6 +670,15 @@ pub fn section(ui: &mut Ui, cx: &Cx, index: usize, glyph: &str, title: &str, sub
 /// A [`section`] at most `max_width` wide (one whose rows go side by side on wide pages).
 #[allow(clippy::too_many_arguments)]
 pub fn section_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, glyph: &str, title: &str, subtitle: Option<&str>, body: impl FnOnce(&mut Ui)) {
+    card_up_to(ui, cx, max_width, index, |ui| {
+        widgets::section_header(ui, glyph, title, subtitle);
+        ui.add_space(4.0);
+        body(ui);
+    });
+}
+
+/// A [`section`]'s card without its heading: what it holds says itself.
+pub fn card_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, body: impl FnOnce(&mut Ui)) {
     let width = ui.available_width().min(max_width);
     let top_left = ui.cursor().min;
     let (alpha, dy) = widgets::entrance(ui, Id::unique(("orbiters-enter", cx.visit, index)), cx.entered, index);
@@ -675,8 +687,6 @@ pub fn section_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, glyph: 
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(egui::Align::Min)).id_salt(("section", index)));
     child.multiply_opacity(alpha);
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    widgets::section_header(&mut child, glyph, title, subtitle);
-    child.add_space(4.0);
     body(&mut child);
     let h = child.min_rect().height() + 20.0 + 12.0;
     let card = Rect::from_min_size(top_left + vec2(0.0, dy), vec2(width, h));

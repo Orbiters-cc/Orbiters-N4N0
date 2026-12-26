@@ -496,9 +496,9 @@ fn an_edited_shared_capture_says_so_on_its_card() {
         std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
     let snap = ctl.view();
     let mut e = controller::remote_entry(orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Capture, id: 3, mine: true, public: true, ..Default::default() });
-    e.world_name = "Exoplanet Journey".into();
+    e.world_name = "Far Planets".into();
     e.taken = controller::unix("2026-11-02T13:30:00Z");
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Exoplanet Journey 2026-11-02 14-30-00")));
+    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
     e.ready = true;
     e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
     e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
@@ -567,7 +567,7 @@ fn copy_public_link_on_an_edited_shared_capture_updates_it_first() {
         ..Default::default()
     });
     e.world_id = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into();
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Exoplanet Journey 2026-11-02 14-30-00")));
+    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
     e.ready = true;
     e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
     e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
@@ -647,7 +647,7 @@ fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64)
         .map(|i| {
             let mut e = controller::remote_entry(orbiters_core::shares::Item::default());
             e.key = format!("C:/Pictures/VRChat/picture-{i:06}.png");
-            e.remote = remote.then(|| orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Picture, id: 1 + i as u64, ..Default::default() });
+            e.remote = remote.then(|| Box::new(orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Picture, id: 1 + i as u64, ..Default::default() }));
             e.local = (!remote).then(|| controller::Local::Picture(e.key.clone().into()));
             e.world_id = format!("wrld_{}", i / 10);
             e.world_name = format!("World {}", i / 10);
@@ -1142,6 +1142,26 @@ fn a_note_under_the_cards_going_moves_none_of_them() {
     assert_eq!((held_under(0.0, 300.0, 80.0), held_under(50.0, -10.0, 80.0), held_under(50.0, 30.0, 80.0), held_under(50.0, 300.0, 80.0)), (0.0, 0.0, 30.0, 80.0));
 }
 
+/// Left for another page, the gallery gives its filtered list back; the first frame back draws the same cards in the same places.
+#[test]
+fn the_list_given_back_while_away_is_there_in_the_first_frame_back() {
+    let (mut g, mut state) = Tall::new();
+    g.frames(&mut state, 8);
+    g.wheel(&mut state, -400.0);
+    state.cards.clear();
+    g.frame(&mut state, Vec::new());
+    let (at, cards, listed) = (state.scroll_offset, state.cards.clone(), state.shown.len());
+    assert!(at > 100.0 && listed >= 16 && !cards.is_empty(), "scrolled {at}, {listed} listed, {} drawn", cards.len());
+    // (A made-up gallery never gives anything back: only for this call is it a person's.)
+    state.fixture = false;
+    assert!(state.has_unseen_cache() && state.let_go_of_unseen_cache());
+    assert!(state.shown.is_empty() && !state.has_unseen_cache(), "nothing left to give back: the page is not asked again");
+    state.fixture = true;
+    g.frame(&mut state, Vec::new());
+    assert_eq!((state.shown.len(), state.scroll_offset), (listed, at));
+    assert_eq!(state.cards, cards);
+}
+
 #[test]
 fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
     use egui::{Event, Modifiers, PointerButton};
@@ -1212,7 +1232,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     snap.launcher.set(orbiters_core::launcher::LauncherState {
         me: Some(orbiters_core::launcher::Friend {
             id: me_id.clone(),
-            name: "blackorbit".into(),
+            name: "junowave".into(),
             look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(), ..Default::default() },
             ..Default::default()
         }),
@@ -1258,7 +1278,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     };
     // Resolves signed-in self by display name (even without id).
     assert_eq!(
-        resolve_person_picture(&snap, &entry, None, "blackorbit"),
+        resolve_person_picture(&snap, &entry, None, "junowave"),
         Some(PersonPicture::Vrchat {
             user: Some(me_id.clone()),
             url: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(),
@@ -1286,7 +1306,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     );
     // Shared capture author resolves to their Orbiters remote avatar when not in VRChat friends.
     let mut shared_entry = entry.clone();
-    shared_entry.remote = Some(orbiters_core::shares::Item {
+    shared_entry.remote = Some(Box::new(orbiters_core::shares::Item {
         from: Some(orbiters_core::shares::Person {
             id: 42,
             name: "Mika".into(),
@@ -1294,7 +1314,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
             ..Default::default()
         }),
         ..Default::default()
-    });
+    }));
     assert_eq!(
         resolve_person_picture(&snap, &shared_entry, None, "Mika"),
         Some(PersonPicture::Remote {
@@ -1384,7 +1404,7 @@ fn the_3d_filter_shows_captures_and_nothing_else() {
         let mut e = controller::remote_entry(Item::default());
         e.key = key.into();
         e.local = local;
-        e.remote = kind.map(|kind| Item { kind, ..Default::default() });
+        e.remote = kind.map(|kind| Box::new(Item { kind, ..Default::default() }));
         e
     };
     let at = |name: &str| std::path::PathBuf::from("C:\\made-up").join(name);

@@ -42,14 +42,16 @@ pub(crate) fn mh_source(src: Source) -> mh::Source {
         Source::Vrcx0 => mh::Source::Vrcx0,
         Source::Vrcnext => mh::Source::VrcNext,
         Source::N4n0 => mh::Source::App,
+        Source::Vrcx0Nanashi => mh::Source::Other(src),
     }
 }
 
-fn seen_of(src: Source) -> social::Seen {
+pub(crate) fn seen_of(src: Source) -> social::Seen {
     match src {
         Source::Vrcx => social::Seen::Vrcx,
         Source::Vrcx0 => social::Seen::Vrcx0,
-        _ => social::Seen::VrcNext,
+        Source::Vrcnext => social::Seen::VrcNext,
+        Source::N4n0 | Source::Vrcx0Nanashi => social::Seen::Other(src),
     }
 }
 
@@ -60,6 +62,7 @@ pub fn app_name(src: Source) -> &'static str {
         Source::Vrcx0 => "VRCX-0",    // i18n: not shown (an app's name)
         Source::Vrcnext => "VRCNext", // i18n: not shown (an app's name)
         Source::N4n0 => "Orbiters - N4N0", // i18n: not shown (an app's name)
+        Source::Vrcx0Nanashi => "VRCX-0-Nanashi", // i18n: not shown (an app's name)
     }
 }
 
@@ -185,6 +188,11 @@ pub fn needed(bytes: u64) -> u64 {
 /// What was imported from `src` into this history, if it was.
 pub fn imported(conn: &Connection, src: Source) -> Option<Imported> {
     hs::meta(conn, &format!("imported:{}", src.key())).and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// The names of the recorders whose bit is set in `others` (`presence_history::Sources`, `social::Read`).
+pub fn names_of(others: u32) -> impl Iterator<Item = &'static str> {
+    Source::ALL.into_iter().filter(move |s| others & 1 << *s as i64 != 0).map(app_name)
 }
 
 /// Whether `src`'s database (now `bytes` large) is to be offered: never imported, or grown a lot since.

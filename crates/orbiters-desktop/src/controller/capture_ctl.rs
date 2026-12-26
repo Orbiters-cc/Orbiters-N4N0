@@ -441,7 +441,7 @@ impl Controller {
                     // takes one frame size); the part after it when the recording ends.
                     let part = self.burst.locked().recording || was_scan;
                     if let Some(dir) = session.clone().filter(|_| part) {
-                        if let Err(e) = self.queue_reconstruction(dir) {
+                        if let Err(e) = self.make_fastest(dir, false) {
                             self.notify(NoticeKind::Warning, tr!("A part of the recording, at another resolution, is not reconstructed: {error}", error = e));
                         }
                     }

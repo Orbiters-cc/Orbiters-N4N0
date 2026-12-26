@@ -3,7 +3,7 @@
 //! clock that is wrong for a while, the app's own data lost or put back. Written first by the second review.
 //!
 //! `cargo test --release -p orbiters-core --lib -- --ignored --nocapture random_days`. It prints its seed. `R_SEED` (the first), `R_ROUNDS`, `R_SECS`
-//! (stop after), `R_THREADS`, `R_ONLY=vrcx|vrcx0|vrcnext`, `R_SHOW=1` (what happens), and to leave something out: `R_DELETE=0`, `R_CLOCK=0`,
+//! (stop after), `R_THREADS`, `R_ONLY=vrcx|vrcx0|nanashi|vrcnext`, `R_SHOW=1` (what happens), and to leave something out: `R_DELETE=0`, `R_CLOCK=0`,
 //! `R_BACK=0` (copies put back), `R_LOSE=0` (the app's data), `R_KILL=0` (Orbiters ended in a write).
 //!
 //! What must hold: no row twice, no row of the tool's changed, nothing the person deleted back, nothing a copy took out written again, the totals
@@ -111,7 +111,7 @@ fn mark(db: &Connection, table: &str, id: &str) {
     db.execute("INSERT OR REPLACE INTO sim_rows VALUES (?1, ?2, ?3)", params![table, id, dump(db, table, id)]).unwrap();
 }
 fn dump(db: &Connection, table: &str, id: &str) -> String {
-    let mut q = db.prepare_cached(&format!("SELECT * FROM {table} WHERE id = ?1")).unwrap();
+    let mut q = db.prepare_cached(&format!("SELECT * FROM main.{table} WHERE id = ?1")).unwrap();
     let n = q.column_count();
     q.query_row([id], |r| Ok((0..n).map(|i| format!("{:?}", r.get::<_, Value>(i).unwrap())).collect::<Vec<_>>().join("|"))).unwrap_or_else(|_| "gone".into())
 }
@@ -140,9 +140,9 @@ impl Sim {
             }
             _ => {
                 let table = match e.kind {
-                    Kind::Online | Kind::Offline => { let t = format!("{U}_feed_online_offline"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES (?,?,?,?,?,?,?, '')"), params![iso(at), e.user_id, e.name, if e.kind == Kind::Online { "Online" } else { "Offline" }, e.a, e.b, e.seconds * 1000]).unwrap(); t }
-                    Kind::Moved => { let t = format!("{U}_feed_gps"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, location, world_name, previous_location, time, group_name) VALUES (?,?,?,?,?,?,?, '')"), params![iso(at), e.user_id, e.name, e.a, e.b, e.was_a, e.seconds * 1000]).unwrap(); t }
-                    _ => { let t = format!("{U}_feed_status"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, status, status_description, previous_status, previous_status_description) VALUES (?,?,?,?,?,?,?)"), params![iso(at), e.user_id, e.name, e.a, e.b, e.was_a, e.was_b]).unwrap(); t }
+                    Kind::Online | Kind::Offline => { let t = format!("{U}_feed_online_offline"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES (?,?,?,?,?,?,?, '')"), params![self.b.moment(at), e.user_id, e.name, if e.kind == Kind::Online { "Online" } else { "Offline" }, e.a, e.b, e.seconds * 1000]).unwrap(); t }
+                    Kind::Moved => { let t = format!("{U}_feed_gps"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, location, world_name, previous_location, time, group_name) VALUES (?,?,?,?,?,?,?, '')"), params![self.b.moment(at), e.user_id, e.name, e.a, e.b, e.was_a, e.seconds * 1000]).unwrap(); t }
+                    _ => { let t = format!("{U}_feed_status"); db.execute(&format!("INSERT INTO {t} (created_at, user_id, display_name, status, status_description, previous_status, previous_status_description) VALUES (?,?,?,?,?,?,?)"), params![self.b.moment(at), e.user_id, e.name, e.a, e.b, e.was_a, e.was_b]).unwrap(); t }
                 };
                 mark(db, &table, &db.last_insert_rowid().to_string());
             }
@@ -151,22 +151,22 @@ impl Sim {
 
     /// VRCX and VRCX-0 write from the log every line after `from` up to `to` (true times).
     fn tool_log(&mut self, db: &Connection, from: i64, to: i64) {
-        let owner = if self.tool() == Tool::Vrcx0 { db.execute("INSERT OR IGNORE INTO owners (user_id) VALUES (?)", [ME]).unwrap(); (", owner_id", ", (SELECT id FROM owners WHERE user_id = '".to_string() + ME + "')") } else { ("", String::new()) };
+        let owner = if like_vrcx0(self.tool()) { db.execute("INSERT OR IGNORE INTO owners (user_id) VALUES (?)", [ME]).unwrap(); (", owner_id", ", (SELECT id FROM owners WHERE user_id = '".to_string() + ME + "')") } else { ("", String::new()) };
         for v in self.truth.visits.clone() {
             let voff = *self.voff.get(&v.start).unwrap_or(&self.off);
             if v.start > from && v.start <= to {
-                let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_location (created_at, location, world_id, world_name, time, group_name{}) VALUES (?,?,?,?,0,''{})", owner.0, owner.1), params![iso(v.start + voff), v.loc(), format!("wrld_{}", v.world), "W"]).unwrap();
+                let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_location (created_at, location, world_id, world_name, time, group_name{}) VALUES (?,?,?,?,0,''{})", owner.0, owner.1), params![self.b.moment(v.start + voff), v.loc(), format!("wrld_{}", v.world), "W"]).unwrap();
                 if n > 0 { mark(db, "gamelog_location", &db.last_insert_rowid().to_string()); }
             }
             // Oneself first, as VRChat's log has it.
             if v.start + 3 * SEC > from && v.start + 3 * SEC <= to {
-                let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time{}) VALUES (?,'OnPlayerJoined','Me',?,?,0{})", owner.0, owner.1), params![iso(v.start + 3 * SEC + voff), v.loc(), ME]).unwrap();
+                let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time{}) VALUES (?,'OnPlayerJoined','Me',?,?,0{})", owner.0, owner.1), params![self.b.moment(v.start + 3 * SEC + voff), v.loc(), ME]).unwrap();
                 if n > 0 { mark(db, "gamelog_join_leave", &db.last_insert_rowid().to_string()); }
             }
             for (who_, at, spent) in &v.met {
                 for (when, kind) in [(v.start + at * SEC, "OnPlayerJoined"), (v.start + (at + spent) * SEC, "OnPlayerLeft")] {
                     if when > from && when <= to {
-                        let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time{}) VALUES (?,?,?,?,?,0{})", owner.0, owner.1), params![iso(when + voff), kind, format!("Friend {who_}"), v.loc(), who(*who_)]).unwrap();
+                        let n = db.execute(&format!("INSERT OR IGNORE INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time{}) VALUES (?,?,?,?,?,0{})", owner.0, owner.1), params![self.b.moment(when + voff), kind, format!("Friend {who_}"), v.loc(), who(*who_)]).unwrap();
                         if n > 0 { mark(db, "gamelog_join_leave", &db.last_insert_rowid().to_string()); }
                     }
                 }
@@ -216,9 +216,11 @@ impl Sim {
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         let mut reads_from = now;
         if self.tool() != Tool::Vrcnext {
-            let newest: Option<i64> = ["gamelog_location", "gamelog_join_leave"].iter().filter_map(|t| db.query_row(&format!("SELECT created_at FROM {t} ORDER BY id DESC LIMIT 1"), [], |r| r.get::<_, String>(0)).ok()).max().as_deref().and_then(parse).map(|t| t - self.off);
+            let read = self.b.db();
+            va::readable_times(&read);
+            let newest: Option<i64> = ["gamelog_location", "gamelog_join_leave"].iter().filter_map(|t| read.query_row(&format!("SELECT created_at FROM {t} ORDER BY id DESC LIMIT 1"), [], |r| r.get::<_, String>(0)).ok()).max().as_deref().and_then(parse).map(|t| t - self.off);
             if let Some(n) = newest.filter(|n| now - n < 24 * HOUR) { reads_from = n; }
-            if self.tool() == Tool::Vrcx0 {
+            if like_vrcx0(self.tool()) {
                 if let Ok(at) = db.query_row("SELECT value FROM configs WHERE key = 'config:vrcx_gamelogreplaycheckpoint'", [], |r| r.get::<_, String>(0)) { reads_from = serde_json::from_str::<serde_json::Value>(&at).unwrap()["cursor"]["at"].as_i64().unwrap(); }
             }
         }
@@ -246,7 +248,7 @@ impl Sim {
         } else {
             self.tool_log(&db, t.reads_from, now);
             t.reads_from = now;
-            if self.tool() == Tool::Vrcx0 { t.db.execute("INSERT OR REPLACE INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', ?)", [serde_json::json!({"cursor": {"file_name": "log", "at": now}}).to_string()]).unwrap(); }
+            if like_vrcx0(self.tool()) { t.db.execute("INSERT OR REPLACE INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', ?)", [serde_json::json!({"cursor": {"file_name": "log", "at": now}}).to_string()]).unwrap(); }
         }
         t.db.execute_batch("COMMIT").unwrap();
     }
@@ -274,6 +276,7 @@ fn ours(b: &Bench) -> HashSet<String> {
         _ => format!("SELECT 'v ' || location FROM gamelog_location g WHERE NOT EXISTS (SELECT 1 FROM sim_rows s WHERE s.t = 'gamelog_location' AND s.id = g.id) UNION ALL SELECT 'f ' || user_id || ' ' || type || ' ' || created_at FROM {U}_feed_online_offline g WHERE NOT EXISTS (SELECT 1 FROM sim_rows s WHERE s.t = '{U}_feed_online_offline' AND s.id = g.id) UNION ALL SELECT 'f ' || user_id || ' gps ' || created_at FROM {U}_feed_gps g WHERE NOT EXISTS (SELECT 1 FROM sim_rows s WHERE s.t = '{U}_feed_gps' AND s.id = g.id) UNION ALL SELECT 'f ' || user_id || ' status ' || created_at FROM {U}_feed_status g WHERE NOT EXISTS (SELECT 1 FROM sim_rows s WHERE s.t = '{U}_feed_status' AND s.id = g.id)"),
     };
     let db = b.db();
+    va::readable_times(&db);
     let mut q = db.prepare(&sql).unwrap();
     let all = q.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     all
@@ -314,7 +317,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     let truth = truth(&mut r, end);
     let b = Bench::new(tool);
     if tool != Tool::Vrcnext {
-        let sql = if tool == Tool::Vrcx { layout::VRCX } else { layout::VRCX0 };
+        let sql = match tool { Tool::Vrcx => layout::VRCX, Tool::Vrcx0 => layout::VRCX0, _ => layout::NANASHI };
         b.db().execute_batch(&sql.replace("{u}", UB)).unwrap();
     }
     b.db().execute_batch("CREATE TABLE sim_rows (t TEXT, id TEXT, was TEXT, PRIMARY KEY (t, id)); CREATE TABLE sim_del (what TEXT PRIMARY KEY, world TEXT, seconds INTEGER, ours INTEGER, n INTEGER DEFAULT 1); CREATE TABLE sim_delf (user TEXT, type TEXT, value TEXT, at TEXT)").unwrap();
@@ -521,6 +524,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     }
     // ---- What must hold.
     let db = s.b.db();
+    va::readable_times(&db);
     let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
     if ok != "ok" { return Err(format!("integrity: {ok}")); }
     let texts = |sql: &str| -> Vec<Vec<String>> { let mut q = db.prepare(sql).unwrap(); let n = q.column_count(); q.query_map([], |r| Ok((0..n).map(|i| match r.get::<_, Value>(i).unwrap() { Value::Text(t) => t, Value::Integer(i) => i.to_string(), Value::Null => String::new(), v => format!("{v:?}") }).collect())).unwrap().map(|r| r.unwrap()).collect() };
@@ -673,7 +677,7 @@ fn random_days() {
                 if i >= rounds || began.elapsed().as_secs() > secs {
                     return;
                 }
-                for (tool, name) in [(Tool::Vrcx, "vrcx"), (Tool::Vrcx0, "vrcx0"), (Tool::Vrcnext, "vrcnext")] {
+                for (tool, name) in [(Tool::Vrcx, "vrcx"), (Tool::Vrcx0, "vrcx0"), (Tool::Vrcx0Nanashi, "nanashi"), (Tool::Vrcnext, "vrcnext")] {
                     if only.as_deref().is_some_and(|o| o != name) {
                         continue;
                     }

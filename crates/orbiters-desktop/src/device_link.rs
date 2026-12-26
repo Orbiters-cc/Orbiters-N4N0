@@ -18,7 +18,7 @@ use orbiters_sync::engine::Engine;
 use orbiters_sync::server::Fail;
 use orbiters_sync::DeviceId;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -113,6 +113,7 @@ pub struct AccountLink {
     dials_done: HashMap<String, u64>,
     pub history: orbiters_records::Exchange,
     pub projects: orbiters_project_sync::Exchange,
+    pub reconstruction: orbiters_device_reconstruct::Exchange,
     /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
@@ -128,6 +129,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.reconstruction.stop();
         self.projects.stop();
         self.history.stop();
         self.pictures = None;
@@ -167,7 +169,8 @@ impl AccountLink {
         let show_history = wake.clone();
         let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
         let projects = orbiters_project_sync::Exchange::default();
-        let handlers = projects.handlers(history.handlers(served.1.handlers(handlers)));
+        let reconstruction = orbiters_device_reconstruct::Exchange::default();
+        let handlers = reconstruction.handlers(projects.handlers(history.handlers(served.1.handlers(handlers))));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -198,9 +201,28 @@ impl AccountLink {
         let mut link = AccountLink {
             #[cfg(target_os = "macos")]
             local_denied,
-            running, history, projects, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
+            running, history, projects, reconstruction, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
+    }
+
+    pub fn reconstruction_turn(&self, engine: &Engine, verified: Option<Instant>, current: crate::device_pictures::Current, ctl: crate::controller::Shared, generation: u64) {
+        if !ctl.view().settings.devices.sync {
+            self.reconstruction.stop();
+            return;
+        }
+        self.reconstruction.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
+            // Straight into the view: the actor may be waiting for Orbiters. `stop` empties the exchange, and with it what this holds.
+            let (shown, link, active) = (ctl.clone(), self.reconstruction.clone(), current.clone());
+            let wake = move || {
+                if active() {
+                    shown.devices_reconstruction_shown(generation, &link)
+                }
+            };
+            let copy = self.pictures.as_ref().map(crate::device_pictures::Pictures::capture_lookup).unwrap_or_else(|| Arc::new(|_, _| None));
+            crate::controller::device_reconstruct::host(ctl, self.data.join("link").join(self.id.to_string()).join("3d"),
+                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, copy, Arc::new(wake))
+        });
     }
 
     pub fn projects_turn(&self, engine: &Engine, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
@@ -352,11 +374,22 @@ impl AccountLink {
         }
     }
 
-    /// Tests: takes a device out of the link's roster at once (as the actor does when it learns a removal).
-    #[cfg(test)]
-    pub(crate) fn unroster_for_tests(&self) -> impl Fn(&DeviceId) + Send + 'static {
-        let roster = self.roster.clone();
-        move |d: &DeviceId| roster.ids.write_locked().retain(|x| x.as_bytes() != d.as_bytes())
+    /// Takes out of the link's roster, at once, every device no longer in the verified one (`Engine::on_roster`): its connections
+    /// close and nothing that came from it is published any more, while the actor's turn still has requests to make. It never
+    /// adds one: that is [`Self::turn`]'s.
+    pub fn narrower(&self) -> impl Fn(&BTreeSet<DeviceId>) + Send + 'static {
+        let (roster, running) = (self.roster.clone(), self.background());
+        move |now| {
+            let narrowed = {
+                let mut ids = roster.ids.write_locked();
+                let before = ids.len();
+                ids.retain(|d| now.iter().any(|n| n.as_bytes() == d.as_bytes()));
+                ids.len() != before
+            };
+            if let Some(running) = running.upgrade().filter(|_| narrowed) {
+                running.peers_changed();
+            }
+        }
     }
 
     #[cfg(test)]

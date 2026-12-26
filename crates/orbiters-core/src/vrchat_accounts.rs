@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VrcxVariant {
     Vrcx0,
+    /// A fork of VRCX-0 with a folder and a file of its own, and its times as whole seconds ([`readable_times`]).
+    Vrcx0Nanashi,
     Vrcx,
 }
 
@@ -21,6 +23,7 @@ impl VrcxVariant {
     pub fn name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "VRCX-0",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi",
             VrcxVariant::Vrcx => "VRCX",
         }
     }
@@ -28,6 +31,7 @@ impl VrcxVariant {
     pub fn exe_name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "vrcx-0.exe",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi.exe",
             VrcxVariant::Vrcx => "VRCX.exe",
         }
     }
@@ -35,6 +39,7 @@ impl VrcxVariant {
     pub fn db_file_name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "VRCX-0.sqlite3",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi.sqlite3",
             VrcxVariant::Vrcx => "VRCX.sqlite3",
         }
     }
@@ -42,6 +47,7 @@ impl VrcxVariant {
     pub fn database_app(self) -> crate::launcher::DatabaseApp {
         match self {
             VrcxVariant::Vrcx0 => crate::launcher::DatabaseApp::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => crate::launcher::DatabaseApp::Vrcx0Nanashi,
             VrcxVariant::Vrcx => crate::launcher::DatabaseApp::Vrcx,
         }
     }
@@ -49,7 +55,17 @@ impl VrcxVariant {
     pub fn source(self) -> Source {
         match self {
             VrcxVariant::Vrcx0 => Source::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => Source::Vrcx0Nanashi,
             VrcxVariant::Vrcx => Source::Vrcx,
+        }
+    }
+
+    /// The number of its rows in the account's history.
+    pub fn stored(self) -> crate::history_store::Source {
+        match self {
+            VrcxVariant::Vrcx0 => crate::history_store::Source::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => crate::history_store::Source::Vrcx0Nanashi,
+            VrcxVariant::Vrcx => crate::history_store::Source::Vrcx,
         }
     }
 }
@@ -69,6 +85,7 @@ impl VrcxInstallation {
     fn from_dir(variant: VrcxVariant, data_dir: PathBuf) -> Self {
         let (db_name, cfg_name) = match variant {
             VrcxVariant::Vrcx0 => ("VRCX-0.sqlite3", "VRCX-0.json"),
+            VrcxVariant::Vrcx0Nanashi => ("VRCX-0-Nanashi.sqlite3", "VRCX-0-Nanashi.json"),
             VrcxVariant::Vrcx => ("VRCX.sqlite3", "VRCX.json"),
         };
         Self {
@@ -91,6 +108,7 @@ impl VrcxInstallation {
 pub enum Source {
     Vrcx,
     Vrcx0,
+    Vrcx0Nanashi,
     Vrcnext,
     VrchatLog,
     #[cfg(target_os = "macos")]
@@ -102,6 +120,7 @@ impl Source {
         match self {
             Source::Vrcx => "VRCX",
             Source::Vrcx0 => "VRCX-0",
+            Source::Vrcx0Nanashi => "VRCX-0-Nanashi",
             Source::Vrcnext => "VRCNext",
             Source::VrchatLog => tr("VRChat's log"),
             #[cfg(target_os = "macos")]
@@ -147,8 +166,47 @@ impl Drop for ReadOnlyDb {
     }
 }
 
+/// Whether the VRCX-0-shaped database `conn` keeps its times as whole Unix seconds: VRCX-0-Nanashi's. Its migration changes all tables
+/// at once, so that one tells.
+pub(crate) fn in_seconds(conn: &Connection) -> bool {
+    conn.query_row("SELECT type FROM pragma_table_info('gamelog_location', 'main') WHERE name = 'created_at'", [], |r| r.get::<_, String>(0)).is_ok_and(|t| t.eq_ignore_ascii_case("INTEGER")) // i18n: not shown (SQL)
+}
+
+/// Such a database reads as VRCX-0's does: each of its tables with a time gets a view of the same name on this connection alone, with the times
+/// as VRCX-0's text. Nothing is written to the file, and `main.` before a name still means the table itself.
+pub(crate) fn readable_times(conn: &Connection) {
+    if !in_seconds(conn) {
+        return;
+    }
+    let made = || -> rusqlite::Result<()> {
+        let mut q = conn.prepare("SELECT m.name, c.name, c.name GLOB '*_at' AND upper(c.type) = 'INTEGER' FROM main.sqlite_schema m, pragma_table_info(m.name, 'main') c WHERE m.type = 'table' AND m.name NOT GLOB 'sqlite_*' ORDER BY m.name, c.cid")?; // i18n: not shown (SQL)
+        let mut tables: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+        for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
+            let (table, column, time) = row?;
+            match tables.last_mut().filter(|(t, _)| *t == table) {
+                Some((_, columns)) => columns.push((column, time)),
+                None => tables.push((table, vec![(column, time)])),
+            }
+        }
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        for (table, columns) in tables.iter().filter(|(_, c)| c.iter().any(|(_, time)| *time)) {
+            let list: Vec<String> = columns
+                .iter()
+                .map(|(c, time)| if *time { format!("strftime('%Y-%m-%dT%H:%M:%S.000Z', {c}, 'unixepoch') AS {c}", c = quoted(c)) } else { quoted(c) }) // i18n: not shown (SQL)
+                .collect();
+            conn.execute_batch(&format!("CREATE TEMP VIEW {t} AS SELECT {} FROM main.{t}", list.join(", "), t = quoted(table)))?; // i18n: not shown (SQL)
+        }
+        Ok(())
+    };
+    // Without them its times would be read as nothing: the tables' own names then say so.
+    if let Err(e) = made() {
+        crate::log_warn!("VRCX-0-Nanashi's times could not be read ({e})", e = e); // i18n: not shown (the log)
+    }
+}
+
 fn configure_readonly(conn: &Connection) {
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    readable_times(conn);
     let _ = conn.execute_batch("PRAGMA query_only = ON;"); // i18n: not shown (SQL)
 }
 
@@ -158,15 +216,16 @@ fn readable_schema(conn: &Connection) -> bool {
 }
 
 fn sqlite_uri(path: &Path, immutable: bool) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    let raw = path.to_string_lossy().replace('\\', "/").into_bytes();
+    // A backslash separates folders on Windows alone: elsewhere it is a sign of the name.
+    #[cfg(not(windows))]
+    let raw = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     let mut encoded = String::with_capacity(raw.len() + 32);
     encoded.push_str("file:");
-    for b in raw.bytes() {
+    for &b in raw.iter() {
         match b {
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            b' ' => encoded.push_str("%20"),
+            b'?' | b'#' | b'%' | b' ' | b'\\' | 0x80.. => encoded.push_str(&format!("%{b:02X}")),
             _ => encoded.push(b as char),
         }
     }
@@ -293,20 +352,53 @@ fn roaming() -> Option<PathBuf> {
 }
 
 /// Resolves VRCX-0's active data folder from its default directory (`<roaming>/VRCX-0`), honouring
-/// `VRCX-0.data-dir.json` (`{"dataDir": "..."}`) when present and pointing to an existing directory.
+/// `VRCX-0.data-dir.json` (`{"dataDir": "..."}`), whether the folder it names is there now or not: VRCX-0 and its fork do not start without it
+/// (`crates/platform/src/app_paths.rs`), and what lies in the usual folder is from before the move.
 fn resolve_vrcx0_dir(default_dir: PathBuf) -> PathBuf {
     let pointer = default_dir.join("VRCX-0.data-dir.json");
     if let Ok(text) = std::fs::read_to_string(&pointer) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(custom) = v.get("dataDir").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                let path = PathBuf::from(custom);
-                if path.is_dir() {
-                    return path;
-                }
+                return PathBuf::from(custom);
             }
         }
     }
     default_dir
+}
+
+/// The programs that keep VRCX's file, as Windows lists them and as their apps are called on a Mac.
+const OF_VRCX: [&str; 5] = ["VRCX", "VRCXF", "VRCX-Jirai", "BetterVRCX", "VRCX-Pro"]; // i18n: not shown (apps' names)
+
+/// What the program is called that VRCX's file on this computer is of: VRCX or one of its forks, several when several are installed. One file is
+/// one tool here, whichever of them wrote it.
+pub fn vrcx_called() -> String {
+    #[cfg(target_os = "macos")]
+    let names: Vec<String> = {
+        let folders = if crate::paths::others_folders_in_roots().is_some() { Vec::new() } else { vec![Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))] };
+        let apps = folders.into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+        apps.filter(|p| p.extension().is_some_and(|e| e == "app")).filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned())).collect()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let names: Vec<String> = crate::tool_origin::installed_programs().into_iter().map(|p| p.name).collect();
+    called_in(&names)
+}
+
+fn called_in(installed: &[String]) -> String {
+    // The name alone, or with its version behind.
+    let is = |name: &str, of: &str| name.get(..of.len()).is_some_and(|n| n.eq_ignore_ascii_case(of)) && matches!(name.as_bytes().get(of.len()), None | Some(b' '));
+    let there: Vec<&str> = OF_VRCX.into_iter().filter(|of| installed.iter().any(|n| is(n.trim(), of))).collect();
+    if there.is_empty() { OF_VRCX[0].into() } else { there.join(" / ") }
+}
+
+#[cfg(test)]
+#[test]
+fn vrcxs_file_is_called_by_the_program_installed() {
+    let of = |names: &[&str]| called_in(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(of(&[]), "VRCX");
+    assert_eq!(of(&["VRCX-0", "VRCX-0-Nanashi 2.1.0", "Steam", "VRCNext"]), "VRCX", "programs with files of their own");
+    assert_eq!(of(&["VRCXF 2026.11.14"]), "VRCXF");
+    assert_eq!(of(&["vrcx-jirai", "Déjà"]), "VRCX-Jirai");
+    assert_eq!(of(&["BetterVRCX", "VRCX"]), "VRCX / BetterVRCX");
 }
 
 /// Discovers installed VRCX variants (`VRCX-0`, `VRCX`, or both) under `roaming`.
@@ -315,6 +407,11 @@ pub fn discover_vrcx_in(roaming: &Path) -> Vec<VrcxInstallation> {
     let vrcx0 = VrcxInstallation::from_dir(VrcxVariant::Vrcx0, resolve_vrcx0_dir(roaming.join("VRCX-0")));
     if vrcx0.has_data() {
         found.push(vrcx0);
+    }
+    // Its own folder and file, but the pointer to a moved folder still has VRCX-0's name.
+    let nanashi = VrcxInstallation::from_dir(VrcxVariant::Vrcx0Nanashi, resolve_vrcx0_dir(roaming.join("VRCX-0-Nanashi")));
+    if nanashi.has_data() {
+        found.push(nanashi);
     }
     let vrcx = VrcxInstallation::from_dir(VrcxVariant::Vrcx, roaming.join("VRCX"));
     if vrcx.has_data() {
@@ -334,6 +431,10 @@ pub(crate) fn vrcx_db() -> Option<PathBuf> {
 
 pub(crate) fn vrcx0_db() -> Option<PathBuf> {
     roaming().map(|d| resolve_vrcx0_dir(d.join("VRCX-0")).join("VRCX-0.sqlite3"))
+}
+
+pub(crate) fn nanashi_db() -> Option<PathBuf> {
+    roaming().map(|d| resolve_vrcx0_dir(d.join("VRCX-0-Nanashi")).join("VRCX-0-Nanashi.sqlite3"))
 }
 
 pub(crate) fn vrcx_dbs() -> Vec<(VrcxVariant, PathBuf)> {
@@ -467,7 +568,7 @@ pub(crate) fn vrcx_account(db: &Connection) -> Option<String> {
     None
 }
 
-/// VRCX names its per-account tables after the account: `usr1339e525d75d…_friend_log_current`.
+/// VRCX names its per-account tables after the account: `usra1c3e5f72b4d…_friend_log_current`.
 pub(crate) fn vrcx_table_prefix(id: &str) -> String {
     id.replace(['_', '-'], "")
 }
@@ -647,6 +748,7 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
         dbs.sort_by_key(|(v, _)| match v {
             VrcxVariant::Vrcx => 0,
             VrcxVariant::Vrcx0 => 1,
+            VrcxVariant::Vrcx0Nanashi => 2,
         });
         for (_, path) in dbs {
             let Some(db) = open(&path) else { continue };
@@ -912,12 +1014,12 @@ mod tests {
 
     #[test]
     fn ids_and_hashes() {
-        assert!(is_user_id("usr_1339e525-d75d-4832-9104-98dd89287681"));
-        assert!(!is_user_id("usr_1339E525-D75D-4832-9104-98DD89287681"), "VRChat writes them lowercase");
-        assert!(!is_user_id("usr_1339e525"));
-        assert!(!is_user_id("grp_1339e525-d75d-4832-9104-98dd89287681"));
-        assert_eq!(vrcx_table_prefix("usr_1339e525-d75d-4832-9104-98dd89287681"), "usr1339e525d75d4832910498dd89287681");
-        let h = friend_hash("usr_1339e525-d75d-4832-9104-98dd89287681");
+        assert!(is_user_id("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"));
+        assert!(!is_user_id("usr_A1C3E5F7-2B4D-4F6A-8C0E-1A2B3C4D5E6F"), "VRChat writes them lowercase");
+        assert!(!is_user_id("usr_a1c3e5f7"));
+        assert!(!is_user_id("grp_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"));
+        assert_eq!(vrcx_table_prefix("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"), "usra1c3e5f72b4d4f6a8c0e1a2b3c4d5e6f");
+        let h = friend_hash("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f");
         assert_eq!(h.len(), 64);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
@@ -1116,6 +1218,45 @@ mod tests {
         assert_eq!(found[0].variant, VrcxVariant::Vrcx0);
         assert_eq!(found[0].db_path, custom.join("VRCX-0.sqlite3"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Both programs refuse to start while the folder they were moved to is not there (`crates/platform/src/app_paths.rs`
+    /// `resolve_app_data_dir_from_args`): what lies in the usual one is from before the move.
+    #[test]
+    fn a_moved_folder_that_is_not_there_is_not_the_usual_one() {
+        let root = std::env::temp_dir().join(format!("orbiters-moved-vrcx0-{}", uuid::Uuid::new_v4()));
+        for name in ["VRCX-0", "VRCX-0-Nanashi"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{name}.sqlite3")), b"old").unwrap();
+            assert_eq!(discover_vrcx_in(&root).len(), 1);
+            let pointer = folder.join("VRCX-0.data-dir.json");
+            std::fs::write(&pointer, serde_json::json!({ "dataDir": root.join("on a drive") }).to_string()).unwrap();
+            assert_eq!(discover_vrcx_in(&root), [], "{name}");
+            // One that cannot be read is as none, to the programs too.
+            std::fs::write(&pointer, "{").unwrap();
+            assert_eq!(discover_vrcx_in(&root)[0].data_dir, folder, "{name}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A name may hold any sign the system allows: the address SQLite gets is of that very file.
+    #[test]
+    fn the_address_of_a_file_is_of_that_file() {
+        let root = std::env::temp_dir().join(format!("orbiters-uri-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let names: &[&str] = if cfg!(windows) { &["a b", "a#b", "a%41", "é", "a&b=c"] } else { &["a b", "a#b", "a%41", "é", "a&b=c", "a?mode=rwc", "a\\b", "a/b"] };
+        for name in names {
+            let db = Connection::open(root.join(name)).unwrap();
+            db.execute_batch("CREATE TABLE t (name TEXT)").unwrap();
+            db.execute("INSERT INTO t VALUES (?1)", [name]).unwrap();
+        }
+        for name in names {
+            let db = Connection::open_with_flags(sqlite_uri(&root.join(name), true), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI).unwrap();
+            assert_eq!(db.query_row("SELECT name FROM t", [], |r| r.get::<_, String>(0)).unwrap(), *name);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

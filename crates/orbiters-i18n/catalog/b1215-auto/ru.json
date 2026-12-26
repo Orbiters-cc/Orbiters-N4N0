@@ -107,5 +107,6 @@
   "Boop…": "Бупнуть…",
   "Read your automations": "Прочитать твою автоматику",
   "Stop automation {n}": "Остановить правило {n}",
-  "For {n} minutes": "На {n} мин"
+  "For {n} minutes": "На {n} мин",
+  "Your status text did not say it": "В твоём тексте статуса этого не было"
 }

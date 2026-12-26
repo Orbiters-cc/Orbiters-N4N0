@@ -640,7 +640,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             if looking {
                 ring = Some(if warn { theme::WARN } else { QR_TINT });
             }
-            let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
+            let label = if facts.camera.qr_takes_a_picture() { tr("Take a picture") } else if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             (QR_TINT, if warn { icons::WARNING } else { icons::QR_CODE }, label.into())
         }
         Orb::Links => {

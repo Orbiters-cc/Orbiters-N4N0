@@ -28,6 +28,12 @@ pub struct Controls {
     pub dashboard: AtomicBool,
     /// Device poses: the headset, the left and the right controller.
     pub poses: Mutex<[Matrix34; 3]>,
+    /// How fast each goes, metres a second: asked for a pose ahead of now, the stand-in foresees it by that, as SteamVR does. At rest unless set.
+    pub speeds: Mutex<[[f32; 3]; 3]>,
+    /// How many frames a second the game that has the scene shows; 0: SteamVR has no record of any.
+    pub game_hz: AtomicU32,
+    /// The controllers' own poses answer the pose actions (their lasers), by the hand in the action's name; off: no such action is active.
+    pub lasers: AtomicBool,
     /// Actions held down, by the name the overlay asked their handle for (`/actions/orbit/in/menu_left`...).
     pressed: Mutex<HashMap<String, Instant>>,
     /// Overlays shown now, and every show, hide and new picture with its time: the overlay's answers, timed.
@@ -36,6 +42,8 @@ pub struct Controls {
     shown: Mutex<std::collections::HashSet<u64>>,
     /// Overlay keys by handle.
     pub keys: Mutex<HashMap<u64, String>>,
+    /// Where each overlay was last placed: in the room, or on that device.
+    places: Mutex<HashMap<u64, (Option<u32>, Matrix34)>>,
     names: Mutex<Vec<String>>,
     /// Reads of each action by handle (digital and analog), for the bench's breakdown.
     reads: Mutex<HashMap<u64, u64>>,
@@ -87,6 +95,16 @@ impl Controls {
         self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(at, _, _)| *at >= from && *at < to).count()
     }
 
+    /// The poses `seconds` from now.
+    fn ahead(&self, seconds: f32) -> [Matrix34; 3] {
+        let mut at = *self.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let speeds = *self.speeds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (at, speed) in at.iter_mut().zip(speeds) {
+            (0..3).for_each(|i| at.m[i][3] += speed[i] * seconds);
+        }
+        at
+    }
+
     fn read(&self, handle: u64) {
         *self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(handle).or_default() += 1;
     }
@@ -94,6 +112,14 @@ impl Controls {
     /// The first answer of `kind` after `since` (to any overlay), with when it came.
     pub fn first_after(&self, since: Instant, kind: Answer) -> Option<(Instant, u64)> {
         self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(at, k, _)| *at >= since && *k == kind).map(|(at, _, h)| (*at, *h))
+    }
+
+    /// Every overlay there is: its key, whether it shows, and where it was last placed (in the room, or on that device).
+    pub fn overlays(&self) -> Vec<(String, bool, Option<(Option<u32>, Matrix34)>)> {
+        let keys = self.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let shown = self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let places = self.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        keys.into_iter().map(|(h, key)| (key, shown.contains(&h), places.get(&h).copied())).collect()
     }
 
     fn note(&self, kind: Answer, handle: u64) {
@@ -133,10 +159,14 @@ pub fn controls() -> &'static Controls {
             dashboard: AtomicBool::new(false),
             // Standing, the hands down at the sides, palms in: nothing of ours in view.
             poses: Mutex::new([at(0.0, 1.7, 0.0), at(-0.25, 0.9, -0.1), at(0.25, 0.9, -0.1)]),
+            speeds: Mutex::new([[0.0; 3]; 3]),
+            game_hz: AtomicU32::new(0),
+            lasers: AtomicBool::new(false),
             pressed: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             shown: Mutex::new(Default::default()),
             keys: Mutex::new(HashMap::new()),
+            places: Mutex::new(HashMap::new()),
             names: Mutex::new(Vec::new()),
             reads: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(0x1000),
@@ -199,10 +229,11 @@ fn tables() -> &'static Tables {
         let mut overlay = blank();
         overlay[0] = find_overlay as *const () as usize;
         overlay[1] = create_overlay as *const () as usize;
+        overlay[3] = destroy_overlay as *const () as usize;
         overlay[16] = set_alpha as *const () as usize;
         overlay[47] = wait_frame_sync as *const () as usize;
         overlay[33] = placed as *const () as usize;
-        overlay[35] = placed as *const () as usize;
+        overlay[35] = placed_on as *const () as usize;
         overlay[43] = show as *const () as usize;
         overlay[44] = hide as *const () as usize;
         overlay[45] = is_visible as *const () as usize;
@@ -218,6 +249,7 @@ fn tables() -> &'static Tables {
         input[6] = analog as *const () as usize;
         input[7] = pose_action as *const () as usize;
         let mut compositor = blank();
+        compositor[11] = frame_timings as *const () as usize;
         compositor[24] = scene_focus as *const () as usize;
         compositor[35] = no_mirror as *const () as usize;
         let mut settings = blank();
@@ -258,8 +290,8 @@ unsafe extern "system" fn since_vsync(seconds: *mut f32, frame: *mut u64) -> boo
     true
 }
 
-unsafe extern "system" fn poses(_: i32, _: f32, out: *mut Pose, count: u32) {
-    let at = *controls().poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+unsafe extern "system" fn poses(_: i32, seconds: f32, out: *mut Pose, count: u32) {
+    let at = controls().ahead(seconds);
     // SAFETY: `count` poses, from `Client::poses`.
     let out = unsafe { std::slice::from_raw_parts_mut(out, (count as usize).min(MAX_DEVICES)) };
     for (i, pose) in out.iter_mut().enumerate() {
@@ -357,8 +389,28 @@ unsafe extern "system" fn wait_frame_sync(_: u32) -> i32 {
     0
 }
 
-unsafe extern "system" fn placed(handle: u64) -> i32 {
-    controls().note(Answer::Placed, handle);
+unsafe extern "system" fn placed(handle: u64, _: i32, at: *const Matrix34) -> i32 {
+    // SAFETY: a valid matrix, from `Overlay::set_transform_absolute`.
+    put(handle, None, unsafe { *at })
+}
+
+unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix34) -> i32 {
+    // SAFETY: a valid matrix, from `Overlay::set_transform_device_relative`.
+    put(handle, Some(device), unsafe { *at })
+}
+
+fn put(handle: u64, on: Option<u32>, at: Matrix34) -> i32 {
+    let c = controls();
+    c.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(handle, (on, at));
+    c.note(Answer::Placed, handle);
+    0
+}
+
+unsafe extern "system" fn destroy_overlay(handle: u64) -> i32 {
+    let c = controls();
+    c.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
+    c.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
+    c.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
     0
 }
 
@@ -413,10 +465,33 @@ unsafe extern "system" fn analog(action: u64, data: *mut AnalogData, _: u32, _: 
     0
 }
 
-unsafe extern "system" fn pose_action(_: u64, _: i32, _: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
+unsafe extern "system" fn pose_action(action: u64, _: i32, seconds: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
+    let c = controls();
+    let mut answer = PoseData::default();
+    let hand = c.lasers.load(Ordering::Relaxed).then(|| c.name_of(action)).flatten().and_then(|n| if n.ends_with("left") { Some(1) } else if n.ends_with("right") { Some(2) } else { None });
+    if let Some(hand) = hand {
+        answer.active = true;
+        answer.pose.device_to_absolute = c.ahead(seconds)[hand];
+        (answer.pose.pose_is_valid, answer.pose.device_is_connected) = (true, true);
+    }
     // SAFETY: a valid out-parameter, from `Input::pose`.
-    unsafe { *data = PoseData::default() };
+    unsafe { *data = answer };
     0
+}
+
+unsafe extern "system" fn frame_timings(out: *mut crate::compositor::FrameTiming, count: u32) -> u32 {
+    let c = controls();
+    let hz = f64::from(c.game_hz.load(Ordering::Relaxed));
+    let newest = (c.started.elapsed().as_secs_f64() * hz) as u32;
+    let n = count.min(newest);
+    for i in 0..n {
+        let index = newest - n + 1 + i;
+        // SAFETY: `count` entries, from `Compositor::frame_timings`.
+        let timing = unsafe { &mut *out.add(i as usize) };
+        timing.frame_index = index;
+        timing.system_time_s = f64::from(index) / hz;
+    }
+    n
 }
 
 unsafe extern "system" fn scene_focus() -> u32 {

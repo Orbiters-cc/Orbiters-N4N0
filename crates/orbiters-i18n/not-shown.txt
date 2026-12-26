@@ -211,6 +211,9 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# Making 3D views on another of the member's computers (batch 1236): names of graphics cards and errors for the log; the window
+# says its own words (crates/orbiters-desktop/src/made_on.rs).
+crates/orbiters-device-reconstruct
 # The Unity projects page's tests of what waits for what (batch 1236): made-up projects.
 crates/orbiters-desktop/src/pages/projects/waiting_tests.rs
 # The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
@@ -218,3 +221,17 @@ crates/orbiters-desktop/src/closing_look/preview.rs
 crates/orbiters-desktop/src/closing_look/render.rs
 # The setup's start trace (batch 1236): stages written to a file for whoever measures it.
 crates/orbiters-setup/src/trace.rs
+crates/orbiters-smooth/src/jump_tests.rs
+# The Automation page's flows (batch 1237): tests, on made-up friends.
+crates/orbiters-n4n0-core/src/flows_tests.rs
+crates/orbiters-n4n0-core/src/flows/also_tests.rs
+crates/orbiters-desktop/src/controller/flows_also_tests.rs
+crates/orbiters-desktop/src/controller/flows_tests.rs
+crates/orbiters-desktop/src/controller/flows_moves_tests.rs
+crates/orbiters-desktop/src/controller/chatgpt_tests.rs
+crates/orbiters-n4n0-core/src/flows/asked_tests.rs
+crates/orbiters-n4n0-core/src/flows/moves_tests.rs
+crates/orbiters-n4n0-core/src/flows/vrcnext/tests.rs
+crates/orbiters-n4n0-core/src/routes/tests.rs
+crates/orbiters-desktop/src/pages/automation/tests.rs
+crates/orbiters-desktop/src/pages/automation/window_tests.rs

@@ -488,42 +488,42 @@ impl User {
 pub struct Avatar {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub thumbnail_image_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_url: String,
     /// The account that uploaded it (`usr_…`); empty when the answer did not say.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub author_id: String,
     /// `public` or `private`; empty when the answer did not say (Orbiters' fallback says nothing of it).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub release_status: String,
     /// Who uploaded it, its description (the Public Avatars gallery shows them).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub author_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// Its builds: each one's platform (`standalonewindows`, `android`, `ios`) and, where VRChat says it, its rank.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub unity_packages: Vec<UnityPackage>,
     /// Its rank on each platform, as VRChat's newer answers give it (`{"standalonewindows": "Good"}`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub performance: std::collections::BTreeMap<String, serde_json::Value>,
     /// The rest of VRChat's record (community spec `Avatar`), for Public Avatars' details: when it was made and last
     /// uploaded, its upload count, its tags and styles, its credits, whether VRChat features it, its marketplace listing.
-    #[serde(default, rename = "created_at")]
+    #[serde(default, rename = "created_at", deserialize_with = "null_as_default")]
     pub created_at: String,
-    #[serde(default, rename = "updated_at")]
+    #[serde(default, rename = "updated_at", deserialize_with = "null_as_default")]
     pub updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub version: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub styles: AvatarStyles,
     #[serde(default, deserialize_with = "null_as_default")]
     pub acknowledgements: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub featured: bool,
     #[serde(default, deserialize_with = "null_as_default")]
     pub product_id: String,
@@ -545,6 +545,17 @@ pub struct AvatarStyles {
     pub supplementary: Vec<String>,
 }
 /// A JSON `null` read as the type's default.
+/// VRChat's answer about a `what` could not be read: where, never what it said (production 12-25: "project picture …
+/// invalid response, code 0" left no way to tell a cut download from an unexpected field).
+fn unreadable(what: &'static str, bytes: usize, e: &serde_json::Error) -> Error {
+    let kind = match e.classify() {
+        serde_json::error::Category::Data => "an unexpected value", // i18n: not shown (the log)
+        serde_json::error::Category::Eof => "an early end", // i18n: not shown (the log)
+        _ => "no JSON", // i18n: not shown (the log)
+    };
+    crate::log_info!("VRChat: the answer about a {what} has {kind} at byte {at} of {bytes}", what = crate::app_log::Word(what), kind = crate::app_log::Word(kind), at = e.column(), bytes = bytes); // i18n: not shown (the log)
+    Error::InvalidResponse
+}
 fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
@@ -552,12 +563,15 @@ fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'d
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UnityPackage {
+    #[serde(deserialize_with = "null_as_default")]
     pub platform: String,
     pub performance_rating: Option<String>,
     /// Its file (`…/file/file_…/<version>/file`), only on `/avatars/{id}`; its version, Unity's version, its variant
     /// (`standard`, `impostor`, `security`), the impostor maker's version when it has one, when it was uploaded.
     pub asset_url: Option<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub asset_version: u64,
+    #[serde(deserialize_with = "null_as_default")]
     pub unity_version: String,
     pub variant: Option<String>,
     pub impostorizer_version: Option<String>,
@@ -602,19 +616,28 @@ impl Avatar {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct World {
+    #[serde(deserialize_with = "null_as_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub thumbnail_image_url: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub image_url: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub author_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub author_name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub description: String,
     pub capacity: Option<u32>,
     pub recommended_capacity: Option<u32>,
+    #[serde(deserialize_with = "null_as_default")]
     pub tags: Vec<String>,
     pub visits: Option<u64>,
     pub favorites: Option<u64>,
     /// Live enumeration uses a fresh world response, never the day-long metadata cache.
+    #[serde(deserialize_with = "null_as_default")]
     pub instances: Vec<(String, u32, serde_json::Value)>,
 }
 
@@ -690,7 +713,7 @@ fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Res
         || capacity.is_some_and(|c| occupants >= c);
     // Closed only when VRChat says it closed (`closedAt` past, `hardClose`). `active: false` is not that: an instance
     // nobody has entered yet says it, every new one included (measured 2026-11-15: POST /instances and the GET after it
-    // answer `"active": false, "closedAt": null, "hardClose": null` for a Friends+ instance of Popcorn Palace), and
+    // answer `"active": false, "closedAt": null, "hardClose": null` for a Friends+ instance of Popcorn Cinema), and
     // VRChat opens it when someone arrives. Read as closed, it made every new instance unjoinable (L-invite-error).
     let closed = v["hardClose"].as_bool() == Some(true) || v["closedAt"].as_str().is_some_and(|s|
         time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
@@ -1236,7 +1259,11 @@ impl Http {
             // What VRChat said is in the status and the headers already: its pause is kept whatever came of the body.
             Err(_) if status == 429 => Vec::new(),
             Err(ureq::Error::Timeout(_)) if asker_s => return Err(Error::DeadlineExceeded),
-            Err(_) => return Err(Error::InvalidResponse),
+            Err(e) => {
+                let why = if matches!(e, ureq::Error::BodyExceedsLimit(_)) { "too large" } else { "cut" }; // i18n: not shown (the log)
+                crate::log_info!("VRChat: the body of an answer was {why} (status {status})", why = crate::app_log::Word(why), status = status); // i18n: not shown (the log)
+                return Err(Error::InvalidResponse);
+            }
         };
         Ok(Response { status, cookies, retry_after, location, body })
     }
@@ -1633,6 +1660,9 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .tls_config(crate::http_tls())
             .middleware(crate::origin::guard)
+            .middleware(crate::origin::to_the_stand_in)
+            .input_buffer_size(crate::HTTP_READS)
+            .output_buffer_size(crate::HTTP_WRITES)
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -2505,7 +2535,7 @@ impl Client {
         Ok(v.get("currentAvatar").and_then(|a| a.as_str()).unwrap_or_default().to_string())
     }
     fn keep_avatar(&mut self, id: &str, body: &[u8]) -> Result<Avatar> {
-        let a: Avatar = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+        let a: Avatar = serde_json::from_slice(body).map_err(|e| unreadable("avatar", body.len(), &e))?;
         let mut caches = self.caches.locked();
         if caches.version == self.version && self.allowed.allowed() {
             if caches.avatars.len() >= 512 {
@@ -3249,6 +3279,14 @@ fn image_url_allowed(url: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     #[test]
+    fn an_avatar_or_a_world_with_nulls_is_still_read() {
+        let a: super::Avatar = serde_json::from_str(r#"{"id":"avtr_a","name":"A","thumbnailImageUrl":null,"imageUrl":"https://api.vrchat.cloud/x","authorId":null,"releaseStatus":null,"authorName":null,"description":null,"unityPackages":[{"platform":"android","assetVersion":null,"unityVersion":null}],"performance":null,"created_at":null,"updated_at":null,"version":null,"tags":null,"styles":null,"featured":null}"#).unwrap();
+        assert_eq!((a.thumbnail_image_url.as_str(), a.image_url.as_str(), a.unity_packages.len()), ("", "https://api.vrchat.cloud/x", 1));
+        let w: super::World = serde_json::from_str(r#"{"id":"wrld_a","name":"W","thumbnailImageUrl":null,"description":null,"tags":null,"instances":null}"#).unwrap();
+        assert_eq!((w.name.as_str(), w.thumbnail_image_url.as_str()), ("W", ""));
+    }
+
+    #[test]
     fn vrchats_other_rows_and_the_accounts_playlists_are_asked_as_its_client_asks_them() {
         use crate::maps::{Row, WorldList};
         assert_eq!(world_list_path(&WorldList::Row(Row::Games), 0), "/worlds?tag=author_tag_game&sort=heat&order=descending&releaseStatus=public&n=25&offset=0");
@@ -3261,7 +3299,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_strict_private_instance_of_its_owner_counts() {
-        let me = "usr_1339e525-d75d-4832-9104-98dd89287681";
+        let me = "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f";
         assert!(private_instance_of(&format!("11027~private({me})~region(eu)"), me));
         assert!(private_instance_of(&format!("11027~private({me})~region(eu)~nonce(ab-cd)"), me));
         for other in [
@@ -3411,16 +3449,16 @@ pub(crate) mod tests {
             assert!(calls[1].url.ends_with(&format!("/invite/myself/to/wrld_test:{}",path_segment(&id))));
         }
     }
-    /// VRChat's real answer to POST /instances (a Friends+ instance of Popcorn Palace in Europe, 2026-11-15, the fields
+    /// The shape of VRChat's answer to POST /instances (a Friends+ instance in Europe, 2026-11-15; ids and names made up, the fields
     /// the client reads): a new instance says `active: false` and carries no `closedAt`. It must come out joinable, or the
     /// invite or trip to it is refused as "no longer on the list" (Enzo's L-invite-error).
     #[test]
     fn a_new_instance_as_vrchat_answers_its_making_is_joinable() {
-        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-        let id = "46657~hidden(usr_test)~region(eu)";
+        let world = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+        let id = "40001~hidden(usr_test)~region(eu)";
         let answer = serde_json::json!({"accessType":"friendsPlus","active":false,"canRequestInvite":false,"capacity":80,
-            "full":false,"hidden":"usr_test","instanceId":id,"location":format!("{world}:{id}"),"n_users":0,"name":"46657",
-            "nonce":"d5ec8417-3b1d-4af7-a840-c59518f97e6c","ownerId":"usr_test","permanent":true,"queueEnabled":false,
+            "full":false,"hidden":"usr_test","instanceId":id,"location":format!("{world}:{id}"),"n_users":0,"name":"40001",
+            "nonce":"0f1e2d3c-4b5a-4697-8879-6a5b4c3d2e1f","ownerId":"usr_test","permanent":true,"queueEnabled":false,
             "recommendedCapacity":40,"region":"eu","type":"hidden","userCount":0,"users":[],"worldId":world});
         let (mut c, _) = mock(vec![json(answer)]);
         let made = c.create_instance(world, CreateAccess::FriendsPlus, InstanceRegion::Eu).unwrap();
@@ -3431,12 +3469,12 @@ pub(crate) mod tests {
     /// (`GET /instances/{world}:{instance}/shortName`): `shortName`, else `secureName`; nothing outside VRChat's own shape.
     #[test]
     fn an_instance_s_short_name_is_read_for_its_link() {
-        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-        let id = "52503~hidden(usr_test)~region(eu)";
+        let world = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+        let id = "40002~hidden(usr_test)~region(eu)";
         for (answer, expected) in [
-            (serde_json::json!({"secureName":"7eavhhng","shortName":"02u7yz8j"}), Some("02u7yz8j")),
-            (serde_json::json!({"secureName":"7eavhhng","shortName":null}), Some("7eavhhng")),
-            (serde_json::json!({"secureName":"7eav&id=wrld_x","shortName":"a b"}), None),
+            (serde_json::json!({"secureName":"a1b2c3d4","shortName":"e5f6g7h8"}), Some("e5f6g7h8")),
+            (serde_json::json!({"secureName":"a1b2c3d4","shortName":null}), Some("a1b2c3d4")),
+            (serde_json::json!({"secureName":"a1b2&id=wrld_x","shortName":"a b"}), None),
             (serde_json::json!({}), None),
         ] {
             let (mut c, seen) = mock(vec![json(answer)]);
@@ -4284,7 +4322,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn instances_are_asked_for_as_vrchat_writes_them() {
-        let instance = "25332~hidden(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~region(eu)~nonce(9f0e1d2c-3b4a-5968-7766-554433221100)";
+        let instance = "25332~hidden(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~region(eu)~nonce(9f0e1d2c-3b4a-5968-7766-554433221100)";
         let (mut c, seen) = mock(vec![response(404, r#"{"error":{"message":"Instance not found․","status_code":404}}"#, &[])]);
         // A closed instance VRChat no longer knows is not open any more, rather than an error.
         assert_eq!(c.instance_alive("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b", instance), Ok(Some(false)));

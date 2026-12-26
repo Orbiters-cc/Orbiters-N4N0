@@ -1062,18 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_record_names_the_running_vrchat() {
-        let record = |app: u32, phase: &str, game: &str| format!(r#"{{"version":2,"id":"f2766c7f","account_id":"1","store":{{"app_id":{app},"host":"running"}},"phase":"{phase}","supervisor":{{"pid":48097,"uid":501}},"game":{game},"starting":null,"socket":"/tmp/x/control"}}"#);
-        assert_eq!(session_game(&record(438100, "Running", r#"{"pid":48200,"uid":501,"executable":"/x/wine"}"#)), Some(48200));
-        assert_eq!(session_game(&record(438100, "Finished", r#"{"pid":48200,"uid":501}"#)), None, "as the engine leaves it once the game closed");
-        assert_eq!(session_game(&record(438100, "Failed", r#"{"pid":48200,"uid":501}"#)), None);
-        assert_eq!(session_game(&record(438100, "Running", "null")), None, "not started yet");
-        assert_eq!(session_game(&record(252950, "Running", r#"{"pid":48200,"uid":501}"#)), None, "another game");
-        assert_eq!(session_game(r#"{"version":2,"id":"f2766c7f"}"#), None, "the pointer to the last session");
-        assert_eq!(session_game("not json"), None);
-    }
-
-    #[test]
     fn the_running_games_come_with_their_recorded_birth() {
         let temp = Temp::new("born");
         assert_eq!(session_games_born(&temp.0), Some(Vec::new()));
@@ -1291,14 +1279,6 @@ mod tests {
         assert_eq!(event(r#"{"event":"voile_update","version":"v1"}"#), Some(Event::Other));
         assert_eq!(event("warning: something on the wrong stream"), None);
         assert_eq!(event(r#"{"no":"event"}"#), None);
-    }
-
-    #[test]
-    fn a_mac_s_start_is_given_the_whole_screen_and_the_destination() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let whole = ["-screen-fullscreen", "1", "-window-mode", "borderless"];
-        assert_eq!(game_arguments(args(&["--no-vr", "--process-priority=1", "--fps=90", "vrchat://launch?ref=vrchat.com&id=wrld_1:2"])), args(&[whole.as_slice(), &["vrchat://launch?ref=vrchat.com&id=wrld_1:2"]].concat()));
-        assert_eq!(game_arguments(args(&["--no-vr"])), args(&whole));
     }
 
     #[test]

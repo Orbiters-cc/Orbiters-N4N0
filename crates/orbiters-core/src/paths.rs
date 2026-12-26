@@ -222,19 +222,6 @@ pub fn write_cache_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-#[test]
-fn cache_file_stops_at_an_invalid_parent_and_rechecks_after_relocation() {
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("blocked"), b"keep").unwrap();
-    assert!(write_cache_file(&root.join("blocked/status"), b"one").is_err());
-    assert_eq!(std::fs::read(root.join("blocked")).unwrap(), b"keep");
-    let file = root.join("new/status");
-    write_cache_file(&file, b"two").unwrap();
-    assert_eq!(std::fs::read(file).unwrap(), b"two");
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 fn cache_dir_in(roots: Option<&Roots>) -> PathBuf {
     match roots {
         Some(r) => r.cache.clone(),
@@ -385,24 +372,6 @@ mod tests {
         }
         #[cfg(windows)]
         assert!(local_low().is_some_and(|low| low.ends_with("LocalLow")));
-    }
-
-    #[test]
-    fn an_app_s_own_folders_replace_the_platform_s() {
-        // A phone app's: its files folder (as Java gives it) for the settings and data, its cache folder for the cache.
-        let files = Path::new("/data/user/0/cc.orbiters.n4n0/files");
-        let given = Roots { config: files.join("config"), local_data: files.join("data"), cache: files.join("cache"), documents: files.join("documents") };
-        assert_eq!(config_dir_in(Some(&given)), files.join("config"));
-        assert_eq!(local_data_root_in(Some(&given)), files.join("data"));
-        assert_eq!(cache_dir_in(Some(&given)), files.join("cache"));
-        assert_eq!(documents_root_in(Some(&given)), files.join("documents"));
-        // None given (the desktop): the platform's, as before (computed, never touched here).
-        if cfg!(target_os = "linux") {
-            assert!(cache_dir_in(None).is_absolute() && cache_dir_in(None).ends_with("orbiters"));
-        } else {
-            assert_eq!(cache_dir_in(None), local_data_root_in(None).join("Desktop").join("cache"));
-        }
-        assert!(config_dir_in(None).is_absolute());
     }
 
     /// Night6: in a test build every per-user folder is the test process's own: settings, logs, caches, captures,

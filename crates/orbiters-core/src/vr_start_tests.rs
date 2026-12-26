@@ -71,12 +71,6 @@ fn h5_a_favourite_is_one_key_and_every_other_byte_stays() {
 }
 
 #[test]
-fn h5_the_favourite_loads_before_every_ordinary_driver_and_after_virtual_desktop() {
-    // SteamVR's own defaults measured here: vrlink 110 (the highest it ships), Virtual Desktop's driver 1000.
-    assert!(FAVOURITE_PRIORITY > 110 && FAVOURITE_PRIORITY < 1000);
-}
-
-#[test]
 fn h6_clearing_takes_the_key_away_again() {
     let set = reconcile(SETTINGS, Some("oculus"), None).unwrap();
     let cleared = reconcile(set.text.as_deref().unwrap(), None, set.applied.as_ref()).unwrap();

@@ -874,17 +874,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(aside).unwrap(), text);
         std::fs::remove_dir_all(dir).ok();
     }
-
-    /// `cargo test -p orbiters-core reads_this_computers_videos -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn reads_this_computers_videos() {
-        let mut h = History::default();
-        let t = std::time::Instant::now();
-        while h.read_logs(&crate::paths::vrchat_log_dir().expect("VRChat's log folder")) {}
-        println!("{} videos from the logs in {:?}", h.videos.len(), t.elapsed());
-        for v in h.videos.iter().take(40) {
-            println!("  {} ×{} {:?} {}", v.last, v.plays, v.world, v.url);
-        }
-    }
 }

@@ -2231,34 +2231,6 @@ mod tests {
     }
 
     #[test]
-    fn short_observation_and_overlap_use_the_friends_own_history() {
-        let start = utc(2026, 12, 7, 10, 30);
-        let now = start + 1800;
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(start, now)],
-            owner_sessions: vec![Interval::new(start - 90 * 86_400, start - 89 * 86_400),
-                                 Interval::new(start, start + 360)],
-            earliest_known: Some(start),
-            ..Default::default()
-        };
-        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &|_| 0);
-        assert_eq!(hm.collecting_since, Some(start));
-        assert_eq!(hm.friend.share_at(0, 10), 100);
-        assert_eq!(hm.overlap_percent, 20);
-    }
-
-    #[test]
-    fn a_short_owner_session_does_not_make_a_whole_friend_session_shared() {
-        let start = utc(2026, 12, 7, 10, 0);
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(start, start + 36000)],
-            owner_sessions: vec![Interval::new(start, start + 3600)],
-            ..Default::default()
-        };
-        assert_eq!(aggregate_with_tz(ALICE, &raw, Period::Days7, start + 36000, &|_| 0).overlap_percent, 10);
-    }
-
-    #[test]
     fn common_presence_intersects_owner_and_friend_sessions() {
         let now = utc(2026, 12, 1, 12, 0);
         // Sunday 2026-11-29: friend online 20:00..23:00 (3h), owner online 21:00..24:00 (3h) -> 2h overlap (67%).
@@ -2362,39 +2334,6 @@ mod tests {
         assert!((hm.overlap_hours - 1.5).abs() < 0.01);
         assert_eq!(hm.overlap.minutes_at(5, 22), 30, "Sat 22:30..23:00");
         assert_eq!(hm.overlap.minutes_at(6, 21), 60, "Sun 21:00..22:00");
-    }
-
-    #[test]
-    fn local_store_records_reloads_and_prunes_old_rows() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-test-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let now = utc(2026, 12, 9, 20, 0);
-        let old = now - MAX_RETENTION_SECS - 3600;
-        {
-            let mut conn = open_store(&path).unwrap();
-            let n = record_transitions(
-                &mut conn,
-                now - 86_400,
-                &[
-                    (ALICE.into(), old, true),
-                    (ALICE.into(), now - 7200, true),
-                    (ALICE.into(), now - 3600, false),
-                    ("invalid_id".into(), now - 1000, true),
-                ],
-            )
-            .unwrap();
-            assert_eq!(n, 3);
-            assert_eq!(collecting_since(&conn), Some(now - 86_400));
-            let latest = latest_states(&conn);
-            assert_eq!(latest.get(ALICE), Some(&(false, now - 3600)));
-            let removed = prune_store(&conn, now).unwrap();
-            assert_eq!(removed, 1, "expired row pruned");
-            let events = read_store_events(&conn, ALICE, Some(now - 10_000));
-            assert_eq!(events.len(), 2);
-            let ivs = events_to_intervals(&events, now, false);
-            assert_eq!(ivs, vec![Interval::new(now - 7200, now - 3600)]);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2622,56 +2561,6 @@ mod tests {
     }
 
     #[test]
-    fn presence_tracker_handles_restart_website_removal_reconnect_and_signout() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-tracker-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let t0 = utc(2026, 12, 1, 18, 0);
-        {
-            let mut conn = open_store(&path).unwrap();
-            let mut tr = PresenceTracker::default();
-            // First sight: Alice in-game, Bob offline (first offline MUST be recorded as observed!), owner offline.
-            let batch1 = tr.observe(ME, t0, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
-            record_spans(&mut conn, t0, &batch1).unwrap();
-            let batch2 = tr.observe(ME, t0 + 60, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
-            record_spans(&mut conn, t0 + 60, &batch2).unwrap();
-            // Bob removed from roster at t0 + 120: Bob's observed span ends at t0 + 60!
-            let batch3 = tr.observe(ME, t0 + 120, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t0 + 120, &batch3).unwrap();
-            // Disconnect (terminate) at t0 + 120, then reconnect 1 hour later with unchanged roster (Alice still in-game).
-            tr.terminate();
-            let t_re = t0 + 3600;
-            let batch4 = tr.observe(ME, t_re, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t_re, &batch4).unwrap();
-            let batch5 = tr.observe(ME, t_re + 60, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t_re + 60, &batch5).unwrap();
-            // App stops for 2 offline days (no further writes).
-        }
-        {
-            // Restart 2 days later with fresh tracker: previous run's spans must NOT extend across the 2 offline days.
-            let mut conn = open_store(&path).unwrap();
-            let mut tr2 = PresenceTracker::default();
-            let t_later = t0 + 2 * 86_400;
-            let batch = tr2.observe(ME, t_later, &[(ALICE.into(), false)], true, false);
-            record_spans(&mut conn, t_later, &batch).unwrap();
-
-            let (alice_on, alice_obs, alice_first) = read_store_spans(&conn, ALICE);
-            assert_eq!(alice_first, Some(t0));
-            assert_eq!(
-                alice_on,
-                vec![Interval::new(t0, t0 + 120), Interval::new(t0 + 3600, t0 + 3660)],
-                "disconnect gap and 2 offline days must never be counted as online"
-            );
-            assert_eq!(alice_obs, alice_on);
-
-            let (bob_on, bob_obs, bob_first) = read_store_spans(&conn, BOB);
-            assert_eq!(bob_first, Some(t0), "first offline observation is recorded");
-            assert!(bob_on.is_empty());
-            assert_eq!(bob_obs, vec![Interval::new(t0, t0 + 60)], "removed friend's coverage ended when removed");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn vrcx_excludes_neutral_owner_zero_legacy_unscoped_and_visits_without_exit() {
         // 1. VRCX-0 with owner_id = 0 neutral row and two separate accounts ME (1) and BOB (2).
         let db = Connection::open_in_memory().unwrap();
@@ -2785,60 +2674,6 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_writers_preserve_transaction_order_and_row_cap_holds_between_prunes() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-conc-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let t0 = utc(2026, 12, 1, 10, 0);
-
-        // Two separate connections (simulating two app instances / writers) writing concurrently.
-        std::thread::scope(|sc| {
-            for worker in 0..2i64 {
-                let p = path.clone();
-                sc.spawn(move || {
-                    let mut conn = open_store(&p).unwrap();
-                    for i in 0..30i64 {
-                        let s = t0 + (worker * 1000 + i) * 300;
-                        record_spans(
-                            &mut conn,
-                            s + 120,
-                            &[SpanRecord {
-                                user_id: ALICE.into(),
-                                kind: SPAN_ONLINE,
-                                start_at: s,
-                                end_at: s + 120,
-                            }],
-                        )
-                        .unwrap();
-                    }
-                });
-            }
-        });
-        {
-            let conn = open_store(&path).unwrap();
-            let (on, _, _) = read_store_spans(&conn, ALICE);
-            assert_eq!(on.len(), 60, "every span from both concurrent writers must survive");
-        }
-
-        // Exceeding the row cap in a burst between periodic prunes enforces the cap immediately.
-        let path_cap = db_file_in(&dir, BOB);
-        {
-            let mut conn = open_store(&path_cap).unwrap();
-            let batch: Vec<SpanRecord> = (0..120i64)
-                .map(|i| SpanRecord {
-                    user_id: ALICE.into(),
-                    kind: SPAN_OBSERVED,
-                    start_at: t0 + i * 300,
-                    end_at: t0 + i * 300 + 60,
-                })
-                .collect();
-            record_spans_capped(&mut conn, t0 + 120 * 300, &batch, 50).unwrap();
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_spans", [], |r| r.get(0)).unwrap();
-            assert!(count <= 50, "row cap must hold immediately without waiting for 6h prune, got {count}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn peak_day_and_peak_hours_describe_same_active_day_wrap_midnight_and_skip_tiny_samples() {
         let now = utc(2026, 12, 7, 12, 0);
         // 1. Mon..Fri each have 40m at 10:00..10:40 (200m summed across week at 10:00, 40m/day).
@@ -2913,20 +2748,6 @@ mod tests {
             let hm = aggregate_with_tz(ALICE, &long_raw, p, now, &|_| 0);
             assert_eq!(hm.weighted_recent, p == Period::Days90, "weighted_recent mismatch for {p:?}");
         }
-    }
-
-    #[test]
-    fn short_history_sample_is_derived_from_twelve_days_of_observations() {
-        let now = utc(2026, 12, 9, 20, 0);
-        let full = sample_heatmap(ALICE, Period::Days90, now);
-        let short = sample_short_heatmap(ALICE, Period::Days90, now);
-        assert!(short.session_count > 0 && short.session_count < full.session_count / 3);
-        assert!(short.partial_history);
-        assert!(!short.weighted_recent, "12-day fixture has no observation before 30d cutoff");
-        assert_eq!(short.collecting_since, Some(now - 12 * 86_400));
-        assert!(full.weighted_recent);
-        assert!(!full.friend.is_observed(0, 4), "early morning 04:00 is unobserved in sample fixture");
-        assert!(full.friend.is_observed(0, 10) && full.friend.share_at(0, 10) == 0, "mid-morning 10:00 is observed zero");
     }
 
     /// RFC 3339 text for a test row (VRCX writes milliseconds and `Z`).

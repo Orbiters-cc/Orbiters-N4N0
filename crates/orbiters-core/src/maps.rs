@@ -758,20 +758,6 @@ impl Read for Progress {
 mod tests {
     use super::*;
 
-    /// A capture uploaded without its picture gets one (contracts Docs/capture-sharing.md, Capture picture), against a
-    /// disposable Orbiters server: ORBITERS_TEST_API, ORBITERS_TEST_TOKEN, ORBITERS_TEST_CAPTURE (an id the token's
-    /// member owns) and ORBITERS_TEST_PICTURE (a JPEG).
-    #[test]
-    #[ignore = "needs a disposable Orbiters server"]
-    fn a_capture_gets_its_picture() {
-        let env = |k: &str| std::env::var(k).unwrap();
-        let api = crate::account::Api::at(&env("ORBITERS_TEST_API"));
-        let jpeg = std::fs::read(env("ORBITERS_TEST_PICTURE")).unwrap();
-        let item = api.set_capture_picture(&env("ORBITERS_TEST_TOKEN"), env("ORBITERS_TEST_CAPTURE").parse().unwrap(), jpeg).unwrap();
-        let capture = item.capture.unwrap();
-        assert_eq!(capture.picture_url.as_deref(), Some(format!("/captures/capture/{}/file?part=picture", item.id).as_str()));
-    }
-
     #[test]
     fn reads_a_world_page_and_what_a_member_added() {
         let page: WorldPage = serde_json::from_str(
@@ -865,27 +851,5 @@ mod tests {
         let mut body = Progress { pieces: vec![Piece::File { path, file: None, left }], sent: 0, total: left, report: Box::new(|_, _| {}) };
         assert!(body.read_to_end(&mut Vec::new()).is_err());
         std::fs::remove_dir_all(dir).ok();
-    }
-
-    /// Against a disposable server: `ORBITERS_TEST_API=http://127.0.0.1:4230 ORBITERS_TEST_TOKEN=orbit-… ORBITERS_TEST_WORLD=wrld_…
-    /// ORBITERS_TEST_PICTURE=<png> cargo test -p orbiters-core adds_a_picture -- --ignored`
-    #[test]
-    #[ignore]
-    fn adds_a_picture() {
-        let api = Api::at(&std::env::var("ORBITERS_TEST_API").unwrap());
-        let token = std::env::var("ORBITERS_TEST_TOKEN").unwrap();
-        let world = std::env::var("ORBITERS_TEST_WORLD").unwrap();
-        let path = std::env::var("ORBITERS_TEST_PICTURE").unwrap();
-        let hash = crate::visited::sha256_file(std::path::Path::new(&path)).unwrap();
-        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let s = seen.clone();
-        let part = Part::file("pictures", "shot.png", "image/png", std::path::Path::new(&path)).unwrap();
-        let added = api
-            .add_pictures(&token, &world, vec![part], &["2026-10-18T18:37:41Z".into()], move |sent, _| s.store(sent, std::sync::atomic::Ordering::Relaxed))
-            .unwrap();
-        println!("added {} skipped {}", added.added, added.skipped);
-        assert!(seen.load(std::sync::atomic::Ordering::Relaxed) > 0);
-        let mine = api.mine(&token).unwrap();
-        assert!(mine.worlds.iter().any(|w| w.world_id == world && w.pictures.iter().any(|p| p.source_hash == hash)));
     }
 }

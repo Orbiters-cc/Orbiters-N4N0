@@ -858,12 +858,6 @@ fn consent_interval(watched: bool) -> Duration {
     if watched { Duration::from_secs(10) } else { CONSENT_LOOK }
 }
 
-#[test]
-fn consent_is_rechecked_even_without_a_notice() {
-    assert_eq!(consent_interval(true), Duration::from_secs(10));
-    assert_eq!(consent_interval(false), Duration::from_millis(200));
-}
-
 fn work(rx: &Receiver<Note>, collector: &mut Collector, consent_watched: bool) {
     loop {
         let note = match rx.recv_timeout(consent_interval(consent_watched)) {

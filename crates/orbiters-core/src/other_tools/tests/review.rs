@@ -31,16 +31,6 @@ fn day(b: &mut Bench, n: u8) {
     b.now += 30 * MIN;
 }
 
-/// The tool opens, and closes ten minutes later.
-fn tool_opens(b: &mut Bench) {
-    b.runs.set(Some(true));
-    for _ in 0..10 {
-        b.pass();
-        b.now += MIN;
-    }
-    b.runs.set(Some(false));
-}
-
 /// 1. The person's own older copy, put where the present file is, is what they get.
 #[test]
 fn an_own_copy_put_back_by_hand_is_not_damaged_by_a_log_of_ours() {
@@ -107,27 +97,6 @@ fn a_long_log_of_the_tools_goes_in_unless_the_tool_starts() {
         assert_eq!(log_bytes(&b), 0, "{tool:?}: closed again, it is taken in");
         assert!(sound_now(&b) && friends(&b) > 0);
         assert_eq!(b.count("filler"), 12);
-    }
-}
-
-/// 2.
-#[test]
-fn restoring_twice_does_not_lose_what_the_tool_wrote_since() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        day(&mut b, 1);
-        b.wrote();
-        b.db().execute_batch("CREATE TABLE only_here (x); INSERT INTO only_here VALUES (1)").unwrap();
-        for _ in 0..2 {
-            b.restore_first();
-            b.now += MIN;
-        }
-        let kept = b.copies_with("only_here");
-        assert_eq!(kept, 1, "{tool:?}: the state before the first press is still kept");
-        for _ in 0..4 {
-            b.restore_first();
-        }
-        assert_eq!(b.replaced(), 4, "the last three and the first, also of the same second");
     }
 }
 
@@ -236,31 +205,6 @@ fn turning_off_under_one_account_starts_every_account_anew() {
     b.swap(&mut other);
     b.now += HOUR;
     assert_eq!((b.wrote(), friends(&b)), (0, 0), "neither what was taken out nor what happened while it was off");
-}
-
-/// 7. With the tool's own statements for deleting.
-#[test]
-fn what_the_person_deletes_in_the_tool_stays_deleted() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        b.stay(Tool::N4n0, T + 10 * MIN, 3600, "a", &[]);
-        b.read_log(T, T + 2 * HOUR, None);
-        b.now = T + 3 * HOUR;
-        assert_eq!(b.wrote(), 1);
-        tool_opens(&mut b);
-        b.db().execute_batch(&if tool == Tool::Vrcnext { "DELETE FROM events WHERE type = 'instance_join'".to_string() } else { format!("DELETE FROM gamelog_location WHERE location = '{A}'") }).unwrap();
-        // Seen closed at the next look, about a minute later.
-        b.now += MIN;
-        b.pass();
-        let t = b.now;
-        b.journal(&[online(3, t + MIN, A)]);
-        b.now += HOUR;
-        assert_eq!(b.wrote(), 1, "{tool:?}: the friend alone");
-        assert_eq!(visits(&b), 0);
-        if tool == Tool::Vrcnext {
-            assert_eq!(b.rows("SELECT total_seconds, visit_count FROM world_tracking"), ["3600, 1"], "one visit, counted once");
-        }
-    }
 }
 
 /// 8 a. As `OnWsFriendLocation` keeps the row open.

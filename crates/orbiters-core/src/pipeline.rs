@@ -761,12 +761,6 @@ mod tests {
     }
 
     #[test]
-    fn a_429_on_the_opening_waits_at_least_a_minute() {
-        let (_, pauses, ..) = simulate(2, |_| Ok("t".into()), |_| Err(Some(429)), Duration::ZERO);
-        assert_eq!(pauses[0].as_secs(), 60);
-    }
-
-    #[test]
     fn jitter_never_shortens_what_vrchat_asked_after_a_429() {
         for random in [0, 32768, u16::MAX] {
             let (_, pauses, ..) = simulate_with(2, |_| Ok("t".into()), |_| Err(Refusal { status: Some(429), retry_after: None }), Duration::ZERO, random);

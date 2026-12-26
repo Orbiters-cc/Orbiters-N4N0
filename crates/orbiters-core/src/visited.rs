@@ -1334,89 +1334,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// What COR-8, COR-9, COR-10, COR-20 and COR-28 cost as they were and as they are (printed: run it alone, with `--ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn what_the_removed_work_cost() {
-        use std::time::Instant;
-        let middle = |mut run: Box<dyn FnMut()>, n: usize| {
-            let mut times: Vec<f64> = (0..n).map(|_| { let t = Instant::now(); run(); t.elapsed().as_secs_f64() * 1e3 }).collect();
-            times.sort_by(f64::total_cmp);
-            times[n / 2]
-        };
-        // COR-8: a history with one invalid visit list among valid entries.
-        let mut worlds: serde_json::Map<String, serde_json::Value> = (0..1000)
-            .map(|i| (format!("wrld_{i:05}"), serde_json::json!({ "visits": [100, 200, 300] })))
-            .collect();
-        worlds["wrld_00634"]["visits"] = "unknown".into();
-        let text = serde_json::json!({ "worlds": worlds, "instances_read": true }).to_string();
-        let a = text.clone();
-        let before = middle(Box::new(move || assert_eq!(crate::json_lenient::<History>(&a).0.worlds.len(), 999)), 3);
-        let after = middle(Box::new(move || assert_eq!(History::decode(&text).0.worlds.len(), 999)), 13);
-        println!("COR-8, one damaged world in 1,000: {before:.2} ms -> {after:.2} ms");
-        // COR-9: one picture of 20,000.
-        let mut index = ShotIndex::default();
-        for i in 0..20_000u64 {
-            let info = ShotInfo { taken: (i * 7919) % 100_003, world_id: Some("wrld_x".into()), ..Default::default() };
-            index.files.insert(PathBuf::from(format!("C:/pictures/{i:06}.png")), ShotEntry { size: i, modified: i, info, sha256: Some(format!("{i:064}")), clean_sha256: None });
-        }
-        let wanted = PathBuf::from("C:/pictures/012345.png");
-        let (a, b, w) = (index.clone(), index, wanted.clone());
-        let before = middle(Box::new(move || assert!(a.every_shot().into_iter().any(|s| s.path == wanted && s.sha256.is_some()))), 15);
-        let after = middle(Box::new(move || assert!(b.hashes_of(&w).0.is_some())), 15);
-        println!("COR-9, one hash of 20,000 pictures: {before:.3} ms -> {after:.5} ms");
-        // COR-10: an 8 MB picture, read from the file cache.
-        let file = std::env::temp_dir().join(format!("orbiters-hash-bench-{}.png", std::process::id()));
-        std::fs::write(&file, [png_with_text("Description", "x"), vec![3u8; 8 << 20]].concat()).unwrap();
-        let (f, g) = (file.clone(), file.clone());
-        let before = middle(Box::new(move || { sha256_file(&f).unwrap(); crate::png_meta::clean_sha256(&f).unwrap(); }), 9);
-        let after = middle(Box::new(move || { assert!(crate::png_meta::both_sha256(&g).0.is_some()); }), 9);
-        println!("COR-10, both hashes of a picture whose bytes follow its end (8 MB): {before:.2} ms -> {after:.2} ms");
-        let mut whole = png_with_text("Description", "x");
-        let at = whole.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
-        let data = vec![5u8; 8 << 20];
-        whole.splice(at..at + 12 + 64, [&(data.len() as u32).to_be_bytes()[..], b"IDAT", &data, &[0; 4]].concat());
-        std::fs::write(&file, whole).unwrap();
-        let (f, g) = (file.clone(), file.clone());
-        let before = middle(Box::new(move || { sha256_file(&f).unwrap(); crate::png_meta::clean_sha256(&f).unwrap(); }), 9);
-        let after = middle(Box::new(move || { assert!(crate::png_meta::both_sha256(&g).0.is_some()); }), 9);
-        println!("COR-10, both hashes of a picture (8 MB): {before:.2} ms -> {after:.2} ms; opened and read {} -> 1", 2);
-        std::fs::remove_file(&file).unwrap();
-        // COR-28: the settings as they are saved.
-        let text = serde_json::to_string_pretty(&crate::settings::Settings::default()).unwrap();
-        let (t, u) = (text.clone(), text.clone());
-        let before = middle(
-            Box::new(move || {
-                let _moved: serde_json::Value = serde_json::from_str(&t).unwrap();
-                let input: serde_json::Value = serde_json::from_str(&t).unwrap();
-                let _: crate::settings::Settings = serde_json::from_value(input.clone()).unwrap();
-            }),
-            101,
-        );
-        let after = middle(Box::new(move || assert!(crate::settings::Settings::parse(&u).1.is_empty())), 101);
-        println!("COR-28, {} bytes of settings read: {:.0} us -> {:.0} us", text.len(), before * 1e3, after * 1e3);
-        // COR-20, DCT-19: 12 worlds shown, 200 comments waiting.
-        use crate::world_feedback::{Action, Known, Pending, Queue, Stamp};
-        let stamp = Stamp { server: "s".into(), account: Some("1".into()), credential: None };
-        let mut queue = Queue::default();
-        for i in 0..200 {
-            queue.push_to(&format!("w{}", i % 12), Action::Comment { text: "x".repeat(400), client_id: i.to_string() }, 1, stamp.clone());
-        }
-        let (q, s) = (queue.clone(), stamp.clone());
-        let before = middle(
-            Box::new(move || {
-                for w in 0..12 {
-                    let world = format!("w{w}");
-                    let mine: Vec<Pending> = q.items.iter().filter(|p| p.to.as_ref().is_some_and(|to| to.shows_as(&s))).cloned().collect();
-                    assert!(Known::default().seen(&world, mine.iter(), "me").pending > 0);
-                }
-            }),
-            31,
-        );
-        let after = middle(Box::new(move || (0..12).for_each(|w| assert!(Known::default().seen(&format!("w{w}"), queue.for_stamp(&stamp), "me").pending > 0))), 31);
-        println!("COR-20, 12 worlds with 200 comments waiting: {:.0} us -> {:.0} us", before * 1e3, after * 1e3);
-    }
-
     #[test]
     fn vrcx_metadata_keeps_world_and_instance() {
         let file = std::env::temp_dir().join(format!("orbiters-vrcx-metadata-{}.png", std::process::id()));
@@ -1543,24 +1460,6 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// `cargo test -p orbiters-core reads_this_computers_vrchat_history -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn reads_this_computers_vrchat_history() {
-        let mut h = History::default();
-        let t = std::time::Instant::now();
-        h.read_logs(&crate::paths::vrchat_log_dir().expect("VRChat's log folder"));
-        println!("{} worlds from the logs in {:?}", h.worlds.len(), t.elapsed());
-        for (id, w) in &h.worlds {
-            println!("  {id} {:?} ×{}", w.name, w.visits.len());
-        }
-        let t = std::time::Instant::now();
-        let mut index = ShotIndex::default();
-        index.refresh(&screenshot_dirs());
-        let shots = index.shots();
-        println!("{} screenshots with a world in {:?} ({:?})", shots.len(), t.elapsed(), screenshot_dirs());
-    }
-
     #[test]
     fn progressive_scan_publishes_newest_month_before_older_pictures() {
         let root = std::env::temp_dir().join(format!("orbiters-progress-{}", std::process::id()));
@@ -1587,28 +1486,6 @@ mod tests {
         std::fs::remove_dir(new).unwrap();
         std::fs::remove_dir(old).unwrap();
         std::fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    #[ignore = "reads the real archive without changing it"]
-    fn archive_streams_before_scan_finishes() {
-        let root = PathBuf::from("I:/VRChat pics");
-        assert!(root.is_dir());
-        let start = std::time::Instant::now();
-        let mut index = ShotIndex::default();
-        let mut first = None;
-        let mut batches = 0;
-        index.refresh_progress(&[root], |partial| {
-            batches += 1;
-            if first.is_none() {
-                first = Some(start.elapsed());
-                println!("First picture at {:?}: {:?}", first.unwrap(), partial.every_shot()[0].path);
-                assert_eq!(partial.every_shot().len(), 1);
-            }
-        });
-        println!("{} pictures, {} batches, completed in {:?}", index.every_shot().len(), batches, start.elapsed());
-        assert!(index.every_shot().len() > 1);
-        assert!(batches > 1);
     }
 
     const A: &str = "wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008";

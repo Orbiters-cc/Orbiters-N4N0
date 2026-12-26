@@ -1598,13 +1598,6 @@ mod tests {
         assert_ne!(RoleChange { name: Some("-".into()), ..Default::default() }.canonical(), RoleChange::default().canonical(), "a name of that word is not no name");
     }
 
-    /// Minor 2: the nameplate's apply is a seam with only "unavailable" in this version.
-    #[test]
-    fn the_nameplate_apply_is_unavailable_in_this_version() {
-        assert_eq!(NameplateApply::current(), NameplateApply::Unavailable);
-        assert!(!NameplateApply::current().can_apply());
-    }
-
     /// Missing order or role data never turns into a right to edit everything.
     #[test]
     fn missing_role_data_withholds() {

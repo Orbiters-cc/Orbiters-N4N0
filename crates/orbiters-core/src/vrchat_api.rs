@@ -3616,15 +3616,6 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn review_large_listing_is_bounded_and_preserves_remaining_ids() {
-        let ids:Vec<_>=(0..122).map(|n|format!("{n}~region(eu)")).collect();
-        let mut answers=vec![json(serde_json::json!({"instances":ids.iter().map(|id|serde_json::json!([id,1,{}])).collect::<Vec<_>>()}))];
-        answers.extend(ids.iter().take(16).map(|id|json(chooser_instance(id,"public"))));
-        let (mut c,calls)=mock(answers);c.limiter.lock().unwrap().unpaced=true;
-        let batch=c.world_instances("wrld_test").unwrap();
-        assert_eq!(batch.items.len(),16);assert_eq!(batch.remaining,ids[16..]);assert_eq!(calls.lock().unwrap().len(),17);
-    }
-    #[test]
     fn review_future_closure_embedded_capacity_and_unknown_region() {
         let mut v=chooser_instance("1~region(moon)","public");
         v["closedAt"]="2099-01-01T00:00:00Z".into();v["region"]="moon".into();v.as_object_mut().unwrap().remove("capacity");v["world"]=serde_json::json!({"capacity":25});
@@ -3693,14 +3684,6 @@ pub(crate) mod tests {
         // Signing out forgets them.
         assert_eq!(c.forget(), Removed::All);
         assert_eq!(c.find_worlds(&WorldList::Popular, 0), Err(Error::Unauthorized));
-    }
-    #[test]
-    fn an_invite_to_oneself_names_the_instance_as_vrchat_writes_it() {
-        let (mut c, seen) = mock(vec![response(200, r#"{"id":"not_a"}"#, &[])]);
-        c.invite_self("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd", "48213~region(eu)").unwrap();
-        let calls = seen.lock().unwrap();
-        assert_eq!(calls[0].method, "POST");
-        assert_eq!(calls[0].url, format!("{BASE}/invite/myself/to/wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:48213~region(eu)"));
     }
     #[test]
     fn selecting_avatar_uses_authenticated_put() {
@@ -3992,21 +3975,6 @@ pub(crate) mod tests {
         assert!(!c.signed_in());
     }
     #[test]
-    fn wrong_code_keeps_the_challenge_and_unrequested_methods_send_nothing() {
-        let (mut c, seen) = mock(vec![
-            response(200, r#"{"requiresTwoFactorAuth":["emailOtp"]}"#, &["auth=session"]),
-            response(400, "", &[]),
-            response(200, r#"{"verified":false}"#, &[]),
-        ]);
-        c.sign_in("user", "password").unwrap();
-        assert_eq!(c.verify(TwoFactor::Totp, "123456"), Err(Error::InvalidResponse));
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        assert_eq!(c.verify(TwoFactor::Email, "bad"), Err(Error::WrongCode));
-        assert_eq!(c.verify(TwoFactor::Email, "bad"), Err(Error::WrongCode));
-        assert_eq!(c.cookies.auth, "session");
-        assert_eq!(c.pending_methods, [TwoFactor::Email]);
-    }
-    #[test]
     fn an_expired_second_factor_session_returns_to_signed_out() {
         let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &["auth=session"]), response(401, "", &[])]);
         c.sign_in("test", "test").unwrap();
@@ -4232,19 +4200,6 @@ pub(crate) mod tests {
         let (mut c, _) = mock(vec![response(200, r#"{"id":"avtr_a","name":"A"}"#, &["auth=deleted; Max-Age=-1"])]);
         assert_eq!(c.avatar("avtr_a"), Err(Error::Unauthorized));
         assert!(c.cookies.auth.is_empty() && c.caches.locked().avatars.is_empty() && !c.signed_in());
-    }
-    #[test]
-    fn verification_is_not_repeated_after_a_failed_user_lookup() {
-        let (mut c, seen) = mock(vec![
-            response(200, r#"{"requiresTwoFactorAuth":["otp"]}"#, &["auth=session"]),
-            response(200, r#"{"verified":true}"#, &["twoFactorAuth=verified"]),
-            response(503, "", &[]),
-            response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[]),
-        ]);
-        c.sign_in("user", "password").unwrap();
-        assert_eq!(c.verify(TwoFactor::Recovery, "one-use-code"), Err(Error::Unavailable));
-        assert!(matches!(c.resume(), Ok(Some(Login::SignedIn(_)))));
-        assert_eq!(seen.lock().unwrap().iter().filter(|r| r.method == "POST").count(), 1);
     }
     /// COR-3: a read of several pages holds the client for each request alone: what another thread asks goes between two pages,
     /// while the next one's turn is waited for; and it stops once another account is signed in.

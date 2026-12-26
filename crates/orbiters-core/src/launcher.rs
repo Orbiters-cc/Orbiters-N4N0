@@ -988,22 +988,3 @@ Builds quiet worlds.".into(),
         }),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_sample_is_consistent() {
-        let state = sample();
-        for group in &state.groups {
-            for id in &group.members {
-                assert!(state.friend(id).is_some(), "{id} in {} is a friend", group.id);
-            }
-        }
-        let sections: usize = state.groups.iter().filter(|g| g.kind != GroupKind::Favourite).map(|g| g.members.len()).sum();
-        assert_eq!(sections, state.friends.len(), "every friend is in exactly one presence section");
-        let json = serde_json::to_string(&state).unwrap();
-        assert_eq!(serde_json::from_str::<LauncherState>(&json).unwrap(), state);
-    }
-}

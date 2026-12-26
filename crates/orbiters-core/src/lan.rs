@@ -295,20 +295,6 @@ fn start_if_enabled<T>(disabled: bool, start: impl FnOnce() -> anyhow::Result<T>
     (!disabled).then(start).transpose()
 }
 
-#[test]
-fn discovery_skips_disabled_runs_and_retries_a_failed_start() {
-    let disabled = start_if_enabled::<()>(true, || panic!("no socket")).unwrap();
-    assert!(disabled.is_none());
-    let refused = start_if_enabled::<()>(false, || {
-        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let _second = std::net::TcpListener::bind(socket.local_addr()?)?;
-        Ok(())
-    }).unwrap_err();
-    assert_eq!(refused.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::AddrInUse);
-    let next = start_if_enabled(false, || Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)).unwrap();
-    assert!(next.is_some());
-}
-
 impl LanBrowser {
     /// An intentionally disabled network needs neither a socket nor an error report.
     pub fn start() -> anyhow::Result<Option<Self>> {

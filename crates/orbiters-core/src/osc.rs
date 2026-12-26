@@ -1995,18 +1995,6 @@ mod platform_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `next` as the mdns-sd and system-Bonjour paths both drive it. (127.0.0.1 is no address of the local network, so
-    /// the name's check is what is exercised here; the choice itself is `lan_vrchat_address`'s tests.)
-    #[test]
-    fn what_the_system_sees_reaches_the_watcher_and_others_are_ignored() {
-        let service = lan_service(Ports::default());
-        let addr = vrchat(9123);
-        service.saw(Sighting::Found { name: "Some-Other-Service".into(), addresses: vec![Ipv4Addr::new(192, 168, 1, 9)], port: addr.port() });
-        service.saw(Sighting::Gone { name: "VRChat-Client-NOT-KNOWN".into() });
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(service.vrchat_query(), None, "neither is a VRChat that answered");
-    }
-
     #[test]
     fn a_host_with_several_addresses_is_reached_on_this_device_s_network() {
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();

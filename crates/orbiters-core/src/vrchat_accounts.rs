@@ -1344,11 +1344,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    #[ignore = "reads this computer's VRCX and VRCNext"]
-    fn reads_this_computer() {
-        let local = read(None);
-        println!("account {:?}, {} friends", local.account, local.friends.len());
-    }
 }

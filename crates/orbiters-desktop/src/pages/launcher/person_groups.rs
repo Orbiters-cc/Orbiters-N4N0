@@ -479,11 +479,12 @@ mod tests {
     fn frame(ctx: &egui::Context, events: Vec<Event>, f: impl FnOnce(&egui::Context) -> bool) -> bool {
         let mut said = false;
         let mut f = Some(f);
-        let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
             if let Some(f) = f.take() {
                 said = f(ui.ctx());
             }
         });
+        out.textures_delta.clear();
         said
     }
 

@@ -372,9 +372,10 @@ mod tests {
     }
 
     fn shown(ctx: &Context, player: &mut Player, now: f64, live: bool) -> usize {
-        let _ = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| {
             player.at(ui.ctx(), now, live, true);
         });
+        out.textures_delta.clear();
         player.shown
     }
 

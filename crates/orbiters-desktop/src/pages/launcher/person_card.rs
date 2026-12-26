@@ -544,7 +544,7 @@ mod tests {
         let profile = Profile { friend, badges, languages: vec!["eng".into(), "fra".into()], date_joined: "2021-04-01".into(), adult: true, ..Default::default() };
         let mut seen = false;
         for _ in 0..2 {
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
                 let whole = fitting(ui, &profile, Who::Friend, 300.0, 225.0, 2000.0);
                 assert_eq!(whole.level, LEVELS[0]);
                 let low = fitting(ui, &profile, Who::Friend, 290.0, 217.0, 596.0);
@@ -553,6 +553,7 @@ mod tests {
                 assert!(whole.height > low.height);
                 seen = true;
             });
+            out.textures_delta.clear();
         }
         assert!(seen);
     }

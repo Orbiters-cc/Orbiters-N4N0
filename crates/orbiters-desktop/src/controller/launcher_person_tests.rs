@@ -114,7 +114,7 @@ fn someone_who_is_no_friend_opens_with_their_groups_and_what_they_wear() {
     c.launcher_do(by_me(Action::OpenPerson { id: A.into(), name: "River".into() }));
     let p = c.view().launcher.profile.clone().unwrap();
     assert!(p.stranger && !p.loading);
-    assert_eq!((p.friend.name.as_str(), p.bio.as_str(), p.friend.look.rank), ("River of now", "hello", orbiters_core::launcher::Rank::KnownUser)); // i18n: not shown (a test)
+    assert_eq!((p.friend.name.as_str(), p.bio.as_str(), p.friend.look.rank), ("River of now", "hello", orbiters_core::launcher::Rank::KnownUser));
     assert_eq!(p.groups, PersonGroups::Unread, "read once the window asks for it");
     c.launcher_do(by_me(Action::ProfileMore { id: A.into() }));
     let p = c.view().launcher.profile.clone().unwrap();

@@ -57,6 +57,12 @@ enum Scenario {
 static OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    // (`--sandbox <folder>` is taken before anything is read: harness.rs.)
+    let mut args = args.to_vec();
+    if let Some(at) = args.iter().position(|a| a == "--sandbox") {
+        args.drain(at..(at + 2).min(args.len()));
+    }
+    let args = args.as_slice();
     if args.first().map(String::as_str) == Some("backgrounds") {
         return crate::background_bench::run(&args[1..]);
     }

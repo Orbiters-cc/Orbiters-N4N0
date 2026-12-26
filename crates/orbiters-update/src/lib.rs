@@ -48,6 +48,10 @@ pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Unin
 /// The value that starts the app with Windows, under `HKEY_CURRENT_USER\<RUN_KEY>`.
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE: &str = "Orbiters - N4N0";
+/// What Windows knows a file of a flow by, for this person: its end, and what opens it (batch 1239).
+pub const AUTOMATION_END: &str = r"Software\Classes\.automation";
+pub const AUTOMATION_CLASS: &str = "Orbiters.N4N0.Automation";
+pub const AUTOMATION_KEY: &str = r"Software\Classes\Orbiters.N4N0.Automation";
 /// The app's key in SteamVR: its application manifest, and SteamVR's start of it among its startup overlay apps.
 pub const STEAMVR_APP_KEY: &str = "cc.orbiters.n4n0";
 /// What SteamVR starts with itself: the app in the tray, as Windows does.

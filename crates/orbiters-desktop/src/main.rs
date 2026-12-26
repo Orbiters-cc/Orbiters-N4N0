@@ -12,6 +12,7 @@ extern crate orbiters_core;
 mod addon;
 mod addon_ask;
 mod app;
+mod automation_open;
 mod disk_full;
 mod appearance;
 mod flight;
@@ -228,6 +229,8 @@ fn main() -> anyhow::Result<()> {
     // The start trace's first stage: the loader's time and the C runtime's are what comes before it.
     orbiters_core::start_trace::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A double click on a shared automation: the app's window, on its page.
+    let (args, automations) = automation_open::asked(args);
     // Lightweight WebView2 profile guard (`--web-guard <root> <folder> <pid>`, LF-10): runs before COM, logs or
     // diagnostics so it stays ~2 MB private RAM and 0.0% idle CPU.
     #[cfg(windows)]
@@ -240,6 +243,7 @@ fn main() -> anyhow::Result<()> {
     sandbox_switches();
     let private_roots = harness::prepare(&args)?;
     orbiters_core::start_trace::stage("prepared"); // i18n: not shown (the start trace)
+    automation_open::leave(&automations);
     if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()
         && matches!(args.first().map(String::as_str), None | Some("--hidden" | "--page"))
         && crate::children::sandboxed_service().is_none()

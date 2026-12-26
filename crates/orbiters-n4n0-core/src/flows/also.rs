@@ -37,7 +37,11 @@ impl Dial {
 
     /// "Knob 7 of Launch Control".
     pub fn says(&self) -> String {
-        let device = if self.device.is_empty() { "…" } else { &self.device };
+        let device = match self.device.as_str() {
+            "" => "…",
+            blank if super::document::is_blank(blank) => super::document::Of::Midi.name(),
+            device => device,
+        };
         fill(tr_ctx("midi", "{control} of {device}"), &[("control", &self.what.says()), ("device", &device)])
     }
 }

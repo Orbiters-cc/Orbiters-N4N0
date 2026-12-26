@@ -15,6 +15,7 @@ pub mod osc;
 mod osc_editor;
 pub mod play;
 mod undo;
+pub mod travel;
 pub mod vrcnext;
 
 use super::Cx;
@@ -45,6 +46,7 @@ pub struct State {
     gone: Option<undo::Gone>,
     /// Which of its tabs is on show, where there is more than the flows.
     tab: Tab,
+    pub files: travel::Files,
     vrcnext: vrcnext::Tab,
     osc: osc::Tab,
     /// The OSC tab was asked for: it is there with no route too.
@@ -154,6 +156,9 @@ enum Do {
     Edit(usize, Rect),
     On(usize, bool),
     Copy(usize),
+    /// To a file, from where it was asked.
+    File(usize, Rect),
+    FileOf(Box<Flow>, Rect),
     Run(usize),
     Delete(usize),
     DeleteNewer(u64, String),
@@ -347,6 +352,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if signed_in && state.chatgpt_asked != Some(cx.visit) {
         state.chatgpt_asked = Some(cx.visit);
         cx.ctl.automations(Command::ChatGpt);
+        state.files.look();
     }
     let tab = state.tab;
     if tab != Tab::Vrcnext {
@@ -365,7 +371,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
         Tab::Vrcnext => Vec::new(),
-        Tab::Play | Tab::Flows | Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::Play | Tab::Flows => vec![
+            super::header::Action::new("open", tr("Open a file"), icons::FOLDER_OPEN).icon_only().enabled(signed_in),
+            super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in),
+        ],
     };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let mut placed = header.place(ui, page, cx);
@@ -403,13 +413,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if let (Tab::Play, Some(account), None) = (tab, account, &status.problem) {
         let area = Rect::from_min_max(pos2(page.left() + 8.0, top + under - 8.0), page.max - vec2(8.0, 12.0));
         state.play.show(ui, cx, launcher, area, &list, account, now, running, &mut todo);
-        if header.show(ui, cx, &placed, None) == Some("new") {
-            state.play.begin();
+        match header.show(ui, cx, &placed, None) {
+            Some("new") => state.play.begin(),
+            Some("open") => state.files.choose(&ctx, placed.actions[0], account),
+            _ => {}
         }
         tab_row(ui, tabs, tab, &options, &mut todo);
         for d in todo {
             carry_out(cx, state, &list, d, false);
         }
+        files(ui, cx, state, page, account);
         return;
     }
     let from = orbiters_ui::blur::next_shape(ui);
@@ -494,7 +507,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
     match header.show(ui, cx, &placed, None) {
         Some("new") if tab == Tab::Osc => osc::new(&mut state.osc, placed.actions.last().copied().unwrap_or(page)),
-        Some("new") => todo.push(Do::New(placed.actions[0])),
+        Some("new") => todo.push(Do::New(placed.actions.last().copied().unwrap_or(page))),
+        Some("open") => state.files.choose(&ctx, placed.actions[0], account.unwrap_or_default()),
         Some("mute-all") => cx.ctl.osc_routes(crate::osc_routes_view::Command::MuteAll(!snap.osc_routes.all_muted)),
         _ => {}
     }
@@ -514,6 +528,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         }
     }
     osc::editor(ui, cx, &mut state.osc);
+    if let Some(account) = account.filter(|_| matches!(state.tab, Tab::Play | Tab::Flows)) {
+        files(ui, cx, state, page, account);
+    }
+}
+
+/// Files dropped on the page, and what is saved to one or was opened; what is added lies on the playground.
+fn files(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, account: &str) {
+    let ctx = ui.ctx().clone();
+    let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| travel::is_one(p)).collect());
+    state.files.open(&ctx, Rect::from_center_size(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(page.center()), vec2(40.0, 40.0)), dropped, account);
+    state.files.opened(&ctx, page, account);
+    let added = state.files.show(ui, page);
+    if !added.is_empty() {
+        state.play.take_in(added);
+        if state.tab != Tab::Play {
+            carry_out(cx, state, &[], Do::Tab(Tab::Play), false);
+        }
+    }
 }
 
 /// The page's tabs in `at`.
@@ -575,6 +607,8 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
             let flow = Flow { id: 0, on: false, stopped: false, ran: 0, last: None, ..list[i].flow.clone() };
             cx.ctl.automations(Command::SaveFlow { flow: Box::new(flow), instead_of: None, token: 0 });
         }
+        Do::File(i, at) => state.files.out(at, &list[i].flow),
+        Do::FileOf(flow, at) => state.files.out(at, &flow),
         Do::Run(i) => {
             if let Kept::Flow(id) = list[i].kept {
                 cx.ctl.automations(Command::RunFlow { id });
@@ -699,10 +733,11 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
             todo.push(Do::On(i, is_on));
         }
     }
-    let items = [Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Delete")).icon(icons::TRASH).danger()];
+    let items = [Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Save to a file…")).icon(icons::FLOPPY_DISK), Item::new(tr("Delete")).icon(icons::TRASH).danger()];
     match popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items) {
         Some(0) => todo.push(Do::Edit(i, r)),
         Some(1) => todo.push(Do::Copy(i)),
+        Some(2) => todo.push(Do::File(i, menu)),
         Some(_) => todo.push(Do::Delete(i)),
         None => {}
     }

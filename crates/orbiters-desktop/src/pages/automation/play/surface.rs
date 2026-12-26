@@ -147,6 +147,8 @@ pub(super) enum Act {
     AsKept(Key),
     Try(Key),
     Moves,
+    /// To a file, from where it was asked.
+    File(Key, Rect),
     Lift { key: Key, rest: bool },
 }
 
@@ -179,6 +181,9 @@ impl Play {
             self.goto = None;
             (self.sel, self.focus) = (Some(key), Some(key));
             self.reveal(&su, key, sight);
+        }
+        if ready && !self.incoming.is_empty() {
+            self.lay_in(&su, sight, now);
         }
         self.moves(&su, &ground, area, |p| area.contains(p) && !palette.contains(p));
         let view = self.seen(&ctx).unwrap_or(View { at: Vec2::ZERO, zoom: 1.0 });
@@ -240,6 +245,12 @@ impl Play {
                 Act::AsKept(key) => self.as_kept(key, now),
                 Act::Try(key) => self.try_it(cx, key),
                 Act::Moves => todo.push(Do::Tab(Tab::Vrcnext)),
+                Act::File(key, at) => {
+                    // As it is drawn, also while something of it is missing.
+                    if let Some(flow) = self.doc.stack(key).and_then(|s| s.drawn().onto(&Flow::new(Start::Press, Vec::new()))) {
+                        todo.push(Do::FileOf(Box::new(flow), at));
+                    }
+                }
                 Act::Lift { key, rest } => self.lift(&cam, &ctx, key, rest),
             }
         }

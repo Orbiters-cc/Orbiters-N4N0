@@ -185,6 +185,8 @@ impl Account {
             .with_value(RUN_KEY, "SomeoneElse", r"C:\Other\other.exe")
             .with_value(RUN_ONCE, "OrbitersN4N0UpdateRetry", "x")
             .with_key(NOTIFICATION_KEY)
+            .with_key(orbiters_update::AUTOMATION_KEY)
+            .with_value(orbiters_update::AUTOMATION_END, "", orbiters_update::AUTOMATION_CLASS)
     }
 
     fn steamvr_settings(&self) -> PathBuf {
@@ -222,6 +224,7 @@ fn an_install_and_its_traces_go_and_nothing_else() {
     assert!(!account.there(account.dir.clone()), "the install folder goes");
     assert!(!machine.registry_has_key(UNINSTALL_KEY) && !machine.has_value(RUN_KEY, RUN_VALUE) && !machine.registry_has_key(NOTIFICATION_KEY));
     assert!(!machine.has_value(RUN_ONCE, "OrbitersN4N0UpdateRetry"));
+    assert!(!machine.registry_has_key(orbiters_update::AUTOMATION_KEY) && !machine.registry_has_key(orbiters_update::AUTOMATION_END), "its files are nobody's again");
     assert!(machine.has_value(RUN_KEY, "SomeoneElse"), "another program's start stays");
     assert!(*machine.steamvr_forgotten.borrow() && *machine.driver_removed.borrow());
     assert_eq!(*machine.cleanups.borrow(), 1, "the app took its entries out of other tools");

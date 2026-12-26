@@ -9,11 +9,14 @@ use super::*;
 use crate::automations_view::Running;
 use egui::Key;
 use orbiters_n4n0_core::automations::{Condition, Person, Why};
+use crate::pages::automation::travel::found;
+use orbiters_n4n0_core::flows::also::Hook;
+use orbiters_n4n0_core::flows::document::{Document, Refused};
 use orbiters_n4n0_core::flows::walk::How;
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 4] = ["b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many"];
+const SCENES: [&str; 6] = ["b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in"];
 
 fn now() -> i64 {
     crate::controller::unix_ms() as i64 / 1000
@@ -83,7 +86,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         Flow { id: i + 1, ..all.swap_remove(i as usize % 3) }
     });
     let many = with(many.collect());
-    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many]) {
+    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty))]) {
         scenarios.push(scene(name, snapshot));
     }
 }
@@ -106,6 +109,24 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     if f == 0 && SCENES.contains(&sc.name) {
         super::launcher::stand_in(ctx, app, (*sc.snapshot.launcher).clone());
     }
+    // Once the page stands: the window of a flow on its way to a file, and of what a file holds.
+    let origin = Rect::from_center_size(pos2(700.0, 380.0), vec2(40.0, 40.0));
+    if f == 40 && sc.name == "b1239-file-out" {
+        app.automation_mut().files.out(origin, &travels(&sc.snapshot));
+    }
+    if f == 40 && sc.name == "b1239-file-in" {
+        let account = sc.snapshot.automations.account.clone().unwrap_or_default();
+        let doc = Document::of(&[travels(&sc.snapshot), simple(&sc.snapshot).remove(2)], "Karaoke night", "en", "0.3.18").map(|d| d.0).map_err(|_| Refused::NotOne);
+        app.automation_mut().files.stage(origin, vec![found("karaoke.automation".into(), doc, &account), found("holiday.automation".into(), Err(Refused::NotOne), &account)]);
+    }
+}
+
+/// A flow with something of everything a file leaves out, or shows before it leaves.
+fn travels(s: &Snapshot) -> Flow {
+    let mut flow = loops(s).swap_remove(0);
+    flow.steps.push(Step::Discord { hook: Hook { id: "1".into(), name: "Our little crew".into() }, text: "Kira is on, come and sing".into(), card: true });
+    flow.steps.push(Step::Home { world: Some(Person::new("wrld_1", "Midnight Rooftop")) });
+    flow
 }
 
 /// The page on its playground, worked a frame at a time.

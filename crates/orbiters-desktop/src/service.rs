@@ -546,6 +546,9 @@ impl Service {
             self.at_quit.started_again();
             return;
         }
+        if crate::automation_open::waiting() {
+            self.show_page(crate::automation_open::PAGE.into());
+        }
         self.show_window();
     }
 

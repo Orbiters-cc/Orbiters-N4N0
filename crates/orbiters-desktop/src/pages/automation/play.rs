@@ -23,7 +23,7 @@ use layout::{Laid, What, W};
 use palette::{start_asks, step_asks, Thing};
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::flows::walk::How;
-use orbiters_n4n0_core::flows::{Flow, Start, Step};
+use orbiters_n4n0_core::flows::{document, Flow, Start, Step};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{weight, Txt};
 use orbiters_ui::widgets;
@@ -143,6 +143,8 @@ pub struct Play {
     begun: bool,
     /// The flow to be brought into sight.
     goto: Option<Own>,
+    /// Flows from a file, to be laid down.
+    incoming: Vec<Flow>,
     undo: Vec<Vec<Stack>>,
     redo: Vec<Vec<Stack>>,
     sel: Option<Key>,
@@ -225,8 +227,8 @@ impl Play {
         if st.account.as_deref() != Some(account) || self.account.as_deref() == Some(account) {
             return false;
         }
-        let goto = self.goto;
-        *self = Play { account: Some(account.into()), serial: self.serial, goto, ..Default::default() };
+        let (goto, incoming) = (self.goto, std::mem::take(&mut self.incoming));
+        *self = Play { account: Some(account.into()), serial: self.serial, goto, incoming, ..Default::default() };
         self.read(st.board.as_deref().unwrap_or_default());
         true
     }
@@ -254,6 +256,36 @@ impl Play {
     /// A flow is brought into sight as the playground is shown.
     pub(super) fn look_at(&mut self, kept: Kept) {
         self.goto = Some(own(kept));
+    }
+
+    /// Flows from a file: laid down as the playground is shown, off.
+    pub fn take_in(&mut self, flows: Vec<Flow>) {
+        self.incoming.extend(flows);
+    }
+
+    /// What came from a file, side by side where nothing lies, the first in sight.
+    fn lay_in(&mut self, ui: &Ui, sight: Rect, now: f64) {
+        self.close();
+        self.mark();
+        let near = self.view.map_or(Pos2::ZERO, |v| (v.at + (sight.min - self.origin) / v.zoom).to_pos2() + vec2(28.0, 28.0 + layout::TOP));
+        let mut first = None;
+        for flow in std::mem::take(&mut self.incoming) {
+            let key = self.doc.add(None, [near.x, near.y], Drawn::of(&flow));
+            let size = self.laid(ui, key, None).size;
+            let others = self.others(ui, Some(key));
+            let at = layout::beside(near, size, &others);
+            if let Some(s) = self.doc.stack_mut(key) {
+                s.at = [at.x, at.y];
+            }
+            first = first.or(Some(self.doc.stack(key).map_or(key, Stack::head)));
+        }
+        (self.sel, self.focus, self.place, self.begun) = (first, first, None, false);
+        self.touch(now);
+        if let Some(view) = self.fitting(ui, sight.shrink(8.0)).filter(|v| v.zoom >= 0.7) {
+            self.glide_to(view, ui.ctx());
+        } else if let Some(first) = first {
+            self.reveal(ui, first, sight);
+        }
     }
 
     /// The block `n` of the stack `stack` on the page; 0 of one that something starts is that (automated runs).
@@ -653,6 +685,9 @@ impl Play {
         if card.editor.flow == card.was {
             return;
         }
+        // What is chosen for something left open is chosen wherever that stands in the flow.
+        let found = document::chosen(&card.was, &mut card.editor.flow);
+        document::fill_in(&mut card.editor.flow, &found);
         let flow = card.editor.flow.clone();
         card.was.clone_from(&flow);
         let (key, of, marked) = (card.key, card.of, std::mem::replace(&mut card.marked, true));
@@ -675,6 +710,12 @@ impl Play {
                     (s.name, s.once, s.until, s.rest) = (flow.name, flow.once, flow.until, flow.rest);
                 }
             }
+        }
+        if let Some((stack, mut drawn)) = self.doc.stack_of(key).filter(|_| !found.is_empty()).map(|s| (s.key, s.drawn())) {
+            let mut all = Flow::new(drawn.start.clone().unwrap_or(Start::Press), std::mem::take(&mut drawn.steps));
+            document::fill_in(&mut all, &found);
+            (drawn.start, drawn.steps) = (drawn.start.map(|_| all.start), all.steps);
+            self.doc.redraw(stack, drawn);
         }
         self.touch(now);
     }

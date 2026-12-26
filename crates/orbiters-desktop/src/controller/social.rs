@@ -123,7 +123,7 @@ impl Drop for PresenceWriter {
     }
 }
 
-/// Rows past which the writer does not wait for its timer.
+/// Changes past which the writer does not wait for its timer.
 const PRESENCE_FLUSH_ROWS: usize = 64;
 
 fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_every: Duration, wall_heartbeat: bool) {
@@ -152,6 +152,10 @@ fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_
                     if let Some(batch) = recorder.heartbeat(now()) {
                         out.pending.add(batch);
                         out.flush();
+                    } else if !recorder.is_active() {
+                        // Silent for too long (a sleep): it ended at the last look.
+                        out.end_run();
+                        out.flush();
                     }
                     continue;
                 }
@@ -165,6 +169,7 @@ fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_
             Some(PresenceWriterMsg::Observe { account, now_ts, friends, owner_observable, owner_online }) => {
                 if recorder.account().is_some_and(|a| a != account) {
                     recorder.terminate();
+                    out.end_run();
                 }
                 out.switch(&account);
                 let batch = recorder.observe(&account, now_ts, &friends, owner_observable, owner_online);
@@ -176,6 +181,10 @@ fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_
                 }
             }
             Some(PresenceWriterMsg::Terminate { .. }) => {
+                // Said at every publish while the list is not live: only the first has anything to end.
+                if recorder.is_active() {
+                    out.end_run();
+                }
                 recorder.terminate();
                 out.flush();
                 dirty_since = None;
@@ -187,6 +196,7 @@ fn presence_writer_loop(rx: std::sync::mpsc::Receiver<PresenceWriterMsg>, flush_
             }
             Some(PresenceWriterMsg::Shutdown) | None => {
                 recorder.terminate();
+                out.end_run();
                 out.flush();
                 break;
             }
@@ -2151,6 +2161,37 @@ mod tests {
         assert_eq!(raw.earliest_known, Some(t0));
         assert_eq!(raw.friend_sessions, vec![Interval::new(t0, t0 + 60)]);
         assert_eq!(raw.friend_observed, vec![Interval::new(t0, t0 + 60), Interval::new(t0 + 3600, t0 + 3600)].into_iter().filter(|iv| iv.len() > 0).collect::<Vec<_>>());
+    }
+
+    /// A sign-out, and a quit, end everyone's session in the table itself, which is all that device sync sends and an earlier version reads.
+    #[test]
+    fn a_sign_out_and_a_quit_leave_nobody_online_in_the_history() {
+        use orbiters_core::history_store;
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let friends: Vec<(String, bool)> = (0..3).map(|_| (format!("usr_{}", uuid::Uuid::new_v4()), true)).collect();
+        let t0 = now() - 7200;
+        let look = |now_ts| PresenceWriterMsg::Observe { account: account.clone(), now_ts, friends: friends.clone(), owner_observable: true, owner_online: false };
+        let count = |sql: &str| history_store::open(&history_store::file(&account)).unwrap().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let writer = PresenceWriter::start(Duration::from_secs(600), false);
+        let written = |writer: &PresenceWriter| {
+            let (ack, done) = std::sync::mpsc::sync_channel(1);
+            writer.send(PresenceWriterMsg::Flush { ack });
+            done.recv_timeout(Duration::from_secs(20)).unwrap();
+        };
+        writer.send(look(t0));
+        written(&writer);
+        writer.send(look(t0 + 60));
+        written(&writer);
+        assert_eq!(count("SELECT count(*) FROM open_now WHERE user_idx > 0"), 3);
+        writer.send(PresenceWriterMsg::Terminate { now_ts: t0 + 90 });
+        written(&writer);
+        assert_eq!(count("SELECT count(*) FROM open_now"), 0);
+        assert_eq!(count(&format!("SELECT count(*) FROM sessions WHERE start_at = {t0} AND end_at = {t0} + 60")), 3);
+        writer.send(look(t0 + 600));
+        writer.send(look(t0 + 660));
+        drop(writer);
+        assert_eq!(count("SELECT count(*) FROM open_now"), 0);
+        assert_eq!(count(&format!("SELECT count(*) FROM sessions WHERE start_at = {t0} + 600 AND end_at = {t0} + 660")), 3);
     }
 
     /// Batch 1235: what goes into the other tools' databases never came from one: a list read from a tool, or one that does not follow

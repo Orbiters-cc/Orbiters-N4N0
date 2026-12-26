@@ -239,7 +239,7 @@ mod tests {
             }
             let conn = crate::history_store::open(&path).unwrap();
             assert_eq!(version(&conn), crate::history_store::VERSION, "{from}");
-            assert_eq!(crate::history_store::VERSION, 9);
+            assert_eq!(crate::history_store::VERSION, 10);
             for name in ["automations", "automation_log", "seen_worlds", "flows", "flow_log"] {
                 assert!(table(&conn, name), "{from}: {name}");
             }

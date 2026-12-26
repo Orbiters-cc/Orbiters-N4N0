@@ -1028,3 +1028,126 @@ fn two_imports_of_one_tool_a_third_and_the_removal_end_the_same_on_both() -> any
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// What nightly.18 wrote of a look at the live list: the end of everyone online, at every save.
+fn as_nightly_18(db: &mut Connection, mut look: history_store::LiveBatch) -> anyhow::Result<()> {
+    for (id, start, end) in std::mem::take(&mut look.online) {
+        let u = history_store::user_idx(db, &id)?;
+        db.execute("INSERT INTO sessions VALUES (?1, 0, ?2, ?3) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = max(end_at, excluded.end_at)", [u, start, end])?;
+        db.execute("UPDATE users SET last_online_at = max(last_online_at, ?2) WHERE id = ?1", [u, end])?;
+    }
+    let mut rest = history_store::Pending::default();
+    rest.add(look);
+    history_store::apply_live(db, rest)?;
+    Ok(())
+}
+
+/// Two computers of one person record the same friends, each on and off at its own times, and exchange what they have every minute they are both on:
+/// both this version, and one of them nightly.18. In the end both say the same, which is what the two saw between them, but for the seconds of one
+/// save where the two wrote one and the same session. Which sessions are open never leaves a computer, and a save queues a handful of rows.
+#[test]
+fn two_computers_that_record_at_once_end_with_what_both_saw() -> anyhow::Result<()> {
+    use history_store::{apply_live, LiveRecorder, Pending, Reader};
+    use orbiters_core::presence_history::{merge_intervals, subtract_intervals, Interval};
+    const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+    const T: i64 = 1_790_000_000;
+    let who = |n: usize| format!("usr_{n:08x}-0000-4000-8000-000000000000");
+    for earlier in [false, true] {
+        let dir = tmp(&format!("two-live-{earlier}"));
+        let path = |n: usize| dir.join(format!("{n}.sqlite3"));
+        // Two that meet, and what each saw by itself.
+        let mut met = [history_store::open(&path(0))?, history_store::open(&path(1))?];
+        let mut alone = [history_store::open(&path(2))?, history_store::open(&path(3))?];
+        for db in &mut met {
+            setup(db)?;
+        }
+        let mut recorders = [LiveRecorder::default(), LiveRecorder::default()];
+        let mut on = [true, true];
+        let mut friends = [false; 70];
+        let mut dice = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = |n: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            dice % n
+        };
+        let (mut queued, mut saves) = (0i64, 0i64);
+        for k in 0..600i64 {
+            let t = T + k * 30;
+            for _ in 0..roll(4) {
+                friends[roll(70) as usize] ^= true;
+            }
+            for c in 0..2 {
+                if roll(90) == 0 {
+                    on[c] ^= true;
+                    if !on[c] && roll(2) == 0 {
+                        // A quit; otherwise it is killed.
+                        recorders[c].terminate();
+                        let mut last = Pending::default();
+                        last.end_run();
+                        apply_live(&mut met[c], last)?;
+                    }
+                    recorders[c] = LiveRecorder::default();
+                }
+                if !on[c] {
+                    continue;
+                }
+                let list: Vec<(String, bool)> = friends.iter().enumerate().map(|(n, f)| (who(n), *f)).collect();
+                let look = recorders[c].observe(ME, t, &list, true, true);
+                as_nightly_18(&mut alone[c], look.clone())?;
+                let high = |db: &Connection| db.query_row("SELECT coalesce(max(seq), 0) FROM device_changes", [], |r| r.get::<_, i64>(0));
+                let before = high(&met[c])?;
+                if earlier && c == 1 {
+                    as_nightly_18(&mut met[c], look)?;
+                } else {
+                    let first = look.run_roster.is_some();
+                    let mut pending = Pending::default();
+                    pending.add(look);
+                    apply_live(&mut met[c], pending)?;
+                    if !first {
+                        queued += high(&met[c])? - before;
+                        saves += 1;
+                    }
+                }
+            }
+            if on == [true, true] && k % 2 == 0 {
+                let (a, b) = met.split_at_mut(1);
+                pull_all(&a[0], &mut b[0], "a")?;
+                pull_all(&b[0], &mut a[0], "b")?;
+            }
+        }
+        for c in 0..2 {
+            let mut last = Pending::default();
+            last.end_run();
+            apply_live(&mut met[c], last)?;
+        }
+        let (a, b) = met.split_at_mut(1);
+        for _ in 0..2 {
+            pull_all(&a[0], &mut b[0], "a")?;
+            pull_all(&b[0], &mut a[0], "b")?;
+        }
+        let mut readers: Vec<Reader> = (0..4).map(|n| Reader::open(&path(n), ME).unwrap()).collect();
+        let now = T + 100_000;
+        for n in 0..70 {
+            let mut raw = readers.iter_mut().map(|r| r.raw(&who(n), now)).collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(raw[0].friend_sessions, raw[1].friend_sessions, "{n}");
+            assert_eq!(raw[0].friend_observed, raw[1].friend_observed, "{n}");
+            assert_eq!(raw[0].owner_sessions, raw[1].owner_sessions);
+            let saw: Vec<Interval> = merge_intervals([std::mem::take(&mut raw[2].friend_sessions), std::mem::take(&mut raw[3].friend_sessions)].concat(), 0);
+            for (more, less) in [(&raw[0].friend_sessions, &saw), (&saw, &raw[0].friend_sessions)] {
+                for part in subtract_intervals(more, less) {
+                    assert!(part.end - part.start <= 60, "{n} (earlier {earlier}): {} seconds from {}", part.end - part.start, part.start - T);
+                }
+            }
+        }
+        for db in &met {
+            assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind LIKE '%open_now%'", [], |r| r.get::<_, i64>(0))?, 0);
+            assert_eq!(db.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 0);
+        }
+        println!("earlier {earlier}: {} rows queued a save", queued as f64 / saves as f64);
+        assert!(queued / saves < 20, "{queued} rows in {saves} saves");
+        drop((readers, met, alone));
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}

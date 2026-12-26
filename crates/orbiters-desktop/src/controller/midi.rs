@@ -228,13 +228,17 @@ impl Hub {
     }
 }
 
-/// This computer's devices, as Windows' own MIDI has them.
+/// This computer's devices, as Windows' own MIDI or a Mac's Core MIDI has them.
 struct Here;
 
 /// Whether MIDI devices can be used here at all.
-pub(crate) const HERE: bool = cfg!(windows);
+pub(crate) const HERE: bool = cfg!(any(windows, target_os = "macos"));
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "midi_mac.rs"]
+mod mac;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Machine for Here {
     fn ins(&self) -> Vec<String> {
         Vec::new()

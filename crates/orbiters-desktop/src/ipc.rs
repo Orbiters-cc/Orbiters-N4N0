@@ -529,6 +529,8 @@ pub enum ToService {
         #[serde(default)]
         epoch: u64,
     },
+    /// Stops a download asked for with [`ToService::CaptureShare`], by its request's id.
+    StopCaptureShare { id: String },
     /// Share to … opened on a 3D capture not uploaded yet: its upload files are made while friends are chosen.
     PrepareShare {
         session: PathBuf,
@@ -547,6 +549,8 @@ pub enum ToService {
     PublicAvatars {
         command: PublicAvatarsCommand,
     },
+    /// What the Orbiters team answered was read, or something sent to it was deleted (controller/feedback_news.rs).
+    FeedbackRead,
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
         command: crate::controller::friend_watch::Command,
@@ -647,6 +651,14 @@ pub enum ToService {
     /// VRChat's frames the overlay saw, for world performance statistics.
     Frames {
         chunk: crate::state::FrameChunk,
+    },
+    /// VRChat's last second of frames, while a flow starts by them (`state.senses.frames`); none: Windows does not let them be counted.
+    Pace {
+        second: Option<orbiters_n4n0_core::senses::Second>,
+    },
+    /// The Automation page: what is measured now, or a pose to learn (`state.senses`).
+    Senses {
+        ask: crate::senses_view::Ask,
     },
     /// VRChat drew a frame (SteamVR's number for it), while N4N0's menu shows on the avatar.
     FrameDrawn {
@@ -1860,6 +1872,7 @@ pub(crate) mod tests {
         s.camera_local_user = Some(false);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
+        s.avatar_build = Some(("avtr_x".into(), 3, 9));
         s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2, previous: None, undo_of: None, account: None });
         s.camera_open_said = Some(false);
         s.camera_place_unknown = true;
@@ -1877,6 +1890,7 @@ pub(crate) mod tests {
         s.camera_tools.qr_generation = 3;
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)) };
+        s.feedback = orbiters_core::feedback::mine::Waiting { unread: 1, latest: 913 };
         s.projects_changed = 5;
         s.listings_changed = 3;
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });
@@ -1960,6 +1974,7 @@ pub(crate) mod tests {
             until_ms: 2,
             for_ms: 1,
         });
+        s.senses = crate::senses_view::Status { frames: true, ..Default::default() };
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.virtual_desktop_active = true;

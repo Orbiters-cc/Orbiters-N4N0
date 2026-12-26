@@ -1452,6 +1452,11 @@ impl super::Controller {
             self.shared_inbox_told();
             return;
         }
+        // The Orbiters team answered, or something of what the member sent changed (controller/feedback_news.rs).
+        if event == "feedback_changed" {
+            self.feedback_ask();
+            return;
+        }
         // The shared 3D view's events come on the same stream.
         if event.starts_with("share_") {
             self.shared_view_event(event, &v);

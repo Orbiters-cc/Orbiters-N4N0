@@ -9,7 +9,7 @@
 //! runs from the install folder any more, then starts the app again. While a recording, a reconstruction, a call or an
 //! upload runs ([`Snapshot::busy_with`](crate::state::Snapshot::busy_with)), the restart waits for it to end, unless
 //! the person restarts at once. A setup that is ready when the person quits the app is installed then, without a window, and
-//! the app stays closed ([`installs_at_quit`], [`setup_at_quit`]; Windows); one the app could not leave to a Quit is installed
+//! the app stays closed ([`installs_at_quit`], [`setup_at_quit`]; Windows and the Mac); one the app could not leave to a Quit is installed
 //! when it starts next, before anything runs ([`pending_setup`]). Either once: one that failed is left to the person's restart.
 //! A copy the setup did not install (a development build) never updates itself.
 
@@ -530,7 +530,7 @@ pub fn installs_at_quit(by_person: bool, busy: Option<&'static str>, windows_end
 
 /// [`pending_setup`], for an app the person quits: the same checks. Going back a version is left to the next start: that
 /// version's setup may be older than this way of installing. `go_on` is asked last, once the setup's file was read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn setup_at_quit(found: impl FnOnce(), go_on: impl FnOnce() -> bool) -> Option<(PathBuf, PathBuf)> {
     if sandboxed() {
         return None;
@@ -539,7 +539,7 @@ pub fn setup_at_quit(found: impl FnOnce(), go_on: impl FnOnce() -> bool) -> Opti
 }
 
 /// Whether `ready` may be installed at a Quit ([`setup_at_quit`]).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn goes_at_quit(ready: &Ready) -> bool {
     ready.purpose == Purpose::Update
 }
@@ -615,6 +615,12 @@ pub fn start_setup_at_quit(setup: &Path, dir: &Path) -> std::io::Result<std::pro
     cmd.args(at_quit_args(dir));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn()
+}
+
+/// The Mac's: the application is swapped once this app has gone, and stays closed (`crate::mac_update`).
+#[cfg(target_os = "macos")]
+pub fn start_setup_at_quit(setup: &Path, dir: &Path) -> std::io::Result<std::process::Child> {
+    crate::mac_update::start_at_quit(setup, dir)
 }
 
 /// Not yet on Linux, and never Windows' setup.

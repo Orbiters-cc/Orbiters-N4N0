@@ -166,7 +166,8 @@ cargo xtask symbolize 0.3.18-nightly.8 desktop 0x77214C1
 
 which says the function, and how far into it. Not the line: line tables change the programs, and make them longer to build. Functions of the
 same code are one in a program, and one of their names is said. The build read is the one the version's tag names (`--commit <sha>` for another
-that is kept). A build whose list could not be kept says so (`WARNING`) and is released all the same.
+that is kept). A Mac's `dist` keeps its five programs' in the same place, on that Mac (`-map`), each checked against the program's own
+sections; its reports say `orbiters-desktop+0x…`, without `.exe`, and are read there with the same command. A build whose list could not be kept says so (`WARNING`) and is released all the same.
 
 ## Nothing of the computer that builds
 

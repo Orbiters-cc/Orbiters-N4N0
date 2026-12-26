@@ -1637,6 +1637,7 @@ impl Actor {
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
                 history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
+                vrchat_through: self.share.as_ref().is_some_and(|s| s.uses_this(&d)),
                 hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),

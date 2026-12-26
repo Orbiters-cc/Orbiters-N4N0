@@ -858,6 +858,8 @@ pub(super) struct Share {
     desk: Arc<orbiters_core::vrchat_api::through::desk::Desk>,
     at_desk: std::sync::atomic::AtomicUsize,
     looks: Mutex<through::Looks>,
+    /// Who used this device's VRChat, and when last.
+    used_by: Mutex<BTreeMap<DeviceId, Instant>>,
 }
 
 impl Share {
@@ -926,6 +928,7 @@ impl Share {
             desk: orbiters_core::vrchat_api::through::desk::Desk::new(ledger),
             at_desk: Default::default(),
             looks: Default::default(),
+            used_by: Default::default(),
         });
         *share.weak_self.locked() = Arc::downgrade(&share);
         share
@@ -1405,6 +1408,7 @@ impl Share {
             if !self.serves(&device) {
                 return NO.to_vec();
             }
+            self.used_now(device);
             0
         } else {
             let Some(counter) = self.evidence_of(&device, &user) else {

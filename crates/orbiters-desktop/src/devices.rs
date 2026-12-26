@@ -234,6 +234,9 @@ pub struct Shown {
     /// It may use this device's VRChat sign-in without asking ("Always", sync 1130 S).
     #[serde(default)]
     pub vrchat_always: bool,
+    /// It uses VRChat through this device now (batch 1239): read here, with this one's sign-in, for its pages.
+    #[serde(default)]
+    pub vrchat_through: bool,
     /// The last VRChat sign-in between it and this device that was not taken.
     #[serde(default)]
     pub hand_over: Option<HandOver>,

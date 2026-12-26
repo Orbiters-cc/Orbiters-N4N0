@@ -358,6 +358,8 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", tr("Another of your devices has a similar name: tell them apart by their codes.")) } else { desc };
     let desc = if device.vrchat_always { format!("{desc}
 {}", tr("Uses your VRChat sign-in without asking")) } else { desc };
+    let desc = if device.vrchat_through { format!("{desc}
+{}", tr("Uses VRChat through this computer")) } else { desc };
     let mut desc = desc;
     if let Some(not) = device.hand_over {
         desc.push('\n');

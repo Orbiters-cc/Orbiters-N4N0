@@ -128,6 +128,18 @@ impl Share {
             && self.machine.locked().lets(&device.to_string())
     }
 
+    /// Whether `device` uses this computer's VRChat now: it asked for something, or renewed its events, within their life.
+    pub(in crate::controller) fn uses_this(&self, device: &DeviceId) -> bool {
+        self.serves(device) && self.used_by.locked().get(device).is_some_and(|at| at.elapsed() < FOLLOW_LIFE)
+    }
+
+    /// Said on My devices from the first time on.
+    pub(super) fn used_now(&self, device: DeviceId) {
+        if self.used_by.locked().insert(device, Instant::now()).is_none_or(|at| at.elapsed() >= FOLLOW_LIFE) {
+            (self.wake)();
+        }
+    }
+
     /// One question of another computer, answered on a thread of its own: the link's few are never held by VRChat.
     pub(super) async fn through_request(self: Arc<Self>, from: orbiters_link::DeviceId, body: Vec<u8>) -> Vec<u8> {
         struct One(Arc<Share>);
@@ -160,6 +172,7 @@ impl Share {
         if !room.still() {
             return off(Why::Off);
         }
+        self.used_now(device);
         // One that itself goes through another computer serves nobody (the desk looks at that too).
         let Some((client, _)) = ctl.vrchat_granted() else { return off(Why::SignedOut) };
         self.desk.answer(&device.to_string(), body, &client, &room)

@@ -2025,6 +2025,9 @@ fn a_computer_with_no_sign_in_reads_and_follows_through_the_one_that_has_it() {
     b.ctl.launcher_tick();
     a.ctl.vrchat_forward(VRCHAT, &nova_is(true));
     until(&mut a, &mut b, "the friend online on b too", |_, b| nova_of(b) == Some(orbiters_core::launcher::Presence::InGame));
+    // a says so on b's own line, with the way to end it beside it.
+    until(&mut a, &mut b, "a shows who uses VRChat through it", |a, _| a.status().devices.iter().any(|d| d.vrchat_through));
+    assert!(b.status().devices.iter().all(|d| !d.vrchat_through));
     // A person's page opened on both: read once.
     let read = |d: &Dev| d.ctl.vrchat_session().unwrap().client.detached("test", |_| Ok(()), |c| c.user(NOVA)).map(|u| u.display_name);
     assert_eq!(read(&b).as_deref(), Ok("Nova"));

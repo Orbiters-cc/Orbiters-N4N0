@@ -95,7 +95,7 @@ impl Desk {
                     Some(bytes) => self.said(device, 200, Arc::new(bytes)),
                     None => {
                         let asked = url.clone();
-                        self.read(device, format!("picture {url}"), client, &me, move |c| c.behind(|c| c.image(&asked)).map(|bytes| (200, bytes)))
+                        self.read(device, format!("picture {url}"), client, &me, move |c| c.behind(|c| c.image(&asked)).map(|bytes| (200, bytes))) // i18n: not shown (a key)
                     }
                 },
             },

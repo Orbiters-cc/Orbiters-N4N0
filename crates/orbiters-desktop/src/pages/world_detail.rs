@@ -3,9 +3,10 @@
 //! dashboard Home tab.
 //!
 //! Designed natively for the desktop UI design system (squircle cards, single vertical scroll,
-//! responsive two-column hero, zero overlay embedding, zero forced polling): repaints only on
+//! cards in as many columns as the window has room for, zero overlay embedding, zero forced polling): repaints only on
 //! user input or when asynchronous data/pictures arrive.
 
+use super::columns::{Columns, TEXT_MAX};
 use super::{Cx, Go, Job};
 use crate::backend::Ctl;
 use crate::controller::travel::{Detour, Went};
@@ -13,7 +14,7 @@ use crate::controller::vrchat_data::{Request as DataRequest, Response as DataRes
 use crate::ipc::N4n0Command;
 use crate::state::Snapshot;
 use crate::worlds::{Info, Infos, Picture, Pictures};
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Rect, Sense, Stroke, Ui, UiBuilder};
 use orbiters_contracts::world_feedback as contract;
 use orbiters_core::vrchat_api::{CreateAccess, InstanceRegion, World as VrcWorld, WorldInstance, WorldInstances};
 use orbiters_i18n::{fill, tr, tr_n};
@@ -23,7 +24,8 @@ use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
 use orbiters_ui::{icons, paint, toast};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_W: f32 = 900.0;
+/// The narrowest a card is when cards stand side by side: a cover, or the five buttons in two rows.
+const CARD_MIN: f32 = 560.0;
 const REGIONS: [InstanceRegion; 4] = [InstanceRegion::Eu, InstanceRegion::Us, InstanceRegion::Use, InstanceRegion::Jp];
 const NEW_KINDS: [CreateAccess; 5] = [
     CreateAccess::Public,
@@ -427,74 +429,71 @@ impl State {
             .show(&mut outer, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 48 }).show(ui, |ui| {
                     ui.add_space(cx.top + 10.0);
-                    let avail = ui.available_width();
-                    let content_w = avail.min(MAX_W);
-                    let side_pad = ((avail - content_w) * 0.5).max(0.0);
-
+                    // Top back bar.
                     ui.horizontal(|ui| {
-                        ui.add_space(side_pad);
-                        ui.vertical(|ui| {
-                            ui.set_width(content_w);
+                        if Button::new(tr("Back")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+                            keep_open = false;
+                        }
+                    });
+                    ui.add_space(12.0);
 
-                            // Top back bar.
-                            ui.horizontal(|ui| {
-                                if Button::new(tr("Back")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
-                                    keep_open = false;
-                                }
-                            });
-                            ui.add_space(12.0);
+                    // The cards side by side as the window has room for, one column when narrow (same single scroll).
+                    let mut cols = Columns::new(ui, Id::unique(("desktop-world-cards", &self.world_id)), CARD_MIN, 3);
+                    let mut place = |ui: &mut Ui, key: &str, draw: &mut dyn FnMut(&mut Ui, f32)| {
+                        let slot = cols.next(Id::unique(key));
+                        let mut part = cols.part(ui, &slot);
+                        draw(&mut part, slot.width);
+                        cols.drew(&slot, part.min_rect().height());
+                    };
 
-                            // Hero squircle card (thumbnail + metadata + actions).
-                            card(ui, content_w, |ui| {
-                                let inner_w = ui.available_width();
-                                let wide = inner_w >= 640.0;
-                                if wide {
-                                    let thumb_w = (inner_w * 0.42).clamp(240.0, 350.0);
-                                    let thumb_h = thumb_w * 9.0 / 16.0;
-                                    ui.horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        paint_cover(ui, vec2(thumb_w, thumb_h), cover.as_ref(), previews);
-                                        ui.add_space(20.0);
-                                        let right_w = (inner_w - thumb_w - 20.0).max(200.0);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(right_w);
-                                            self.draw_hero_meta(ui, cx, &title, author.as_deref(), capacity, visits, favorites, &wf, signed_in_orbiters, now_s);
-                                        });
+                    // Hero squircle card (thumbnail + metadata + actions).
+                    place(ui, "hero", &mut |ui, w| {
+                        card(ui, w, |ui| {
+                            let inner_w = ui.available_width();
+                            if inner_w >= 640.0 {
+                                let thumb_w = (inner_w * 0.42).clamp(240.0, 440.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    paint_cover(ui, vec2(thumb_w, thumb_w * 9.0 / 16.0), cover.as_ref(), previews);
+                                    ui.add_space(20.0);
+                                    let right_w = (inner_w - thumb_w - 20.0).max(200.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(right_w);
+                                        self.draw_hero_meta(ui, cx, &title, author.as_deref(), capacity, visits, favorites, &wf, signed_in_orbiters, now_s);
                                     });
-                                } else {
-                                    let thumb_h = (inner_w * 9.0 / 16.0).clamp(160.0, 260.0);
-                                    paint_cover(ui, vec2(inner_w, thumb_h), cover.as_ref(), previews);
-                                    ui.add_space(16.0);
-                                    self.draw_hero_meta(ui, cx, &title, author.as_deref(), capacity, visits, favorites, &wf, signed_in_orbiters, now_s);
-                                }
-                            });
-                            ui.add_space(14.0);
-
-                            // Description card.
-                            card(ui, content_w, |ui| {
-                                section_heading(ui, icons::INFO, tr("About this world"));
-                                ui.add_space(8.0);
-                                let body_text = match description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-                                    Some(d) => d.to_string(),
-                                    None if info.is_none() || self.vrc_world_job.running() => tr("Loading world details…").to_string(),
-                                    None => tr("No description for this world.").to_string(),
-                                };
-                                let galley = ui.painter().layout_job(Txt::new(body_text, 13.5).line_height(20.0).color(theme::fg_2()).job(ui.available_width()));
-                                let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                                ui.painter().galley(rect.min, galley, theme::fg_2());
-                            });
-                            ui.add_space(14.0);
-
-                            // Instances & Create instance card (obeying AGENTS.md Rule 1 & Rule 2).
-                            if self.instances_open {
-                                self.draw_instances_card(ui, &ctx, cx, content_w, signed_in_vrchat);
-                                ui.add_space(14.0);
+                                });
+                            } else {
+                                paint_cover(ui, vec2(inner_w, inner_w * 9.0 / 16.0), cover.as_ref(), previews);
+                                ui.add_space(16.0);
+                                self.draw_hero_meta(ui, cx, &title, author.as_deref(), capacity, visits, favorites, &wf, signed_in_orbiters, now_s);
                             }
-
-                            // Labels & Comments card (same single scroll, no nested scroll).
-                            self.draw_feedback_card(ui, cx, content_w, &wf, signed_in_orbiters);
                         });
                     });
+
+                    // Description card.
+                    place(ui, "about", &mut |ui, w| {
+                        card(ui, w, |ui| {
+                            section_heading(ui, icons::INFO, tr("About this world"));
+                            ui.add_space(8.0);
+                            let body_text = match description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                                Some(d) => d.to_string(),
+                                None if info.is_none() || self.vrc_world_job.running() => tr("Loading world details…").to_string(),
+                                None => tr("No description for this world.").to_string(),
+                            };
+                            let galley = ui.painter().layout_job(Txt::new(body_text, 13.5).line_height(20.0).color(theme::fg_2()).job(ui.available_width().min(TEXT_MAX)));
+                            let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                            ui.painter().galley(rect.min, galley, theme::fg_2());
+                        });
+                    });
+
+                    // Instances & Create instance card (obeying AGENTS.md Rule 1 & Rule 2).
+                    if self.instances_open {
+                        place(ui, "instances", &mut |ui, w| self.draw_instances_card(ui, &ctx, cx, w, signed_in_vrchat));
+                    }
+
+                    // Labels & Comments card.
+                    place(ui, "feedback", &mut |ui, w| self.draw_feedback_card(ui, cx, w, &wf, signed_in_orbiters));
+                    cols.finish(ui);
                 });
             })
             .state
@@ -929,7 +928,7 @@ impl State {
                                 }
                             });
                             ui.add_space(4.0);
-                            let g = ui.painter().layout_job(Txt::new(&comment.text, 13.5).line_height(19.0).color(theme::fg()).job(ui.available_width()));
+                            let g = ui.painter().layout_job(Txt::new(&comment.text, 13.5).line_height(19.0).color(theme::fg()).job(ui.available_width().min(TEXT_MAX)));
                             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                             ui.painter().galley(r.min, g, theme::fg());
                         })

@@ -13,7 +13,12 @@ pub struct Background {
     reaching: std::sync::Mutex<std::collections::HashMap<DeviceId, tokio::task::JoinHandle<()>>>,
     /// Changes when every waiting dial is to be tried now ([`Background::redial`]).
     again: watch::Sender<()>,
+    /// Its worker is gone ([`Background::alive`] found it so): nothing runs on it any more, nothing is waited for.
+    dead: watch::Sender<bool>,
 }
+
+/// The name of the runtime's threads (a panic's note names it).
+pub const THREAD: &str = "orbiters-link";
 
 /// A new device key's secret (from the system's random source): what the device list (stream F) makes once per install.
 pub fn new_secret_key() -> [u8; 32] {
@@ -43,12 +48,26 @@ impl Background {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .max_blocking_threads(2)
-            .thread_name("orbiters-link")
+            .thread_name(THREAD)
             .enable_all()
             .build()
             .map_err(|e| LinkError::Start(e.to_string()))?;
         let link = runtime.block_on(Link::start(config, peers, signalling, source, cost, handlers))?;
-        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default(), again: watch::channel(()).0 })
+        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default(), again: watch::channel(()).0, dead: watch::channel(false).0 })
+    }
+
+    /// `f`, which gives the runtime something to do, unless the worker is gone. With its event queue closed tokio panics on
+    /// the thread that hands it work or a timer too ("failed to wake I/O driver"): never the end of whoever asked (the actor),
+    /// but the proof that it is dead.
+    fn guarded<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        if *self.dead.borrow() {
+            return None;
+        }
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+        if done.is_none() {
+            self.dead.send_replace(true);
+        }
+        done
     }
 
     fn link(&self) -> &Link {
@@ -83,20 +102,34 @@ impl Background {
         self.link().status()
     }
 
+    /// See [`Link::on_addresses`].
+    pub fn on_addresses(&self, noted: impl Fn() + Send + 'static) {
+        self.guarded(|| {
+            let _guard = self.runtime.as_ref().map(|r| r.enter());
+            self.link().on_addresses(noted);
+        });
+    }
+
     /// See [`Link::peers_changed`].
     pub fn peers_changed(&self) {
-        let _guard = self.runtime.as_ref().map(|r| r.enter());
-        self.link().peers_changed();
+        self.guarded(|| {
+            let _guard = self.runtime.as_ref().map(|r| r.enter());
+            self.link().peers_changed();
+        });
     }
 
     /// See [`Link::signalling_changed`] (waits for the read).
     pub fn signalling_changed(&self) {
-        self.block_on(|l| l.signalling_changed());
+        let _ = self.try_block_on(|l| l.signalling_changed());
     }
 
     /// Start on admission, restart on a fresh publication and stop on removal.
     /// No server turn is needed to retry or notice a dropped connection.
     pub fn maintain_peers(&self, before: &[(DeviceId, Vec<u8>, u64)], after: &[(DeviceId, Vec<u8>, u64)]) {
+        self.guarded(|| self.maintain_these(before, after));
+    }
+
+    fn maintain_these(&self, before: &[(DeviceId, Vec<u8>, u64)], after: &[(DeviceId, Vec<u8>, u64)]) {
         let ids = self.link().inner.peers.approved();
         let mut reaching = crate::locked(&self.reaching);
         reaching.retain(|peer, task| {
@@ -161,29 +194,82 @@ impl Background {
 
     /// See [`Link::reach_all`].
     pub fn reach_all(&self, again: Duration) {
-        let _guard = self.runtime.as_ref().map(|r| r.enter());
-        self.link().reach_all(again);
+        self.guarded(|| {
+            let _guard = self.runtime.as_ref().map(|r| r.enter());
+            self.link().reach_all(again);
+        });
     }
 
     /// See [`Link::dial_back`].
     pub fn dial_back(&self, peer: DeviceId, alpn: &'static [u8]) {
-        let _guard = self.runtime.as_ref().map(|r| r.enter());
-        self.link().dial_back(peer, alpn);
+        self.guarded(|| {
+            let _guard = self.runtime.as_ref().map(|r| r.enter());
+            self.link().dial_back(peer, alpn);
+        });
     }
 
     /// Runs `f` on the link's runtime in the background (ended with it).
     pub fn spawn<F: Future<Output = ()> + Send + 'static>(&self, f: F) {
-        if let Some(r) = self.runtime.as_ref() {
-            r.spawn(f);
-        }
+        self.guarded(|| {
+            if let Some(r) = self.runtime.as_ref() {
+                r.spawn(f);
+            }
+        });
     }
 
     /// See [`Link::recheck_inbound`].
     pub fn recheck_inbound(&self) {
-        self.block_on(|l| l.recheck_inbound());
+        let _ = self.try_block_on(|l| l.recheck_inbound());
     }
 
-    /// Runs `f` with the link on its runtime and waits for it (from a thread that is not the runtime's).
+    /// Whether its worker still runs what it is given: a task handed to it now comes back within `wait` (from a thread that
+    /// is not the runtime's). Not: it is dead for good, and everything that waits on it is let go of. The worker is the only
+    /// thread that polls the sockets AND the timers: without it no request is answered and no timeout ever ends.
+    pub fn alive(&self, wait: Duration) -> bool {
+        if *self.dead.borrow() {
+            return false;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.spawn(async move {
+            let _ = tx.try_send(());
+        });
+        let alive = !self.died() && rx.recv_timeout(wait).is_ok();
+        if !alive {
+            self.dead.send_replace(true);
+        }
+        alive
+    }
+
+    /// Whether [`Background::alive`] found its worker gone.
+    pub fn died(&self) -> bool {
+        *self.dead.borrow()
+    }
+
+    /// Runs `f` with the link on its runtime and waits for it (from a thread that is not the runtime's), or until the link
+    /// is found dead ([`Background::alive`]): the timeouts inside `f` do not end by themselves then.
+    pub fn try_block_on<'a, F, Fut, T>(&'a self, f: F) -> Result<T, LinkError>
+    where
+        F: FnOnce(&'a Link) -> Fut,
+        Fut: Future<Output = T> + 'a,
+    {
+        let runtime = self.runtime.as_ref().ok_or(LinkError::Stopped)?;
+        let mut dead = self.dead.subscribe();
+        if *dead.borrow_and_update() {
+            return Err(LinkError::Stopped);
+        }
+        self.guarded(|| {
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    done = f(self.link()) => Ok(done),
+                    _ = dead.changed() => Err(LinkError::Stopped),
+                }
+            })
+        })
+        .unwrap_or(Err(LinkError::Stopped))
+    }
+
+    /// [`Background::try_block_on`] for the tests and tools, which end with their link.
     pub fn block_on<'a, F, Fut, T>(&'a self, f: F) -> T
     where
         F: FnOnce(&'a Link) -> Fut,
@@ -196,6 +282,20 @@ impl Background {
 
 impl Drop for Background {
     fn drop(&mut self) {
+        // The polite end below waits with a timeout, which would never end without the worker.
+        if !self.alive(Duration::from_secs(3)) {
+            if let Some(runtime) = self.runtime.take() {
+                let link = self.link.take();
+                // What it wakes as it ends may panic here too ([`Background::guarded`]).
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let guard = runtime.enter();
+                    drop(link);
+                    drop(guard);
+                }));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.shutdown_background()));
+            }
+            return;
+        }
         for (_, dial) in crate::locked(&self.reaching).drain() {
             dial.abort();
         }

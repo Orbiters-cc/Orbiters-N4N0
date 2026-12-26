@@ -832,22 +832,21 @@ mod tests {
         assert!(!s.game_here(), "on another computer");
     }
 
-    /// Without another computer the card is the one there always was, in a game and out of it: no question of where, no word of a cost.
+    /// Without another computer there is no question of where. What a share costs the game is said to everybody: its files are made on this
+    /// computer as it is pressed, wherever the view was made.
     #[test]
-    fn without_another_computer_the_card_is_as_it_was() {
+    fn without_another_computer_only_the_cost_of_a_share_is_said() {
         for vr in [false, true] {
             for playing in [false, true] {
                 let mut s = crate::state::Snapshot::new(Default::default());
                 (s.vrchat.running, s.steamvr.running) = (playing, vr);
                 s.explorer.offer = Some(card(Step::Idle, Step::Idle, true, false).offer);
                 let shown = wanted(&s, None, None, None).unwrap();
-                assert!(shown.make.is_none() && shown.away.is_none() && !shown.costs, "VR {vr}, playing {playing}");
-                assert_eq!(under(&shown), SHARE_PUBLICLY_WHY);
+                assert!(shown.make.is_none() && shown.away.is_none(), "VR {vr}, playing {playing}");
+                assert_eq!(under(&shown), if vr || playing { NOW_COST } else { SHARE_PUBLICLY_WHY }, "VR {vr}, playing {playing}");
                 assert!(!parts(&shown).iter().any(|(p, _)| matches!(p, Part::There | Part::Here | Part::Later | Part::Shares)));
                 crate::made_on::made_up::with_helpers(&mut s);
-                assert_eq!(wanted(&s, None, None, None).unwrap().costs, playing, "with one, it says so in a game");
-                s.devices.reconstruction.as_mut().unwrap().computers.clear();
-                assert!(!wanted(&s, None, None, None).unwrap().costs);
+                assert_eq!(wanted(&s, None, None, None).unwrap().costs, shown.costs, "with one, the same");
             }
         }
     }

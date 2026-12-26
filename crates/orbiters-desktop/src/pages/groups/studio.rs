@@ -433,7 +433,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let scrolled = egui::ScrollArea::vertical().id_salt("group-studio").auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
-            ui.set_max_width(ui.available_width().min(1080.0));
             // An upload or apply whose outcome is not known, with its check (Blocker 2).
             let group = state.studio.as_ref().map(|st| st.card.id.clone()).unwrap_or_default();
             let ctx = ui.ctx().clone();
@@ -500,8 +499,25 @@ fn take_loading(ctx: &egui::Context, studio: &mut Studio) {
     }
 }
 
+/// From these widths on, the picture and what frames it stand on the left, what it gives (previews, files) on the right. The
+/// nameplates' previews go two by two, and need more room for it than the group's card.
+const PANES_FROM: f32 = 1200.0;
+const PANES_FROM_PLATES: f32 = 2.0 * PLATES_FROM + PANE_GAP;
+const PLATES_FROM: f32 = 760.0;
+const PANE_GAP: f32 = 28.0;
+
+/// The width of each pane, and whether they stand side by side.
+fn panes(w: f32, target: Target) -> (bool, f32) {
+    if w >= if target == Target::GroupBanner { PANES_FROM } else { PANES_FROM_PLATES } { (true, ((w - PANE_GAP) / 2.0).floor()) } else { (false, w) }
+}
+
+/// How large the canvas is: as wide as its pane, never so high that what frames it is out of the window.
+fn canvas_size(pane: f32, window: f32, aspect: f32) -> egui::Vec2 {
+    let w = pane.min((window * 0.46).clamp(420.0, 640.0) * aspect);
+    vec2(w, w / aspect)
+}
+
 fn body(ui: &mut Ui, cx: &Cx, studio: &mut Studio, thumbs: &HashMap<String, egui::TextureHandle>, busy: bool, hovering: bool, acts: &mut Vec<Act>) {
-    let ctx = ui.ctx().clone();
     let w = ui.available_width();
     // Back, the title, the group.
     let (row, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
@@ -540,13 +556,41 @@ fn body(ui: &mut Ui, cx: &Cx, studio: &mut Studio, thumbs: &HashMap<String, egui
         ui.label(egui::RichText::new(e).color(theme::WARN).size(13.0));
     }
     choosers(ui, studio, thumbs, acts);
+    let (beside, pane) = panes(w, studio.target);
+    if !beside {
+        framing(ui, studio, hovering);
+        if studio.source.is_some() {
+            previews(ui, cx, studio);
+        }
+        export_card(ui, studio, busy, acts);
+        return;
+    }
+    let top = ui.cursor().min;
+    let mut part = |ui: &mut Ui, x: f32, salt: &str, draw: &mut dyn FnMut(&mut Ui)| {
+        let r = Rect::from_min_size(top + vec2(x, 0.0), vec2(pane, 100_000.0));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(("studio-pane", salt)));
+        draw(&mut ui);
+        ui.min_rect().height()
+    };
+    let left = part(ui, 0.0, "framing", &mut |ui| framing(ui, studio, hovering));
+    let right = part(ui, pane + PANE_GAP, "gives", &mut |ui| {
+        if studio.source.is_some() {
+            previews(ui, cx, studio);
+        }
+        export_card(ui, studio, busy, acts);
+    });
+    ui.allocate_exact_size(vec2(w, left.max(right)), Sense::hover());
+}
+
+/// The canvas and what frames the picture on it.
+fn framing(ui: &mut Ui, studio: &mut Studio, hovering: bool) {
+    let ctx = ui.ctx().clone();
+    let w = ui.available_width();
     let target = studio.target;
     // The canvas: the target's shape, the picture under it, the zones over it.
-    let max_h = 420.0f32;
-    let cw = w.min(max_h * target.aspect());
-    let ch = cw / target.aspect();
-    let (outer, _) = ui.allocate_exact_size(vec2(w, ch), Sense::hover());
-    let canvas = Rect::from_center_size(outer.center(), vec2(cw, ch));
+    let size = canvas_size(w, ctx.content_rect().height(), target.aspect());
+    let (outer, _) = ui.allocate_exact_size(vec2(w, size.y), Sense::hover());
+    let canvas = Rect::from_center_size(outer.center(), size);
     let p = ui.painter().clone();
     let id = Id::unique("studio-canvas");
     let resp = ui.interact(canvas, id, Sense::click_and_drag());
@@ -635,9 +679,7 @@ fn body(ui: &mut Ui, cx: &Cx, studio: &mut Studio, thumbs: &HashMap<String, egui
             legend(ui, studio.target);
         }
         ui.label(egui::RichText::new(tr("Drag to move, scroll to zoom, double-click to start again. Each target keeps its own framing of the same picture.")).color(theme::fg_3()).size(12.5));
-        previews(ui, cx, studio);
     }
-    export_card(ui, studio, busy, acts);
 }
 
 fn legend(ui: &mut Ui, target: Target) {
@@ -684,17 +726,15 @@ fn choosers(ui: &mut Ui, studio: &mut Studio, thumbs: &HashMap<String, egui::Tex
 fn choosers_drawn(ui: &mut Ui, studio: &mut Studio, thumbs: &HashMap<String, egui::TextureHandle>, acts: &mut Vec<Act>, visible_out: &mut Vec<String>) {
     let w = ui.available_width();
     if let Some((files, _, more, loading)) = &studio.gallery {
-        let (tile_w, tile_h) = (176.0, 99.0);
-        let cols = (((w + 10.0) / (tile_w + 10.0)).floor() as usize).max(1);
         ui.label(egui::RichText::new(tr("Your VRChat gallery: press a picture to use it.")).color(theme::fg_2()).size(13.0));
         if files.is_empty() && !loading {
             ui.label(egui::RichText::new(tr("Nothing here yet. VRChat+ lets you upload pictures to your gallery and icons.")).color(theme::fg_3()).size(12.5));
         }
-        let rows = files.len().div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(w, (rows as f32 * (tile_h + 10.0) - 10.0).max(0.0)), Sense::hover());
+        let (tiles, h) = crate::pages::columns::tiles(files.len(), w, 176.0, 10.0, 16.0 / 9.0);
+        let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let mut visible = Vec::new();
-        for (i, f) in files.iter().enumerate() {
-            let r = Rect::from_min_size(area.min + vec2((i % cols) as f32 * (tile_w + 10.0), (i / cols) as f32 * (tile_h + 10.0)), vec2(tile_w, tile_h));
+        for (f, r) in files.iter().zip(tiles) {
+            let r = r.translate(area.min.to_vec2());
             if !ui.is_rect_visible(r.expand(100.0)) {
                 continue;
             }
@@ -724,12 +764,10 @@ fn choosers_drawn(ui: &mut Ui, studio: &mut Studio, thumbs: &HashMap<String, egu
         if photos.is_empty() {
             ui.label(egui::RichText::new(tr("No pictures found in your VRChat pictures folder.")).color(theme::fg_3()).size(12.5));
         }
-        let (tile_w, tile_h) = (176.0, 99.0);
-        let cols = (((w + 10.0) / (tile_w + 10.0)).floor() as usize).max(1);
-        let rows = photos.len().div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(w, (rows as f32 * (tile_h + 10.0) - 10.0).max(0.0)), Sense::hover());
-        for (i, ph) in photos.iter().enumerate() {
-            let r = Rect::from_min_size(area.min + vec2((i % cols) as f32 * (tile_w + 10.0), (i / cols) as f32 * (tile_h + 10.0)), vec2(tile_w, tile_h));
+        let (tiles, h) = crate::pages::columns::tiles(photos.len(), w, 176.0, 10.0, 16.0 / 9.0);
+        let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        for ((i, ph), r) in photos.iter().enumerate().zip(tiles) {
+            let r = r.translate(area.min.to_vec2());
             let resp = ui.interact(r, Id::unique(("studio-photo", i)), Sense::click());
             let p = ui.painter();
             widgets::frame(p, r, 12.0, theme::ink_750());
@@ -780,7 +818,7 @@ fn previews(ui: &mut Ui, cx: &Cx, studio: &mut Studio) {
     caps(ui, tr("Preview · nameplates (a guide: VRChat has not published where names cut off)"));
     let gap = 12.0;
     // Two side by side (light, dark) on a wide page; one under the other on a narrow one.
-    let cols = if w >= 760.0 { 2 } else { 1 };
+    let cols = if w >= PLATES_FROM { 2 } else { 1 };
     let col_w = ((w - gap * (cols - 1) as f32) / cols as f32).floor();
     let plate_h = col_w / target.aspect();
     let looks = [
@@ -1040,6 +1078,24 @@ mod tests {
                     out.textures_delta.clear();
                 }
                 assert!(wide <= 604.5, "{target:?} in {lang:?}: {wide} px wide");
+            }
+        }
+    }
+
+    /// A wide window has the picture beside what it gives; the canvas grows with both and leaves its tools in the window.
+    #[test]
+    fn a_wide_studio_has_two_panes() {
+        assert_eq!(panes(984.0, Target::GroupBanner), (false, 984.0));
+        assert_eq!(panes(1580.0, Target::GroupBanner), (true, 776.0));
+        assert!(!panes(1300.0, Target::Anchored).0 && panes(1300.0, Target::GroupBanner).0);
+        for target in Target::ALL {
+            for w in [604.0, 984.0, 1580.0, 2264.0] {
+                let (beside, pane) = panes(w, target);
+                assert!(!beside || target == Target::GroupBanner || pane >= PLATES_FROM, "{target:?} at {w}");
+                for window in [700.0, 1311.0] {
+                    let c = canvas_size(pane, window, target.aspect());
+                    assert!(c.x <= pane + 0.1 && c.y <= (window * 0.6), "{target:?} at {w} by {window}: {c:?}");
+                }
             }
         }
     }

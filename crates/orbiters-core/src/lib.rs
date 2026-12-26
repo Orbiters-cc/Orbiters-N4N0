@@ -65,6 +65,7 @@ pub mod pose;
 pub mod processes;
 pub mod protocol;
 pub mod proton;
+pub mod recent;
 pub mod reconstruction;
 pub mod search;
 pub mod sealed;

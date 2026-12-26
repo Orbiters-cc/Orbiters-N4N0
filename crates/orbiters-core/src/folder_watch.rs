@@ -596,6 +596,7 @@ mod macos_watch {
     impl Drop for Subscription {
         fn drop(&mut self) {
             SUBSCRIBERS.locked().retain(|entry| entry.as_ptr() != Arc::as_ptr(&self.state));
+            crate::recent::note("a folder watch ended"); // i18n: not shown (the log)
             unsafe {
                 FSEventStreamStop(self.stream);
                 FSEventStreamInvalidate(self.stream);

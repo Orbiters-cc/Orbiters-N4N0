@@ -6,6 +6,10 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::Duration;
+
+use crate::locks::*;
 
 /// A log is set aside as `<name>.old.log` once it grows past this, so a process's notes take at most twice it.
 const MAX_LOG: u64 = 1 << 20;
@@ -35,6 +39,7 @@ pub fn install_in(dir: PathBuf) {
         let refused = crate::threads::refused(message);
         crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message.or(refused.as_deref()), &location, &backtrace_text);
         crate::app_log::panicked(info.location());
+        ring(thread.name().unwrap_or("unnamed"));
         let who = match &role {
             Some(role) => format!("{process} {role}"),
             None => process.clone(),
@@ -45,6 +50,57 @@ pub fn install_in(dir: PathBuf) {
         }
         previous(info);
     }));
+}
+
+/// Rung each time a thread of one name panics ([`bell`]).
+#[derive(Default)]
+pub struct Bell {
+    rung: Mutex<bool>,
+    ring: Condvar,
+}
+
+impl Bell {
+    /// Waits for it at most `wait`; whether it rang (since the last time this said so).
+    pub fn heard(&self, wait: Duration) -> bool {
+        let rung = self.rung.locked();
+        let mut rung = self.ring.wait_timeout_while_locked(rung, wait, |rung| !*rung).0;
+        std::mem::take(&mut *rung)
+    }
+
+    pub fn ring(&self) {
+        *self.rung.locked() = true;
+        self.ring.notify_all();
+    }
+}
+
+static BELLS: Mutex<Vec<(&'static str, Weak<Bell>)>> = Mutex::new(Vec::new());
+
+/// A bell for the threads named `thread`: a runtime whose only worker died says nothing itself, so its owner listens here
+/// and looks. It rings no more once it is dropped.
+pub fn bell(thread: &'static str) -> Arc<Bell> {
+    let bell = Arc::new(Bell::default());
+    let mut bells = BELLS.locked();
+    bells.retain(|(_, b)| b.strong_count() > 0);
+    bells.push((thread, Arc::downgrade(&bell)));
+    bell
+}
+
+/// Tests (of other crates too): as after a panic of `thread`.
+pub fn ring_for_tests(thread: &str) {
+    ring(thread);
+}
+
+/// From the panic's hook: never waits (whoever panicked may hold anything).
+fn ring(thread: &str) {
+    let Ok(bells) = BELLS.try_lock() else { return };
+    let rung: Vec<_> = bells.iter().filter(|(name, _)| *name == thread).filter_map(|(_, b)| b.upgrade()).collect();
+    drop(bells);
+    for bell in rung {
+        if let Ok(mut rung) = bell.rung.try_lock() {
+            *rung = true;
+        }
+        bell.ring.notify_all();
+    }
 }
 
 /// The executable's name without its extension (`orbiters-desktop`): one log per program.

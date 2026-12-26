@@ -200,7 +200,7 @@ impl Exchange {
         }
         let link = self.service().and_then(|s| s.bg.upgrade()).ok_or(Reason::Offline)?;
         let bytes = encode(&ask)?;
-        let reply = link.block_on(|link| async { link.call(to, PROJECTS, &bytes).await }).map_err(|_| Reason::Offline)?;
+        let reply = link.try_block_on(|link| async { link.call(to, PROJECTS, &bytes).await }).map_err(|_| Reason::Offline)?.map_err(|_| Reason::Offline)?;
         if !self.valid(Some(to)) {
             return Err(Reason::Offline);
         }

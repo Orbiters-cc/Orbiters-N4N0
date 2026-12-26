@@ -488,6 +488,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                 tab_row(ui, Some(Rect::from_min_size(pos2(tabs.left(), r.top()), tabs.size())), tab, &options, &mut todo);
                 ui.add_space(16.0);
+            } else {
+                // As far under the header as the playground stands.
+                ui.add_space(12.0);
             }
             if tab == Tab::Osc {
                 osc::show(ui, cx, index, &mut state.osc, &mut state.gone);
@@ -543,7 +546,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             }
             let here = Here { list: &list, came: &status.came, drafts: state.play.drafts(&list), lying: state.play.lying() };
             if tab == Tab::Store {
-                ui.add_space(12.0);
                 state.store.show(ui, cx, launcher, &owner, &here);
                 return;
             }

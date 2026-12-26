@@ -37,6 +37,7 @@ pub mod keystore;
 pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
+pub mod launcher_reading;
 pub mod service_accounts;
 pub mod launcher_local;
 pub mod handoff;

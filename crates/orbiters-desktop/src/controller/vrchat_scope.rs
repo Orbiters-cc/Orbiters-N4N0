@@ -20,6 +20,7 @@ use super::Controller;
 use crate::state::{AccountState, AccountStatus, Snapshot};
 use orbiters_core::account::{Api, Server};
 use orbiters_core::launcher::{EngineSetup, EngineTrouble, Game, GameProfile, JoinStep, Joining, LauncherState, Notice, Source, StartTrouble, VerifiedFor};
+use orbiters_core::launcher_reading::Coming;
 use orbiters_core::vrchat_api::ClientLock;
 use std::sync::Arc;
 
@@ -227,6 +228,13 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
             rt.list_for = None;
         }
     }
+    if let Some(coming) = s.friends_coming.as_ref() {
+        let login = &s.vrchat_login;
+        let account = login.user.as_ref().map_or(login.waiting || login.restoring, |u| u.id == coming.user_id);
+        if !(same(rt.coming_for.as_ref(), now) && account) {
+            end_coming(s, rt);
+        }
+    }
     if s.launcher.joining.is_some() {
         let login = &s.vrchat_login;
         // (One of no account's is this computer's.)
@@ -235,6 +243,18 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
             s.launcher.joining = None;
             rt.joining_for = None;
         }
+    }
+}
+
+/// The friends that were coming in are nobody's any more: they go, and what was read beside them (a profile opened from them,
+/// the account's own), while no list of the account's holds it.
+fn end_coming(s: &mut Snapshot, rt: &mut Runtime) {
+    s.friends_coming.set(None);
+    rt.coming_for = None;
+    if !matches!(s.launcher.source, Source::SignedIn { .. }) && (s.launcher.profile.is_some() || s.launcher.mine.is_some() || !s.launcher.leaving.is_empty()) {
+        let l = &mut *s.launcher;
+        (l.profile, l.mine) = (None, None);
+        l.leaving.clear();
     }
 }
 
@@ -390,11 +410,19 @@ impl Controller {
                 state.only_shows(checking);
             }
             // Onto that account's list, or as it: what a session says is in no other.
-            if !matches!(&state.source, Source::SignedIn { user_id, .. } if *user_id == by.user) {
+            let mut ended = false;
+            if matches!(&state.source, Source::SignedIn { user_id, .. } if *user_id == by.user) {
+                rt.list_for = Some(by.stamp.clone());
+                state.verified_for = Some(by.stamp.said(Some(&by.user)));
+                // The whole list, in the same step as those who were in so far go.
+                if state.kept.is_none() {
+                    ended = s.friends_coming.set(None);
+                    rt.coming_for = None;
+                }
+            } else if !(!matches!(state.source, Source::SignedIn { .. }) && same(rt.coming_for.as_ref(), Some(&by.stamp)) && s.friends_coming.as_ref().is_some_and(|c| c.user_id == by.user)) {
+                // (No list of an account's yet, but that one's friends coming in: a profile opened from them, its own.)
                 return false;
             }
-            rt.list_for = Some(by.stamp.clone());
-            state.verified_for = Some(by.stamp.said(Some(&by.user)));
             written = true;
             let changed = state != *s.launcher;
             if changed {
@@ -403,9 +431,59 @@ impl Controller {
                 self.vrchat_kept.bell.ring();
         self.rests.wake("vrchat-kept");
             }
-            changed
+            changed || ended
         });
         written
+    }
+
+    /// The friends of `by`'s account that are in so far, for the friends column alone: only while that is the session of the member
+    /// signed in now and VRChat is used the way they were read, and never beside a list of the account's that is whole. Whether
+    /// they were put on show.
+    pub(super) fn publish_coming(&self, by: &By, way: (&Arc<ClientLock>, bool), mut coming: Coming) -> bool {
+        let mut shown = false;
+        self.update_if(|s| {
+            let now = self.vrchat_stamp_of(&s.account);
+            let theirs = s.vrchat_login.user.as_ref().is_some_and(|u| u.id == by.user) && coming.user_id == by.user;
+            let whole = matches!(&s.launcher.source, Source::SignedIn { .. }) && s.launcher.kept.is_none();
+            if !same(now.as_ref(), Some(&by.stamp)) || !theirs || whole {
+                return false;
+            }
+            let mut rt = self.vrchat_login.locked();
+            if !rt.is_way(way.0, way.1) {
+                return false;
+            }
+            coming.name = s.vrchat_login.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
+            coming.verified_for = Some(by.stamp.said(Some(&by.user)));
+            rt.coming_for = Some(by.stamp.clone());
+            shown = true;
+            s.friends_coming.set(Some(coming))
+        });
+        shown
+    }
+
+    /// No friends are coming in any more, and no whole list took their place.
+    pub(super) fn forget_coming(&self) {
+        self.update_if(|s| {
+            let some = s.friends_coming.is_some();
+            if some {
+                end_coming(s, &mut self.vrchat_login.locked());
+            }
+            some
+        });
+    }
+
+    /// The cool-downs of a boop or a request just sent, onto the friends that are in so far.
+    pub(super) fn mark_coming(&self, by: &By, mark: impl FnOnce(&mut [orbiters_core::launcher::Friend])) {
+        self.update_if(|s| {
+            if !s.friends_coming.as_ref().is_some_and(|c| c.user_id == by.user) {
+                return false;
+            }
+            let before = s.friends_coming.clone();
+            if let Some(coming) = s.friends_coming.as_mut() {
+                mark(&mut coming.friends);
+            }
+            s.friends_coming != before
+        });
     }
 
     /// How many people are where the friends on show are, of what VRChat already said (nothing is asked). Counted from the
@@ -665,7 +743,7 @@ mod tests {
     /// Where a line writes VRChat's parts of the shared state.
     fn writes(line: &str) -> bool {
         let code = line.split("//").next().unwrap_or_default();
-        ["launcher", "vrchat_login"].iter().any(|part| {
+        ["launcher", "vrchat_login", "friends_coming"].iter().any(|part| {
             let mut rest = code;
             while let Some(i) = rest.find(&format!(".{part}")) {
                 let before = &rest[..i];
@@ -718,6 +796,7 @@ mod tests {
             "Arc::make_mut(&mut view.vrchat_login).user = None;",
             "s.launcher.friends.iter_mut().for_each(|f| f.name.clear());",
             "*st = Status::default(); s.vrchat_login = st;",
+            "*s.friends_coming = Some(coming);",
         ] {
             assert!(writes(wrong), "a writer not seen: {wrong}");
         }

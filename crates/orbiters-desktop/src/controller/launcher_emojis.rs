@@ -63,7 +63,7 @@ impl Controller {
         }
         let offered = offered(Some(account));
         self.publish_launcher(&by, |l| {
-            if matches!(&l.source, Source::SignedIn { user_id, .. } if user_id == account) {
+            if !anothers(&l.source, account) {
                 l.boop_emojis = offered;
             }
         });

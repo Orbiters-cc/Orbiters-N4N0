@@ -1132,6 +1132,11 @@ pub struct Snapshot {
     /// Home's launcher: friends, groups, invites, boops, the game (controller/launcher.rs).
     #[serde(default)]
     pub launcher: Slice<orbiters_core::launcher::LauncherState>,
+    /// The friends in so far of a list still being read page by page (controller/launcher/pages.rs), for the friends column alone:
+    /// `launcher` is only ever a whole list, or the one kept from before, so that whoever goes by who is not in it is never told a
+    /// page that is missing. None once the list is whole.
+    #[serde(default)]
+    pub friends_coming: Slice<Option<orbiters_core::launcher_reading::Coming>>,
     /// The service looked at the launcher's sources once since it started (the game, the list kept or read): until then
     /// `launcher` is not what Home is to show, and the window's first frame waits for it a moment (`App::ready_first_page`).
     #[serde(default)]
@@ -1416,12 +1421,20 @@ pub struct WindowRest {
 
 orbiters_core::parts!(Snapshot {
     plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
-    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
+    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, friends_coming, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
 
 impl Snapshot {
+    /// The VRChat account whose friends are on show: the list's, or while its first read goes on, the one whose friends come.
+    pub fn friends_account(&self) -> Option<&str> {
+        match &self.launcher.source {
+            orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id),
+            _ => self.friends_coming.as_ref().map(|c| c.user_id.as_str()),
+        }
+    }
+
     /// The moment chosen for the 3D of the session in `dir`, where one was.
     pub fn chosen_when(&self, dir: &std::path::Path) -> Option<MakeWhen> {
         self.reconstruct_when.iter().find(|(d, _)| d == dir || d.file_name().is_some() && d.file_name() == dir.file_name()).map(|(_, when)| *when)
@@ -1504,6 +1517,7 @@ impl Snapshot {
             listings_changed: 0,
             perf: Default::default(),
             launcher: Default::default(),
+            friends_coming: Default::default(),
             launcher_looked: false,
             window_rest: Default::default(),
             shared_view: Default::default(),

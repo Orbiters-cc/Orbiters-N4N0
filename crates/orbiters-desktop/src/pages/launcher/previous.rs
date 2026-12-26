@@ -252,7 +252,7 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
     let (Some(visit), Some(me)) = (selection.instance().cloned(), desk.asker().account.clone()) else { return };
     if joins(state, &visit, selection.origin(), &me) {
         check(state, cx, None);
-    } else {
+    } else if !state.coming {
         // Another account's now, which its link does not let in.
         state.places.desk.go_home();
         state.places.notice = Some((orbiters_i18n::tr!("{name} is no longer available: Play starts VRChat at home.", name = world_name(&visit)), clock));
@@ -275,6 +275,10 @@ fn joins(state: &State, visit: &Visit, origin: &Origin, me: &str) -> bool {
 fn friend_left(state: &mut State, clock: f64) {
     let Some(Offer { visit, origin: Origin::Friend { id, name, .. } }) = state.places.desk.offer().cloned() else { return };
     let found = state.data.friends.iter().find(|f| f.id == id);
+    // The rest of the list is still coming in, and with it the account's word on where each is: nobody is said to have left.
+    if state.coming {
+        return;
+    }
     let there = found.is_some_and(|f| {
         f.presence != orbiters_core::launcher::Presence::Offline
             && matches!(&f.whereabouts, orbiters_core::launcher::Whereabouts::World(pl) if pl.world_id == visit.world_id && pl.instance_id == visit.instance)

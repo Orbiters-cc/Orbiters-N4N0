@@ -502,6 +502,7 @@ impl Controller {
         };
         let cooldowns = self.launcher.locked().cooldowns.clone();
         self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
+        self.mark_coming(&session.by, |friends| cooldowns.mark(friends, now()));
         notice
     }
 
@@ -547,7 +548,8 @@ impl Controller {
         // nothing reached VRChat.
         let png = match picture {
             None => None,
-            Some(_) if !self.view().launcher.me.as_ref().is_some_and(|me| me.look.supporter) => {
+            // (While the account's own answer is still to come, VRChat says it: it refuses the picture.)
+            Some(_) if !self.view().launcher.me.as_ref().map_or_else(|| self.view().friends_coming.is_some(), |me| me.look.supporter) => {
                 return failed(tr("Sending a picture with an invite needs VRChat Plus. Nothing was sent.").into());
             }
             Some(path) => match super::super::invite_picture::prepare(path) {
@@ -597,6 +599,7 @@ impl Controller {
                 if !invite {
                     let cooldowns = self.launcher.locked().cooldowns.clone();
                     self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
+                    self.mark_coming(&session.by, |friends| cooldowns.mark(friends, now()));
                 }
                 Notice::Sent { to: to.into(), action: kind }
             }
@@ -627,10 +630,7 @@ impl Controller {
         let (friend, (unseen, stranger), epoch, request, session) = {
             let mut rt = self.launcher.locked();
             let view = self.view();
-            let shown = match &view.launcher.source {
-                Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
-                _ => None,
-            };
+            let shown = view.friends_account();
             if shown != account {
                 return;
             }
@@ -639,7 +639,9 @@ impl Controller {
             if shown.is_some() && client_account.as_deref() != account {
                 return;
             }
-            let listed = view.launcher.friend(id).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id));
+            // As they came in just now, where the list is still being read.
+            let coming = view.friends_coming.as_ref().filter(|c| Some(c.user_id.as_str()) == account).and_then(|c| c.friends.iter().find(|f| f.id == id));
+            let listed = coming.or_else(|| view.launcher.friend(id)).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id));
             // (A friend nobody here can name yet: opened by the name they were met with, and read like a stranger.)
             let unseen = listed.is_none();
             let stranger = unseen && !view.launcher.is_friend(id);
@@ -700,7 +702,8 @@ impl Controller {
         // Of someone who is in no list, their look and platform are in their own answer.
         let friend = if unseen { launcher_feed::friend(&user, false).filter(|f| f.id == id).unwrap_or(friend) } else { friend };
         let mut profile = launcher_feed::profile(friend, &public, &user, mutuals);
-        profile.stranger = stranger;
+        // (Not in the list, which is still being read: VRChat's own answer says whether they are a friend.)
+        profile.stranger = stranger && !(self.view().friends_coming.is_some() && user.get("isFriend").and_then(serde_json::Value::as_bool) == Some(true));
         // Checked and written under the launcher's lock: an account change in between writes nothing.
         let rt = self.launcher.locked();
         if rt.epoch != epoch || rt.profile_request != request {

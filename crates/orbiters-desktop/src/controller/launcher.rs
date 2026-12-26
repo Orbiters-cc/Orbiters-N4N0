@@ -247,6 +247,7 @@ pub trait Machine: Send + Sync {
 mod errand;
 mod launch;
 mod machine;
+mod pages;
 mod person;
 mod social;
 mod sync;
@@ -255,7 +256,7 @@ pub use errand::Errand;
 #[allow(unused_imports)]
 pub use machine::{game_profiles, route, CmdLines, EngineStatus, HomeLaunch, MacMachine, RealMachine, Route};
 pub(super) use machine::real_machine;
-pub use sync::read_signed_in;
+pub use pages::read_signed_in;
 
 use errand::*;
 use machine::*;
@@ -268,6 +269,10 @@ pub(super) struct Runtime {
     /// Whether VRChat was used through another computer at the last look; none before the first.
     through: Option<bool>,
     loaded_at: Option<Instant>,
+    /// The read of the list under way, or cut and waiting for its next try (`pages`); the friends the last whole one missed
+    /// ([`orbiters_core::launcher_reading::Whole::missed`]).
+    reading: Option<pages::Paged>,
+    missed: std::collections::BTreeSet<String>,
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
     retry_at: Option<Instant>,
@@ -349,6 +354,8 @@ struct Following {
     pipeline_up: bool,
     /// Since when the pipeline is not up: opened and not connected yet, or dropped (none while up).
     pipeline_down: Option<Instant>,
+    /// Since when it is up without a break: what VRChat said since then is all known.
+    up_since: Option<Instant>,
     /// The words of the last read that failed, while reads fail; and whether it was VRChat's "too many requests" (whose
     /// own wait stands even when the pipeline comes back).
     failed: Option<String>,
@@ -357,6 +364,12 @@ struct Following {
     looked: Option<(Instant, i64)>,
     /// What the page was last told (for the log: each change once).
     told: Option<Behind>,
+}
+
+/// Whether `source` is the list of another VRChat account than `user`. (Nobody's, or another tool's copy, while that account's
+/// friends are coming in, is none: what is read of the account meanwhile is written there, by [`super::vrchat_scope`]'s leave.)
+fn anothers(source: &Source, user: &str) -> bool {
+    matches!(source, Source::SignedIn { user_id, .. } if user_id != user)
 }
 
 impl Runtime {
@@ -443,6 +456,8 @@ impl Default for Runtime {
             through: None,
             pipeline_by: None,
             loaded_at: None,
+            reading: None,
+            missed: Default::default(),
             failures: 0,
             retry_at: None,
             local_stamp: 0,

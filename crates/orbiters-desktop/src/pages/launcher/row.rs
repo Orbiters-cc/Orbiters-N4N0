@@ -554,7 +554,8 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
     }
     let mut area = egui::ScrollArea::vertical().id_salt("launcher-list-scroll").auto_shrink([false, false]);
     if let Some(y) = jump {
-        area = area.vertical_scroll_offset(y);
+        // (Where the row under the pointer is kept, what went from above the list is counted too.)
+        area = area.vertical_scroll_offset((y + state.pointed.map_or(0.0, |top| rect.top() - top)).max(0.0));
     }
     let output = area.show_viewport(&mut child, |ui, viewport| {
         let total = *state.tops.last().unwrap_or(&0.0) + 8.0;
@@ -582,7 +583,10 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
             }
         }
     });
-    state.anchor = list::anchor_at(&state.keys, &state.tops, output.state.clamped_offset().y);
+    let offset = output.state.clamped_offset().y;
+    let pointer = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| state.coming && rect.contains(*p));
+    state.anchor = if state.coming { list::anchor_while_coming(&state.keys, &state.tops, offset, pointer.map(|p| p.y - rect.top())) } else { list::anchor_at(&state.keys, &state.tops, offset) };
+    state.pointed = pointer.map(|_| rect.top());
 }
 
 /// Header above the "Want to play with you" profile-picture grid (batch 1211).
@@ -739,7 +743,7 @@ fn empty(ui: &mut Ui, state: &State, rect: Rect) {
         (icons::CIRCLE_NOTCH, tr("Reading your friends…").to_string())
     } else if !state.query.trim().is_empty() {
         (icons::MAGNIFYING_GLASS, orbiters_i18n::tr!("Nobody matches “{text}”", text = state.query.trim()))
-    } else if state.data.friends.is_empty() && !matches!(state.data.source, orbiters_core::launcher::Source::Nothing) {
+    } else if state.data.friends.is_empty() && !state.coming && !matches!(state.data.source, orbiters_core::launcher::Source::Nothing) {
         (icons::USERS, tr("No friends yet").to_string())
     } else {
         return;
@@ -794,7 +798,10 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
         Section::Service => Txt::caps(tr_ctx("friends section", "Service accounts")).color(theme::fg_2()),
     };
     let t = widgets::text_truncated(p, pos2(x, y), Align2::LEFT_CENTER, &title, rect.width() - 90.0);
-    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    // (Friends still coming in: how many is not known.)
+    if !state.coming {
+        widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    }
     // The caret turns as the section folds.
     let c = pos2(rect.right() - 20.0, y);
     let glyph = if open > 0.5 { icons::CARET_DOWN } else { icons::CARET_RIGHT };
@@ -989,7 +996,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     p.circle_filled(top.center(), 22.0, theme::mix(theme::white(0.07), theme::white(0.14), hover));
     widgets::icon(&p, top.center(), icons::USERS, 20.0, theme::fg());
-    if in_game + web > 0 {
+    if in_game + web > 0 && !state.coming {
         widgets::count_badge(&p, top.right_top() + vec2(-4.0, 6.0), in_game + web);
     }
     // Something received (a boop, an invite request): a little green hand on the button's foot.
@@ -1042,7 +1049,11 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let r = Rect::from_center_size(c, vec2(40.0, 40.0));
         let resp = ui.interact(r, Id::unique("launcher-rail-more"), Sense::click());
         p.circle_filled(c, 20.0, theme::white(if resp.hovered() { 0.12 } else { 0.06 }));
-        widgets::text(&p, c, Align2::CENTER_CENTER, &Txt::new(format!("+{more}"), 12.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        if state.coming {
+            widgets::icon(&p, c, icons::DOTS_THREE, 18.0, theme::fg_2());
+        } else {
+            widgets::text(&p, c, Align2::CENTER_CENTER, &Txt::new(format!("+{more}"), 12.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        }
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             state.open_drawer(&ctx);
         }

@@ -293,6 +293,60 @@ pub struct Text {
     pub text: String,
     /// The name in it of someone or something that was itself left out.
     pub names: Option<String>,
+    /// It holds an id of VRChat's or a Discord address: Orbiters takes no document with one.
+    pub personal: bool,
+}
+
+/// Whether `text` holds the id of someone or of an avatar of VRChat's, or the address of a Discord channel, as the server looks for them.
+fn personal(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    let uuid = |s: &str| {
+        let b = s.as_bytes();
+        b.len() >= 36 && b[..36].iter().enumerate().all(|(at, c)| if matches!(at, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
+    };
+    low.contains("/api/webhooks/") || ["usr_", "avtr_"].iter().any(|kind| low.match_indices(kind).any(|(at, _)| uuid(&low[at + kind.len()..])))
+}
+
+/// What `flow` does, apart from what is the person's own in it, its name and how it is doing: the same for everyone who added it and
+/// changed nothing but what they were asked to choose.
+pub fn shape(flow: &Flow) -> String {
+    let mut flow = flow.clone();
+    flow.name.clear();
+    parts(&mut flow, &mut |part| match part {
+        Part::Many(_, all) => all.truncate(1),
+        Part::Own(_, id, name) => {
+            id.clear();
+            name.clear();
+        }
+        Part::Named(_, id) => id.clear(),
+        Part::World(w) => w.name.clear(),
+        Part::Words(_) | Part::Parameter(_) => {}
+    });
+    let mut value = serde_json::to_value(&flow).unwrap_or_default();
+    if let Some(fields) = value.as_object_mut() {
+        OWN.iter().chain(&["kind"]).for_each(|f| drop(fields.remove(*f)));
+    }
+    let mut out = String::new();
+    canonical(&value, &mut out);
+    Sha256::digest(out.as_bytes()).iter().map(|b| format!("{b:02x}")).collect() // i18n: not shown (a key)
+}
+
+/// Fills in `next`, a newer version of `was`, with what was chosen for `was` in `now`: where a blank of the new one is surely the same. That
+/// is when its maker calls it the same, or when each has one of that kind alone. The others stay open.
+pub fn carry(was: &Flow, now: &Flow, next: &mut Flow) {
+    let (old, new) = (left_open(was), left_open(next));
+    let had = chosen(was, &mut now.clone());
+    let alone = |all: &[Blank], b: &Blank| all.iter().filter(|o| o.of == b.of).count() == 1;
+    let own_name = |b: &Blank| !b.name.is_empty() && b.of.is_none_or(|of| of.name() != b.name);
+    let mut out = BTreeMap::new();
+    for b in &new {
+        let named = || { let mut same = old.iter().filter(|o| own_name(o) && o.of == b.of && o.name == b.name); same.next().filter(|_| same.next().is_none()) };
+        let only = || old.iter().find(|o| o.of == b.of && alone(&old, o) && alone(&new, b));
+        if let Some(value) = named().or_else(only).and_then(|o| had.get(&o.id)) {
+            out.insert(b.id.clone(), value.clone());
+        }
+    }
+    fill_in(next, &out);
 }
 
 /// A document, read or made.
@@ -452,7 +506,7 @@ impl Document {
         own.retain(|n| n.chars().count() > 2 && !n.starts_with(BLANK));
         out.texts = texts.into_iter().map(|text| {
             let low = text.to_lowercase();
-            Text { names: own.iter().find(|n| low.contains(n.as_str())).cloned(), text }
+            Text { names: own.iter().find(|n| low.contains(n.as_str())).cloned(), personal: personal(&text), text }
         }).collect();
         out
     }
@@ -634,6 +688,8 @@ fn canonical(value: &Value, out: &mut String) -> Option<()> {
             }
             out.push('}');
         }
+        // (The server takes no null character in a text.)
+        Value::String(text) if text.contains('\0') => return None,
         plain => out.push_str(&serde_json::to_string(plain).ok()?),
     }
     Some(())

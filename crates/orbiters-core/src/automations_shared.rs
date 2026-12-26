@@ -66,6 +66,8 @@ pub struct Item {
     #[serde(deserialize_with = "null_as_default")]
     pub made_with: String,
     pub flows: u32,
+    /// Someone without a name when the server names nobody.
+    #[serde(deserialize_with = "null_as_default")]
     pub owner: Person,
     pub from: Option<Person>,
     pub created_at: String,
@@ -146,6 +148,8 @@ pub struct Status {
 #[serde(rename_all = "camelCase", default)]
 pub struct Latest {
     pub grant_id: u64,
+    #[serde(rename = "type")]
+    pub kind: String,
     /// The item's.
     pub id: u64,
     pub from: Option<crate::shares::Sender>,
@@ -385,7 +389,9 @@ impl Api {
 
     /// The automations shared with the member. Asking tells Orbiters that their app knows of them (delivered).
     pub fn automations_status(&self, token: &str) -> anyhow::Result<Status> {
-        json(self.agent().get(&self.url("captures/shared/status")).query("kind", "automation").header("Authorization", &format!("Bearer {token}")).call()?)
+        let status: Status = json(self.agent().get(&self.url("captures/shared/status")).query("kind", "automation").header("Authorization", &format!("Bearer {token}")).call()?)?;
+        // (An Orbiters from before answers of captures, whatever is asked.)
+        Ok(if status.latest.as_ref().is_some_and(|l| l.kind != "automation") { Status::default() } else { status })
     }
 
     /// A page of the store.

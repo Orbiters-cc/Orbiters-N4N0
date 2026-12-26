@@ -226,3 +226,57 @@ fn a_hostile_file_does_no_harm() {
     assert_eq!(Document::read(&vec![b' '; LONG_MOST + 1]), Err(Refused::TooLong));
     assert!(from.elapsed().as_secs() < 30);
 }
+
+#[test]
+fn a_text_the_server_would_refuse_is_named_before_it_is_sent() {
+    let with = |text: &str| Document::look(&[flow(Start::Press, vec![Step::Tell { text: text.into() }])]).texts.iter().any(|t| t.personal);
+    assert!(with("see USR_00000000-0000-4000-8000-0000000000b1"));
+    assert!(with("avtr_00000000-0000-4000-8000-000000000002!"));
+    assert!(with("https://discord.com/api/WebHooks/1/x"));
+    assert!(!with("usr_ and avtr_12, wrld_00000000-0000-4000-8000-000000000001"));
+    assert!(!with("usr_00000000-0000-4000-8000-00000000000é"));
+}
+
+#[test]
+fn a_flow_keeps_its_shape_until_what_it_does_is_changed() {
+    let came = made(&[coming()]).flows("usr_x").remove(0).unwrap();
+    let mut mine = came.clone();
+    let ids: Vec<_> = left_open(&mine).into_iter().map(|b| (b.id, b.of.unwrap())).collect();
+    fill_in(&mut mine, &ids.into_iter().map(|(id, of)| (id, (of, Person::new("mine", "Mine")))).collect());
+    (mine.id, mine.on, mine.name, mine.ran) = (4, true, "Mine".into(), 12);
+    assert_eq!(shape(&mine), shape(&came));
+    // Two friends where one was asked for is still what was asked.
+    if let Some(Who::People { people }) = mine.start.who_mut() {
+        people.push(kira());
+    }
+    assert_eq!(shape(&mine), shape(&came));
+    mine.steps.pop();
+    assert_ne!(shape(&mine), shape(&came));
+    let mut said = came.clone();
+    said.steps.push(Step::Tell { text: "more".into() });
+    assert_ne!(shape(&said), shape(&came));
+}
+
+#[test]
+fn a_new_version_takes_over_what_was_chosen_where_it_is_surely_the_same() {
+    let mut doc = made(&[coming()]);
+    doc.call("blank:1", "my best friend");
+    let was = doc.flows(ACCOUNT).remove(0).unwrap();
+    let mut now = was.clone();
+    let avatar = Person::new("avtr_00000000-0000-4000-8000-000000000002", "Fox");
+    fill_in(&mut now, &BTreeMap::from([("blank:1".to_string(), (Of::Friend, kira())), ("blank:2".into(), (Of::Avatar, avatar.clone()))]));
+
+    // The same blanks in another order, and one more friend to choose: called the same is the same, alone of its kind too.
+    let mut next = coming();
+    next.only_if.insert(0, Check::There(Condition::Present { people: vec![Person::new("usr_00000000-0000-4000-8000-0000000000c1", "Moss")] }));
+    let mut doc = made(&[next]);
+    let friends: Vec<String> = doc.blanks.iter().filter(|b| b.of == Some(Of::Friend)).map(|b| b.id.clone()).collect();
+    assert_eq!(friends.len(), 2);
+    doc.call(&friends[0], "my best friend");
+    let mut next = doc.flows(ACCOUNT).remove(0).unwrap();
+    carry(&was, &now, &mut next);
+    let open: Vec<_> = left_open(&next).into_iter().map(|b| b.id).collect();
+    assert!(!open.contains(&friends[0]) && open.contains(&friends[1]), "{open:?}");
+    assert!(!left_open(&next).iter().any(|b| b.of == Some(Of::Avatar)));
+    assert!(left_open(&next).iter().any(|b| b.of == Some(Of::Discord)), "it was never chosen");
+}

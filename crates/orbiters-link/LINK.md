@@ -70,7 +70,9 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
 2. **Blobs only on a direct path, enforced by the sender**: a blob request on a connection with no IP path is answered
    `NotDirect` and nothing else is written. Otherwise the stream is made sticky to a direct path *before its first byte*;
    when that path closes the stream moves to another direct path or is blocked (`StreamAffinity::Block`) and, after 20 s
-   with none, reset (the receiver keeps what it has and resumes later). The receiver also refuses to ask when it sees no
+   with none, reset (the receiver keeps what it has and resumes later). The same holds for a blob's request and for a call
+   that must go direct, and its reply: iroh closes the paths a connection can do without moments after it was made, and
+   what is bound to a closed path is never sent (until 2026-12-26 such a call waited its whole 20 s). The receiver also refuses to ask when it sees no
    direct path (3 s grace for a punch in progress). A relay of anyone's therefore never carries picture bytes, with or
    without decision 1: the rule does not depend on which relays are configured. Proven by
    `tests/relayed.rs::a_relayed_connection_carries_rpc_and_not_one_blob_byte` (a relay in the test; the relay carried

@@ -2,7 +2,7 @@
 //!
 //! Where nothing runs: with no flow that is on wanting any of it there is no thread, no echo, no capture and nothing kept; a publish compares
 //! three words. VRChat's frames are counted by whoever is beside it already (the overlay from what SteamVR records, the desktop panels' process from
-//! what Windows says of its window) and sent a second at a time ([`Controller::pace`]).
+//! what Windows counts of its program) and sent a second at a time ([`Controller::pace`]).
 //!
 //! The ping: one echo every second or two to [`HOST`], as Windows' own `ping` sends, on a thread that is there only while VRChat runs and a flow
 //! wants it. Why not VRChat's own number: `orbiters_n4n0_core::senses`.
@@ -50,6 +50,8 @@ pub(super) struct Runtime {
     /// VRChat runs here, and the person is muted in it.
     running: bool,
     muted: bool,
+    /// Windows does not let VRChat's frames be counted on the desktop, as it last said.
+    uncounted: bool,
     /// When they were last heard unmuted.
     unmuted: Option<Instant>,
     /// A pose is being shown to N4N0.
@@ -258,7 +260,7 @@ impl Controller {
             let needs = rt.senses.needs();
             let now = looking.then(|| {
                 let (fps, ping) = rt.senses.shown(now_ms());
-                Now { fps, ping }
+                Now { fps, ping, uncounted: rt.uncounted }
             });
             let echo = needs.echo_ms.is_some() && rt.running && !rt.echoing;
             rt.echoing |= echo;
@@ -304,6 +306,7 @@ impl Controller {
         let mut rt = self.senses.locked();
         rt.senses.aside(now_ms(), aside(s));
         rt.running = running(s);
+        rt.uncounted &= rt.running;
         let lost = s.vrchat.world.dropped_at;
         let news = lost != rt.dropped && lost.is_some_and(|at| super::flows::now_s() - at as i64 <= NEWS_S);
         rt.dropped = lost;
@@ -313,9 +316,13 @@ impl Controller {
         self.senses_ears();
     }
 
-    /// VRChat's last second of frames, from the overlay or the desktop panels' process.
-    pub(crate) fn pace(&self, second: Second) {
-        let felt = self.senses.locked().senses.second(now_ms(), second);
+    /// VRChat's last second of frames, from the overlay or the desktop panels' process; none: Windows does not let them be counted.
+    pub(crate) fn pace(&self, second: Option<Second>) {
+        let felt = {
+            let mut rt = self.senses.locked();
+            rt.uncounted = second.is_none();
+            second.map(|s| rt.senses.second(now_ms(), s)).unwrap_or_default()
+        };
         self.felt(felt);
     }
 

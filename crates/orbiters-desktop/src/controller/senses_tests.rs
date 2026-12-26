@@ -43,10 +43,10 @@ fn frames_are_asked_for_while_a_flow_wants_them_and_a_freeze_is_told() {
     ctl.senses.locked().senses.want([]);
     ctl.senses.locked().senses = Senses::default();
     ctl.senses.locked().senses.want([Feel::LAG]);
-    ctl.pace(Second { span_ms: 1_400, frames: 3, longest_ms: 1_300 });
+    ctl.pace(Some(Second { span_ms: 1_400, frames: 3, longest_ms: 1_300 }));
     assert!(told(&ctl).is_empty(), "it may be the way out of a world");
     until("told", || {
-        ctl.pace(Second { span_ms: 1_000, frames: 20, longest_ms: 50 });
+        ctl.pace(Some(Second { span_ms: 1_000, frames: 20, longest_ms: 50 }));
         !told(&ctl).is_empty()
     });
     assert_eq!(told(&ctl), [Felt { feel: Feel::LAG, value: Some(1_300) }]);
@@ -101,6 +101,11 @@ fn the_page_sees_what_is_measured_while_it_looks() {
     ctl.senses_look();
     until("the ping shows", || ctl.view().senses.now.is_some_and(|n| n.ping == Some(24)));
     assert!(ctl.view().senses.frames);
+    ctl.senses_look();
+    ctl.pace(None);
+    until("a count Windows refuses is said", || ctl.view().senses.now.is_some_and(|n| n.says().is_some()));
+    ctl.pace(Some(Second { span_ms: 1_000, frames: 20, longest_ms: 50 }));
+    until("and no longer once it counts", || ctl.view().senses.now.is_some_and(|n| n.says().is_none()));
     until("it stops by itself", || ctl.view().senses == Default::default() && !ctl.senses.locked().echoing);
 }
 

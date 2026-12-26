@@ -65,5 +65,6 @@
   "N4N0 listens to your microphone": "N4N0 hört über dein Mikrofon zu",
   "N4N0 hears you even while you are muted in VRChat. What you say stays on this computer and is not kept.": "N4N0 hört dich, auch wenn du in VRChat stumm bist. Was du sagst, bleibt auf diesem Computer und wird nicht gespeichert.",
   "While you are muted in VRChat, N4N0 does not listen.": "Solange du in VRChat stumm bist, hört N4N0 nicht zu.",
-  "speech model in memory: an automation listens for what you say": "Sprachmodell im Speicher: eine Automatik hört auf das, was du sagst"
+  "speech model in memory: an automation listens for what you say": "Sprachmodell im Speicher: eine Automatik hört auf das, was du sagst",
+  "Windows does not let VRChat's frames be counted on the desktop here. In VR they are counted.": "Windows lässt hier nicht zu, dass VRChats Bilder am Bildschirm gezählt werden. In VR werden sie gezählt."
 }

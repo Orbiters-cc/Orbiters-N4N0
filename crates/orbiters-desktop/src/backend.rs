@@ -282,7 +282,7 @@ pub trait Backend: Send + Sync {
     /// VRChat's frames the overlay saw, for world performance statistics.
     fn frames(&self, chunk: crate::state::FrameChunk);
     /// VRChat's last second of frames, while a flow starts by them (`controller/senses.rs`).
-    fn pace(&self, _second: orbiters_n4n0_core::senses::Second) {}
+    fn pace(&self, _second: Option<orbiters_n4n0_core::senses::Second>) {}
     /// The Automation page looks at what is measured, or shows N4N0 a pose: the answers are in `state.senses`.
     fn senses(&self, _ask: crate::senses_view::Ask) {}
     /// VRChat drew this frame (`overlay::frame_news`).
@@ -596,7 +596,7 @@ impl Backend for Remote {
         self.0.send(&ToService::Frames { chunk });
     }
 
-    fn pace(&self, second: orbiters_n4n0_core::senses::Second) {
+    fn pace(&self, second: Option<orbiters_n4n0_core::senses::Second>) {
         self.0.send(&ToService::Pace { second });
     }
 
@@ -1004,7 +1004,7 @@ impl Backend for Local {
         self.ctl.frames(chunk);
     }
 
-    fn pace(&self, second: orbiters_n4n0_core::senses::Second) {
+    fn pace(&self, second: Option<orbiters_n4n0_core::senses::Second>) {
         self.ctl.pace(second);
     }
 

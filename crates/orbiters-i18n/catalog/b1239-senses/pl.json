@@ -67,5 +67,6 @@
   "N4N0 hears you even while you are muted in VRChat. What you say stays on this computer and is not kept.": "N4N0 słyszy cię nawet z wyciszonym mikrofonem w VRChat. To, co mówisz, zostaje na tym komputerze i nie jest zapisywane.",
   "While you are muted in VRChat, N4N0 does not listen.": "Gdy masz wyciszony mikrofon w VRChat, N4N0 nie słucha.",
   "few\u0004When I say “{phrase}” or {count} others": "Gdy mówię „{phrase}” lub {count} inne",
-  "speech model in memory: an automation listens for what you say": "model mowy w pamięci: automatyzacja słucha tego, co mówisz"
+  "speech model in memory: an automation listens for what you say": "model mowy w pamięci: automatyzacja słucha tego, co mówisz",
+  "Windows does not let VRChat's frames be counted on the desktop here. In VR they are counted.": "Windows nie pozwala tu liczyć klatek VRChat na pulpicie. W VR są liczone."
 }

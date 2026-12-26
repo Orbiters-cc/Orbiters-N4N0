@@ -43,6 +43,15 @@ pub struct Now {
     pub fps: Option<u32>,
     /// The connection's ping (ms).
     pub ping: Option<u32>,
+    /// VRChat runs on the desktop and Windows does not let its frames be counted ([`Now::says`]).
+    pub uncounted: bool,
+}
+
+impl Now {
+    /// Why a flow that starts by VRChat's frames will not start, for the page to say beside it.
+    pub fn says(&self) -> Option<String> {
+        self.uncounted.then(|| orbiters_i18n::tr!("Windows does not let VRChat's frames be counted on the desktop here. In VR they are counted."))
+    }
 }
 
 /// What N4N0's ears do for a flow that waits for a phrase, for the page to say beside it.

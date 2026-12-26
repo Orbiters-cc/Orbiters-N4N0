@@ -648,9 +648,9 @@ pub enum ToService {
     Frames {
         chunk: crate::state::FrameChunk,
     },
-    /// VRChat's last second of frames, while a flow starts by them (`state.senses.frames`).
+    /// VRChat's last second of frames, while a flow starts by them (`state.senses.frames`); none: Windows does not let them be counted.
     Pace {
-        second: orbiters_n4n0_core::senses::Second,
+        second: Option<orbiters_n4n0_core::senses::Second>,
     },
     /// The Automation page: what is measured now, or a pose to learn (`state.senses`).
     Senses {

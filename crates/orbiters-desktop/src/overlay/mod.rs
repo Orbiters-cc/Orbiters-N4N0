@@ -2007,7 +2007,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         meter.frames(frames.fresh(), refresh_hz);
         if let Some(second) = pace.turn(snap.senses.frames && vrchat_scene, frames.fresh(), Instant::now()) {
-            backend.pace(second);
+            backend.pace(Some(second));
         }
         if snap.settings.world_performance || snap.settings.n4n0.enabled {
             if let Some(chunk) = chunk {

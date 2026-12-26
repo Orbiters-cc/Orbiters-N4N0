@@ -554,6 +554,15 @@ impl Meter {
         self.last = Some(at);
     }
 
+    /// `count` frames came since the last look, by `at`: where only their number can be read.
+    pub fn frames(&mut self, at: f64, count: u32) {
+        if count > 0 {
+            let counting = self.last.is_some();
+            self.frame(at);
+            self.frames += if counting { count - 1 } else { 0 };
+        }
+    }
+
     /// Nothing is read any more, or what comes next has nothing to do with what came before.
     pub fn stop(&mut self) {
         *self = Self::default();

@@ -1094,7 +1094,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             s.behind = behind(NOW - 2 * 86_400 - 3_000, BehindWhy::Orbiters);
         }
         "launcher-behind-vrchat" => s.behind = behind(NOW - 3 * 3_600, BehindWhy::Vrchat(orbiters_core::vrchat_api::Error::Unavailable.to_string())),
-        "launcher-behind-away" => s.behind = behind(NOW - 14 * 60, BehindWhy::Away("Studio PC".into())),
+        "launcher-behind-away" => (s.behind, s.elsewhere) = (behind(NOW - 14 * 60, BehindWhy::Away("Studio PC".into())), true),
         "launcher-behind-live" => s.behind = behind(NOW - 14 * 60, BehindWhy::Live),
         "launcher-behind-connecting" => {
             s.kept = Some(NOW - 40 * 60);

@@ -962,23 +962,25 @@ impl Inner {
     /// the device whose id is lower (the same choice on both sides), and a device that dials again (it lost the old
     /// one) replaces its own older connection. The other is closed at once. A device that dials when the one held here is older
     /// than two crossing dials can be lost it without a word (its app or its link died, batch 1239): its new one is kept,
-    /// whoever dialled the old.
+    /// whoever dialled the old, and what else is held of that lost link (its blobs' connection) is closed with it: a fetch
+    /// would wait on it, and every new dial go to the address it had, until it is found idle.
     pub(crate) fn adopt(self: &Arc<Self>, conn: Connection, alpn: &'static [u8]) -> Option<Connection> {
         let peer = conn.remote_id();
         let me = self.endpoint.id();
         let dialer = |c: &Connection| if c.side() == iroh::endpoint::Side::Client { me } else { peer };
-        let (kept, closed) = {
+        let (kept, closed, lost) = {
+            let mut lost = Vec::new();
             let mut conns = locked(&self.conns);
             // Checked under the lock that `peers_changed` takes: a removal cannot slip between the check and the insert.
             if !self.approved(&peer) {
-                (None, Some(conn.clone()))
+                (None, Some(conn.clone()), lost)
             } else {
                 for list in conns.values_mut() {
                     list.retain(|l| l.conn.close_reason().is_none());
                 }
                 let total: usize = conns.values().map(Vec::len).sum();
                 let list = conns.entry(peer).or_default();
-                match list.iter().position(|l| l.alpn == alpn) {
+                let (kept, closed) = match list.iter().position(|l| l.alpn == alpn) {
                     Some(i) => {
                         let (d_old, d_new) = (dialer(&list[i].conn), dialer(&conn));
                         // Not at once with the old one: that device has none open any more (it would have used it), and only
@@ -987,6 +989,9 @@ impl Inner {
                         let new_wins = d_old == d_new || lost_there || d_new.as_bytes() < d_old.as_bytes();
                         if new_wins {
                             let old = std::mem::replace(&mut list[i], Live { conn: conn.clone(), alpn, since: Instant::now() });
+                            if lost_there {
+                                lost = list.extract_if(.., |l| l.since.elapsed() > CROSSED).map(|l| l.conn).collect();
+                            }
                             (Some(conn.clone()), Some(old.conn))
                         } else {
                             (Some(list[i].conn.clone()), Some(conn.clone()))
@@ -997,9 +1002,13 @@ impl Inner {
                         list.push(Live { conn: conn.clone(), alpn, since: Instant::now() });
                         (Some(conn.clone()), None)
                     }
-                }
+                };
+                (kept, closed, lost)
             }
         };
+        for c in lost {
+            c.close(SUPERSEDED, b"its link is gone");
+        }
         if let Some(c) = closed {
             if kept.is_some() {
                 self.counters.connections_superseded.fetch_add(1, Ordering::Relaxed);
@@ -1166,7 +1175,8 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
     let peer = conn.remote_id();
     let mut paths = conn.paths_stream();
     while let Some(list) = paths.next().await {
-        let path = list.iter().find(|p| p.is_selected()).map_or(PeerPath::Offline, |p| {
+        // The endpoint selects one path for all connections to a device: one that has another path is up all the same.
+        let path = list.iter().find(|p| p.is_selected()).or_else(|| list.iter().find(|p| p.is_ip())).map_or(PeerPath::Offline, |p| {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
                 let lan = match p.remote_addr() {

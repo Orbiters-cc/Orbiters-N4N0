@@ -1163,6 +1163,9 @@ pub struct Snapshot {
     pub osc_routes: crate::osc_routes_view::Status,
     #[serde(default)]
     pub osc_routes_live: crate::osc_routes_view::Values,
+    /// What the flows can feel: what must be measured for them, and it while a page shows it (controller/senses.rs, batch 1239).
+    #[serde(default)]
+    pub senses: crate::senses_view::Status,
     /// Group photo announcements & "Want to play with you" notifications, plus the poster's auto-invite status (batch 1211).
     #[serde(default)]
     pub social_notice: crate::parts::social_notice::SocialNoticeState,
@@ -1407,7 +1410,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1505,6 +1508,7 @@ impl Snapshot {
             automations: Default::default(),
             osc_routes: Default::default(),
             osc_routes_live: Default::default(),
+            senses: Default::default(),
             social_notice: Default::default(),
             social: Default::default(),
             devices: Default::default(),

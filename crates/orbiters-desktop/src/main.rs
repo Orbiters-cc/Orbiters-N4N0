@@ -89,6 +89,7 @@ mod overlay_soak;
 mod vr_idle_bench;
 mod osc_off;
 mod osc_routes_view;
+mod senses_view;
 mod overlay;
 mod overlay_bell;
 mod perf;

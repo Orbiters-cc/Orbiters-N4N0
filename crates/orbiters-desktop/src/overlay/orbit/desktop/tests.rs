@@ -2099,3 +2099,67 @@ fn windows_evict_idle_releases_hidden_panel_windows() {
     windows.evict_idle();
     assert!(windows.list.is_empty(), "evict_idle drops hidden PanelWindow HWNDs and GDI HBITMAPs");
 }
+
+/// This process's processor time so far, in seconds.
+fn processor_s() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut gone, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: this process's own handle and four valid outputs.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut gone, &mut kernel, &mut user) }.expect("this process's times");
+    let s = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
+    s(kernel) + s(user)
+}
+
+/// Batch 1239: the frames counted for a flow are the window's own, at a low rate as at a higher one, and a freeze has its own length.
+#[test]
+fn the_frames_of_a_window_are_counted_at_their_own_rate() {
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GdiFlush, GetDC, ReleaseDC};
+    let _alone = windows_alone();
+    let size = vec2(320.0, 200.0);
+    let window = StandIn::new(off_screen(size), size);
+    let mut pace = pace::Pace::default();
+    let mut painted = 0u32;
+    let mut paint = || {
+        painted += 1;
+        // SAFETY: this test's own window, and a brush and a device context let go here.
+        unsafe {
+            let dc = GetDC(Some(window.0));
+            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(if painted % 2 == 0 { 0x0020_40ff } else { 0x00ff_8020 }));
+            FillRect(dc, &RECT { left: 0, top: 0, right: size.x as i32, bottom: size.y as i32 }, brush);
+            let _ = GdiFlush();
+            let _ = DeleteObject(brush.into());
+            ReleaseDC(Some(window.0), dc);
+        }
+    };
+    // Paints at `fps` for `for_s`, the loop turning as the panels' does; the seconds told meanwhile and the processor time it took.
+    let mut run = |fps: f64, for_s: f64, counting: bool| {
+        let (began, cpu) = (Instant::now(), processor_s());
+        let (mut next, mut told) = (0.0, Vec::new());
+        while began.elapsed().as_secs_f64() < for_s {
+            if fps > 0.0 && began.elapsed().as_secs_f64() >= next {
+                paint();
+                next += 1.0 / fps;
+            }
+            told.extend(pace.turn(counting.then_some(window.0)));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        (told, (processor_s() - cpu) / for_s * 100.0)
+    };
+    let (_, without) = run(40.0, 2.0, false);
+    run(20.0, 1.5, true);
+    let (low, _) = run(20.0, 3.5, true);
+    if low.iter().all(|s| s.frames == 0) {
+        println!("Windows composes nothing here: no frames to count");
+        return;
+    }
+    let (high, with) = run(40.0, 4.0, true);
+    let (frozen, _) = run(0.0, 1.6, true);
+    let (after, _) = run(20.0, 2.0, true);
+    println!("at 20: {low:?}\nat 40: {high:?}\nfrozen: {frozen:?}\nafter: {after:?}\nprocessor, of one core: {without:.2} % painting alone, {with:.2} % counted as well");
+    let rate = |of: &[orbiters_n4n0_core::senses::Second]| of.iter().map(|s| s.frames).sum::<u32>() as f64 * 1000.0 / of.iter().map(|s| s.span_ms).sum::<u32>() as f64;
+    assert!((17.0..=22.0).contains(&rate(&low)), "{low:?}");
+    assert!((34.0..=44.0).contains(&rate(&high[1..])), "{high:?}");
+    let longest = frozen.iter().chain(&after).map(|s| s.longest_ms).max().unwrap_or(0);
+    assert!((1500..=1900).contains(&longest), "a freeze of 1.6 s: {longest} ms");
+}

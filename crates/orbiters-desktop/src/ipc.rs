@@ -648,6 +648,14 @@ pub enum ToService {
     Frames {
         chunk: crate::state::FrameChunk,
     },
+    /// VRChat's last second of frames, while a flow starts by them (`state.senses.frames`).
+    Pace {
+        second: orbiters_n4n0_core::senses::Second,
+    },
+    /// The Automation page: what is measured now, or a pose to learn (`state.senses`).
+    Senses {
+        ask: crate::senses_view::Ask,
+    },
     /// VRChat drew a frame (SteamVR's number for it), while N4N0's menu shows on the avatar.
     FrameDrawn {
         index: u32,
@@ -1960,6 +1968,7 @@ pub(crate) mod tests {
             until_ms: 2,
             for_ms: 1,
         });
+        s.senses = crate::senses_view::Status { frames: true, ..Default::default() };
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.virtual_desktop_active = true;

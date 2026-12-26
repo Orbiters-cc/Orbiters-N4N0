@@ -18,6 +18,7 @@ mod booster;
 pub mod closing;
 pub mod coverage;
 pub mod quit_veil;
+pub mod ear_mark;
 pub mod voice_chip;
 mod space_chip;
 pub(crate) mod presented;
@@ -25,6 +26,7 @@ pub mod eye_picture;
 pub mod floating;
 mod frame_news;
 mod frames;
+mod pace;
 mod menu;
 #[cfg(windows)]
 mod stall;
@@ -1598,6 +1600,8 @@ struct Teardown<'a> {
     quit_veil: quit_veil::QuitVeil,
     /// Whether N4N0 listens, where the person looks (overlay/voice_chip.rs).
     voice_chip: voice_chip::VoiceChip,
+    /// That a flow has it hear them all along (overlay/ear_mark.rs).
+    ear_mark: ear_mark::EarMark,
     /// A space drag that moved nothing (overlay/space_chip.rs).
     space_chip: space_chip::SpaceChip,
     /// The floating panel, the watch and their lasers (none when SteamVR would not make their overlays).
@@ -1630,6 +1634,7 @@ impl Drop for Teardown<'_> {
         self.coverage.destroy(self.overlay);
         self.quit_veil.destroy(self.overlay);
         self.voice_chip.destroy(self.overlay);
+        self.ear_mark.destroy(self.overlay);
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         self.codes.destroy(self.overlay);
@@ -1756,7 +1761,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), ear_mark: ear_mark::EarMark::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1764,6 +1769,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     });
     let mut frames = frames::FrameSampler::new(&steamvr);
     let mut frame_news = frame_news::FrameNews::default();
+    let mut pace = pace::Pace::default();
     // What of the touchpads and sticks goes to the avatar's input parameters.
     let mut pads = orbiters_n4n0::input::Pacer::default();
 
@@ -1964,6 +1970,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         // N4N0 listening or thinking, at a glance (overlay/voice_chip.rs).
         t.voice_chip.update(&overlay, &mut presenter, &snap, now);
+        t.ear_mark.update(&overlay, &mut presenter, &snap);
         t.space_chip.update(&overlay, &mut presenter, t.space.says(Instant::now()), now);
         // VRChat has the scene (not a loading screen): its frames count, and walking may be boosted.
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
@@ -1999,6 +2006,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             refresh_hz = crate::perf::live::display_rate(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY));
         }
         meter.frames(frames.fresh(), refresh_hz);
+        if let Some(second) = pace.turn(snap.senses.frames && vrchat_scene, frames.fresh(), Instant::now()) {
+            backend.pace(second);
+        }
         if snap.settings.world_performance || snap.settings.n4n0.enabled {
             if let Some(chunk) = chunk {
                 backend.frames(chunk);

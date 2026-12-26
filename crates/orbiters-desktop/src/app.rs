@@ -1241,6 +1241,13 @@ impl App {
                 p.circle_filled(at, 5.5, theme::ink_950());
                 widgets::status_dot(&p, at, tone, true);
             }
+            // Automation: the microphone is open for a flow's phrases (batch 1239).
+            if page == Page::Automation && crate::senses_view::listens(snap) {
+                let at = pos2(x + 18.0, r.center().y - 8.0);
+                p.circle_filled(at, 8.0, theme::ink_950());
+                widgets::icon(&p, at, icons::MICROPHONE, 12.0, theme::accent());
+                resp.on_hover_text(tr("N4N0 listens to your microphone"));
+            }
             // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
             let unread: usize = if page == Page::Social && snap.social.orbiters.open { snap.social.unread.values().sum() } else { 0 };
             if unread > 0 {

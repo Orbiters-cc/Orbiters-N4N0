@@ -263,6 +263,10 @@ pub struct Controller {
     chatgpt: Mutex<chatgpt::Runtime>,
     /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
     flows_listen: std::sync::atomic::AtomicBool,
+    /// A flow wants a pose of the avatar, or one is shown to N4N0.
+    senses_hear: std::sync::atomic::AtomicBool,
+    /// What the flows can feel (controller/senses.rs): VRChat's frames, the connection.
+    senses: Mutex<senses::Runtime>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -404,6 +408,7 @@ pub mod friend_watch;
 pub mod automations;
 mod midi;
 pub mod osc_routes;
+mod senses;
 pub mod flows;
 pub mod chatgpt;
 mod flows_moves;
@@ -628,6 +633,8 @@ impl Controller {
             flow_writes: Mutex::new(()),
             chatgpt: Mutex::new(chatgpt::Runtime::default()),
             flows_listen: std::sync::atomic::AtomicBool::new(false),
+            senses_hear: std::sync::atomic::AtomicBool::new(false),
+            senses: Mutex::new(senses::Runtime::default()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -769,6 +776,7 @@ impl Controller {
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
         self.start_flows();
+        self.start_senses();
         self.osc_routes_start();
         self.start_moves();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));

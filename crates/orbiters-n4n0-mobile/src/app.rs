@@ -54,6 +54,15 @@ const NETWORK_GONE_AFTER: Duration = Duration::from_secs(10);
 /// How often VRChat's OSCQuery service is asked whether it is still there.
 const ASK_EVERY: Duration = Duration::from_secs(5);
 
+/// Where nothing answers.
+const DISCARD_PORT: u16 = 9;
+
+/// The file a test's stand-in VRChat writes its address to, in a run that must not touch the network: the app then talks
+/// with it on this computer alone, without Bonjour. `None` in every other run.
+fn handed_vrchat() -> Option<std::path::PathBuf> {
+    osc::no_network_listening().then(|| std::env::var_os("ORBITERS_VRCHAT_OSCQUERY_FILE")).flatten().map(Into::into)
+}
+
 /// The link with VRChat, as the interface shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Link {
@@ -351,7 +360,7 @@ impl Core {
                 if let Some(r) = self.osc.lock().unwrap().as_ref() {
                     r.service.rediscover();
                 }
-                if self.config.discovery == Discovery::Platform {
+                if self.config.discovery == Discovery::Platform && !osc::no_network_listening() {
                     self.phone.browse(false);
                     self.phone.browse(true);
                 }
@@ -541,10 +550,14 @@ impl Core {
         if self.restarting.load(Ordering::SeqCst) {
             return;
         }
-        // A test run that must not listen on the network has none.
-        let addresses = if osc::no_network_listening() { Vec::new() } else { osc::lan_addresses() };
-        let mut phone = connection::choose_interface(&addresses);
-        let quest = self.prefs.lock().unwrap().quest;
+        let handed = handed_vrchat();
+        // A test run that must not listen on the network has none: this computer alone, when a stand-in is handed to it.
+        let mut phone = match (&handed, osc::no_network_listening()) {
+            (Some(_), _) => Some(("loopback".to_string(), Ipv4Addr::LOCALHOST)),
+            (None, true) => None,
+            (None, false) => connection::choose_interface(&osc::lan_addresses()),
+        };
+        let quest = if handed.is_some() { Some(Ipv4Addr::LOCALHOST) } else { self.prefs.lock().unwrap().quest };
         let running = self.osc.lock().unwrap().as_ref().map(|r| (r.interface.clone(), r.key.0));
         {
             let mut w = self.watch.lock().unwrap();
@@ -595,13 +608,18 @@ impl Core {
     }
 
     fn start_osc(self: &Arc<Self>, interface: String, ip: Ipv4Addr, quest: Option<Ipv4Addr>, key: (Ipv4Addr, Option<Ipv4Addr>)) {
-        let network = Network::Lan { ip, vrchat: LanVrchat { ip: quest, name: None, osc_port: VRCHAT_OSC_PORT } };
+        let handed = handed_vrchat();
+        // A stand-in's input port is the one it answers with; until then nothing goes to a VRChat of this computer.
+        let osc_port = if handed.is_some() { DISCARD_PORT } else { VRCHAT_OSC_PORT };
+        // The shared service reads the handed file in place of browsing, and announces nothing in such a run.
+        let discovery = if handed.is_some() { Discovery::Mdns } else { self.config.discovery };
+        let network = Network::Lan { ip, vrchat: LanVrchat { ip: quest, name: None, osc_port } };
         let weak = Arc::downgrade(self);
         let ports = match self.config.keep_ports.then(|| self.prefs.lock().unwrap().ports).flatten() {
             Some([osc, query]) => Ports { osc, query },
             None => Ports::default(),
         };
-        let started = OscService::start_with(self.config.service_name, &[], network, self.config.discovery, ports, move |events, _at| {
+        let started = OscService::start_with(self.config.service_name, &[], network, discovery, ports, move |events, _at| {
             if let Some(core) = weak.upgrade() {
                 core.on_osc_events(events);
             }
@@ -622,7 +640,13 @@ impl Core {
                 if self.config.keep_ports {
                     self.keep_ports([service.osc_port, service.query_port]);
                 }
-                if self.config.discovery == Discovery::Platform {
+                if let Some(file) = &handed {
+                    // What an announcement would have told the stand-in.
+                    if let Err(e) = std::fs::write(file.with_extension("app"), service.osc_port.to_string()) {
+                        eprintln!("the stand-in is not told where the app listens: {e}");
+                    }
+                }
+                if discovery == Discovery::Platform {
                     self.phone.advertise(Some(Advertised {
                         instance: format!("{}-{}", self.config.service_name.replace(' ', "-"), service.osc_port),
                         osc_port: service.osc_port,

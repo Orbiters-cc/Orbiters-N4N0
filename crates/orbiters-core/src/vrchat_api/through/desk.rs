@@ -62,8 +62,9 @@ pub trait Room: Send + Sync {
     /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
     fn home(&self, me: &str) -> Option<Vec<u8>>;
     /// Something is done for it: said the moment before it goes ([`Outcome::Running`]), so that nothing is done unseen, and by
-    /// the same `line` again once it is known what became of it ([`refused`]: nothing after all).
-    fn did(&self, line: &str, what: What, names: &Names, outcome: &Outcome);
+    /// the same `line` again once it is known what became of it ([`refused`]: nothing after all). Whether it is written down:
+    /// what is not is not sent.
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Outcome) -> bool;
 }
 
 /// What is done for another computer, as the person is told.
@@ -156,11 +157,14 @@ pub struct Desk {
     reads: Mutex<HashMap<String, Arc<Read>>>,
     held: Mutex<HashMap<String, Held>>,
     places: Mutex<Places>,
+    /// What its words for a sign-in and a permission are made with ([`Desk::word`]): none of an earlier run fits.
+    own: String,
+    swept: Mutex<Instant>,
 }
 
 impl Desk {
     pub fn new(ledger: Ledger) -> Arc<Desk> {
-        Arc::new(Desk { ledger: Mutex::new(ledger), seats: Mutex::default(), reads: Mutex::default(), held: Mutex::default(), places: Mutex::default() })
+        Arc::new(Desk { ledger: Mutex::new(ledger), seats: Mutex::default(), reads: Mutex::default(), held: Mutex::default(), places: Mutex::default(), own: super::carry::random_id().unwrap_or_default(), swept: Mutex::new(Instant::now()) })
     }
 
     /// The desk whose ledger is `file`: the same one for as long as anybody has it, an action still under way included. Whoever
@@ -175,6 +179,13 @@ impl Desk {
         let desk = Desk::new(Ledger::open(Some(file.clone())));
         desks.insert(file, Arc::downgrade(&desk));
         desk
+    }
+
+    /// The words for `since` that `device` is given with an action's number ([`Next::since`]).
+    fn word(&self, device: &str, since: Since) -> String {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(format!("{} {device} {} {}", self.own, since.session, since.permission)); // i18n: not shown (a key)
+        hash[..8].iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// A seat for one more question of `device`, if there is one.
@@ -194,14 +205,27 @@ impl Desk {
     }
 
     /// The answers held for their parts go: every one past its time, and those of a computer that is not `served` any more.
+    /// Once an hour the ledger's old ones too.
     pub fn let_go(&self, served: impl Fn(&str) -> bool) {
+        let sweeps = {
+            let mut swept = self.swept.locked();
+            let due = swept.elapsed() >= Duration::from_secs(3600);
+            if due {
+                *swept = Instant::now();
+            }
+            due
+        };
+        if sweeps {
+            self.ledger.locked().fade(crate::diagnostics::now_ms() as i64);
+        }
         self.held.locked().retain(|_, h| h.at.elapsed() < HELD_FOR && served(&h.device));
     }
 
-    /// The reply to `message` of `device`. Waits (a few seconds at most): never on the link's own thread.
-    pub fn answer(self: &Arc<Self>, device: &str, message: &[u8], client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Vec<u8> {
+    /// The reply to `message` of `device`, which came when it was `since`. Waits (a few seconds at most): never on the link's own
+    /// thread.
+    pub fn answer(self: &Arc<Self>, device: &str, message: &[u8], since: Since, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Vec<u8> {
         let before = client.locked_as("through_check").session_values();
-        let (me, out, acts) = self.reply(device, message, client, room);
+        let (me, out, acts) = self.reply(device, message, since, client, room);
         let now = client.locked_as("through_check").session_values();
         // Removed or switched off while it was made, or while the client was waited for: it is not given. Asked last.
         let out = match room.refuses() {
@@ -264,15 +288,13 @@ impl Desk {
     }
 
     /// The account a question is for, what is said to it, and whether it was to do something.
-    fn reply(self: &Arc<Self>, device: &str, message: &[u8], client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> (String, Out, bool) {
+    fn reply(self: &Arc<Self>, device: &str, message: &[u8], since: Since, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> (String, Out, bool) {
         // Its version first: the rest may be of words not known here.
         let version = serde_json::from_slice::<serde_json::Value>(message).ok().and_then(|m| m["v"].as_u64());
         if version != Some(VERSION as u64) {
             return (String::new(), Out::Say(Said::Version { v: VERSION }), false);
         }
         let Ok(Message { me, want, .. }) = serde_json::from_slice::<Message>(message) else { return (String::new(), not(Why::NotAllowed), false) };
-        // (Before it is asked whether it may: a change in between counts.)
-        let permission = room.permission();
         if let Some(why) = room.refuses() {
             return (me, not(why), false);
         }
@@ -281,7 +303,7 @@ impl Desk {
             Want::Acts => {
                 let ledger = self.ledger.locked();
                 let (next, mark) = ledger.next(device);
-                Out::Answer(200, Arc::new(serde_json::to_vec(&Next { next, mark: mark.into() }).unwrap_or_default()))
+                Out::Answer(200, Arc::new(serde_json::to_vec(&Next { next, mark: mark.into(), since: self.word(device, since) }).unwrap_or_default()))
             }
             // An action's outcome is said whoever is signed in by now: it was done, or not.
             Want::Became { id } => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
@@ -315,12 +337,18 @@ impl Desk {
                 }
             },
             // `me` is the account signed in here by now, and the request this computer's own making.
-            Want::Act { id, deed, photo } => match signed_since(client, &me) {
+            Want::Act { id, since: word, deed, photo } => match own(client, &me) {
                 Err(why) => not(why),
-                Ok(_) if !deed.is_right(&me, photo.is_some()) => not(Why::NotAllowed),
-                Ok(session) => match room.lets_act() {
+                // Pressed before the person here signed out and in, or stopped and allowed it again. (One that is known already
+                // says what became of it.)
+                Ok(()) if word != self.word(device, since) => match self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) {
+                    Outcome::Never => not(Why::Unavailable),
+                    outcome => Out::Say(Said::Became { outcome }),
+                },
+                Ok(()) if !deed.is_right(&me, photo.is_some()) => not(Why::NotAllowed),
+                Ok(()) => match room.lets_act() {
                     Some(why) => not(why),
-                    None => self.act(device, id, deed, photo, &me, Since { session, permission }, client, room),
+                    None => self.act(device, id, deed, photo, &me, since, client, room),
                 },
             },
         };
@@ -462,11 +490,12 @@ impl Desk {
     }
 }
 
-/// The sign-in ([`Client`]'s version) and the permission ([`Room::permission`]) there were when an action was taken.
+/// The sign-in ([`Client`]'s version) and the permission ([`Room::permission`]) there were when a question came, before anything
+/// was waited for.
 #[derive(Clone, Copy)]
-struct Since {
-    session: u64,
-    permission: u64,
+pub struct Since {
+    pub session: u64,
+    pub permission: u64,
 }
 
 /// How an action went.
@@ -499,21 +528,23 @@ impl Way<'_> {
     }
 
     fn goes(&self) -> bool {
-        self.open() && {
-            self.room.did(self.line, What::Deed(self.deed), &self.names, &Outcome::Running);
-            self.open()
-        }
+        self.open() && self.written(self.room.did(self.line, What::Deed(self.deed), &self.names, &Outcome::Running)) && self.open()
     }
 
-    fn words(&self, outcome: &Outcome) {
-        self.room.did(&format!("{} words", self.line), What::Words, &Names::default(), outcome); // i18n: not shown (a key)
+    /// What is not in the person's list is not done.
+    fn written(&self, yes: bool) -> bool {
+        if !yes {
+            *self.stopped.borrow_mut() = Some(Why::Unwritten);
+        }
+        yes
+    }
+
+    fn words(&self, outcome: &Outcome) -> bool {
+        self.room.did(&format!("{} words", self.line), What::Words, &Names::default(), outcome) // i18n: not shown (a key)
     }
 
     fn words_go(&self) -> bool {
-        self.open() && {
-            self.words(&Outcome::Running);
-            self.open()
-        }
+        self.open() && self.written(self.words(&Outcome::Running)) && self.open()
     }
 }
 
@@ -603,13 +634,7 @@ fn signed(c: &Client, me: &str) -> Result<()> {
 }
 
 fn own(client: &ClientLock, me: &str) -> std::result::Result<(), Why> {
-    signed_since(client, me).map(drop)
-}
-
-/// [`own`], and which sign-in that is.
-fn signed_since(client: &ClientLock, me: &str) -> std::result::Result<u64, Why> {
-    let client = client.locked_as("through_check");
-    signed(&client, me).map(|()| client.version).map_err(|_| Why::SignedOut)
+    signed(&client.locked_as("through_check"), me).map_err(|_| Why::SignedOut)
 }
 
 fn why(e: &Error) -> Why {
@@ -660,7 +685,7 @@ impl Client {
             None => None,
             Some((kind, text)) => {
                 _turn = Some(crate::vrchat_api::social::words_turn());
-                match self.slot_saying(kind, text, Some(Box::new(|| let_out(way.words_go()))), &mut |outcome| way.words(outcome)) {
+                match self.slot_saying(kind, text, Some(Box::new(|| let_out(way.words_go()))), &mut |outcome| drop(way.words(outcome))) {
                     Ok(slot) => Some(slot),
                     Err(e) => return Went::Not(why(&e)),
                 }
@@ -772,6 +797,8 @@ mod tests {
         passing: AtomicBool,
         /// Every action comes in a minute of its own.
         at_leisure: AtomicBool,
+        /// The asking computer's own name among the devices.
+        device: Mutex<String>,
         /// What the person does over there while a picture is on its way.
         meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
         crossed: Mutex<Vec<Vec<u8>>>,
@@ -797,13 +824,14 @@ mod tests {
         fn home(&self, me: &str) -> Option<Vec<u8>> {
             (me == ME).then(|| b"the list".to_vec())
         }
-        fn did(&self, line: &str, what: What, _: &Names, outcome: &Outcome) {
+        fn did(&self, line: &str, what: What, _: &Names, outcome: &Outcome) -> bool {
             let mut list = self.0.list.locked();
             if refused(outcome) {
                 list.remove(line);
             } else {
                 list.insert(line.into(), (matches!(what, What::Words), outcome.clone()));
             }
+            true
         }
     }
     struct Link {
@@ -811,7 +839,14 @@ mod tests {
         client: Arc<ClientLock>,
         between: Arc<Between>,
     }
+    /// The signed-in computer as it is, where nothing was changed for another one.
+    fn now(client: &ClientLock) -> Since {
+        Since { session: client.locked().version, permission: 0 }
+    }
     impl Carrier for Link {
+        fn who(&self) -> Option<String> {
+            Some(self.between.device.locked().clone())
+        }
         fn carry(&self, message: &[u8], _: Duration, still: &dyn Fn() -> bool) -> Carried {
             if !still() || self.between.cut.load(Ordering::SeqCst) {
                 return Carried::NotSent;
@@ -822,6 +857,7 @@ mod tests {
             if String::from_utf8_lossy(message).contains("more") && self.between.full.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Carried::Answer(frame(&Said::Not { why: Why::Busy }, &[]));
             }
+            let device = self.between.device.locked().clone();
             let want = |word: &str| String::from_utf8_lossy(message).contains(&format!("\"w\":\"{word}\""));
             if want("act") && self.between.busy.load(Ordering::SeqCst) {
                 self.between.turned_away.fetch_add(1, Ordering::SeqCst);
@@ -831,7 +867,7 @@ mod tests {
                 self.desk.ledger.locked().begun = Default::default();
             }
             let room: Arc<dyn Room> = Arc::new(There(self.between.clone()));
-            let reply = self.desk.answer("mac", message, &self.client, &room);
+            let reply = self.desk.answer(&device, message, Since { permission: room.permission(), ..now(&self.client) }, &self.client, &room);
             self.between.crossed.locked().extend([message.to_vec(), reply.clone()]);
             if want("act") && self.between.passing.load(Ordering::SeqCst) {
                 self.between.off.store(false, Ordering::SeqCst);
@@ -914,7 +950,7 @@ mod tests {
     /// What the desk says to `want` of `device`, for the account `me`: whatever another computer may send it.
     fn told(desk: &Arc<Desk>, device: &str, me: &str, client: &Arc<ClientLock>, want: Want) -> (Said, Vec<u8>) {
         let message = serde_json::to_vec(&Message { v: VERSION, me: me.into(), want }).unwrap();
-        let reply = desk.answer(device, &message, client, &(Arc::new(There(Arc::default())) as Arc<dyn Room>));
+        let reply = desk.answer(device, &message, now(&client), client, &(Arc::new(There(Arc::default())) as Arc<dyn Room>));
         let (said, bytes) = super::super::carry::unframe(&reply).unwrap();
         (said, bytes.to_vec())
     }
@@ -940,12 +976,15 @@ mod tests {
                 let reply = match (want["w"].as_str().unwrap(), &asked["method"], &asked["path"]) {
                     ("do", serde_json::Value::String(method), serde_json::Value::String(path)) => {
                         let theirs = format!(r#"{{"v":1,"me":"{ME}","want":{{"w":"do","asked":{{"method":"{method}","path":"{path}","pressed":false}}}}}}"#);
-                        self.0.answer("mac", theirs.as_bytes(), &self.1, &(Arc::new(There(Arc::default())) as Arc<dyn Room>))
+                        self.0.answer("mac", theirs.as_bytes(), now(&self.1), &self.1, &(Arc::new(There(Arc::default())) as Arc<dyn Room>))
                     }
                     ("picture" | "more" | "home", ..) => unreachable!(),
                     _ => [&31u32.to_be_bytes()[..], br#"{"s":"not","why":"not_allowed"}"#].concat(),
                 };
                 Carried::Answer(reply)
+            }
+            fn who(&self) -> Option<String> {
+                None
             }
             fn lend(&self, _: &[u8]) -> Option<Photo> {
                 None
@@ -996,9 +1035,9 @@ mod tests {
         let desk = Desk::new(Ledger::open(None));
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
         let (first, second) = (id(&desk, 1), id(&desk, 2));
-        let boop = |id: &str| serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id.into(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None } }).unwrap();
+        let boop = |id: &str| serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id.into(), since: desk.word("mac", now(&client)), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None } }).unwrap();
         limiter.locked().waiting.insert("invites", 1);
-        desk.answer("mac", &boop(&first), &client, &room);
+        desk.answer("mac", &boop(&first), now(&client), &client, &room);
         between.off.store(true, Ordering::SeqCst);
         limiter.locked().waiting.insert("invites", 0);
         let done = |id: &str| {
@@ -1014,7 +1053,7 @@ mod tests {
         };
         assert_eq!((done(&first), seen.locked().len()), (Outcome::Never, 0));
         between.off.store(false, Ordering::SeqCst);
-        desk.answer("mac", &boop(&second), &client, &room);
+        desk.answer("mac", &boop(&second), now(&client), &client, &room);
         assert!(matches!(done(&second), Outcome::Done { status: 403, .. }));
         // The action's thread says what it did after the ledger has it, and gives its place back last.
         while !desk.places.locked().taken.is_empty() {
@@ -1051,12 +1090,14 @@ mod tests {
                 rx.recv().unwrap();
                 Some(b"[]".to_vec())
             }
-            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) {}
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> bool {
+                true
+            }
         }
         let (client, _) = signed_in(|_| panic!("nothing is asked of VRChat"));
         let room: Arc<dyn Room> = Arc::new(Leaving(client.clone(), Arc::default()));
         let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Home }).unwrap();
-        let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
+        let reply = Desk::new(Ledger::open(None)).answer("mac", &message, now(&client), &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Off });
     }
 
@@ -1241,9 +1282,9 @@ mod tests {
         *between.lent.locked() = Some(b"not a picture".to_vec());
         let deed = Deed::RequestInvite { user: YOU.into(), words: None };
         let desk = Desk::new(Ledger::open(None));
-        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id(&desk, 1), deed, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
+        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id(&desk, 1), since: desk.word("mac", now(&client)), deed, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
-        let reply = desk.answer("mac", &message, &client, &room);
+        let reply = desk.answer("mac", &message, now(&client), &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Photo });
     }
 
@@ -1364,14 +1405,16 @@ mod tests {
             fn home(&self, _: &str) -> Option<Vec<u8>> {
                 None
             }
-            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) {}
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) -> bool {
+                true
+            }
         }
         let (client, seen) = signed_in(|_| json(serde_json::json!({})));
         let room: Arc<dyn Room> = Arc::new(SlowToSay(client.clone(), AtomicUsize::new(0)));
         let desk = Desk::new(Ledger::open(None));
-        let want = Want::Act { id: id(&desk, 1), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
+        let want = Want::Act { id: id(&desk, 1), since: desk.word("mac", now(&client)), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
         let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want }).unwrap();
-        let reply = desk.answer("mac", &message, &client, &room);
+        let reply = desk.answer("mac", &message, now(&client), &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::SignedOut });
         assert!(seen.locked().is_empty());
     }
@@ -1430,20 +1473,49 @@ mod tests {
         let png = [&crate::vrchat_api::social::PNG_SIGNATURE[..], &[1; 40]].concat();
         let mut asks = || pressed(|| here.request_invite_with_photo(YOU, None, png.clone()));
         let (of_it, whose) = (Arc::downgrade(&between), there.clone());
-        let stop_and_allow = move || drop(of_it.upgrade().unwrap().permission.fetch_add(2, Ordering::SeqCst));
-        let out_and_in = move || {
+        let stop_and_allow: Arc<dyn Fn() + Send + Sync> = Arc::new(move || drop(of_it.upgrade().unwrap().permission.fetch_add(2, Ordering::SeqCst)));
+        let out_and_in: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let mut client = whose.locked();
             client.set_user(None);
             client.cookies = Cookies { auth: "kept-here".into(), ..Default::default() };
             client.set_user(Some(user()));
-        };
-        for meanwhile in [Box::new(stop_and_allow) as Box<dyn Fn() + Send>, Box::new(out_and_in)] {
-            *between.meanwhile.locked() = Some(meanwhile);
+        });
+        for change in [stop_and_allow.clone(), out_and_in.clone()] {
+            *between.meanwhile.locked() = Some(Box::new(move || change()));
             assert!(asks().is_err());
             assert_eq!((seen.locked().len(), between.list.locked().len()), (0, 0));
         }
         *between.meanwhile.locked() = None;
+        // The same while the press waits for a place there, before its first step.
+        for change in [stop_and_allow, out_and_in] {
+            between.busy.store(true, Ordering::SeqCst);
+            let turned = between.turned_away.load(Ordering::SeqCst);
+            std::thread::scope(|scope| {
+                let pressing = scope.spawn(&mut asks);
+                while between.turned_away.load(Ordering::SeqCst) == turned {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                change();
+                between.busy.store(false, Ordering::SeqCst);
+                assert!(pressing.join().unwrap().is_err());
+            });
+            assert_eq!(seen.locked().len(), 0);
+        }
         assert_eq!((asks(), seen.locked().len()), (Ok(()), 1));
+    }
+
+    /// Started again as another device while the answer was lost: that one knows of nothing there, and "never" is not said.
+    #[test]
+    fn a_lost_answer_is_asked_for_by_the_device_that_pressed() {
+        let to: Arc<Mutex<Option<Arc<Between>>>> = Arc::default();
+        let at_vrchat = to.clone();
+        let (mut here, between, _, seen) = two(move |_| {
+            *at_vrchat.locked().as_ref().unwrap().device.locked() = "started again".into();
+            json(serde_json::json!({}))
+        });
+        *to.locked() = Some(between.clone());
+        between.lose.store(1, Ordering::SeqCst);
+        assert_eq!((pressed(|| here.boop(YOU, None)), seen.locked().len()), (Err(Error::OutcomeUnknown), 1));
     }
 
     /// Whoever keeps the desk is replaced while an action of the old one is under way (the account's data opened anew): both
@@ -1459,8 +1531,9 @@ mod tests {
             }
             json(serde_json::json!({}))
         });
-        let boop = |id: &str| Want::Act { id: id.into(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
         let old = Desk::of(file.clone());
+        let since = old.word("mac", now(&client));
+        let boop = |id: &str| Want::Act { id: id.into(), since: since.clone(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
         let (first, second) = (id(&old, 1), id(&old, 2));
         assert_eq!(told(&old, "mac", ME, &client, boop(&first)).0, Said::Became { outcome: Outcome::Running });
         drop(old);
@@ -1507,7 +1580,7 @@ mod tests {
             let before = seen.locked().iter().filter(|s| !s.starts_with("GET")).count();
             let what = format!("{deed:?}");
             let id = deed_id(desk.ledger.locked().next("mac")).unwrap();
-            let (said, _) = told(&desk, "mac", ME, &client, Want::Act { id, deed, photo: None });
+            let (said, _) = told(&desk, "mac", ME, &client, Want::Act { id, since: desk.word("mac", now(&client)), deed, photo: None });
             let sent = seen.locked().iter().filter(|s| !s.starts_with("GET")).count() - before;
             assert_eq!((sent, matches!(said, Said::Answer { .. })), (usize::from(may), may), "{what}: {said:?}");
         }

@@ -935,7 +935,8 @@ impl Share {
             settled_cv: Condvar::new(),
             missed: AtomicU64::new(0),
             desk,
-            permits: Default::default(),
+            // (No count of an earlier share is one of this one's.)
+            permits: Mutex::new(BTreeMap::from([(String::new(), next_generation() << 32)])),
             looks: Default::default(),
             used_by: Default::default(),
             deeds,
@@ -2406,8 +2407,10 @@ impl Share {
             let name = device.map(|d| self.name_of(&d)).unwrap_or_default();
             let title = fill(&tr("Let {device} ({code}) use your VRChat sign-in?"), &[("device", &name), ("code", &q.code)]);
             let text = tr("Answer in N4N0, Settings, My devices: Always, This time or No.");
-            crate::system_notice::told("VRChat", &title, text);
-            ctl.notify(NoticeKind::Info, format!("{title} {text}"));
+            ctl.devices_says(self.epoch, || {
+                crate::system_notice::told("VRChat", &title, text);
+                Some((NoticeKind::Info, format!("{title} {text}")))
+            });
         }
     }
 

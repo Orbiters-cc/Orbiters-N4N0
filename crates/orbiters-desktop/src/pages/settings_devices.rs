@@ -362,7 +362,8 @@ fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String 
     let now = orbiters_core::diagnostics::now_ms() / 1000;
     let when = if orbiters_ui::format::relative_time_changes_in(deed.at, now).is_some() { super::ago(ctx, deed.at, now) } else { super::local_time_unix(deed.at) };
     let line = format!("{} · {} · {when}", deed.what(), deed.by());
-    if deed.sure { line } else { format!("{line} · {}", tr("VRChat’s answer was lost")) }
+    let more = if deed.under_way { tr("Sending…") } else { tr("VRChat’s answer was lost") };
+    if deed.sure { line } else { format!("{line} · {more}") }
 }
 
 /// A VRChat sign-in that was not taken, on either computer's row.

@@ -60,6 +60,7 @@ pub enum Notice {
 ///   takes it with `account_runtime` or `snapshot` held.
 /// - `account_runtime` is let go before the account is published; its generation is read under `snapshot` through
 ///   `account_generation` (C-7).
+/// - `devices_said` -> `notices` (`devices_says`); never with `account_runtime` held.
 pub struct Controller {
     snapshot: StartsOver<Snapshot>,
     /// What the interface reads: the snapshot as it was last handed out, swapped on every change. A copy shares every
@@ -169,6 +170,8 @@ pub struct Controller {
     account_generation: AtomicU64,
     /// The Orbiters identity's epoch, as `account_runtime` has it (controller/identity.rs): moved under its lock.
     identity_epoch: AtomicU64,
+    /// What was said of the devices of the identity signed in (controller/devices.rs): taken back with it.
+    devices_said: Mutex<Vec<String>>,
     vrchat_login: StartsOver<vrchat_login::Runtime>,
     /// Home's launcher: friends, invites, boops, Play (controller/launcher.rs).
     launcher: Mutex<launcher::Runtime>,
@@ -587,6 +590,7 @@ impl Controller {
             assistant_access: Mutex::default(),
             account_generation: AtomicU64::new(0),
             identity_epoch: AtomicU64::new(orbiters_n4n0::FIRST_EPOCH),
+            devices_said: Mutex::default(),
             vrchat_login: StartsOver::new("the VRChat sign-in", vrchat_login::Runtime::default(), vrchat_login::Runtime::start_over), // i18n: not shown (the log)
             launcher: Mutex::new(launcher::Runtime::default()),
             launcher_machine: Mutex::new(launcher::real_machine()),

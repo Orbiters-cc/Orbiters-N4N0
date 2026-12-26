@@ -92,6 +92,15 @@ struct AtHome {
     worn: BTreeMap<String, Decorations>,
 }
 
+/// What reaches a person from `list`, as VRChat is used now: by a computer that `acts`, or not, or with the sign-in here (none).
+fn sent_there(list: &mut LauncherState, acts: Option<Acts>) {
+    (list.elsewhere, list.checking) = (false, false);
+    match acts {
+        None | Some(Acts::Does) => (list.possible.invites, list.possible.request_invite, list.possible.boop) = (true, true, true),
+        Some(acts) => list.only_shows(acts == Acts::Unknown),
+    }
+}
+
 /// [`read_signed_in`] through another of the member's computers: what that one has already, no request to VRChat at all.
 /// `acts`: whether that one does what is pressed here.
 fn read_through(client: &ClientLock, user: &str, acts: Acts) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
@@ -102,10 +111,7 @@ fn read_through(client: &ClientLock, user: &str, acts: Acts) -> Result<(Launcher
     }
     list.boop_emojis = emojis::offered(Some(user));
     // What reaches a person is sent on that computer, unless it does that for this one ([`LauncherState::elsewhere`]).
-    (list.elsewhere, list.checking) = (false, false);
-    if acts != Acts::Does {
-        list.only_shows(acts == Acts::Unknown);
-    }
+    sent_there(&mut list, Some(acts));
     Ok((list, favourites, worn))
 }
 
@@ -299,6 +305,7 @@ impl Controller {
         let through = client.as_ref().is_some_and(|c| c.locked().goes_through());
         // The computer it goes through cannot be reached: nothing is tried until it can (this is woken then).
         let away = through && self.vrchat_through_held().is_none_or(|(_, _, live)| !live);
+        let moved;
         let (due, machine, check_game) = {
             let mut rt = self.launcher.locked();
             // Another account of VRChat's, or the same one for another Orbiters member (or at another time of theirs).
@@ -355,6 +362,8 @@ impl Controller {
                     }
                 }
             }
+            // Through another computer now, or no longer, as the same account.
+            moved = account.is_some() && rt.through.replace(through).is_some_and(|before| before != through) && !changed;
             // While the live updates are down, the list is read in full more often (they are tried again meanwhile).
             let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
             let every = match account {
@@ -372,6 +381,7 @@ impl Controller {
             // Stream V: no sign-in, and VRCX or VRCNext wrote since their copy was read (one look at their files' times).
             let wrote = account.is_none() && rt.retry_at.is_none() && rt.loaded_at.is_some_and(|t| t.elapsed() > LOCAL_SOON) && local_stamp() != rt.local_stamp;
             let due = changed
+                || (moved && !rt.following.rate_limited)
                 || wrote
                 || (woke && account.is_some() && !rt.following.rate_limited)
                 || match rt.retry_at {
@@ -414,16 +424,31 @@ impl Controller {
                 self.forget_launcher(|l| l.profile = None);
             }
         }
+        if let (true, false, Some(by)) = (moved, through, &by) {
+            self.publish_launcher(by, |l| {
+                if l.elsewhere {
+                    sent_there(l, None);
+                }
+            });
+        }
         // Its list as it was last on show, until it is read again (REQUEST28).
-        if let (Some(list), Some(by)) = (kept_list, &by) {
+        if let (Some(mut list), Some(by)) = (kept_list, &by) {
+            // What may be done from it is said by how VRChat is used now, not by how it was when the list was written.
+            let acts = through.then(|| self.vrchat_through_acts().unwrap_or_default());
+            if acts.is_some() {
+                sent_there(&mut list, acts);
+            }
             self.publish_launcher(by, |l| {
                 let shown = matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == by.user);
                 if !shown {
                     *l = list;
                 } else if l.kept.is_some() {
-                    l.possible = list.possible;
+                    (l.possible, l.elsewhere, l.checking) = (list.possible, list.elsewhere, list.checking);
                 }
             });
+            if let Some(now) = self.vrchat_through_acts().filter(|now| through && Some(*now) != acts) {
+                self.launcher_there_says(now);
+            }
         }
         if due {
             if self.view().launcher.friends.is_empty() {

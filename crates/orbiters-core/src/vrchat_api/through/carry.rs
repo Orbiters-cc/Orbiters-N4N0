@@ -43,6 +43,8 @@ pub enum Want {
     /// ([`Deed::made`]).
     Act {
         id: String,
+        /// [`Next::since`] as it was given with that number.
+        since: String,
         deed: Deed,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         photo: Option<Photo>,
@@ -66,6 +68,9 @@ pub struct Next {
     pub next: u64,
     /// The mark of its list of what was done ([`super::Ledger`]).
     pub mark: String,
+    /// The sign-in and the permission there are now, in words of that computer's own: what is pressed goes for these alone,
+    /// however long it is on its way.
+    pub since: String,
 }
 
 /// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
@@ -162,6 +167,8 @@ pub trait Carrier: Send + Sync {
     /// `still` is asked as late as it can be, right before the first byte goes: not so any more, nothing goes
     /// ([`Carried::NotSent`]).
     fn carry(&self, message: &[u8], within: Duration, still: &dyn Fn() -> bool) -> Carried;
+    /// Which of the member's devices this one is now: the other computer keeps what it did by that. None while it cannot be said.
+    fn who(&self) -> Option<String>;
     /// Holds `png` ready to be fetched by that computer, until [`Carrier::done_with`].
     fn lend(&self, png: &[u8]) -> Option<Photo>;
     fn done_with(&self, photo: &Photo);
@@ -320,21 +327,24 @@ impl Through {
         if !PRESSED.get() {
             return Err(Error::NotThrough);
         }
+        let whom = self.carrier.who();
         let next = self.read(Want::Acts, until)?;
-        let Next { next, mark } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
+        let Next { next, mark, since } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
         let id = super::deed_id((next, &mark)).ok_or(Error::Unavailable)?;
         let photo = match png {
             Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
             None => None,
         };
-        let done = self.act(id, deed, photo.clone(), until, still);
+        let done = self.act(Want::Act { id: id.clone(), since, deed, photo: photo.clone() }, id, whom, until, still);
         photo.iter().for_each(|p| self.carrier.done_with(p));
         done
     }
 
-    /// [`Self::press`]: sent once. With no answer, or one that does not say, it is asked about by its id, never sent again.
-    fn act(&self, id: String, deed: Deed, photo: Option<Photo>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
-        let message = self.message(Want::Act { id: id.clone(), deed, photo })?;
+    /// [`Self::press`]: sent once, as the device `whom`. With no answer, or one that does not say, it is asked about by its id,
+    /// never sent again.
+    fn act(&self, act: Want, id: String, whom: Option<String>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        let message = self.message(act)?;
+        let as_it_was = || self.carrier.who() == whom;
         let carried = loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -343,7 +353,7 @@ impl Through {
             // Signed out, another account, or taken back while it waited: it does not go any more. Asked again once there is a
             // way to that computer; what happens between that and its arrival there is not seen here (docs/devices-sync.md).
             still()?;
-            let carried = self.carrier.carry(&message, left, &|| still().is_ok());
+            let carried = self.carrier.carry(&message, left, &|| as_it_was() && still().is_ok());
             // Full there for a moment, and nothing was begun: the same again.
             if !matches!(&carried, Carried::Answer(reply) if matches!(unframe(reply), Some((Said::Not { why: Why::Busy }, _)))) {
                 break carried;
@@ -380,7 +390,11 @@ impl Through {
             if left.is_zero() {
                 return Err(Error::OutcomeUnknown);
             }
-            if let Carried::Answer(reply) = self.carrier.carry(&ask, left, &|| true) {
+            // Another device by now (started again on this computer): that one knows nothing of it there, and would hear "never".
+            if self.carrier.who().is_some_and(|now| Some(now) != whom) {
+                return Err(Error::OutcomeUnknown);
+            }
+            if let Carried::Answer(reply) = self.carrier.carry(&ask, left, &as_it_was) {
                 match unframe(&reply) {
                     Some((Said::Became { outcome }, _)) => {
                         if let Some(known) = Self::known(outcome) {

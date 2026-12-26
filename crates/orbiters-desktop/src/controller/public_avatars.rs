@@ -520,7 +520,7 @@ impl Controller {
                 let name = now.map_or_else(String::new, |g| view.public_avatars.favorites.group_name(&g).to_string());
                 Ok(orbiters_i18n::fill(tr(if on { FAV_ADDED } else { FAV_REMOVED }), &[("group", &name)]))
             }
-            (Err(e), None) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::OutcomeUnknown)) => Err(tr(super::world_favorites::NOT_KNOWN).to_string()),
+            (Err(e), None) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::OutcomeUnknown | orbiters_core::vrchat_api::Error::InvalidResponse)) => Err(tr(super::world_favorites::NOT_KNOWN).to_string()),
             (Err(e), _) => Err(failed(&e)),
         }
     }

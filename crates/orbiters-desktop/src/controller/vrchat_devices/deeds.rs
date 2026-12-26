@@ -57,7 +57,8 @@ impl Deeds {
             return;
         }
         match self.file.as_deref().map(|f| orbiters_core::sealed::read::<Vec<ThroughDeed>>(f, ENTROPY)) {
-            Some(Ok(Some(older))) => self.list.extend(older),
+            // (Under way when that run ended: nobody knows.)
+            Some(Ok(Some(older))) => self.list.extend(older.into_iter().map(|d| ThroughDeed { under_way: false, ..d })),
             Some(Err(e)) => {
                 self.read = false;
                 orbiters_core::log_warn!("VRChat: the list of what was done for your other devices could not be read ({e})", e = e); // i18n: not shown (the log)
@@ -77,14 +78,22 @@ impl Deeds {
         self.keep();
     }
 
-    /// `deed` is about to go, or came to `outcome` ([`orbiters_core::vrchat_api::through::desk::Room::did`]).
-    pub(super) fn told(&mut self, deed: ThroughDeed, outcome: &Outcome) {
+    /// `deed` is about to go, or came to `outcome` ([`orbiters_core::vrchat_api::through::desk::Room::did`]). Whether it is
+    /// written down: one about to go that is not is no line, and does not go.
+    pub(super) fn told(&mut self, deed: ThroughDeed, outcome: &Outcome) -> bool {
         self.look();
         let at = self.list.iter().position(|d| d.line == deed.line);
         match (outcome, at) {
             (Outcome::Running, None) => {
-                let group = deed.kind.of_a_group();
+                let (group, line) = (deed.kind.of_a_group(), deed.line.clone());
                 self.list.insert(0, deed);
+                if !self.keep() {
+                    self.list.retain(|d| d.line != line);
+                    return false;
+                }
+                if self.list.iter().filter(|d| d.kind.of_a_group() == group).count() <= KEPT {
+                    return true;
+                }
                 while self.list.iter().filter(|d| d.kind.of_a_group() == group).count() > KEPT {
                     let Some(oldest) = self.list.iter().rposition(|d| d.kind.of_a_group() == group) else { break };
                     self.list.remove(oldest);
@@ -92,23 +101,27 @@ impl Deeds {
             }
             // Nothing came of it.
             (outcome, Some(at)) if refused(outcome) => drop(self.list.remove(at)),
-            (_, Some(at)) if self.list[at].sure != deed.sure => self.list[at].sure = deed.sure,
+            (_, Some(at)) if (self.list[at].sure, self.list[at].under_way) != (deed.sure, deed.under_way) => (self.list[at].sure, self.list[at].under_way) = (deed.sure, deed.under_way),
             // As it stands; or it never came as far as being sent, or the person left since.
-            _ => return,
+            _ => return true,
         }
-        self.keep();
+        self.keep()
     }
 
-    fn keep(&self) {
-        let Some(file) = self.file.as_ref().filter(|_| self.read) else { return };
+    fn keep(&self) -> bool {
+        let Some(file) = &self.file else { return true };
+        if !self.read {
+            return false;
+        }
         let written = if self.list.is_empty() {
             orbiters_core::sealed::remove(file).map_err(anyhow::Error::from)
         } else {
             file.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(anyhow::Error::from).and_then(|()| orbiters_core::sealed::write(file, &self.list, ENTROPY))
         };
-        if let Err(e) = written {
+        if let Err(e) = &written {
             orbiters_core::log_warn!("VRChat: what was done for another of your devices could not be written down ({e})", e = e); // i18n: not shown (the log)
         }
+        written.is_ok()
     }
 }
 

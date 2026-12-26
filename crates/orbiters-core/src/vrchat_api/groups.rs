@@ -49,6 +49,10 @@ pub enum Failure {
     /// Not done: VRChat is used through another of the member's computers, and this is not done that way (or not by the N4N0
     /// that one has).
     NotThrough,
+    /// Not done: that computer does no more of it for this one now ([`Error::EnoughThere`]).
+    EnoughThere,
+    /// Not done: that computer could not write it down first ([`Error::NotWrittenThere`]).
+    NotWrittenThere,
 }
 
 /// What VRChat itself answered when it refused a group call: its words as they are (cleaned as any text of VRChat's), for
@@ -75,6 +79,8 @@ impl Failure {
         match e {
             Error::OutcomeUnknown => Failure::Unknown,
             Error::NotThrough | Error::OlderThere => Failure::NotThrough,
+            Error::EnoughThere => Failure::EnoughThere,
+            Error::NotWrittenThere => Failure::NotWrittenThere,
             Error::Disabled | Error::DeadlineExceeded => Failure::Disabled,
             Error::Unauthorized => Failure::SignedOut,
             Error::RateLimited(d) => Failure::RateLimited(d.as_secs().max(1)),

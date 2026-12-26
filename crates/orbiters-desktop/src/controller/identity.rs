@@ -163,6 +163,10 @@ impl Controller {
             }
             (out, moved, rt.epochs.epoch(), before != rt.signed_as(), left, rt.epochs.identity.clone())
         };
+        // First what names the devices of the one before, and what was done for them: at once, whatever still runs of theirs.
+        if let Moved::To(_) = moved {
+            self.devices_unshown();
+        }
         match moved {
             Moved::Same if known => self.n4n0.publish(),
             Moved::Same => {}

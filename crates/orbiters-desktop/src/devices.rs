@@ -295,6 +295,9 @@ pub struct ThroughDeed {
     pub manages: bool,
     /// VRChat answered; otherwise it may not have been done.
     pub sure: bool,
+    /// Its answer is still awaited.
+    #[serde(default)]
+    pub under_way: bool,
 }
 
 impl ThroughDeed {

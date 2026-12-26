@@ -198,7 +198,8 @@ impl Controller {
                 let name = self.view().world_favorites.group_name(&group).to_string();
                 Ok(fill(tr(if on { ADDED } else { REMOVED }), &[("group", &name)]))
             }
-            (Err(e), None) if matches!(e.downcast_ref::<Error>(), Some(Error::OutcomeUnknown)) => Err(tr(NOT_KNOWN).to_string()),
+            // (Taken, by an answer that does not say what it made: as little known.)
+            (Err(e), None) if matches!(e.downcast_ref::<Error>(), Some(Error::OutcomeUnknown | Error::InvalidResponse)) => Err(tr(NOT_KNOWN).to_string()),
             (Err(e), _) => Err(fill(tr(if on { NOT_ADDED } else { NOT_REMOVED }), &[("error", &said_of(&e))])),
         }
     }

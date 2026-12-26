@@ -265,6 +265,8 @@ pub(super) struct Runtime {
     /// The account the state was read for (`None`: the local databases), and the Orbiters member.
     loaded_for: Option<Option<String>>,
     loaded_by: Option<Stamp>,
+    /// Whether VRChat was used through another computer at the last look; none before the first.
+    through: Option<bool>,
     loaded_at: Option<Instant>,
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
@@ -438,6 +440,7 @@ impl Default for Runtime {
         Self {
             loaded_for: None,
             loaded_by: None,
+            through: None,
             pipeline_by: None,
             loaded_at: None,
             failures: 0,

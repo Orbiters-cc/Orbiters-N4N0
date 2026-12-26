@@ -16,7 +16,7 @@ use super::*;
 use crate::controller::vrchat_login::{Acts, Picture, Through, ThroughOffer};
 use crate::controller::vrchat_scope::Stamp;
 use orbiters_core::vrchat_api::through::carry::{frame, Carried, Carrier, Photo, Said, Why};
-use orbiters_core::vrchat_api::through::desk::{refused, Names, Room, What};
+use orbiters_core::vrchat_api::through::desk::{refused, Names, Room, Since, What};
 use orbiters_core::vrchat_api::through::Outcome as Done;
 use orbiters_core::vrchat_api::{Client, ClientLock, Error, Gate, User};
 use crate::device_link::{hex, unhex};
@@ -95,6 +95,10 @@ impl Carrier for Over {
         share.carry(&self.device, message, within, still)
     }
 
+    fn who(&self) -> Option<String> {
+        Some(self.ctl.upgrade()?.devices_share()?.me.to_string())
+    }
+
     fn lend(&self, png: &[u8]) -> Option<Photo> {
         let lent = self.ctl.upgrade()?.devices_share()?.lent.locked().clone()?;
         let hash = hex(&lent.lend(png)?);
@@ -122,6 +126,11 @@ impl Carrier for Over {
 struct AtDesk {
     share: Weak<Share>,
     device: DeviceId,
+    /// What is told of an action still under way when the share ended goes to the same person's list, and to nobody else.
+    ctl: Weak<Controller>,
+    epoch: u64,
+    name: String,
+    deeds: Arc<Mutex<super::deeds::Deeds>>,
 }
 
 impl Room for AtDesk {
@@ -157,23 +166,28 @@ impl Room for AtDesk {
         self.share.upgrade()?.ctl()?.launcher_home(me)
     }
 
-    fn did(&self, line: &str, what: What, names: &Names, outcome: &Done) {
-        let Some((share, ctl)) = self.share.upgrade().and_then(|s| s.ctl().map(|ctl| (s, ctl))) else { return };
-        let friend = |user: &str| ctl.view().launcher.friends.iter().find(|f| f.id == user).map(|f| f.name.clone());
-        let deed = ThroughDeed { line: format!("{} {line}", self.device), device: clean_name(&share.name_of(&self.device)), code: code_of(&self.device), id: self.device.to_string(), sure: matches!(outcome, Done::Done { .. }), ..super::deeds::line(what, names, friend) }; // i18n: not shown (a key)
+    fn did(&self, line: &str, what: What, names: &Names, outcome: &Done) -> bool {
+        let ctl = self.ctl.upgrade();
+        let wakes = || self.share.upgrade().into_iter().for_each(|share| (share.wake)());
+        let friend = |user: &str| ctl.as_ref()?.view().launcher.friends.iter().find(|f| f.id == user).map(|f| f.name.clone());
+        let deed = ThroughDeed { line: format!("{} {line}", self.device), device: self.name.clone(), code: code_of(&self.device), id: self.device.to_string(), sure: matches!(outcome, Done::Done { .. }), under_way: *outcome == Done::Running, ..super::deeds::line(what, names, friend) }; // i18n: not shown (a key)
         if *outcome == Done::Running || refused(outcome) {
-            share.deeds.locked().told(deed, outcome);
-            return (share.wake)();
+            let written = self.deeds.locked().told(deed, outcome);
+            wakes();
+            return written;
         }
         orbiters_core::log_info!("VRChat: something {what} for another of your devices: {how}", what = Word(if deed.kind.of_a_group() { "in a group" } else { "of the account" }), how = Word(if deed.sure { "done" } else { "its outcome not known" })); // i18n: not shown (the log)
-        share.deeds.locked().told(deed.clone(), outcome);
+        let written = self.deeds.locked().told(deed.clone(), outcome);
         // Others feel what is done in a group: said at once, and where the person is not in front of N4N0 too.
-        if deed.kind.of_a_group() {
+        if let (true, Some(ctl)) = (deed.kind.of_a_group(), &ctl) {
             let text = fill(&tr("Your computer {device} did this in a VRChat group: {what}"), &[("device", &deed.by()), ("what", &deed.what())]);
-            crate::system_notice::told("VRChat", tr("VRChat through this computer"), &text);
-            ctl.notify(NoticeKind::Info, text);
+            ctl.devices_says(self.epoch, || {
+                crate::system_notice::told("VRChat", tr("VRChat through this computer"), &text);
+                Some((NoticeKind::Info, text))
+            });
         }
-        (share.wake)();
+        wakes();
+        written
     }
 }
 
@@ -296,7 +310,9 @@ impl Share {
         let off = |why: Why| frame(&Said::Not { why }, &[]);
         let Some(device) = self.known(from) else { return off(Why::Off) };
         let Some(ctl) = self.on() else { return off(Why::Unavailable) };
-        let room: Arc<dyn Room> = Arc::new(AtDesk { share: self.weak_self.locked().clone(), device });
+        // Before anything is waited for: an action goes for this sign-in and this permission alone.
+        let since = Since { session: ctl.vrchat_session_version(), permission: self.permission(&device) };
+        let room: Arc<dyn Room> = Arc::new(AtDesk { share: self.weak_self.locked().clone(), device, ctl: self.ctl.clone(), epoch: self.epoch, name: clean_name(&self.name_of(&device)), deeds: self.deeds.clone() });
         // The list of devices read again where it is too old to go by; before that it is asked for ahead of time.
         self.keep_fresh(DESK_FRESH);
         if room.refuses() == Some(Why::Unavailable) {
@@ -310,7 +326,7 @@ impl Share {
         self.used_now(device);
         // One that itself goes through another computer serves nobody (the desk looks at that too).
         let Some((client, _)) = ctl.vrchat_granted() else { return off(if signed_out(&ctl, None) { Why::SignedOut } else { Why::Unavailable }) };
-        self.desk.answer(&device.to_string(), body, &client, &room)
+        self.desk.answer(&device.to_string(), body, since, &client, &room)
     }
 
     #[cfg(test)]
@@ -599,6 +615,8 @@ impl Share {
         if self.on().is_none() || !ctl.vrchat_through_starts(stamp, held) {
             return;
         }
+        // The list on show may be of a sign-in here, or of what was read through a computer that did more, or less.
+        ctl.launcher_there_says(acts);
         self.looks.locked().misses = 0;
         orbiters_core::log_info!("VRChat: used through another of your devices, which is signed in"); // i18n: not shown (the log)
         ctl.rests.wake("launcher");
@@ -669,7 +687,7 @@ impl Controller {
         self.vrchat_login.locked().through.as_ref().map(|h| (h.shown.device.clone(), h.user.id.clone(), h.shown.live))
     }
 
-    fn vrchat_through_acts(&self) -> Option<Acts> {
+    pub(in crate::controller) fn vrchat_through_acts(&self) -> Option<Acts> {
         self.vrchat_login.locked().through.as_ref().map(|h| h.shown.acts)
     }
 

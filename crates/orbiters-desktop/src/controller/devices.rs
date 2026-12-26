@@ -961,7 +961,7 @@ impl Actor {
         };
         if let Some(f) = said {
             if self.current() {
-                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Error, fail_text(&f))));
             }
         }
     }
@@ -1158,7 +1158,8 @@ impl Actor {
                 let name = self.names().get(&id.to_string()).map(|n| n.0.clone())
                     .or_else(|| self.engine.st.pairings.iter().find(|p| p.new_device == *id).map(|p| p.name.clone()))
                     .unwrap_or_else(|| id.to_string()[..6].to_string());
-                self.ctl.notify(NoticeKind::Info, fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]));
+                let text = fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]);
+                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Info, text)));
             }
         }
         self.tell(was);
@@ -1501,7 +1502,7 @@ impl Actor {
             }
             orbiters_core::log_warn!("devices: {action}: {f}", action = orbiters_core::app_log::Word(label(&action)), f = Cause::of(&f)); // i18n: not shown (the log)
             if self.current() {
-                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Error, fail_text(&f))));
             }
         }
         self.turn();
@@ -1513,7 +1514,7 @@ impl Actor {
         let refused = |actor: &Self, what: String| {
             orbiters_core::log_warn!("devices: {what}; nothing was reset", what = what); // i18n: not shown (the log)
             if actor.current() {
-                actor.ctl.notify(NoticeKind::Error, fail_text(&Fail::Stopped));
+                actor.ctl.devices_says(actor.epoch, || Some((NoticeKind::Error, fail_text(&Fail::Stopped))));
             }
         };
         // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
@@ -1585,10 +1586,10 @@ impl Actor {
                 }
                 rt.told.push(key);
             }
-            let shown = crate::system_notice::told("devices", &title, &text);
-            if !shown || kind == NoticeKind::Warning {
-                self.ctl.notify(kind, text);
-            }
+            self.ctl.devices_says(self.epoch, || {
+                let shown = crate::system_notice::told("devices", &title, &text);
+                (!shown || kind == NoticeKind::Warning).then_some((kind, text))
+            });
         }
     }
 
@@ -1602,7 +1603,12 @@ impl Actor {
         }
         let mut status = self.status();
         let views = self.direct.as_ref().map(|l| l.reconstruction.clone());
+        let (ctl, fence, epoch) = (self.ctl.clone(), self.fence.clone(), self.epoch);
         self.ctl.update_if(|s| {
+            // Another identity since: this is not theirs to see (`devices_unshown` came first, or comes after this).
+            if ctl.identity_epoch() != epoch || fence.load(Ordering::SeqCst) {
+                return false;
+            }
             // As it is now: the link may have shown a later one since (`devices_reconstruction_shown`).
             status.reconstruction = views.and_then(|v| v.snapshot());
             let changed = s.devices != status;
@@ -1901,6 +1907,34 @@ impl Controller {
         let user = account.user.as_deref().map(str::trim).filter(|u| !u.is_empty())?.to_string();
         let (key, ctx) = account_key(&format!("{}{user}", crate::member::prefix(server)))?;
         Some((epoch, key, ctx, orbiters_core::account::Api::new(server), account.token))
+    }
+
+    /// Says something of the devices of the identity `epoch`: `what` shows it to the system and gives what the window says; not
+    /// at all to another one. What was said goes with the identity ([`Self::devices_unshown`]).
+    pub(super) fn devices_says(&self, epoch: u64, what: impl FnOnce() -> Option<(NoticeKind, String)>) {
+        // Held to the end: the identity does not change between the look and the words.
+        let mut said = self.devices_said.locked();
+        if self.identity_epoch() != epoch {
+            return;
+        }
+        if let Some((kind, text)) = what() {
+            self.notify(kind, text.clone());
+            said.push(text);
+            let excess = said.len().saturating_sub(16);
+            said.drain(..excess);
+        }
+    }
+
+    /// Another identity is signed in (its epoch is set): nothing of the devices of the one before stays on show, their names,
+    /// what was done for them and what was said of them. Its actor ends later.
+    pub(super) fn devices_unshown(&self) {
+        let said = std::mem::take(&mut *self.devices_said.locked());
+        self.retract_notices(said);
+        self.update_if(|s| {
+            let changed = s.devices != Status::default();
+            s.devices = Status::default();
+            changed
+        });
     }
 
     /// The actor wanted now: none (off, signed out, not here, not offered), or the account's; started or kept. When to look

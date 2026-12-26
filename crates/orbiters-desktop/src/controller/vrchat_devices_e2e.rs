@@ -2089,6 +2089,42 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     assert!(a.status().vrchat_deeds.is_empty(), "{:?}", a.status().state);
 }
 
+/// The next person at this computer sees nothing of it, however long what is the first one's takes to end.
+#[test]
+fn what_was_done_for_a_device_is_not_shown_to_the_next_member() {
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None))).unwrap();
+    until(&mut a, &mut b, "a shows it", |a, _| a.ctl.view().devices.vrchat_deeds.len() == 1);
+    let epoch = a.ctl.identity_epoch();
+    let toasts = |d: &Dev| d.ctl.notices.locked().iter().filter(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.starts_with("of a's devices"))).count();
+    a.ctl.devices_says(epoch, || Some((NoticeKind::Info, "of a's devices".into())));
+    assert_eq!(toasts(&a), 1);
+    a.ctl.sign_in_for_test("another");
+    assert_eq!((a.ctl.view().devices == Default::default(), toasts(&a)), (true, 0));
+    a.actor.show();
+    a.ctl.devices_says(epoch, || Some((NoticeKind::Info, "of a's devices, late".into())));
+    assert_eq!((a.ctl.view().devices == Default::default(), toasts(&a)), (true, 0));
+}
+
+/// The sign-in itself comes over, for the same account: what the other computer did not do is offered at the next look.
+#[test]
+fn a_sign_in_here_offers_what_the_other_computer_did_not() {
+    let srv = MemServer::default();
+    let (mut a, mut b, who, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    b.ctl.launcher_tick();
+    b.ctl.update(|s| s.launcher.only_shows(true));
+    b.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_with_a_friend(who));
+    b.ctl.launcher_tick();
+    let shown = b.ctl.view().launcher.clone();
+    assert!(shown.possible.boop && !shown.elsewhere && !shown.checking);
+}
+
 /// Whoever misuses this computer cannot take the list of it away by removing it.
 #[test]
 fn what_was_done_for_a_device_outlives_this_one_s_removal() {
@@ -2189,7 +2225,9 @@ fn after_a_restart_what_was_read_through_the_other_computer_is_there_and_goes_wi
     until(&mut a, &mut b, "it is there again, a being away", |_, b| through(b) == Some(false));
     b.ctl.launcher_tick();
     assert!(nova_of(&b).is_some(), "the friends as they were");
-    assert!(b.ctl.view().launcher.kept.is_some(), "said to be of before");
+    let shown = b.ctl.view().launcher.clone();
+    assert!(shown.kept.is_some(), "said to be of before");
+    assert!(shown.checking && !shown.possible.boop, "what a does now is not known, whatever it did when this was kept");
     // a is back: it goes on.
     switches_on(&a);
     until(&mut a, &mut b, "b goes on through a", |_, b| through(b) == Some(true));

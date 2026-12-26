@@ -367,11 +367,15 @@ impl Ledger {
         // Whatever ran when the last run ended: nobody can say.
         ledger.books.values_mut().flat_map(|b| b.entries.values_mut()).filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
         // (An action may be a long time away: what is past its time does not wait for it.)
-        let now = crate::diagnostics::now_ms() as i64;
-        if ledger.books.values_mut().fold(false, |faded, b| b.fades(now) || faded) {
-            let _ = ledger.keep();
-        }
+        ledger.fade(crate::diagnostics::now_ms() as i64);
         ledger
+    }
+
+    /// Nothing answers with an answer's body past its time, and the file does not hold it.
+    pub(crate) fn fade(&mut self, now: i64) {
+        if self.books.values_mut().fold(false, |faded, b| b.fades(now) || faded) {
+            let _ = self.keep();
+        }
     }
 
     /// The number `device`'s next action begins with, above every one it used, whatever either computer forgot or restarted;
@@ -390,6 +394,7 @@ impl Ledger {
         if mark != self.mark {
             return Turn::Before(Outcome::Unknown);
         }
+        self.fade(now);
         let book = self.books.entry(device.to_string()).or_default();
         if let Some(entry) = book.entries.get(id) {
             // A question that came first closed this id ([`Ledger::ask`]): it has no digest.
@@ -411,7 +416,6 @@ impl Ledger {
             return Turn::Unwritten;
         }
         book.day.1 += 1;
-        book.fades(now);
         book.entries.insert(id.to_string(), Entry { at: now, digest, outcome: Outcome::Running });
         if self.keep() {
             Turn::Go
@@ -455,6 +459,7 @@ impl Ledger {
     pub fn ask(&mut self, device: &str, id: &str, now: i64) -> Outcome {
         // One of another ledger's: that one is lost, and with it what became of it.
         let Some(number) = parts_of(id).filter(|(_, mark)| !self.unreadable && *mark == self.mark).map(|(number, _)| number) else { return Outcome::Unknown };
+        self.fade(now);
         let book = self.books.entry(device.to_string()).or_default();
         if let Some(entry) = book.entries.get(id) {
             return entry.outcome.clone();

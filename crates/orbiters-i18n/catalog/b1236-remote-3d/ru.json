@@ -11,6 +11,7 @@
   "For {computer}": "Для {computer}",
   "Game keeps its FPS": "FPS не упадёт",
   "Here, about {here} · on {computer} about {time}": "Здесь около {here} · {computer}: около {time}",
+  "It continues once you leave VR, or once the headset has been off a minute.": "Продолжится, когда выйдешь из VR или когда шлем будет снят уже минуту.",
   "It goes there once your capture is over.": "Снимок уйдёт туда, когда съёмка закончится.",
   "It goes to {computer} once this computer is free.": "Снимок уйдёт на {computer}, когда этот компьютер освободится.",
   "It is made here instead.": "Теперь 3D-вид создаётся здесь.",

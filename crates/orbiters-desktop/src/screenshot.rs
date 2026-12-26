@@ -5756,8 +5756,8 @@ mod dashboard_tests {
     /// stand for a whole process.
     #[test]
     fn every_layer_over_the_page_says_it_is_shown() {
-        // Each quarter of the scenes in a process.
-        const PARTS: usize = 4;
+        // Each eighth of the scenes in a process.
+        const PARTS: usize = 8;
         let walks: Vec<_> = (0..PARTS).map(|part| {
             let out = std::env::temp_dir().join(format!("orbiters-layers-{}-{part}", std::process::id()));
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());

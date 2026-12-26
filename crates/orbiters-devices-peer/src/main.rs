@@ -807,6 +807,10 @@ impl Peer {
             Some("loopback") => Bind::Loopback,
             _ => Bind::Network,
         };
+        // The agents' test runs: loopback only, whatever was asked.
+        if orbiters_core::osc::no_network_listening() && config.bind == Bind::Network {
+            config.bind = Bind::Loopback;
+        }
         config.free_space = Arc::new(orbiters_core::disk::free_space);
         let inbound = match self.opts.get("inbound").map(String::as_str) {
             Some("blocked") => Inbound::Blocked,

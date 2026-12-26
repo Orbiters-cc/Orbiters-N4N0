@@ -158,6 +158,12 @@ impl Side {
         config.relay = orbiters_link::RelayPolicy::Off;
         config.port_mapping = false;
         config.lan_discovery = host.lan_discovery();
+        // Tests, and a test run of the app: nothing listens on the network, so no computer asks its person about it.
+        if cfg!(test) || orbiters_core::osc::no_network_listening() {
+            config.bind = orbiters_link::Bind::Loopback;
+            config.inbound = Arc::new(|_| orbiters_link::Inbound::Allowed);
+            config.lan_discovery = false;
+        }
         config.limits.downloads = DOWNLOADS;
         let phone = host.clone();
         config.free_space = Arc::new(move |d| phone.free_space(d));

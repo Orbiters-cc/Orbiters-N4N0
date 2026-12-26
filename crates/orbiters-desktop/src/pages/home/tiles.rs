@@ -95,7 +95,7 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     if orbiters_core::osc::VRCHAT_RUNS_HERE {
         drawn = super::super::db_import_card::cards(ui, cx, 1 + count);
     }
-    // Automation (batch 1237): the way in while the side menu does not show the page yet.
+    // Automation (batch 1237): how many are on, and the way to the page beside the side menu's entry.
     ui.add_space(if compact { COMPACT_GAP } else { GAP });
     super::super::automation::card::home(ui, cx, 1 + count + drawn);
     drawn += 1;

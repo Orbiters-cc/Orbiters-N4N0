@@ -1151,7 +1151,7 @@ impl Controller {
         if let Some(log) = self.social.locked().log.as_ref().filter(|l| l.account == account) {
             return log.muted.clone();
         }
-        social::load(&social::file(account), account).muted
+        social::load(&social::file(account), account).muted.clone()
     }
 
     /// A press of the Social tab or window.

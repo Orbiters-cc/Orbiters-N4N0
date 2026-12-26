@@ -1592,7 +1592,8 @@ impl Door {
         std::thread::Builder::new().name("link-door".into()).spawn(move || {
             if wait.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let after = orbiters_core::app_log::Word(orbiters_core::start_trace::last().unwrap_or_default());
-                log_warn!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
+                // Provided for as well (59212): the steps say their own times.
+                orbiters_core::log_info!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
                 door.open().or_log("the window could not be let in"); // i18n: not shown (the log)
             }
         }).or_log("a thread could not be started");

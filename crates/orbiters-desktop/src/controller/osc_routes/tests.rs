@@ -124,7 +124,7 @@ impl Kit {
     }
 
     fn held(&self, held: Vec<(u16, u32)>) {
-        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect();
+        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect(); // network: not a socket (a port another program is said to hold)
         self.ctl.osc_routes.rt.locked().held_by = Arc::new(move || held.clone());
     }
 }

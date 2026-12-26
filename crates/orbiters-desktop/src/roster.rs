@@ -444,7 +444,7 @@ pub(crate) fn udp_held() -> Vec<UdpHeld> {
     // MIB_UDP6TABLE_OWNER_PID: the same with an address of four, and its scope.
     let six = port_table(false, 23);
     let count = (six[0] as usize).min((six.len() - 1) / 7);
-    held.extend(six[1..1 + count * 7].as_chunks::<7>().0.iter().filter(|r| r[..4] == [0; 4]).map(|r| UdpHeld { at: std::net::Ipv4Addr::UNSPECIFIED, port: port(r[5]), pid: r[6] }));
+    held.extend(six[1..1 + count * 7].as_chunks::<7>().0.iter().filter(|r| r[..4] == [0; 4]).map(|r| UdpHeld { at: std::net::Ipv4Addr::UNSPECIFIED, port: port(r[5]), pid: r[6] })); // network: not a socket (one another program holds)
     held
 }
 
@@ -464,7 +464,7 @@ pub(crate) fn tcp_held() -> Vec<UdpHeld> {
     // MIB_TCP6TABLE_OWNER_PID: an address of four, its scope and port, the other's, the state, the process id.
     let six = port_table(true, 23);
     let count = (six[0] as usize).min((six.len() - 1) / 14);
-    held.extend(six[1..1 + count * 14].as_chunks::<14>().0.iter().filter(|r| r[..4] == [0; 4]).map(|r| UdpHeld { at: std::net::Ipv4Addr::UNSPECIFIED, port: port(r[5]), pid: r[13] }));
+    held.extend(six[1..1 + count * 14].as_chunks::<14>().0.iter().filter(|r| r[..4] == [0; 4]).map(|r| UdpHeld { at: std::net::Ipv4Addr::UNSPECIFIED, port: port(r[5]), pid: r[13] })); // network: not a socket (as above)
     held
 }
 

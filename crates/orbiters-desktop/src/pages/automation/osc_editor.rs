@@ -134,7 +134,7 @@ impl End {
     }
 
     fn connection(&self) -> Wire {
-        let to = if self.waits { None } else if self.ip.trim().is_empty() { Some(Ipv4Addr::LOCALHOST) } else { Some(read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED)) };
+        let to = if self.waits { None } else if self.ip.trim().is_empty() { Some(Ipv4Addr::LOCALHOST) } else { Some(read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED)) }; // network: not a socket (an address not typed whole)
         Wire { to, port: read_port(&self.port), slip: self.slip, others: self.waits && self.out }
     }
 
@@ -143,7 +143,7 @@ impl End {
         match self.kind {
             Kind::Avatar => Place::Avatar,
             Kind::Port => Place::Port { port },
-            Kind::Device => Place::Device { ip: read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED), port },
+            Kind::Device => Place::Device { ip: read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED), port }, // network: not a socket (an address not typed whole)
             Kind::Midi => Place::Midi { name: self.name.clone() },
             Kind::Lights => Place::Lights { how: self.how, universe: self.universe(), to: if !self.out { Reach::Here } else { read_ip(&self.ip).map_or(Reach::All, Reach::Device) } },
             Kind::Wire => Place::Wire(self.connection()),

@@ -1,12 +1,13 @@
 //! When the 3D of one capture is made, as the person chose for it from VR (batch 1235, row 23): now, beside the game, or once they leave VR.
 //! What has no choice goes where settings' `reconstruct_while_playing` has it. The choice lives in the snapshot, beside the waiting line it is
-//! about; what waits for the end of VR is written down in the library, so that closing N4N0 loses none of it.
+//! about; what waits for the end of VR or of the game is written down in the library, so that closing N4N0 loses none of it.
 
 use super::*;
 use crate::state::MakeWhen;
 
-/// In the library's folder: the names of the sessions whose 3D is made once the person leaves VR.
-const FILE: &str = "make-3d-after-vr.json";
+/// In the library's folder: the names of the sessions whose 3D is made once the person leaves VR, and once the game is closed. A file each: a
+/// version that knows only the first still reads it.
+const FILES: [(MakeWhen, &str); 2] = [(MakeWhen::AfterVr, "make-3d-after-vr.json"), (MakeWhen::AfterGame, "make-3d-after-game.json")];
 
 impl Controller {
     /// The headset is on, or was a moment ago.
@@ -37,9 +38,9 @@ impl Controller {
     pub fn reconstruct_when(self: &Shared, dir: PathBuf, when: MakeWhen) -> anyhow::Result<()> {
         // Here, then: off the computer that makes it, before this one's line has it.
         if self.view().away(&dir).is_some() {
-            self.reconstruct_on(dir.clone(), None)?;
+            // (The choice first: the move forgets it when the view is there already.)
             self.choose_when(&dir, Some(when));
-            return Ok(());
+            return self.reconstruct_on(dir.clone(), None).inspect_err(|_| self.choose_when(&dir, None));
         }
         self.moves.locked().remove(&dir);
         self.choose_when(&dir, Some(when));
@@ -96,7 +97,7 @@ impl Controller {
 
     /// Keeps the choice made for `dir`, or forgets it (`None`: made, stopped or taken off the list).
     pub(super) fn choose_when(&self, dir: &Path, when: Option<MakeWhen>) {
-        let mut later = None;
+        let mut later = Vec::new();
         self.update_if(|s| {
             let was = s.chosen_when(dir);
             if was == when {
@@ -105,15 +106,15 @@ impl Controller {
             let mut all = s.reconstruct_when.to_vec();
             all.retain(|(d, _)| d != dir);
             all.extend(when.map(|w| (dir.to_path_buf(), w)));
-            if [was, when].contains(&Some(MakeWhen::AfterVr)) {
-                later = Some(all.iter().filter(|(_, w)| *w == MakeWhen::AfterVr).map(|(d, _)| d.clone()).collect::<Vec<_>>());
+            for (what, file) in FILES.into_iter().filter(|(what, _)| [was, when].contains(&Some(*what))) {
+                let names: Vec<_> = all.iter().filter(|(_, w)| *w == what).filter_map(|(d, _)| d.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+                later.push((file, names));
             }
             s.reconstruct_when.set(all);
             true
         });
-        if let Some(later) = later {
-            let names: Vec<_> = later.iter().filter_map(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
-            let file = self.settings().sessions_dir.join(FILE);
+        for (file, names) in later {
+            let file = self.settings().sessions_dir.join(file);
             let written = if names.is_empty() {
                 match std::fs::remove_file(&file) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -123,29 +124,31 @@ impl Controller {
                 std::fs::write(&file, serde_json::to_vec(&names).unwrap_or_default())
             };
             if let Err(e) = written {
-                log_warn!("what waits for the end of VR could not be written down: {e}", e = e); // i18n: not shown (a log's line)
+                log_warn!("what waits for the end of VR or of the game could not be written down: {e}", e = e); // i18n: not shown (a log's line)
             }
         }
     }
 
-    /// What waited for the end of VR when N4N0 closed: in line again, unless its 3D was made since.
+    /// What waited for the end of VR or of the game when N4N0 closed: in line again with its choice, unless its 3D was made since.
     pub(super) fn go_on_after_vr(self: &Shared) {
         let root = self.settings().sessions_dir;
-        let Ok(names) = std::fs::read(root.join(FILE)) else { return };
-        let names: Vec<String> = serde_json::from_slice(&names).unwrap_or_default();
-        for name in names {
-            let dir = root.join(&name);
-            // A name, not a path out of the library.
-            if dir.parent() != Some(root.as_path()) || !dir.join("manifest.json").is_file() || orbiters_core::reconstruction::read_report(&dir).is_some() {
-                continue;
-            }
-            self.choose_when(&dir, Some(MakeWhen::AfterVr));
-            let running = self.running_reconstruction();
-            self.change_queue(|q| {
-                if !q.contains(&dir) && running.as_ref() != Some(&dir) {
-                    q.push_back(dir.clone());
+        for (when, file) in FILES {
+            let Ok(names) = std::fs::read(root.join(file)) else { continue };
+            let names: Vec<String> = serde_json::from_slice(&names).unwrap_or_default();
+            for name in names {
+                let dir = root.join(&name);
+                // A name, not a path out of the library.
+                if dir.parent() != Some(root.as_path()) || !dir.join("manifest.json").is_file() || orbiters_core::reconstruction::read_report(&dir).is_some() {
+                    continue;
                 }
-            });
+                self.choose_when(&dir, Some(when));
+                let running = self.running_reconstruction();
+                self.change_queue(|q| {
+                    if !q.contains(&dir) && running.as_ref() != Some(&dir) {
+                        q.push_back(dir.clone());
+                    }
+                });
+            }
         }
     }
 }

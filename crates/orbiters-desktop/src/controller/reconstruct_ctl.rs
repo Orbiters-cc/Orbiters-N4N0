@@ -72,6 +72,13 @@ fn made_there(dir: &Path) -> bool {
     orbiters_core::reconstruction::read_report(dir).is_some_and(|r| r.made_on.is_some())
 }
 
+/// Its first picture came from another of the person's computers, which still makes the view.
+fn first_from_there(dir: &Path) -> bool {
+    use orbiters_core::reconstruction as rec;
+    let told = std::fs::read(rec::first_dir(dir).join(rec::FIRST_FILE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    told.is_some_and(|v| v["remote_job"].is_string())
+}
+
 impl Controller {
     /// Sends a session's splats to the Unity editor that runs Mixer (the most recently loaded one when several do).
     pub fn send_to_mixer(&self, dir: PathBuf, title: String) -> anyhow::Result<()> {
@@ -318,14 +325,16 @@ impl Controller {
     /// paused, and those whose upload files were being prepared are prepared. Walks the library: off the interface thread.
     pub(crate) fn go_on_with_paused(self: &Shared) {
         let root = self.settings().sessions_dir;
+        let sync = self.settings().devices.sync;
         let mut paused: Vec<(std::time::SystemTime, PathBuf, orbiters_reconstruct::checkpoint::Header)> = Vec::new();
         for session in list_sessions(&root) {
             if crate::upload_prep::has_partial(&session.dir) {
                 crate::upload_prep::queue(session.dir.clone());
             }
             // A first picture whose run left nothing to go on from (the app itself stopped while it ran): no picture to
-            // sharpen. One with a checkpoint goes on below and keeps it.
-            if !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
+            // sharpen. One with a checkpoint goes on below and keeps it. One another computer sent is the link's, which goes on with it or
+            // puts it away itself.
+            if !(sync && first_from_there(&session.dir)) && !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
                 orbiters_reconstruct::checkpoint::discard_first(&session.dir);
             }
             // (More training goes on the next time nobody is here.)

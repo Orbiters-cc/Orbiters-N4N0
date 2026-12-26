@@ -290,6 +290,31 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// At most four tests have the graphics card at a time, each until it ends: with twenty, as many as `cargo test` starts here, none of them
+/// ever got on (2026-12-26). Only a test's own thread waits: one it started has its test's seat.
+#[cfg(test)]
+pub(crate) fn take_a_seat() {
+    use std::sync::{Condvar, Mutex};
+    static FREE: (Mutex<usize>, Condvar) = (Mutex::new(4), Condvar::new());
+    struct Seat;
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            *FREE.0.lock().unwrap() += 1;
+            FREE.1.notify_one();
+        }
+    }
+    thread_local!(static SEAT: std::cell::OnceCell<Seat> = const { std::cell::OnceCell::new() });
+    // (libtest names a test's thread after the test.)
+    if std::thread::current().name().is_some_and(|n| n.contains("::")) {
+        SEAT.with(|seat| {
+            seat.get_or_init(|| {
+                *FREE.1.wait_while(FREE.0.lock().unwrap(), |free| *free == 0).unwrap() -= 1;
+                Seat
+            });
+        });
+    }
+}
+
 #[derive(Clone)]
 struct Kernels {
     project: wgpu::ComputePipeline,
@@ -1245,6 +1270,8 @@ impl Gpu {
     }
 
     pub fn with_options(options: DeviceOptions) -> anyhow::Result<Self> {
+        #[cfg(test)]
+        take_a_seat();
         // Every indirect dispatch in this crate writes its own bounded workgroup counts on the GPU (scan.wgsl,
         // project_cull.wgsl); disabling VALIDATION_INDIRECT_CALL avoids wgpu injecting a validation compute pass
         // and barrier before every indirect dispatch.

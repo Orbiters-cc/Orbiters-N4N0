@@ -24,7 +24,7 @@ mod undo;
 pub mod vrcnext;
 
 use super::Cx;
-use crate::automations_view::{Ask, ChatGpt, Command, Moving, Old, Own};
+use crate::automations_view::{Ask, Command, Moving, Old, Own};
 use crate::controller::friend_watch;
 use draw::Tint;
 use share::{Sharing, To};
@@ -516,7 +516,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 index += 1;
             }
             if tab == Tab::ChatGpt {
-                chatgpt::show(ui, cx, launcher, index, &list, status, now, &mut todo);
+                chatgpt::show(ui, cx, launcher, index, &list, status, now, has_store, &mut todo);
                 return;
             }
             if let Some(running) = running {

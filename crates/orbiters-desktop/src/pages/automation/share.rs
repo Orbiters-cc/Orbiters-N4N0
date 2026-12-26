@@ -713,7 +713,7 @@ impl Sharing {
         if let Some(asset) = self.asset.filter(|_| self.out.is_some()) {
             let b = Button::new(tr("Open on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).id_salt("automation-publish-page").show(ui);
             if widgets::activated_fresh(&b) {
-                let opened = crate::controller::account::open_url(&shared::store_page(asset, cx.snap.settings.development));
+                let opened = crate::controller::open_url(&shared::store_page(asset, cx.snap.settings.development));
                 cx.run(&ctx, opened);
             }
             return widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("automation-share-cancel").show(ui));

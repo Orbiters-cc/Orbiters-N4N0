@@ -368,7 +368,7 @@ impl Tab {
         let mut x = x;
         for (glyph, n) in [(icons::HEART, card.like_count), (icons::DOWNLOAD_SIMPLE, card.added)] {
             widgets::icon(&p, pos2(x + 7.0, y), glyph, 14.0, theme::fg_3());
-            x = widgets::text_truncated(&p, pos2(x + 19.0, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::format::points(n), 12.5).color(theme::fg_3()), 70.0).right() + 14.0;
+            x = widgets::text_truncated(&p, pos2(x + 19.0, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::format::points(n as f64), 12.5).color(theme::fg_3()), 70.0).right() + 14.0;
         }
         if let Some((says, ink)) = state_of(card, here) {
             widgets::text_truncated(&p, pos2(c.right() - 14.0, y), Align2::RIGHT_CENTER, &Txt::new(says, 12.5).weight(weight::SEMIBOLD).color(ink), c.right() - 14.0 - x);
@@ -544,7 +544,7 @@ impl Detail {
             }
         });
         if go {
-            let opened = crate::controller::account::open_url(&shared::store_page(self.card.id, cx.snap.settings.development));
+            let opened = crate::controller::open_url(&shared::store_page(self.card.id, cx.snap.settings.development));
             cx.run(&ctx, opened);
         }
         if !added.is_empty() {

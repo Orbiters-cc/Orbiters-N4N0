@@ -3,9 +3,6 @@
 //! (controller, worker, OSC), a native egui window on wgpu in its own process while it is open, and a SteamVR
 //! dashboard tab in another while SteamVR runs.
 
-// No console window in release builds on Windows.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 #[cfg(test)]
 use orbiters_test_disk as _;
 
@@ -227,7 +224,8 @@ fn installed_service_network(installed: bool) {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+/// What the program (program.rs) does, and all it does.
+pub fn main() -> anyhow::Result<()> {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
     // The start trace's first stage: the loader's time and the C runtime's are what comes before it.

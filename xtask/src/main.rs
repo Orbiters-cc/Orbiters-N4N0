@@ -1363,7 +1363,7 @@ mod tests {
     fn every_program_gives_the_release_version_at_start() {
         for crate_name in ["orbiters-desktop", "orbiters-capture", "orbiters-reconstruct", "orbiters-voice", "orbiters-call"] {
             let main = std::fs::read_to_string(root().join("crates").join(crate_name).join("src").join("main.rs")).unwrap();
-            let body = main.split("\nfn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
+            let body = main.split("fn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
             let first: String = body.lines().skip(1).filter(|l| !l.trim_start().starts_with("//")).take(1).collect();
             assert_eq!(first.trim(), "orbiters_version::set(env!(\"ORBITERS_VERSION\"));", "{crate_name}");
         }

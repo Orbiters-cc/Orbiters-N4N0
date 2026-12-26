@@ -80,6 +80,10 @@ fn what_others_notice_is_read_first() {
     w.settle();
     let y = |w: &Window, says: &str| w.texts.iter().find(|t| t.0 == says).unwrap_or_else(|| panic!("{says}: {:?}", w.texts)).1;
     assert!(y(&w, "Others notice it") < y(&w, "Left out, for whoever adds it to choose"));
+    shares(&mut w, None, To::Store);
+    w.settle();
+    let agrees = w.texts.iter().find(|t| t.0.starts_with("Everyone can add it for free")).expect("what publishing means").1;
+    assert!((agrees - y(&w, "Publish")).abs() < 24.0, "beside the button");
     assert!(!w.launcher.row_faces.iter().any(|f| orbiters_n4n0_core::flows::document::is_blank(&f.0)), "{:?}", w.launcher.row_faces);
 }
 

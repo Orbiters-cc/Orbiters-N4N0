@@ -533,11 +533,8 @@ impl Sharing {
         match self.to {
             To::Friends => self.people(ui, cx, launcher, owner),
             To::Store if cx.snap.account.member.is_none() => signs_in(ui, cx),
-            To::Store => {
-                heading(ui, tr("Published by you"));
-                para(ui, tr("Everyone can add it for free, and gets your next versions. By publishing it you say that it is yours to publish."), 12.5, theme::fg_3());
-            }
-            To::File => {}
+            // (What publishing means stands beside its button.)
+            To::Store | To::File => {}
         }
         if let Some(why) = &self.failed {
             ui.add_space(12.0);
@@ -734,6 +731,14 @@ impl Sharing {
         if self.publishing.running() {
             let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
             feedback::spinner(ui.painter(), r.center(), 7.0, 2.0, theme::accent());
+        }
+        if cx.snap.account.member.is_some() && self.made_by().is_none() {
+            // What a press agrees to is read beside it, however long the rest of the window is.
+            let says = tr("Everyone can add it for free, and gets your next versions. By publishing it you say that it is yours to publish.");
+            let width = ui.available_width();
+            let g = ui.painter().layout_job(Txt::new(says, 12.0).color(theme::fg_3()).line_height(16.0).job(width - 24.0));
+            let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y * 0.5), g, theme::fg_3());
         }
         over
     }

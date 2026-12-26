@@ -67,6 +67,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             let acts = name.ends_with("-through");
             if acts || name.ends_with("-elsewhere") {
                 snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts });
+                // (Verified for the member the scene's service stands in as signed in: otherwise it takes the sign-in away.)
+                let user = snapshot.vrchat_login.user.as_ref().map(|u| u.id.clone());
+                snapshot.vrchat_login.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user });
             }
             add.push(Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
         }

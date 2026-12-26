@@ -589,6 +589,7 @@ fn an_event_costs_about_its_own_size() {
 
 /// How long the thread that has an event waits for its write (the sound, the card and the conversation come after it), and how
 /// long the lock is held: the older way, then this one with the journal put into the file on its thread, several times over.
+/// Under 1 GB of writes a run, the older way's fifteen files of 40 MB counted in.
 /// What both do alike (looking at the event, the pages' own copy) is left out. In a release build:
 /// `cargo test --release -p orbiters-core --lib what_an_event_waits -- --ignored --nocapture --test-threads=1`
 fn what_an_event_waits(what: &str, friends: usize, places: usize, befores: usize) {
@@ -625,7 +626,7 @@ fn what_an_event_waits(what: &str, friends: usize, places: usize, befores: usize
     let mut folding: Option<std::thread::JoinHandle<f64>> = None;
     let mut folds = Vec::new();
     for n in 0.. {
-        if at_swap.len() >= 5 {
+        if at_swap.len() >= 3 {
             break;
         }
         assert!(n < 100_000);
@@ -669,7 +670,7 @@ fn what_an_event_waits(what: &str, friends: usize, places: usize, befores: usize
 
     // The one case left that waits for a whole file: the files were not as left.
     let mut waits = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..3 {
         log.unwritten = Default::default();
         let t = Instant::now();
         let (result, written) = log.writing(&path).write(&path);
@@ -709,5 +710,5 @@ fn what_an_event_waits_with_300_friends() {
 #[test]
 #[ignore = "a measurement"]
 fn what_an_event_waits_at_the_limits() {
-    what_an_event_waits("at the limits", PEOPLE_KEPT, PLACES_KEPT, 150);
+    what_an_event_waits("at the limits", PEOPLE_KEPT, PLACES_KEPT, 15);
 }

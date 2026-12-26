@@ -11,6 +11,7 @@ use super::draw::{self, Tint, TILE};
 use super::learn::Ear;
 use crate::automations_view::{Address, Command, Old};
 use crate::controller::friend_watch;
+use crate::controller::vrchat_data::{Request, Response as Answer, Scope};
 use crate::pages::auto_accept::{self, length_name, LENGTHS};
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Id, Rect, Response, Sense, Shape, Ui, UiBuilder};
@@ -22,6 +23,7 @@ use orbiters_n4n0_core::automations::{self, Condition, Person};
 use orbiters_n4n0_core::flows::also::{self, Dial, Hook};
 use orbiters_n4n0_core::flows::asked::{self, Event, Takes};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::flows::walk::{self, How};
 use orbiters_n4n0_core::routes::midi::What;
 use orbiters_n4n0_core::watches::{self, Watch, When};
 use orbiters_ui::anim::{self, Spring};
@@ -49,7 +51,7 @@ const START: u64 = 0;
 
 /// Which value of a block a pill changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Field {
+pub(super) enum Field {
     Who,
     /// The status a friend changes to, and words with it.
     State,
@@ -57,6 +59,14 @@ enum Field {
     Every,
     /// A check's or a step's one value.
     Value,
+    /// The worlds the person enters, and the kinds of instance.
+    World,
+    Access,
+    /// Of a block that holds others: one of its checks, one more, how many rounds, how long at most.
+    Check(usize),
+    More,
+    Times,
+    Most,
 }
 
 /// What a block opened shows: every kind it can be, or what changes one of its values.
@@ -154,6 +164,8 @@ pub struct Editor {
     search: String,
     /// The worlds the person was in, the last one first, read from their history once a block asks.
     worlds: Option<Arc<Mutex<Vec<Person>>>>,
+    /// The world of the link that was pasted last: its id, and what VRChat says of it (none: nothing yet; none in it: no such world).
+    linked: Option<(String, Arc<Mutex<Option<Option<Person>>>>)>,
     /// The account's favourite avatars, asked for once a block needs them.
     favourites: Option<crate::avatar_gun_picker::Store>,
     /// The parameters of the avatar worn were asked for.
@@ -173,7 +185,8 @@ pub struct Editor {
 }
 
 /// A piece of a block's line.
-enum Bit {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Bit {
     Words(String),
     Value(Field, String),
 }
@@ -200,6 +213,7 @@ fn goes_line(is: Goes) -> String {
 
 fn start_line(start: &Start) -> String {
     match start {
+        Start::Later(_) => tr("Needs a newer N4N0").into(),
         Start::Friend { when, contains, .. } => {
             let what = match when {
                 When::Online => tr!("{name} comes online", name = WHO),
@@ -216,7 +230,8 @@ fn start_line(start: &Start) -> String {
         Start::At { days, .. } if days.is_empty() || days.len() == 7 => tr!("every day at {time}", time = TIME),
         Start::At { .. } => tr!("{days} at {time}", days = DAYS, time = TIME),
         Start::Every { .. } => TIME.into(),
-        Start::World => tr("I enter another world").into(),
+        // The same line whichever it is: its pills say "any" where nothing is chosen.
+        Start::World | Start::Into { .. } => tr!("I enter {world}, {kind}", world = NAME, kind = NUMBER),
         Start::Someone { comes: true, .. } => tr!("{name} joins my instance", name = WHO),
         Start::Someone { comes: false, .. } => tr!("{name} leaves my instance", name = WHO),
         Start::MyStatus { .. } => tr!("my status changes to {status}", status = STATE),
@@ -236,7 +251,7 @@ fn start_line(start: &Start) -> String {
     }
 }
 
-fn start_bits(start: &Start) -> Vec<Bit> {
+pub(super) fn start_bits(start: &Start) -> Vec<Bit> {
     let value = |mark: char| -> Option<(Field, String)> {
         Some(match (mark, start) {
             ('\u{11}', s) => (Field::Who, s.who()?.says()),
@@ -248,6 +263,10 @@ fn start_bits(start: &Start) -> Vec<Bit> {
             ('\u{15}', Start::At { days, .. }) => (Field::Time, flows::days_say(days)),
             ('\u{16}', Start::Parameter { name, .. }) => (Field::Value, if name.is_empty() { tr("a parameter").to_string() } else { name.clone() }),
             ('\u{16}', Start::Asked { name, .. }) => (Field::Value, if name.trim().is_empty() { tr("a name").to_string() } else { tr!("“{words}”", words = name.trim()) }),
+            ('\u{16}', Start::World) => (Field::World, tr("any world").to_string()),
+            ('\u{16}', Start::Into { worlds, .. }) => (Field::World, if worlds.is_empty() { tr("any world").to_string() } else { flows::any_of(worlds) }),
+            ('\u{17}', Start::World) => (Field::Access, tr("any kind of instance").to_string()),
+            ('\u{17}', Start::Into { access, .. }) => (Field::Access, if access.is_empty() { tr("any kind of instance").to_string() } else { flows::kinds_say(access) }),
             ('\u{16}', Start::Midi { dial, .. }) => (Field::Value, if dial.device.is_empty() { tr("a pad or knob").to_string() } else { dial.says() }),
             ('\u{17}', Start::Midi { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. } | Start::Parameter { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. }) => (Field::Value, flows::number(*n)),
             _ => return None,
@@ -285,7 +304,7 @@ fn as_a_line(mut bits: Vec<Bit>) -> Vec<Bit> {
     bits
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut all = text.trim_start().chars();
     all.next().map(|c| c.to_uppercase().chain(all).collect()).unwrap_or_default()
 }
@@ -306,8 +325,9 @@ fn check_bits(check: &Check) -> Vec<Bit> {
     as_a_line(flows::pieces(&check.says()).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect())
 }
 
-fn step_bits(step: &Step) -> Vec<Bit> {
+pub(super) fn step_bits(step: &Step) -> Vec<Bit> {
     match step {
+        Step::Later(_) => vec![Bit::Words(tr("Needs a newer N4N0").into())],
         Step::Tell { text } => {
             let words = text.trim();
             let said = if words.is_empty() { tr("what happened").to_string() } else { tr!("“{words}”", words = words) };
@@ -372,6 +392,74 @@ fn step_bits(step: &Step) -> Vec<Bit> {
             bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
             bits
         }
+        Step::Loop { how: How::Times { times }, .. } => {
+            let said = tr_n("Repeat {count} time", "Repeat {count} times", u64::from(*times));
+            // The number is what is pressed.
+            match said.split_once(times.to_string().as_str()) {
+                Some((before, after)) => spelled(vec![Bit::Words(before.into()), Bit::Value(Field::Times, times.to_string()), Bit::Words(after.into())]),
+                None => vec![Bit::Words(said), Bit::Value(Field::Times, times.to_string())],
+            }
+        }
+        Step::Loop { how: How::Until { checks, minutes }, .. } => held_bits(&tr!("Repeat until {checks}, for {time} at most", checks = CHECKS, time = TIME), checks, *minutes),
+        Step::Loop { how: How::While { checks, minutes }, .. } => held_bits(&tr!("Repeat while {checks}, for {time} at most", checks = CHECKS, time = TIME), checks, *minutes),
+        Step::If { only_if, .. } => held_bits(&tr!("Only if {checks}", checks = CHECKS), only_if, 0),
+        Step::Stop => vec![Bit::Words(tr("Stop repeating").into())],
+    }
+}
+
+/// The mark of the checks of a block that holds others, in its line.
+const CHECKS: &str = "\u{18}";
+
+/// The line of a block that holds others: each of its checks a pill, then one more.
+fn held_bits(line: &str, checks: &[Check], minutes: u16) -> Vec<Bit> {
+    // Joined as a sentence joins them, each a character of its own until they are pills.
+    let mark = |i: usize| char::from_u32(0xE000 + i as u32).unwrap_or('?').to_string();
+    let joined = checks.iter().enumerate().skip(1).fold(mark(0), |all, (i, c)| {
+        let with = if c.is_or() { tr_ctx("checks", "{first} or {second}") } else { tr_ctx("checks", "{first} and {second}") };
+        orbiters_i18n::fill(with, &[("first", &all), ("second", &mark(i))])
+    });
+    let mut out: Vec<Bit> = Vec::new();
+    for c in line.replace(CHECKS, &joined).chars() {
+        let bit = match c {
+            '\u{E000}'..='\u{E0FF}' => {
+                let i = (c as u32 - 0xE000) as usize;
+                Bit::Value(Field::Check(i), checks.get(i).map_or_else(|| tr("Choose").to_string(), |c| flows::plain(&c.says())))
+            }
+            '\u{14}' => Bit::Value(Field::Most, flows::lasts(u32::from(minutes) * 60)),
+            c => match out.last_mut() {
+                Some(Bit::Words(text)) => {
+                    text.push(c);
+                    continue;
+                }
+                _ => Bit::Words(c.to_string()),
+            },
+        };
+        let last = matches!(bit, Bit::Value(Field::Check(i), _) if i + 1 == checks.len());
+        out.push(bit);
+        if last && checks.len() < flows::CHECKS_MOST {
+            out.push(Bit::Value(Field::More, String::new()));
+        }
+    }
+    spelled(out)
+}
+
+/// Without the pieces that say nothing.
+fn spelled(mut bits: Vec<Bit>) -> Vec<Bit> {
+    bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
+    bits
+}
+
+/// What a step does that the person should know before it runs: whether it asks them, who else sees it.
+pub(super) fn step_note(flow: &Flow, step: &Step) -> Option<(&'static str, &'static str)> {
+    match step {
+        Step::Home { .. } | Step::Until { .. } => None,
+        s if flow.asks(s) => Some((icons::LOCK_SIMPLE, tr("Asks you first, every time"))),
+        Step::Invite => Some((icons::CHECK, tr("At once: they asked, and you named them"))),
+        Step::Status { .. } | Step::StatusAsked => Some((icons::EYE, tr("Your friends see it"))),
+        Step::Event { .. } => Some((icons::LOCK_SIMPLE, tr("Only you see it until you publish it there"))),
+        Step::Idea { .. } => Some((icons::LOCK_SIMPLE, tr("You and the board’s editors see it"))),
+        s if s.held() == [&[] as &[Step], &[]] && s.seen() => Some((icons::EYE, tr("Others see it"))),
+        _ => None,
     }
 }
 
@@ -414,39 +502,39 @@ pub(super) struct Choice {
     pub(super) label: &'static str,
 }
 
-fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
+pub(super) fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
     let named = || if *who == Who::Everyone { Who::Anyone } else { who.clone() };
     let friend = |when: When, contains: Option<&str>| Start::Friend { who: named(), when, contains: contains.map(str::to_string) };
     let c = |group: &'static str, start: Start, label: &'static str| (Choice { group, glyph: draw::start_glyph(&start), label }, start);
-    let (them, here, me) = (tr("A friend"), tr("My instance"), tr("Me and the clock"));
+    let (people, me, avatar, time, hand) = (tr("People"), tr("Me and my world"), tr("My avatar"), tr("Time"), tr("By hand"));
     let mut all = vec![
-        c(them, friend(When::Online, None), tr("Comes online")),
-        c(them, friend(When::Offline, None), tr("Goes offline")),
-        c(them, friend(When::Any, None), tr("Changes status")),
-        c(them, friend(When::Any, Some("")), tr("Writes certain words in their status")),
-        c(them, friend(When::InWorld, None), tr("Enters a world I can join")),
-        c(them, Start::InviteRequest { who: named() }, tr("Asks for an invite")),
-        c(them, Start::Invited { who: named() }, tr("Invites me")),
-        c(here, Start::Someone { who: who.clone(), comes: true }, tr("Someone joins")),
-        c(here, Start::Someone { who: who.clone(), comes: false }, tr("Someone leaves")),
-        c(here, Start::World, tr("I change world")),
+        c(people, friend(When::Online, None), tr("Comes online")),
+        c(people, friend(When::Offline, None), tr("Goes offline")),
+        c(people, friend(When::Any, None), tr("Changes status")),
+        c(people, friend(When::Any, Some("")), tr("Writes certain words in their status")),
+        c(people, friend(When::InWorld, None), tr("Enters a world I can join")),
+        c(people, Start::InviteRequest { who: named() }, tr("Asks for an invite")),
+        c(people, Start::Invited { who: named() }, tr("Invites me")),
+        c(people, Start::Someone { who: who.clone(), comes: true }, tr("Joins my instance")),
+        c(people, Start::Someone { who: who.clone(), comes: false }, tr("Leaves my instance")),
+        c(me, Start::World, tr("I enter another world")),
         c(me, Start::MyStatus { to: None }, tr("My status changes")),
-        c(me, Start::At { minute: 20 * 60, days: Vec::new() }, tr("At a time")),
-        c(me, Start::Every { minutes: 60 }, tr("Every so often")),
-        c(me, Start::Press, tr("I press Run")),
-        c(me, Start::Parameter { name: String::new(), is: Goes::On }, tr("My avatar changes")),
+        c(avatar, Start::Parameter { name: String::new(), is: Goes::On }, tr("My avatar changes")),
+        c(time, Start::At { minute: 20 * 60, days: Vec::new() }, tr("At a time")),
+        c(time, Start::Every { minutes: 60 }, tr("Every so often")),
+        c(hand, Start::Press, tr("I press Run")),
     ];
     if cfg!(windows) {
-        all.push(c(me, Start::Midi { dial: Dial { device: String::new(), channel: 1, what: What::Note(0) }, is: Goes::On }, tr("A MIDI pad or knob")));
+        all.push(c(hand, Start::Midi { dial: Dial { device: String::new(), channel: 1, what: What::Note(0) }, is: Goes::On }, tr("A MIDI pad or knob")));
     }
     if chatgpt {
-        all.push(c(me, Start::Asked { name: String::new(), takes: None }, tr("ChatGPT asks")));
+        all.push(c(hand, Start::Asked { name: String::new(), takes: None }, tr("ChatGPT asks")));
     }
     all
 }
 
 /// The checks a flow started by `start` may have.
-fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
+pub(super) fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
     let c = |group: &'static str, check: Check, label: &'static str| (Choice { group, glyph: draw::check_glyph(&check), label }, check);
     let (them, me, here, when) = (tr("Who starts it"), tr("Me"), tr("My instance"), tr("When"));
     let mut all = Vec::new();
@@ -479,7 +567,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
     all
 }
 
-fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> {
+pub(super) fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> {
     let c = |group: &'static str, step: Step, label: &'static str| (Choice { group, glyph: draw::step_glyph(&step), label }, step);
     let (me, account, others, game, flow) = (tr("For me"), tr("My VRChat account"), tr("Other people"), tr("In the game"), tr("The flow itself"));
     let mut all = vec![
@@ -615,6 +703,7 @@ impl Editor {
             tried: None,
             search: String::new(),
             worlds: None,
+            linked: None,
             favourites: None,
             looked: false,
             orbiters: false,
@@ -1274,16 +1363,7 @@ impl Editor {
             }
         }
         let note = match slot {
-            Slot::Step(_) | Slot::Else(_) => self.step(slot).and_then(|step| match step {
-                Step::Home { .. } | Step::Until { .. } => None,
-                s if self.flow.asks(s) => Some((icons::LOCK_SIMPLE, tr("Asks you first, every time"))),
-                Step::Invite => Some((icons::CHECK, tr("At once: they asked, and you named them"))),
-                Step::Status { .. } | Step::StatusAsked => Some((icons::EYE, tr("Your friends see it"))),
-                Step::Event { .. } => Some((icons::LOCK_SIMPLE, tr("Only you see it until you publish it there"))),
-                Step::Idea { .. } => Some((icons::LOCK_SIMPLE, tr("You and the board’s editors see it"))),
-                s if s.seen() => Some((icons::EYE, tr("Others see it"))),
-                _ => None,
-            }),
+            Slot::Step(_) | Slot::Else(_) => self.step(slot).and_then(|step| step_note(&self.flow, step)),
             _ => None,
         };
 
@@ -1381,6 +1461,7 @@ impl Editor {
                     // As the first version kept it.
                     (Start::Someone { comes, .. }, Start::Friend { when: When::WithMe, .. }) => *comes,
                     (Start::Someone { comes: a, .. }, Start::Someone { comes: b, .. }) => a == b,
+                    (Start::World, Start::Into { .. }) => true,
                     (a, b) => same_kind(a, b),
                 };
                 let current = all.iter().position(|(_, s)| self.started && now(s));
@@ -1498,6 +1579,24 @@ impl Editor {
                     // With no status chosen the words are what it waits for: they stay asked for, empty or not.
                     *contains = (!words.is_empty() || words_alone).then_some(words);
                 }
+            }
+            (Slot::Start, Field::World | Field::Access) => {
+                let (mut worlds, mut access) = match &self.flow.start { Start::Into { worlds, access } => (worlds.clone(), access.clone()), _ => Default::default() };
+                if field == Field::World {
+                    let (all, no_world) = (self.worlds(ui.ctx(), cx), self.no_world());
+                    pick(ui, "flow-into", &mut worlds, &mut self.search, &all, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world, or paste its link"), no_world);
+                    ui.add_space(10.0);
+                    auto_accept::para(ui, tr("With none chosen, any world starts it."), 12.5, theme::fg_3());
+                } else {
+                    let chips = flows::ACCESS.iter().map(|a| Chip::new(flows::access_name(*a)).selected(access.contains(a)).id_salt(("flow-into-kind", *a as u8))).collect();
+                    if let Some(at) = chips_row(ui, chips) {
+                        let had = access.contains(&flows::ACCESS[at]);
+                        access = flows::ACCESS.iter().copied().enumerate().filter(|(i, a)| if *i == at { !had } else { access.contains(a) }).map(|(_, a)| a).collect();
+                    }
+                    ui.add_space(10.0);
+                    auto_accept::para(ui, tr("With none chosen, any kind of instance starts it."), 12.5, theme::fg_3());
+                }
+                self.flow.start = if worlds.is_empty() && access.is_empty() { Start::World } else { Start::Into { worlds, access } };
             }
             (Slot::Start, Field::Value) if self.flow.start.asked() => self.asked_for(ui),
             (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Midi { .. }) => self.pad(ui, cx, key),
@@ -1669,9 +1768,11 @@ impl Editor {
         let friends = friends_of(cx);
         let me = cx.snap.launcher.me.as_ref().map(|m| m.id.clone()).unwrap_or_default();
         let worlds = matches!(check, Check::More(More::World { .. })).then(|| self.worlds(ui.ctx(), cx));
+        let no_world = self.no_world();
         let avatars = matches!(check, Check::More(More::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
         let switches = self.switches(cx, slot);
         match check {
+            Check::Later(_) => {}
             Check::More(More::Switch { name, on }) => {
                 widgets::segmented(ui, "flow-switch-is", on, &[SegOption::new(true, tr("Is on")), SegOption::new(false, tr("Is off"))], false);
                 ui.add_space(12.0);
@@ -1710,7 +1811,7 @@ impl Editor {
             Check::More(More::World { worlds: chosen, not }) => {
                 yes_or_not(ui, not, tr("In one of these"), tr("In none of these"));
                 ui.add_space(12.0);
-                pick(ui, "flow-worlds", chosen, &mut self.search, &worlds.unwrap_or_default(), icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+                pick(ui, "flow-worlds", chosen, &mut self.search, &worlds.unwrap_or_default(), icons::GLOBE_HEMISPHERE_WEST, tr("Find a world, or paste its link"), no_world);
             }
             Check::More(More::Avatar { avatars: chosen, not }) => {
                 yes_or_not(ui, not, tr("One of these"), tr("None of these"));
@@ -1823,6 +1924,154 @@ impl Editor {
         }
     }
 
+    /// Which check it is, and what changes that.
+    fn any_check(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot, check: &mut Check) {
+        let width = ui.available_width();
+        let all = check_choices(&self.flow.start);
+        let now = all.iter().position(|(_, c)| same_check(c, check));
+        let names: Vec<String> = all.iter().map(|(c, _)| capital(c.label)).collect();
+        let items: Vec<Item<'_>> = all.iter().zip(&names).map(|((c, _), n)| Item::new(n).icon(c.glyph)).collect();
+        let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+        let w = popup::list_width(ui, &items).clamp(240.0, width);
+        let shown = now.map_or("", |i| names[i].as_str());
+        if let Some(i) = popup::dropdown(ui, "flow-until", Rect::from_min_size(r.min, vec2(w, 36.0)), shown, &items, now, true) {
+            if now != Some(i) {
+                *check = all[i].1.clone();
+                self.search.clear();
+                self.times.clear();
+            }
+        }
+        if !matches!(*check, Check::Clock(Clock::Playing)) {
+            ui.add_space(12.0);
+            self.check(ui, cx, key, slot, check);
+        }
+    }
+
+    /// One block's values in a card of its own, as the playground has them: `flow` is what starts it and that block alone.
+    pub(super) fn card(serial: u64, flow: Flow, by_key: bool) -> Self {
+        Editor { by_key, ..Editor::new(serial, Rect::NOTHING, flow, true) }
+    }
+
+    /// What changes `field` of the card's block, `starts`: of what starts it. True when the press was all there was to choose.
+    pub(super) fn card_value(&mut self, ui: &mut Ui, cx: &Cx, starts: bool, field: Field) -> bool {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let mut acts = Vec::new();
+        match (starts, field, self.steps.first().copied()) {
+            (true, ..) => self.set(ui, cx, START, Slot::Start, field, &mut acts),
+            (false, Field::Times | Field::Most, _) => self.rounds(ui, field),
+            (false, Field::Check(i), Some(key)) => return self.held_check(ui, cx, key, i),
+            (false, Field::More, _) => return self.held_more(ui),
+            (false, _, Some(key)) => self.set(ui, cx, key, Slot::Step(0), field, &mut acts),
+            (false, _, None) => {}
+        }
+        acts.contains(&Do::Close)
+    }
+
+    /// How many rounds, or how long at most, of the card's repeat.
+    fn rounds(&mut self, ui: &mut Ui, field: Field) {
+        let Some(Step::Loop { how, .. }) = self.flow.steps.first_mut() else { return };
+        match how {
+            How::Times { times } if field == Field::Times => {
+                let mut n = u32::from(*times);
+                count_row(ui, &mut n, 1, u32::from(walk::TIMES_MOST));
+                *times = n as u16;
+                ui.add_space(12.0);
+                let some = [2u16, 3, 5, 10, 20, 50, 100];
+                let names = some.map(|n| n.to_string());
+                let chips = some.iter().zip(&names).map(|(n, name)| Chip::new(name).selected(n == times).id_salt(("flow-times", *n))).collect();
+                if let Some(at) = chips_row(ui, chips) {
+                    *times = some[at];
+                }
+                ui.add_space(10.0);
+                auto_accept::para(ui, tr("A round begins a second after the one before at the soonest."), 12.5, theme::fg_3());
+            }
+            How::Until { minutes, .. } | How::While { minutes, .. } => {
+                let mut all = vec![1u16, 5, 10, 15, 30, 60, 120, 240, 480, 1440];
+                if !all.contains(minutes) {
+                    all.push(*minutes);
+                    all.sort_unstable();
+                }
+                let names: Vec<String> = all.iter().map(|m| flows::lasts(u32::from(*m) * 60)).collect();
+                let chips = all.iter().zip(&names).map(|(m, n)| Chip::new(n).selected(m == minutes).id_salt(("flow-most", *m))).collect();
+                if let Some(at) = chips_row(ui, chips) {
+                    *minutes = all[at];
+                }
+                ui.add_space(10.0);
+                auto_accept::para(ui, tr("After that it stops repeating, and what comes next goes on."), 12.5, theme::fg_3());
+            }
+            How::Times { .. } => {}
+        }
+    }
+
+    /// The checks of the card's block that holds others.
+    fn held_checks(&mut self) -> Option<&mut Vec<Check>> {
+        match self.flow.steps.first_mut()? {
+            Step::If { only_if, .. } => Some(only_if),
+            Step::Loop { how: How::Until { checks, .. } | How::While { checks, .. }, .. } => Some(checks),
+            _ => None,
+        }
+    }
+
+    /// One of them: how it is joined to the one before, which it is, its values, and away with it. True once it is gone.
+    fn held_check(&mut self, ui: &mut Ui, cx: &Cx, key: u64, i: usize) -> bool {
+        let Some(mut check) = self.held_checks().and_then(|c| c.get(i).cloned()) else { return self.held_more(ui) };
+        if i > 0 {
+            let mut or = check.is_or();
+            if widgets::segmented(ui, "flow-held-or", &mut or, &[SegOption::new(false, tr("And if")), SegOption::new(true, tr("Or if"))], false) {
+                check = check.joined(or);
+            }
+            ui.add_space(12.0);
+        }
+        self.any_check(ui, cx, key, Slot::Step(0), check.bare_mut());
+        ui.add_space(14.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let b = Button::new(tr("Remove")).icon(icons::TRASH).variant(Variant::Ghost).size(widgets::Size::Sm).id_salt("flow-held-remove");
+        let w = b.desired_width(ui);
+        let gone = widgets::activated(&b.show_at(ui, Rect::from_min_size(pos2(r.right() - w, r.top()), vec2(w, 32.0))));
+        if let Some(checks) = self.held_checks() {
+            if gone {
+                checks.remove(i);
+                // The first is joined to nothing.
+                if let Some(first) = checks.first_mut() {
+                    *first = first.clone().joined(false);
+                }
+            } else {
+                checks[i] = check;
+            }
+        }
+        gone
+    }
+
+    /// Every check there is; the one pressed is one more of the block's. True then.
+    fn held_more(&mut self, ui: &mut Ui) -> bool {
+        let all = check_choices(&self.flow.start);
+        let Some(i) = self.grid(ui, &all.iter().map(|(c, _)| c).collect::<Vec<_>>(), 2, None) else { return false };
+        if let Some(checks) = self.held_checks() {
+            checks.push(all[i].1.clone());
+        }
+        true
+    }
+
+    /// How many checks the card's block has.
+    pub(super) fn checks_held(&mut self) -> usize {
+        self.held_checks().map_or(0, |c| c.len())
+    }
+
+    /// The flow itself in a card: its name, how long it runs, how a try went, what it did. `old`: the rule or the alert it is.
+    pub(super) fn card_flow(&mut self, ui: &mut Ui, cx: &Cx, old: Option<Old>, tried: Option<u64>) {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        (self.old, self.tried) = (old, tried);
+        let width = ui.available_width();
+        let hint = flows::plain(&self.flow.sentence());
+        let mut name = std::mem::take(&mut self.flow.name);
+        writes(ui, |ui| widgets::text_field(ui, "flow-name", &mut name, &hint, width, false));
+        clip(&mut name, flows::NAME_MOST);
+        self.flow.name = name;
+        let left = ui.max_rect().left();
+        self.runs(ui, left, 0.0, width);
+        self.went(ui, cx, left, 0.0, width);
+    }
+
     /// One of the steps of `flows::also`.
     fn also(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot, field: Field) {
         let Some(mut step) = self.step(slot).cloned() else { return };
@@ -1842,8 +2091,8 @@ impl Editor {
                 ui.add_space(12.0);
                 match world {
                     Some(world) => {
-                        let worlds = self.worlds(ui.ctx(), cx);
-                        one(ui, "flow-home-world", world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+                        let (worlds, no_world) = (self.worlds(ui.ctx(), cx), self.no_world());
+                        one(ui, "flow-home-world", world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world, or paste its link"), no_world);
                     }
                     None => auto_accept::para(ui, tr("The one you are in when this step comes."), 12.5, theme::fg_3()),
                 }
@@ -1914,26 +2163,7 @@ impl Editor {
                 ui.add_space(10.0);
                 auto_accept::para(ui, tr("Not so by then: what comes after is left out."), 12.5, theme::fg_3());
             }
-            Step::Until { check, .. } => {
-                let all = check_choices(&self.flow.start);
-                let now = all.iter().position(|(_, c)| same_check(c, check));
-                let names: Vec<String> = all.iter().map(|(c, _)| capital(c.label)).collect();
-                let items: Vec<Item<'_>> = all.iter().zip(&names).map(|((c, _), n)| Item::new(n).icon(c.glyph)).collect();
-                let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-                let w = popup::list_width(ui, &items).clamp(240.0, width);
-                let shown = now.map_or("", |i| names[i].as_str());
-                if let Some(i) = popup::dropdown(ui, "flow-until", Rect::from_min_size(r.min, vec2(w, 36.0)), shown, &items, now, true) {
-                    if now != Some(i) {
-                        **check = all[i].1.clone();
-                        self.search.clear();
-                        self.times.clear();
-                    }
-                }
-                if !matches!(**check, Check::Clock(Clock::Playing)) {
-                    ui.add_space(12.0);
-                    self.check(ui, cx, key, slot, check);
-                }
-            }
+            Step::Until { check, .. } => self.any_check(ui, cx, key, slot, check),
             _ => {}
         }
         match slot {
@@ -2023,6 +2253,7 @@ impl Editor {
             cx.ctl.automations(Command::Orbiters);
         }
         let worlds = matches!(self.step(slot), Some(Step::Event { .. })).then(|| self.worlds(ui.ctx(), cx)).unwrap_or_default();
+        let no_world = self.no_world();
         let step = match slot { Slot::Step(i) => self.flow.steps.get_mut(i), Slot::Else(i) => self.flow.otherwise.get_mut(i), _ => None };
         let Some(step) = step else { return };
         let st = &cx.snap.automations.chatgpt;
@@ -2047,7 +2278,7 @@ impl Editor {
                 several_lines(ui, "event", &mut event.text, tr("What it is, in a few words"), asked::TEXT_MOST);
                 ui.add_space(12.0);
                 caption(ui, tr_ctx("event", "Where"));
-                one(ui, "flow-event-world", &mut event.world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+                one(ui, "flow-event-world", &mut event.world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world, or paste its link"), no_world);
                 ui.add_space(12.0);
                 caption(ui, tr("The next time it is"));
                 let mut chips = vec![Chip::new(tr("Any day")).selected(event.day.is_none()).id_salt(("flow-event-day", 7u8))];
@@ -2249,7 +2480,42 @@ impl Editor {
                 all.push(p.clone());
             }
         }
+        if let Some(id) = world_in(&self.search).filter(|id| !all.iter().any(|p| p.id == *id)).map(str::to_string) {
+            all.extend(self.linked(ctx, cx, &id));
+        }
         all
+    }
+
+    /// The world a pasted link is of, by its name; none: not known yet, or there is none. VRChat is asked once.
+    fn linked(&mut self, ctx: &egui::Context, cx: &Cx, id: &str) -> Option<Person> {
+        if self.linked.as_ref().is_none_or(|l| l.0 != id) {
+            let found: Arc<Mutex<Option<Option<Person>>>> = Arc::default();
+            let scope = Scope::of(cx.snap);
+            if scope.signed_in() {
+                let (to, ctx, ctl, world) = (found.clone(), ctx.clone(), cx.ctl.clone(), id.to_string());
+                let _ = std::thread::Builder::new().name("flow-linked-world".into()).spawn(move || {
+                    let named = match ctl.vrchat_data(scope, Request::WorldDetails { world: world.clone() }) {
+                        Ok(Answer::WorldDetails(w)) if !w.name.trim().is_empty() => Some(Person::new(&world, w.name.trim())),
+                        _ => None,
+                    };
+                    *to.locked() = Some(named);
+                    ctx.request_repaint();
+                });
+            } else {
+                *found.locked() = Some(None);
+            }
+            self.linked = Some((id.into(), found));
+        }
+        self.linked.as_ref().and_then(|l| l.1.locked().clone().flatten())
+    }
+
+    /// What is said when nothing of the list goes by what was written.
+    fn no_world(&self) -> &'static str {
+        match (world_in(&self.search), &self.linked) {
+            (None, _) => tr("You were in no world by that name"),
+            (Some(id), Some((of, found))) if of == id && found.locked().is_none() => tr("Looking for that world…"),
+            _ => tr("No world was found at that link"),
+        }
     }
 
     /// How the last try went, then what the flow did.
@@ -2611,7 +2877,7 @@ fn pick(ui: &mut Ui, salt: &str, chosen: &mut Vec<Person>, search: &mut String, 
     let width = ui.available_width();
     writes(ui, |ui| widgets::search_field(ui, (salt, "search"), search, hint, width));
     let q = search.trim().to_lowercase();
-    let found: Vec<&Person> = all.iter().filter(|p| !chosen.iter().any(|c| c.id == p.id) && (q.is_empty() || p.name.to_lowercase().contains(&q))).take(OFFERED).collect();
+    let found: Vec<&Person> = all.iter().filter(|p| !chosen.iter().any(|c| c.id == p.id) && (q.is_empty() || p.name.to_lowercase().contains(&q) || (!p.id.is_empty() && q.contains(&p.id.to_lowercase())))).take(OFFERED).collect();
     ui.add_space(6.0);
     if found.is_empty() && !q.is_empty() {
         let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
@@ -2636,6 +2902,14 @@ fn pick(ui: &mut Ui, salt: &str, chosen: &mut Vec<Person>, search: &mut String, 
         chosen.push(p);
         search.clear();
     }
+}
+
+/// The world's id in a link to it, or in what was copied with it.
+fn world_in(words: &str) -> Option<&str> {
+    let from = &words[words.find("wrld_")?..];
+    let id = &from[..from.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').unwrap_or(from.len())];
+    // The whole of one: 36 characters after `wrld_`.
+    (id.len() == 41 && orbiters_core::vrchat_log::is_world_id(id)).then_some(id)
 }
 
 /// One thing of a list by name: what was chosen with its ×, or the list.

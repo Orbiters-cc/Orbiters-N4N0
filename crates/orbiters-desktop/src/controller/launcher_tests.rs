@@ -4252,6 +4252,15 @@ fn in_game_a_public_place_goes_as_its_link_and_another_as_an_invite_to_oneself()
     on.runs_where(&[(42, 0, Some("usr_test"), orbiters_core::vrchat_log::Travels { world_pages: 1, ..travels(1, HOME, true) })], &written);
     on.look();
     assert_eq!(on.step(), Some(JoinStep::PressJoin));
+    // The link does not go either: the invite, whose outcome may not be known, is not sent a second time by the same press.
+    let on = Computer::new(false);
+    let (_, calls) = on.c.test_vrchat(vec![(502, json!({})); 4]);
+    signed_in_list(&on.c);
+    running(&on, &written);
+    let fake = super::super::travel::tests::Fake { running: vec![42], server: Some(42), pipe_missing: true, ..Default::default() };
+    *on.c.travel.lock().unwrap() = Some(Arc::new(fake) as Arc<dyn super::super::travel::Travel>);
+    assert!(matches!(on.c.launcher_do(join(private_place("hidden(usr_test)"))), Some(Notice::Error(_))));
+    assert_eq!(calls.lock().unwrap().iter().filter(|(_, url)| url.contains("/invite/myself/to/")).count(), 1);
     // Where's Play on the profile that runs: into that game, never a second start.
     let on = Computer::new(false);
     let written = Arc::new(Mutex::new(Vec::new()));

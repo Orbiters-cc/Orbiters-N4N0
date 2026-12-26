@@ -55,10 +55,12 @@ pub enum FavoriteRow {
 }
 
 impl FavoriteRow {
-    pub fn command(&self, a: &PublicAvatar) -> Option<equip::Command> {
+    /// Its press, for the account whose favourites the row was made of.
+    pub fn command(&self, account: Option<&str>, a: &PublicAvatar) -> Option<equip::Command> {
+        let account = account.unwrap_or_default().to_string();
         match self {
-            FavoriteRow::Add { tag, refused: false, .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: Some(tag.clone()), on: true }),
-            FavoriteRow::Remove { .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: None, on: false }),
+            FavoriteRow::Add { tag, refused: false, .. } => Some(equip::Command::Favorite { account, avatar: a.id.clone(), name: a.name.clone(), group: Some(tag.clone()), on: true }),
+            FavoriteRow::Remove { .. } => Some(equip::Command::Favorite { account, avatar: a.id.clone(), name: a.name.clone(), group: None, on: false }),
             _ => None,
         }
     }

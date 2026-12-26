@@ -2943,7 +2943,7 @@ impl crate::backend::Backend for Heard {
     fn world_favorites_read(&self) {
         self.favorites.lock().unwrap().push("read".into());
     }
-    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+    fn world_favorite(&self, _: &str, world: &str, group: Option<&str>, on: bool) {
         self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
     }
     fn view(&self) -> Arc<Snapshot> {

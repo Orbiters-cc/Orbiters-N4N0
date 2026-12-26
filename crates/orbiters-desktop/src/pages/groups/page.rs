@@ -1472,11 +1472,14 @@ fn allowed_assign(o: &Open, r: &Role, user: &str) -> bool {
 struct Chooser {
     /// The role (its place in the group's), its label, and its chip's width and place.
     chips: Vec<(usize, String, f32, egui::Vec2)>,
+    /// What a press does, over them, on as many lines as the card's width asks for; and where the chips start under it.
+    says: std::sync::Arc<egui::Galley>,
+    top: f32,
     height: f32,
 }
 
 impl Chooser {
-    /// What the chips start under: the hairline and what a press does.
+    /// What the chips start under when what a press does takes one line, the hairline over it.
     const TOP: f32 = 36.0;
 
     fn of(ui: &Ui, m: &Member, roles: &[Role], w: f32) -> Self {
@@ -1492,7 +1495,9 @@ impl Chooser {
             })
             .collect();
         let (spots, h) = widgets::flow(&found.iter().map(|c| c.2).collect::<Vec<_>>(), w, 30.0, 8.0);
-        Self { chips: found.into_iter().zip(spots).map(|((i, label, cw), at)| (i, label, cw, at)).collect(), height: Self::TOP + h + 14.0 }
+        let says = ui.painter().layout_job(Txt::new(tr("Press a role to give it or take it back. Each press asks VRChat once."), 12.0).color(theme::fg_3()).job(w.min(TEXT_MAX)));
+        let top = (says.size().y + 20.0).max(Self::TOP);
+        Self { chips: found.into_iter().zip(spots).map(|((i, label, cw), at)| (i, label, cw, at)).collect(), says, top, height: top + h + 14.0 }
     }
 
     /// Each chip a press of its own: ids taken at the press (M3).
@@ -1501,12 +1506,12 @@ impl Chooser {
         let Some(membership) = m.membership() else { return };
         let p = ui.painter().clone();
         p.hline(rect.x_range(), rect.top(), theme::hairline());
-        widgets::text_truncated(&p, pos2(rect.left(), rect.top() + 18.0), Align2::LEFT_CENTER, &Txt::new(tr("Press a role to give it or take it back. Each press asks VRChat once."), 12.0).color(theme::fg_3()), rect.width());
+        p.galley(pos2(rect.left(), rect.top() + (self.top - self.says.size().y) * 0.5), self.says.clone(), theme::fg_3());
         for (i, label, cw, at) in &self.chips {
             let Some(r) = roles.get(*i) else { continue };
             let has = m.role_ids.contains(&r.id);
             let verdict = o.can(Action::AssignRole { role: &r.id, user: &m.user_id, membership: &membership, add: !has });
-            let cr = Rect::from_min_size(rect.min + vec2(0.0, Self::TOP) + *at, vec2(*cw, 30.0));
+            let cr = Rect::from_min_size(rect.min + vec2(0.0, self.top) + *at, vec2(*cw, 30.0));
             // Group, member, membership, role and direction are the press's: a list read again under a press that would turn
             // "give" into "take back", or make it someone's new membership, makes it another control, which that press is not
             // on (Major 3, verify4 F1).

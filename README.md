@@ -1,6 +1,6 @@
 # Orbiters - N4N0
 
-Free companion app for [VRChat](https://hello.vrchat.com/) on Windows and Apple silicon Macs: launcher, Unity project manager, and in-game VR/desktop overlay. It connects only through interfaces VRChat and SteamVR expose to other programs—no code injection, memory reading, or file modification.
+Free companion app for [VRChat](https://hello.vrchat.com/) on Windows and Apple silicon Macs: launcher, Unity project manager, and in-game VR/desktop overlay. It connects only through interfaces VRChat and SteamVR expose to other programs: no code injection, no reading of VRChat's memory, no change to its files.
 
 ![Orbiters - N4N0 Home: destination picker, Play in VR and Desktop, VRChat profiles, profile card, and friends list](docs/readme/home.webp)
 
@@ -22,7 +22,7 @@ Two update channels are selectable in **Settings › App & updates**: **Stable**
 
 Pick a home world, incoming invite, live event, or previous instance in **Where**, then start VRChat directly into that instance with **Play in VR** or **Play in Desktop** through Steam.
 
-- **Multiple VRChat profiles**: switch `--profile` slots right under Play; link up to five VRChat accounts to an Orbiters account by presence or in Settings › Accounts.
+- **Multiple VRChat profiles**: switch `--profile` slots right under Play; link your VRChat accounts to your Orbiters account in Settings › Accounts.
 - **Favourite headset & startup tools**: pick a preferred SteamVR headset when multiple are installed, and toggle apps that start alongside VRChat (such as VRCFaceTracking, VRCVideoCacher, or custom shortcuts) with per-mode launch and auto-close rules.
 - **Close all**: stop VRChat, SteamVR, and Virtual Desktop together with confirmation.
 - **Other VRChat tools**: read friends and import history from [VRCX](https://github.com/vrcx-team/VRCX) (and its forks), VRCX-0, VRCX-0-Nanashi (**Nightly**), and VRCNext without duplicate counts, and optionally keep their databases up to date while those tools are closed (off by default; backs up before writing).
@@ -62,7 +62,7 @@ Pick a home world, incoming invite, live event, or previous instance in **Where*
 </table>
 
 - **Events**: Orbiters events, your VRChat groups' calendars, and followed events with a **Can join now** filter, live group instances, and an event creator with VRChat and Discord previews.
-- **History**: unified day-by-day timeline of visited worlds, stay durations, photos taken, and world video-player history—searchable, bookmarkable, and selectable for launch, with local SQLite backups in Settings.
+- **History**: unified day-by-day timeline of visited worlds, stay durations, photos taken, and world video-player history: searchable, bookmarkable, and selectable for launch, with local SQLite backups in Settings.
 - **Public Avatars**: browse featured and favourite public avatars with platform/rank/impostor filters, manage VRChat avatar favourite lists, and equip immediately or for your next launch ([docs/public-avatars.md](docs/public-avatars.md)).
 
 ---
@@ -102,10 +102,6 @@ Works directly with the VRChat Creator Companion and ALCOM project list without 
 ### Menus beside VRChat, All tools, and N4N0
 
 <table>
-  <tr>
-    <td width="50%"><img src="docs/readme/overlay-qm.webp" alt="Quick Menu side tiles in VR: Worlds in 3D, YouTube, Instances, Media, Fast walk, All tools, and Quit"></td>
-    <td width="50%"><img src="docs/readme/overlay-wheel.webp" alt="Action Menu ring docked around VRChat's wheel"></td>
-  </tr>
   <tr>
     <td width="50%"><img src="docs/readme/overlay-all-tools.webp" alt="All tools sheet in VR showing Worlds in 3D, YouTube, Instances, Now playing, Media, Social, and tool tiles"></td>
     <td width="50%"><img src="docs/readme/overlay-n4n0.webp" alt="Talking to N4N0 in the VR overlay beside online friends"></td>
@@ -149,7 +145,7 @@ Works directly with the VRChat Creator Companion and ALCOM project list without 
 
 - **Play space & trackers**: **Space drag and turn** moves and rotates your VR play space without altering SteamVR room setup; **Shake each tracker** calibrates mixed tracking systems; **Keep them lined up** corrects continuous drift with a headset tracker and recovers sudden jumps with Undo ([docs/vr-space.md](docs/vr-space.md)).
 - **Fast walk & smoothing**: **Fast walk** adds up to +8 m/s in VR and stops in place when toggled off; **Smooth tracking** eases headset, controller, and tracker poses independently (via the app's SteamVR driver).
-- **FPS booster & VR audio**: one-slider booster (*Off · Background · Picture · Avatars*) keeps changes only when measured frames rise and restores everything on exit ([docs/fps-booster.md](docs/fps-booster.md)); automatic Windows default audio switching while SteamVR runs.
+- **FPS booster & VR audio**: one-slider booster (*Off · Background · Picture · Avatars*) keeps changes only when measured frames rise and puts everything back on exit ([docs/fps-booster.md](docs/fps-booster.md)); automatic Windows default audio switching while SteamVR runs.
 - **Hand player & YouTube**: search YouTube without an account or API key, copy links, drop cards, or play directly on N4N0's hand screen with timeline, volume, quality picker, optional room lighting, and ambient light matching. Includes one-click VRCVideoCacher setup for fixing world video players.
 - **Worlds in 3D**: search VRChat worlds with public 3D captures, filter by **Not visited yet**, inspect captures around you or tabletop in VR, and Join / Create instance / Invite me.
 - **Computer screen in VR (Nightly)**: second button beside the wrist watch brings a monitor or single window into VR (private to you) with laser click/right-click/scroll, resize, curve, on-hand pinning, and an on-screen keyboard.
@@ -202,7 +198,7 @@ Auto-accept invite rules and friend alerts are available in Stable `0.3.17`. Vis
 </table>
 
 - **Themes & backgrounds**: 8 colour palettes, custom accent colours, surface tints, fonts, animated patterns, or any picture, video, or 3D capture as background with colour filter and blur. In VR, choose **Optimized** (lower resource use) or **Best look** (frosted glass and animated background).
-- **10 languages**: English, Japanese, French, Spanish, Brazilian Portuguese, Korean, Polish, Simplified Chinese, Russian, and German—plus optional *English (furry)*.
+- **10 languages**: English, Japanese, French, Spanish, Brazilian Portuguese, Korean, Polish, Simplified Chinese, Russian, and German, plus optional *English (furry)*.
 
 ---
 
@@ -227,7 +223,7 @@ Auto-accept invite rules and friend alerts are available in Stable `0.3.17`. Vis
 
 ### On a Mac
 
-Apple silicon builds (`.dmg`) run Unity projects, Photos & captures, 3D reconstruction and editing, Events, History, Automation, and OSC with VRChat on another computer over LAN. Home's **Play** can also launch VRChat locally in desktop mode (one instance at a time, with camera sharing, video recording, and overlay panels) via `obelisk-cli` 0.1.16+ downloaded from the separate GPL-3.0 [Orbiters-cc/Obelisk](https://github.com/Orbiters-cc/Obelisk) fork; none of its code is in N4N0 ([docs/mac-obelisk.md](docs/mac-obelisk.md)).
+Apple silicon builds (`.dmg`) run Unity projects, Photos & captures, 3D reconstruction and editing, Events, History, Automation, and OSC with VRChat on another device of the network. Home's **Play** can also launch VRChat locally in desktop mode (one instance at a time, with camera sharing, video recording, and overlay panels) via `obelisk-cli` 0.1.16+ downloaded from the separate GPL-3.0 [Orbiters-cc/Obelisk](https://github.com/Orbiters-cc/Obelisk) fork; none of its code is in N4N0 ([docs/mac-obelisk.md](docs/mac-obelisk.md)).
 
 ### How it works with VRChat, and what it does not do
 
@@ -289,13 +285,14 @@ What it does **not** do:
 Requirements:
 
 - Rust stable with MSVC toolchain on Windows (Xcode Command Line Tools on macOS).
+- CMake 3.x on the `PATH`.
 - Access to the private `contracts` submodule ([Orbiters-cc/OrbitersContracts](https://github.com/Orbiters-cc/OrbitersContracts)), shared with Mixer. **Without access, the workspace does not build.**
 
 ```sh
 git clone https://github.com/Orbiters-cc/Orbiters-N4N0.git
 cd Orbiters-N4N0
 git submodule update --init
-cargo build --release -p orbiters-desktop -p orbiters-capture -p orbiters-reconstruct -p orbiters-voice
+cargo build --release -p orbiters-desktop -p orbiters-capture -p orbiters-reconstruct -p orbiters-voice -p orbiters-call
 ```
 
 On Windows, add `-p orbiters-smooth-driver` for the SteamVR driver. Building `orbiters-voice` downloads prebuilt `sherpa-onnx` libraries (~8 MB) beside the binary. Runtime flags: `--hidden` starts in the tray; `--quit` stops the service.

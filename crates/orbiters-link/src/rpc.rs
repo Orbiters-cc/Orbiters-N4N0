@@ -7,7 +7,6 @@ use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
 use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
-use noq::StreamAffinity;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -196,12 +195,17 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     if !inner.approved(&peer) {
         return refuse_removed(&inner, &conn);
     }
-    // The direct path it came on is still the one its reply takes; gone meanwhile, nothing personal is written.
+    // Its reply takes a direct path, and another when that one closes; with none left, nothing personal is written.
     if direct.is_some() {
-        match blobs::direct_path(&conn).filter(|_| !inner.no_way_back.load(Ordering::SeqCst)) {
-            Some(path) if send.set_affinity(StreamAffinity::Sticky(path)).is_ok() => {}
-            _ => return reply(&inner, send, Status::Failed, REPLY_NOT_DIRECT).await,
-        }
+        let kept = blobs::direct_path(&conn).filter(|_| !inner.no_way_back.load(Ordering::SeqCst));
+        let kept = kept.and_then(|path| blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace));
+        let Some(kept) = kept else { return reply(&inner, send, Status::Failed, REPLY_NOT_DIRECT).await };
+        // Until the other device has all of it (this returns before: its place among the requests is free again).
+        let (sent, most) = (send.clone(), inner.limits.call_timeout);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(most, sent.stopped()).await;
+            drop(kept);
+        });
     }
     // The guard of its kind, at the moment the reply is written.
     if answer.is_ok() && inner.handlers.guards.get(&kind).is_some_and(|g| !g()) {
@@ -273,9 +277,10 @@ pub(crate) async fn call<S: Fn() -> bool + ?Sized>(inner: &Arc<Inner>, to: Devic
             }
             Err(e) => return Err(closed(e)),
         };
-        if let Some(path) = direct {
-            send.set_affinity(StreamAffinity::Sticky(path)).map_err(|_| LinkError::NotDirect)?;
-        }
+        let _kept = match direct {
+            Some(path) => Some(blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace).ok_or(LinkError::NotDirect)?),
+            None => None,
+        };
         if !still() {
             let _ = send.reset(VarInt::from_u32(0));
             return Err(LinkError::CalledOff);

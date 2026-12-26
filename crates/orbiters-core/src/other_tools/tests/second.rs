@@ -155,7 +155,8 @@ fn n04_friends_entries_deleted_in_vrcnext_stay_deleted() {
 #[test]
 fn n05_restoring_again_and_again_keeps_what_was_there_first() {
     for tool in EACH {
-        for minutes in [0, 5, 240] {
+        // In the same second and minutes apart for each tool; hours apart is the same rule for all, seen once.
+        for minutes in [0, 5, 240].into_iter().filter(|m| *m < 240 || tool == Tool::Vrcx) {
             let mut b = Bench::new(tool);
             a_friend_more(&mut b, 1);
             b.db().execute_batch("CREATE TABLE only_here (x)").unwrap();

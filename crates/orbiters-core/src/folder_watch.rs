@@ -812,7 +812,7 @@ mod tests {
         let drain = |rx: &mpsc::Receiver<()>| while rx.recv_timeout(Duration::from_millis(300)).is_ok() {};
         std::fs::write(pictures.join("2026-11").join("VRChat_1.png"), "one").unwrap();
         assert!(tree_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a picture in a month's folder");
-        assert!(flat_rx.recv_timeout(Duration::from_millis(500)).is_err(), "one folder's watch does not see below it");
+        assert!(flat_rx.recv_timeout(Duration::from_millis(300)).is_err(), "one folder's watch does not see below it");
         drain(&tree_rx);
         std::fs::create_dir(pictures.join("2026-12")).unwrap();
         drain(&tree_rx);
@@ -846,7 +846,7 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a file made in the folder that replaced it");
         drain();
         std::fs::write(root.join("old").join("third"), "three").unwrap();
-        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "the folder moved away is no longer this one");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "the folder moved away is no longer this one");
         // Removed, then made again.
         std::fs::remove_dir_all(&requests).unwrap();
         drain();

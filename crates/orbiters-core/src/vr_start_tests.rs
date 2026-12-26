@@ -363,19 +363,19 @@ fn r1_writers_at_once_never_publish_a_mix_and_leave_no_temporary_file() {
     let path = dir.join("steamvr.vrsettings");
     std::fs::write(&path, SETTINGS).unwrap();
     let texts: Vec<String> = (0..8).map(|i| format!("{{\"driver_d{i}\":{{\"loadPriority\":900}}{}}}", " ".repeat(i * 37))).collect();
-    for _ in 0..20 {
+    let mut wrote = 0;
+    // (Each write is flushed to the disk: a few rounds.)
+    for _ in 0..4 {
         std::thread::scope(|scope| {
-            for t in &texts {
-                let path = &path;
-                scope.spawn(move || {
-                    // A writer that loses the race to the rename may be refused by Windows (the file is open): never a mix.
-                    let _ = write_whole(path, t.as_bytes());
-                });
-            }
+            let path = &path;
+            // A writer that loses the race to the rename may be refused by Windows (the file is open): never a mix.
+            let writers: Vec<_> = texts.iter().map(|t| scope.spawn(move || write_whole(path, t.as_bytes()).is_ok())).collect();
+            wrote += writers.into_iter().map(|w| usize::from(w.join().unwrap())).sum::<usize>();
         });
         let now = std::fs::read_to_string(&path).unwrap();
-        assert!(texts.contains(&now) || now == SETTINGS, "a whole file, one writer's: {now:?}");
+        assert!(texts.contains(&now) || (wrote == 0 && now == SETTINGS), "a whole file, one writer's: {now:?}");
     }
+    assert!(wrote > 0, "not every writer was refused");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left");
     let _ = std::fs::remove_dir_all(&dir);
 }

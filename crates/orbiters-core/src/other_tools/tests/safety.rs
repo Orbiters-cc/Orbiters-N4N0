@@ -428,8 +428,8 @@ fn killed_in_the_middle_the_file_is_as_it_was() {
         let mut b = Bench::new(Tool::Vrcnext);
         b.found.path = PathBuf::from(path);
         busy_day(&mut b);
-        // More than SQLite keeps in memory, so that pages are in the log when it dies.
-        let many: Vec<Event> = (0..1900).map(|i| Event { b: "x".repeat(200_000), ..moved((i % 200) as u8, T + 2 * MIN + i * 10, A, &format!("wrld_{i}:7"), 1) }).collect();
+        // More than SQLite keeps in memory (8 MB), so that pages are in the log when it dies.
+        let many: Vec<Event> = (0..150).map(|i| Event { b: "x".repeat(200_000), ..moved(i as u8, T + 2 * MIN + i * 10, A, &format!("wrld_{i}:7"), 1) }).collect();
         b.journal(&many);
         at_commit(|| std::process::abort());
         b.pass();

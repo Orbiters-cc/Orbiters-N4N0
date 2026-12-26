@@ -555,30 +555,27 @@ mod tests {
     }
 
     #[test]
-    fn sends_go_to_the_specs_paths_with_the_specs_bodies() {
-        let (mut c, seen) = client(&[(200, r#"{"id":"not_1","type":"requestInvite"}"#), (200, r#"{"success":{"message":"ok"}}"#), (200, r#"{}"#), (200, r#"{"success":{"message":"ok"}}"#)]);
-        c.request_invite(A).unwrap();
-        c.boop(A, None).unwrap();
-        c.boop(A, Some("default_heart")).unwrap();
-        c.hide_notification("not_1").unwrap();
-        let seen = seen.lock().unwrap();
-        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
-        assert_eq!(
-            got,
-            [
-                ("POST".into(), format!("/requestInvite/{A}"), Some("{}".into())),
-                ("POST".into(), format!("/users/{A}/boop"), Some("{}".into())),
-                ("POST".into(), format!("/users/{A}/boop"), Some(r#"{"emojiId":"default_heart"}"#.into())),
-                ("PUT".into(), "/auth/user/notifications/not_1/hide".into(), None),
-            ]
-        );
-    }
-
-    #[test]
     fn invites_and_messages_go_to_the_specs_paths_with_the_specs_bodies() {
-        let place = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_test)~region(eu)";
+        let world = "wrld_11111111-1111-1111-1111-111111111111";
+        let place = format!("{world}:12345~hidden(usr_test)~region(eu)");
+        let place = place.as_str();
+        let done = r#"{"success":{"message":"ok"}}"#;
         let saved = r#"[{"slot":0,"message":"Come hang out","remainingCooldownMinutes":0,"canBeUpdated":true},{"slot":11,"message":"old","remainingCooldownMinutes":12,"canBeUpdated":true}]"#;
-        let (mut c, seen) = client(&[(200, "{}"), (200, "{}"), (200, "{}"), (200, saved), (200, saved)]);
+        let (mut c, seen) = client(&[
+            (200, "{}"),
+            (200, "{}"),
+            (200, "{}"),
+            (200, saved),
+            (200, saved),
+            (200, r#"{"id":"not_1","type":"requestInvite"}"#),
+            (200, done),
+            (200, "{}"),
+            (200, done),
+            (200, "[]"),
+            (200, "[]"),
+            (200, "{}"),
+            (200, "{}"),
+        ]);
         c.invite(A, place, Some(3)).unwrap();
         c.invite(A, place, None).unwrap();
         c.request_invite_saying(A, 11).unwrap();
@@ -589,24 +586,10 @@ mod tests {
         assert!(c.invite(A, "not a place", None).is_err(), "nothing sent for a text that is no instance");
         assert!(c.write_saved_message(MessageKind::Invite, 12, "x").is_err());
         assert!(c.write_saved_message(MessageKind::Invite, 1, &"x".repeat(65)).is_err());
-        let seen = seen.lock().unwrap();
-        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
-        assert_eq!(
-            got,
-            [
-                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}","messageSlot":3}}"#))),
-                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}"}}"#))),
-                ("POST".into(), format!("/requestInvite/{A}"), Some(r#"{"requestSlot":11}"#.into())),
-                ("GET".into(), "/message/usr_test/request".into(), None),
-                ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_answer_and_a_home_world_go_to_the_specs_paths_with_the_specs_bodies() {
-        let world = "wrld_11111111-1111-1111-1111-111111111111";
-        let (mut c, seen) = client(&[(200, "[]"), (200, "[]"), (200, "{}"), (200, "{}")]);
+        c.request_invite(A).unwrap();
+        c.boop(A, None).unwrap();
+        c.boop(A, Some("default_heart")).unwrap();
+        c.hide_notification("not_1").unwrap();
         c.saved_messages(MessageKind::Answer).unwrap();
         c.saved_messages(MessageKind::RequestAnswer).unwrap();
         c.answer_invite("not_1", 11).unwrap();
@@ -617,6 +600,15 @@ mod tests {
         assert_eq!(
             got,
             [
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}","messageSlot":3}}"#))),
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}"}}"#))),
+                ("POST".into(), format!("/requestInvite/{A}"), Some(r#"{"requestSlot":11}"#.into())),
+                ("GET".into(), "/message/usr_test/request".into(), None),
+                ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
+                ("POST".into(), format!("/requestInvite/{A}"), Some("{}".into())),
+                ("POST".into(), format!("/users/{A}/boop"), Some("{}".into())),
+                ("POST".into(), format!("/users/{A}/boop"), Some(r#"{"emojiId":"default_heart"}"#.into())),
+                ("PUT".into(), "/auth/user/notifications/not_1/hide".into(), None),
                 ("GET".into(), "/message/usr_test/response".into(), None),
                 ("GET".into(), "/message/usr_test/requestResponse".into(), None),
                 ("POST".into(), "/invite/not_1/response".into(), Some(r#"{"responseSlot":11}"#.into())),

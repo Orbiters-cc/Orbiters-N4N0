@@ -1127,22 +1127,25 @@ mod tests {
         let base = 1_790_000_000;
         // Kite joins first and leaves just before the picture, after 20 000 others came and went.
         event(&db, base, "OnPlayerJoined", "Kite", Some("usr_k"), here);
-        let tx = db.unchecked_transaction().unwrap();
-        for i in 0..10_000u64 {
-            event(&tx, base + 1 + i, "OnPlayerJoined", "Crowd", Some(&format!("usr_c{i}")), here);
-            event(&tx, base + 1 + i, "OnPlayerLeft", "Crowd", Some(&format!("usr_c{i}")), here);
-        }
-        tx.commit().unwrap();
+        db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+             INSERT INTO gamelog_join_leave (created_at,type,display_name,location,user_id,time)
+             SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1 + 1 + i, 'unixepoch'), kind, 'Crowd', ?2, 'usr_c' || i, 0
+             FROM n, (SELECT 'OnPlayerJoined' AS kind UNION ALL SELECT 'OnPlayerLeft') ORDER BY i, kind",
+            rusqlite::params![base as i64, here],
+        )
+        .unwrap();
         let late = base + 20_000;
         event(&db, late, "OnPlayerLeft", "Kite", Some("usr_k"), here);
         // Nova joins late and stays; a name without an id joins; Lark joins after the picture; Moss joins elsewhere.
-        event(&db, late, "OnPlayerJoined", "Nova", Some("usr_n"), here);
+        let nova = "usr_11111111-1111-1111-1111-111111111111";
+        event(&db, late, "OnPlayerJoined", "Nova", Some(nova), here);
         event(&db, late, "OnPlayerJoined", "Wren", None, here);
         event(&db, late + 100, "OnPlayerJoined", "Lark", Some("usr_l"), here);
         event(&db, late, "OnPlayerJoined", "Moss", Some("usr_m"), "wrld_other:2");
-        let mut people = instance_people_in(&db, here, late + 10);
-        people.sort();
-        assert_eq!(people, ["Nova", "Wren"]);
+        let mut people = instance_roster_in(&db, here, late + 10);
+        people.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(people, [(Some(nova.to_string()), "Nova".to_string()), (None, "Wren".to_string())], "each with the id the recorder wrote");
         // Before Kite left, Kite was there.
         assert!(instance_people_in(&db, here, late - 1).contains(&"Kite".to_string()));
     }
@@ -1318,30 +1321,5 @@ mod tests {
         writer.execute_batch("COMMIT;").unwrap();
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn instance_roster_preserves_user_ids_beside_display_names() {
-        let db = Connection::open_in_memory().unwrap();
-        let uid = "usr_11111111-1111-1111-1111-111111111111";
-        let left_uid = "usr_22222222-2222-2222-2222-222222222222";
-        db.execute_batch(&format!(
-            "CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT);
-             INSERT INTO gamelog_join_leave VALUES (1, '2026-12-03T01:20:00Z', 'OnPlayerJoined', 'EmberBeard', 'wrld_x:1', '{uid}');
-             INSERT INTO gamelog_join_leave VALUES (2, '2026-12-03T01:21:00Z', 'OnPlayerJoined', 'GuestNoId', 'wrld_x:1', NULL);
-             INSERT INTO gamelog_join_leave VALUES (3, '2026-12-03T01:22:00Z', 'OnPlayerJoined', 'LeftEarly', 'wrld_x:1', '{left_uid}');
-             INSERT INTO gamelog_join_leave VALUES (4, '2026-12-03T01:25:00Z', 'OnPlayerLeft', 'LeftEarly', 'wrld_x:1', '{left_uid}');"
-        ))
-        .unwrap();
-        let taken = 1_796_261_220; // 2026-12-03T01:27:00Z
-        let mut got = instance_roster_in(&db, "wrld_x:1", taken);
-        got.sort_by(|a, b| a.1.cmp(&b.1));
-        assert_eq!(
-            got,
-            vec![
-                (Some(uid.to_string()), "EmberBeard".to_string()),
-                (None, "GuestNoId".to_string()),
-            ]
-        );
     }
 }

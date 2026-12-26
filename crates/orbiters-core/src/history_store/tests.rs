@@ -66,16 +66,17 @@ fn the_live_list_is_one_watched_row_a_stretch_and_one_membership_a_friendship() 
 }
 
 #[test]
-fn sixty_days_of_restarts_keep_the_first_day_and_stay_small() {
+fn days_of_restarts_keep_the_first_day_and_stay_small() {
     // The legacy store wrote a watched row per friend at every restart (~3,800 rows a day with 222 friends and 17
-    // restarts) and deleted its oldest rows past 200,000: some 50 days of history. The same life here keeps everything.
+    // restarts) and deleted its oldest rows past 200,000: some 50 days of history. The same life here keeps everything, a row
+    // or two a restart: a few days with a row per friend would already be many times the most.
     let (mut conn, path) = temp_store();
-    let roster: Vec<String> = (0..222).map(|i| format!("usr_{i:08x}-0000-4000-8000-000000000000")).collect();
+    let roster: Vec<String> = (0..30).map(|i| format!("usr_{i:08x}-0000-4000-8000-000000000000")).collect();
     let first = roster[0].clone();
     let mut rec = LiveRecorder::default();
     let start = utc(2026, 9, 1, 0, 0);
-    for d in 0..60 {
-        for r in 0..17 {
+    for d in 0..5 {
+        for r in 0..4 {
             let s = start + d * 86_400 + r * 5000;
             let mut pending = Pending::default();
             for k in 0..3 {
@@ -88,11 +89,11 @@ fn sixty_days_of_restarts_keep_the_first_day_and_stay_small() {
         }
     }
     let rows = count(&conn, "observed") + count(&conn, "members") + count(&conn, "sessions");
-    assert!(rows < 60 * 17 * 2 + 222 + 10, "rows grow by stretch, not by friend: {rows}");
+    assert!(rows < 5 * 4 * 2 + 30 + 10, "rows grow by stretch, not by friend: {rows}");
     let mut reader = Reader::open(&path, ME).unwrap();
-    let raw = reader.raw(&first, start + 61 * 86_400).unwrap();
+    let raw = reader.raw(&first, start + 6 * 86_400).unwrap();
     assert_eq!(raw.friend_sessions, vec![Interval::new(start, start + 60)], "the first day's session is still there");
-    let hm = aggregate_with_tz(&first, &raw, Period::All, start + 61 * 86_400, &|_| 0);
+    let hm = aggregate_with_tz(&first, &raw, Period::All, start + 6 * 86_400, &|_| 0);
     assert_eq!(hm.session_count, 1);
 }
 

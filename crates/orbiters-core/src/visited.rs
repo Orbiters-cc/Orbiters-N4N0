@@ -1648,27 +1648,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-vrcx0-shot-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("VRChat_2026-12-01_20-00-00.000_1920x1080.png");
-        let chunk = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
-            let mut out = (data.len() as u32).to_be_bytes().to_vec();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            out.extend_from_slice(&[0u8; 4]);
-            out
-        };
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut ihdr = 1920u32.to_be_bytes().to_vec();
-        ihdr.extend_from_slice(&1080u32.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        png.extend(chunk(b"IHDR", &ihdr));
         let desc = format!(
             r#"{{"application":"VRCX-0","version":1,"world":{{"id":"{A}","name":"Glass Observatory","instanceId":"{A}:42~region(eu)"}},"players":[{{"displayName":"Nova","id":"usr_00000000-0000-4000-8000-000000000001"}}]}}"#
         );
-        let mut itxt = b"Description\0\0\0\0\0".to_vec();
-        itxt.extend_from_slice(desc.as_bytes());
-        png.extend(chunk(b"iTXt", &itxt));
-        png.extend(chunk(b"IEND", &[]));
-        std::fs::write(&path, &png).unwrap();
-
+        std::fs::write(&path, png_with_text("Description", &desc)).unwrap();
         let info = read_shot(&path).unwrap();
         assert_eq!(info.world_id.as_deref(), Some(A));
         assert_eq!(info.world_name.as_deref(), Some("Glass Observatory"));

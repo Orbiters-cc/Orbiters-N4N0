@@ -527,6 +527,8 @@ pub struct Searcher {
     held: HashMap<&'static str, Instant>,
     refused: HashSet<&'static str>,
     hidden: HashSet<String>,
+    /// [`PACE`]; a test's own.
+    pace: Duration,
 }
 
 impl Default for Searcher {
@@ -759,7 +761,7 @@ impl AvatarQuery {
 /// distance so remote databases are never flooded.
 impl Searcher {
     pub fn new(transport: Arc<dyn Transport>, contact: Option<String>, agreed: bool) -> Self {
-        Self { transport, contact: contact.filter(|c| contact_ok(c)), agreed, kept: HashMap::new(), last: HashMap::new(), held: HashMap::new(), refused: HashSet::new(), hidden: HashSet::new() }
+        Self { transport, contact: contact.filter(|c| contact_ok(c)), agreed, kept: HashMap::new(), last: HashMap::new(), held: HashMap::new(), refused: HashSet::new(), hidden: HashSet::new(), pace: PACE }
     }
 
     /// Some database may be asked by this app.
@@ -930,8 +932,8 @@ impl Searcher {
         }
         if let Some(last) = self.last.get(p.id) {
             let since = last.elapsed();
-            if since < PACE {
-                std::thread::sleep(PACE - since);
+            if since < self.pace {
+                std::thread::sleep(self.pace - since);
             }
         }
         self.last.insert(p.id, Instant::now());
@@ -1265,9 +1267,11 @@ mod tests {
         let first = s.search("fox", 0);
         assert!(first.more && first.avatars.len() == PAGE);
         assert_eq!(s.search("FOX", 0), first, "kept: nothing asked again");
-        let began = Instant::now();
+        assert_eq!(s.pace, Duration::from_secs(1), "a second between two requests to one database");
+        s.pace = Duration::from_millis(100);
+        let asked = s.last["avtr-icu"];
         let limited = s.search("fox", 1);
-        assert!(began.elapsed() >= Duration::from_millis(900), "a second request to one database waits its second");
+        assert!(s.last["avtr-icu"].duration_since(asked) >= s.pace - Duration::from_millis(10), "a second request to one database waits its turn");
         assert!(matches!(limited.sources[0].said, Said::Busy { seconds: 40 } | Said::Busy { seconds: 39 }));
         assert!(matches!(s.search("cat", 0).sources[0].said, Said::Busy { .. }), "held: nothing asked");
         assert_eq!(t.asked.lock().unwrap()[1].0, "https://avtr.icu/search?search=fox&limit=48&offset=48");
@@ -1496,6 +1500,7 @@ mod tests {
             ok(serde_json::json!([unrelated.clone(), dist2.clone(), kitsune.clone()])), // prefix stem "kits"
         ]);
         let mut s = Searcher::new(t.clone(), Some(CONTACT.into()), false);
+        s.pace = Duration::ZERO;
         let found = s.search("kitsunyz", 0);
         let asked = t.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 2, "at most 1 fallback when prefix stem finds matches: {asked:?}");
@@ -1511,6 +1516,7 @@ mod tests {
             ok(serde_json::json!([kitsune.clone()])), // suffix "sune"
         ]);
         let mut s2 = Searcher::new(t2.clone(), Some(CONTACT.into()), false);
+        s2.pace = Duration::ZERO;
         let found2 = s2.search("xitsune", 0);
         assert_eq!(t2.asked.lock().unwrap().len(), 3, "exact + at most 2 fallback stems");
         assert_eq!(found2.avatars.len(), 1);
@@ -1522,6 +1528,7 @@ mod tests {
             ok(serde_json::json!([])),                // exact "laxs" returns 0 from server -> cache finds creator "Laxy"
         ]);
         let mut s3 = Searcher::new(t3.clone(), Some(CONTACT.into()), false);
+        s3.pace = Duration::ZERO;
         assert_eq!(s3.search("kitsune", 0).avatars.len(), 1);
         let found_cached = s3.search("laxs", 0);
         assert_eq!(t3.asked.lock().unwrap().len(), 2, "cache hit avoided extra stem fallback requests");

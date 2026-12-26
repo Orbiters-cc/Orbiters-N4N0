@@ -351,7 +351,8 @@ fn a_stopped_import_over_changed_rows_of_the_same_size_starts_again() {
 fn an_import_stopped_before_its_first_rows_is_still_under_way() {
     let fx = Fixture::new("stopped-early");
     let path = fx.dir.join("VRCX.sqlite3");
-    vrcx_db(&path, 10, 3_000);
+    // (Stopped at the first progress said, before any row: a few rows are as good as thousands.)
+    vrcx_db(&path, 10, 0);
     let mut conn = fx.store();
     let stop = AtomicBool::new(false);
     let got = import(&mut conn, ME, Source::Vrcx, &path, 1_790_000_000, &stop, &mut |_, _| stop.store(true, Ordering::Relaxed));

@@ -303,21 +303,27 @@ fn a_piece_that_holds_the_lock_too_long_is_made_smaller() {
 fn the_first_check_is_not_made_beside_vrchat_and_stops_for_the_tool() {
     for tool in EACH {
         let mut b = Bench::new(tool);
-        b.db().execute_batch("CREATE TABLE filler (a INTEGER PRIMARY KEY, b TEXT); CREATE INDEX filler_b ON filler (b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000) INSERT INTO filler SELECT i, hex(i * 7919) FROM n; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        // The check reads any tool's file the same way: one is large enough for its check to last until the third look.
+        let large = tool == Tool::Vrcx;
+        if large {
+            b.db().execute_batch("CREATE TABLE filler (a INTEGER PRIMARY KEY, b TEXT); CREATE INDEX filler_b ON filler (b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000) INSERT INTO filler SELECT i, hex(i * 7919) FROM n; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        }
         day(&mut b, 1);
         b.vrchat.set(true);
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Playing), "{tool:?}");
         b.vrchat.set(false);
-        // Closed at the first looks, open from the third: that is while the file is read.
-        let looks = Cell::new(0);
-        let began = std::time::Instant::now();
-        let done = b.pass_with(true, &|_| {
-            looks.set(looks.get() + 1);
-            Some(looks.get() > 2)
-        });
-        assert_eq!(done.standing, Standing::Open, "{tool:?}");
-        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
-        assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
+        if large {
+            // Closed at the first looks, open from the third: that is while the file is read.
+            let looks = Cell::new(0);
+            let began = std::time::Instant::now();
+            let done = b.pass_with(true, &|_| {
+                looks.set(looks.get() + 1);
+                Some(looks.get() > 2)
+            });
+            assert_eq!(done.standing, Standing::Open, "{tool:?}");
+            assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+            assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
+        }
         assert!(b.wrote() > 0);
     }
 }

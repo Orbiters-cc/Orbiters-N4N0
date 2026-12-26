@@ -2008,29 +2008,7 @@ mod tests {
     }
 
     #[test]
-    fn timezone_offset_and_dst_transitions_are_exact() {
-        // Simulate Europe/Paris DST spring-forward on Sunday 2026-03-29 at 01:00 UTC:
-        // before 01:00 UTC -> +1h (CET, 01:00..02:00 local);
-        // at/after 01:00 UTC -> +2h (CEST, 03:00..04:00 local; 02:00 local does not exist).
-        let spring_switch = utc(2026, 3, 29, 1, 0);
-        let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
-
-        // Session from 00:30 UTC (01:30 CET) to 02:30 UTC (04:30 CEST) -> 2 real hours:
-        // 30m in local 01:00, 0m in skipped 02:00, 60m in local 03:00, 30m in local 04:00.
-        let now = utc(2026, 3, 30, 12, 0);
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 2, 30))],
-            owner_sessions: Vec::new(),
-            earliest_known: Some(now - 7 * 86_400),
-            sources: Sources { n4n0: true, ..Default::default() },
-            ..Default::default()
-        };
-        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &paris_spring);
-        assert_eq!(hm.friend.minutes_at(6, 1), 30);
-        assert_eq!(hm.friend.minutes_at(6, 2), 0, "DST spring-forward skips 02:00");
-        assert_eq!(hm.friend.minutes_at(6, 3), 60);
-        assert_eq!(hm.friend.minutes_at(6, 4), 30);
-
+    fn a_repeated_hour_and_a_half_hour_offset_are_exact() {
         // Simulate Europe/Paris DST fall-back on Sunday 2026-10-25 at 01:00 UTC:
         // 00:00..01:00 UTC is 02:00..03:00 CEST (+2h);
         // 01:00..02:00 UTC is 02:00..03:00 CET (+1h) (hour 2 happens twice!).
@@ -2836,15 +2814,16 @@ mod tests {
         let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
         let (start, end) = (utc(2026, 3, 22, 23, 0), utc(2026, 3, 29, 22, 0));
         let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 1, 30))],
+            // 01:30 to 04:30 on the clock, two real hours.
+            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 2, 30))],
             friend_observed: vec![Interval::new(start, end)],
             earliest_known: Some(start),
             ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, end, &paris_spring);
         assert!(!hm.friend.is_observed(6, 2), "02:00 does not exist that Sunday");
-        assert_eq!(hm.friend.share_at(6, 1), 50);
-        assert_eq!(hm.friend.share_at(6, 3), 50);
+        assert_eq!([1, 2, 3, 4].map(|h| hm.friend.minutes_at(6, h)), [30, 0, 60, 30], "nobody was online at 02:00");
+        assert_eq!([1, 3, 4].map(|h| hm.friend.share_at(6, h)), [50, 100, 50]);
         let total: u32 = hm.friend.observed_minutes.iter().sum();
         assert_eq!(total, 167 * 60, "a 23-hour Sunday");
     }

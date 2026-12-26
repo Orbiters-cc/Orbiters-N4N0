@@ -8,7 +8,8 @@
 //! seconds passed, when the service refused it and says why). Switches and the default act on the pointer's press,
 //! buttons on its release with the press shown at once, as on the rest of Home.
 
-use super::{block, section, Cx};
+use super::columns::{fit, Columns, GAP, TEXT_MAX};
+use super::{block, section_up_to, Cx};
 use crate::overlay::menu_ui;
 use crate::state::{AvatarView, StateAction, StateView, StatesView};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Rect, Sense, Ui};
@@ -17,6 +18,7 @@ use orbiters_n4n0_core::menu::layout::Tint;
 use orbiters_n4n0_core::menu::{next_state_name, StateRow};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
+use orbiters_ui::layout::SECTION_ALONE_MAX;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 
@@ -24,12 +26,12 @@ use orbiters_ui::widgets::{self, Button, Size, Variant};
 const PENDING_FOR: f64 = 4.0;
 /// A first press on Delete waits this long for the second.
 const CONFIRM_FOR: f64 = 3.0;
-/// The avatars' cards: their height, the room between them, their insets (Home's cards').
+/// The avatars' cards: their height, their insets (Home's cards').
 const CARD_H: f32 = 128.0;
-const GAP: f32 = 16.0;
 const INSET: f32 = 24.0;
-/// The cards' width at most, as Home's.
-const MAX_W: f32 = 980.0;
+/// The narrowest an avatar's card is, and a card with settings or buttons in a row.
+const AVATAR_MIN: f32 = 272.0;
+const CARD_MIN: f32 = 600.0;
 
 /// What the page asks of Home.
 pub enum Out {
@@ -243,59 +245,31 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
         }
         super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("Avatar state"), Some(&sub));
     });
-    pose_carry_card(ui, cx, 1, page, view, now);
-    if view.avatars.is_empty() {
-        let description = tr("You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click");
-        let hint = tr("Start VRChat with OSC on to save states for the avatar you wear.");
-        section(ui, cx, 2, icons::BOOKMARKS_SIMPLE, tr("Saved states"), None, |ui| {
-            let w = ui.available_width() - 48.0;
-            let main = ui.painter().layout_job(Txt::new(description, 13.5).color(theme::fg_2()).line_height(20.0).job(w));
-            let sub_hint = ui.painter().layout_job(Txt::new(hint, 12.5).color(theme::fg_3()).line_height(19.0).job(w));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), main.size().y + sub_hint.size().y + 14.0), Sense::hover());
-            ui.painter().galley(pos2(r.left() + 48.0, r.top()), main, theme::fg_2());
-            ui.painter().galley(pos2(r.left() + 48.0, r.top() + r.height() - sub_hint.size().y - 6.0), sub_hint, theme::fg_3());
-        });
-        return;
-    }
+    let w = ui.available_width();
+    let (cols, card_w) = fit(w, AVATAR_MIN, usize::MAX);
     let mut card_index = 2;
     if total == 0 {
-        let description = tr("You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click");
-        let worn = view.avatars.iter().find(|a| a.worn).cloned();
-        section(ui, cx, card_index, icons::BOOKMARKS_SIMPLE, tr("No saved state yet"), None, |ui| {
-            let w = ui.available_width() - 48.0;
-            let lines = ui.painter().layout_job(Txt::new(description, 13.5).color(theme::fg_2()).line_height(20.0).job(w));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines.size().y + 10.0), Sense::hover());
-            ui.painter().galley(pos2(r.left() + 48.0, r.top()), lines, theme::fg_2());
-            if let Some(worn) = worn {
-                ui.add_space(6.0);
-                let label = if view.saving { tr("Saving…") } else { tr("Save current state") };
-                let btn = Button::new(label)
-                    .icon(icons::FLOPPY_DISK)
-                    .variant(Variant::Primary)
-                    .enabled(!view.saving)
-                    .id_salt("orbiters-states-quick-save");
-                let bw = btn.desired_width(ui).max(176.0);
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                if btn.width(bw).show_at(ui, Rect::from_min_size(pos2(row.left() + 48.0, row.top()), vec2(bw, 40.0))).clicked() {
-                    let whose = Whose { id: worn.id.clone(), worn: true };
-                    let name = next_state_name(&[]);
-                    page.ask(&whose, StateAction::Save { name: Some(name), size: true, pose: false, default: false }, now, out);
-                    page.open_avatar(&worn.id);
-                }
-                ui.add_space(6.0);
-            }
-        });
+        // The card that explains stands beside the pose's, or under it.
+        let mut top = Columns::new(ui, Id::unique("orbiters-states-top"), CARD_MIN, 2);
+        let slot = top.next(Id::unique("pose"));
+        let mut part = top.part(ui, &slot);
+        pose_carry_card(&mut part, cx, 1, page, view, now);
+        top.drew(&slot, part.min_rect().height());
+        let slot = top.next(Id::unique("explains"));
+        let mut part = top.part(ui, &slot);
+        nothing_saved_card(&mut part, cx, card_index, page, view, now, out);
+        top.drew(&slot, part.min_rect().height());
+        top.finish(ui);
         card_index += 1;
-    }
-    let w = ui.available_width().min(MAX_W);
-    let cols = if w >= 900.0 {
-        3
-    } else if w >= 560.0 {
-        2
     } else {
-        1
-    };
-    let card_w = (w - GAP * (cols - 1) as f32) / cols as f32;
+        ui.scope(|ui| {
+            ui.set_max_width(span(cols, card_w));
+            pose_carry_card(ui, cx, 1, page, view, now);
+        });
+    }
+    if view.avatars.is_empty() {
+        return;
+    }
     let rows = view.avatars.len().div_ceil(cols);
     let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (CARD_H + GAP) - GAP), Sense::hover());
     for (i, avatar) in view.avatars.iter().enumerate() {
@@ -306,12 +280,54 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
     }
 }
 
+/// How wide a settings card above avatars' cards of `card_w` is: as wide as settings read well, ending where one of them does.
+fn span(cols: usize, card_w: f32) -> f32 {
+    let n = (((SECTION_ALONE_MAX + GAP) / (card_w + GAP)) as usize).clamp(1, cols);
+    n as f32 * (card_w + GAP) - GAP
+}
+
+/// What saved states are, while there is none: saving the first one, or how VRChat comes to say the avatar worn.
+fn nothing_saved_card(ui: &mut Ui, cx: &Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64, out: &mut Vec<Out>) {
+    let description = tr("You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click");
+    let known = !view.avatars.is_empty();
+    let title = if known { tr("No saved state yet") } else { tr("Saved states") };
+    let worn = view.avatars.iter().find(|a| a.worn).cloned();
+    section_up_to(ui, cx, f32::INFINITY, index, icons::BOOKMARKS_SIMPLE, title, None, |ui| {
+        let w = (ui.available_width() - 48.0).min(TEXT_MAX);
+        let lines = ui.painter().layout_job(Txt::new(description, 13.5).color(theme::fg_2()).line_height(20.0).job(w));
+        if !known {
+            let hint = tr("Start VRChat with OSC on to save states for the avatar you wear.");
+            let hint = ui.painter().layout_job(Txt::new(hint, 12.5).color(theme::fg_3()).line_height(19.0).job(w));
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines.size().y + hint.size().y + 14.0), Sense::hover());
+            ui.painter().galley(pos2(r.left() + 48.0, r.top()), lines, theme::fg_2());
+            ui.painter().galley(pos2(r.left() + 48.0, r.bottom() - hint.size().y - 6.0), hint, theme::fg_3());
+            return;
+        }
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines.size().y + 10.0), Sense::hover());
+        ui.painter().galley(pos2(r.left() + 48.0, r.top()), lines, theme::fg_2());
+        if let Some(worn) = worn {
+            ui.add_space(6.0);
+            let label = if view.saving { tr("Saving…") } else { tr("Save current state") };
+            let btn = Button::new(label).icon(icons::FLOPPY_DISK).variant(Variant::Primary).enabled(!view.saving).id_salt("orbiters-states-quick-save");
+            let bw = btn.desired_width(ui).max(176.0);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+            if btn.width(bw).show_at(ui, Rect::from_min_size(pos2(row.left() + 48.0, row.top()), vec2(bw, 40.0))).clicked() {
+                let whose = Whose { id: worn.id.clone(), worn: true };
+                let name = next_state_name(&[]);
+                page.ask(&whose, StateAction::Save { name: Some(name), size: true, pose: false, default: false }, now, out);
+                page.open_avatar(&worn.id);
+            }
+            ui.add_space(6.0);
+        }
+    });
+}
+
 /// Detected locomotion system on the worn avatar and the option to carry sitting/laying state across switches.
 fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64) {
     let (status_line, _) = crate::states_view::states_line(view);
     let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
     let says = tr(crate::states_view::KEEP_POSE_SAYS);
-    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(says), |ui| {
+    section_up_to(ui, cx, f32::INFINITY, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(says), |ui| {
         widgets::field(ui, tr("Keep my pose"), Some(&status_line), 48.0, |ui| {
             if widgets::toggle(ui, "orbiters-states-keep-pose", &mut keep_pose) {
                 page.pending_keep_pose = Some((keep_pose, now));
@@ -386,25 +402,34 @@ fn avatar_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesVie
         page.show_cards();
         return;
     }
+    // Side by side as there is room for: a state that comes or goes moves only those under it.
+    let mut cols = Columns::new(ui, Id::unique(("orbiters-states-cards", &avatar.id)), CARD_MIN, states.len().max(1) + avatar.worn as usize);
+    let mut place = |ui: &mut Ui, key: Id, draw: &mut dyn FnMut(&mut Ui)| {
+        let slot = cols.next(key);
+        let mut part = cols.part(ui, &slot);
+        draw(&mut part);
+        cols.drew(&slot, part.min_rect().height());
+    };
     let mut index = 1;
     if avatar.worn {
-        save_card(ui, cx, page, &whose, &states, view.saving, now, out);
+        place(ui, Id::unique("save"), &mut |ui| save_card(ui, cx, page, &whose, &states, view.saving, now, out));
         index += 1;
     }
     if states.is_empty() {
         let text = tr("You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click");
-        return note(ui, cx, index, icons::BOOKMARKS_SIMPLE, tr("No saved state for this avatar yet"), text);
+        place(ui, Id::unique("none"), &mut |ui| note(ui, cx, index, icons::BOOKMARKS_SIMPLE, tr("No saved state for this avatar yet"), text));
     }
     // The newest first.
     for (i, state) in states.iter().enumerate().rev() {
-        state_card(ui, cx, index + states.len() - 1 - i, page, &whose, state, now, out);
+        place(ui, Id::unique(("state", &state.id)), &mut |ui| state_card(ui, cx, index + states.len() - 1 - i, page, &whose, state, now, out));
     }
+    cols.finish(ui);
 }
 
 /// A card that only explains.
 fn note(ui: &mut Ui, cx: &Cx, index: usize, glyph: &str, title: &str, text: &str) {
-    section(ui, cx, index, glyph, title, None, |ui| {
-        let w = ui.available_width() - 48.0;
+    section_up_to(ui, cx, f32::INFINITY, index, glyph, title, None, |ui| {
+        let w = (ui.available_width() - 48.0).min(TEXT_MAX);
         let lines = ui.painter().layout_job(Txt::new(text, 12.5).color(theme::fg_3()).line_height(19.0).job(w));
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines.size().y + 8.0), Sense::hover());
         ui.painter().galley(pos2(r.left() + 48.0, r.top()), lines, theme::fg_3());
@@ -417,7 +442,7 @@ fn save_card(ui: &mut Ui, cx: &Cx, page: &mut StatesPage, whose: &Whose, states:
     let rows: Vec<StateRow> = states.iter().map(|s| StateRow { name: s.name.clone(), ..Default::default() }).collect();
     let placeholder = next_state_name(&rows);
     let sub = tr("Saves your avatar's clothes, toggles, sliders and size");
-    section(ui, cx, 1, icons::FLOPPY_DISK, tr("Save current state"), Some(sub), |ui| {
+    section_up_to(ui, cx, f32::INFINITY, 1, icons::FLOPPY_DISK, tr("Save current state"), Some(sub), |ui| {
         ui.add_space(14.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let button_w = 112.0;
@@ -451,7 +476,7 @@ fn state_card(ui: &mut Ui, cx: &Cx, index: usize, page: &mut StatesPage, whose: 
     };
     let glyph = if state.default { icons::STAR } else { icons::BOOKMARKS_SIMPLE };
     let renaming = page.renaming.as_ref().is_some_and(|(id, _, _)| *id == state.id && !saving);
-    section(ui, cx, index, glyph, &state.name, Some(&sub), |ui| {
+    section_up_to(ui, cx, f32::INFINITY, index, glyph, &state.name, Some(&sub), |ui| {
         // The default, plainly: a pill beside the name.
         if state.default {
             let header = Rect::from_min_size(ui.min_rect().min, vec2(ui.available_width(), 40.0));
@@ -713,6 +738,19 @@ mod tests {
         in_language(Language::Ja, || assert_eq!(count(2), "保存済みの状態 2件"));
         // A name the person chose is theirs, in any language.
         in_language(Language::Es, || assert_eq!(avatar_name(&AvatarView { name: Some("Astrorex ✨".into()), ..unnamed }), "Astrorex ✨"));
+    }
+
+    /// The avatars' cards fill the window, and the settings card above them ends where one of them does.
+    #[test]
+    fn the_cards_use_the_width_they_have() {
+        for (w, columns) in [(604.0, 2), (744.0, 2), (984.0, 3), (1580.0, 5), (2264.0, 7)] {
+            let (cols, card) = fit(w, AVATAR_MIN, usize::MAX);
+            assert_eq!(cols, columns, "at {w}");
+            assert!((cols as f32 * (card + GAP) - GAP - w).abs() < 0.1, "{cols} of {card} at {w}");
+            let above = span(cols, card);
+            assert!(above <= SECTION_ALONE_MAX.max(card) && (((above + GAP) / (card + GAP)).fract() < 0.001 || ((above + GAP) / (card + GAP)).fract() > 0.999), "{above} at {w}");
+            assert!(above >= w.min(840.0), "{above} at {w}");
+        }
     }
 }
 

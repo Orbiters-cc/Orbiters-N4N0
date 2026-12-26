@@ -963,7 +963,7 @@ impl Worker {
                 continue;
             }
             let s = self.s.clone();
-            let read = self.s.link.block_on(|l| async move { stoppable(&s, None, client::read_index_detailed(l, id, &s.store, 20)).await });
+            let read = self.s.link.try_block_on(|l| async move { stoppable(&s, None, client::read_index_detailed(l, id, &s.store, 20)).await }).ok().flatten();
             match read {
                 Some(Ok(true)) => {
                     self.want.remove(&key);
@@ -1017,7 +1017,7 @@ impl Worker {
             let Some((entry, holders)) = self.s.store.locked().entry(&id) else { continue };
             done += 1;
             let s = self.s.clone();
-            let fetched = self.s.link.block_on(|l| async move { stoppable(&s, None, client::thumbnail(l, &holders, &entry)).await });
+            let fetched = self.s.link.try_block_on(|l| async move { stoppable(&s, None, client::thumbnail(l, &holders, &entry)).await }).ok().flatten();
             match fetched {
                 Some(Ok((_, blob))) => {
                     // Named by the picture's id in the thumbnails' folder (the window finds it there); the cap applies.
@@ -1340,9 +1340,9 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let stop2 = move || s2.cancelled(&id) || (s2.in_flight.locked().get(&id) == Some(&Intent::Mirror) && (!s2.mirror_on.load(Ordering::SeqCst) || s2.paused.load(Ordering::SeqCst)));
     let part = Mutex::new(id);
     let started = |hash| *part.locked() = hash;
-    let got = s.link.block_on(|l| async move {
+    let got = s.link.try_block_on(|l| async move {
         orbiters_pictures::tiles::until(&stop2, client::original_tracking(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress, &started)).await
-    });
+    }).ok().flatten();
     // Pausing or losing the connection is resumable. An explicit cancel,
     // a retired account or turning the mirror off abandons this transfer.
     if s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst)) {

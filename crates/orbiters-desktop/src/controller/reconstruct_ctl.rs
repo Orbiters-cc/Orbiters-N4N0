@@ -72,6 +72,13 @@ fn made_there(dir: &Path) -> bool {
     orbiters_core::reconstruction::read_report(dir).is_some_and(|r| r.made_on.is_some())
 }
 
+/// Its first picture came from another of the person's computers, which still makes the view.
+fn first_from_there(dir: &Path) -> bool {
+    use orbiters_core::reconstruction as rec;
+    let told = std::fs::read(rec::first_dir(dir).join(rec::FIRST_FILE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    told.is_some_and(|v| v["remote_job"].is_string())
+}
+
 impl Controller {
     /// Sends a session's splats to the Unity editor that runs Mixer (the most recently loaded one when several do).
     pub fn send_to_mixer(&self, dir: PathBuf, title: String) -> anyhow::Result<()> {
@@ -155,6 +162,13 @@ impl Controller {
         self.settings().reconstruct_while_playing == WhilePlaying::AfterVrchat && runs_here && !self.headset_on_break()
     }
 
+    /// Whether a run of `dir` belongs on the integrated GPU now: beside VRChat when the settings say so. For another computer's (batch 1236)
+    /// VR without VRChat counts too, as for all it does here ([`Self::playing`]); the person's own runs go by what the setting says, VRChat.
+    fn on_integrated(&self, dir: &Path) -> bool {
+        let vrchat = self.snapshot.locked().vrchat.runs_here();
+        self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && (vrchat || self.borrowed(dir) && self.in_vr())
+    }
+
     /// The person's own VRChat runs on this Mac, through the engine (elsewhere its process is seen).
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn own_game(&self) -> bool {
@@ -194,7 +208,7 @@ impl Controller {
             return;
         }
         let Some((integrated, dir)) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| (r.integrated, r.dir.clone())) else { return };
-        let playing_there = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
+        let playing_there = self.on_integrated(&dir);
         let after_vr = self.snapshot.locked().chosen_when(&dir) == Some(crate::state::MakeWhen::AfterVr);
         let says = if after_vr && self.in_vr() {
             Some(tr("This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute."))
@@ -311,14 +325,16 @@ impl Controller {
     /// paused, and those whose upload files were being prepared are prepared. Walks the library: off the interface thread.
     pub(crate) fn go_on_with_paused(self: &Shared) {
         let root = self.settings().sessions_dir;
+        let sync = self.settings().devices.sync;
         let mut paused: Vec<(std::time::SystemTime, PathBuf, orbiters_reconstruct::checkpoint::Header)> = Vec::new();
         for session in list_sessions(&root) {
             if crate::upload_prep::has_partial(&session.dir) {
                 crate::upload_prep::queue(session.dir.clone());
             }
             // A first picture whose run left nothing to go on from (the app itself stopped while it ran): no picture to
-            // sharpen. One with a checkpoint goes on below and keeps it.
-            if !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
+            // sharpen. One with a checkpoint goes on below and keeps it. One another computer sent is the link's, which goes on with it or
+            // puts it away itself.
+            if !(sync && first_from_there(&session.dir)) && !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
                 orbiters_reconstruct::checkpoint::discard_first(&session.dir);
             }
             // (More training goes on the next time nobody is here.)
@@ -379,7 +395,7 @@ impl Controller {
         if self.is_capturing() {
             anyhow::bail!("{}", tr("Finish the capture first: reconstruction takes the whole GPU."));
         }
-        let integrated = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
+        let integrated = self.on_integrated(&dir);
         let mut guard = self.reconstruction.locked();
         if guard.is_some() {
             anyhow::bail!("{}", tr("A reconstruction is already running."));
@@ -764,7 +780,7 @@ impl Controller {
         let there = self.made_there_waits();
         let here = {
             let s = self.snapshot.locked();
-            s.vrchat.runs_here() && !s.steamvr.running
+            s.game_here() && !s.steamvr.running
         };
         move |dir| if made_there(dir) { there } else { here }
     }
@@ -774,10 +790,10 @@ impl Controller {
         self.made_there_waits() && made_there(dir)
     }
 
-    /// The person is in VR or in a game here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
+    /// The person plays here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
     /// another computer. A minute without the headset is a break here too.
     fn made_there_waits(&self) -> bool {
-        self.in_vr() || self.game_here() && !self.headset_on_break()
+        self.playing() && !self.headset_on_break()
     }
 
     /// Whether what was made on another computer has to stop now (true) or may go on (false): once, when that changes.

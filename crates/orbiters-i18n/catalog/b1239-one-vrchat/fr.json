@@ -1,8 +1,18 @@
 {
+  "Signed in on another of your computers": "Connecté sur un autre de tes ordinateurs",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Cet ordinateur-là n’a pas encore pu utiliser ta connexion VRChat. Il va réessayer.",
+  "This can only be done on the computer that is signed in to VRChat.": "Cela ne peut se faire que sur l’ordinateur connecté à VRChat.",
+  "This computer can use VRChat through that one. Your sign-in stays there.": "Cet ordinateur peut utiliser VRChat via l’autre. Ta connexion reste là-bas.",
   "This computer couldn’t use that VRChat sign-in yet. It will try again.": "Cet ordinateur n’a pas encore pu utiliser cette connexion VRChat. Il va réessayer.",
+  "This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.": "Cet ordinateur utilise VRChat via l’autre. Ta connexion reste là-bas. Pour te connecter sur cet ordinateur, utilise le formulaire ci-dessous.",
+  "Through {device}": "Via {device}",
+  "Update N4N0 on the computer that is signed in to VRChat.": "Mets N4N0 à jour sur l’ordinateur connecté à VRChat.",
+  "Update N4N0 on {device} to use VRChat through it.": "Mets N4N0 à jour sur {device} pour utiliser VRChat via cet ordinateur.",
+  "Use VRChat through {device}": "Utiliser VRChat via {device}",
   "VRChat asked for a code here. Sign in to VRChat on this computer.": "VRChat a demandé un code ici. Connecte-toi à VRChat sur cet ordinateur.",
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "VRChat a demandé un code sur cet ordinateur-là. Connecte-toi à VRChat là-bas.",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat n’a pas accepté ici la connexion de cet ordinateur. Connecte-toi à VRChat sur celui-ci.",
-  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat n’a pas accepté ta connexion sur cet ordinateur-là. Connecte-toi à VRChat là-bas."
+  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat n’a pas accepté ta connexion sur cet ordinateur-là. Connecte-toi à VRChat là-bas.",
+  "{device} can't be reached right now.": "{device} est injoignable pour le moment.",
+  "{username}, through {device}": "{username}, via {device}"
 }

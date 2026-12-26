@@ -1,8 +1,18 @@
 {
+  "Signed in on another of your computers": "다른 내 컴퓨터에서 로그인됨",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "그 컴퓨터가 아직 내 VRChat 로그인을 사용하지 못했어요. 다시 시도할게요.",
+  "This can only be done on the computer that is signed in to VRChat.": "VRChat에 로그인된 컴퓨터에서만 할 수 있어요.",
+  "This computer can use VRChat through that one. Your sign-in stays there.": "이 컴퓨터는 다른 컴퓨터를 통해 VRChat을 사용할 수 있어요. 로그인은 그 컴퓨터에 남아요.",
   "This computer couldn’t use that VRChat sign-in yet. It will try again.": "이 컴퓨터가 아직 그 VRChat 로그인을 사용하지 못했어요. 다시 시도할게요.",
+  "This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.": "이 컴퓨터는 다른 컴퓨터를 통해 VRChat을 사용하고 있어요. 로그인은 그 컴퓨터에 남아요. 이 컴퓨터에서 로그인하려면 아래 양식을 사용하세요.",
+  "Through {device}": "{device} 경유",
+  "Update N4N0 on the computer that is signed in to VRChat.": "VRChat에 로그인된 컴퓨터의 N4N0를 업데이트하세요.",
+  "Update N4N0 on {device} to use VRChat through it.": "{device}을(를) 통해 VRChat을 사용하려면 {device}의 N4N0를 업데이트하세요.",
+  "Use VRChat through {device}": "{device}을(를) 통해 VRChat 사용",
   "VRChat asked for a code here. Sign in to VRChat on this computer.": "여기서 VRChat이 코드를 요청했어요. 이 컴퓨터에서 VRChat에 로그인하세요.",
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "그 컴퓨터에서 VRChat이 코드를 요청했어요. 그 컴퓨터에서 VRChat에 로그인하세요.",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat이 여기서 다른 컴퓨터의 로그인을 받아들이지 않았어요. 이 컴퓨터에서 VRChat에 로그인하세요.",
-  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat이 그 컴퓨터에서 내 로그인을 받아들이지 않았어요. 그 컴퓨터에서 VRChat에 로그인하세요."
+  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat이 그 컴퓨터에서 내 로그인을 받아들이지 않았어요. 그 컴퓨터에서 VRChat에 로그인하세요.",
+  "{device} can't be reached right now.": "지금은 {device}에 연결할 수 없어요.",
+  "{username}, through {device}": "{username}, {device} 경유"
 }

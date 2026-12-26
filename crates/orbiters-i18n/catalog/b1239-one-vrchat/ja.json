@@ -1,8 +1,18 @@
 {
+  "Signed in on another of your computers": "別のパソコンでサインイン済み",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "そのパソコンでは、あなたの VRChat サインインをまだ使えませんでした。自動でもう一度試します。",
+  "This can only be done on the computer that is signed in to VRChat.": "これは VRChat にサインインしているパソコンでのみ行えます。",
+  "This computer can use VRChat through that one. Your sign-in stays there.": "このパソコンは、もう一方のパソコン経由で VRChat を使えます。サインインはそちらに残ります。",
   "This computer couldn’t use that VRChat sign-in yet. It will try again.": "このパソコンでは、その VRChat サインインをまだ使えませんでした。自動でもう一度試します。",
+  "This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.": "このパソコンは、もう一方のパソコン経由で VRChat を使っています。サインインはそちらに残ります。このパソコンでサインインするには、下のフォームを使ってください。",
+  "Through {device}": "{device} 経由",
+  "Update N4N0 on the computer that is signed in to VRChat.": "VRChat にサインインしているパソコンの N4N0 を更新してください。",
+  "Update N4N0 on {device} to use VRChat through it.": "{device} 経由で VRChat を使うには、{device} の N4N0 を更新してください。",
+  "Use VRChat through {device}": "{device} 経由で VRChat を使う",
   "VRChat asked for a code here. Sign in to VRChat on this computer.": "ここで VRChat からコードを求められました。このパソコンで VRChat にサインインしてください。",
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "そのパソコンで VRChat からコードを求められました。そちらで VRChat にサインインしてください。",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "もう一方のパソコンのサインインは、ここでは VRChat に受け付けられませんでした。このパソコンで VRChat にサインインしてください。",
-  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "あなたのサインインは、そのパソコンでは VRChat に受け付けられませんでした。そちらで VRChat にサインインしてください。"
+  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "あなたのサインインは、そのパソコンでは VRChat に受け付けられませんでした。そちらで VRChat にサインインしてください。",
+  "{device} can't be reached right now.": "いまは {device} に接続できません。",
+  "{username}, through {device}": "{username}（{device} 経由）"
 }

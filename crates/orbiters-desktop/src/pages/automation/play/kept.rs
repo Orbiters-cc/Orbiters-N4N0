@@ -1,0 +1,67 @@
+//! The playground as it is kept with the account ([`crate::automations_view::Status::board`]): where each flow lies, what is drawn and
+//! not in a flow yet, the view and whether the palette is folded. A stack this version cannot read is written back as it was.
+
+use super::doc::Drawn;
+use super::{Play, View};
+use crate::automations_view::Own;
+use egui::vec2;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Board {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<[f32; 3]>,
+    #[serde(default)]
+    folded: bool,
+    /// The list was used last.
+    #[serde(default)]
+    list: bool,
+    #[serde(default)]
+    stacks: Vec<Value>,
+}
+
+/// One stack. `of`: the flow it is; `drawn`: what is drawn, where that is not the flow as it is kept.
+#[derive(Serialize, Deserialize)]
+struct Lies {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<Own>,
+    at: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawn: Option<Drawn>,
+}
+
+impl Play {
+    /// Lays down what `board` holds; the flows themselves come from the account's.
+    pub(super) fn read(&mut self, board: &str) {
+        let Ok(all) = serde_json::from_str::<Board>(board) else { return };
+        let fine = |v: &[f32]| v.iter().all(|x| x.is_finite() && x.abs() < 1e6);
+        self.view = all.view.filter(|v| fine(v)).map(|[x, y, zoom]| View { at: vec2(x, y), zoom: zoom.clamp(super::ZOOMS[0], super::ZOOMS[1]) });
+        (self.folded, self.list) = (all.folded, all.list);
+        for stack in all.stacks {
+            match serde_json::from_value::<Lies>(stack.clone()) {
+                Ok(lies) if fine(&lies.at) => {
+                    if let Some(own) = lies.of {
+                        self.places.insert(own, lies.at);
+                    }
+                    if let Some(drawn) = lies.drawn {
+                        let key = self.doc.add(lies.of, lies.at, drawn);
+                        if let Some(own) = lies.of {
+                            self.owns.insert(key, own);
+                        }
+                    }
+                }
+                _ => self.strange.push(stack),
+            }
+        }
+        self.board = self.written();
+    }
+
+    pub(super) fn written(&self) -> String {
+        let mut stacks: Vec<Value> = self.strange.clone();
+        let here = self.doc.stacks.iter().map(|s| Lies { of: s.of, at: s.at, drawn: (!self.drawn_as_kept(s)).then(|| s.drawn()) });
+        stacks.extend(here.filter_map(|l| serde_json::to_value(l).ok()));
+        let board = Board { view: self.view.map(|v| [v.at.x, v.at.y, v.zoom]), folded: self.folded, list: self.list, stacks };
+        serde_json::to_string(&board).unwrap_or_default()
+    }
+}

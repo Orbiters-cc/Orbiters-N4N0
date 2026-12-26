@@ -3,7 +3,7 @@ use super::here::here;
 use super::there::{room, there};
 use super::*;
 use crate::automations::{Condition, Person};
-use crate::flows::{Check, Clock, Flow, Goes, More, Sound, Start, Step, Turn, Who};
+use crate::flows::{walk, Check, Clock, Flow, Goes, More, Sound, Start, Step, Turn, Who};
 use crate::watches::When;
 use orbiters_core::launcher::{InstanceAccess, Status};
 use serde_json::json;
@@ -333,9 +333,7 @@ fn what_does_not_fit_is_named_and_nothing_is_moved_in_part() {
     let quiet = || block("af_get_condition", json!({ "NAME": "quiet" }), &[]);
     let when = |then: Value| block("af_if", json!({}), &[("IF0", quiet()), ("DO0", then)]);
     for does in [
-        row(&[tell("a"), when(tell("b"))]),
-        block("af_cooldown", json!({}), &[("SECS", number(5.0)), ("DO", when(tell("b")))]),
-        block("af_wait_for", json!({}), &[("SECS", number(5.0)), ("DO", when(tell("b")))]),
+        row(&[when(block("af_wait_for", json!({}), &[("SECS", number(5.0)), ("DO", tell("b"))])), tell("a")]),
         block("af_wait_for", json!({}), &[("SECS", number(0.5)), ("DO", tell("b"))]),
         block("af_set_condition", json!({ "NAME": "gone", "VALUE": "TRUE" }), &[]),
         block("af_set_status", json!({ "STATUS": "busy", "TEXT": "x".repeat(33) }), &[]),
@@ -347,13 +345,49 @@ fn what_does_not_fit_is_named_and_nothing_is_moved_in_part() {
         block("af_osc_set_bool", json!({ "PARAM": "/chatbox/typing", "PICK": "" }), &[("VALUE", block("af_bool", json!({ "BOOL": "TRUE" }), &[]))]),
         tell("a {friend} of mine"),
         tell(&"x".repeat(121)),
-        row(&vec![tell("a"); 9]),
+        row(&[block("af_if_else", json!({}), &[("IF0", quiet()), ("DO0", row(&vec![tell("a"); 30])), ("ELSE", row(&vec![tell("b"); 30]))]), tell("c")]),
         block("af_if", json!({}), &[("DO0", tell("a"))]),
     ] {
         assert_eq!(no(manual(does.clone())).len(), 1, "{does}");
     }
     assert_eq!(no(tell("loose")), ["Nothing starts it"]);
     assert_eq!(no(block("af_trigger_manual", json!({}), &[])), ["It does nothing yet"]);
+}
+
+/// An "if" may stand anywhere there, and does here: it comes over among the steps, its "else" with it, and goes back.
+#[test]
+fn an_if_among_the_steps_goes_both_ways() {
+    let quiet = || block("af_get_condition", json!({ "NAME": "quiet" }), &[]);
+    let when = |then: Value| block("af_if", json!({}), &[("IF0", quiet()), ("DO0", then)]);
+    let or = |then: Value, other: Value| block("af_if_else", json!({}), &[("IF0", quiet()), ("DO0", then), ("ELSE", other)]);
+    let says = |t: &str| Step::Tell { text: t.into() };
+    let on = || vec![Check::More(More::Switch { name: "quiet".into(), on: true })];
+    let only = |steps: Vec<Step>, otherwise: Vec<Step>| Step::If { only_if: on(), steps, otherwise };
+    for (does, steps) in [
+        (row(&[tell("a"), when(tell("b")), tell("c")]), vec![says("a"), only(vec![says("b")], vec![]), says("c")]),
+        (row(&[or(tell("a"), tell("b")), tell("c")]), vec![only(vec![says("a")], vec![says("b")]), says("c")]),
+        (block("af_wait_for", json!({}), &[("SECS", number(5.0)), ("DO", when(tell("b")))]), vec![Step::Wait { seconds: 5 }, only(vec![says("b")], vec![])]),
+    ] {
+        let f = one(block("af_trigger_manual", json!({}), &[("DO", does)]));
+        assert_eq!((&f.steps, f.only_if.len(), f.needs()), (&steps, 0, 6));
+        let book = Book::read(None);
+        let book = Book::read(Some(&book.with(&there(&f, &book, &[], &[], 0).unwrap().raw, &[("quiet".into(), true)]).unwrap()));
+        assert_eq!(here(&book.flows[0], &book, &name).unwrap().flows[0].steps, steps);
+    }
+    // One with "else" inside another keeps it for itself.
+    let f = one(block("af_trigger_manual", json!({}), &[("DO", when(or(tell("a"), tell("b"))))]));
+    assert_eq!((f.only_if, f.otherwise.len(), f.steps), (on(), 0, vec![only(vec![says("a")], vec![says("b")])]));
+}
+
+/// VRCNext has no repeat: a flow with one stays, and it is said why, once.
+#[test]
+fn a_repeat_does_not_go_there() {
+    let again = |steps| Step::Loop { how: walk::How::Times { times: 2 }, steps };
+    let f = Flow::new(Start::Press, vec![again(vec![again(vec![Step::Tell { text: "a".into() }])]), again(vec![Step::Tell { text: "a".into() }])]);
+    assert_eq!(there(&f, &Book::read(None), &[], &[], 0).unwrap_err(), ["A repeat: VRCNext has no block for it"]);
+    let waits = Step::If { only_if: vec![Check::Clock(Clock::Playing)], steps: vec![Step::Wait { seconds: 5 }, Step::Tell { text: "a".into() }], otherwise: vec![] };
+    let f = Flow::new(Start::Press, vec![waits, Step::Tell { text: "b".into() }]);
+    assert_eq!(there(&f, &Book::read(None), &[], &[], 0).unwrap_err(), ["An “only if” that waits, with more after it"]);
 }
 
 /// The rich ones of ours that fit, each with nothing VRCNext does not do.

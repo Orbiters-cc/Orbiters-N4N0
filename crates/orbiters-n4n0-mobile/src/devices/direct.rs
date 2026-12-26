@@ -107,10 +107,10 @@ pub fn path_words(p: Option<&PeerPath>, record: Option<&[IpAddr]>, mine: &[Ipv4A
         Some(PeerPath::Direct { lan: false, .. }) => return ("Connected, over the internet", true),
         _ => {}
     }
-    // The same network, as homes number them: the first three numbers of the address are the same.
+    // The same network, as homes number them: the first three numbers of the address are the same. A test run's own machine too.
     let near = |theirs: &[IpAddr]| {
         theirs.iter().any(|t| match t {
-            IpAddr::V4(t) => mine.iter().any(|m| m.octets()[..3] == t.octets()[..3]),
+            IpAddr::V4(t) => t.is_loopback() || mine.iter().any(|m| m.octets()[..3] == t.octets()[..3]),
             IpAddr::V6(_) => false,
         })
     };

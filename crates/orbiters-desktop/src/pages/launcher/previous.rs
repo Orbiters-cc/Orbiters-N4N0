@@ -667,8 +667,8 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
             });
         }
     }
-    if let Some(Starred { world, group, on }) = starred {
-        cx.ctl.world_favorite(&world, group.as_deref(), on);
+    if let Some(Starred { account, world, group, on }) = starred {
+        cx.ctl.world_favorite(&account, &world, group.as_deref(), on);
     }
     if let Some((visit, new)) = pressed {
         if new {
@@ -815,8 +815,9 @@ impl<'a> Favorites<'a> {
     }
 }
 
-/// A star pressed: its world put in `group` (`on`), or taken out.
+/// A star pressed, as shown for `account`: its world put in `group` (`on`), or taken out.
 pub(crate) struct Starred {
+    pub(crate) account: String,
     pub(crate) world: String,
     pub(crate) group: Option<String>,
     pub(crate) on: bool,
@@ -860,12 +861,13 @@ pub(crate) fn star(ui: &mut Ui, favorites: &Favorites, at: Pos2, world: &str) ->
     }
     let pressed = widgets::activated(&resp);
     let status = favorites.status;
+    let account = || status.user.clone().unwrap_or_default();
     match now {
         Star::On { name, .. } => {
             let words = orbiters_i18n::tr!("Remove from {list}", list = name);
             let items = [popup::Item::new(&words).icon(icons::X)];
             popup::list_from(&ctx, list, r, pressed, &items, None, popup::list_width(ui, &items).max(200.0))
-                .map(|_| Starred { world: world.to_string(), group: None, on: false })
+                .map(|_| Starred { account: account(), world: world.to_string(), group: None, on: false })
         }
         _ => {
             let held: Vec<(String, String)> = status
@@ -883,10 +885,10 @@ pub(crate) fn star(ui: &mut Ui, favorites: &Favorites, at: Pos2, world: &str) ->
             }
             // VRChat named none (an account it shows no world list for): the press says so.
             if items.is_empty() {
-                return pressed.then(|| Starred { world: world.to_string(), group: None, on: true });
+                return pressed.then(|| Starred { account: account(), world: world.to_string(), group: None, on: true });
             }
             popup::list_from(&ctx, list, r, pressed, &items, None, popup::list_width(ui, &items).max(200.0))
-                .map(|i| Starred { world: world.to_string(), group: status.groups.get(i).map(|(t, _)| t.clone()), on: true })
+                .map(|i| Starred { account: account(), world: world.to_string(), group: status.groups.get(i).map(|(t, _)| t.clone()), on: true })
         }
     }
 }

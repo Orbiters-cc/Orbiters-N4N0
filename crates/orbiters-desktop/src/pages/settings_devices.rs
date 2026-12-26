@@ -16,6 +16,8 @@ pub struct DevicesUi {
     pub(super) confirm_remove: Option<String>,
     confirm_leave: bool,
     confirm_forget: bool,
+    /// Everything done for the other computers is on show, not only the newest.
+    pub(super) all_deeds: bool,
 }
 
 pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
@@ -285,6 +287,7 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
         widgets::separator(ui);
         device_row(ui, status, device, ui_state, send);
     }
+    deeds(ui, status, ui_state);
     // Leaving, from this device.
     widgets::separator(ui);
     widgets::field(ui, tr("Leave"), Some(tr("This device leaves your devices: it forgets the keys, and the others make new ones. It keeps what it already had.")), 260.0, |ui| {
@@ -330,21 +333,32 @@ fn history_line(ctx: &egui::Context, state: orbiters_records::HistoryState) -> S
     .to_string()
 }
 
-/// What another device did at VRChat through this one.
+/// The newest lines on show before "Show all".
+const DEEDS_SHOWN: usize = 3;
+
+/// What this computer did at VRChat for the others: the newest few, or all that is kept.
+fn deeds(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi) {
+    if status.vrchat_deeds.is_empty() {
+        return;
+    }
+    widgets::separator(ui);
+    let count = status.vrchat_deeds.len();
+    widgets::field(ui, tr("Done on VRChat for your other computers"), Some(tr("What was pressed there and sent from here, newest first. A computer you remove stays in this list.")), 160.0, |ui| {
+        let label = if ui_state.all_deeds { tr("Show fewer").to_string() } else { orbiters_i18n::tr!("Show all {count}", count = count) };
+        if count > DEEDS_SHOWN && Button::new(&label).variant(Variant::Ghost).size(Size::Sm).id_salt("vrchat-deeds-all").show(ui).clicked() {
+            ui_state.all_deeds = !ui_state.all_deeds;
+        }
+    });
+    for deed in status.vrchat_deeds.iter().take(if ui_state.all_deeds { count } else { DEEDS_SHOWN }) {
+        note(ui, &deed_line(ui.ctx(), deed), theme::fg_3());
+    }
+}
+
 fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String {
-    let what = match deed.family.as_str() {
-        "users" => tr("Changed your VRChat profile or status through this computer"),
-        "avatars" => tr("Changed your avatar through this computer"),
-        "favorites" => tr("Changed your VRChat favorites through this computer"),
-        "instances" => tr("Created an instance through this computer"),
-        "invites" => tr("Sent an invite, a request or a boop through this computer"),
-        "notifications" => tr("Hid a VRChat notification through this computer"),
-        "group-writes" => tr("Changed something in a VRChat group through this computer"),
-        _ => tr("Changed something on VRChat through this computer"),
-    };
     let now = orbiters_core::diagnostics::now_ms() / 1000;
     let when = if orbiters_ui::format::relative_time_changes_in(deed.at, now).is_some() { super::ago(ctx, deed.at, now) } else { super::local_time_unix(deed.at) };
-    if deed.sure { format!("{what} · {when}") } else { format!("{what} · {when} · {}", tr("VRChat’s answer was lost")) }
+    let line = format!("{} · {} · {when}", deed.what(), deed.device);
+    if deed.sure { line } else { format!("{line} · {}", tr("VRChat’s answer was lost")) }
 }
 
 /// A VRChat sign-in that was not taken, on either computer's row.
@@ -382,11 +396,6 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
     let desc = if device.vrchat_refused { format!("{desc}
 {}", tr("Your VRChat is not shared with it")) } else { desc };
     let mut desc = desc;
-    // What was pressed there and done here (batch 1239): never without this computer's person seeing it.
-    for deed in &device.vrchat_deeds {
-        desc.push('\n');
-        desc.push_str(&deed_line(ui.ctx(), deed));
-    }
     if let Some(not) = device.hand_over {
         desc.push('\n');
         desc.push_str(hand_over_line(not));

@@ -579,7 +579,7 @@ impl ChatBar {
             text_right = at.x - 15.0;
             let favorites = crate::pages::launcher::previous::Favorites::of(snap);
             if let Some(starred) = crate::pages::launcher::previous::star(ui, &favorites, at, world) {
-                ctl.world_favorite(&starred.world, starred.group.as_deref(), starred.on);
+                ctl.world_favorite(&starred.account, &starred.world, starred.group.as_deref(), starred.on);
                 self.favorite_pressed = snap.world_favorites.said.as_ref().map_or(Some(0), |s| Some(s.id));
             }
         }

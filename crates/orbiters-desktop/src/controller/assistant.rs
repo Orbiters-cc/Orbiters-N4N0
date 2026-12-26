@@ -229,7 +229,7 @@ impl Controller {
         };
         let place = Place { world_id: made.world.clone(), world_name: name.into(), world_picture: String::new(), instance_id: made.id.clone(), access: made.access, region: made.region.clone() };
         let mode = if vr { LaunchMode::Vr } else { LaunchMode::Desktop };
-        self.launcher_action(Home::As { account: me.to_string(), action: Box::new(Home::Play { mode, destination: Some(place) }) });
+        self.launcher_action(Home::As { account: me.to_string(), action: Box::new(Home::Play { mode, destination: Some(place) }) }, true);
         Ok(json!({ "done": true, "instance": "new Friends+" }))
     }
 
@@ -350,7 +350,7 @@ impl Controller {
                 let (world_id, instance_id) = location.split_once(':').ok_or("Not a VRChat location.")?; // i18n: not shown
                 let (access, region) = orbiters_core::launcher_feed::access(instance_id);
                 let place = Place { world_id: world_id.into(), world_name: String::new(), world_picture: String::new(), instance_id: instance_id.into(), access, region };
-                self.launcher_action(self.rejoin(target, place, self.launch_mode())?);
+                self.launcher_action(self.rejoin(target, place, self.launch_mode())?, true);
                 done()
             }
             // Home's Where: the places VRChat can start at, as its cards offer them (REQUEST20 2).
@@ -375,14 +375,14 @@ impl Controller {
                 let mode = if *vr { LaunchMode::Vr } else { LaunchMode::Desktop };
                 let go = item.and_then(|i| i.get("go")).and_then(Value::as_str).unwrap_or("home");
                 match (index, go) {
-                    (None, _) | (Some(_), "home") => self.launcher_action(Home::Play { mode, destination: None }),
-                    (Some(_), "invite") => self.launcher_action(self.as_asked(target, Home::AcceptInvite { invite: reference()?, mode })?),
+                    (None, _) | (Some(_), "home") => self.launcher_action(Home::Play { mode, destination: None }, true),
+                    (Some(_), "invite") => self.launcher_action(self.as_asked(target, Home::AcceptInvite { invite: reference()?, mode })?, true),
                     (Some(_), "instance") => {
                         let location = reference()?;
                         let (world_id, instance_id) = location.split_once(':').ok_or("Not a VRChat location.")?; // i18n: not shown
                         let (access, region) = orbiters_core::launcher_feed::access(instance_id);
                         let place = Place { world_id: world_id.into(), world_name: String::new(), world_picture: String::new(), instance_id: instance_id.into(), access, region };
-                        self.launcher_action(self.rejoin(target, place, mode)?);
+                        self.launcher_action(self.rejoin(target, place, mode)?, true);
                     }
                     (Some(_), "new") => {
                         let name = item.and_then(|i| i.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -457,15 +457,15 @@ impl Controller {
             }
             // Home's Boop (back), Request invite, profile.
             Intent::Boop { .. } => {
-                self.launcher_action(self.as_asked(target, Home::Boop { to: friend()?, emoji: None })?);
+                self.launcher_action(self.as_asked(target, Home::Boop { to: friend()?, emoji: None })?, true);
                 done()
             }
             Intent::RequestInvite { .. } => {
-                self.launcher_action(self.as_asked(target, Home::RequestInvite { to: friend()? })?);
+                self.launcher_action(self.as_asked(target, Home::RequestInvite { to: friend()? })?, true);
                 done()
             }
             Intent::FriendProfile { .. } => {
-                self.launcher_action(self.as_asked(target, Home::OpenProfile { id: friend()? })?);
+                self.launcher_action(self.as_asked(target, Home::OpenProfile { id: friend()? })?, true);
                 show_page("page:Home")?;
                 done()
             }
@@ -482,20 +482,20 @@ impl Controller {
             }
             Intent::AcceptInvite { .. } => {
                 let invite = reference()?;
-                self.launcher_action(self.as_asked(target, Home::AcceptInvite { invite, mode: self.launch_mode() })?);
+                self.launcher_action(self.as_asked(target, Home::AcceptInvite { invite, mode: self.launch_mode() })?, true);
                 done()
             }
             // Home's own profile card (REQUEST15 7b).
             Intent::SetStatus { status } => {
-                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::Status(status.launcher())))?);
+                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::Status(status.launcher())))?, true);
                 done()
             }
             Intent::SetStatusText { text } => {
-                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::StatusText(text.chars().take(orbiters_core::launcher::STATUS_TEXT_MAX).collect())))?);
+                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::StatusText(text.chars().take(orbiters_core::launcher::STATUS_TEXT_MAX).collect())))?, true);
                 done()
             }
             Intent::SetBio { text } => {
-                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::Bio(text.chars().take(orbiters_core::launcher::BIO_MAX).collect())))?);
+                self.launcher_action(self.as_asked(target, Home::EditProfile(ProfileEdit::Bio(text.chars().take(orbiters_core::launcher::BIO_MAX).collect())))?, true);
                 done()
             }
             Intent::MyStatus => {

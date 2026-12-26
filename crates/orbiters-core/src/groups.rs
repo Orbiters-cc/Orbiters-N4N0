@@ -1122,6 +1122,23 @@ pub fn can(action: Action, actor: Result<Actor, Missing>, catalogue: &Catalogue)
     }
 }
 
+/// Whether `action` gives power to people nobody chose: a role with a right that manages or moderates ([`MANAGING`]) that members
+/// take themselves or that everyone who joins gets, or a role's two-factor requirement taken away. [`can`] lets the account
+/// do that; through another of the member's computers it is not done (batch 1239, B). A role that is not among `roles`, or whose
+/// rights are not known, counts as one that manages.
+pub fn widens(action: &Action, roles: Option<&[Role]>) -> bool {
+    let manages = |rights: &[String]| rights.iter().any(|r| MANAGING.contains(&r.as_str()));
+    match action {
+        Action::CreateRole { draft } => (draft.self_assignable || draft.added_on_join) && manages(&draft.permissions),
+        Action::EditRole { role, change } => {
+            let role = roles.and_then(|l| l.iter().find(|r| r.id == *role));
+            change.requires_two_factor == Some(false) && role.is_none_or(|r| r.requires_two_factor)
+                || (change.self_assignable == Some(true) || change.added_on_join == Some(true)) && role.is_none_or(|r| !r.known || r.management || manages(&r.permissions))
+        }
+        _ => false,
+    }
+}
+
 /// Whether the signed-in account may upload to its own inventory: by its own tags, all of them read.
 pub fn can_upload(signed_in: &str, group: &str, tags: Option<&[String]>) -> Authority {
     match tags {

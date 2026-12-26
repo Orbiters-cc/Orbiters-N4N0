@@ -14,8 +14,10 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path.
+/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path: nothing was done with it.
 pub(crate) const NOT_DIRECT: &[u8] = b"not direct";
+/// The same once it was handled and only its reply has no direct path left: the caller must not take it for one that never came.
+const REPLY_NOT_DIRECT: &[u8] = b"handled, its reply not direct";
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type RequestHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<Result<Bytes, String>> + Send + Sync>;
@@ -196,9 +198,9 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     }
     // The direct path it came on is still the one its reply takes; gone meanwhile, nothing personal is written.
     if direct.is_some() {
-        match blobs::direct_path(&conn) {
+        match blobs::direct_path(&conn).filter(|_| !inner.no_way_back.load(Ordering::SeqCst)) {
             Some(path) if send.set_affinity(StreamAffinity::Sticky(path)).is_ok() => {}
-            _ => return reply(&inner, send, Status::Failed, NOT_DIRECT).await,
+            _ => return reply(&inner, send, Status::Failed, REPLY_NOT_DIRECT).await,
         }
     }
     // The guard of its kind, at the moment the reply is written.

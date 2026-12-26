@@ -321,7 +321,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000002".into(), NOW - 12 * 60);
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000005".into(), NOW - 48 * 60);
         if name.starts_with("launcher-through") {
-            snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts: true });
+            snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts: crate::controller::vrchat_login::Acts::Does });
         }
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }

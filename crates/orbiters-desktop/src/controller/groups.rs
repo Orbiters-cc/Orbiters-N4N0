@@ -1835,6 +1835,7 @@ impl Controller {
         let (sealed, write) = (&intent.sealed, &intent.sealed.write);
         let refused: std::cell::Cell<Option<Failure>> = Default::default();
         let leave: Leave = Box::new(|| self.groups_leave(scope, me, intent, last).map_err(|f| refused.set(Some(f))).ok());
+        let through = c.goes_through();
         let sent = match write {
             Write::MemberRole { group, user, role, add, .. } => c.set_member_role(group, user, role, *add, leave).map(|role_ids| Done::MemberRoles { user: user.clone(), role_ids }),
             Write::CreateRole { group, draft } => c.create_role(group, draft, leave).map(Done::Role),
@@ -1854,7 +1855,8 @@ impl Controller {
                 if g::whole_list(&roles, others, |id| intent.before.contains(&known_id(id))) { Ok(Done::Roles(roles)) } else { Err(GroupFailure::Unknown) }
             }),
             Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(|post| {
-                if draft.group_photo && draft.auto_invite {
+                // (Nobody presses what it sends: it does not go through another computer.)
+                if draft.group_photo && draft.auto_invite && !through {
                     self.social_notice_start_auto_invite(group.clone(), sealed.group_name.clone(), me.to_string());
                 }
                 Done::Post(post)

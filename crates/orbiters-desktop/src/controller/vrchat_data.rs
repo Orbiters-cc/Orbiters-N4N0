@@ -879,6 +879,9 @@ impl Controller {
                     if !fresh.can_join { return Err(WorldError::NotJoinable); }
                     if scope != Scope::of(&self.view()) { return Err(WorldError::AccountChanged); }
                     let mac = self.launcher_machine_now();
+                    // Why the invite to oneself failed that this press asked for on the way: it is not asked for again (its outcome
+                    // may be unknown, and a second one arrives beside the first).
+                    let mut failed = None;
                     let detour = if direct && mac.by_hand() {
                         // A Mac has no link pipe, and its VRChat is not a process of that name: what Home sees of it says whether it
                         // runs. In the game the invite to oneself goes, never a second start (docs/launch-rules.md, rule 2); with
@@ -940,7 +943,7 @@ impl Controller {
                                 // decision, 2026-12-03); where it cannot be sent, the link (VRChat's page with Join).
                                 let invited = chosen == super::travel::Route::Pipe
                                     && super::travel::invite_in_game(&instance)
-                                    && pressed(|| source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.invite_self(&world, &instance))).is_ok();
+                                    && pressed(|| source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.invite_self(&world, &instance))).map_err(|e| failed = Some(e)).is_ok();
                                 let went = if invited {
                                     Ok(super::travel::Went::Invited(super::travel::Detour::InGame))
                                 } else {
@@ -967,6 +970,9 @@ impl Controller {
                     } else {
                         super::travel::Detour::Asked
                     };
+                    if let Some(e) = failed {
+                        return Err(WorldError::Api(e));
+                    }
                     pressed(|| source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.invite_self(&world, &instance))).map_err(WorldError::Api)?;
                     Ok(if direct { Response::Went(super::travel::Went::Invited(detour)) } else { Response::Invited })
                 }

@@ -721,7 +721,7 @@ impl Controller {
 
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
         let through = client.locked().goes_through();
-        let acts = self.view().vrchat_login.through.as_ref().is_some_and(|t| t.acts);
+        let acts = self.view().vrchat_login.through.as_ref().is_some_and(|t| !t.only_reads());
         let read = if through { read_through(client, &by.user, acts) } else { read_signed_in(client) };
         // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
         // next look starts again.

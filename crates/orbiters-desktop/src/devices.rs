@@ -2,7 +2,7 @@
 //! the member's devices as its own verified log says, the other devices, a pairing in progress on either side, a start over
 //! waiting, and the presses of Settings, My devices. The service's side is `controller/devices.rs`.
 
-use orbiters_i18n::tr;
+use orbiters_i18n::{fill, tr};
 use serde::{Deserialize, Serialize};
 
 /// What the window shows of this app among the member's devices.
@@ -74,6 +74,9 @@ pub struct Status {
     pub vrchat_trouble: Option<String>,
     #[serde(default)]
     pub vrchat_borrowed: bool,
+    /// What this device did at VRChat for the others, the newest first; those removed since too.
+    #[serde(default)]
+    pub vrchat_deeds: Vec<ThroughDeed>,
     /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
     /// new is applied, and nothing is done outside this app, until it answers (B5).
     #[serde(default)]
@@ -222,15 +225,93 @@ pub enum State {
     Cloned,
 }
 
-/// Something one device pressed that this one did at VRChat for it (batch 1239).
+/// Of what kind something done at VRChat for another device was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeedKind {
+    Profile,
+    Avatar,
+    Favourites,
+    Instance,
+    Invite,
+    InviteSelf,
+    RequestInvite,
+    AnswerInvite,
+    Boop,
+    Notification,
+    JoinGroup,
+    LeaveGroup,
+    GroupPicture,
+    RoleGiven,
+    RoleTaken,
+    NewRole,
+    ChangeRole,
+    DeleteRole,
+    NewPost,
+    DeletePost,
+    /// Of a later version.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl DeedKind {
+    /// Whether it changed a group, or left it: said when it happens, not only in the list.
+    pub fn of_a_group(self) -> bool {
+        use DeedKind::*;
+        matches!(self, LeaveGroup | GroupPicture | RoleGiven | RoleTaken | NewRole | ChangeRole | DeleteRole | NewPost | DeletePost)
+    }
+}
+
+/// Something one device pressed that this one did at VRChat for it (batch 1239). Names are empty where they are not known.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThroughDeed {
     /// Unix seconds.
     pub at: u64,
-    /// Of what kind: its family (`orbiters_core::vrchat_api::through::deed::Made`).
-    pub family: String,
+    /// The device's name then.
+    pub device: String,
+    pub kind: DeedKind,
+    #[serde(default)]
+    pub person: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub role: String,
     /// VRChat answered; otherwise it may not have been done.
     pub sure: bool,
+}
+
+impl ThroughDeed {
+    /// What was done, as the person reads it.
+    pub fn what(&self) -> String {
+        use DeedKind::*;
+        let with = |text: &str| fill(text, &[("person", &self.person), ("group", &self.group), ("role", &self.role)]);
+        let (person, group, role) = (!self.person.is_empty(), !self.group.is_empty(), !self.role.is_empty());
+        match self.kind {
+            Profile => tr("Changed your VRChat profile or status through this computer").into(),
+            Avatar => tr("Changed your avatar through this computer").into(),
+            Favourites => tr("Changed your VRChat favorites through this computer").into(),
+            Instance => tr("Created an instance through this computer").into(),
+            Invite if person => with(&tr("Invited {person}")),
+            RequestInvite if person => with(&tr("Asked {person} for an invite")),
+            Boop if person => with(&tr("Booped {person}")),
+            Invite | RequestInvite | Boop | AnswerInvite => tr("Sent an invite, a request or a boop through this computer").into(),
+            InviteSelf => tr("Invited you to an instance").into(),
+            Notification => tr("Hid a VRChat notification through this computer").into(),
+            JoinGroup => tr("Joined a VRChat group").into(),
+            LeaveGroup if group => with(&tr("Left the group {group}")),
+            GroupPicture if group => with(&tr("Changed the pictures of the group {group}")),
+            RoleGiven if person && group && role => with(&tr("Gave {person} the role {role} in {group}")),
+            RoleTaken if person && group && role => with(&tr("Took the role {role} from {person} in {group}")),
+            NewRole if group && role => with(&tr("Created the role {role} in {group}")),
+            ChangeRole if group && role => with(&tr("Changed the role {role} in {group}")),
+            DeleteRole if group && role => with(&tr("Deleted the role {role} in {group}")),
+            NewPost if group => with(&tr("Posted in the group {group}")),
+            DeletePost if group => with(&tr("Deleted a post in the group {group}")),
+            LeaveGroup | GroupPicture | RoleGiven | RoleTaken | NewRole | ChangeRole | DeleteRole | NewPost | DeletePost => tr("Changed something in a VRChat group through this computer").into(),
+            Other => tr("Changed something on VRChat through this computer").into(),
+        }
+    }
 }
 
 /// Another device of the member.
@@ -248,9 +329,6 @@ pub struct Shown {
     /// It uses VRChat through this device now (batch 1239): read here, with this one's sign-in, for its pages.
     #[serde(default)]
     pub vrchat_through: bool,
-    /// What this device did at VRChat for it since N4N0 started, the newest first.
-    #[serde(default)]
-    pub vrchat_deeds: Vec<ThroughDeed>,
     /// It may use nothing of this device's VRChat: the person stopped it here, or removed it once.
     #[serde(default)]
     pub vrchat_refused: bool,

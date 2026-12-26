@@ -21,6 +21,12 @@ pub(crate) struct StoreKey {
     pub genesis: String,
 }
 
+impl StoreKey {
+    pub(crate) fn of(account: &str, me: &orbiters_sync::DeviceId, genesis: Option<[u8; 32]>) -> StoreKey {
+        StoreKey { account: account.to_string(), device: me.to_string(), genesis: genesis.map(|g| orbiters_sync::ids::b64u(&g)).unwrap_or_default() }
+    }
+}
+
 /// The state of one (device key, VRChat account). `gen`: the store's version of the write that set it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "s", rename_all = "snake_case")]

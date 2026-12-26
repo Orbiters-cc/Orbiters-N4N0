@@ -2057,12 +2057,12 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     assert!(matches!(b.ctl.launcher_do(boop()), Some(Notice::Failed { .. })));
     assert!(done(&a_sent).is_empty());
     // The same, pressed.
-    b.ctl.launcher_action(boop());
+    b.ctl.launcher_action(boop(), true);
     until(&mut a, &mut b, "the boop sent by a", |_, _| !done(&a_sent).is_empty());
-    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().devices.iter().any(|d| d.vrchat_deeds.len() == 1));
-    let deed = a.status().devices[0].vrchat_deeds[0].clone();
-    assert_eq!((deed.family.as_str(), deed.sure), ("invites", true));
-    assert!(b.status().devices.iter().all(|d| d.vrchat_deeds.is_empty()));
+    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().vrchat_deeds.len() == 1);
+    let deed = a.status().vrchat_deeds[0].clone();
+    assert_eq!((deed.kind, deed.person.as_str(), deed.sure), (crate::devices::DeedKind::Boop, "Nova", true));
+    assert!(b.status().vrchat_deeds.is_empty());
     never(&mut a, &mut b, Duration::from_secs(1), "sent twice", |_, _| done(&a_sent).len() != 1);
     // With a picture: over the link's own way for files, whole, and no copy of it left on either.
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -2075,7 +2075,7 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     assert_eq!(sent[1].upload.as_ref().map(|(_, bytes)| bytes == &png), Some(true));
     let lent = |d: &Dev| d.ctl.devices_share().unwrap().lent.locked().clone().unwrap();
     assert!(orbiters_link::BlobSource::path_of(&*lent(&b), &hash).is_none(), "lent no longer");
-    assert!(!lent(&a).keeps(&hash), "nor kept there");
+    assert!(lent(&a).none_fetched(), "nor kept there");
     // Removed on a: from that press on nothing is done for it, and what was is gone with it.
     let b_id = b.actor.engine.id().to_string();
     a.press(Action::Remove(b_id));
@@ -2246,16 +2246,26 @@ fn files_marked(dir: &std::path::Path) -> Vec<String> {
     found
 }
 
-/// What the pages of `d` read of [`marked`]: people, avatars, worlds, groups, and their pictures as each page asks for them.
-fn read_everything(d: &Dev) {
+/// What the pages of `d` read of [`marked`]: people, avatars, worlds, groups, and their pictures as each page asks for them. `now`:
+/// asked before each step: nobody turns the devices' actors meanwhile, and the other computer answers only while its list of
+/// devices is new ([`through`]'s `DESK_FRESH`), which a slow run outlasts.
+fn read_everything(d: &Dev, now: &dyn Fn()) {
     use crate::controller::groups::{Request as Groups, LOCAL_LINK};
     use crate::controller::vrchat_data::{Request, Response, Scope};
     use crate::worlds::{profile_pictures::Profiles, Picture};
+    now();
     d.ctl.launcher_tick();
     assert!(matches!(d.ctl.view().launcher.friend(MARKED_FRIEND).unwrap().whereabouts, orbiters_core::launcher::Whereabouts::World(_)), "in a world: where it is seen");
     let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(d.ctl.clone()));
     let scope = || Scope::of(&d.ctl.view());
-    let asked = |r: Request| ctl.vrchat_data(scope(), r).unwrap();
+    let asked = |r: Request| {
+        now();
+        ctl.vrchat_data(scope(), r).unwrap()
+    };
+    let groups = |r: Groups| {
+        now();
+        let _ = d.ctl.groups(LOCAL_LINK, scope(), r);
+    };
     assert!(matches!(asked(Request::Friends), Response::Friends(f) if f.len() == 1));
     for request in [Request::Avatars { ids: vec![MARKED_AVATAR.into()] }, Request::Worlds { ids: vec![MARKED_WORLD.into()] }] {
         let Response::Avatars { pictures, errors, .. } = asked(request) else { panic!("pictures") };
@@ -2264,16 +2274,21 @@ fn read_everything(d: &Dev) {
     assert!(matches!(asked(Request::FeaturedAvatars { page: 0 }), Response::PublicAvatarPage { avatars, .. } if avatars.len() == 1));
     let _ = asked(Request::PublicAvatar { id: MARKED_AVATAR.into() });
     let _ = asked(Request::PersonPicture { user: MARKED_FRIEND.into() });
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Discover);
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Open { group: MARKED_GROUP.into() });
-    let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Explore);
+    groups(Groups::Discover);
+    groups(Groups::Open { group: MARKED_GROUP.into() });
+    groups(Groups::Explore);
     d.ctl.kept_save(true);
     d.ctl.social_observe(&d.ctl.view());
     d.ctl.social_written_for_tests(VRCHAT);
     let of = scope();
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }).is_some());
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) }).is_some());
-    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Wide { scope: of.clone(), url: marked_picture(4) }).is_some());
+    let picture = |of: Picture| {
+        now();
+        assert!(crate::worlds::read_for_tests(&ctl, &of).is_some(), "{of:?}");
+    };
+    picture(Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) });
+    picture(Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) });
+    picture(Picture::Wide { scope: of.clone(), url: marked_picture(4) });
+    now();
     let (tx, rx) = std::sync::mpsc::channel();
     let kept = Profiles::for_scope(&of).load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
     assert!(kept.is_some() || rx.recv_timeout(Duration::from_secs(20)) == Ok(true));
@@ -2301,12 +2316,12 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     b.ctl.kept_at_for_tests(store::root());
     let root = crate::pages::test_root();
     assert_eq!(files_marked(&root), Vec::<String>::new());
-    read_everything(&b);
+    read_everything(&b, &|| a.ctl.devices_share().unwrap().read_ago_for_tests(Duration::ZERO));
     assert_eq!(files_marked(&root), Vec::<String>::new(), "left here by VRChat through another computer");
     // Signed in here, the same is kept, as ever.
     a.ctl.kept_at_for_tests(store::root());
     a.ctl.social.locked().quiet = false;
-    read_everything(&a);
+    read_everything(&a, &|| ());
     let kept = files_marked(&root);
     println!("kept when signed in here: {kept:#?}");
     for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3", "/social/history-"] {

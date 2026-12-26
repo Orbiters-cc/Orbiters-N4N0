@@ -752,7 +752,7 @@ impl Service {
             ToService::SwitchDemoAvatar => ctl.switch_demo_avatar(),
             ToService::WearAvatar { account, avatar } => ctl.wear_avatar(account, avatar),
             ToService::WorldFavoritesRead => ctl.world_favorites_read(),
-            ToService::WorldFavorite { world, group, on } => ctl.world_favorite(world, group, on),
+            ToService::WorldFavorite { account, world, group, on } => ctl.world_favorite(account, world, group, on),
             ToService::StopCapture => report(ctl.stop_capture(controller::StopOf::Person)),
             ToService::Pause { paused } => report(ctl.pause_capture(paused)),
             ToService::ChooseVrchat { pid } => report(ctl.choose_vrchat(pid)),
@@ -820,7 +820,7 @@ impl Service {
             ToService::CancelSignIn => ctl.cancel_sign_in(),
             ToService::SignOut => report(ctl.sign_out()),
             ToService::VrchatLogin { command, .. } => ctl.vrchat_command(command),
-            ToService::Launcher { action } => ctl.launcher_action(action),
+            ToService::Launcher { action } => ctl.launcher_action(action, true),
             ToService::VrchatData { id, scope, request } => {
                 let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {

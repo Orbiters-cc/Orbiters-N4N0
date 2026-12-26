@@ -672,9 +672,10 @@ fn through_another_computer_a_group_is_changed_unless_that_one_only_reads() {
     }
     let sealed = r.w.confirm(r.write(Wrote::EditRole));
     let upload = r.write(Wrote::UploadIcon);
-    let through = |acts: bool| Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true, acts });
+    use crate::controller::vrchat_login::Acts;
+    let through = |acts: Acts| Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true, acts });
     let mut snap = (*r.w.snap).clone();
-    snap.vrchat_login.through = through(false);
+    snap.vrchat_login.through = through(Acts::Reads);
     r.w.snap = Arc::new(snap.clone());
     r.w.frame();
     assert!(r.w.state.flow.is_none(), "nothing up can be sent any more");
@@ -684,7 +685,7 @@ fn through_another_computer_a_group_is_changed_unless_that_one_only_reads() {
     for (tab, name) in acts {
         assert!(!on(&mut r.w, tab, name), "{name}: greyed");
     }
-    snap.vrchat_login.through = through(true);
+    snap.vrchat_login.through = through(Acts::Does);
     r.w.snap = Arc::new(snap);
     r.w.frame();
     open(&mut r.w);

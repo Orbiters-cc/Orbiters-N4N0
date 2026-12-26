@@ -3,7 +3,7 @@
 
 use super::deed::Deed;
 use super::{Asked, Outcome};
-use crate::vrchat_api::{Client, Error, Gate, Request, Response, Result, Transport, User, BASE};
+use crate::vrchat_api::{error_message, Client, Error, Gate, Request, Response, Result, Transport, User, BASE};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,15 +38,17 @@ pub enum Want {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
     },
-    /// Something a person pressed there: `id` is random, what it is asked about by when its answer was lost, and never done
-    /// twice for. What is sent for it is made by the signed-in computer ([`Deed::made`]).
+    /// Something a person pressed there: `id` is what it is asked about by when its answer was lost, and never done twice for
+    /// ([`super::deed_id`], by the number [`Want::Acts`] gave). What is sent for it is made by the signed-in computer
+    /// ([`Deed::made`]).
     Act {
         id: String,
         deed: Deed,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         photo: Option<Photo>,
     },
-    /// Whether that computer does what is pressed here at all (one of batch 1239's first part reads only).
+    /// Whether that computer does what is pressed here at all (one of batch 1239's first part reads only), and the number the
+    /// next one's id begins with ([`Next`]): asked before each.
     Acts,
     /// What became of an action whose answer was lost.
     Became { id: String },
@@ -56,6 +58,12 @@ pub enum Want {
     More { token: String, from: u64 },
     /// The friends' list as that computer has it now: no request to VRChat at all.
     Home,
+}
+
+/// The answer to [`Want::Acts`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Next {
+    pub next: u64,
 }
 
 /// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
@@ -78,7 +86,8 @@ pub enum Said {
     },
     /// Of an action, or of a read still under way ([`Outcome::Running`]: asked again, it is not made twice).
     Became { outcome: Outcome },
-    /// Certain: nothing was done.
+    /// Certain: nothing was done, and nothing is under way. An action that may have been done is [`Said::Became`], whatever else
+    /// is to be said.
     Not { why: Why },
     /// These words are of a version this computer does not know.
     Version { v: u8 },
@@ -101,6 +110,10 @@ pub enum Why {
     /// The picture did not come, or is not one that may be sent.
     Photo,
     Refused(u16, String),
+    /// It could not be written down first ([`super::Turn::Unwritten`]).
+    Unwritten,
+    /// No saved message says it, and none may change for so many minutes.
+    Words(u32),
     /// What was asked for more of is not held any more.
     Gone,
 }
@@ -219,6 +232,8 @@ impl Through {
             Why::Wait(seconds) => Error::RateLimited(Duration::from_secs(seconds.clamp(1, 3600))),
             Why::Refused(status, words) => Error::Refused(status, words),
             Why::Photo => Error::Upload,
+            Why::Unwritten => Error::NotWrittenThere,
+            Why::Words(minutes) => Error::MessagesWait(minutes),
             // Never this computer's "session expired": it has none.
             Why::SignedOut | Why::Off | Why::Busy | Why::Unavailable | Why::Gone => Error::Unavailable,
         }
@@ -291,14 +306,35 @@ impl Through {
         }
     }
 
-    /// Something a person pressed: sent once. With no answer it is asked about by its id, never sent again.
-    fn act(&self, id: String, deed: Deed, photo: Option<Photo>, until: Instant) -> Result<Response> {
+    /// Something a person pressed. `still`: whether the sign-in and the press it was made for are the ones of now; asked before
+    /// every time it is handed on.
+    fn press(&self, deed: Deed, png: Option<&[u8]>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        // A person's press alone: a flow, a rule and a background pass are never one.
+        if !PRESSED.get() {
+            return Err(Error::NotThrough);
+        }
+        let next = self.read(Want::Acts, until)?;
+        let Next { next } = serde_json::from_slice(&next.body).map_err(|_| Error::OlderThere)?;
+        let id = super::deed_id(next).ok_or(Error::Unavailable)?;
+        let photo = match png {
+            Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
+            None => None,
+        };
+        let done = self.act(id, deed, photo.clone(), until, still);
+        photo.iter().for_each(|p| self.carrier.done_with(p));
+        done
+    }
+
+    /// [`Self::press`]: sent once. With no answer it is asked about by its id, never sent again.
+    fn act(&self, id: String, deed: Deed, photo: Option<Photo>, until: Instant, still: &dyn Fn() -> Result<()>) -> Result<Response> {
         let message = self.message(Want::Act { id: id.clone(), deed, photo })?;
         let carried = loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(Error::DeadlineExceeded);
             }
+            // Signed out, another account, or taken back while it waited: it does not go any more.
+            still()?;
             let carried = self.carrier.carry(&message, left);
             // Full there for a moment, and nothing was begun: the same again.
             if !matches!(&carried, Carried::Answer(reply) if matches!(unframe(reply), Some((Said::Not { why: Why::Busy }, _)))) {
@@ -380,6 +416,14 @@ impl Transport for Through {
     }
 
     fn send(&self, r: Request) -> Result<Response> {
+        self.send_while(r, &|| Ok(()))
+    }
+
+    fn does(&self, deed: Deed, png: Option<Vec<u8>>, deadline: Option<Instant>, still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        self.press(deed, png.as_deref(), deadline.unwrap_or_else(|| Instant::now() + READ_WAIT), still)
+    }
+
+    fn send_while(&self, r: Request, still: &dyn Fn() -> Result<()>) -> Result<Response> {
         // Nothing of a sign-in, and no bytes for a storage address.
         if r.basic.is_some() || r.upload.is_some() {
             return Err(Error::NotThrough);
@@ -394,27 +438,16 @@ impl Transport for Through {
             asked.rule(&self.me).ok_or(Error::NotThrough)?;
             return self.read(Want::Do { asked, fresh: FRESH.get() }, until);
         }
-        // A person's press alone: a flow, a rule and a background pass are never one.
-        if !PRESSED.get() {
-            return Err(Error::NotThrough);
-        }
         let (body, png) = match r.form {
             Some(form) => (form.fields.iter().find(|(name, _)| *name == "data").map(|(_, data)| data.clone()), Some(form.bytes)),
             None => (r.body, None),
         };
         let (deed, _) = Deed::of(r.method, &path, body.as_deref(), &self.me).filter(|(_, photo)| *photo == png.is_some()).ok_or(Error::NotThrough)?;
-        let id = random_id().ok_or(Error::Unavailable)?;
-        let photo = match &png {
-            Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
-            None => None,
-        };
-        if r.handoff.as_ref().is_some_and(|h| h.now().is_err()) {
-            photo.iter().for_each(|p| self.carrier.done_with(p));
-            return Err(Error::Disabled);
-        }
-        let done = self.act(id, deed, photo.clone(), until);
-        photo.iter().for_each(|p| self.carrier.done_with(p));
-        done
+        let handoff = r.handoff;
+        self.press(deed, png.as_deref(), until, &|| {
+            still()?;
+            if handoff.as_ref().is_some_and(|h| h.now().is_err()) { Err(Error::Disabled) } else { Ok(()) }
+        })
     }
 }
 
@@ -436,6 +469,19 @@ impl Client {
     pub fn home(&mut self) -> Result<Vec<u8>> {
         self.authenticated()?;
         self.transport.home()
+    }
+
+    /// What is no single request here: said to the signed-in computer as what it is, which makes the requests of it.
+    pub(in crate::vrchat_api) fn does(&mut self, deed: Deed, png: Option<Vec<u8>>) -> Result<()> {
+        self.authenticated()?;
+        let deadline = self.operation.map(|o| o.deadline);
+        let r = self.transport.does(deed, png, deadline, &|| self.permitted())?;
+        self.permitted().map_err(|_| Error::OutcomeUnknown)?;
+        match r.status {
+            200..=299 => Ok(()),
+            403 | 404 => Err(Error::NotFound),
+            status => Err(Error::Refused(status, error_message(&r.body))),
+        }
     }
 
     /// Whether the signed-in computer does what is pressed here, and does not only read for this one.

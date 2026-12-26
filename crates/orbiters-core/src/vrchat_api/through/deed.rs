@@ -39,13 +39,15 @@ pub enum Deed {
     Unfavourite { id: String },
     // Instances and invites.
     NewInstance { world: String, access: CreateAccess, region: InstanceRegion },
-    Invite { user: String, location: String, slot: Option<u8> },
+    /// `words`, of this and the next two: what is said with it. The signed-in computer finds the saved message for them itself
+    /// ([`crate::vrchat_api::Client::invite_saying`]): one named by its place could say something else by then.
+    Invite { user: String, location: String, words: Option<String> },
     InviteSelf { world: String, instance: String },
-    RequestInvite { user: String, slot: Option<u8> },
-    AnswerInvite { notification: String, slot: u8 },
+    RequestInvite { user: String, words: Option<String> },
+    /// `request`: it is a request for an invite that is answered.
+    AnswerInvite { notification: String, request: bool, words: String },
     /// `emoji` as [`boop_body`] takes it.
     Boop { user: String, emoji: Option<String> },
-    SavedMessage { kind: MessageKind, slot: u8, text: String },
     HideNotification { id: String },
     // Groups: what this app offers there, as the account's role allows.
     JoinGroup { group: String },
@@ -59,7 +61,7 @@ pub enum Deed {
     DeletePost { group: String, post: String },
 }
 
-/// The request of a [`Deed`], made here from its checked fields.
+/// The request of a [`Deed`], made here from its checked fields (the last of them, for one with words).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
     pub(super) method: &'static str,
@@ -67,7 +69,7 @@ pub struct Made {
     pub(super) path: String,
     pub(super) body: Option<String>,
     /// Whose turn it takes.
-    pub family: &'static str,
+    pub(super) family: &'static str,
 }
 
 /// A text of `most` characters at most.
@@ -96,9 +98,29 @@ impl Deed {
         matches!(self, Deed::Invite { .. } | Deed::RequestInvite { .. })
     }
 
-    /// Its request, for the account `me` signed in here; none when a field is not what it is there for.
-    pub fn made(&self, me: &str, photo: bool) -> Option<Made> {
+    /// What it says, and among which of the account's saved messages that goes.
+    pub(super) fn words(&self) -> Option<(MessageKind, &str)> {
+        match self {
+            Deed::Invite { words, .. } => words.as_deref().map(|w| (MessageKind::Invite, w)),
+            Deed::RequestInvite { words, .. } => words.as_deref().map(|w| (MessageKind::Request, w)),
+            Deed::AnswerInvite { request, words, .. } => Some((if *request { MessageKind::RequestAnswer } else { MessageKind::Answer }, words)),
+            _ => None,
+        }
+    }
+
+    /// Whether every field is what it is there for.
+    pub(super) fn is_right(&self, me: &str, photo: bool) -> bool {
+        self.made(me, photo, self.words().map(|_| 0)).is_some()
+    }
+
+    /// Its request, for the account `me` signed in here; none when a field is not what it is there for. `slot`: the saved message
+    /// its words are in, when it has some.
+    pub(super) fn made(&self, me: &str, photo: bool, slot: Option<u8>) -> Option<Made> {
         if me.is_empty() || photo && !self.takes_photo() {
+            return None;
+        }
+        let words = self.words();
+        if words.is_some() != slot.is_some() || words.is_some_and(|(_, text)| text.trim().is_empty() || !fits(text, crate::social::MESSAGE_MAX)) {
             return None;
         }
         let with = |family, method, path: String, body: Option<String>| Some(Made { method, path, body, family });
@@ -121,15 +143,14 @@ impl Deed {
             Deed::FavouriteAvatar { avatar, group } if crate::contracts::avatar_gun::is_avatar_id(avatar) && is_tag(group) => favourite("avatar", avatar, group),
             Deed::Unfavourite { id } if is_favorite_id(id) => with("favorites", "DELETE", format!("/favorites/{}", encode(id)), None),
             Deed::NewInstance { world, access, region } if is_world_id(world) => with("instances", "POST", "/instances".into(), Some(instance_body(world, me, *access, *region).to_string())),
-            Deed::Invite { user, location, slot } if is_user_id(user) => with("invites", "POST", place(format!("/invite/{}", encode(user))), Some(invite_body(location, *slot).ok()?)),
+            Deed::Invite { user, location, .. } if is_user_id(user) => with("invites", "POST", place(format!("/invite/{}", encode(user))), Some(invite_body(location, slot).ok()?)),
             Deed::InviteSelf { world, instance } if is_destination(world, instance) => with("invites", "POST", format!("/invite/myself/to/{}:{}", path_segment(world), path_segment(instance)), empty()),
-            Deed::RequestInvite { user, slot } if is_user_id(user) && slot.is_none_or(|s| s < SLOTS) => {
+            Deed::RequestInvite { user, .. } if is_user_id(user) && slot.is_none_or(|s| s < SLOTS) => {
                 let body = slot.map_or_else(|| "{}".into(), |slot| json!({ "requestSlot": slot }).to_string());
                 with("invites", "POST", place(format!("/requestInvite/{}", encode(user))), Some(body))
             }
-            Deed::AnswerInvite { notification, slot } if is_notification(notification) && *slot < SLOTS => with("invites", "POST", format!("/invite/{}/response", encode(notification)), Some(json!({ "responseSlot": slot }).to_string())),
+            Deed::AnswerInvite { notification, .. } if is_notification(notification) && slot.is_some_and(|s| s < SLOTS) => with("invites", "POST", format!("/invite/{}/response", encode(notification)), Some(json!({ "responseSlot": slot }).to_string())),
             Deed::Boop { user, emoji } if is_user_id(user) => with("invites", "POST", format!("/users/{}/boop", encode(user)), Some(boop_body(emoji.as_deref()).ok()?)),
-            Deed::SavedMessage { kind, slot, text } if *slot < SLOTS && !text.trim().is_empty() && fits(text, crate::social::MESSAGE_MAX) => with("invites", "PUT", format!("/message/{}/{}/{slot}", encode(me), kind.path()), Some(json!({ "message": text }).to_string())),
             Deed::HideNotification { id } if is_notification(id) => with("notifications", "PUT", format!("/auth/user/notifications/{}/hide", encode(id)), None),
             Deed::JoinGroup { group } => in_group(group, "POST", "/join".into(), empty()),
             Deed::LeaveGroup { group } => in_group(group, "POST", "/leave".into(), empty()),
@@ -165,7 +186,6 @@ impl Deed {
         };
         let text = |name: &str| body.as_ref().and_then(|b| b[name].as_str()).map(str::to_string);
         let flag = |name: &str| body.as_ref().and_then(|b| b[name].as_bool());
-        let slot = |name: &str| body.as_ref().and_then(|b| b[name].as_u64()).and_then(|n| u8::try_from(n).ok());
         let list = |name: &str| body.as_ref().and_then(|b| b[name].as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
         let steps: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
         let (steps, photo) = match steps.split_last() {
@@ -211,17 +231,13 @@ impl Deed {
                 let (world, instance) = place.split_once(':')?;
                 Deed::InviteSelf { world: s(world), instance: s(instance) }
             }
-            ("POST", ["invite", notification, "response"]) => Deed::AnswerInvite { notification: s(notification), slot: slot("responseSlot")? },
-            ("POST", ["invite", user]) => Deed::Invite { user: s(user), location: text("instanceId")?, slot: slot("messageSlot") },
-            ("POST", ["requestInvite", user]) => Deed::RequestInvite { user: s(user), slot: slot("requestSlot") },
+            // One that names a saved message by its place has no name here: its words go ([`Deed::Invite`]).
+            ("POST", ["invite", user]) => Deed::Invite { user: s(user), location: text("instanceId")?, words: None },
+            ("POST", ["requestInvite", user]) => Deed::RequestInvite { user: s(user), words: None },
             ("POST", ["users", user, "boop"]) => {
                 let version = body.as_ref().and_then(|b| b["emojiVersion"].as_u64());
                 let emoji = text("inventoryItemId").or_else(|| text("emojiId").map(|e| version.map_or(e.clone(), |v| format!("{e}@{v}")))); // i18n: not shown (an emoji's id)
                 Deed::Boop { user: s(user), emoji }
-            }
-            ("PUT", ["message", _, kind, at]) => {
-                let kind = [MessageKind::Invite, MessageKind::Request, MessageKind::Answer, MessageKind::RequestAnswer].into_iter().find(|k| k.path() == *kind)?;
-                Deed::SavedMessage { kind, slot: at.parse().ok()?, text: text("message")? }
             }
             ("PUT", ["auth", "user", "notifications", id, "hide"]) => Deed::HideNotification { id: s(id) },
             ("POST", ["groups", group, "join"]) => Deed::JoinGroup { group: s(group) },
@@ -255,7 +271,7 @@ impl Deed {
             ("DELETE", ["groups", group, "posts", post]) => Deed::DeletePost { group: s(group), post: s(post) },
             _ => return None,
         };
-        let made = deed.made(me, photo)?;
+        let made = deed.made(me, photo, None)?;
         let again = match &made.body {
             Some(body) => Some(serde_json::from_str::<Value>(body).ok()?),
             None => None,
@@ -290,11 +306,11 @@ mod tests {
                 Deed::FavouriteWorld { world: s(WORLD), group: s(bad) },
                 Deed::Unfavourite { id: s(bad) },
                 Deed::NewInstance { world: s(bad), access: CreateAccess::Public, region: InstanceRegion::Eu },
-                Deed::Invite { user: s(bad), location: format!("{WORLD}:1"), slot: None },
-                Deed::Invite { user: s(YOU), location: s(bad), slot: None },
+                Deed::Invite { user: s(bad), location: format!("{WORLD}:1"), words: None },
+                Deed::Invite { user: s(YOU), location: s(bad), words: None },
                 Deed::InviteSelf { world: s(WORLD), instance: s(bad) },
-                Deed::RequestInvite { user: s(bad), slot: None },
-                Deed::AnswerInvite { notification: s(bad), slot: 1 },
+                Deed::RequestInvite { user: s(bad), words: None },
+                Deed::AnswerInvite { notification: s(bad), request: false, words: s("later") },
                 Deed::Boop { user: s(bad), emoji: None },
                 Deed::HideNotification { id: s(bad) },
                 Deed::JoinGroup { group: s(bad) },
@@ -304,14 +320,14 @@ mod tests {
                 Deed::BannerPicture { url: format!("https://api.vrchat.cloud/api/1/file/{bad}") },
             ];
             for deed in deeds {
-                assert_eq!(deed.made(ME, false), None, "{deed:?}");
+                assert!(!deed.is_right(ME, false), "{deed:?}");
             }
         }
         let every = RoleDraft { name: s("a"), permissions: vec![s("*")], ..Default::default() };
-        assert_eq!(Deed::NewRole { group: s("grp_a"), role: every }.made(ME, false), None, "every right at once");
-        assert_eq!(Deed::JoinGroup { group: s("grp_a") }.made(ME, true), None, "a picture where none goes");
+        assert_eq!(Deed::NewRole { group: s("grp_a"), role: every }.made(ME, false, None), None, "every right at once");
+        assert_eq!(Deed::JoinGroup { group: s("grp_a") }.made(ME, true, None), None, "a picture where none goes");
         // The account is the one signed in here, whoever asks.
-        assert_eq!(Deed::Bio { text: s("hi") }.made(ME, false).unwrap().path, format!("/profile/{ME}"));
+        assert_eq!(Deed::Bio { text: s("hi") }.made(ME, false, None).unwrap().path, format!("/profile/{ME}"));
         assert!(serde_json::from_value::<Deed>(json!({ "bio": { "text": "hi", "user": YOU } })).is_err(), "no field of its own");
     }
 
@@ -331,6 +347,7 @@ mod tests {
             ("PUT", "/groups/grp_a/roles/grol_a".into(), r#"{"permissions":["*"]}"#),
             ("POST", "/file/image".into(), "{}"),
             ("POST", format!("/invite/{YOU}"), r#"{"instanceId":"wrld_a:1"}"#),
+            ("POST", format!("/invite/{YOU}"), r#"{"instanceId":"wrld_00000000-0000-4000-8000-000000000003:1","messageSlot":3}"#),
         ] {
             assert!(!named(method, &path, body), "{method} {path} {body}");
         }

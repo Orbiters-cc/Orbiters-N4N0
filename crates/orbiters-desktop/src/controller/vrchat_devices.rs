@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+pub(in crate::controller) mod deeds;
 pub(in crate::controller) mod through;
 
 pub use crate::devices::Consent;
@@ -862,18 +863,19 @@ pub(super) struct Share {
     looks: Mutex<through::Looks>,
     /// Who used this device's VRChat, and when last.
     used_by: Mutex<BTreeMap<DeviceId, Instant>>,
-    /// What was done at VRChat for each, the newest first: shown on My devices.
-    deeds: Mutex<BTreeMap<DeviceId, Vec<crate::devices::ThroughDeed>>>,
+    /// What was done at VRChat for them: shown on My devices.
+    deeds: Mutex<deeds::Deeds>,
 }
 
 impl Share {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(ctl: &Shared, account: &str, generation: u64, fence: Arc<AtomicBool>, epoch: u64, me: DeviceId, secret: zeroize::Zeroizing<[u8; 32]>, ctx: Ctx, genesis: Option<[u8; 32]>, wake: Box<dyn Fn() + Send + Sync>) -> Arc<Share> {
-        let key = StoreKey { account: account.to_string(), device: me.to_string(), genesis: genesis.map(|g| orbiters_sync::ids::b64u(&g)).unwrap_or_default() };
+        let key = StoreKey::of(account, &me, genesis);
         // The machine starts by reading the marks of a revocation not kept, then the store (round 5).
         let machine = Machine::start(key.clone());
         // Each action another device asks for is done once, a restart of this app in between included.
         let ledger = orbiters_core::vrchat_api::through::Ledger::open((!cfg!(test)).then(|| mark_dirs(&key)[0].join("through.bin")));
+        let deeds = Mutex::new(deeds::Deeds::of(&key));
         let share = Arc::new(Share {
             ctl: Arc::downgrade(ctl),
             generation,
@@ -934,7 +936,7 @@ impl Share {
             at_desk: Default::default(),
             looks: Default::default(),
             used_by: Default::default(),
-            deeds: Default::default(),
+            deeds,
         });
         *share.weak_self.locked() = Arc::downgrade(&share);
         share
@@ -1812,7 +1814,6 @@ impl Share {
                 departed.iter().for_each(|d| self.desk.forget(d));
                 let member = |d: &DeviceId| t.roster.contains_key(d);
                 self.used_by.locked().retain(|d, _| member(d));
-                self.deeds.locked().retain(|d, _| member(d));
             }
             // Revocations waiting are tried again each turn (and in the background); a machine holding nothing recovers.
             if machine.pending() {

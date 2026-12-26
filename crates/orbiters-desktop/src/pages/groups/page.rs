@@ -236,6 +236,8 @@ pub(crate) struct Open {
     pub visit: Option<super::visit::Visit>,
     /// Why nothing of it is changed from this computer ([`State::blocked`]).
     pub blocked: Option<&'static str>,
+    /// VRChat is used through another of the member's computers: what that one never does for this one is greyed.
+    pub through: bool,
     /// The signed-in account's id: what the rules are asked for.
     pub me_id: String,
     /// The signed-in account's name (the "you" row).
@@ -275,6 +277,7 @@ impl Open {
             picker: None,
             visit: None,
             blocked: None,
+            through: false,
             me_id: String::new(),
             me_name: String::new(),
             #[cfg(test)]
@@ -739,9 +742,10 @@ fn art_preview(ui: &mut Ui, art: Option<&egui::TextureHandle>) {
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let Some(scope) = state.scope.clone() else { return };
-    let (staged, blocked) = (state.staged, state.blocked());
+    let (staged, blocked, through) = (state.staged, state.blocked(), state.goes_through());
     if let Some(open) = state.open.as_mut() {
         open.blocked = blocked;
+        open.through = through;
         open.me_id = scope.vrchat_user().unwrap_or_default().to_string();
         open.me_name = cx.snap.vrchat_login.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
         // A read that failed for what passes (the slots busy with Home's reads, no answer in time) is asked again by itself.
@@ -1726,6 +1730,9 @@ fn rights_on_the_web(ui: &mut Ui, salt: &str, acts: &mut Vec<Act>) {
     });
 }
 
+/// Why a role that manages or moderates is not opened to everyone, nor its two-factor requirement dropped, from here.
+const TOO_WIDE: &str = mark("Only on the computer that is signed in to VRChat: a role that manages the group is not opened to people nobody chose, and keeps its two-factor requirement.");
+
 fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]>, busy: bool, acts: &mut Vec<Act>) {
     let group = o.id.clone();
     let blocked = o.blocked;
@@ -1741,6 +1748,27 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
         }
         RoleForm::New(draft) => (!draft.name.trim().is_empty()).then(|| o.can(Action::CreateRole { draft })),
     };
+    // Through another computer no role is opened to people nobody chose ([`g::widens`]): what would is greyed, and what is
+    // chosen already (a right added after) is not saved.
+    let roles = o.page.as_ref().and_then(|p| p.group.roles.as_deref());
+    let widens = |change: RoleChange, new: &dyn Fn(&mut RoleDraft)| {
+        o.through
+            && match &ed.form {
+                RoleForm::Of(b, _) => g::widens(&Action::EditRole { role: &b.id, change: &change }, roles),
+                RoleForm::New(draft) => {
+                    let mut draft = draft.clone();
+                    new(&mut draft);
+                    g::widens(&Action::CreateRole { draft: &draft }, roles)
+                }
+            }
+    };
+    let now = match &ed.form {
+        RoleForm::Of(b, edit) => RoleChange::between(b, edit),
+        RoleForm::New(_) => RoleChange::default(),
+    };
+    let too_wide = widens(now, &|_| {});
+    let no_opening = widens(RoleChange { self_assignable: Some(true), ..Default::default() }, &|d| d.self_assignable = true);
+    let no_dropping = widens(RoleChange { requires_two_factor: Some(false), ..Default::default() }, &|_| {});
     let ed = o.role_editor.as_mut().unwrap();
     card(ui, icons::PENCIL_SIMPLE, title, |ui| {
         // Held still while its write is prepared, confirmed and sent: what goes is what shows (Major 12).
@@ -1760,12 +1788,14 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
         ui.label(egui::RichText::new(tr("Description")).color(theme::fg_3()).size(12.5));
         multiline(ui, "role-description", description, tr("What this role is for"), g::ROLE_DESCRIPTION_MAX, 2);
         if !owner_role {
-            for (value, label, help) in [
-                (self_assignable, tr("Members can take it themselves"), tr("Anyone in the group can give it to themselves.")),
-                (added_on_join, tr("Given to everyone who joins"), tr("New members get it as they join.")),
-                (two_factor, tr("Needs two-factor authentication"), tr("Only members with two-factor authentication on can have it.")),
+            // (One that is on can still be turned off, and a requirement that is off, on.)
+            let (no_taking, no_joining, no_dropping) = (no_opening && !*self_assignable, no_opening && !*added_on_join, no_dropping && *two_factor);
+            for (value, no, label, help) in [
+                (self_assignable, no_taking, tr("Members can take it themselves"), tr("Anyone in the group can give it to themselves.")),
+                (added_on_join, no_joining, tr("Given to everyone who joins"), tr("New members get it as they join.")),
+                (two_factor, no_dropping, tr("Needs two-factor authentication"), tr("Only members with two-factor authentication on can have it.")),
             ] {
-                toggle_row(ui, label, help, value);
+                toggle_row_unless(ui, no.then(|| tr(TOO_WIDE)), label, help, value);
             }
         }
         match &mut ed.form {
@@ -1807,8 +1837,11 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
             }
             None => {}
         }
+        if too_wide {
+            note(ui, tr(TOO_WIDE), theme::WARN);
+        }
         button_row(ui, |ui| {
-            let resp = super::acting(widgets::Button::new(tr("Save")).icon(icons::CHECK).variant(widgets::Variant::Primary), verdict.as_ref().is_some_and(|v| v.allowed()) && !busy, blocked).id_salt("role-save").show(ui);
+            let resp = super::acting(widgets::Button::new(tr("Save")).icon(icons::CHECK).variant(widgets::Variant::Primary), verdict.as_ref().is_some_and(|v| v.allowed()) && !too_wide && !busy, blocked).id_salt("role-save").show(ui);
             if widgets::activated_fresh(&resp) {
                 save = Some(resp.rect);
             }
@@ -1827,6 +1860,11 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
         };
         acts.push(Act::Write(write, rect));
     }
+}
+
+/// [`toggle_row`], greyed with why where it cannot be turned.
+fn toggle_row_unless(ui: &mut Ui, why: Option<&str>, label: &str, help: &str, value: &mut bool) {
+    ui.add_enabled_ui(why.is_none(), |ui| toggle_row(ui, label, why.unwrap_or(help), value));
 }
 
 fn toggle_row(ui: &mut Ui, label: &str, help: &str, value: &mut bool) {
@@ -1987,7 +2025,7 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
 fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Act>) {
     let group = o.id.clone();
     let roles: Vec<Role> = o.roles().iter().filter(|r| !r.default_role).cloned().collect();
-    let blocked = o.blocked;
+    let (blocked, through) = (o.blocked, o.through);
     let Some(c) = o.composer.as_mut() else { return };
     let before = c.draft.clone();
     let mut send: Option<Rect> = None;
@@ -2068,9 +2106,14 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
             c.draft.send_notification = true;
         }
         if c.draft.group_photo {
+            // Its answers go by themselves, so they are not sent through another computer; a kept draft may still ask for them.
+            if through {
+                c.draft.auto_invite = false;
+            }
             ui.indent("group-photo-auto-invite", |ui| {
-                toggle_row(
+                toggle_row_unless(
                     ui,
+                    through.then(crate::controller::groups::done_there),
                     tr("Auto-invite group members who ask (15 min)"),
                     tr("Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time."),
                     &mut c.draft.auto_invite,

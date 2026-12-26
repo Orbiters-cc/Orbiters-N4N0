@@ -8,6 +8,7 @@ use super::{Controller, Shared};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_api::{Error, WORLD_GROUP_MOST};
+use orbiters_core::vrchat_source::Source;
 use orbiters_i18n::{fill, mark, tr};
 use std::time::{Duration, Instant};
 
@@ -62,7 +63,7 @@ impl Controller {
         std::thread::Builder::new()
             .name("world-favorites".into())
             .spawn(move || {
-                let read = ctl.world_favorites_fetch(&user);
+                let read = ctl.world_favorites_fetch(&user, &ctl.vrchat_source().for_account(&user));
                 let mut rt = ctl.world_favorites.locked();
                 rt.reading = false;
                 if read.is_ok() {
@@ -72,9 +73,8 @@ impl Controller {
             .or_log("a thread could not be started");
     }
 
-    /// Reads the groups and the worlds in them for `user`, and shows them if `user` is still the one signed in.
-    fn world_favorites_fetch(&self, user: &str) -> anyhow::Result<()> {
-        let source = self.vrchat_source();
+    /// Reads the groups and the worlds in them for `user` (with `source`, that account's), and shows them if `user` is still the one signed in.
+    fn world_favorites_fetch(&self, user: &str, source: &Source) -> anyhow::Result<()> {
         let read = source.favorite_world_groups().and_then(|groups| Ok((groups, source.world_favorites()?)));
         let (groups, worlds) = match read {
             Ok(r) => r,
@@ -106,15 +106,18 @@ impl Controller {
         Ok(())
     }
 
-    /// The person's press on `world`'s star: `on` puts it in the group `group` (none chosen: the first with room), off takes
+    /// The person's press on `world`'s star, shown for the VRChat account `account` (never done for another): `on` puts it in the group `group` (none chosen: the first with room), off takes
     /// it out of the group it is in. What VRChat answered is shown, and said.
-    pub fn world_favorite(self: &Shared, world: String, group: Option<String>, on: bool) {
+    pub fn world_favorite(self: &Shared, account: String, world: String, group: Option<String>, on: bool) {
         if !orbiters_core::vrchat_log::is_world_id(&world) {
             return;
         }
         let Some(user) = self.favorites_user() else {
             return self.world_favorite_said(&world, tr(SIGN_IN).to_string(), true);
         };
+        if user != account {
+            return self.world_favorite_said(&world, tr("Your VRChat account changed: try again.").to_string(), true);
+        }
         let mut start = false;
         self.update(|s| {
             let f = &mut s.world_favorites;
@@ -150,12 +153,15 @@ impl Controller {
 
     /// The change itself, on its own thread: what it did, or why not, in words.
     fn world_favorite_change(&self, user: &str, world: &str, group: Option<String>, on: bool) -> Result<String, String> {
-        // What VRChat holds now, first: a list read a minute ago may be out of date.
-        if let Err(e) = self.world_favorites_fetch(user) {
+        // What VRChat holds now, first: a list read a minute ago may be out of date. Read and changed as one account, by one session.
+        let source = self.vrchat_source().for_account(user);
+        if let Err(e) = self.world_favorites_fetch(user, &source) {
             return Err(fill(tr(if on { NOT_ADDED } else { NOT_REMOVED }), &[("error", &said_of(&e))]));
         }
         let status = self.view().world_favorites.clone();
-        let source = self.vrchat_source();
+        if status.user.as_deref() != Some(user) {
+            return Err(tr("Your VRChat account changed: try again.").to_string());
+        }
         let here = status.worlds.iter().find(|f| f.world == world).cloned();
         let result = if on {
             if let Some(f) = here {
@@ -181,7 +187,7 @@ impl Controller {
         };
         // What VRChat holds after it, whatever it answered (an answer lost on the way, a "you already have that favorited").
         self.world_favorites.locked().read_at = None;
-        let after = self.world_favorites_fetch(user).is_ok().then(|| self.view().world_favorites.worlds.iter().any(|f| f.world == world));
+        let after = self.world_favorites_fetch(user, &self.vrchat_source().for_account(user)).is_ok().then(|| self.view().world_favorites.worlds.iter().any(|f| f.world == world));
         match (result, after) {
             (Ok(words), _) => Ok(words),
             // It is as asked after all.
@@ -316,15 +322,15 @@ mod tests {
         let (ctl, fake, sent) = signed_in(Fake { held: Mutex::new(Vec::new()), refuse_add: false });
         ctl.world_favorites_read();
         assert!(until(|| star(&ctl, WORLD) == Star::Off));
-        ctl.world_favorite(WORLD.into(), Some("worlds2".into()), true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), Some("worlds2".into()), true);
         assert!(until(|| matches!(star(&ctl, WORLD), Star::On { .. })));
         assert_eq!(star(&ctl, WORLD), Star::On { group: "worlds2".into(), name: "Games".into() });
         assert!(until(|| ctl.view().world_favorites.said.as_ref().is_some_and(|s| !s.failed && s.words.contains("Games"))));
-        ctl.world_favorite(WORLD.into(), None, false);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), None, false);
         assert!(until(|| star(&ctl, WORLD) == Star::Off));
         assert!(until(|| ctl.view().world_favorites.said.as_ref().is_some_and(|s| s.id == 2 && !s.failed)));
         // With no group chosen (the menus around VRChat): the first, in VRChat's order.
-        ctl.world_favorite(OTHER.into(), None, true);
+        ctl.world_favorite("usr_test".into(), OTHER.into(), None, true);
         assert!(until(|| matches!(star(&ctl, OTHER), Star::On { .. })));
         assert_eq!(star(&ctl, OTHER), Star::On { group: "worlds1".into(), name: "Chill".into() });
         assert_eq!(writes(&sent), ["POST /favorites", "DELETE /favorites/fvrt_1", "POST /favorites"]);
@@ -339,12 +345,12 @@ mod tests {
         }
         let held = full("worlds1", 0);
         let (ctl, _, sent) = signed_in(Fake { held: Mutex::new(held), refuse_add: false });
-        ctl.world_favorite(WORLD.into(), None, true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), None, true);
         assert!(until(|| matches!(star(&ctl, WORLD), Star::On { .. })));
         assert_eq!(star(&ctl, WORLD), Star::On { group: "worlds2".into(), name: "Games".into() }, "the first with room");
         let held: Vec<_> = full("worlds1", 0).into_iter().chain(full("worlds2", 1000)).collect();
         let (ctl, _, sent2) = signed_in(Fake { held: Mutex::new(held), refuse_add: false });
-        ctl.world_favorite(WORLD.into(), None, true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), None, true);
         assert!(until(|| ctl.view().world_favorites.said.is_some()));
         let said = ctl.view().world_favorites.said.clone().unwrap();
         assert!(said.failed && said.words == tr(FULL), "{said:?}");
@@ -359,16 +365,28 @@ mod tests {
         let (ctl, fake, _) = signed_in(Fake { held: Mutex::new(Vec::new()), refuse_add: true });
         ctl.world_favorites_read();
         assert!(until(|| star(&ctl, WORLD) == Star::Off));
-        ctl.world_favorite(WORLD.into(), Some("worlds1".into()), true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), Some("worlds1".into()), true);
         assert!(until(|| ctl.view().world_favorites.said.is_some()));
         let said = ctl.view().world_favorites.said.clone().unwrap();
         assert!(said.failed && said.words.contains("already"), "{said:?}");
         // Now VRChat holds it (its own menu did it): the same refusal reads as done.
         fake.held.lock().unwrap().push(("fvrt_9".into(), WORLD.into(), "worlds1".into()));
-        ctl.world_favorite(WORLD.into(), Some("worlds1".into()), true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), Some("worlds1".into()), true);
         assert!(until(|| ctl.view().world_favorites.said.as_ref().is_some_and(|s| s.id == 2)));
         assert!(!ctl.view().world_favorites.said.clone().unwrap().failed);
         assert!(matches!(star(&ctl, WORLD), Star::On { .. }));
+    }
+
+    /// A star shown for one account and pressed as another one is signed in: nothing is read for it nor changed.
+    #[test]
+    fn a_star_is_the_account_s_it_was_shown_for() {
+        let (ctl, _, sent) = signed_in(Fake { held: Mutex::new(Vec::new()), refuse_add: false });
+        ctl.world_favorite("usr_before".into(), WORLD.into(), None, true);
+        assert!(ctl.view().world_favorites.said.as_ref().is_some_and(|s| s.failed));
+        // Nor when the account changes under the change itself.
+        let theirs = ctl.vrchat_source().for_account("usr_before");
+        assert!(theirs.add_world_favorite(WORLD, "worlds1").is_err() && theirs.world_favorites().is_err());
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     /// Without a VRChat sign-in a press says to sign in, and nothing is asked of anyone.
@@ -376,7 +394,7 @@ mod tests {
     fn signed_out_a_press_says_to_sign_in() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.world_favorites_read();
-        ctl.world_favorite(WORLD.into(), None, true);
+        ctl.world_favorite("usr_test".into(), WORLD.into(), None, true);
         let said = ctl.view().world_favorites.said.clone().unwrap();
         assert!(said.failed && said.words == tr(SIGN_IN));
         assert_eq!(star(&ctl, WORLD), Star::Unknown);

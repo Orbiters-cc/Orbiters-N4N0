@@ -596,7 +596,7 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
-        self.through = cx.snap.vrchat_login.through.as_ref().map(|t| t.acts);
+        self.through = cx.snap.vrchat_login.through.as_ref().map(|t| !t.only_reads());
         if self.staged {
             return;
         }
@@ -822,6 +822,11 @@ impl State {
     /// ([`orbiters_core::vrchat_api::through::deed`]).
     pub(crate) fn upload_blocked(&self) -> Option<&'static str> {
         self.blocked().or_else(|| self.through.is_some().then(done_there))
+    }
+
+    /// VRChat is used through another of the member's computers.
+    pub(crate) fn goes_through(&self) -> bool {
+        self.through.is_some()
     }
 
     /// Asks the service to seal a write; its confirmation (when it needs one) grows out of `origin`.

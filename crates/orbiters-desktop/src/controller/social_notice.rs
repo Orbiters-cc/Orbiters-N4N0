@@ -179,6 +179,11 @@ fn now_s() -> i64 {
     (unix_ms() / 1000) as i64
 }
 
+/// Whether the client is still `me`'s, asked as a request is about to take it (nobody holds it while VRChat answers).
+fn still(c: &orbiters_core::vrchat_api::Client, me: &str) -> Result<(), orbiters_core::vrchat_api::Error> {
+    if c.signed_in_user_id() == Some(me) { Ok(()) } else { Err(orbiters_core::vrchat_api::Error::Unauthorized) }
+}
+
 impl Controller {
     /// Observes changes to `snap.launcher`: surfaces new `[Group photo]` announcements and feeds the author's
     /// active 15-minute auto-invite session with fresh incoming `requestInvite` notifications.
@@ -244,7 +249,8 @@ impl Controller {
                 // Check active author auto-invite session. A request is taken only while the poster is in an instance to
                 // invite to: one that comes while they travel waits for the next look instead of being lost.
                 if let Some(session) = rt.auto_invite.as_mut() {
-                    if session.until_ms <= now_ms {
+                    // (Answers go by themselves, so none through another computer.)
+                    if session.until_ms <= now_ms || snap.vrchat_login.through.is_some() {
                         rt.auto_invite = None;
                         expired_auto = true;
                     } else if session.account_id == me_id && in_world {
@@ -631,6 +637,7 @@ impl Controller {
             self.finish_group_photo(card.id, InviteAction::Failed { reason: tr(NEED_SIGN_IN).into() });
             return;
         };
+        let mine = |c: &orbiters_core::vrchat_api::Client| still(c, &me_id);
         let running_mode = match snap.launcher.game {
             orbiters_core::launcher::Game::Running(m) => Some(m),
             _ => None,
@@ -655,7 +662,7 @@ impl Controller {
             InviteRoute::GroupOrRequest { group_id, author_friend } => {
                 let group_inst = group_id
                     .as_deref()
-                    .and_then(|g| session.client.locked().group_instances(g).ok())
+                    .and_then(|g| session.client.detached("social_group_instances", mine, |c| c.group_instances(g)).ok())
                     .unwrap_or_default();
                 // Unambiguous single group instance (or non-friend picking the largest active group instance):
                 // join/self-invite directly without waiting on the author!
@@ -665,7 +672,7 @@ impl Controller {
                     if let Some(place) = launcher_feed::place(&best.location, &best.world_name) {
                         send_place(&place)
                     } else if author_friend {
-                        match session.client.locked().request_invite(&card.author_id) {
+                        match session.client.detached("social_request_invite", mine, |c| c.request_invite(&card.author_id)) {
                             Ok(()) => InviteAction::Requested,
                             Err(e) => InviteAction::Failed { reason: format!("{e}") },
                         }
@@ -673,7 +680,7 @@ impl Controller {
                         InviteAction::Failed { reason: tr(NO_ROUTE).into() }
                     }
                 } else if author_friend {
-                    match session.client.locked().request_invite(&card.author_id) {
+                    match session.client.detached("social_request_invite", mine, |c| c.request_invite(&card.author_id)) {
                         Ok(()) => InviteAction::Requested,
                         Err(e) => InviteAction::Failed { reason: format!("{e}") },
                     }
@@ -719,7 +726,7 @@ impl Controller {
             self.finish_want_to_play(card.id, WantToPlayAction::Failed { reason: tr(NEED_SIGN_IN).into() });
             return;
         };
-        let outcome = match session.client.locked().invite(&card.from_id, &location, None) {
+        let outcome = match session.client.detached("social_invite", |c| still(c, &me_id), |c| c.invite(&card.from_id, &location, None)) {
             Ok(()) => {
                 let desktop_card = crate::desktop_notify::DesktopNotice::new(
                     Cue::Sent,

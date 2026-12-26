@@ -266,6 +266,26 @@ async fn a_guarded_reply_is_not_written_once_its_guard_turns_off() {
     assert_eq!(reply.unwrap(), Reply::Failed("not ready".into()));
 }
 
+/// The direct path gone once the request was handled: the caller hears that its reply is missing, and never that nothing was
+/// asked (a press done for another computer would be called "not sent").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_with_no_way_back_is_no_request_that_never_came() {
+    let board = MemoryBoard::new();
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let h = handled.clone();
+    let handlers = Handlers::new().on_request(wire::VRCHAT_THROUGH, move |_, _| {
+        h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Ok(bytes::Bytes::from_static(b"done")) }
+    });
+    let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;
+    let b = device(2, &board, &[1], handlers, Setup::default()).await;
+    a.link.add_address(b.link.addr());
+    b.link.no_way_back_for_tests();
+    let reply = a.link.call(b.id(), wire::VRCHAT_THROUGH, &[1]).await;
+    assert!(matches!(reply, Ok(Reply::Failed(_))), "{reply:?}");
+    assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 #[test]
 fn long_recordings_fit_the_direct_blob_limit() {
     assert!(orbiters_link::Limits::default().max_blob >= 128_u64 << 30);

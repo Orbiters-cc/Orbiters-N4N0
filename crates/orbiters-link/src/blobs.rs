@@ -267,12 +267,12 @@ impl Size {
     }
 }
 
-/// Fetches `hash` from `from` (see the module's text).
-pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
+/// Fetches `hash` from `from` into `dir` (see the module's text).
+pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size, dir: &Path) -> Result<PathBuf, BlobError> {
     let name = hex(&hash);
-    let done = inner.blob_dir.join(&name);
-    let partial = inner.blob_dir.join("partial");
-    let (a, b) = (inner.blob_dir.clone(), partial.clone());
+    let done = dir.join(&name);
+    let partial = dir.join("partial");
+    let (a, b) = (dir.to_path_buf(), partial.clone());
     blocking(move || store::check_dir(&a).and_then(|()| store::check_dir(&b))).await?;
     if cached(&done, &hash, size).await? {
         return Ok(done);

@@ -96,19 +96,33 @@ pub struct Lent {
 }
 
 impl Lent {
-    /// In `dir`, emptied: what the last run left there (it stopped in the middle) goes.
+    /// In `dir`, emptied: what the last run left there (it stopped in the middle) goes, and what it had fetched.
     fn new(dir: std::path::PathBuf) -> Arc<Lent> {
         let _ = std::fs::remove_dir_all(&dir);
-        Arc::new(Lent { dir, files: Mutex::default() })
+        let lent = Lent { dir, files: Mutex::default() };
+        let _ = std::fs::remove_dir_all(lent.fetched());
+        Arc::new(lent)
+    }
+
+    /// Where the pictures the other computers lend this one come, each into a folder of its own for as long as it is read.
+    fn fetched(&self) -> std::path::PathBuf {
+        self.dir.with_extension("in") // i18n: not shown (a folder's name)
+    }
+
+    /// A folder for one of them.
+    pub fn place(&self) -> Place {
+        static ONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Place(self.fetched().join(ONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string()))
+    }
+
+    /// Tests: nothing another computer lent is here any more.
+    #[cfg(test)]
+    pub fn none_fetched(&self) -> bool {
+        std::fs::read_dir(self.fetched()).map_or(true, |mut left| left.next().is_none())
     }
 
     fn file(&self, hash: &[u8; 32]) -> std::path::PathBuf {
         self.dir.join(hex(hash))
-    }
-
-    /// Whether the link keeps the blob `hash` of its own accord (a picture's copy): never thrown away with one that was lent.
-    pub fn keeps(&self, hash: &[u8; 32]) -> bool {
-        self.dir.with_file_name("blobs").join(hex(hash)).exists()
     }
 
     /// `bytes` can be fetched, until [`Lent::done_with`].
@@ -131,6 +145,14 @@ impl Lent {
             files.remove(hash);
             let _ = std::fs::remove_file(self.file(hash));
         }
+    }
+}
+
+/// A folder for one picture another computer lends, gone with everything in it once it is read.
+pub struct Place(pub std::path::PathBuf);
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

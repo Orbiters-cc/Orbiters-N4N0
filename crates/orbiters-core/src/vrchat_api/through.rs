@@ -10,12 +10,14 @@
 pub mod carry;
 pub mod deed;
 pub mod desk;
+mod rules;
 mod wall;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// One kind of read that may go through.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +45,6 @@ pub const ALLOWED: &[Rule] = &[
     read("/users/:id", "users"),
     read("/users/:id/mutuals", "users"),
     read("/profile/:id", "users"),
-    read("/message/:me/:id", "invites"),
     // Worlds, instances and avatars.
     read("/worlds", "worlds"),
     read("/worlds/active", "worlds"),
@@ -213,94 +214,161 @@ pub enum Outcome {
 pub enum Turn {
     /// Its first and only time: written down before this is said.
     Go,
-    /// It was here before: what became of it.
+    /// It was here before, or may have been: what became of it.
     Before(Outcome),
-    /// It is not done: this id was another request's, or it could not be written down.
+    /// It is not done: this id was another request's, or is none this computer would give.
     Refused,
+    /// It is not done: it could not be written down first.
+    Unwritten,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
     at: i64,
+    /// Empty: only asked about ([`Ledger::ask`]).
     digest: String,
     outcome: Outcome,
 }
 
-/// What an action is asked about by: sixteen random bytes ([`carry::random_id`]).
-fn is_deed_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+/// One computer's actions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Book {
+    /// Up to this number an id that is not in `entries` was forgotten: it may have been done.
+    floor: u64,
+    entries: BTreeMap<String, Entry>,
+}
+
+/// The number an action's id begins with ([`deed_id`]); none for what is no such id.
+fn number_of(id: &str) -> Option<u64> {
+    if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    u64::from_str_radix(&id[..16], 16).ok()
+}
+
+/// The id of an action: the number the signed-in computer gave ([`Ledger::next`]), and eight random bytes.
+pub(crate) fn deed_id(number: u64) -> Option<String> {
+    Some(format!("{number:016x}{}", carry::random_id()?.get(..16)?)) // i18n: not shown (an id)
+}
+
+impl Book {
+    /// The highest number seen.
+    fn highest(&self) -> u64 {
+        self.entries.keys().filter_map(|id| number_of(id)).max().unwrap_or(0).max(self.floor)
+    }
+
+    /// Makes room for one more action, or one more id only asked about: the oldest by their numbers go, and from then on every
+    /// number up to theirs counts as forgotten. No clock says what is old.
+    fn room(&mut self, asked_about: bool) -> bool {
+        let most = if asked_about { ASKED_MOST } else { KEPT_MOST };
+        while self.entries.values().filter(|e| e.digest.is_empty() == asked_about).count() >= most {
+            // (The ids are in the order of their numbers.)
+            let Some(old) = self.entries.iter().find(|(_, e)| e.digest.is_empty() == asked_about && e.outcome != Outcome::Running).map(|(id, _)| id.clone()) else { return false };
+            self.entries.remove(&old);
+            self.floor = self.floor.max(number_of(&old).unwrap_or(0));
+        }
+        true
+    }
 }
 
 /// The actions done for the other computers, each once: kept sealed on disk, so that a restart in the middle never does one
 /// twice. An id is written down BEFORE its action is sent; with no answer written after it, it is unknown for good.
+///
+/// Only the newest are kept, each computer's by themselves. What was forgotten never counts as new, nor as never done: an id
+/// begins with a number this computer gave ([`Ledger::next`]), and up to the highest one forgotten the answer is "unknown".
 pub struct Ledger {
     file: Option<PathBuf>,
-    entries: BTreeMap<String, Entry>,
+    books: BTreeMap<String, Book>,
     /// The file is there and could not be read: nothing is done until it can be (it may name what would be done twice).
     unreadable: bool,
+    /// Ids written down only because they were asked about, by computer: since when, and how many.
+    asked: BTreeMap<String, (Instant, u32)>,
 }
 
-const LEDGER_ENTROPY: &[u8] = b"orbiters-vrchat-through/1";
-const LEDGER_MAX: usize = 8 * 1024 * 1024;
-/// An answer is asked about within seconds; a day covers a computer that slept in between.
-const KEPT_MS: i64 = 24 * 60 * 60 * 1000;
-const KEPT_MOST: usize = 512;
-/// Longer than any computer asks about an action, or tries to send it: it sends each once, and asks for less than two minutes.
-const ASKED_ABOUT_MS: i64 = 10 * 60 * 1000;
+const LEDGER_ENTROPY: &[u8] = b"orbiters-vrchat-through/2";
+const LEDGER_MAX: usize = 32 * 1024 * 1024;
+/// Of each computer: actions, and ids that were only asked about.
+const KEPT_MOST: usize = 128;
+const ASKED_MOST: usize = 32;
+/// No id is this far ahead of the last one: its number was not given here.
+const AHEAD_MOST: u64 = 1024;
+/// So many ids of one computer are written down in a minute only because they were asked about: each is a write to the disk.
+const ASKED_A_MINUTE: u32 = 30;
+/// An answer's body is not kept longer than this (what became of the action is).
+const BODY_KEPT_MS: u64 = 24 * 60 * 60 * 1000;
 /// A longer body of an answer is not kept (the asking computer reads the thing again).
 const BODY_MOST: usize = 8 * 1024;
 
 impl Ledger {
     /// Of a file (`None`: in memory, tests).
     pub fn open(file: Option<PathBuf>) -> Ledger {
-        let mut ledger = Ledger { file, entries: BTreeMap::new(), unreadable: false };
+        let mut ledger = Ledger { file, books: BTreeMap::new(), unreadable: false, asked: BTreeMap::new() };
         let Some(file) = &ledger.file else { return ledger };
         match super::read_at_most(file, LEDGER_MAX) {
             Ok(sealed) => match crate::dpapi::crypt(&sealed, LEDGER_ENTROPY, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok()) {
-                Some(entries) => ledger.entries = entries,
+                Some(books) => ledger.books = books,
                 None => ledger.unreadable = true,
             },
             Err(e) => ledger.unreadable = e.kind() != std::io::ErrorKind::NotFound,
         }
         // Whatever ran when the last run ended: nobody can say.
-        ledger.entries.values_mut().filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
+        ledger.books.values_mut().flat_map(|b| b.entries.values_mut()).filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
         ledger
     }
 
-    fn key(device: &str, id: &str) -> String {
-        format!("{device}|{id}")
+    /// The number `device`'s next action begins with: above every one it used, whatever either computer forgot or restarted.
+    pub fn next(&self, device: &str) -> u64 {
+        self.books.get(device).map_or(0, Book::highest).saturating_add(1)
     }
 
     /// What `digest` says whole ([`deed::Deed::digest`]) is about to be done for `device`, by the id it gave it.
     pub fn begin(&mut self, device: &str, id: &str, digest: String, now: i64) -> Turn {
-        if !is_deed_id(id) {
-            return Turn::Refused;
+        let Some(number) = number_of(id) else { return Turn::Refused };
+        if self.unreadable {
+            return Turn::Unwritten;
         }
-        let key = Self::key(device, id);
-        if let Some(entry) = self.entries.get(&key) {
+        let book = self.books.entry(device.to_string()).or_default();
+        if let Some(entry) = book.entries.get(id) {
             // A question that came first closed this id ([`Ledger::ask`]): it has no digest.
             return if entry.digest.is_empty() || entry.digest == digest { Turn::Before(entry.outcome.clone()) } else { Turn::Refused };
         }
-        self.prune(now);
-        if self.unreadable || self.entries.len() >= KEPT_MOST {
+        if number <= book.floor {
+            return Turn::Before(Outcome::Unknown);
+        }
+        if number > book.highest().saturating_add(AHEAD_MOST) {
             return Turn::Refused;
         }
-        self.entries.insert(key.clone(), Entry { at: now, digest, outcome: Outcome::Running });
+        if !book.room(false) {
+            return Turn::Unwritten;
+        }
+        for old in book.entries.values_mut().filter(|e| now.abs_diff(e.at) > BODY_KEPT_MS) {
+            if let Outcome::Done { body, .. } = &mut old.outcome {
+                body.clear();
+            }
+        }
+        book.entries.insert(id.to_string(), Entry { at: now, digest, outcome: Outcome::Running });
         if self.keep() {
             Turn::Go
         } else {
-            self.entries.remove(&key);
-            Turn::Refused
+            self.drop_one(device, id);
+            Turn::Unwritten
         }
+    }
+
+    fn drop_one(&mut self, device: &str, id: &str) {
+        if let Some(book) = self.books.get_mut(device) {
+            book.entries.remove(id);
+        }
+    }
+
+    fn running(&mut self, device: &str, id: &str) -> Option<&mut Entry> {
+        // Closed as not done, or known already: a late answer does not reopen it.
+        self.books.get_mut(device)?.entries.get_mut(id).filter(|e| e.outcome == Outcome::Running)
     }
 
     /// What VRChat answered (`None`: its outcome is unknown).
     pub fn finish(&mut self, device: &str, id: &str, answer: Option<(u16, &[u8])>) {
-        let Some(entry) = self.entries.get_mut(&Self::key(device, id)) else { return };
-        // Closed as not done, or known already: a late answer does not reopen it.
-        if entry.outcome != Outcome::Running {
-            return;
-        }
+        let Some(entry) = self.running(device, id) else { return };
         entry.outcome = match answer {
             Some((status, body)) => Outcome::Done { status, body: std::str::from_utf8(body).ok().filter(|b| b.len() <= BODY_MOST).unwrap_or_default().to_string() },
             None => Outcome::Unknown,
@@ -311,50 +379,45 @@ impl Ledger {
 
     /// It was begun and never sent: certain, so that whoever asks is told it was not done.
     pub fn undone(&mut self, device: &str, id: &str) {
-        let Some(entry) = self.entries.get_mut(&Self::key(device, id)).filter(|e| e.outcome == Outcome::Running) else { return };
+        let Some(entry) = self.running(device, id) else { return };
         entry.outcome = Outcome::Never;
         let _ = self.keep();
     }
 
     /// What became of `id`, asked after its answer was lost. One that never came is closed: late on its way, it is not done.
+    /// "Never" is said only of one that is written down as that, or whose number is above every one forgotten.
     pub fn ask(&mut self, device: &str, id: &str, now: i64) -> Outcome {
-        if !is_deed_id(id) {
-            return Outcome::Unknown;
-        }
-        let key = Self::key(device, id);
-        if let Some(entry) = self.entries.get(&key) {
+        let Some(number) = number_of(id).filter(|_| !self.unreadable) else { return Outcome::Unknown };
+        let book = self.books.entry(device.to_string()).or_default();
+        if let Some(entry) = book.entries.get(id) {
             return entry.outcome.clone();
         }
-        self.prune(now);
-        if self.unreadable || self.entries.len() >= KEPT_MOST {
+        if number <= book.floor || number > book.highest().saturating_add(AHEAD_MOST) {
             return Outcome::Unknown;
         }
-        self.entries.insert(key.clone(), Entry { at: now, digest: String::new(), outcome: Outcome::Never });
+        let (since, times) = self.asked.entry(device.to_string()).or_insert_with(|| (Instant::now(), 0));
+        if since.elapsed() >= Duration::from_secs(60) {
+            (*since, *times) = (Instant::now(), 0);
+        }
+        *times += 1;
+        if *times > ASKED_A_MINUTE || !book.room(true) {
+            return Outcome::Unknown;
+        }
+        book.entries.insert(id.to_string(), Entry { at: now, digest: String::new(), outcome: Outcome::Never });
         if self.keep() {
             Outcome::Never
         } else {
-            self.entries.remove(&key);
+            self.drop_one(device, id);
             Outcome::Unknown
         }
     }
 
-    /// Everything of a computer that was removed.
+    /// Everything of a computer that was removed, but for the number it had come to: linked again, what it asked for before is
+    /// still not new.
     pub fn forget(&mut self, device: &str) {
-        let prefix = Self::key(device, "");
-        self.entries.retain(|key, _| !key.starts_with(&prefix));
+        let Some(book) = self.books.get_mut(device) else { return };
+        *book = Book { floor: book.highest(), entries: BTreeMap::new() };
         let _ = self.keep();
-    }
-
-    /// The old ones go; what runs stays. A clock set back keeps them longer, never shorter.
-    ///
-    /// Full: the oldest that nobody can still be asking about, so that a day of many presses does not end in none.
-    fn prune(&mut self, now: i64) {
-        self.entries.retain(|_, e| e.outcome == Outcome::Running || now - e.at < KEPT_MS);
-        while self.entries.len() >= KEPT_MOST {
-            let old = self.entries.iter().filter(|(_, e)| e.outcome != Outcome::Running && now - e.at > ASKED_ABOUT_MS).min_by_key(|(_, e)| e.at).map(|(key, _)| key.clone());
-            let Some(old) = old else { break };
-            self.entries.remove(&old);
-        }
     }
 
     fn keep(&self) -> bool {
@@ -362,9 +425,10 @@ impl Ledger {
         if self.unreadable {
             return false;
         }
-        let Ok(plain) = serde_json::to_vec(&self.entries) else { return false };
+        let Ok(plain) = serde_json::to_vec(&self.books) else { return false };
         let Ok(sealed) = crate::dpapi::crypt(&plain, LEDGER_ENTROPY, true) else { return false };
-        file.parent().is_none_or(|dir| std::fs::create_dir_all(dir).is_ok()) && crate::write_atomic_private(file, &sealed).is_ok()
+        // (One that could not be read again would stop everything.)
+        sealed.len() <= LEDGER_MAX && file.parent().is_none_or(|dir| std::fs::create_dir_all(dir).is_ok()) && crate::write_atomic_private(file, &sealed).is_ok()
     }
 }
 
@@ -412,30 +476,59 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-through-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join("through.bin");
-        let id = |n: u8| format!("{n:032x}");
+        let id = |n: u64| deed_id(n).unwrap();
+        let (one, two, three, nine) = (id(1), id(2), id(3), id(4));
         let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
         let mut ledger = Ledger::open(Some(file.clone()));
-        assert_eq!(ledger.begin("pc", &id(1), boop(), 0), Turn::Go);
-        assert_eq!(ledger.begin("pc", &id(1), boop(), 1), Turn::Before(Outcome::Running), "sent again while it runs");
-        ledger.finish("pc", &id(1), Some((200, b"{}")));
+        assert_eq!(ledger.begin("pc", &one, boop(), 0), Turn::Go);
+        assert_eq!(ledger.begin("pc", &one, boop(), 1), Turn::Before(Outcome::Running), "sent again while it runs");
+        ledger.finish("pc", &one, Some((200, b"{}")));
         let done = Outcome::Done { status: 200, body: "{}".into() };
-        assert_eq!((ledger.begin("pc", &id(1), boop(), 2), ledger.ask("pc", &id(1), 2)), (Turn::Before(done.clone()), done.clone()));
-        assert_eq!(ledger.begin("pc", &id(1), deed::Deed::LeaveGroup { group: "grp_a".into() }.digest(ME, None), 3), Turn::Refused, "an id is one request's");
-        assert_eq!(ledger.begin("mac", &id(1), boop(), 3), Turn::Go, "each computer's own ids");
+        assert_eq!((ledger.begin("pc", &one, boop(), 2), ledger.ask("pc", &one, 2)), (Turn::Before(done.clone()), done.clone()));
+        assert_eq!(ledger.begin("pc", &one, deed::Deed::LeaveGroup { group: "grp_a".into() }.digest(ME, None), 3), Turn::Refused, "an id is one request's");
+        assert_eq!(ledger.begin("mac", &one, boop(), 3), Turn::Go, "each computer's own ids");
         // Stopped in the middle: nobody knows, and it is not done again.
-        assert_eq!(ledger.begin("pc", &id(2), boop(), 4), Turn::Go);
+        assert_eq!(ledger.begin("pc", &two, boop(), 4), Turn::Go);
         let mut ledger = Ledger::open(Some(file.clone()));
-        assert_eq!(ledger.begin("pc", &id(2), boop(), 5), Turn::Before(Outcome::Unknown));
-        assert_eq!(ledger.ask("pc", &id(1), 5), done);
+        assert_eq!(ledger.begin("pc", &two, boop(), 5), Turn::Before(Outcome::Unknown));
+        assert_eq!(ledger.ask("pc", &one, 5), done);
         // Asked about before it came: closed, and not done when it comes after all.
-        assert_eq!(ledger.ask("pc", &id(3), 6), Outcome::Never);
-        assert_eq!(ledger.begin("pc", &id(3), boop(), 7), Turn::Before(Outcome::Never));
+        assert_eq!(ledger.ask("pc", &three, 6), Outcome::Never);
+        assert_eq!(ledger.begin("pc", &three, boop(), 7), Turn::Before(Outcome::Never));
         // The computer removed.
         ledger.forget("pc");
-        assert!(ledger.entries.keys().all(|k| k.starts_with("mac|")));
+        assert!(ledger.books["pc"].entries.is_empty() && !ledger.books["mac"].entries.is_empty());
+        assert_eq!(ledger.begin("pc", &one, boop(), 8), Turn::Before(Outcome::Unknown), "linked again: what it had asked for is still not new");
         // A file that cannot be read may name what would be done twice: nothing is done.
         std::fs::write(&file, b"damaged").unwrap();
-        assert_eq!(Ledger::open(Some(file)).begin("pc", &id(9), boop(), 8), Turn::Refused);
+        assert_eq!(Ledger::open(Some(file)).begin("pc", &nine, boop(), 8), Turn::Unwritten);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Many actions later, whatever the clock says by then: a forgotten id is neither new nor said to have never been done, and
+    /// one computer's many ids leave the other one's alone.
+    #[test]
+    fn what_was_forgotten_is_never_new_and_each_computer_has_its_own_room() {
+        let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
+        let mut ledger = Ledger::open(None);
+        let first = deed_id(ledger.next("pc")).unwrap();
+        assert_eq!(ledger.begin("pc", &first, boop(), 0), Turn::Go);
+        ledger.finish("pc", &first, Some((200, b"{}")));
+        let theirs = deed_id(ledger.next("mac")).unwrap();
+        assert_eq!(ledger.begin("mac", &theirs, boop(), 0), Turn::Go);
+        for i in 0..KEPT_MOST as i64 {
+            // The clock leaps to and fro.
+            let now = if i % 2 == 0 { i64::MAX / 2 } else { -1 };
+            let id = deed_id(ledger.next("pc")).unwrap();
+            assert_eq!(ledger.begin("pc", &id, boop(), now), Turn::Go, "{i}");
+            ledger.finish("pc", &id, None);
+        }
+        assert_eq!((ledger.begin("pc", &first, boop(), 1), ledger.ask("pc", &first, 1)), (Turn::Before(Outcome::Unknown), Outcome::Unknown));
+        assert_eq!(ledger.ask("mac", &theirs, 1), Outcome::Running, "the other computer's own");
+        // Asked about without end: written down so many times at most, and its next action still goes.
+        let asked = (0..500).filter(|_| ledger.ask("pc", &deed_id(ledger.next("pc")).unwrap(), 2) == Outcome::Never).count();
+        assert!(asked <= ASKED_A_MINUTE as usize, "{asked}");
+        assert_eq!(ledger.begin("pc", &deed_id(ledger.next("pc")).unwrap(), boop(), 3), Turn::Go);
+        assert_eq!(ledger.begin("pc", &deed_id(u64::MAX).unwrap(), boop(), 3), Turn::Refused, "a number nobody gave");
     }
 }

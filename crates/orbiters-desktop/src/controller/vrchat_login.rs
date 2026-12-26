@@ -91,9 +91,26 @@ pub struct Through {
     pub name: String,
     /// It can be reached now; otherwise what is known stays, as it was.
     pub live: bool,
-    /// It does what is pressed here. The first version of this only reads.
+    /// Whether it does what is pressed here.
     #[serde(default)]
-    pub acts: bool,
+    pub acts: Acts,
+}
+
+/// Whether the computer VRChat is used through does what is pressed here.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Acts {
+    /// It did not say yet, or could not since it was last reached: nothing is greyed, and a press it does not do says so.
+    #[default]
+    Unknown,
+    /// Its N4N0 (the first version of this) only reads for others.
+    Reads,
+    Does,
+}
+
+impl Through {
+    pub fn only_reads(&self) -> bool {
+        self.acts == Acts::Reads
+    }
 }
 
 /// Active QR code sign-in state shown in Settings -> VRChat account.
@@ -158,7 +175,7 @@ impl Status {
     /// Whose account a press here can change something of in VRChat: nobody while VRChat is used through another computer that
     /// only reads for this one. Whatever a press would send is offered by this, not by `user`.
     pub fn changing_user(&self) -> Option<&User> {
-        self.user.as_ref().filter(|_| self.through.as_ref().is_none_or(|t| t.acts))
+        self.user.as_ref().filter(|_| self.through.as_ref().is_none_or(|t| !t.only_reads()))
     }
     /// [`Status::changing_user`], while Orbiters lets this feature be used.
     pub fn acting_user(&self) -> Option<&User> {

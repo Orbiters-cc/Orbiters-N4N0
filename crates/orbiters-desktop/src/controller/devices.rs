@@ -1480,6 +1480,11 @@ impl Actor {
         self.code_for = code_for;
         match &action {
             Action::Forget => self.forget(),
+            Action::Leave if result.is_ok() => {
+                if let Some(share) = &self.share {
+                    share.left();
+                }
+            }
             Action::Rename(_) | Action::Retry => {
                 self.engine.resync();
                 self.capable = None;
@@ -1535,6 +1540,7 @@ impl Actor {
                 }
             });
         }
+        super::vrchat_devices::deeds::forget(&self.account, &self.engine.id(), self.engine.st.chain.as_ref().map(|c| c.genesis));
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
         self.intents.locked().clear();
@@ -1646,7 +1652,6 @@ impl Actor {
                 history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
                 vrchat_through: self.share.as_ref().is_some_and(|s| s.uses_this(&d)),
-                vrchat_deeds: self.share.as_ref().map(|s| s.deeds_of(&d)).unwrap_or_default(),
                 vrchat_refused: vrchat_refused.contains(&d.to_string()),
                 hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
@@ -1691,6 +1696,7 @@ impl Actor {
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
+            vrchat_deeds: self.share.as_ref().map(|s| s.deeds_done()).unwrap_or_default(),
             vrchat_asks: vrchat_asks
                 .into_iter()
                 .filter_map(|q| {

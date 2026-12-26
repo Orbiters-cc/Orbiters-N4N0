@@ -448,7 +448,12 @@ pub(crate) fn udp_held() -> Vec<UdpHeld> {
     held
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn udp_held() -> Vec<UdpHeld> {
+    orbiters_core::mac_ports::udp().into_iter().map(|h| UdpHeld { at: h.at, port: h.port, pid: h.pid }).collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn udp_held() -> Vec<UdpHeld> {
     Vec::new()
 }
@@ -468,7 +473,12 @@ pub(crate) fn tcp_held() -> Vec<UdpHeld> {
     held
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn tcp_held() -> Vec<UdpHeld> {
+    orbiters_core::mac_ports::tcp().into_iter().map(|h| UdpHeld { at: h.at, port: h.port, pid: h.pid }).collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn tcp_held() -> Vec<UdpHeld> {
     Vec::new()
 }
@@ -490,9 +500,28 @@ pub(crate) fn program_name(pid: u32) -> Option<String> {
     std::path::Path::new(&path).file_stem().map(|f| f.to_string_lossy().into_owned())
 }
 
-#[cfg(not(windows))]
+/// (Another user's is not for us to know.)
+#[cfg(target_os = "macos")]
+pub(crate) fn program_name(pid: u32) -> Option<String> {
+    orbiters_core::mac_process::executable(pid)?.rsplit('/').next().filter(|name| !name.is_empty()).map(Into::into)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn program_name(_pid: u32) -> Option<String> {
     None
+}
+
+/// Whether a route could listen on `port` of this computer now: the socket is opened and closed again. The system refuses it beside a
+/// program that listens on every address, whoever's it is.
+#[cfg(target_os = "macos")]
+pub(crate) fn may_listen(port: u16) -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// (Windows would let it in beside such a program: its table alone says who is there.)
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn may_listen(_port: u16) -> bool {
+    true
 }
 
 /// Which process holds each UDP port.
@@ -503,6 +532,7 @@ pub(crate) fn udp_owners() -> HashMap<u16, u32> {
     table[1..1 + count * 3].as_chunks::<3>().0.iter().map(|r| (u16::from_be((r[1] & 0xFFFF) as u16), r[2])).collect()
 }
 
+/// (On a Mac the game's ports are the engine's, whose processes are not VRChat's: nothing is concluded from them.)
 #[cfg(not(windows))]
 pub(crate) fn udp_owners() -> HashMap<u16, u32> {
     HashMap::new()

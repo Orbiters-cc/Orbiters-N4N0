@@ -1794,7 +1794,7 @@ fn the_smaller_tools_are_imported_when_asked() {
     };
     let came = CameFrom { visits: 3, people: 2, videos: 0, any: true };
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 6000.0);
     h.snap.other_tools.rows.clear();
     h.snap.db_import.once = vec![Once { here: true, imported: Some(Imported { at: 5, visits: 3, ..Imported::default() }), came, ..Once::of(Tool::Timeline) }];
     h.snap.launcher.source = orbiters_core::launcher::Source::Nothing;

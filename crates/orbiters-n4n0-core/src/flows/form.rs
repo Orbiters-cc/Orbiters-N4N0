@@ -258,6 +258,11 @@ fn named(sort: Sort, raw: &Value) -> String {
     format!("{}.{name}@{}", sort.name(), raw.as_object().and_then(version).unwrap_or(0))
 }
 
+/// Whether this program has the block a document names so.
+pub fn has(name: &str) -> bool {
+    BLOCKS.iter().any(|b| format!("{}.{}@{}", b.0.name(), b.1, b.2) == name)
+}
+
 /// Every block in `value`, a flow or a part of one as it is written, the inner ones too.
 pub fn blocks_in<'a>(value: &'a Value, found: &mut dyn FnMut(Sort, &'a Value)) {
     match value {
@@ -341,7 +346,7 @@ fn forward(from: u32, flow: &mut Value) {
 pub const WRITTEN_MOST: usize = 512 * 1024;
 const NESTED_MOST: usize = 48;
 
-fn nested(value: &Value) -> usize {
+pub(super) fn nested(value: &Value) -> usize {
     match value {
         Value::Array(all) => 1 + all.iter().map(nested).max().unwrap_or(0),
         Value::Object(fields) => 1 + fields.values().map(nested).max().unwrap_or(0),

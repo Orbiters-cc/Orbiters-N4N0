@@ -12,6 +12,7 @@
 
 pub mod also;
 pub mod asked;
+pub mod document;
 pub mod form;
 pub mod moves;
 pub mod vrcnext;
@@ -1406,6 +1407,9 @@ impl Flow {
     pub fn valid(&self) -> Result<(), Wrong> {
         if self.later() {
             return Err(tr("It has a block of a newer N4N0"));
+        }
+        if !document::left_open(self).is_empty() {
+            return Err(tr("It still has something for you to choose"));
         }
         let people_ok = |p: &[Person]| !p.is_empty() && p.len() <= automations::PEOPLE_MOST && p.iter().all(|p| automations::is_user_id(&p.id));
         let days_ok = |d: &[u8]| d.iter().all(|d| *d < 7);

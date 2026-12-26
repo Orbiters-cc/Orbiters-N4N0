@@ -1,0 +1,209 @@
+use super::*;
+use crate::flows::also::{Dial, Hook};
+use crate::flows::walk::How;
+use crate::flows::{Goes, Sound};
+use crate::watches::When;
+
+const ACCOUNT: &str = "usr_00000000-0000-4000-8000-0000000000aa";
+
+fn kira() -> Person {
+    Person::new("usr_00000000-0000-4000-8000-0000000000b1", "Kira")
+}
+
+fn flow(start: Start, steps: Vec<Step>) -> Flow {
+    Flow { id: 7, account: ACCOUNT.into(), on: true, since: 9, made_at: 8, ran: 3, name: "Waiting for Kira".into(), ..Flow::new(start, steps) }
+}
+
+fn coming() -> Flow {
+    let mut f = flow(Start::Friend { who: Who::People { people: vec![kira()] }, when: When::Online, contains: None }, vec![
+        Step::Loop { how: How::Until { checks: vec![Check::There(Condition::Present { people: vec![kira()] })], minutes: 30 }, steps: vec![Step::Tell { text: "{friend} is on".into() }] },
+        Step::Discord { hook: Hook { id: "h1".into(), name: "Crew".into() }, text: "Kira is here".into(), card: false },
+        Step::Home { world: Some(Person::new("wrld_00000000-0000-4000-8000-000000000001", "The Great Pug")) },
+    ]);
+    f.only_if = vec![Check::More(More::Avatar { avatars: vec![Person::new("avtr_00000000-0000-4000-8000-000000000002", "Fox")], not: false })];
+    f
+}
+
+fn made(flows: &[Flow]) -> Document {
+    Document::of(flows, "Karaoke night", "en", "0.3.18").unwrap().0
+}
+
+#[test]
+fn nothing_of_the_person_leaves() {
+    let doc = made(&[coming(), flow(Start::Midi { dial: Dial { device: "My pads".into(), channel: 1, what: crate::routes::midi::What::Control(7) }, is: Goes::On }, vec![Step::Sound { sound: Sound::Play }])]);
+    // The texts are the person's to look over; everything else of theirs is gone.
+    let written = doc.write().replace("Waiting for Kira", "").replace("Kira is here", "");
+    for own in ["usr_", "avtr_", "Kira", "Fox", "h1", "Crew", "My pads", ACCOUNT, "\"on\": true", "made_at", "since", "ran"] {
+        assert!(!written.contains(own), "{own} is in it:\n{written}");
+    }
+    assert!(written.contains("wrld_") && written.contains("The Great Pug"));
+    // The same friend twice is one blank.
+    assert_eq!(doc.blanks.iter().map(|b| b.key.as_str()).collect::<Vec<_>>(), ["friend", "avatar", "discord", "midi"]);
+    let look = Document::look(&[coming()]);
+    assert_eq!(look.worlds.len(), 1);
+    let naming: Vec<_> = look.texts.iter().filter(|t| t.names.is_some()).map(|t| t.text.as_str()).collect();
+    assert_eq!(naming, ["Waiting for Kira", "Kira is here"]);
+}
+
+#[test]
+fn it_comes_back_off_and_open_until_it_is_filled_in() {
+    let mut doc = made(&[coming()]);
+    doc.call("blank:1", "my best friend");
+    let read = Document::read(doc.write().as_bytes()).unwrap();
+    assert_eq!(read, doc);
+    assert_eq!(read.newer(), None);
+    let mut back = read.flows(ACCOUNT).remove(0).unwrap();
+    assert!(!back.on && back.ran == 0 && back.last.is_none() && back.account == ACCOUNT);
+    assert_eq!(left_open(&back).iter().map(Blank::says).collect::<Vec<_>>(), ["my best friend", "the avatar you choose", "the Discord channel you choose"]);
+    assert!(back.valid().is_err());
+    let mut chosen = BTreeMap::from([("blank:1".to_string(), (Of::Friend, kira())), ("blank:2".into(), (Of::Avatar, Person::new("avtr_00000000-0000-4000-8000-000000000002", "Fox")))]);
+    fill_in(&mut back, &chosen);
+    assert_eq!(left_open(&back).len(), 1);
+    assert!(back.valid().is_err());
+    chosen.insert("blank:3".into(), (Of::Discord, Person::new("h1", "Crew")));
+    fill_in(&mut back, &chosen);
+    assert_eq!(back.valid(), Ok(()));
+    let same = coming();
+    assert_eq!((&back.start, &back.only_if, &back.steps, &back.name), (&same.start, &same.only_if, &same.steps, &same.name));
+}
+
+/// Chosen once, wherever it stands: a friend put beside the blank in a list takes its place, and so in every other block.
+#[test]
+fn a_blank_is_chosen_once_for_all() {
+    let moss = Person::new("usr_00000000-0000-4000-8000-0000000000b2", "Moss");
+    let was = made(&[coming()]).flows(ACCOUNT).remove(0).unwrap();
+    let mut start = Flow { steps: Vec::new(), only_if: Vec::new(), ..was.clone() };
+    let before = start.clone();
+    if let Some(Who::People { people }) = start.start.who_mut() {
+        people.push(moss.clone());
+    }
+    let found = chosen(&before, &mut start);
+    assert_eq!(found, BTreeMap::from([("blank:1".to_string(), (Of::Friend, moss.clone()))]));
+    assert_eq!(start.start.who().unwrap().people(), [moss.clone()]);
+    let mut all = was;
+    fill_in(&mut all, &found);
+    assert!(all.checks().any(|c| *c == Check::There(Condition::Present { people: vec![moss.clone()] })));
+    // Nothing was open: nothing is touched.
+    let mut two = start.clone();
+    if let Some(Who::People { people }) = two.start.who_mut() {
+        people.push(kira());
+    }
+    assert!(chosen(&start, &mut two).is_empty());
+    assert_eq!(two.start.who().unwrap().people().len(), 2);
+}
+
+#[test]
+fn every_kind_of_flow_ever_released_travels() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/flows");
+    let mut seen = 0;
+    for file in std::fs::read_dir(folder).unwrap().flatten() {
+        let samples: Vec<Value> = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        for sample in samples {
+            let flow = form::read(&sample["flow"].to_string()).unwrap();
+            if flow.later() {
+                assert!(Document::of(&[flow], "", "en", "").is_err());
+                continue;
+            }
+            let doc = made(std::slice::from_ref(&flow));
+            let text = doc.write();
+            for own in ["usr_", "avtr_", "/api/webhooks/"] {
+                assert!(!text.contains(own), "{own} is in {}", sample["name"]);
+            }
+            let read = Document::read(text.as_bytes()).unwrap();
+            assert_eq!((&read, read.newer()), (&doc, None), "{}", sample["name"]);
+            assert!(read.flows(ACCOUNT)[0].is_some(), "{}", sample["name"]);
+            // Made again of what came out of it, it is the same content.
+            let again = made(&[read.flows(ACCOUNT).remove(0).unwrap()]);
+            assert_eq!(again.write(), text, "{}", sample["name"]);
+            seen += 1;
+        }
+    }
+    assert!(seen > 40);
+}
+
+/// The same bytes as `JSON.stringify` of sorted keys gives (worked out once with node), so the server's number is this one.
+#[test]
+fn the_number_is_the_same_everywhere() {
+    let mut out = String::new();
+    canonical(&json!({ "b": [1, true, null, "é\u{2028}\u{7}\n\"\\/"], "a": { "z": -3, "A": "" } }), &mut out).unwrap();
+    assert_eq!(out, "{\"a\":{\"A\":\"\",\"z\":-3},\"b\":[1,true,null,\"é\u{2028}\\u0007\\n\\\"\\\\/\"]}");
+    for bad in [json!(1.5), json!(1u64 << 53), json!({ "é": 1 })] {
+        assert_eq!(canonical(&bad, &mut String::new()), None);
+    }
+}
+
+#[test]
+fn a_shared_one_that_was_changed_is_refused_and_a_newer_one_is_named() {
+    let mut doc = made(&[coming()]);
+    doc.id = Some("6f0f3c1e-3c52-4c55-9a53-6b8d1f0f7a10".into());
+    doc.release = 2;
+    let text = doc.write();
+    assert_eq!(Document::read(text.as_bytes()).unwrap(), doc);
+    assert_eq!(Document::read(text.replace("Kira is here", "Kira is gone").as_bytes()), Err(Refused::Changed));
+    // The title is not of the content.
+    assert!(Document::read(text.replace("Karaoke night", "Karaoke").as_bytes()).is_ok());
+    let newer = text.replace("\"format\": 1", "\"format\": 2");
+    assert_eq!(Document::read(newer.as_bytes()), Err(Refused::Newer { title: "Karaoke night".into(), made_with: "0.3.18".into() }));
+}
+
+#[test]
+fn what_is_not_known_here_is_kept_and_named() {
+    let text = json!({
+        "format": 1, "needs": 9, "title": "From later", "made_with": "0.4.2", "shape": { "x": 1 },
+        "uses": { "start.press@1": "0.3.18", "step.dance@1": "0.4.1", "step.tell@2": "0.3.30" },
+        "flows": [{ "kind": 9, "name": "", "start": { "on": "press", "v": 1 }, "steps": [{ "do": "dance", "v": 1, "how": "fast" }] }],
+    }).to_string();
+    let doc = Document::read(text.as_bytes()).unwrap();
+    assert_eq!(doc.newer().as_deref(), Some("0.4.1"));
+    let flow = doc.flows(ACCOUNT).remove(0).unwrap();
+    assert!(flow.later() && flow.valid().is_err());
+    let again: Value = serde_json::from_str(&doc.write()).unwrap();
+    assert_eq!((&again["shape"]["x"], &again["flows"][0]["steps"][0]["how"]), (&json!(1), &json!("fast")));
+}
+
+/// Whatever is done to a document, reading it ends, soon, and what is read runs nothing by itself.
+#[test]
+fn a_hostile_file_does_no_harm() {
+    let text = made(&[coming(), coming()]).write();
+    let bytes = text.as_bytes();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |most: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % most.max(1) as u64) as usize
+    };
+    let from = std::time::Instant::now();
+    for _ in 0..3_000 {
+        let mut b = bytes.to_vec();
+        for _ in 0..1 + next(4) {
+            let at = next(b.len());
+            match next(4) {
+                0 => b[at] = next(256) as u8,
+                1 => drop(b.drain(at..(at + next(60)).min(b.len()))),
+                2 => {
+                    let to = (at + next(200)).min(b.len());
+                    let part = b[at..to].to_vec();
+                    b.splice(at..at, part);
+                }
+                _ => b.truncate(at.max(1)),
+            }
+        }
+        if let Ok(doc) = Document::read(&b) {
+            let _ = doc.newer();
+            for f in doc.flows(ACCOUNT).into_iter().flatten() {
+                assert!(!f.on && f.account == ACCOUNT);
+                let _ = (f.valid(), f.sentence(), f.otherwise_says(), left_open(&f));
+            }
+        }
+    }
+    let deep = format!("{{\"format\":1,\"flows\":[{}1{}]}}", "[".repeat(100_000), "]".repeat(100_000));
+    let nested = format!("{{\"format\":1,\"flows\":[{{\"steps\":{}1{}}}]}}", "[".repeat(100), "]".repeat(100));
+    let many = json!({ "format": 1, "flows": [{ "start": { "on": "press" }, "steps": vec![json!({ "do": "close" }); 5_000] }] }).to_string();
+    let on = json!({ "format": 1, "flows": [{ "start": { "on": "press" }, "steps": [{ "do": "close" }], "on": true }] }).to_string();
+    for bad in [deep, nested, many, on, "[]".into(), String::new(), "{\"format\":-1}".into(), "{\"format\":1,\"flows\":[]}".into()] {
+        assert_eq!(Document::read(bad.as_bytes()), Err(Refused::NotOne));
+    }
+    assert_eq!(Document::read(&vec![b' '; LONG_MOST + 1]), Err(Refused::TooLong));
+    assert!(from.elapsed().as_secs() < 30);
+}

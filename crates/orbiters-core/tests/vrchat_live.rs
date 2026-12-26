@@ -1,6 +1,6 @@
 //! Listens like Orbiters (a second, advertised service) for 30 s and prints what a running VRChat sends it: run by
 //! hand while in VRChat, moving and opening the Action Menu:
-//! cargo test -p orbiters-core --test vrchat_live -- --ignored --nocapture
+//! ORBITERS_TEST_ON_NETWORK=1 cargo test -p orbiters-core --test vrchat_live -- --ignored --nocapture
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,10 @@ use rosc::OscType;
 #[test]
 #[ignore]
 fn vrchat_sends_parameters_and_poses() {
+    if !orbiters_core::osc::network_asked_for() {
+        eprintln!("this uses the real network: set ORBITERS_TEST_ON_NETWORK=1");
+        return;
+    }
     let seen: Arc<Mutex<BTreeMap<String, (usize, String)>>> = Arc::default();
     let s = seen.clone();
     let service = OscService::start("Orbiters probe", &[], Network::Loopback { vrchat_port: 9000 }, true, move |event, _| {
@@ -40,13 +44,17 @@ fn vrchat_sends_parameters_and_poses() {
 
 /// Run by hand with VRChat open, wearing an avatar with the capture kit (its `OrbitersDepthFrames` does nothing while
 /// `OrbitersRecord` is off) and N4N0's screen (`N4N0/Screen/Value15`):
-/// cargo test -p orbiters-core --test vrchat_live vrchat_sends_to_loopback_and_takes_bundles -- --ignored --nocapture
+/// ORBITERS_TEST_ON_NETWORK=1 cargo test -p orbiters-core --test vrchat_live vrchat_sends_to_loopback_and_takes_bundles -- --ignored --nocapture
 /// The service's OSC socket listens on 127.0.0.1 alone, so VRChat's echo of a change reaching it shows that VRChat
 /// sends to HOST_INFO's 127.0.0.1 (review DSK-13); changes sent as one bundle, read back from VRChat's OSCQuery, show
 /// that VRChat takes bundles and applies every message in one.
 #[test]
 #[ignore]
 fn vrchat_sends_to_loopback_and_takes_bundles() {
+    if !orbiters_core::osc::network_asked_for() {
+        eprintln!("this uses the real network: set ORBITERS_TEST_ON_NETWORK=1");
+        return;
+    }
     let echoes: Arc<Mutex<Vec<(String, OscValue)>>> = Arc::default();
     let e = echoes.clone();
     let service = OscService::start("Orbiters probe", &[], Network::Loopback { vrchat_port: 9000 }, true, move |event, _| {

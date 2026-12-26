@@ -90,6 +90,14 @@ pub struct Service {
     /// Captures read whole for a comparison.
     #[cfg(test)]
     pub compared: std::sync::atomic::AtomicU64,
+    /// The next "may I go on?" of the other computer finds no answer.
+    #[cfg(test)]
+    pub cut: AtomicBool,
+    /// How long, in ms, a status takes to be answered here.
+    #[cfg(test)]
+    pub slow: std::sync::atomic::AtomicU64,
+    /// The other computers are being asked how they are.
+    looking: AtomicBool,
     thread: Mutex<Option<thread::Thread>>,
 }
 impl Exchange {
@@ -154,12 +162,25 @@ impl Exchange {
             wire: Default::default(),
             #[cfg(test)]
             compared: Default::default(),
+            #[cfg(test)]
+            cut: Default::default(),
+            #[cfg(test)]
+            slow: Default::default(),
+            looking: Default::default(),
             thread: Default::default(),
         });
         *slot = Some(s.clone());
         if thread::Builder::new().name("device-3d".into()).spawn(move || s.run()).is_err() {
             *slot = None
         }
+    }
+    /// Whether `data` keeps what a restart cut off: a request, which goes on or home even when the other computer is not there any more, or
+    /// what is left of a capture sent here, which only a running link removes.
+    pub fn unfinished(data: &Path) -> bool {
+        fs::read_dir(data).into_iter().flatten().flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".request") || name.starts_with("in-") || name.starts_with(".discard-")
+        })
     }
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.0.locked().as_ref().map(|s| s.view.locked().clone())
@@ -247,12 +268,18 @@ impl Service {
     fn serve(self: &Arc<Self>, d: DeviceId, ask: Ask) -> Result<Vec<u8>> {
         let handle = |ask: Ask| -> Result<Answer> {
             match ask {
+                #[cfg(test)]
+                Ask::ReadyFor(_) | Ask::Ready if self.cut.swap(false, Ordering::AcqRel) => Err(Reason::Offline),
                 Ask::ReadyFor(key) => {
                     let (_, pressed) = self.input(d, key)?;
                     Ok(Answer::Ready(!self.sender_held(pressed)))
                 }
                 Ask::Ready => Ok(Answer::Ready(!self.host.queue.transfer_held())),
-                Ask::Status => Ok(Answer::Status(self.capacity(), self.host.version.clone())),
+                Ask::Status => {
+                    #[cfg(test)]
+                    thread::sleep(Duration::from_millis(self.slow.load(Ordering::Acquire)));
+                    Ok(Answer::Status(self.capacity(), self.host.version.clone()))
+                }
                 Ask::Has(id) => {
                     if self.host.queue.transfer_held() {
                         return Err(Reason::Busy);
@@ -477,7 +504,7 @@ impl Service {
                 }
             }
             let on_wire = Instant::now();
-            let reply = bg.block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await });
+            let reply = bg.try_block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await }).map_err(|_| Reason::Offline)?;
             let Ok(reply) = reply else { return if self.valid(d) { Ok(None) } else { Err(Reason::Offline) } };
             let reply = reply.map_err(|_| Reason::Offline)?;
             if !self.valid(d) {
@@ -577,6 +604,37 @@ impl Service {
         };
         Computer { bytes_per_second: self.speeds.locked().get(&device).copied(), device, capacity, refusal }
     }
+    /// How each of them is, asked all at once: one that is silent for its whole time costs no more than that.
+    fn computers(&self, devices: &[DeviceId]) -> Vec<Computer> {
+        thread::scope(|scope| {
+            let asked: Vec<_> = devices.iter().map(|d| scope.spawn(|| self.computer(*d))).collect();
+            asked.into_iter().filter_map(|a| a.join().ok()).collect()
+        })
+    }
+    /// Looks at the computers beside the thread that takes the presses. One look at a time: the next is due once this one is over.
+    fn look(self: &Arc<Self>, devices: Vec<DeviceId>) {
+        if self.looking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let s = self.clone();
+        let started = thread::Builder::new().name("look-3d".into()).spawn(move || {
+            orbiters_projects::discovery::low_priority();
+            let mut computers = s.computers(&devices);
+            let here = if computers.is_empty() { Capacity::default() } else { s.capacity() };
+            // (One may have gone meanwhile.)
+            let there: Vec<_> = s.reached().into_iter().map(peer).collect();
+            computers.retain(|c| there.contains(&c.device));
+            s.show(|v| {
+                v.here = here;
+                v.computers = computers
+            });
+            s.looking.store(false, Ordering::Release);
+            s.wake_status()
+        });
+        if started.is_err() {
+            self.looking.store(false, Ordering::Release)
+        }
+    }
     pub fn estimate(&self, dir: &Path, list: &List) -> Offer {
         let steps = list.steps() as u64;
         let local = self.capacity();
@@ -585,8 +643,7 @@ impl Service {
         let mut choices = vec![];
         let transfer_after = local.capturing.then_some(Reason::Busy);
         let devices = self.peers.locked().clone();
-        for d in devices {
-            let computer = self.computer(d);
+        for (d, computer) in devices.iter().copied().zip(self.computers(&devices)) {
             if computer.refusal.is_some() {
                 continue;
             }
@@ -686,21 +743,19 @@ impl Service {
                 reached = now;
                 next = Instant::now()
             }
-            if Instant::now() >= next {
+            let looking = self.looking.load(Ordering::Acquire);
+            if Instant::now() >= next && !looking {
                 let c = self.host.queue.capacity();
                 if !busy && (c.playing || c.capturing) {
                     next = Instant::now() + Duration::from_secs(5);
                     continue;
                 }
-                let computers: Vec<_> = reached.iter().map(|d| self.computer(*d)).collect();
-                let here = if computers.is_empty() { Capacity::default() } else { self.capacity() };
-                self.show(|v| {
-                    v.here = here;
-                    v.computers = computers
-                });
+                self.look(reached.clone());
                 next = Instant::now() + Duration::from_secs(if busy { 3 } else { 300 });
             }
-            thread::park_timeout(next.saturating_duration_since(Instant::now()).min(Duration::from_secs(60)));
+            // The end of a look wakes this thread.
+            let next = if looking { Duration::from_secs(60) } else { next.saturating_duration_since(Instant::now()) };
+            thread::park_timeout(next.min(Duration::from_secs(60)));
         }
     }
 }

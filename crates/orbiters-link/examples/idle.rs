@@ -23,7 +23,7 @@ fn main() {
         let (ka, kb) = ([11u8; 32], [12u8; 32]);
         let make = |key: [u8; 32], other: [u8; 32], sub: &str| {
             let mut c = Config::new(key, dir.join(sub));
-            c.bind = if network { Bind::Network } else { Bind::Loopback };
+            c.bind = if network { Bind::Network } else { Bind::Loopback }; // network: asked for (--network)
             c.lan_discovery = false;
             c.port_mapping = false;
             Link::start(c, MemoryPeers::new([device_id_of(&other)]), board.device(device_id_of(&key)), Arc::new(NoBlobs), Arc::new(FixedCost::default()), Handlers::new())

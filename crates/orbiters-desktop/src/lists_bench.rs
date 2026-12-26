@@ -552,6 +552,15 @@ fn stand_in_turn() -> std::sync::MutexGuard<'static, ()> {
     TURN.locked()
 }
 
+/// Until these pictures are kept on this computer: they are handed to the page first and written after.
+fn until_kept(pictures: &[Picture]) {
+    let began = Instant::now();
+    while pictures.iter().any(|p| crate::worlds::kept_shown::read(p).is_none()) {
+        assert!(began.elapsed() < Duration::from_secs(20), "a picture read is kept");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Batch 1230: a picture two pages ask for at once is fetched and decoded once and handed to both; at the next start it
 /// is in the page's first frame, read from this computer, and nothing is asked of the server.
 #[test]
@@ -575,7 +584,7 @@ fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
         std::thread::sleep(Duration::from_millis(16));
         t += 0.016;
     }
-    std::thread::sleep(Duration::from_millis(200));
+    until_kept(std::slice::from_ref(&p));
     let asked = |log: &Log| log.0.locked().iter().filter(|(u, _)| u.contains(&name)).count();
     assert_eq!(asked(&log), 1, "fetched once for both pages");
     drop((a, b));
@@ -624,7 +633,7 @@ fn pictures_answered_for_good_are_not_asked_at_the_next_start_and_keep_their_pix
         // Other tests may read through the stand-in meanwhile: only this test's addresses count.
         let mine = |log: &Log| -> Vec<(String, usize)> { log.take().into_iter().filter(|(u, _)| u.contains(&at.to_string())).collect() };
         shown(&pictures, &mut t);
-        std::thread::sleep(Duration::from_millis(100));
+        until_kept(&pictures);
         let first: Vec<String> = mine(&log).into_iter().map(|(u, _)| u).collect();
         assert_eq!(first.len(), 2, "each read once: {first:?}");
         assert!(first.iter().any(|u| u.contains("tile=1")) && first.iter().any(|u| u.contains("width=1200")), "{first:?}");
@@ -690,6 +699,10 @@ fn world_cards_are_one_request_or_one_by_one_from_a_server_from_before() {
         let ctx = egui::Context::default();
         let mut infos = crate::worlds::Infos::new(&ctx);
         let ids: Vec<String> = (0..12).map(|n| format!("wrld_{}", uuid(n, run.wrapping_add(u32::from(new))))).collect();
+        // The first frame's cards are asked within it, whatever else the computer does.
+        let frame = crate::worlds::ONE_FRAME.locked();
+        ids.iter().for_each(|id| drop(infos.get(id)));
+        drop(frame);
         let began = Instant::now();
         // Every card asks in every frame, as a page draws them.
         while ids.iter().filter(|id| matches!(infos.get(id), Some(crate::worlds::Info::Listed(_)))).count() < ids.len() {

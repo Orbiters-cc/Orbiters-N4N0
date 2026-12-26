@@ -902,6 +902,9 @@ fn read_infos(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, mut wor
 
 /// How long a reader waits for the other cards of a frame before asking (they are all asked within one frame).
 const GATHER: Duration = Duration::from_millis(16);
+/// Held by a test while it asks for the cards of one frame, however slow the computer is.
+#[cfg(test)]
+pub static ONE_FRAME: Mutex<()> = Mutex::new(());
 
 impl Infos {
     pub fn new(ctx: &egui::Context) -> Self {
@@ -938,6 +941,8 @@ impl Infos {
                     let mut asked = vec![first];
                     if answers_many(asked[0].0) {
                         std::thread::sleep(GATHER);
+                        #[cfg(test)]
+                        drop(ONE_FRAME.locked());
                     }
                     asked.extend(rx.try_iter());
                     let mut stale: Vec<(Server, String, Option<CachedInfo>)> = Vec::new();

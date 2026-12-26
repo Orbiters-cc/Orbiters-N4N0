@@ -1460,17 +1460,21 @@ PrefabInstance:
     /// materials settings at all).
     #[test]
     fn a_meta_older_than_material_location_finds_its_materials_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("Assets/Materials");
-        std::fs::create_dir_all(&folder).unwrap();
-        let text = "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: external body\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n";
-        std::fs::write(folder.join("BodyMatt.mat"), text).unwrap();
-        let built = body_scene(dir.path(), "  materials:\n    importMaterials: 1\n    materialName: 1\n    materialSearch: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "external body".to_string())]);
-        let built = body_scene(dir.path(), "  materials:\n    materialImportMode: 2\n    materialLocation: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "kept in the model");
-        let built = body_scene(dir.path(), "  meshes:\n    globalScale: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "no materials settings at all");
+        // A project of its own for each: another program may still be reading a file just written, which then cannot be written over.
+        let built = |meta: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("Assets/Materials");
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: external body\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n";
+            std::fs::write(folder.join("BodyMatt.mat"), text).unwrap();
+            parts_of(&body_scene(dir.path(), meta, ""))
+        };
+        let by_name = built("  materials:\n    importMaterials: 1\n    materialName: 1\n    materialSearch: 1\n");
+        assert_eq!(by_name, [(1, "MiscMatt".to_string()), (2, "external body".to_string())]);
+        let kept = built("  materials:\n    materialImportMode: 2\n    materialLocation: 1\n");
+        assert_eq!(kept, [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "kept in the model");
+        let none = built("  meshes:\n    globalScale: 1\n");
+        assert_eq!(none, [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "no materials settings at all");
     }
 
     /// As Hoodie.fbx's import in Enzo's orbit v4 did: told to make no materials, Unity draws its default one.

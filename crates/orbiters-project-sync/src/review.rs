@@ -19,6 +19,17 @@ impl Node {
         format!("{}.{}", peer(other.bg.id()), id)
     }
 }
+/// A round that lists the node's project. It lists none while it has no direct way to another, and on a busy computer the way
+/// [`connect`] found may be lost again before the round: then it is found once more.
+fn listed(node: &mut Node, others: &[&Node]) {
+    let until = Instant::now() + Duration::from_secs(60);
+    node.round().unwrap();
+    while node.b.local.is_empty() {
+        assert!(Instant::now() < until, "a round with a direct way lists the project");
+        others.iter().for_each(|o| connect(&node.bg, &o.bg));
+        node.round().unwrap();
+    }
+}
 struct Net {
     _d: TempDir,
     root: PathBuf,
@@ -48,8 +59,9 @@ fn two(prep: impl Fn(&Path)) -> Net {
         nodes.push(Node { ex, bg, sv, b: Book::default(), list });
     }
     let mut net = Net { _d: d, root, src, n: nodes, id: String::new() };
-    net.n[0].round().unwrap();
-    net.n[1].round().unwrap();
+    let (a, b) = net.n.split_at_mut(1);
+    listed(&mut a[0], &[&b[0]]);
+    b[0].round().unwrap();
     net.id = net.n[0].b.local.keys().next().unwrap().clone();
     net
 }
@@ -543,7 +555,8 @@ fn tri() -> Tri {
     for (i, j) in [(0, 1), (0, 2), (1, 2)] {
         connect(&n[i].bg, &n[j].bg);
     }
-    n[0].round().unwrap();
+    let (first, rest) = n.split_at_mut(1);
+    listed(&mut first[0], &rest.iter().collect::<Vec<_>>());
     let id = n[0].b.local.keys().next().unwrap().clone();
     let a = peer(n[0].bg.id());
     for i in 1..3 {

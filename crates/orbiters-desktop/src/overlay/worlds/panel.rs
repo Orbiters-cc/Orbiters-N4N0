@@ -2863,7 +2863,7 @@ impl Panel {
                 let room = if taken { small_back.min.x - hero.min.x - inset - 44.0 } else { hero.width() - 2.0 * inset - 44.0 };
                 let txt = |s: String| orbit_look::txt(s, 15.0).weight(weight::MEDIUM).color(fade(theme::fg(), rest));
                 let label = arriving.map_or(label, |r| download_line(p, &r, room, |s| txt(s)));
-                text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y), room, txt(label));
+                text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y - 10.0), room, txt(label));
                 if let Some(r) = arriving {
                     let track = Rect::from_min_size(pos2(hero.min.x, hero.max.y - 4.0), vec2(hero.width(), 4.0));
                     draw_arriving(p, track, &r, time, rest);
@@ -2876,7 +2876,7 @@ impl Panel {
                     (None, false) => tr("No 3D capture of it yet").to_string(),
                 };
                 let inset = if vr && over_edges() { 36.0 } else { 0.0 };
-                text_cut(p, pos2(hero.min.x + inset + 16.0, foot.center().y), hero.width() - 2.0 * inset - 32.0, orbit_look::txt(line, 15.0).color(fade(theme::fg_2(), rest)));
+                text_cut(p, pos2(hero.min.x + inset + 16.0, foot.center().y - 10.0), hero.width() - 2.0 * inset - 32.0, orbit_look::txt(line, 15.0).color(fade(theme::fg_2(), rest)));
             }
         }
         // Over the picture's edges, over what lies on it (its frame's corners), as if the next ones lay on the panel.

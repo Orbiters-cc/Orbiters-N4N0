@@ -712,6 +712,9 @@ impl State {
                 };
                 item.grants = vec![grant(1, "Robin", true, true), grant(2, "Kim", true, false), grant(3, "Sam", false, false), grant(4, "Lee", false, false)]; // i18n: not shown (invented names of a screenshot fixture)
             }
+            if name == "gallery-download-tall" {
+                item.picture = Some(orbiters_core::shares::Picture { width: 900, height: 1600, ..item.picture.unwrap_or_default() });
+            }
             let mut entry = controller::remote_entry(item);
             if let Some(p) = self.locals.iter().find(|e| e.picture.is_some()).and_then(|e| e.picture.clone()) {
                 entry.picture = Some(p);
@@ -919,11 +922,11 @@ impl State {
     }
 
     /// Screenshots: a picture of Orbiters being saved, this far, or why it was not.
-    pub fn stage_saving(&mut self, ctx: &egui::Context, how: Result<orbiters_core::transfer::Reading, String>) {
+    pub fn stage_saving(&mut self, ctx: &egui::Context, how: anyhow::Result<orbiters_core::transfer::Reading>) {
         let entry = self.shown.first().cloned();
         match how {
             Ok(r) => self.select.stage_going(r),
-            Err(e) => self.select.not_saved(ctx, &tr!("The picture could not be saved: {e}", e = e), entry),
+            Err(e) => self.select.not_saved(ctx, &e, entry),
         }
     }
 

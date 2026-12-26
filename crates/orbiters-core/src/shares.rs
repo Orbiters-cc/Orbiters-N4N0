@@ -688,7 +688,8 @@ impl Api {
         stop: &std::sync::atomic::AtomicBool,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> anyhow::Result<()> {
-        let (api, url, credential) = (self.clone(), self.url(&format!("{}/file", path(kind, id))), format!("Bearer {token}"));
+        let (api, url) = (self.clone(), self.url(&format!("{}/file", path(kind, id))));
+        let credential = format!("Bearer {token}"); // i18n: not shown (a request's header)
         crate::transfer::fetch(move || api.get_transfer(&url).header("Authorization", &credential), out, kept, stop, progress).map_err(|e| match e {
             crate::transfer::Ended::Refused(e) => e,
             e => e.into(),

@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 cx.run(&ctx, result);
             }
             Err(e) if matches!(e.downcast_ref(), Some(orbiters_core::transfer::Ended::Stopped)) => {}
-            Err(e) => state.select.not_saved(&ctx, &tr!("The picture could not be saved: {e}", e = e), saving),
+            Err(e) => state.select.not_saved(&ctx, &e, saving),
         }
     }
     if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {

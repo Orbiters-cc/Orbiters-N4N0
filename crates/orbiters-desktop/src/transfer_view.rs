@@ -9,7 +9,7 @@ use orbiters_core::transfer::{Counter, Left, Meter, Motion, Reading, EVERY};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use orbiters_ui::{anim, format};
+use orbiters_ui::{anim, format, icons};
 use std::sync::{Arc, Mutex};
 
 /// What goes on: the word it is said with, and what follows once every byte is here. Both in the language now.
@@ -165,23 +165,40 @@ pub fn bar(p: &egui::Painter, track: Rect, r: &Reading) {
 /// The strip's height.
 pub const STRIP_H: f32 = 44.0;
 
+/// The width Cancel takes at the end of a strip `w` wide: its word, or where that leaves the line too little, a cross.
+fn cancel_width(ui: &Ui, w: f32) -> f32 {
+    if w < 420.0 {
+        32.0
+    } else {
+        cancel_button().desired_width(ui)
+    }
+}
+
+fn cancel_button() -> Button<'static> {
+    Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("transfer-cancel")
+}
+
 /// The line and its bar across the width of `ui`, with Cancel when it can be. True when Cancel was pressed.
 pub fn strip(ui: &mut Ui, r: &Reading, doing: Doing, cancel: bool) -> bool {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, STRIP_H), Sense::hover());
     let p = ui.painter().clone();
     widgets::frame(&p, rect, 14.0, theme::alpha(theme::accent(), 0.07));
-    let button = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("transfer-cancel");
     // Once every byte is here there is nothing left to stop.
     let cancel = cancel && r.motion != Motion::Whole;
-    let right = if cancel { rect.right() - 8.0 - button.desired_width(ui) } else { rect.right() - 16.0 };
+    let right = if cancel { rect.right() - 8.0 - cancel_width(ui, w) } else { rect.right() - 16.0 };
     let left = rect.left() + 16.0;
     let room = right - if cancel { 12.0 } else { 0.0 } - left;
     let txt = |s: &str| Txt::new(s, 12.5).weight(weight::MEDIUM);
     let line = fitting(r, doing, room, |s| widgets::text_size(ui, &txt(s)).x);
     widgets::text_truncated(&p, pos2(left, rect.top() + 17.0), Align2::LEFT_CENTER, &txt(&line), room);
     bar(&p, Rect::from_min_size(pos2(left, rect.bottom() - 14.0), vec2(room, 4.0)), r);
-    cancel && widgets::activated(&button.show_at(ui, Rect::from_min_max(pos2(right, rect.center().y - 16.0), pos2(rect.right() - 8.0, rect.center().y + 16.0))))
+    if !cancel {
+        return false;
+    }
+    let at = Rect::from_min_max(pos2(right, rect.center().y - 16.0), pos2(rect.right() - 8.0, rect.center().y + 16.0));
+    let pressed = if w < 420.0 { widgets::IconButton::new(icons::X, tr("Cancel")).size(32.0, 14.0).show_at(ui, at) } else { cancel_button().show_at(ui, at) };
+    widgets::activated(&pressed)
 }
 
 #[cfg(test)]
@@ -206,7 +223,7 @@ mod tests {
         assert_eq!(in_(Language::De), "Wird geladen · 34\u{a0}% · 21 von 62 MB · noch etwa 20 s");
         assert_eq!(in_(Language::Ru), "Скачиваем · 34\u{a0}% · 21 из 62\u{a0}МБ · осталось около 20\u{a0}с");
         in_language(Language::En, || {
-            assert_eq!(said(&reading(1_250_000, Some(3_000_000), Some(Left::Moments), Motion::Moving)), "Downloading · 41% · 1.3 of 3.0 MB · less than 5 s left");
+            assert_eq!(said(&reading(1_260_000, Some(3_000_000), Some(Left::Moments), Motion::Moving)), "Downloading · 42% · 1.3 of 3.0 MB · less than 5 s left");
             assert_eq!(said(&reading(900_000_000, Some(3_400_000_000), Some(Left::Minutes(2)), Motion::Moving)), "Downloading · 26% · 0.9 of 3.4 GB · about 2 min left");
             assert_eq!(said(&reading(21_300_000, None, None, Motion::Moving)), "Downloading · 21 MB so far");
             assert_eq!(said(&reading(0, None, None, Motion::Moving)), "Downloading…");
@@ -215,7 +232,7 @@ mod tests {
             assert_eq!(short(&r, "View in 3D"), "34%");
             assert_eq!(short(&reading(0, None, None, Motion::Moving), "View in 3D"), "View in 3D");
         });
-        in_language(Language::Fr, || assert!(said(&reading(1_250_000, Some(3_000_000), None, Motion::Moving)).contains("1,3 sur 3,0\u{a0}Mo")));
+        in_language(Language::Fr, || assert!(said(&reading(1_260_000, Some(3_000_000), None, Motion::Moving)).contains("1,3 sur 3,0\u{a0}Mo")));
     }
 
     /// The share, the time and that the line stands have room in every language at the narrowest the strip gets (the
@@ -235,9 +252,9 @@ mod tests {
                     reading(62_000_000, Some(62_000_000), None, Motion::Whole),
                 ];
                 for r in states {
-                    let _ = ctx.run_ui(Default::default(), |ui| {
+                    let mut out = ctx.run_ui(Default::default(), |ui| {
                         for w in [orbiters_ui::viewer::SIDE_W - 48.0, 620.0] {
-                            let cancel = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).desired_width(ui);
+                            let cancel = cancel_width(ui, w);
                             let room = w - 16.0 - 8.0 - cancel - 12.0;
                             let width = |s: &str| widgets::text_size(ui, &Txt::new(s, 12.5).weight(weight::MEDIUM)).x;
                             let doing = Doing { now: tr("Downloading"), then: tr("Opening…") };
@@ -251,6 +268,7 @@ mod tests {
                             }
                         }
                     });
+                    out.textures_delta.clear();
                 }
             });
         }
@@ -261,16 +279,20 @@ mod tests {
     fn a_line_that_stands_asks_for_no_frame() {
         let ctx = egui::Context::default();
         let frame = |time: f64| {
-            let out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
                 let r = follow(ui.ctx(), Id::unique("a-transfer"), 21_000_000, 62_000_000);
                 if r.shows {
                     strip(ui, &r, Doing { now: "Downloading", then: "Opening…" }, false);
                 }
             });
+            out.textures_delta.clear();
             out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64()
         };
-        frame(0.0);
-        let first = frame(0.01);
+        // (egui asks for a few of its own first.)
+        for t in [0.0, 0.01, 0.02, 0.03, 0.04] {
+            frame(t);
+        }
+        let first = frame(0.05);
         assert!((0.3..0.6).contains(&first), "it is looked at when it would show: {first}");
         for t in [0.6, 0.7, 0.8] {
             frame(t);

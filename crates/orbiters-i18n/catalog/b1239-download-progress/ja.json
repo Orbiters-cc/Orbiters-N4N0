@@ -3,7 +3,7 @@
   "less than 5 s left": "残り5秒未満",
   "about {seconds} s left": "残り約{seconds}秒",
   "about {hours} h left": "残り約{hours}時間",
-  "Waiting for the network…": "ネットワークを待っています…",
+  "Waiting for the network…": "ネットワーク待ち…",
   "{size} so far": "ここまで {size}",
   "Opening…": "開いています…",
   "Sending": "送信中",

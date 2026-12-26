@@ -29,7 +29,7 @@ use egui::{pos2, vec2, Align2, Id, Order, Pos2, Rect, Response, Sense, Stroke, U
 use orbiters_core::account::{Api, Server};
 use orbiters_core::shares::Kind;
 use crate::transfer_view;
-use orbiters_core::transfer::{Counter, Motion, Reading};
+use orbiters_core::transfer::{Counter, Ended, Motion, Reading};
 use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::{
     anim::{self, ease, Spring},
@@ -48,7 +48,7 @@ const SAID_FOR: f64 = 2.6;
 /// How long it says what could not be saved, Try again beside it.
 const FAILED_FOR: f64 = 12.0;
 /// The width of the line that counts what comes.
-const GOING_W: f32 = 340.0;
+const GOING_W: f32 = 380.0;
 /// The check on a card's corner.
 pub const CHECK: f32 = 24.0;
 /// Pictures from Orbiters fetched as they are selected (more wait for a drag or a copy of them).
@@ -294,8 +294,10 @@ impl Selection {
     }
 
     /// Says why a picture could not be saved, Try again beside it.
-    pub fn not_saved(&mut self, ctx: &egui::Context, why: &str, e: Option<Entry>) {
-        self.say(ctx, why);
+    pub fn not_saved(&mut self, ctx: &egui::Context, why: &anyhow::Error, e: Option<Entry>) {
+        // The download's own reasons are whole sentences, and Try again stands beside them.
+        let said = if why.is::<Ended>() { why.to_string() } else { tr!("The picture could not be saved: {e}", e = why) };
+        self.say(ctx, &said);
         self.failed_save = e;
     }
 
@@ -666,7 +668,7 @@ impl Selection {
         let n = self.keys.len();
         let count = Txt::new(if n == 1 { tr("1 selected").to_string() } else { tr!("{count} selected", count = n) }, 14.0).weight(weight::SEMIBOLD);
         let hint_text = said.clone().unwrap_or_else(|| tr("Drag them into Discord, a folder or any app").into());
-        let hint = Txt::new(&hint_text, 12.5).color(if said.is_some() { theme::accent() } else { theme::fg_3() });
+        let hint = Txt::new(&hint_text, 12.5).color(if retry { theme::WARN } else if said.is_some() { theme::accent() } else { theme::fg_3() });
         let all = Button::new(tr("Select all")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-select-all");
         let thumbs = if any { self.keys.len().min(3) } else { 0 };
         let count_w = if any { widgets::text_size(ui, &count).x } else { 0.0 };
@@ -726,7 +728,8 @@ impl Selection {
                 feedback::spinner(&p, pos2(x + 9.0, cy), 6.5, 2.0, theme::accent());
                 x += icon_w;
             } else if icon_w > 0.0 {
-                widgets::icon(&p, pos2(x + 9.0, cy), icons::CHECK, 16.0, theme::accent());
+                let (glyph, color) = if retry { (icons::WARNING, theme::WARN) } else { (icons::CHECK, theme::accent()) };
+                widgets::icon(&p, pos2(x + 9.0, cy), glyph, 16.0, color);
                 x += icon_w;
             }
             if count_w > 0.0 {

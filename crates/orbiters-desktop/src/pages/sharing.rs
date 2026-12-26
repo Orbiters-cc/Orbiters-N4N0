@@ -487,7 +487,7 @@ impl Dialog {
             self.last = Some(Action::Download);
             self.reading = match now {
                 "start" => at(1_900_000, Some(all), None, Motion::Moving),
-                "middle" => at(21_300_000, Some(all), Some(Left::Seconds(20)), Motion::Moving),
+                "middle" | "tall" => at(21_300_000, Some(all), Some(Left::Seconds(20)), Motion::Moving),
                 "waiting" => at(21_300_000, Some(all), None, Motion::Waiting),
                 "opening" => at(all, Some(all), None, Motion::Whole),
                 "unknown" => at(21_300_000, None, None, Motion::Moving),

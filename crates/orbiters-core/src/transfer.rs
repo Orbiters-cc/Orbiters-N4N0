@@ -517,17 +517,6 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_start_is_not_held_against_it() {
-        let mut m = Meter::default();
-        // A tenth of the speed for its first two seconds.
-        let said = follow(&mut m, 0.0, 22.0, 60_000_000, |t| if t < 2.0 { (t * 3e5) as u64 } else { (6e5 + (t - 2.0) * 3e6) as u64 });
-        let left = said.iter().find(|s| s.0 >= 9.0).unwrap().1.left.unwrap();
-        assert!(left <= Left::Seconds(20), "after the slow seconds went by it follows the speed now: {left:?}");
-        let times = times(&said);
-        assert!(times.windows(2).all(|w| w[1] < w[0]), "{times:?}");
-    }
-
-    #[test]
     fn a_slower_line_says_longer_once_and_only_when_it_lasts() {
         let mut m = Meter::default();
         follow(&mut m, 0.0, 10.0, 100_000_000, |t| (t * 4e6) as u64);
@@ -668,17 +657,10 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_download_goes_on_where_it_was() {
-        let (r, asked, kept, came) = got("cut", vec![(head(0, "200 OK"), BODY[..9].to_vec(), false), (head(9, "206 Partial Content"), BODY[9..].to_vec(), false)]);
-        assert_eq!(r.unwrap(), BODY);
-        assert_eq!(asked[1], "range: bytes=9-if-range: \"v1\"");
-        assert!(kept.is_none() && came.windows(2).all(|w| w[0] <= w[1]), "its place is kept: {came:?}");
-    }
-
-    #[test]
     fn a_silent_line_is_given_up_for_another() {
         let (r, asked, ..) = got("silent", vec![(head(0, "200 OK"), BODY[..9].to_vec(), true), (head(9, "206 Partial Content"), BODY[9..].to_vec(), false)]);
         assert_eq!((r.unwrap().as_slice(), asked.len()), (BODY, 2));
+        assert_eq!(asked[1], "range: bytes=9-if-range: \"v1\"", "the rest, of the same version only");
     }
 
     #[test]

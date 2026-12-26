@@ -41,3 +41,5 @@ crates/orbiters-n4n0-core/src/flows/walk.rs
 crates/orbiters-n4n0-core/src/flows/form.rs
 crates/orbiters-n4n0-core/src/flows/document.rs
 crates/orbiters-desktop/src/pages/automation/travel.rs
+crates/orbiters-n4n0-core/src/flows/osc.rs
+crates/orbiters-desktop/src/pages/automation/osc_fields.rs

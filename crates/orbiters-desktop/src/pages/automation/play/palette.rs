@@ -35,7 +35,7 @@ pub(super) fn start_asks(start: &Start) -> Option<Field> {
         Start::At { .. } => Some(Field::Time),
         Start::Every { .. } => Some(Field::Every),
         Start::MyStatus { .. } => Some(Field::State),
-        Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } => Some(Field::Value),
+        Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. } => Some(Field::Value),
         _ => None,
     }
 }

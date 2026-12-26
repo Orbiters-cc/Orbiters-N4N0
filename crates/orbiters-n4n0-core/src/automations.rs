@@ -332,6 +332,9 @@ pub enum Why {
     FriendsUnknown,
     /// The person's own status text did not say it.
     MyText,
+    /// What was last heard at an OSC address was this, or nothing was yet.
+    Osc { address: String, is: String },
+    OscUnknown { address: String },
 }
 
 impl Why {
@@ -361,6 +364,8 @@ impl Why {
             Why::TheirStatus { is } => tr!("Their status was {status}", status = status_name(*is)),
             Why::TheirText => tr("Their status text did not say it").into(),
             Why::MyText => tr("Your status text did not say it").into(),
+            Why::Osc { address, is } => tr!("{address} was {value}", address = address, value = is),
+            Why::OscUnknown { address } => tr!("Nothing came at {address} yet", address = address),
             Why::WithMe => tr("They were in your instance").into(),
             Why::NotWithMe => tr("They were not in your instance").into(),
             Why::World { name } if name.is_empty() => tr("You were in another world").into(),

@@ -9,6 +9,7 @@
 
 use super::draw::{self, Tint, TILE};
 use super::learn::Ear;
+use super::osc_fields;
 use crate::automations_view::{Address, Command, Old};
 use crate::controller::friend_watch;
 use crate::controller::vrchat_data::{Request, Response as Answer, Scope};
@@ -22,6 +23,7 @@ use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{self, Condition, Person};
 use orbiters_n4n0_core::flows::also::{self, Dial, Hook};
 use orbiters_n4n0_core::flows::asked::{self, Event, Takes};
+use orbiters_n4n0_core::flows::osc::{self, Heard};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::flows::walk::{self, How};
 use orbiters_n4n0_core::routes::midi::What;
@@ -248,6 +250,11 @@ fn start_line(start: &Start) -> String {
             (What::Note(_), Goes::Off) => tr!("I let go of {pad}", pad = NAME),
             (_, is) => goes_line(*is),
         },
+        Start::Osc { is, .. } => match is {
+            Heard::Any => tr!("a message comes at {address}", address = NAME),
+            Heard::Number { is } => goes_line(*is),
+            Heard::Text { .. } => tr!("{address} says {words}", address = NAME, words = WORDS),
+        },
     }
 }
 
@@ -268,6 +275,9 @@ pub(super) fn start_bits(start: &Start) -> Vec<Bit> {
             ('\u{17}', Start::World) => (Field::Access, tr("any kind of instance").to_string()),
             ('\u{17}', Start::Into { access, .. }) => (Field::Access, if access.is_empty() { tr("any kind of instance").to_string() } else { flows::kinds_say(access) }),
             ('\u{16}', Start::Midi { dial, .. }) => (Field::Value, if dial.device.is_empty() { tr("a pad or knob").to_string() } else { dial.says() }),
+            ('\u{16}', Start::Osc { address, .. }) => (Field::Value, if address.is_empty() { tr("an address").to_string() } else { address.clone() }),
+            ('\u{13}', Start::Osc { is: Heard::Text { text }, .. }) => (Field::Value, if text.trim().is_empty() { tr("these words").to_string() } else { tr!("“{words}”", words = text.trim()) }),
+            ('\u{17}', Start::Osc { is: Heard::Number { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n } }, .. }) => (Field::Value, flows::number(*n)),
             ('\u{17}', Start::Midi { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. } | Start::Parameter { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. }) => (Field::Value, flows::number(*n)),
             _ => return None,
         })
@@ -404,6 +414,11 @@ pub(super) fn step_bits(step: &Step) -> Vec<Bit> {
         Step::Loop { how: How::While { checks, minutes }, .. } => held_bits(&tr!("Repeat while {checks}, for {time} at most", checks = CHECKS, time = TIME), checks, *minutes),
         Step::If { only_if, .. } => held_bits(&tr!("Only if {checks}", checks = CHECKS), only_if, 0),
         Step::Stop => vec![Bit::Words(tr("Stop repeating").into())],
+        Step::Osc { to, address, values } => {
+            let at = if address.is_empty() { tr("Choose").to_string() } else { std::iter::once(address.clone()).chain(values.iter().map(osc::Arg::says)).collect::<Vec<_>>().join(" ") };
+            let place = match to { osc::Mouth::Program { program } if program.id.is_empty() && program.name.trim().is_empty() => tr("Choose").to_string(), to => to.says() };
+            pills(&tr!("Send {message} to {place}", message = flows::marked(&at), place = flows::marked(&place)))
+        }
     }
 }
 
@@ -506,7 +521,7 @@ pub(super) fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
     let named = || if *who == Who::Everyone { Who::Anyone } else { who.clone() };
     let friend = |when: When, contains: Option<&str>| Start::Friend { who: named(), when, contains: contains.map(str::to_string) };
     let c = |group: &'static str, start: Start, label: &'static str| (Choice { group, glyph: draw::start_glyph(&start), label }, start);
-    let (people, me, avatar, time, hand) = (tr("People"), tr("Me and my world"), tr("My avatar"), tr("Time"), tr("By hand"));
+    let (people, me, avatar, time, hand) = (tr("People"), tr("Me and my world"), tr("My avatar and OSC"), tr("Time"), tr("By hand"));
     let mut all = vec![
         c(people, friend(When::Online, None), tr("Comes online")),
         c(people, friend(When::Offline, None), tr("Goes offline")),
@@ -520,6 +535,7 @@ pub(super) fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
         c(me, Start::World, tr("I enter another world")),
         c(me, Start::MyStatus { to: None }, tr("My status changes")),
         c(avatar, Start::Parameter { name: String::new(), is: Goes::On }, tr("My avatar changes")),
+        c(avatar, Start::Osc { from: osc::Ear::Port { port: Person::default(), others: false }, address: String::new(), is: Heard::Any }, tr("An OSC message comes")),
         c(time, Start::At { minute: 20 * 60, days: Vec::new() }, tr("At a time")),
         c(time, Start::Every { minutes: 60 }, tr("Every so often")),
         c(hand, Start::Press, tr("I press Run")),
@@ -563,6 +579,7 @@ pub(super) fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
         c(when, Check::Clock(today()), tr("On a day of the year")),
         c(when, Check::Clock(Clock::Playing), tr("VRChat is running")),
         c(when, Check::More(More::Switch { name: String::new(), on: true }), tr("A switch of mine is on")),
+        c(when, Check::More(More::Osc { from: osc::Ear::Port { port: Person::default(), others: false }, address: String::new(), is: Heard::Number { is: Goes::On }, not: false }), tr("An OSC value is…")),
     ]);
     all
 }
@@ -598,6 +615,7 @@ pub(super) fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> 
         c(game, Step::State { state: Person::default() }, tr("Put on a saved state")),
         c(game, Step::Parameter { name: String::new(), to: flows::ONE, turn: true }, tr("Set something on my avatar")),
         c(game, Step::Picture, tr("Take a picture")),
+        c(game, Step::Osc { to: osc::Mouth::Program { program: Person::default() }, address: String::new(), values: Vec::new() }, tr("Send an OSC message")),
     ]);
     if cfg!(windows) {
         all.push(c(game, Step::Close, tr("Close VRChat")));
@@ -641,7 +659,7 @@ fn same_check(a: &Check, b: &Check) -> bool {
 }
 
 /// Whether two are the same kind of block.
-fn same_kind<T>(a: &T, b: &T) -> bool {
+pub(super) fn same_kind<T>(a: &T, b: &T) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
@@ -769,7 +787,7 @@ impl Editor {
             (START, Start::At { .. }) => Field::Time,
             (START, Start::Every { .. }) => Field::Every,
             (START, Start::MyStatus { .. }) => Field::State,
-            (START, Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. }) => Field::Value,
+            (START, Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. }) => Field::Value,
             (START, _) => Field::Who,
             _ => Field::Value,
         };
@@ -804,6 +822,14 @@ impl Editor {
     }
 
     /// The step of a block.
+    /// `step` in the place of the one there.
+    fn put(&mut self, slot: Slot, step: Step) {
+        let there = match slot { Slot::Step(i) => self.flow.steps.get_mut(i), Slot::Else(i) => self.flow.otherwise.get_mut(i), _ => None };
+        if let Some(there) = there {
+            *there = step;
+        }
+    }
+
     fn step(&self, slot: Slot) -> Option<&Step> {
         match slot {
             Slot::Step(i) => self.flow.steps.get(i),
@@ -872,7 +898,7 @@ impl Editor {
                     Start::At { .. } => Some(Field::Time),
                     Start::Every { .. } => Some(Field::Every),
                     Start::MyStatus { .. } => Some(Field::State),
-                    Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } => Some(Field::Value),
+                    Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. } => Some(Field::Value),
                     _ => None,
                 };
                 self.soon = match asks {
@@ -1600,6 +1626,7 @@ impl Editor {
             }
             (Slot::Start, Field::Value) if self.flow.start.asked() => self.asked_for(ui),
             (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Midi { .. }) => self.pad(ui, cx, key),
+            (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Osc { .. }) => osc_fields::start(ui, cx, &mut self.times, key, &mut self.flow.start),
             (Slot::Start, Field::Value) => {
                 let all: Vec<flows::Parameter> = self.parameters(cx);
                 let read = cx.snap.automations.parameters.is_some();
@@ -1631,7 +1658,7 @@ impl Editor {
                 }
                 if let Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n } = is {
                     ui.add_space(10.0);
-                    number_row(ui, &mut self.times, (key, 2), n);
+                    number_row(ui, &mut self.times, (key, 2), n, PARAMETER_MOST);
                 }
             }
             (Slot::Start, Field::Time) => {
@@ -1667,6 +1694,11 @@ impl Editor {
                 }
                 if self.step(slot).is_some_and(Step::is_new) {
                     return self.also(ui, cx, key, slot, field);
+                }
+                if let Some(mut step) = self.step(slot).filter(|s| matches!(s, Step::Osc { .. })).cloned() {
+                    let brings = matches!(self.flow.start, Start::Osc { .. } | Start::Parameter { .. } | Start::Midi { .. });
+                    osc_fields::step(ui, cx, &mut self.times, key, &mut step, brings);
+                    return self.put(slot, step);
                 }
                 let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
                 let parameters = matches!(self.step(slot), Some(Step::Parameter { .. })).then(|| self.parameters(cx));
@@ -1726,7 +1758,7 @@ impl Editor {
                         }
                         if !*turn {
                             ui.add_space(10.0);
-                            number_row(ui, &mut self.times, (key, 2), to);
+                            number_row(ui, &mut self.times, (key, 2), to, PARAMETER_MOST);
                         }
                     }
                     Step::Switch { name, turn } => {
@@ -1779,6 +1811,7 @@ impl Editor {
                 switch(ui, name, &switches);
             }
             Check::Or { .. } => {}
+            Check::More(more @ More::Osc { .. }) => osc_fields::check(ui, cx, &mut self.times, key, more),
             Check::More(More::Friend { not }) => {
                 yes_or_not(ui, not, tr("A friend"), tr("Not a friend"));
             }
@@ -1917,7 +1950,7 @@ impl Editor {
         }
         if let Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n } = is {
             ui.add_space(10.0);
-            number_row(ui, &mut self.times, (key, 4), n);
+            number_row(ui, &mut self.times, (key, 4), n, f64::from(dial.what.most()));
             *n = (*n).clamp(0, i64::from(dial.what.most()) * flows::ONE);
             ui.add_space(8.0);
             auto_accept::para(ui, &tr!("It goes from 0 to {most}.", most = dial.what.most()), 12.5, theme::fg_3());
@@ -2750,14 +2783,14 @@ pub(super) fn caption(ui: &mut Ui, text: &str) {
 }
 
 /// A field of the editor where something is written: what it changes is kept once the keyboard leaves it.
-fn writes(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> Response) -> Response {
+pub(super) fn writes(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let resp = field(ui);
     ui.ctx().data_mut(|d| d.insert_temp(resp.id.with("flow-writes"), true));
     resp
 }
 
 /// At most `most` characters.
-fn clip(text: &mut String, most: usize) {
+pub(super) fn clip(text: &mut String, most: usize) {
     if text.chars().count() > most {
         *text = text.chars().take(most).collect();
     }
@@ -2964,11 +2997,11 @@ fn switch(ui: &mut Ui, name: &mut String, all: &[(String, bool)]) {
 }
 
 /// A number, in thousandths; what is no number leaves the one before.
-fn number_row(ui: &mut Ui, texts: &mut HashMap<(u64, u8), String>, at: (u64, u8), number: &mut i64) {
+pub(super) fn number_row(ui: &mut Ui, texts: &mut HashMap<(u64, u8), String>, at: (u64, u8), number: &mut i64, most: f64) {
     let text = texts.entry(at).or_insert_with(|| flows::number(*number));
     let resp = writes(ui, |ui| widgets::text_field(ui, ("flow-number", at.1), text, "", 120.0, false));
     if resp.changed() {
-        if let Some(n) = read_number(text) {
+        if let Some(n) = read_number(text, most) {
             *number = n;
         }
     }
@@ -2977,10 +3010,13 @@ fn number_row(ui: &mut Ui, texts: &mut HashMap<(u64, u8), String>, at: (u64, u8)
     }
 }
 
-/// A number as a person writes one: "0.5", "0,5", "12"; no parameter goes past 255.
-fn read_number(text: &str) -> Option<i64> {
+/// The most a parameter goes to.
+const PARAMETER_MOST: f64 = 255.0;
+
+/// A number as a person writes one: "0.5", "0,5", "12"; none past `most`.
+fn read_number(text: &str, most: f64) -> Option<i64> {
     let n: f64 = text.trim().replace(',', ".").parse().ok()?;
-    n.is_finite().then(|| (n.clamp(-255.0, 255.0) * flows::ONE as f64).round() as i64)
+    n.is_finite().then(|| (n.clamp(-most, most) * flows::ONE as f64).round() as i64)
 }
 
 /// The days of the week as chips; `every`: none chosen is every day.

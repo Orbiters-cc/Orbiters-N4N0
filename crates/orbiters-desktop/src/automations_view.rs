@@ -56,6 +56,9 @@ pub struct Status {
     /// The MIDI devices the flows that are on start by, that cannot be heard now.
     #[serde(default)]
     pub away: Vec<Device>,
+    /// The ports the flows that are on ask to hear and cannot, and why.
+    #[serde(default)]
+    pub deaf: Vec<(u16, crate::osc_routes_view::State)>,
     /// The runs that are under way: between two rounds of a repeat, waiting, or waiting for a yes.
     #[serde(default)]
     pub running: Vec<Running>,

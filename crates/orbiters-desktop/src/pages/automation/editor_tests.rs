@@ -209,7 +209,7 @@ fn what_it_does_otherwise() {
 
 #[test]
 fn numbers_as_people_write_them() {
-    assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(read_number), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
+    assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(|t| read_number(t, PARAMETER_MOST)), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
 }
 
 #[test]

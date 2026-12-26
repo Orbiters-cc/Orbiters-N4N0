@@ -12,11 +12,12 @@ use orbiters_n4n0_core::automations::{Condition, Person, Why};
 use crate::pages::automation::travel::found;
 use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::document::{Document, Refused};
+use orbiters_n4n0_core::flows::osc::{Arg, Ear, Heard, Mouth};
 use orbiters_n4n0_core::flows::walk::How;
-use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 6] = ["b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in"];
+const SCENES: [&str; 9] = ["b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in", "b1239-play-osc", "b1239-osc-start", "b1239-osc-step"];
 
 fn now() -> i64 {
     crate::controller::unix_ms() as i64 / 1000
@@ -68,6 +69,22 @@ fn loops(s: &Snapshot) -> Vec<Flow> {
     ]
 }
 
+fn lamp(id: &str, name: &str) -> Ear {
+    Ear::Port { port: Person::new(id, name), others: false }
+}
+
+fn osc(s: &Snapshot) -> Vec<Flow> {
+    let desk = || Mouth::Program { program: Person::new("9011", "Lights") };
+    let send = |to: Mouth, address: &str, values: Vec<Arg>| Step::Osc { to, address: address.into(), values };
+    vec![
+        Flow { ran: 6, last: Some(Last { at: now() - 300, went: Went::Done }), ..kept(s, 1, Start::Osc { from: lamp("9010", "Heart rate"), address: "/heart/bpm".into(), is: Heard::Number { is: Goes::Above { than: 120_000 } } }, vec![tell("{value} beats a minute"), send(desk(), "/lamp/level", vec![Arg::Decimal { to: 500 }, Arg::Text { to: "calm".into() }])]) },
+        Flow {
+            only_if: vec![Check::More(More::Osc { from: lamp("9010", "Heart rate"), address: "/heart/on".into(), is: Heard::Number { is: Goes::On }, not: false })],
+            ..kept(s, 2, Start::Osc { from: lamp("9020", "Deck"), address: "/deck/*".into(), is: Heard::Any }, vec![send(desk(), "/copy", vec![Arg::Came]), send(Mouth::Avatar, "/avatar/parameters/Glow", vec![Arg::OnOff { to: true }])])
+        },
+    ]
+}
+
 fn scene(name: &'static str, snapshot: Snapshot) -> Scenario {
     Scenario { name, page: Page::Automation, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
@@ -86,7 +103,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         Flow { id: i + 1, ..all.swap_remove(i as usize % 3) }
     });
     let many = with(many.collect());
-    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty))]) {
+    let mut hears = with(osc(&empty));
+    hears.automations.deaf = vec![(9020, crate::osc_routes_view::State::Taken { port: 9020, program: Some("Mixer".into()), free: Some(9021) })];
+    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty)), hears.clone(), hears.clone(), hears]) {
         scenarios.push(scene(name, snapshot));
     }
 }
@@ -113,6 +132,11 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     let origin = Rect::from_center_size(pos2(700.0, 380.0), vec2(40.0, 40.0));
     if f == 40 && sc.name == "b1239-file-out" {
         app.automation_mut().files.out(origin, &travels(&sc.snapshot));
+    }
+    if f == 40 && sc.name.starts_with("b1239-osc-") {
+        let all = osc(&sc.snapshot);
+        let (n, block) = if sc.name == "b1239-osc-start" { (1, None) } else { (0, Some((false, 1))) };
+        app.automation_mut().stage(origin, Some(all[n].clone())).stage(block, false);
     }
     if f == 40 && sc.name == "b1239-file-in" {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();

@@ -45,6 +45,8 @@ pub mod locks;
 #[cfg(target_os = "macos")]
 pub mod mac_memory;
 #[cfg(target_os = "macos")]
+pub mod mac_ports;
+#[cfg(target_os = "macos")]
 pub mod mac_process;
 pub mod mac_sight;
 pub mod mac_windows;

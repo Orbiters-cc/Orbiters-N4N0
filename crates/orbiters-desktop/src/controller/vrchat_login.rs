@@ -1273,7 +1273,7 @@ impl Controller {
                 return;
             }
             Err(e) => {
-                orbiters_core::log_warn!("VRChat QR sign-in start failed ({class})", class = e.class()); // i18n: not shown (the log)
+                orbiters_core::log_warn!("VRChat QR sign-in start failed ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)
                 self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
                 return;
             }
@@ -1363,7 +1363,7 @@ impl Controller {
                     orbiters_core::log_warn!("VRChat QR sign-in poll: transient error"); // i18n: not shown (the log)
                 }
                 Err(e) => {
-                    orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = e.class()); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)
                     drop(auth);
                     self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
                     return;

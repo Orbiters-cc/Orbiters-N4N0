@@ -232,6 +232,21 @@ fn a_3d_view_is_sent_and_stopped_while_the_server_keeps_the_actor_waiting() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A member with a single computer has nobody to make a view for: the exchange and its thread start with the second one, or for a request
+/// that a restart cut off.
+#[test]
+fn the_3d_exchange_waits_for_a_second_computer() {
+    let srv = MemServer::default();
+    let mut a = first(&srv);
+    link_on(&a);
+    a.pump();
+    let runs = |d: &Dev| d.actor.direct.as_ref().is_some_and(|l| l.reconstruction.running());
+    assert!(a.actor.direct.is_some() && !runs(&a) && a.status().reconstruction.is_none());
+    let mut b = Dev::new(&srv);
+    join(&mut a, &mut b, false);
+    until(&mut a, &mut b, "it starts with the second", |a, _| runs(a));
+}
+
 /// The whole way by hand, with the real worker: two of this app's controllers on loopback, each with its own captures. `ORBITERS_REAL_CAPTURE`
 /// names a capture without a 3D view (it is copied, never written), and `orbiters-reconstruct` lies beside this program. Made there and back
 /// whole; the line cut on its way there and while it trains; stopped here; stopped there; the same one pressed twice.

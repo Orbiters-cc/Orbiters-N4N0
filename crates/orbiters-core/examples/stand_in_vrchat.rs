@@ -1,5 +1,7 @@
 //! A stand-in for VRChat on another device of the network, for trying the app's LAN mode without a headset:
-//! `cargo run -p orbiters-core --example stand_in_vrchat [--pc]`. It announces itself over mDNS as VRChat does
+//! `ORBITERS_TEST_ON_NETWORK=1 cargo run -p orbiters-core --example stand_in_vrchat [--pc]`. Every Orbiters on the network
+//! hears it, the person's own too, which then connects to it and sends it their avatar's messages: only for somebody who
+//! wants that, hence the variable. It announces itself over mDNS as VRChat does
 //! (`VRChat-Client-*`, `_oscjson._tcp` and `_osc._udp`), answers OSCQuery on this computer's network address, prints
 //! every OSC message it gets, and sends avatar parameters to the OSC services it finds, as VRChat sends to what it
 //! discovers. With `--pc` its OSCQuery answers nothing over the network, as VRChat on a PC may.
@@ -10,6 +12,9 @@ use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
+    if !orbiters_core::osc::network_asked_for() || orbiters_core::osc::no_network_listening() {
+        anyhow::bail!("this announces a VRChat to every Orbiters on the network, your own too: set ORBITERS_TEST_ON_NETWORK=1 (and not ORBITERS_NO_NETWORK_LISTENING) if you want that");
+    }
     let pc = std::env::args().any(|a| a == "--pc");
     let ip = orbiters_core::lan::this_address(None).ok_or_else(|| anyhow::anyhow!("on no local network"))?;
     let input = UdpSocket::bind((ip, 0))?;

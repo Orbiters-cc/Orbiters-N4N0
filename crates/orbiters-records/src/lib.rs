@@ -82,12 +82,13 @@ fn failure(error: &anyhow::Error) -> HistoryState {
 }
 
 /// The other computer went away (its app closed, asleep, off the network): the next turn goes on from the same place. A
-/// line of the log, not a fault to report (issue 58883). What it answered wrongly still is one.
+/// line of the log, not a fault to report (issue 58883). Nor is its own word that it cannot now: it says why in its own log
+/// (59193, 59208). What it answered wrongly still is one.
 fn went_away(error: &anyhow::Error) -> bool {
     use orbiters_link::LinkError as E;
     match error.downcast_ref::<E>() {
         Some(e) => matches!(e, E::Unreachable | E::OutboundOnly | E::BothOutboundOnly | E::Timeout | E::Closed(_) | E::Stopped | E::NotDirect),
-        None => failure(error) == HistoryState::Link,
+        None => failure(error) == HistoryState::Link || error.downcast_ref::<Problem>().is_some_and(|p| p.0 == HistoryState::Remote),
     }
 }
 
@@ -195,7 +196,7 @@ impl Exchange {
                         let mut db = history_store::open(&scope.path)?;
                         store::setup(&mut db)?;
                         let page = store::page(&db, &q)?;
-                        ensure!(scope.valid() && service.active().is_some_and(|s| s.account == q.account));
+                        ensure!(scope.valid() && service.active().is_some_and(|s| s.account == q.account), Problem(HistoryState::Link, "history not shared now")); // i18n: not shown (diagnostic)
                         Ok(serde_json::to_vec(&page)?)
                     })
                     .await;
@@ -203,9 +204,14 @@ impl Exchange {
                         Ok(Ok(data)) => Ok(data.into()),
                         Ok(Err(e)) if failure(&e) == HistoryState::Account => Err("account".into()),
                         Ok(Err(e)) => {
-                            #[cfg(test)]
-                            tests::SERVE_FAULTS.fetch_add(1, Ordering::SeqCst);
-                            orbiters_core::log_warn!("devices: could not serve history ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                            // Sharing at rest between two turns, or ended meanwhile: the other computer asks again (59197, 59207).
+                            if failure(&e) == HistoryState::Link {
+                                orbiters_core::log_info!("devices: history not served ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                            } else {
+                                #[cfg(test)]
+                                tests::SERVE_FAULTS.fetch_add(1, Ordering::SeqCst);
+                                orbiters_core::log_warn!("devices: could not serve history ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                            }
                             Err("unavailable".into())
                         }
                         Err(_) => {

@@ -116,6 +116,11 @@ impl Controller {
         }
         self.remote(Remote::Dismiss(dir.to_path_buf()));
         if target == Target::Here {
+            // It came back while it was called back: it is made. (A view made again never comes this way: `make_fastest`.)
+            if orbiters_core::reconstruction::read_report(dir).is_some() {
+                self.choose_when(dir, None);
+                return Ok(());
+            }
             return self.queue_reconstruction(dir.to_path_buf()).map(|_| ());
         }
         let there = match &target {
@@ -252,6 +257,78 @@ mod tests {
         until("the move is over", || ctl.moves.locked().is_empty());
         assert!(ctl.held(&dir) && ctl.running_reconstruction().is_none());
         assert!(format!("{:?}", ctl.take_notices()).contains("The connection to Studio PC was lost. It is made here once you leave VR."));
+    }
+
+    /// "Make it here" crosses with the finished view on its way back: the view is there, so nothing is made a second time and nothing waits.
+    #[test]
+    fn c1_a_view_that_came_back_meanwhile_is_not_made_again() {
+        use crate::made_on::made_up;
+        for when in [None, Some(crate::state::MakeWhen::Now), Some(crate::state::MakeWhen::AfterVr)] {
+            let (_data, ctl, dir) = capture();
+            ctl.update(|s| {
+                with_helpers(s);
+                made_up::job(s, &dir, false, orbiters_device_reconstruct::State::Returning, 1000);
+            });
+            match when {
+                Some(when) => ctl.reconstruct_when(dir.clone(), when).unwrap(),
+                None => ctl.reconstruct_on(dir.clone(), None).unwrap(),
+            }
+            std::thread::sleep(LOOKS * 3);
+            let made = orbiters_core::reconstruction::dir(&dir);
+            std::fs::create_dir_all(&made).unwrap();
+            std::fs::write(made.join(orbiters_core::reconstruction::REPORT_FILE), "{}").unwrap();
+            ctl.update(|s| s.devices.reconstruction.as_mut().unwrap().jobs.clear());
+            until("the move is over", || ctl.moves.locked().is_empty());
+            assert!(ctl.view().reconstruct_queue.is_empty(), "{when:?}");
+            assert_eq!(ctl.view().chosen_when(&dir), None, "{when:?}");
+        }
+    }
+
+    /// What waits for the end of VR and what waits for the end of the game are both in line again when N4N0 opens.
+    #[test]
+    fn b2_what_waits_for_the_end_of_the_game_survives_a_restart() {
+        use crate::state::MakeWhen;
+        let (data, ctl, first) = capture();
+        let second = data.0.join("Harbor");
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(second.join("manifest.json"), "{}").unwrap();
+        ctl.choose_when(&first, Some(MakeWhen::AfterGame));
+        ctl.choose_when(&second, Some(MakeWhen::AfterVr));
+        let again = || {
+            let next = Controller::new(ctl.settings().clone());
+            next.update(|s| s.capture.state = CaptureState::Recording);
+            next.go_on_after_vr();
+            next
+        };
+        let next = again();
+        assert_eq!((next.view().chosen_when(&first), next.view().chosen_when(&second)), (Some(MakeWhen::AfterGame), Some(MakeWhen::AfterVr)));
+        assert!([&first, &second].iter().all(|d| next.view().reconstruct_queue.contains(d)));
+        // Off the list, nothing is remembered of either.
+        next.choose_when(&first, None);
+        next.choose_when(&second, None);
+        assert!(again().view().reconstruct_queue.is_empty());
+    }
+
+    /// The app opens while another computer still makes a view of which the first picture is here: it stays. One of a run here that left nothing
+    /// to go on from goes, and so does the other's once the devices no longer work together.
+    #[test]
+    fn c3_the_first_picture_from_another_computer_outlives_a_restart() {
+        use orbiters_core::reconstruction as rec;
+        let (data, ctl, there) = capture();
+        let here = data.0.join("Harbor");
+        for (dir, told) in [(&there, r#"{"iteration":100,"iterations":1000,"remote_job":"a"}"#), (&here, r#"{"iteration":100,"iterations":1000}"#)] {
+            std::fs::create_dir_all(rec::first_dir(dir)).unwrap();
+            // (Unread, it is listed all the same.)
+            std::fs::write(dir.join("manifest.json"), "damaged").unwrap();
+            std::fs::write(rec::first_dir(dir).join(rec::PLY_FILE), "ply").unwrap();
+            std::fs::write(rec::first_dir(dir).join(rec::FIRST_FILE), told).unwrap();
+        }
+        ctl.update(|s| s.settings.devices.sync = true);
+        ctl.go_on_with_paused();
+        assert!(rec::read_first(&there).is_some() && !rec::first_dir(&here).exists());
+        ctl.update(|s| s.settings.devices.sync = false);
+        ctl.go_on_with_paused();
+        assert!(!rec::first_dir(&there).exists());
     }
 
     /// Stopped while on its way there: it does not come back by itself.

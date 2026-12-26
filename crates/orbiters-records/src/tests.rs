@@ -705,7 +705,8 @@ fn a_computer_that_goes_away_is_no_fault_to_report() {
     for fault in [E::Protocol("x".into()), E::TooLarge, E::NotApproved] {
         assert!(!went_away(&fault.into()));
     }
-    assert!(!went_away(&Problem(HistoryState::Remote, "x").into()));
+    assert!(went_away(&Problem(HistoryState::Remote, "remote history unavailable").into()));
+    assert!(!went_away(&Problem(HistoryState::Account, "x").into()));
     assert!(!went_away(&rusqlite::Error::InvalidQuery.into()));
 }
 

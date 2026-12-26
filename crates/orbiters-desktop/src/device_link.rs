@@ -262,7 +262,12 @@ impl AccountLink {
             self.reconstruction.stop();
             return;
         }
-        self.reconstruction.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
+        let (peers, data) = (self.roster.approved(), self.data.join("link").join(self.id.to_string()).join("3d"));
+        // With a single computer there is nobody to make one for: no thread, but for what a restart cut off, which goes home.
+        if peers.is_empty() && !self.reconstruction.running() && !orbiters_device_reconstruct::Exchange::unfinished(&data) {
+            return;
+        }
+        self.reconstruction.turn(&self.running, peers, verified.map(|at| at + SERVE_GRACE), || {
             // Straight into the view: the actor may be waiting for Orbiters. `stop` empties the exchange, and with it what this holds.
             let (shown, link, active) = (ctl.clone(), self.reconstruction.clone(), current.clone());
             let wake = move || {
@@ -271,7 +276,7 @@ impl AccountLink {
                 }
             };
             let copy = self.pictures.as_ref().map(crate::device_pictures::Pictures::capture_lookup).unwrap_or_else(|| Arc::new(|_, _| None));
-            crate::controller::device_reconstruct::host(ctl, self.data.join("link").join(self.id.to_string()).join("3d"),
+            crate::controller::device_reconstruct::host(ctl, data,
                 orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, copy, Arc::new(wake))
         });
     }

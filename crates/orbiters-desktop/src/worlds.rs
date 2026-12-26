@@ -1352,6 +1352,7 @@ pub(crate) fn read_for_tests(backend: &crate::backend::Ctl, picture: &Picture) -
     match picture {
         Picture::World { scope, world_id, url } => world_picture(Some(backend), scope, world_id, url),
         Picture::Avatar { scope, avatar_id, url } => avatar_picture(Some(backend), scope, avatar_id, url),
+        Picture::Wide { scope, url } => wide_picture(Some(backend), scope, url),
         _ => None,
     }
 }
@@ -1422,15 +1423,16 @@ fn read_one(picture: &Picture, asker: &pool::Asker) {
 }
 
 /// An animated picture of VRChat's shop at `url`, whole (the same for whoever wears it): kept on this computer, at most
-/// `files` and `bytes` of them, or read once by `fetch`, which gives only what can be shown.
-pub(crate) fn worn_file(url: &str, files: usize, bytes: u64, fetch: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+/// `files` and `bytes` of them, or read once by `fetch`, which gives only what can be shown. Not written while VRChat is used
+/// through another computer (`keeps`: [`crate::controller::vrchat_data::Scope::keeps`]).
+pub(crate) fn worn_file(url: &str, (files, bytes): (usize, u64), keeps: bool, fetch: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let dir = cache_dir().join("worn");
     let file = dir.join(remote_file_name("worn", url, false));
     if let Some(kept) = std::fs::read(&file).ok().filter(|b| !b.is_empty()) {
         return Some(kept);
     }
     let read = fetch(url)?;
-    if std::fs::create_dir_all(&dir).is_ok() {
+    if keeps && std::fs::create_dir_all(&dir).is_ok() {
         orbiters_core::write_atomic(&file, &read).or_log("a file could not be written");
         trim_folder(&dir, files, bytes);
     }
@@ -1670,14 +1672,13 @@ fn kept_world(world_id: &str, url: &str) -> Option<ColorImage> {
 /// [`Picture::Wide`], on a loader thread: kept for this account, or asked of VRChat through the service and kept.
 fn wide_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controller::vrchat_data::Scope, url: &str) -> Option<ColorImage> {
     use profile_pictures::{Kept, Profiles, Size};
-    let account = scope.account();
-    let profiles = Profiles::of(account.as_ref());
+    let profiles = Profiles::for_scope(scope);
     if let Kept::Exact(image) = profiles.now(url, None, Size::Wide) {
         return Some(image);
     }
     let bytes = profile_fetch(backend.filter(|_| scope.signed_in())?, scope)(url).ok()?;
     let image = profile_pictures::smaller(&bytes, Size::Wide)?;
-    if account.is_some() {
+    if scope.account().is_some() {
         profiles.keep_sent(url, Size::Wide, &image, &bytes);
     }
     Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
@@ -1909,6 +1910,24 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// b1239: an animated picture read through another computer is shown and not written here; read here, it is asked once.
+    #[test]
+    fn a_worn_picture_read_through_another_computer_is_not_written_here() {
+        let url = "https://assets.example/worn/b1239-kept.png";
+        let asked = std::cell::Cell::new(0);
+        let read = |keeps| {
+            worn_file(url, (200, 1 << 20), keeps, |_| {
+                asked.set(asked.get() + 1);
+                Some(vec![7; 16])
+            })
+        };
+        assert_eq!((read(false), read(false)), (Some(vec![7; 16]), Some(vec![7; 16])));
+        assert_eq!(asked.get(), 2, "nothing of it stayed on the disk");
+        assert_eq!((read(true), read(true), read(false)), (Some(vec![7; 16]), Some(vec![7; 16]), Some(vec![7; 16])));
+        assert_eq!(asked.get(), 3, "kept once read here");
+        let _ = std::fs::remove_file(cache_dir().join("worn").join(remote_file_name("worn", url, false)));
+    }
 
     /// b1214: a video written in folders another gallery follows (a test recording into its own folder) is no change of the
     /// folders this one shows: only the set written in counts it, so nothing else reads its list again and draws at rest.

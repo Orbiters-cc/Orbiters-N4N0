@@ -24,8 +24,7 @@ const AHEAD: usize = 2;
 const SIDE: u32 = 2048;
 const FILE: usize = 24 << 20;
 /// The files kept on this computer.
-const FILES_KEPT: usize = 200;
-const BYTES_KEPT: u64 = 200 << 20;
+const FILES_KEPT: (usize, u64) = (200, 200 << 20);
 
 /// Where the bytes at an address are read from; on the thread that decodes them.
 type Read = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
@@ -145,8 +144,8 @@ impl State {
             return Some(Arc::new(move |url: &str| made.get(url).cloned()));
         }
         let scope = self.scope.clone().filter(|s| s.signed_in())?;
-        let fetch = crate::worlds::profile_fetch(self.loader.as_ref()?.backend()?, &scope);
-        Some(Arc::new(move |url: &str| crate::worlds::worn_file(url, FILES_KEPT, BYTES_KEPT, |url| fetch(url).ok().filter(|b| b.len() <= FILE && frames(Arc::from(b.as_slice())).is_some()))))
+        let (fetch, keeps) = (crate::worlds::profile_fetch(self.loader.as_ref()?.backend()?, &scope), scope.keeps());
+        Some(Arc::new(move |url: &str| crate::worlds::worn_file(url, FILES_KEPT, keeps, |url| fetch(url).ok().filter(|b| b.len() <= FILE && frames(Arc::from(b.as_slice())).is_some()))))
     }
 
     /// Screenshots: the animated pictures at made-up addresses.

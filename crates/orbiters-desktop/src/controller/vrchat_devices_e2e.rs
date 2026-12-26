@@ -2142,6 +2142,7 @@ fn read_everything(d: &Dev) {
     let of = scope();
     assert!(crate::worlds::read_for_tests(&ctl, &Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }).is_some());
     assert!(crate::worlds::read_for_tests(&ctl, &Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) }).is_some());
+    assert!(crate::worlds::read_for_tests(&ctl, &Picture::Wide { scope: of.clone(), url: marked_picture(4) }).is_some());
     let (tx, rx) = std::sync::mpsc::channel();
     let kept = Profiles::for_scope(&of).load(&marked_picture(1), Some(MARKED_FRIEND), Some(crate::worlds::profile_fetch(&ctl, &of)), |_| (), Box::new(move |image| tx.send(image.is_some()).unwrap()));
     assert!(kept.is_some() || rx.recv_timeout(Duration::from_secs(20)) == Ok(true));

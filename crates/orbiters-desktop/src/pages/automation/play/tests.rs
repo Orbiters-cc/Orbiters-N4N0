@@ -70,7 +70,6 @@ fn saves(said: &[String]) -> Vec<&String> {
     said.iter().filter(|s| s.starts_with("SaveFlow")).collect()
 }
 
-const TELL: &str = "Tell me";
 const PING: &str = "Play a sound";
 
 /// The flows there were lie on it by themselves, one beside the other, and nothing of them is changed or kept again.
@@ -106,7 +105,7 @@ fn a_block_is_dragged_in_and_out_and_a_running_flow_waits_for_update() {
     w.state.play.sent.clear();
     let from = w.state.play.doc.stacks[0].blocks[1].key;
     let label = w.state.play.laid.values().flat_map(|(_, l)| l.lines.iter()).find(|l| l.key == from).map(|l| l.pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap();
-    let (from, to) = (grip(&w, &label), w.at(TELL).center());
+    let (from, to) = (grip(&w, &label), w.at("Stop repeating").center());
     drag(&mut w, from, to, Modifiers::NONE);
     assert_eq!(steps(&w, 0), [tell("")]);
     press(&mut w, Code::Z, CTRL);

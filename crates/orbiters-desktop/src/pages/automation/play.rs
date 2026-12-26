@@ -101,6 +101,8 @@ struct Card {
     closing: bool,
     /// A step back for Undo was already made for it.
     marked: bool,
+    /// It was drawn once.
+    shown: bool,
 }
 
 /// A flow on its way to be kept.
@@ -636,7 +638,7 @@ impl Play {
         };
         self.close();
         let serial = self.number();
-        self.card = Some(Card { key, of, was: flow.clone(), editor: Editor::card(serial, flow, by_key), serial, closing: false, marked: false });
+        self.card = Some(Card { key, of, was: flow.clone(), editor: Editor::card(serial, flow, by_key), serial, closing: false, marked: false, shown: false });
         self.sel = Some(if of == Of::Flow { head } else { key });
         self.place = None;
     }

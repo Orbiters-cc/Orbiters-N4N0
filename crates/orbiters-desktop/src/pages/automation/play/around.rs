@@ -349,7 +349,9 @@ impl Play {
             });
             ctx.data_mut(|d| d.insert_temp(id.with("h"), out.content_size.y));
         });
-        card.closing || !(done || shown.response.clicked_elsewhere() && !popup::any_open(&ctx))
+        // The press that chose the block in the palette is not one beside the card it opened.
+        let shown_before = std::mem::replace(&mut card.shown, true);
+        card.closing || !(done || shown_before && shown.response.clicked_elsewhere() && !popup::any_open(&ctx))
     }
 
     /// Under a step's values: whether it asks first, and who else sees it.

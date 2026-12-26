@@ -299,7 +299,7 @@ pub fn register(dir: &Path, version: &str, size_bytes: u64) -> anyhow::Result<()
 pub fn open_automations_with(dir: &Path) -> anyhow::Result<()> {
     use orbiters_update::{AUTOMATION_CLASS, AUTOMATION_END, AUTOMATION_KEY};
     let exe = dir.join(APP_EXE);
-    Key::create(AUTOMATION_KEY)?.set_text("", &format!("{DISPLAY_NAME} automation"))?;
+    Key::create(AUTOMATION_KEY)?.set_text("", &format!("{DISPLAY_NAME} automation"))?; // i18n: not shown (a registry value)
     Key::create(&format!(r"{AUTOMATION_KEY}\DefaultIcon"))?.set_text("", &format!("{},0", exe.display()))?;
     Key::create(&format!(r"{AUTOMATION_KEY}\shell\open\command"))?.set_text("", &format!("\"{}\" \"%1\"", exe.display()))?;
     Key::create(&format!(r"{AUTOMATION_END}\OpenWithProgids"))?.set_text(AUTOMATION_CLASS, "")?;
@@ -316,7 +316,7 @@ pub fn open_links_with(dir: &Path) -> anyhow::Result<()> {
     let exe = dir.join(APP_EXE);
     let key = Key::create(LINK_KEY)?;
     key.set_text("", &format!("URL:{DISPLAY_NAME}"))?;
-    key.set_text("URL Protocol", "")?;
+    key.set_text("URL Protocol", "")?; // i18n: not shown (a registry value)
     Key::create(&format!(r"{LINK_KEY}\DefaultIcon"))?.set_text("", &format!("{},0", exe.display()))?;
     Key::create(&format!(r"{LINK_KEY}\shell\open\command"))?.set_text("", &format!("\"{}\" \"%1\"", exe.display()))?;
     Ok(())

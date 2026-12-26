@@ -8,7 +8,7 @@ use crate::pages::sharing::{found_friends, standing_color, standing_lines, Stand
 use crate::pages::{job_for, launcher, sign_in_words, Cx, ForAccount, Go, Job, Owner};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::account::{Api, Server};
-use orbiters_core::automations_shared::{self as shared, Item, Registered, Use};
+use orbiters_core::automations_shared::{self as shared, Card, Item, Publishing, Registered, Use};
 use orbiters_core::search::Query;
 use orbiters_core::shares::{Delivery, Recipient, Share, Unshare};
 use orbiters_core::vrchat_accounts::Friend;
@@ -25,7 +25,17 @@ use std::collections::BTreeMap;
 pub(super) const WIDE: f32 = 800.0;
 /// The most chosen at once, and the rows of friends shown.
 const FRIENDS_MOST: usize = 50;
+/// As long as what is new in a version may be.
+const NEWS_MOST: usize = 2000;
 const ROWS: usize = 3;
+
+/// Where a flow goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    Friends,
+    File,
+    Store,
+}
 
 /// What is asked of Orbiters.
 #[derive(Clone)]
@@ -57,8 +67,7 @@ pub struct Sharing {
     flow: Flow,
     own: Option<Own>,
     came: Option<Came>,
-    /// It is to be written to a file, not shared.
-    to_file: bool,
+    to: To,
     doc: Document,
     /// What each of its blanks is here.
     blanks: Vec<String>,
@@ -84,7 +93,40 @@ pub struct Sharing {
     query: String,
     chosen: BTreeMap<String, String>,
     saving: Job<Result<Option<String>, String>>,
+    /// What is new in this version, for the store.
+    news: String,
+    /// Its number in the store, once it has one.
+    asset: Option<u64>,
+    publishing: Job<ForAccount<Published>>,
+    /// What the store says of it.
+    about: Job<ForAccount<anyhow::Result<Card>>>,
+    /// It is out: whether everyone sees it there.
+    out: Option<bool>,
     drawn: Blocks,
+}
+
+/// What came of publishing: its number in the store and the document as Orbiters has it, as far as it went.
+struct Published {
+    asset: Option<u64>,
+    sent: Option<Registered>,
+    listed: anyhow::Result<bool>,
+}
+
+/// Registers the document `text` and puts it in the store with the picture of `flow`.
+fn publish(api: &Api, token: &str, text: &str, flow: Option<&Flow>, mut p: Publishing) -> Published {
+    let picture = flow.map(super::store::thumbnail).transpose();
+    let sent = picture.and_then(|png| {
+        p.picture = png;
+        api.register_automation(token, text, Use::Store)
+    });
+    match sent {
+        Ok(r) => {
+            (p.document, p.release) = (r.document.document_id.clone(), r.document.release);
+            let (asset, listed) = api.publish_automation(token, &p);
+            Published { asset, sent: Some(r.document), listed }
+        }
+        Err(e) => Published { asset: p.asset, sent: None, listed: Err(e) },
+    }
 }
 
 /// What `asked` comes to; `text`: the document, where it is sent first.
@@ -108,8 +150,8 @@ pub(super) fn server(cx: &Cx) -> Server {
 }
 
 impl Sharing {
-    /// `flow` is to be shared (or, `to_file`, written to a file); what leaves is looked over first. Why not, when it cannot.
-    pub fn new(serial: u64, origin: Rect, flow: &Flow, own: Option<Own>, came: Option<Came>, to_file: bool) -> Result<Sharing, &'static str> {
+    /// `flow` is to go `to` friends, a file or the store; what leaves is looked over first. Why not, when it cannot.
+    pub fn new(serial: u64, origin: Rect, flow: &Flow, own: Option<Own>, came: Option<Came>, to: To) -> Result<Sharing, &'static str> {
         let flows = std::slice::from_ref(flow);
         let name = flow.name.trim();
         let (doc, blanks) = Document::of(flows, name, orbiters_i18n::language().tag(), env!("CARGO_PKG_VERSION"))?;
@@ -124,10 +166,11 @@ impl Sharing {
             now: Called { name: name.into(), words: String::new(), blanks: names },
             there: None,
             document: mine.map(|c| c.document.clone()),
+            asset: mine.and_then(|c| c.asset),
             flow: flow.clone(),
             own,
             came,
-            to_file,
+            to,
             doc,
             blanks,
             item: None,
@@ -140,6 +183,10 @@ impl Sharing {
             query: String::new(),
             chosen: BTreeMap::new(),
             saving: Job::default(),
+            news: String::new(),
+            publishing: Job::default(),
+            about: Job::default(),
+            out: None,
             drawn: Blocks::default(),
         };
         s.look_again();
@@ -213,7 +260,26 @@ impl Sharing {
 
     /// Follows what Orbiters answered.
     fn follow(&mut self, ctx: &egui::Context, cx: &Cx, owner: &Owner) {
-        if !self.asked && !self.to_file {
+        if let Some(asset) = self.asset.filter(|_| self.to == To::Store && !self.asked) {
+            if let Some(member) = crate::member::reading(server(cx)) {
+                self.asked = true;
+                self.about = job_for(ctx, owner, move || {
+                    let (api, token) = member.api();
+                    api.store_automation(&token, asset)
+                });
+            }
+        }
+        // (What the store says of it is what whoever finds it there reads: it stays unless it is written anew.)
+        if let Some(Ok(card)) = self.about.take().and_then(|a| a.take_for(Some(owner))) {
+            if self.now.words.is_empty() {
+                self.now.words = card.description;
+            }
+            if self.now.name.trim() == self.flow.name.trim() && !card.name.is_empty() {
+                self.now.name = card.name;
+            }
+            self.look_again();
+        }
+        if !self.asked && self.to == To::Friends {
             if let Some(id) = self.document.clone() {
                 if let Some(member) = crate::member::reading(server(cx)) {
                     self.asked = true;
@@ -227,8 +293,8 @@ impl Sharing {
         if let Some(answer) = self.asking.take() {
             match answer.take_for(Some(owner)) {
                 Some(Ok((item, text))) => self.found(item, &text),
-                // Taken away meanwhile: shared again, it is a new one.
-                Some(Err(e)) if shared::not_there(&e) => self.document = None,
+                // Shared with nobody now, or only in the store: nobody has it.
+                Some(Err(e)) if shared::not_there(&e) => {}
                 Some(Err(e)) => self.failed = Some(e.to_string()),
                 None => {}
             }
@@ -238,7 +304,7 @@ impl Sharing {
             match answer.take_for(Some(owner)) {
                 Some(Ok(done)) => {
                     if let Some(sent) = done.sent {
-                        self.sent(cx, sent, &done.item);
+                        self.sent(cx, sent, done.item.mine);
                     }
                     self.chosen.retain(|id, _| !done.item.grants.iter().any(|g| g.vrchat_user_id == *id));
                     if copies && done.item.public {
@@ -254,6 +320,42 @@ impl Sharing {
                 None => {}
             }
         }
+        if let Some(done) = self.publishing.take().and_then(|a| a.take_for(Some(owner))) {
+            // (A press that is made again goes on from as far as this one came.)
+            self.asset = done.asset.or(self.asset);
+            if let Some(sent) = done.sent {
+                self.sent(cx, sent, true);
+            }
+            match done.listed {
+                Ok(listed) => self.out = Some(listed),
+                Err(e) if shared::not_yours(&e) => {
+                    self.document = None;
+                    self.failed = Some(tr("This one belongs to someone else. Press again to publish yours as one of your own.").into());
+                }
+                Err(e) => self.failed = Some(e.to_string()),
+            }
+        }
+    }
+
+    /// Puts it in the store, or its next version.
+    fn publish(&mut self, ctx: &egui::Context, cx: &Cx, owner: &Owner) {
+        self.failed = None;
+        if self.now.words.trim().is_empty() {
+            self.failed = Some(tr("Say in a few words what it is for: the store shows them.").into());
+            return;
+        }
+        let Some(member) = crate::member::now(server(cx)) else {
+            self.failed = Some(tr("Sign in to Orbiters in Settings first.").into());
+            return;
+        };
+        let text = self.text();
+        // Drawn as whoever finds it sees it: what is left out is left out of the picture too.
+        let flow = Document::read(text.as_bytes()).ok().and_then(|d| d.flows("").into_iter().next().flatten());
+        let p = Publishing { asset: self.asset, name: self.title(), description: self.now.words.trim().into(), changelog: self.news.trim().into(), ..Default::default() };
+        self.publishing = job_for(ctx, owner, move || {
+            let (api, token) = member.api();
+            publish(&api, &token, &text, flow.as_ref(), p)
+        });
     }
 
     /// What Orbiters has of it: who has it, and what it is called there.
@@ -278,7 +380,7 @@ impl Sharing {
         self.look_again();
     }
 
-    fn sent(&mut self, cx: &Cx, sent: Registered, item: &Item) {
+    fn sent(&mut self, cx: &Cx, sent: Registered, mine: bool) {
         self.document = Some(sent.document_id.clone());
         self.there = Some(self.now.clone());
         // Someone else's that is passed on as it is stays theirs: their next version still comes.
@@ -287,8 +389,8 @@ impl Sharing {
         }
         let Some(own) = self.own else { return };
         let was = Document::read(sent.text.as_bytes()).ok().and_then(|d| d.flows("").into_iter().next().flatten());
-        let asset = self.came.as_ref().filter(|c| c.document == sent.document_id).and_then(|c| c.asset);
-        let came = Came { own, made_at: 0, document: sent.document_id, release: sent.release, at: 0, mine: item.mine, asset, by: String::new(), was: Box::new(was.unwrap_or_else(|| self.flow.clone())) };
+        let asset = self.asset.or(self.came.as_ref().filter(|c| c.document == sent.document_id).and_then(|c| c.asset));
+        let came = Came { own, made_at: 0, document: sent.document_id, release: sent.release, at: 0, mine, asset, by: String::new(), was: Box::new(was.unwrap_or_else(|| self.flow.clone())) };
         cx.ctl.automations(Command::Came { came: came.clone() });
         self.came = Some(came);
     }
@@ -305,25 +407,33 @@ impl Sharing {
         let mut over = false;
         if let Some(done) = self.saving.take() {
             match done {
-                Ok(Some(_)) => over = self.to_file,
+                Ok(Some(_)) => over = self.to == To::File,
                 // Closed without a name: it can be saved still.
                 Ok(None) => {}
                 Err(why) => self.failed = Some(why),
             }
         }
-        let title = if self.to_file {
+        let title = if self.to == To::File {
             tr("Save to a file").to_string()
+        } else if self.to == To::Store {
+            if self.asset.is_some() { tr("Publish a new version") } else { tr("Publish in the store") }.into()
         } else if self.flow.name.trim().is_empty() {
             tr("Share an automation").into()
         } else {
             orbiters_i18n::tr!("Share “{title}”", title = self.flow.name.trim())
         };
         let sub = match self.made_by() {
-            Some(by) if !self.to_file => orbiters_i18n::tr!("{name} made it. You share a copy, as it is now.", name = by),
+            Some(by) if self.to == To::Store => orbiters_i18n::tr!("{name} made it: only they can publish it. Change it first to make it yours.", name = by),
+            _ if self.to == To::Store => tr("Whoever finds it there can add it. They get it turned off, and can change theirs.").into(),
+            Some(by) if self.to == To::Friends => orbiters_i18n::tr!("{name} made it. You share a copy, as it is now.", name = by),
             _ => tr("As it is now. Whoever adds it gets it turned off, and can change theirs.").into(),
         };
         let id = self.id;
-        let glyph = if self.to_file { icons::FLOPPY_DISK } else { icons::PAPER_PLANE_TILT };
+        let glyph = match self.to {
+            To::File => icons::FLOPPY_DISK,
+            To::Store => icons::STOREFRONT,
+            To::Friends => icons::PAPER_PLANE_TILT,
+        };
         let response = Dialog::new(id, self.origin, &title).glyph(glyph).subtitle(&sub).width(WIDE).footer(true).show(&ctx, |ui, part| match part {
             Part::Body => self.body(ui, cx, launcher, owner),
             Part::Footer => over |= self.footer(ui, cx, owner),
@@ -353,13 +463,24 @@ impl Sharing {
 
     fn words(&mut self, ui: &mut Ui, cx: &mut Cx, launcher: &mut launcher::State, owner: &Owner) {
         let width = ui.available_width();
+        if let Some(listed) = self.out {
+            let says = if listed { tr("Everyone finds it in the store now.") } else { tr("Members who see the store already find it there. Everyone does once the store opens.") };
+            look::line(ui, icons::CHECK, tr("It is published"), Some((says, theme::fg_2())), theme::fg());
+            ui.add_space(10.0);
+        }
         let mut typed = widgets::text_field(ui, "automation-share-name", &mut self.now.name, &self.says, width, false).changed();
         ui.add_space(8.0);
-        typed |= widgets::text_field(ui, "automation-share-words", &mut self.now.words, tr("A few words about it (optional)"), width, false).changed();
+        typed |= widgets::text_field(ui, "automation-share-words", &mut self.now.words, if self.to == To::Store { tr("What it is for, in a few words") } else { tr("A few words about it (optional)") }, width, false).changed();
         if typed {
             cut(&mut self.now.name, document::TITLE_MOST);
             cut(&mut self.now.words, document::DESCRIPTION_MOST);
             self.look_again();
+        }
+        if self.to == To::Store && self.asset.is_some() {
+            ui.add_space(8.0);
+            if widgets::text_field(ui, "automation-share-news", &mut self.news, tr("What is new in this version"), width, false).changed() {
+                cut(&mut self.news, NEWS_MOST);
+            }
         }
         if !self.blanks.is_empty() {
             heading(ui, tr("Left out, for whoever adds it to choose"));
@@ -389,7 +510,7 @@ impl Sharing {
                 look::line(ui, icons::GLOBE, &w.name, None, theme::fg());
             }
             for t in goes.texts.iter().chain(&self.written) {
-                let warns = if t.personal && !self.to_file {
+                let warns = if t.personal && self.to != To::File {
                     Some((tr("Orbiters takes no automation with someone’s VRChat id or a Discord address in a text. Take it out first."), theme::DANGER))
                 } else if t.personal || t.names.is_some() {
                     Some((tr("This text names someone or something of yours"), theme::WARN))
@@ -402,8 +523,14 @@ impl Sharing {
                 look::line(ui, icons::SLIDERS_HORIZONTAL, p, None, theme::fg());
             }
         }
-        if !self.to_file {
-            self.people(ui, cx, launcher, owner);
+        match self.to {
+            To::Friends => self.people(ui, cx, launcher, owner),
+            To::Store if cx.snap.account.member.is_none() => signs_in(ui, cx),
+            To::Store => {
+                heading(ui, tr("Published by you"));
+                para(ui, tr("Everyone can add it for free, and gets your next versions. By publishing it you say that it is yours to publish."), 12.5, theme::fg_3());
+            }
+            To::File => {}
         }
         if let Some(why) = &self.failed {
             ui.add_space(12.0);
@@ -417,13 +544,7 @@ impl Sharing {
         let ctx = ui.ctx().clone();
         let width = ui.available_width();
         if cx.snap.account.member.is_none() {
-            heading(ui, tr("Share with friends"));
-            para(ui, tr("Sharing needs your Orbiters account. A file does not."), 12.5, theme::fg_3());
-            ui.add_space(8.0);
-            let b = Button::new(tr(sign_in_words::SIGN_IN_ORBITERS)).icon(icons::SIGN_IN).variant(Variant::Secondary).size(Size::Sm).id_salt("automation-share-sign-in");
-            if widgets::activated(&b.show(ui)) {
-                cx.go = Some(Go::Settings("account.orbiters")); // i18n: not shown (a setting's id)
-            }
+            signs_in(ui, cx);
             return;
         }
         let busy = self.doing.running();
@@ -523,7 +644,10 @@ impl Sharing {
     fn footer(&mut self, ui: &mut Ui, cx: &mut Cx, owner: &Owner) -> bool {
         let ctx = ui.ctx().clone();
         let mut over = false;
-        if self.to_file {
+        if self.to == To::Store {
+            return self.store_footer(ui, cx, owner);
+        }
+        if self.to == To::File {
             let busy = self.saving.running();
             let b = Button::new(tr("Save…")).icon(icons::FLOPPY_DISK).variant(Variant::Primary).enabled(!busy).id_salt("automation-file-save").show(ui);
             if widgets::activated_fresh(&b) && !busy {
@@ -583,6 +707,30 @@ impl Sharing {
         over
     }
 
+    fn store_footer(&mut self, ui: &mut Ui, cx: &mut Cx, owner: &Owner) -> bool {
+        let ctx = ui.ctx().clone();
+        let busy = self.publishing.running() || self.about.running();
+        if let Some(asset) = self.asset.filter(|_| self.out.is_some()) {
+            let b = Button::new(tr("Open on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).id_salt("automation-publish-page").show(ui);
+            if widgets::activated_fresh(&b) {
+                let opened = crate::controller::account::open_url(&shared::store_page(asset, cx.snap.settings.development));
+                cx.run(&ctx, opened);
+            }
+            return widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("automation-share-cancel").show(ui));
+        }
+        let able = !busy && !self.refused() && cx.snap.account.member.is_some() && self.made_by().is_none();
+        let b = Button::new(if self.asset.is_some() { tr("Publish the new version") } else { tr("Publish") }).icon(icons::STOREFRONT).variant(Variant::Primary).enabled(able).id_salt("automation-publish").show(ui);
+        if widgets::activated_fresh(&b) && able {
+            self.publish(&ctx, cx, owner);
+        }
+        let over = widgets::activated(&Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("automation-share-cancel").show(ui));
+        if self.publishing.running() {
+            let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+            feedback::spinner(ui.painter(), r.center(), 7.0, 2.0, theme::accent());
+        }
+        over
+    }
+
     fn save(&mut self, ctx: &egui::Context) {
         self.failed = None;
         // (A file is nobody's on Orbiters: added from one, it is a new one.)
@@ -596,6 +744,17 @@ impl Sharing {
                 Err(e) => Err(orbiters_i18n::tr!("It could not be saved: {why}", why = e)),
             }
         });
+    }
+}
+
+/// In place of whom it is shared with, while nobody is signed in to Orbiters.
+fn signs_in(ui: &mut Ui, cx: &mut Cx) {
+    heading(ui, tr("Share with friends"));
+    para(ui, tr("Sharing needs your Orbiters account. A file does not."), 12.5, theme::fg_3());
+    ui.add_space(8.0);
+    let b = Button::new(tr(sign_in_words::SIGN_IN_ORBITERS)).icon(icons::SIGN_IN).variant(Variant::Secondary).size(Size::Sm).id_salt("automation-share-sign-in");
+    if widgets::activated(&b.show(ui)) {
+        cx.go = Some(Go::Settings("account.orbiters")); // i18n: not shown (a setting's id)
     }
 }
 

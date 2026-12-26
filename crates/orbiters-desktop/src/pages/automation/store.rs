@@ -144,6 +144,11 @@ impl Tab {
         self.allowed
     }
 
+    /// Whether it is still being asked whether this member sees it.
+    pub fn asking(&self) -> bool {
+        self.asked.is_none() || self.asking.running()
+    }
+
     /// Cards on show, and one of them opened (screenshots, tests).
     pub fn stage(&mut self, cards: Vec<Card>, open: Option<(Card, Document)>) {
         self.staged = true;

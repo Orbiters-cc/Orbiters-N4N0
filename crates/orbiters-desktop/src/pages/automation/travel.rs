@@ -6,7 +6,7 @@ use super::share;
 use super::{draw, Kept, Row};
 use crate::automations_view::{Came, Own};
 use crate::pages::auto_accept::{heading, para};
-use crate::pages::{launcher, Cx, Job};
+use crate::pages::{launcher, Job};
 use draw::Tint;
 use egui::{pos2, vec2, Id, Rect, Sense, Ui};
 use orbiters_core::account::{Api, Server};
@@ -16,7 +16,7 @@ use orbiters_n4n0_core::automations::Person;
 use orbiters_n4n0_core::flows::document::{self, Document, Refused};
 use orbiters_n4n0_core::flows::{self, Flow};
 use orbiters_ui::dialog::{self, Dialog, Part};
-use orbiters_ui::icons;
+use orbiters_ui::{feedback, icons};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
 use std::io::Read;
@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 
 /// The most files opened at once.
 const FILES_MOST: usize = 20;
+
+/// No document's id.
+const NOBODYS: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Why there is nothing in it to add.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +181,8 @@ pub struct Files {
     picking: Job<Arrived>,
     /// Whether to look for what was opened from the computer.
     look: bool,
+    /// What was pressed on the page is on its way from Orbiters.
+    fetching: bool,
     /// One of the store's was asked for by a link.
     pub store: Option<u64>,
 }
@@ -298,8 +303,23 @@ impl Files {
             return;
         }
         let (account, member) = (account.to_string(), crate::member::now(server));
-        self.origin = Some(origin);
+        (self.origin, self.fetching) = (Some(origin), true);
         self.picking = Job::spawn(ctx, move || Arrived { found: vec![fetch(member.map(|m| m.api()), server, &id, &account)], store: None });
+    }
+
+    /// The same of one a friend shared, by the number of what was shared.
+    pub fn arrived(&mut self, ctx: &egui::Context, origin: Rect, item: u64, account: &str, server: Server) {
+        if self.picking.running() {
+            return;
+        }
+        let (account, member) = (account.to_string(), crate::member::now(server));
+        (self.origin, self.fetching) = (Some(origin), true);
+        self.picking = Job::spawn(ctx, move || {
+            let member = member.map(|m| m.api());
+            let id = member.as_ref().and_then(|(api, token)| Some(api.shared_automation(token, item).ok()?.document_id));
+            // (Taken back, or Orbiters away: reading it by no id says which.)
+            Arrived { found: vec![fetch(member, server, id.as_deref().unwrap_or(NOBODYS), &account)], store: None }
+        });
     }
 
     /// Reads `paths`: dropped on the page, or opened from the computer.
@@ -327,11 +347,16 @@ impl Files {
         let origin = self.origin.unwrap_or(Rect::from_center_size(page.center(), vec2(40.0, 40.0)));
         if let Some(read) = self.picking.take() {
             self.store = read.store.or(self.store);
+            self.fetching = false;
             if !read.found.is_empty() {
                 self.show_now(origin, read.found);
             }
         }
         let mut added = Vec::new();
+        if self.fetching && self.picking.running() && self.shown.is_none() {
+            // On the picture of what was pressed.
+            feedback::spinner(ui.painter(), pos2(origin.left() + 20.0, origin.center().y), 12.0, 2.4, theme::accent());
+        }
         let Some(shown) = self.shown.as_mut() else { return added };
         let mut over = false;
         let ready: Vec<Adding> = shown.found.iter().flat_map(|f| f.ready(here)).collect();

@@ -151,8 +151,10 @@ pub struct Play {
     incoming: Vec<Adding>,
     /// Where each stack came from: told to the service with the flow it becomes.
     came: HashMap<Key, Came>,
-    /// The share of a friend's that "Not now" was pressed on.
-    pub(super) passed: u64,
+    /// The share of a friend's that was looked at or that "Not now" was pressed on.
+    passed: u64,
+    /// This member sees the store: flows can be published there.
+    pub(super) store: bool,
     undo: Vec<Vec<Stack>>,
     redo: Vec<Vec<Stack>>,
     sel: Option<Key>,
@@ -180,7 +182,7 @@ pub struct Play {
     stamp: u64,
 }
 
-fn own(kept: Kept) -> Own {
+pub(super) fn own(kept: Kept) -> Own {
     match kept {
         Kept::Flow(id) => Own::Flow(id),
         Kept::Rule(id) => Own::Rule(id),
@@ -236,7 +238,7 @@ impl Play {
             return false;
         }
         let (goto, incoming) = (self.goto, std::mem::take(&mut self.incoming));
-        *self = Play { account: Some(account.into()), serial: self.serial, goto, incoming, ..Default::default() };
+        *self = Play { account: Some(account.into()), serial: self.serial, goto, incoming, store: self.store, ..Default::default() };
         self.read(st.board.as_deref().unwrap_or_default());
         true
     }
@@ -277,9 +279,16 @@ impl Play {
         loose.chain(self.incoming.iter().filter_map(|a| a.came.as_deref())).map(|c| (c.document.clone(), c.release)).collect()
     }
 
-    /// Those of the account's that are drawn otherwise than they are kept.
-    pub(super) fn drafts(&self) -> Vec<Own> {
-        self.doc.stacks.iter().filter(|s| !self.drawn_as_kept(s)).filter_map(|s| s.of).collect()
+    /// Those of `list` that are drawn here otherwise than they are kept.
+    pub(super) fn drafts(&self, list: &[Row]) -> Vec<Own> {
+        let kept = |o: Own| list.iter().find(|r| own(r.kept) == o);
+        self.doc.stacks.iter().filter_map(|s| s.of.filter(|o| kept(*o).is_some_and(|r| s.drawn() != Drawn::of(&r.flow)))).collect()
+    }
+
+    /// What a friend shared as `grant` is not said over the playground again.
+    pub(super) fn pass(&mut self, cx: &Cx, grant: u64) {
+        self.passed = grant;
+        self.keep_board(cx);
     }
 
     /// A stack is the flow `own` from now on; the service hears where it came from.

@@ -2,11 +2,13 @@
 
 use super::super::draw::{self, Tint};
 use super::super::editor::{step_note, Field, UNNAMED};
+use super::super::share::To;
 use super::super::{failed, meta, waiting, Do, Row};
 use super::layout::{TOP, W};
 use super::surface::{letters, Act};
 use super::*;
 use crate::automations_view::Ask;
+use crate::controller::shared_inbox::{Automations, Newest};
 use crate::pages::launcher;
 use crate::parts::social_notice::AutoInviteStatus;
 use egui::{Align2, Color32, CursorIcon, Order, PointerButton, Sense, Stroke, UiBuilder};
@@ -108,7 +110,7 @@ impl Play {
         } else if resp.clicked() {
             acts.push(if locked { Act::Moves } else { Act::Card(key, Of::Flow, !resp.clicked_by(PointerButton::Primary)) });
         }
-        let choices = || if locked { Vec::new() } else { flow_menu(whole.is_ok()) };
+        let choices = || if locked { Vec::new() } else { flow_menu(whole.is_ok(), self.store) };
         let picked = popup::context_menu(ui, &resp, "play-flow-menu", choices, |(_, name, glyph)| {
             let item = Item::new(name).icon(glyph);
             if *glyph == icons::TRASH { item.danger() } else { item }
@@ -117,7 +119,9 @@ impl Play {
             Some(0) => acts.push(Act::Card(key, Of::Flow, false)),
             Some(1) => acts.push(Act::Try(key)),
             Some(2) => acts.push(Act::Duplicate(key)),
-            Some(n @ (4 | 5)) => acts.push(Act::Leave { key, at: r, to_file: n == 4 }),
+            Some(4) => acts.push(Act::Leave { key, at: r, to: To::File }),
+            Some(5) => acts.push(Act::Leave { key, at: r, to: To::Friends }),
+            Some(6) => acts.push(Act::Leave { key, at: r, to: To::Store }),
             Some(_) => acts.push(Act::Remove(key)),
             None => {}
         }
@@ -461,20 +465,26 @@ fn switch(ui: &mut Ui, id: Id, r: Rect, on: bool, able: bool) -> bool {
     pressed
 }
 
-fn flow_menu(whole: bool) -> Vec<(u8, &'static str, &'static str)> {
+fn flow_menu(whole: bool, store: bool) -> Vec<(u8, &'static str, &'static str)> {
     let mut all = vec![(0, tr("Name and history"), icons::PENCIL_SIMPLE)];
     if whole {
         all.push((1, tr("Try it now"), icons::PLAY));
     }
-    all.extend([(2, tr("Duplicate"), icons::COPY), (5, tr("Share…"), icons::PAPER_PLANE_TILT), (4, tr("Save to a file…"), icons::FLOPPY_DISK), (3, tr("Delete the flow"), icons::TRASH)]);
+    all.extend([(2, tr("Duplicate"), icons::COPY), (5, tr("Share…"), icons::PAPER_PLANE_TILT)]);
+    if store {
+        all.push((6, tr("Publish in the store…"), icons::STOREFRONT));
+    }
+    all.extend([(4, tr("Save to a file…"), icons::FLOPPY_DISK), (3, tr("Delete the flow"), icons::TRASH)]);
     all
 }
 
-/// The questions that wait for a yes, and what runs for a while, over the surface.
-pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: Rect, now_s: i64, auto_invite: Option<&AutoInviteStatus>, todo: &mut Vec<Do>) {
+/// The questions that wait for a yes, what runs for a while and what a friend has just shared, over the surface.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: Rect, now_s: i64, auto_invite: Option<&AutoInviteStatus>, arrived: Option<&Automations>, todo: &mut Vec<Do>) {
     let status = &cx.snap.automations;
     let asks: Vec<&Ask> = status.asks.iter().filter(|a| a.until > now_s).collect();
-    if asks.is_empty() && auto_invite.is_none() {
+    let arrived = arrived.and_then(|a| Some((a.latest, a.newest.as_ref()?)));
+    if asks.is_empty() && auto_invite.is_none() && arrived.is_none() {
         return;
     }
     let w = sight.width().min(640.0);
@@ -495,9 +505,41 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
         au.add_space(if asks.is_empty() { 0.0 } else { 10.0 });
         crate::social_notice_ui::auto_invite_banner(&mut au, cx.ctl, running);
     }
+    if let Some((grant, newest)) = arrived {
+        au.add_space(if asks.is_empty() && auto_invite.is_none() { 0.0 } else { 10.0 });
+        arrival(&mut au, grant, newest, todo);
+    }
     au.add_space(12.0);
     let r = at.with_max_y(au.min_rect().bottom());
     ui.ctx().data_mut(|d| d.insert_temp(id, r.height()));
     let ppp = ui.ctx().pixels_per_point();
     ui.painter().set(ground, egui::Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(20.0), theme::surface_strong(), 1.0 / ppp)));
+}
+
+/// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.
+fn arrival(ui: &mut Ui, grant: u64, newest: &Newest, todo: &mut Vec<Do>) {
+    let look = Button::new(tr("Look")).variant(Variant::Primary).id_salt("automation-arrived-look");
+    let later = Button::new(tr("Not now")).variant(Variant::Secondary).id_salt("automation-arrived-later");
+    let (look_w, later_w) = (look.desired_width(ui), later.desired_width(ui));
+    let room = ui.available_width() - look_w - 8.0 - later_w - 16.0 - 54.0;
+    let says = match newest.title.as_str() {
+        "" => orbiters_i18n::tr!("{name} shared an automation with you", name = newest.by),
+        title => orbiters_i18n::tr!("{name} shared “{title}” with you", name = newest.by, title = title),
+    };
+    let g = ui.painter().layout_job(Txt::new(says, 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(room));
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (g.size().y + 24.0).max(44.0)), Sense::hover());
+    let tile = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0));
+    draw::tile(ui.painter(), tile, icons::PAPER_PLANE_TILT, draw::Tint::Accent);
+    let look_r = Rect::from_min_size(pos2(r.right() - look_w, r.center().y - 20.0), vec2(look_w, 40.0));
+    let later_r = Rect::from_min_size(pos2(look_r.left() - 8.0 - later_w, look_r.top()), vec2(later_w, 40.0));
+    let top = pos2(r.left() + 54.0, r.center().y - (g.size().y + 22.0) * 0.5);
+    let under = top + vec2(0.0, g.size().y + 12.0);
+    ui.painter().galley(top, g, theme::fg());
+    widgets::text_truncated(ui.painter(), under, Align2::LEFT_CENTER, &Txt::new(tr("Nothing is added before you have seen it"), 12.5).color(theme::fg_3()), room);
+    if widgets::activated_fresh(&look.show_at(ui, look_r)) {
+        todo.push(Do::LookAt { item: newest.item, grant, at: tile });
+    }
+    if widgets::activated_fresh(&later.show_at(ui, later_r)) {
+        todo.push(Do::NotNow(grant));
+    }
 }

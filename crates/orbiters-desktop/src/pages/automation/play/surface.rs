@@ -2,6 +2,7 @@
 
 use super::super::draw::{self, Tint};
 use super::super::editor::{start_bits, step_bits, step_note, Bit, Field};
+use super::super::share::To;
 use super::super::{Do, Row, Tab};
 use super::layout::{self, Head, Laid, What, GAP, HEAD, TILE, TOP, W};
 use super::*;
@@ -151,8 +152,8 @@ pub(super) enum Act {
     AsKept(Key),
     Try(Key),
     Moves,
-    /// To a file, or to friends, from where it was asked.
-    Leave { key: Key, at: Rect, to_file: bool },
+    /// To friends, to a file or into the store, from where it was asked.
+    Leave { key: Key, at: Rect, to: To },
     Lift { key: Key, rest: bool },
 }
 
@@ -215,7 +216,8 @@ impl Play {
         self.palette(&mut su, cx, palette, &cam, sight, now);
         self.bin(&su, palette);
         self.bar(&mut su, cx, area, sight, now);
-        around::asks(&mut su, launcher, cx, sight, now_s, auto_invite, todo);
+        let arrived = Some(&cx.snap.shared_inbox.automations).filter(|a| a.latest != self.passed);
+        around::asks(&mut su, launcher, cx, sight, now_s, auto_invite, arrived, todo);
         self.cards(ui, cx, &cam, area, sight, now);
 
         for act in acts {
@@ -249,11 +251,11 @@ impl Play {
                 Act::AsKept(key) => self.as_kept(key, now),
                 Act::Try(key) => self.try_it(cx, key),
                 Act::Moves => todo.push(Do::Tab(Tab::Vrcnext)),
-                Act::Leave { key, at, to_file } => {
+                Act::Leave { key, at, to } => {
                     // As it is drawn, also while something of it is missing.
                     if let Some(flow) = self.doc.stack(key).and_then(|s| s.drawn().onto(&Flow::new(Start::Press, Vec::new()))) {
                         let own = self.doc.stack(key).and_then(|s| s.of);
-                        todo.push(Do::ShareOf { flow: Box::new(flow), own, at, to_file });
+                        todo.push(Do::ShareOf { flow: Box::new(flow), own, at, to });
                     }
                 }
                 Act::Lift { key, rest } => self.lift(&cam, &ctx, key, rest),

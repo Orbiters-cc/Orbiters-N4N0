@@ -49,6 +49,17 @@ pub struct Status {
 pub struct Automations {
     pub unseen: u32,
     pub latest: u64,
+    /// The newest, while it is not opened.
+    #[serde(default)]
+    pub newest: Option<Newest>,
+}
+
+/// What arrived, as the page says it: another person's words, only shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Newest {
+    pub item: u64,
+    pub by: String,
+    pub title: String,
 }
 
 /// How soon an arrival whose item could not be read yet is looked at again.
@@ -188,7 +199,8 @@ impl Inbox {
         self.said.extend(said.clone());
         let excess = self.said.len().saturating_sub(SAID_MOST);
         self.said.drain(..excess);
-        (Automations { unseen: read.unseen, latest }, said)
+        let newest = read.latest.as_ref().filter(|_| read.unseen > 0).map(|l| Newest { item: l.id, by: sent_by(l), title: l.title.trim().into() });
+        (Automations { unseen: read.unseen, latest, newest }, said)
     }
 }
 
@@ -209,8 +221,12 @@ fn arrival(latest: &orbiters_core::shares::SharedLatest) -> String {
     }
 }
 
+fn sent_by(latest: &automations_shared::Latest) -> String {
+    latest.from.as_ref().and_then(|f| f.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("Someone").to_string())
+}
+
 fn automation_arrival(latest: &automations_shared::Latest) -> String {
-    let name = latest.from.as_ref().and_then(|f| f.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("Someone").to_string());
+    let name = sent_by(latest);
     match latest.title.trim() {
         "" => tr!("{name} shared an automation with you. It's in Automation.", name = name),
         title => tr!("{name} shared the automation “{title}” with you. It's in Automation.", name = name, title = title),
@@ -515,7 +531,8 @@ mod tests {
         let said = ctl.take_notices();
         assert_eq!(said.len(), 1, "said once");
         ctl.shared_inbox_landed(epoch, a.clone(), Ok(status(Some((7, Kind::Capture)), 3)), Reach::Unasked);
-        assert_eq!(ctl.view().shared_inbox.automations, Automations { unseen: 1, latest: 5 });
+        let shown = ctl.view().shared_inbox.automations.clone();
+        assert_eq!((shown.unseen, shown.latest, shown.newest.is_some()), (1, 5, true));
         assert_eq!(ctl.view().shared_inbox.unseen, 3);
         ctl.shared_automations_landed(epoch, Some("someone else".into()), &read(9, 4));
         assert_eq!(ctl.view().shared_inbox.automations.latest, 5, "another member's");

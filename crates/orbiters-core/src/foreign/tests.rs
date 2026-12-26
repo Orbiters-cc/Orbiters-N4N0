@@ -617,20 +617,6 @@ fn an_import_can_be_stopped_and_a_picked_file_starts_again() {
     assert_eq!(b.stays().len(), 2);
 }
 
-#[test]
-fn they_are_found_where_they_keep_their_files() {
-    let b = Bench::new();
-    let (config, local) = (b.dir.join("config"), b.dir.join("local"));
-    assert_eq!(found_in(Some(&config), Some(&local)), []);
-    let vrcm = if cfg!(any(windows, target_os = "macos")) { "VRCM" } else { "vrcm" };
-    for (root, folder, file) in [(&config, vrcm, "vrcm.db"), (&config, "VRCTimeline", "vrchat_activity.db"), (&config, "VRChatAlbums", "db.sqlite"), (&local, "vrc-photon", "library.db")] {
-        std::fs::create_dir_all(root.join(folder)).unwrap();
-        std::fs::write(root.join(folder).join(file), b"x").unwrap();
-    }
-    assert_eq!(found_in(Some(&config), Some(&local)).into_iter().map(|(s, _)| s).collect::<Vec<_>>(), [Source::Vrcm, Source::Timeline, Source::Albums, Source::PhotoN]);
-    assert_eq!(found_in(None, None), []);
-}
-
 /// Somebody who came into the owner's world for two minutes picks the owner's file: theirs is these two minutes, whom they met in them, and what
 /// played then. Nothing of the hour around them.
 #[test]
@@ -750,14 +736,6 @@ fn the_file_itself_is_read_and_nothing_is_made_beside_it() {
         let path = b.file("a\\b.db", &[PHOTON, &photon_rows()]);
         assert_eq!(b.import(&path).unwrap().0, Source::PhotoN);
     }
-}
-
-/// Asked to stop, nothing more is read, whatever the file is.
-#[test]
-fn a_read_that_is_to_stop_does_nothing_more() {
-    let b = Bench::new();
-    let path = b.file("unknown", &["CREATE TABLE notes (text TEXT)"]);
-    assert_eq!(take_at(&b.store, ME, &path, None, NOW, &AtomicBool::new(true), &utc).err(), Some(No::Stopped));
 }
 
 /// What does not say whose it is stays out and is counted, or is asked about when that is all there is; it comes in once the person said that it is

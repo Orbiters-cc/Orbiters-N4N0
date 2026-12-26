@@ -46,6 +46,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         looked: true,
         cards: vec![di::Card { tool: Tool::Vrcx0Nanashi, state: CardState::Importing { done: 42_000, total: 100_000 } }, di::Card { tool: Tool::Vrcx, state: offer }],
         called: "BetterVRCX".into(),
+        ..di::Status::default()
     };
     scenarios.push(scene("b1236-writers-import", Page::Home, home));
     imports(scenarios);

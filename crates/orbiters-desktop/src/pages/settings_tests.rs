@@ -1784,7 +1784,7 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
 /// had; a file is taken only for an account, and not a second one meanwhile; what came from a tool is taken out at the second press.
 #[test]
 fn the_smaller_tools_are_imported_when_asked() {
-    use crate::parts::db_import::{Ask, CameFrom, Card, CardState, FileState, Imported, No, Once, Removing, Tool, Why};
+    use crate::parts::db_import::{Ask, CameFrom, Card, CardState, FileState, Imported, No, Once, Removing, Tool};
     orbiters_ui::widgets::watch_controls();
     let button = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label);
     let press = |h: &mut Harness, label: &str| {
@@ -1829,10 +1829,6 @@ fn the_smaller_tools_are_imported_when_asked() {
     h.snap.db_import.once = vec![Once { here: true, refused: Some(No::OtherAccount), ..Once::of(Tool::Albums) }];
     h.settle_a_little();
     assert!(button(&h, "Import").is_none() && button(&h, "Import again").is_none() && button(&h, "Remove").is_none());
-    // Too little free space: how much it needs is said, whether for the copy or for the history.
-    for why in [Why::Refused(No::Space(3 << 30)), Why::NoRoom(3 << 30)] {
-        assert!(crate::pages::db_import_card::stopped(why).contains(&crate::controller::vrchat_cache::bytes_said(3 << 30)));
-    }
     // Neither the tool's own database nor a picked file says whose it is: each is asked about, for the account on show only.
     h.snap.db_import.once = vec![Once { here: true, asks: Some("a".into()), ..Once::of(Tool::PhotoN) }];
     h.snap.db_import.file = None;

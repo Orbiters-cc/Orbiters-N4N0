@@ -267,9 +267,14 @@ impl State {
         if ids.as_ref().is_none_or(|(from, _)| !Arc::ptr_eq(from, &self.data)) {
             #[cfg(test)]
             ROSTER_IDS_READ.with(|count| count.set(count.get() + self.data.friends.len()));
-            *ids = Some((self.data.clone(), self.data.friends.iter().map(|friend| friend.id.clone()).collect()));
+            *ids = Some((self.data.clone(), self.data.everyone().map(|friend| friend.id.clone()).collect()));
         }
         ids.as_ref().is_some_and(|(_, ids)| ids.contains(id))
+    }
+
+    /// What is said of `id`, who has no row in the list: a friend nobody here can name yet is one all the same.
+    pub(in crate::pages) fn not_listed(&self, id: &str) -> &'static str {
+        if self.data.is_friend(id) { tr("Friend") } else { tr("Not in your friends list") }
     }
 
     /// What the controller knows now (the page keeps where the person was in the list).

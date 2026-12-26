@@ -1009,6 +1009,11 @@ impl Controller {
         }
     }
 
+    /// The name `account`'s conversations keep of `person`.
+    pub(super) fn social_name(&self, account: &str, person: &str) -> Option<String> {
+        self.social.locked().log.as_ref().filter(|l| l.account == account)?.names.get(person).cloned()
+    }
+
     /// What changed among the friends since the last list, into the account's history for the other tools' databases
     /// ([`orbiters_core::friend_journal`]). Only from the list of the account signed in here while it follows VRChat: a tool's copy is
     /// that tool's own.
@@ -1404,8 +1409,7 @@ impl Controller {
         let (owner_observable, owner_online) = owner_presence_of(published, &roster, account, true);
         let friends: Vec<(String, bool)> = published
             .launcher
-            .friends
-            .iter()
+            .everyone()
             .filter(|_| notes_friends(published))
             .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
             .collect();

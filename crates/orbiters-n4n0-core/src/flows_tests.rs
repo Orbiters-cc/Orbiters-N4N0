@@ -749,3 +749,15 @@ fn numbers_and_lengths_read_as_people_write_them() {
     f.otherwise = vec![Step::Picture];
     assert_eq!(plain(&f.otherwise_says().unwrap()), "Otherwise take a picture");
 }
+
+/// A friend no page of the list gave ([`Friend::only_listed`]) starts nothing, then or when their page is back.
+#[test]
+fn a_friend_known_only_to_be_one_starts_nothing() {
+    let flows = [flow(1, comes(Who::Anyone, When::Active), tell()), flow(2, comes(Who::Anyone, When::Online), tell())];
+    let mut e = engine();
+    let kira = friend(KIRA, Presence::InGame);
+    assert!(e.look(&flows, std::slice::from_ref(&kira), None, 100).is_empty());
+    let listed = Friend { status: Status::Offline, whereabouts: Whereabouts::Unknown, only_listed: true, ..kira.clone() };
+    assert!(e.look(&flows, &[listed.clone(), Friend { id: MOSS.into(), ..listed }], None, 200).is_empty());
+    assert!(e.look(&flows, &[kira, friend(MOSS, Presence::InGame)], None, 300).is_empty(), "one was there all along, the other is seen for the first time");
+}

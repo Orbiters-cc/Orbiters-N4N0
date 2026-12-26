@@ -489,3 +489,47 @@ fn every_boop_emoji_is_offered_and_sendable() {
     assert_eq!(ids, ["file_aa-1@2", "inv_dd-4"]);
     assert!(own[0].picture.ends_with("/2/file"));
 }
+
+/// A friend the account lists and no page gave: in the section it says, as they were known before but for where they were, and an
+/// update about them says who they are, not where.
+#[test]
+fn a_friend_only_the_account_lists_is_a_friend_at_no_known_place() {
+    let known = Friend { note: "met at a meetup".into(), ..friend(&online_friend(), true).unwrap() };
+    let f = listed_only(A, "online", Some(known.clone()));
+    assert_eq!((f.name.as_str(), f.note.as_str(), f.status), ("Nova Sample", "met at a meetup", known.status));
+    assert_eq!((f.presence, &f.whereabouts, f.only_listed), (Presence::InGame, &Whereabouts::Unknown, true), "not where they were: nobody may be sent there");
+    assert_eq!(listed_only(A, "active", Some(known.clone())).whereabouts, Whereabouts::Website);
+    let gone = listed_only(A, "offline", Some(known));
+    assert_eq!((gone.presence, &gone.whereabouts, gone.status), (Presence::Offline, &Whereabouts::Offline, Status::Offline));
+
+    let mut state = LauncherState { friends: vec![f], ..LauncherState::default() };
+    apply(&mut state, &[], &message("friend-update", json!({"userId": A, "user": {"id": A, "displayName": "Nova Renamed", "status": "busy"}})), 100);
+    let f = state.friend(A).unwrap();
+    assert_eq!((f.name.as_str(), f.status, &f.whereabouts), ("Nova Renamed", Status::Busy, &Whereabouts::Unknown));
+    apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": format!("{W}:9~region(us)"), "user": {"id": A, "displayName": "Nova Renamed", "status": "busy", "tags": []}})), 101);
+    let f = state.friend(A).unwrap();
+    assert!(matches!(f.whereabouts, Whereabouts::World(_)) && !f.only_listed);
+}
+
+/// A friend the account lists and nobody here can name: no row, no section, no count; a friend all the same, until a message says who
+/// they are (then they are one like the others) or that they are none any more.
+#[test]
+fn a_friend_nobody_can_name_is_in_no_list_and_a_friend() {
+    let known = friend(&online_friend(), true).unwrap();
+    let mut state = LauncherState { friends: vec![known, listed_only(B, "online", None)], ..LauncherState::default() };
+    state.set_unnamed_apart();
+    regroup(&mut state, &[]);
+    let shown = |s: &LauncherState| (s.friends.len(), s.online_counts().0, s.groups.iter().any(|g| g.members.iter().any(|id| id == B)));
+    assert_eq!(shown(&state), (1, 1, false));
+    assert!(state.friend(B).is_none() && state.is_friend(B) && state.everyone().count() == 2);
+    // They come and go: still nobody can say who.
+    for (kind, content, presence) in [("friend-offline", json!({"userId": B}), Presence::Offline), ("friend-online", json!({"userId": B, "location": "private"}), Presence::InGame)] {
+        apply(&mut state, &[], &message(kind, content), 100);
+        assert_eq!((shown(&state), state.member(B).map(|f| (f.presence, f.name.as_str(), f.only_listed))), ((1, 1, false), Some((presence, "", true))), "{kind}");
+    }
+    let mut lost = state.clone();
+    apply(&mut lost, &[], &message("friend-delete", json!({"userId": B})), 101);
+    assert!(!lost.is_friend(B));
+    apply(&mut state, &[], &message("friend-update", json!({"userId": B, "user": {"id": B, "displayName": "Moss Sample", "status": "active"}})), 102);
+    assert_eq!((shown(&state), state.friend(B).map(|f| f.name.as_str()), state.unnamed.len()), ((2, 2, true), Some("Moss Sample"), 0));
+}

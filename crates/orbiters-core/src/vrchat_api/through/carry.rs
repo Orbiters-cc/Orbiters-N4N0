@@ -335,10 +335,18 @@ impl Through {
                 return Err(Error::OutcomeUnknown);
             }
             if let Carried::Answer(reply) = self.carrier.carry(&ask, left) {
-                if let Some((Said::Became { outcome }, _)) = unframe(&reply) {
-                    if let Some(known) = Self::known(outcome) {
-                        return known;
+                match unframe(&reply) {
+                    Some((Said::Became { outcome }, _)) => {
+                        if let Some(known) = Self::known(outcome) {
+                            return known;
+                        }
                     }
+                    // It answers no more, not even this: nobody here will know.
+                    Some((Said::Not { why }, _)) if why.ends() => {
+                        self.told(why);
+                        return Err(Error::OutcomeUnknown);
+                    }
+                    _ => {}
                 }
             }
         }

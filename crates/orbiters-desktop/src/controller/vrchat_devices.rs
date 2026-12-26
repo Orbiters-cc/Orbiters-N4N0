@@ -819,7 +819,7 @@ pub(super) struct Share {
     verified_cv: Condvar,
     link: Mutex<Weak<Background>>,
     /// Where a picture sent through another computer is lent from ([`through`]).
-    lent: Mutex<Option<Arc<crate::device_link::Lent>>>,
+    pub(in crate::controller) lent: Mutex<Option<Arc<crate::device_link::Lent>>>,
     status: Mutex<Option<tokio::sync::watch::Receiver<LinkStatus>>>,
     relays_off: AtomicBool,
     pub(super) role: Mutex<Role>,

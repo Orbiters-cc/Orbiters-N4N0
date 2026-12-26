@@ -245,6 +245,8 @@ const LEDGER_MAX: usize = 8 * 1024 * 1024;
 /// An answer is asked about within seconds; a day covers a computer that slept in between.
 const KEPT_MS: i64 = 24 * 60 * 60 * 1000;
 const KEPT_MOST: usize = 512;
+/// Longer than any computer asks about an action, or tries to send it: it sends each once, and asks for less than two minutes.
+const ASKED_ABOUT_MS: i64 = 10 * 60 * 1000;
 /// A longer body of an answer is not kept (the asking computer reads the thing again).
 const BODY_MOST: usize = 8 * 1024;
 
@@ -344,8 +346,15 @@ impl Ledger {
     }
 
     /// The old ones go; what runs stays. A clock set back keeps them longer, never shorter.
+    ///
+    /// Full: the oldest that nobody can still be asking about, so that a day of many presses does not end in none.
     fn prune(&mut self, now: i64) {
         self.entries.retain(|_, e| e.outcome == Outcome::Running || now - e.at < KEPT_MS);
+        while self.entries.len() >= KEPT_MOST {
+            let old = self.entries.iter().filter(|(_, e)| e.outcome != Outcome::Running && now - e.at > ASKED_ABOUT_MS).min_by_key(|(_, e)| e.at).map(|(key, _)| key.clone());
+            let Some(old) = old else { break };
+            self.entries.remove(&old);
+        }
     }
 
     fn keep(&self) -> bool {

@@ -148,7 +148,8 @@ impl Room for AtDesk {
         url.rsplit_once('/').and_then(|(_, size)| size.parse::<u32>().ok()).filter(|size| *size <= FACE)?;
         let ctl = self.share.upgrade()?.ctl()?;
         let account = crate::controller::vrchat_data::Scope::of(&ctl.view()).account().filter(|a| a.user() == me)?;
-        crate::worlds::profile_pictures::Profiles::of(Some(&account)).as_sent(url)
+        use orbiters_core::vrchat_store::{root, Pictures};
+        Pictures::of(&root(), &account, 0).only_read().original_copy(url)
     }
 
     fn home(&self, me: &str) -> Option<Vec<u8>> {

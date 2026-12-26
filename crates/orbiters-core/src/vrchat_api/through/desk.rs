@@ -6,10 +6,10 @@
 
 use super::carry::{frame, Message, Photo, Said, Want, Why, PART, VERSION};
 use super::wall::{carries_a_session, is_picture, Served};
-use super::deed::{Deed, Made};
+use super::deed::Made;
 use super::{Asked, Ledger, Outcome, Rule, Turn};
 use crate::locks::*;
-use crate::vrchat_api::{Client, ClientLock, Error, Form, Result, BASE};
+use crate::vrchat_api::{Client, ClientLock, Error, Form, Held as Leaving, Leave, Result, BASE};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -340,18 +340,19 @@ impl Desk {
         let (desk, from, asked, me, client, room) = (self.clone(), device.to_string(), id.clone(), me.to_string(), client.clone(), room.clone());
         let started = crate::threads::start("vrchat-through", move || {
             let _one = one;
-            // Asked last, as it is about to go: taken back meanwhile, it is not done.
-            let still = room.clone();
-            let sent = client.detached(
-                "through_action",
-                |c| signed(c, &me),
-                |c| {
-                    if still.refuses().is_some() {
-                        return Err(Error::Disabled);
-                    }
-                    c.behind(|c| c.act_for(&made, png))
-                },
-            );
+            // Asked last, its turn come and nothing left to wait for: taken back meanwhile, it is not done.
+            let (left, refused) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
+            let leave = || match room.refuses() {
+                None => {
+                    left.set(true);
+                    Some(Box::new(()) as Box<dyn Leaving>)
+                }
+                why => {
+                    refused.set(why);
+                    None
+                }
+            };
+            let sent = client.detached("through_action", |c| signed(c, &me), |c| c.behind(|c| c.act_for(&made, png, Box::new(leave))));
             let (outcome, said) = match sent {
                 Ok((status, body)) => {
                     let body = super::without_private(&body, &me);
@@ -359,16 +360,17 @@ impl Desk {
                     (Outcome::Done { status, body: String::new() }, Some(Ok((status, body))))
                 }
                 // VRChat said no, or it was never sent: certain.
-                Err(e) if certain(&e) => {
+                Err(e) if !left.get() || certain(&e) => {
                     desk.ledger.locked().undone(&from, &asked);
-                    (Outcome::Never, Some(Err(why(&e))))
+                    (Outcome::Never, Some(Err(refused.take().unwrap_or_else(|| why(&e)))))
                 }
                 Err(_) => {
                     desk.ledger.locked().finish(&from, &asked, None);
                     (Outcome::Unknown, None)
                 }
             };
-            if outcome != Outcome::Never {
+            // One VRChat refused changed nothing: it is not said to have been done.
+            if !matches!(outcome, Outcome::Never | Outcome::Done { status: 400.., .. }) {
                 room.did(&made, &outcome);
             }
             if let Some(said) = said {
@@ -441,8 +443,8 @@ impl Client {
         }
     }
 
-    /// One action for another computer, as this one would send it.
-    fn act_for(&mut self, made: &Made, png: Option<Vec<u8>>) -> Result<(u16, Vec<u8>)> {
+    /// One action for another computer, as this one would send it, if `leave` lets it go once its turn has come.
+    fn act_for(&mut self, made: &Made, png: Option<Vec<u8>>, leave: Leave) -> Result<(u16, Vec<u8>)> {
         self.authenticated()?;
         let (body, form) = match png {
             Some(bytes) => {
@@ -451,7 +453,7 @@ impl Client {
             }
             None => (made.body.clone(), None),
         };
-        let sent = self.request_with(made.family, made.method, format!("{BASE}{}", made.path), None, body, form, &AS_IT_IS, None);
+        let sent = self.request_with(made.family, made.method, format!("{BASE}{}", made.path), None, body, form, &AS_IT_IS, Some(leave));
         match sent {
             Ok(r) => Ok((r.status, r.body)),
             // A connection that broke, a 5xx: whatever kind it is of, it may have been done.
@@ -479,6 +481,7 @@ fn fresh_for(family: &str) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::super::carry::{pressed, Carried, Carrier};
+    use super::super::deed::Deed;
     use super::*;
     use crate::vrchat_api::{Cookies, Gate, Limiter, Request, Response, Transport, User};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -679,6 +682,41 @@ mod tests {
         assert!(!seen.locked().iter().any(|s| s.contains("auth") && !s.contains("file_to-auth")), "not even asked: {:?}", seen.locked());
         let (said, bytes) = told(&desk, "mac", ME, &client, get(&format!("/users/{YOU}")));
         assert!(matches!(said, Said::Not { .. }) && bytes.is_empty(), "an answer that holds it, wherever it came from: {said:?}");
+    }
+
+    /// Stopped while an action waits for its turn: it never goes, and VRChat's refusal of one is not said to be a deed.
+    #[test]
+    fn an_action_stopped_while_it_waits_is_never_sent() {
+        let (_, between, client, seen) = two(|_| Ok((403, b"{}".to_vec())));
+        let limiter: Arc<Mutex<Limiter>> = Arc::default();
+        client.locked().limiter = limiter.clone();
+        let desk = Desk::new(Ledger::open(None));
+        let room: Arc<dyn Room> = Arc::new(There(between.clone()));
+        let boop = |id: char| serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id.to_string().repeat(32), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None } }).unwrap();
+        limiter.locked().waiting.insert("invites", 1);
+        desk.answer("mac", &boop('a'), &client, &room);
+        between.off.store(true, Ordering::SeqCst);
+        limiter.locked().waiting.insert("invites", 0);
+        let done = |id: char| {
+            let since = Instant::now();
+            loop {
+                let outcome = desk.ledger.locked().ask("mac", &id.to_string().repeat(32), 0);
+                if outcome != Outcome::Running {
+                    return outcome;
+                }
+                assert!(since.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert_eq!((done('a'), seen.locked().len()), (Outcome::Never, 0));
+        between.off.store(false, Ordering::SeqCst);
+        desk.answer("mac", &boop('b'), &client, &room);
+        assert!(matches!(done('b'), Outcome::Done { status: 403, .. }));
+        // The action's thread says what it did after the ledger has it, and gives its place back last.
+        while !desk.acting.locked().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(between.did.locked().is_empty());
     }
 
     /// Removed while the desk waits for the client, its answer made already: it is not given.

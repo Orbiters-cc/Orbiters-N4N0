@@ -22,27 +22,6 @@ pub(super) fn flow(id: u64, account: &str) -> Flow {
     Flow { id, account: account.into(), on: true, ..Flow::new(Start::Friend { who: Who::Anyone, when: When::Online, contains: None }, vec![Step::Tell { text: String::new() }]) }
 }
 
-/// b1216/shell [5]: the side menu has the page exactly when it has something of the signed-in account to list: nothing,
-/// another account's and a signed-out list are none; an alert or a flow of the account, on or off, is, one of a newer version too.
-#[test]
-fn the_menu_shows_the_page_only_with_something_to_list() {
-    let (mut snap, me) = signed_in();
-    assert!(!in_menu(&snap), "nothing yet");
-    snap.friend_watch.watches = vec![watch(MOSS, true)];
-    assert!(!any(&snap), "another account's alert is not listed here");
-    snap.friend_watch.watches = vec![watch(&me, false)];
-    assert!(in_menu(&snap), "the account's alert, even switched off, is listed");
-    snap.friend_watch.watches.clear();
-    snap.automations.account = Some(me.clone());
-    snap.automations.flows = vec![Flow { on: false, ..flow(1, &me) }];
-    assert!(in_menu(&snap));
-    snap.automations.flows.clear();
-    snap.automations.newer = vec![(4, String::new())];
-    assert!(in_menu(&snap));
-    snap.launcher.source = Source::Nothing;
-    assert!(!any(&snap), "signed out the page lists nothing");
-}
-
 /// Flows, rules and alerts are one list, of the account signed in; what went wrong comes first; people have the names they have now.
 #[test]
 fn one_list_of_all_three_with_what_went_wrong_first() {

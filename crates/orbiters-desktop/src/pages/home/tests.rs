@@ -2649,6 +2649,25 @@ fn an_idea_goes_public_unless_switched_off_and_nothing_else_ever_does() {
     assert_eq!(sent[3].client_id, sent[2].client_id);
 }
 
+/// Where Orbiters does not take ideas at their own place yet, they go to the team alone: no switch, and nothing on the page says
+/// "public"; the switch comes once Orbiters says it can.
+#[test]
+fn with_its_place_closed_an_idea_offers_no_public_switch() {
+    use orbiters_core::feedback::Kind;
+    let mut h = on_feedback(Some("production/1"), false);
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", false);
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Only you and the Orbiters team can read it."), "{texts}");
+    assert!(!texts.contains("Public") && !texts.contains("Everybody can read it") && !there(&h, "Add a picture"), "{texts}");
+    press_on(&mut h, "Send");
+    assert_eq!(h.state.feedback_mut().sent.len(), 1);
+    h.state.feedback_mut().stage(Some("production/1"), true, &[]);
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Public") && texts.contains("Everybody can read it in the Idea Box, with your name."), "{texts}");
+}
+
 /// A problem: a choice is enough, what goes can be read first, and what was read is what goes.
 #[test]
 fn a_problem_says_what_goes_with_it_before_it_goes() {

@@ -7784,7 +7784,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Used by tokio 1.54.0, tokio-stream 0.1.19, tokio-util 0.7.20:
+Used by tokio 1.54.1, tokio-stream 0.1.19, tokio-util 0.7.20:
 
 ```text
 MIT License

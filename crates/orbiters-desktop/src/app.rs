@@ -184,6 +184,7 @@ impl App {
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         crate::cleared_memory::after_a_new_device();
+        crate::perf::held::watch("window");
         app.opening_frames = OPENING_FRAMES;
         app.first_page_waits = true;
         // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
@@ -1197,8 +1198,7 @@ impl App {
         // Navigation with a pill that slides to the active page.
         let nav_top = logo_rect.bottom() + 28.0;
         let settings_entry = Some((Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL));
-        let shows_automation = self.page == Page::Automation || pages::automation::in_menu(snap);
-        let all_items = [
+        let items = [
             (Page::Home, tr("Home"), icons::HOUSE),
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
@@ -1207,7 +1207,6 @@ impl App {
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
         ];
-        let items = if shows_automation { &all_items[..] } else { &all_items[..6] };
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
         // At the foot: the version with Orbiters' Discord on its line (b1216/shell [3]), Settings over them.
         let version_y = inner.bottom() - 22.0;

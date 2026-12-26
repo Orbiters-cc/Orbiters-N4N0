@@ -285,7 +285,7 @@ impl Drop for Sandbox {
 }
 pub fn link(board: &Arc<MemoryBoard>, root: &Path, secret: [u8; 32], other: DeviceId, ex: Option<&Exchange>, lan: Option<[u8; 32]>) -> Arc<Background> {
     let mut cfg = Config::new(secret, root.join("blobs"));
-    cfg.bind = if lan.is_some() { Bind::Network } else { Bind::Loopback };
+    cfg.bind = if lan.is_some() { Bind::Network } else { Bind::Loopback }; // network: asked for (a key for the real network)
     cfg.lan_discovery = lan.is_some();
     cfg.port_mapping = false;
     let peers = MemoryPeers::new([other]);

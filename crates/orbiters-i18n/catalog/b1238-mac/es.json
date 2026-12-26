@@ -1,0 +1,5 @@
+{
+  "macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.": "macOS aún no deja que N4N0 te envíe notificaciones. Responde a su pregunta en el Centro de notificaciones o permite Orbiters - N4N0 en Ajustes del Sistema › Notificaciones. Hasta entonces, N4N0 te avisa en esta ventana.",
+  "N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.": "N4N0 se ejecuta desde donde se descargó, y macOS no le deja enviarte notificaciones desde ahí. Ciérralo, muévelo a la carpeta Aplicaciones y ábrelo allí. Hasta entonces, N4N0 te avisa en esta ventana.",
+  "The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.": "El destello se oculta cuando algo se pone delante de la lámpara. En los archivos exportados, es un resplandor más amplio a su alrededor."
+}

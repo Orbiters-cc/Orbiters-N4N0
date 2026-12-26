@@ -509,6 +509,10 @@ impl Service {
             if let Some(ours) = *o.failed.locked() {
                 return Err(ours);
             }
+            // Nothing crosses while this computer records: that it gets no further then is its own doing.
+            if self.sender_held(r.pressed) {
+                patience.further()
+            }
             let Answer::Poll(k, u) = self.call(d, Ask::Poll(key))? else { return Err(Reason::Invalid) };
             check(k == key)?;
             patience.sent(u.sent);
@@ -857,7 +861,7 @@ impl Service {
             return Err(Reason::Offline);
         }
         if !rec::dir(dir).join(rec::REPORT_FILE).exists() {
-            list.prepare(dir, &|| gate.stopped(), Some(&gate))?;
+            list.prepare(dir, &|| gate.stopped(), Some(&gate)).map_err(|e| gate.told(e))?;
             // A single retry reuses verified input. Keep the final failure
             // associated with this key even when the last poll was lost.
             for attempt in 0..=1 {
@@ -883,7 +887,7 @@ impl Service {
         crate::tests::interrupt("trained");
         let root = rec::dir(dir);
         stamp(&root.join(rec::REPORT_FILE), i.key)?;
-        let output = List::output(&root, Part::Result, &|| gate.stopped(), Some(&gate))?;
+        let output = List::output(&root, Part::Result, &|| gate.stopped(), Some(&gate)).map_err(|e| gate.told(e))?;
         let source = Source::new(root, output)?;
         let hash = source.hash;
         *i.result.locked() = Some(source);

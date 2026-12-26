@@ -30,3 +30,6 @@ webpki-roots = "1"
 # Its version resource and manifest (`../build_resources.rs`, batch 1203).
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[dev-dependencies]
+orbiters-core = { workspace = true, features = ["test-support"] }

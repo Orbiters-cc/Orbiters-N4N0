@@ -13,7 +13,7 @@ use orbiters_core::group_events::CalendarEvent;
 use orbiters_core::groups::*;
 use orbiters_core::vrchat_api::User;
 
-pub(super) const NAMES: [&str; 55] = [
+pub(super) const NAMES: [&str; 60] = [
     "groups-home-several",
     "groups-home-one",
     "groups-home-none",
@@ -70,6 +70,12 @@ pub(super) const NAMES: [&str; 55] = [
     // Batch 1211: Group photo announcement composer option (+14 char counter, auto-invite) & confirm dialog.
     "groups-posts-group-photo",
     "groups-confirm-group-photo",
+    // Batch 1239: the page read, not read, and with nothing in it, at any width.
+    "groups-page-loading",
+    "groups-page-failed",
+    "groups-members-none",
+    "groups-posts-none",
+    "groups-roles-new",
 ];
 /// Also in French or Japanese (the name and a language).
 const TRANSLATED: [(&str, &str, &str); 18] = [
@@ -275,7 +281,7 @@ pub(super) fn page(owner: bool) -> GroupPage {
 }
 
 pub(super) fn members() -> Vec<Member> {
-    let names = [("Nova Lumen", &["grol_admin"][..]), ("Kite", &["grol_mod", "grol_artist"]), ("Sam Juniper", &[]), ("Sam Juniper", &["grol_events"]), ("Orla Finch", &["grol_artist"]), ("Pip", &[]), ("Teodor Vance", &["grol_events", "grol_staff"])];
+    let names = [("Nova Lumen", &["grol_admin"][..]), ("Kite", &["grol_mod", "grol_artist"]), ("Sam Juniper", &[]), ("Sam Juniper", &["grol_events"]), ("Orla Finch", &["grol_artist"]), ("Pip", &[]), ("Teodor Vance", &["grol_events", "grol_staff"]), ("Maren Holt", &["grol_supporter"]), ("Juno Bell", &["grol_mod", "grol_staff", "grol_hosts", "grol_artist"]), ("Ash", &[]), ("Winter Okoye", &["grol_events"]), ("Lio", &["grol_hosts"]), ("Castor Reyes", &[]), ("Fern", &["grol_artist", "grol_supporter"])];
     names
         .iter()
         .enumerate()
@@ -285,7 +291,7 @@ pub(super) fn members() -> Vec<Member> {
             display_name: Some(n.to_string()),
             icon_url: format!("https://api.vrchat.cloud/api/1/file/file_member{i}/1/file"),
             role_ids: s(r),
-            joined_at: Some(format!("2025-0{}-12T18:00:00Z", i + 1)),
+            joined_at: Some(format!("2025-{:02}-12T18:00:00Z", i % 12 + 1)),
             roles_known: true,
             group_id: None,
         })
@@ -297,6 +303,9 @@ pub(super) fn posts() -> Vec<Post> {
         Post { id: "gpos_1".into(), title: "Saturday showcase".into(), text: "Bring what you made this week: worlds, avatars, props. We start at 20:00 in the gallery world.".into(), visibility: Visibility::Group, created_at: Some("2026-11-21T19:00:00Z".into()), complete: true, ..Default::default() },
         Post { id: "gpos_2".into(), title: "New role for artists".into(), text: "Artists of the month now get their own role and colour.".into(), visibility: Visibility::Public, created_at: Some("2026-11-18T10:30:00Z".into()), complete: true, ..Default::default() },
         Post { id: "gpos_3".into(), title: "Staff briefing".into(), text: "Event staff: meet ten minutes early.".into(), visibility: Visibility::Group, role_ids: s(&["grol_staff"]), created_at: Some("2026-11-15T09:00:00Z".into()), complete: true, ..Default::default() },
+        Post { id: "gpos_4".into(), title: "World jam: the rules".into(), text: "Three evenings, one theme, any size of team. Upload before Sunday 18:00.\n\nWhat counts: one idea shown well. What does not: how many props there are. Ask in the workshop channel if you look for a team, there is always someone who needs a hand with lights or sound.".into(), visibility: Visibility::Public, created_at: Some("2026-11-12T17:00:00Z".into()), complete: true, ..Default::default() },
+        Post { id: "gpos_5".into(), title: "The gallery is open again".into(), text: "New walls, new lights, and room for forty.".into(), visibility: Visibility::Group, created_at: Some("2026-11-09T20:15:00Z".into()), complete: true, ..Default::default() },
+        Post { id: "gpos_6".into(), title: "Thank you".into(), text: "Twelve hundred of us. Thank you for every world, every picture and every patient answer to somebody's first question.".into(), visibility: Visibility::Public, created_at: Some("2026-11-02T12:00:00Z".into()), complete: true, ..Default::default() },
     ]
 }
 
@@ -493,6 +502,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
                     open.events.told.cards = vec![card];
                     open.events.stage(all);
                 }
+                "groups-page-loading" => open.stage_unread(None),
+                "groups-page-failed" => open.stage_unread(Some(crate::controller::groups::Failure::Api(orbiters_core::vrchat_api::GroupFailure::Unavailable))),
+                "groups-members-none" => {
+                    open.members.stage_none("Nobody");
+                }
+                "groups-posts-none" => open.posts.stage_none(),
+                "groups-roles-new" => open.role_editor = Some(crate::pages::groups::RoleEditor::new(RoleDraft { name: "Greeters".into(), ..Default::default() })),
                 "groups-events-empty" => open.events.stage(vec![]),
                 "groups-events-failed" => open.events.stage_failed(crate::controller::groups::Failure::Api(orbiters_core::vrchat_api::GroupFailure::Unavailable)),
                 "groups-edit-icons" => {

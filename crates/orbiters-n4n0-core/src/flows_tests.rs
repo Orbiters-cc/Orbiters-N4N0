@@ -576,14 +576,14 @@ fn a_flow_keeps_still_between_two_runs() {
     assert!(!e.resting(&f, 1_001));
 }
 
-/// A flow is written with the first kind that holds it: the first page's flows stay theirs, byte for byte, and what is new is kept
-/// aside by a program that does not know it.
+/// A flow is written with the first kind that holds it, so that an older program still runs what it knows; what is new is kept aside by
+/// one that does not know it. Every value is written, also one left as it was: a later default changes nothing.
 #[test]
 fn a_flow_says_which_program_it_needs() {
     let old = flow(1, comes(Who::Anyone, When::Online), vec![Step::Tell { text: "{friend} at {time}".into() }]);
     assert_eq!(old.needs(), 1);
     let json = serde_json::to_string(&old).unwrap();
-    assert!(!json.contains("rest"), "{json}");
+    assert!(json.contains("\"rest\":0") && json.contains("\"kind\":1"), "{json}");
     let press = || flow(1, Start::Press, tell());
     let new = [
         press(),
@@ -737,7 +737,7 @@ fn what_the_third_program_adds() {
     assert_eq!(serde_json::from_str::<Flow>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
     f.otherwise = vec![Step::Invite];
     assert!(f.valid().is_err(), "nobody to invite");
-    assert!(!serde_json::to_string(&flow(1, Start::Press, tell())).unwrap().contains("otherwise"), "an older program's flows are written as they were");
+    assert!(serde_json::to_string(&flow(1, Start::Press, tell())).unwrap().contains("\"otherwise\":[]"));
 }
 
 #[test]

@@ -253,6 +253,11 @@ brings carries it, and an import touches only rows with that number.
 
 The settings folder is `%APPDATA%`, `~/Library/Application Support`, `~/.config`. Picked files are known by their tables, never by their names.
 
+**While its tool is running.** A database whose tool has it open with a write-ahead log is read as SQLite means it to be shared: as one more reader. That reader puts its mark
+into the shared index beside the file (`-shm`), and while the copy is made the tool goes on writing but cannot make its log shorter. The database and the log are not
+changed: nothing is written, nothing is moved from the log into the file. The file is open for the copying only and closed at once when that is through, fails or is
+stopped. A database with a log that nobody has open is copied as plain files, and nothing is made beside it.
+
 **An import is one thing that does not change.** The file is copied once, as of one moment and with its write-ahead log, from where it truly is (not from beside a
 link), into `imports/` beside the history. Only the copy is read from then on: whose tool it is, whose account, what it brings, whether there is something to ask, and the
 import. Its content (SHA-256) is what it is known by; other content is another import, from its beginning.
@@ -280,12 +285,15 @@ name could not be told apart, and names change.
 
 **Whose it is.** VRCM writes the account. VRCTimeline, Albums and PhotoN write who was in each visit, the person included, but not which of them kept the file.
 So of each visit the account on show has only the time it was there itself, by its own coming and going, and of the others and the videos what lies in that time:
-a guest of two minutes gets two minutes of the owner's hour. A visit whose people have ids and the account is not among them is another account's, and stays out;
+a guest of two minutes gets two minutes of the owner's hour. A visit whose people have ids and the account is not among them is another account's, also when the time of
+such a row cannot be read, and stays out;
 a file with only such visits is refused.
 
 What says nothing of whose it is stays out: a visit whose people have no ids, a video of no visit, the game log in a VRCM export of two accounts, and all of VRCAA and
 VRChatActivityTools. When a file has nothing else, the card asks whether it belongs to the account on show, by name, and only a yes brings it in. That yes
 does not help against what the file does say: with a visit of another account in it, or this account among a VRCAA file's friends, it stays out.
+
+A yes holds also when another account comes on show while the import waits its turn. A card or a row acts for the account it was shown for, or not at all.
 
 The account is the one on show when the file window opens. Another one on show when the file is chosen: nothing is imported, and the card asks for it again.
 
@@ -300,7 +308,9 @@ Local times are placed by the rules this computer's time zone had on that day, e
 
 **What is there already.** A visit the tool brought before, to the same world at a time that meets this one's, in an instance that does not say otherwise, is the same visit: it goes with
 its people, videos and "seen there" entries, and the file's takes its place, in one transaction for each visit. So the last import counts, whether it says more or less. One
-without a known end never takes the place of one with it. What a file does not speak of stays. A visit that is there as it is now is not written again, so the
+without a known end never takes the place of one with it, and the same holds for each meeting in it: who has no known leaving in the new file keeps the one that is known, as far
+as the visit goes. Where one visit ends as the next begins, that moment is the next one's; a video, which has only its world's name, stays when another visit to a world of
+that name was there too. What a file does not speak of stays. A visit that is there as it is now is not written again, so the
 same file twice changes nothing. Friends' times online (VRCM, VRCAA) are replaced the same way, person by person.
 
 **Several computers.** Rows of these tools go to the person's other computers as any other (device sync, under the kinds `other:…`; an Orbiters that is older sets them aside and takes
@@ -308,16 +318,26 @@ them in once it is updated). An import replaces also what came from another comp
 visit that is there twice, everything that is shown or counted (lists, hours in a world, time with somebody, times online) takes the shorter one whose length is
 known, never both (`foreign/choice.rs`). The next import on either puts it in order.
 
+Two that begin at the same second are one row. Of two values of the same revision device sync otherwise takes the greater text; for the visits, meetings and own times of these tools
+it takes the shorter one whose length is known, in whichever order the two computers meet (`length` in `orbiters-records/src/store.rs`; the friends' own times online keep the
+other rule, for there the longer one was read later). What belonged to the longer visit is in the history still, and of VRCTimeline, Albums and PhotoN nothing counts that
+lies in no visit that counts, nor for longer than the visit. No row says which copy it came from: somebody or a video that only the longer copy has, within the time of the shorter
+visit, counts. An older Orbiters that set such rows aside reads its peers once more when it is updated.
+
+**Others who write into the history meanwhile.** Nothing is read from the file or reckoned while the history is held; it is let go every quarter of a second, between two visits or two
+times of a friend. One visit is written whole, and goes back at once when the app quits.
+
 **Taking it out again**: "Remove" in the tool's row in Settings, after a question that says how many visits, people and videos go. All rows with the tool's number and
 no others, in one transaction; on the other computers too. Home does not offer that tool's database again; the row in Settings does.
 
 **A file from someone else.** The copy is opened read only, with views and triggers of its own never run, `ATTACH` off, no text over 1 MB, all from before the first
 query; then `quick_check`. Every value is checked before it is used. Rows that share a number count once (the first), of the people and videos of a visit too. At most
-3 million entries, 256 MB of text and 50,000 people in one visit are taken, else nothing. Copying, checking and looking through may take 20 minutes, asked within every loop,
-one visit's included, and all of it ends at once when the app quits.
+3 million entries, 256 MB of text and 20,000 comings or videos in one visit are taken, else nothing. Copying, checking and looking through may take 20 minutes, asked within every loop,
+one visit's and the reckoning of the friends' times included, and all of it ends at once when the app quits.
 
 **Known, and left**
 
+- An import waits when an earlier one of the same tool was cut short and there is no room to finish that: it says how much is needed, and nothing of either is lost.
 - **The time zone**: the same file of a tool with local times, imported on two computers in different zones, or on one before and after a move, gives other times for the same
   visits. Those shifted by more than their length are then there twice. "Remove", then one import, puts it right.
 - VRC PhotoN keeps one row for each person of a visit: someone who left and came back counts from the first coming to the last going.

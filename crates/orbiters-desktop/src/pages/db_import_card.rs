@@ -47,7 +47,7 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, index: usize) -> usize {
 }
 
 /// The cards of the account on show. Another one's are not shown while the look for this one is under way.
-pub fn of(snap: &crate::controller::Snapshot) -> &[Card] {
+pub fn of(snap: &crate::state::Snapshot) -> &[Card] {
     let account = crate::controller::social::any_account_of(snap);
     if account.is_some() && snap.db_import.is_of(account) { &snap.db_import.cards } else { &[] }
 }

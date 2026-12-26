@@ -1808,7 +1808,11 @@ fn the_smaller_tools_are_imported_when_asked() {
     assert_eq!(*h.recorder.db_import.lock().unwrap(), [Ask::Look], "once for each account and visit");
     assert_eq!(press(&mut h, "Import again"), Some(Ask::Import { tool: Tool::Timeline, account: "usr_me".into() }));
     // Another account came on show and its look is not done: the rows are still the first one's, and none can be pressed for this one.
+    h.snap.db_import.cards = vec![Card { tool: Tool::Timeline, state: CardState::Failed { why: crate::parts::db_import::Why::Store } }];
+    assert_eq!(crate::pages::db_import_card::of(&h.snap).len(), 1);
     h.snap.db_import.whose = "usr_before".into();
+    assert!(crate::pages::db_import_card::of(&h.snap).is_empty(), "nor on Home");
+    h.snap.db_import.cards.clear();
     h.settle_a_little();
     assert!(button(&h, "Remove").is_none() && button(&h, "Import again").is_none());
     h.snap.db_import.whose = "usr_me".into();

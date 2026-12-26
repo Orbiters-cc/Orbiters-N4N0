@@ -524,7 +524,7 @@ pub(super) fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
         c(time, Start::Every { minutes: 60 }, tr("Every so often")),
         c(hand, Start::Press, tr("I press Run")),
     ];
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         all.push(c(hand, Start::Midi { dial: Dial { device: String::new(), channel: 1, what: What::Note(0) }, is: Goes::On }, tr("A MIDI pad or knob")));
     }
     if chatgpt {
@@ -599,7 +599,7 @@ pub(super) fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> 
         c(game, Step::Parameter { name: String::new(), to: flows::ONE, turn: true }, tr("Set something on my avatar")),
         c(game, Step::Picture, tr("Take a picture")),
     ]);
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         all.push(c(game, Step::Close, tr("Close VRChat")));
     }
     if chatgpt {

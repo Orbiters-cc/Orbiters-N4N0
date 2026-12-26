@@ -110,6 +110,20 @@ fn list_functions(program: bool) {
     }
 }
 
+/// `list_functions` for a Mac's program: the same place, the same use. (Its linker writes the list only where it is told to.)
+#[cfg(target_os = "macos")]
+pub fn list_functions() {
+    println!("cargo:rerun-if-env-changed=ORBITERS_LINK_MAP");
+    if std::env::var("ORBITERS_LINK_MAP").as_deref() != Ok("1") || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    // `release/build/<crate>-<hash>/out`, the lists in `release/deps`.
+    let Some(out) = std::env::var_os("OUT_DIR") else { return };
+    if let (Some(release), Ok(name)) = (std::path::Path::new(&out).ancestors().nth(3), std::env::var("CARGO_PKG_NAME")) {
+        println!("cargo:rustc-link-arg-bins=-Wl,-map,{}", release.join("deps").join(format!("{}.map", name.replace('-', "_"))).display());
+    }
+}
+
 /// `embed`, where a release must not go without it: a failure stops a release build and is a warning in any other.
 #[cfg(windows)]
 #[allow(dead_code)]

@@ -384,6 +384,35 @@ fn close_vrchat_on(m: &dyn Machine, only: Option<u32>, within: Duration) -> Resu
 }
 
 impl Controller {
+    /// The VRChat Home started, asked to quit as its own Quit does and waited for. No other program is ever asked, nor ended: one started
+    /// some other way is not known well enough.
+    #[cfg(target_os = "macos")]
+    pub(super) fn close_home_vrchat(&self) -> Result<(), String> {
+        let others = || tr("N4N0 can only close a VRChat that was started from Home");
+        if orbiters_home::sandbox().is_some() {
+            return Err(others().into());
+        }
+        let machine = self.launcher_machine_now();
+        let mac = machine.as_mac().ok_or_else(others)?;
+        let session = self.view().launcher.desktop_game.and_then(|pid| mac.home_session(pid)).ok_or_else(others)?;
+        let program = mac.program().ok_or_else(others)?;
+        // The engine's Quit may take minutes to give up: the flows wait as long as they do on Windows, no longer.
+        let (says, said) = std::sync::mpsc::channel();
+        let asks = {
+            let machine = machine.clone();
+            move || drop(says.send(machine.as_mac().map_or(Ok(()), |mac| mac.close_session(&program, &session))))
+        };
+        std::thread::Builder::new().name("flow-close".into()).spawn(asks).map_err(|_| Ended::VrchatOnlyStayed.says().to_string())?;
+        match said.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => {
+                orbiters_core::log_warn!("a flow could not close VRChat: {why}", why = why); // i18n: not shown (a log's line)
+                Err(Ended::VrchatOnlyStayed.says().into())
+            }
+            Err(_) => Err(Ended::VrchatOnlyStayed.says().into()),
+        }
+    }
+
     /// All tools' Quit everything, confirmed. A Mac can close only the VRChat Home started.
     pub fn quit_everything(self: &Shared, selection: Selection) {
         if !cfg!(any(windows, target_os = "macos")) || !selection.any() || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {

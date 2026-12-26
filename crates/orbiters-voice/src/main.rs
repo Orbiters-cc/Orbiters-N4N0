@@ -9,7 +9,10 @@
 //! the wake word on, a long sentence is first transcribed for its start only, and whole only when that start holds a
 //! wake word: talk with friends costs a fraction of what it did.
 //!
-//! `orbiters-voice transcribe <file.wav>…` transcribes files (a check of the models and their speed).
+//! `orbiters-voice transcribe <file.wav>…` transcribes files (a check of the models and their speed), and `orbiters-voice hear <job.json>` listens to
+//! files as to a microphone (none is opened) for a flow's phrases.
+
+mod ear;
 
 use orbiters_audio::AudioSource;
 use orbiters_core::voice::{self, InstallCause, Source, VoiceCommand, VoiceEvent};
@@ -303,7 +306,7 @@ impl Listen {
 // i18n: not shown (inference scheduler and transcript internals)
 type DecodeJob = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
-struct Jobs { pending: Option<(bool, DecodeJob)>, stopped: bool }
+struct Jobs { pending: Option<(bool, DecodeJob)>, pieces: VecDeque<DecodeJob>, stopped: bool }
 struct Decoder(Arc<(Mutex<Jobs>, Condvar)>);
 impl Decoder {
     fn new() -> Self {
@@ -313,9 +316,12 @@ impl Decoder {
             let job = {
                 let (lock, wake) = &*consumer;
                 let mut q = lock.lock().unwrap();
-                while q.pending.is_none() && !q.stopped { q = wake.wait(q).unwrap(); }
-                if q.stopped { return; }
-                q.pending.take().unwrap().1
+                loop {
+                    if q.stopped { return; }
+                    // What is said to N4N0 comes before what a flow may wait for.
+                    if let Some(job) = q.pending.take().map(|p| p.1).or_else(|| q.pieces.pop_front()) { break job; }
+                    q = wake.wait(q).unwrap();
+                }
             };
             job();
         });
@@ -329,11 +335,19 @@ impl Decoder {
             wake.notify_one();
         }
     }
+    /// One of the pieces looked through for the flows' phrases: they wait in order, the oldest going when too many do.
+    fn piece(&self, job: DecodeJob) {
+        let (lock, wake) = &*self.0;
+        let mut q = lock.lock().unwrap();
+        while q.pieces.len() >= ear::WAITING_MOST { q.pieces.pop_front(); }
+        q.pieces.push_back(job);
+        wake.notify_one();
+    }
     fn clear(&self) { self.0.0.lock().unwrap().pending = None; }
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
-        let mut q = self.0.0.lock().unwrap(); q.stopped = true; q.pending = None; self.0.1.notify_one();
+        let mut q = self.0.0.lock().unwrap(); q.stopped = true; q.pending = None; q.pieces.clear(); self.0.1.notify_one();
     }
 }
 
@@ -392,6 +406,11 @@ struct Worker {
     wake_word: bool,
     wake_words: Vec<String>,
     listen: Option<Listen>,
+    /// The flows' phrases, looked for in what is said; what was heard for them before its last change is nobody's.
+    ear: ear::Ear,
+    ear_generation: Arc<AtomicU64>,
+    /// Sound comes from a file: no microphone is ever opened.
+    from_file: bool,
     /// The held sentence so far.
     held: Vec<f32>,
     partial_at: Instant,
@@ -433,6 +452,9 @@ impl Worker {
             mic_failures: 0,
             wake_word: false,
             wake_words: Vec::new(),
+            ear: ear::Ear::default(),
+            ear_generation: Arc::new(AtomicU64::new(0)),
+            from_file: false,
             listen: None,
             held: Vec::new(),
             partial_at: Instant::now(),
@@ -446,7 +468,7 @@ impl Worker {
     }
 
     fn wants_mic(&self) -> bool {
-        self.vad.is_some() && (self.wake_word || self.listen.is_some())
+        self.vad.is_some() && !self.from_file && (self.wake_word || self.ear.on() || self.listen.is_some())
     }
 
     /// Opens the microphone when something listens (unless it failed a moment ago), closes it when nothing does.
@@ -505,6 +527,7 @@ impl Worker {
     fn forget_sound(&mut self) {
         self.pending.clear();
         self.preroll.clear();
+        self.ear.forget();
         if let Some(vad) = &self.vad {
             vad.reset();
         }
@@ -622,6 +645,8 @@ impl Worker {
                 self.decoder.clear(); self.waiting.clear();
                 self.decode_generation.fetch_add(1, Ordering::SeqCst);
                 self.live = Arc::new(Mutex::new(LiveText::default()));
+                // What is said to N4N0 starts no flow.
+                self.forget_talk();
                 if let Some(vad) = &self.vad {
                     // A fresh sentence: what the VAD was following belongs to before.
                     vad.reset();
@@ -664,6 +689,18 @@ impl Worker {
                 }
                 self.wake_word = on;
                 self.wake_words = words;
+            }
+            VoiceCommand::Phrases { phrases } => {
+                // What was being said is looked through for those it was said to.
+                if let Some(piece) = self.ear.finish() {
+                    self.piece(piece);
+                }
+                self.ear.listen_for(phrases);
+                self.used_at = Instant::now();
+                if self.ear.on() {
+                    // Kept from now on: the first word said is not to wait for it.
+                    self.need_recognizer();
+                }
             }
             VoiceCommand::Install { models, repair } => {
                 if self.installing.is_none() {
@@ -718,6 +755,9 @@ impl Worker {
                 self.used_at = Instant::now();
                 while let Some(s) = self.waiting.pop_front() {
                     self.decode(s);
+                }
+                while let Some(piece) = self.ear.waiting.pop_front() {
+                    self.piece(piece);
                 }
             }
             Err(e) => {
@@ -789,19 +829,51 @@ impl Worker {
             if speaking && self.listen.is_some() {
                 self.held = self.preroll.iter().copied().collect();
             }
-            if speaking && self.wake_word {
+            if speaking && (self.wake_word || self.ear.on()) {
                 // A sentence starts: the recogniser loads while it goes on.
                 self.need_recognizer();
+            }
+        }
+        // The flows' phrases: with them, the wake word is looked for in the same words.
+        let mine = self.listen.is_none() && self.ear.on();
+        if mine {
+            if let Some(piece) = self.ear.sound(&samples, speaking, self.wake_word) {
+                self.piece(piece);
             }
         }
         for segment in segments {
             if let Some(listen) = self.listen.take_if(|l| !l.hold) {
                 self.sentence(segment, true, listen.id);
                 self.follow_mic();
-            } else if self.wake_word {
+            } else if self.wake_word && !mine {
                 self.sentence(segment, false, 0);
             }
         }
+    }
+
+    /// What was heard for the flows until now is nobody's.
+    fn forget_talk(&mut self) {
+        self.ear_generation.fetch_add(1, Ordering::SeqCst);
+        self.ear.forget();
+    }
+
+    /// A piece of what is said, for the flows' phrases: recognised now, or once the recogniser has loaded.
+    fn piece(&mut self, piece: ear::Piece) {
+        self.used_at = Instant::now();
+        let Recognizer::Ready(recognizer) = &self.recognizer else {
+            self.ear.wait(piece);
+            self.need_recognizer();
+            return;
+        };
+        let (recognizer, generation, expected) = (recognizer.clone(), self.ear_generation.clone(), self.ear_generation.load(Ordering::SeqCst));
+        let wake_words = self.wake_word.then(|| self.wake_words.clone());
+        let (wake_generation, wake_expected) = (self.wake_generation.clone(), self.wake_generation.load(Ordering::SeqCst));
+        self.decoder.piece(Box::new(move || {
+            if generation.load(Ordering::SeqCst) == expected {
+                let wake_words = wake_words.filter(|_| wake_generation.load(Ordering::SeqCst) == wake_expected);
+                piece.recognise(&recognizer.lock().unwrap(), wake_words.as_deref());
+            }
+        }));
     }
 
     /// A whole sentence: transcribed now, or once the recogniser has loaded.
@@ -944,7 +1016,7 @@ impl Worker {
 
     /// The recogniser is there for nothing.
     fn idle(&self) -> bool {
-        matches!(self.recognizer, Recognizer::Ready(_)) && self.listen.is_none() && self.waiting.is_empty() && !self.speaking
+        matches!(self.recognizer, Recognizer::Ready(_)) && !self.ear.on() && self.listen.is_none() && self.waiting.is_empty() && !self.speaking
     }
 
     /// One pass of the worker's loop: a command or a message (waited for until something is due), the microphone's packets
@@ -1621,6 +1693,46 @@ fn transcribe_files(files: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `orbiters-voice hear` listens to, and for.
+#[derive(serde::Deserialize)]
+struct Hear {
+    phrases: Vec<String>,
+    #[serde(default)]
+    wake_words: Vec<String>,
+    files: Vec<PathBuf>,
+}
+
+/// Listens to files (16 kHz) as to a microphone, for a flow's phrases: a check of what is heard, how late and at what cost. Each file's sound is
+/// given a tenth of a second at a time, as fast as it is recognised, and the events come after the file's own line. No microphone is opened.
+fn hear_files(job: &str) -> anyhow::Result<()> {
+    let hear: Hear = serde_json::from_str(&std::fs::read_to_string(job)?)?;
+    let (tx, rx) = mpsc::channel::<Input>();
+    let mut worker = Worker::new(tx);
+    worker.from_file = true;
+    worker.command(VoiceCommand::Start { models: orbiters_core::paths::models_dir(), mic: None, wake_word: !hear.wake_words.is_empty(), wake_words: hear.wake_words });
+    worker.command(VoiceCommand::Phrases { phrases: hear.phrases });
+    anyhow::ensure!(worker.vad.is_some(), "no voice detector"); // i18n: not shown (a command line for developers)
+    while !matches!(worker.recognizer, Recognizer::Ready(_)) {
+        anyhow::ensure!(worker.pass(&rx, AUDIO_PER_PASS) && !matches!(worker.recognizer, Recognizer::Unloaded), "no recogniser"); // i18n: not shown (a command line for developers)
+    }
+    for file in &hear.files {
+        let name = file.to_string_lossy();
+        let wave = sherpa_onnx::Wave::read(&name).ok_or_else(|| anyhow::anyhow!("cannot read {name}"))?; // i18n: not shown (a command line for developers)
+        anyhow::ensure!(wave.sample_rate() == RATE as i32, "{name}: {} Hz (16000 needed)", wave.sample_rate()); // i18n: not shown (a command line for developers)
+        println!("{}", serde_json::json!({ "file": name, "seconds": wave.samples().len() as f32 / RATE as f32 }));
+        let quiet = vec![0.0; RATE * 3 / 2];
+        for samples in wave.samples().chunks(RATE / 10).chain(quiet.chunks(RATE / 10)) {
+            worker.audio(samples.to_vec());
+            // The next sound comes once this one was looked through.
+            let (done, looked) = mpsc::channel();
+            worker.decoder.piece(Box::new(move || { let _ = done.send(()); }));
+            let _ = looked.recv();
+        }
+        worker.forget_sound();
+    }
+    Ok(())
+}
+
 fn main() {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
@@ -1631,6 +1743,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("transcribe") {
         if let Err(e) = transcribe_files(&args[1..]) {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("hear") {
+        if let Err(e) = hear_files(args.get(1).map_or("", String::as_str)) {
             eprintln!("{e:#}");
             std::process::exit(1);
         }

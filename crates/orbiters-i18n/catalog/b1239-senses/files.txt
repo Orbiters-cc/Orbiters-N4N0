@@ -1,0 +1,5 @@
+# Batch 1239: what a flow can feel of this computer and of VRChat: the frame rate, the connection, an avatar's pose, a phrase that was said.
+crates/orbiters-n4n0-core/src/senses.rs
+crates/orbiters-n4n0-core/src/senses/poses.rs
+crates/orbiters-desktop/src/senses_view.rs
+crates/orbiters-desktop/src/overlay/ear_mark.rs

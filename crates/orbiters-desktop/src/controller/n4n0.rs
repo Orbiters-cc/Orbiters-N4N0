@@ -263,6 +263,10 @@ impl Host for Link {
 
     /// VRChat's `InStation`, `Seated` or `VelocityMagnitude`: the SteamVR tab's walk boost carries only while VRChat
     /// walks the avatar. Published only when what they say changes ([`motion_news`]); a new avatar says it again.
+    fn phrases(&self, said: Vec<String>) {
+        self.with(|c| c.senses_heard(&said));
+    }
+
     fn motion(&self, said: Option<(&str, &OscValue)>) {
         self.with(|c| match said {
             None => {

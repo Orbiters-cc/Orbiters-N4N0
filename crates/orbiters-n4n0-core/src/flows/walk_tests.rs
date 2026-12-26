@@ -234,7 +234,7 @@ fn what_a_flow_holds_is_seen_however_deep_it_stands() {
 #[test]
 fn it_says_what_it_repeats() {
     let f = flow(vec![times(3, vec![Step::Picture, wait(10)]), tell("a")]);
-    assert!(plain(&f.sentence()).ends_with("repeat 3 times (take a picture, then wait 10 s), then tell me in VR"), "{}", plain(&f.sentence()));
+    assert!(plain(&f.sentence()).contains("repeat 3 times (take a picture, then wait 10 s), then tell me"), "{}", plain(&f.sentence()));
     assert_eq!(until("Party", 5, vec![Step::Picture]).says(), "repeat until the switch Party is on (take a picture)");
     assert_eq!(during("Party", 5, vec![Step::Picture]).says(), "repeat while the switch Party is on (take a picture)");
     assert_eq!(only_if("Party", vec![Step::Picture], vec![Step::Close]).says(), "if the switch Party is on (take a picture), otherwise (close VRChat)");

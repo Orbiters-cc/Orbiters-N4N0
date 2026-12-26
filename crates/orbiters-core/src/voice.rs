@@ -275,6 +275,10 @@ pub enum VoiceCommand {
         #[serde(default)]
         words: Vec<String>,
     },
+    /// Listens for these phrases in all that is said, for the flows that start by them (batch 1239); none: no more.
+    Phrases {
+        phrases: Vec<String>,
+    },
     /// Downloads the models into `models`, then quits: what is missing or not of its size, or with `repair` all of it
     /// (models that are whole in size but fail to load). [`VoiceCommand::Cancel`] or [`VoiceCommand::Quit`] stop it;
     /// what was downloaded is kept and the next install goes on from there.
@@ -332,6 +336,11 @@ pub enum VoiceEvent {
         decode_ms: u32,
         #[serde(default)]
         listen: u64,
+    },
+    /// These of the phrases of [`VoiceCommand::Phrases`] were said, `after_ms` ago. Nothing else of the sentence leaves the worker.
+    Said {
+        phrases: Vec<String>,
+        after_ms: u32,
     },
     /// The speech recogniser (about 700 MB) was read into memory (`loaded`), or let go: after five idle minutes, or when it
     /// could not load. [`VoiceEvent::Ready`] comes earlier, once the voice detector alone is loaded (batch 1208: the

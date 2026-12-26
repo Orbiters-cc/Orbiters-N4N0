@@ -2156,6 +2156,16 @@ impl N4n0 {
             .is_some_and(|sent| !sent.is_empty() && sent.iter().all(Result::is_ok))
     }
 
+    /// The pose of its menu the avatar is in, for the flows that start by one. Not known while N4N0 puts the avatar into the last one's.
+    pub fn stance(&self) -> orbiters_n4n0_core::senses::poses::Stance {
+        use orbiters_n4n0_core::senses::poses::Stance;
+        let rt = self.n4n0.locked();
+        if rt.pose_carry.is_active() || rt.pose_playback.is_active() || rt.pose_carry.current_system().is_none() {
+            return Stance::Unknown;
+        }
+        rt.pose_carry.current_pose().map_or(Stance::Free, |p| Stance::of(&p))
+    }
+
     pub fn on_parameter(self: &Shared, name: &str, value: &OscValue) {
         if locomotion::is_watched_parameter(name) {
             let now = Instant::now();

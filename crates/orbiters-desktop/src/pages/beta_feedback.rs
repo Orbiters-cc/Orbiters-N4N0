@@ -1,6 +1,6 @@
 //! Settings › Beta feedback: the switch of the menu mismatch buttons ([`crate::mismatch`]), the switch of their picture, and the reports kept on
-//! this computer: how many, Send reports (to Orbiters), Open folder, Delete all. The app has no feedback page of its own: this card is where a
-//! beta tester gives feedback, beside the beta's usage statistics.
+//! this computer: how many, Send reports (to Orbiters), Open folder, Delete all. What a person wants to say
+//! to the Orbiters team is written on Home's page ([`super::home::feedback`]), whose door is the card under this one.
 
 use orbiters_core::app_log::OrLog as _;
 use super::{section, Cx, Job};

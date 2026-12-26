@@ -123,6 +123,9 @@ pub struct VoiceStatus {
     /// The listening worker holds the speech recogniser (about 700 MB), as it said ([`orbiters_core::voice::VoiceEvent::Recognizer`]).
     #[serde(default)]
     pub recognizer_loaded: bool,
+    /// The microphone is listened to for the flows' phrases, all along: the app shows that it is (the microphone is open once [`VoiceStatus::mic`] has a name).
+    #[serde(default)]
+    pub phrases: bool,
     /// The microphone's level while N4N0 listens (0 to 1).
     pub level: f32,
     /// The microphone open now, by its name: none while it is being opened (asked to listen, N4N0 does not hear yet).

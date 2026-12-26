@@ -158,7 +158,7 @@ impl Board {
 }
 
 /// The report's words, in English around what the person wrote.
-fn message(what: What, words: &str, surface: &str) -> String {
+pub fn message(what: What, words: &str, surface: &str) -> String {
     let words = words.trim();
     let head = format!("Problem report ({surface}): {}", what.key()); // i18n: not shown (a report's text, for who reads it)
     if words.is_empty() { head } else { format!("{head}. {words}") }

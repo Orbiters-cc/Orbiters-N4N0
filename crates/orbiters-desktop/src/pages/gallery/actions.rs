@@ -458,10 +458,7 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
             }
         }
         Menu::Download => {
-            if let Some(job) = state.select.download_job(&e) {
-                state.download_job = Job::spawn(ctx, job);
-                state.select.say(ctx, tr("Saving it from Orbiters…"));
-            }
+            save(state, ctx, &e);
         }
         Menu::OnOrbiters => {
             let link = if crate::pages::community::owns(&e.key) {
@@ -490,3 +487,9 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
     }
 }
 
+/// Saves a picture from Orbiters on this computer; the bar says how far it is ([`crate::pages::gallery_select::Selection::bar`]).
+pub(super) fn save(state: &mut State, ctx: &egui::Context, e: &Entry) {
+    if let Some(job) = state.select.download_job(ctx, e) {
+        state.download_job = Job::spawn(ctx, job);
+    }
+}

@@ -56,4 +56,6 @@ fn main() {
         icon: Some("assets/icon.ico"),
         manifest: Some(&manifest),
     });
+    #[cfg(target_os = "macos")]
+    resources::list_functions();
 }

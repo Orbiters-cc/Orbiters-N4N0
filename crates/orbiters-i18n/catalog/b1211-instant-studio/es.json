@@ -3,8 +3,6 @@
   "From the avatar's last build": "Desde la última versión del avatar",
   "Getting {avatar} ready…": "Preparando a {avatar}…",
   "Downloading the studio (only the first time)…": "Descargando el estudio (solo la primera vez)…",
-  "{done} of {total} MB · about {seconds} s left": "{done} de {total} MB · quedan unos {seconds} s",
-  "{done} of {total} MB": "{done} de {total} MB",
   "Downloading {avatar} from VRChat…": "Descargando a {avatar} desde VRChat…",
   "The Windows version you uploaded, with your VRChat account. Nothing is uploaded.": "La versión de Windows que subiste, con tu cuenta de VRChat. No se sube nada.",
   "Waiting for Unity to open the project…": "Esperando a que Unity abra el proyecto…",

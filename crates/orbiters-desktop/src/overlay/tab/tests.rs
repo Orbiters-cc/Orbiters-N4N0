@@ -117,6 +117,7 @@ fn the_tab_is_the_window_s_home_under_the_laser() {
 fn a_field_types_with_steamvr_s_keyboard() {
     let mut run = Run::new();
     run.settle();
+    run.tab.home_mut().feedback_mut().stage(Some("production/1"), false, &[]);
     let _ = run.tab.home_mut().menu_host().expect("Home's menu").press(Target::Suggest);
     run.settle();
     assert_eq!(run.page(), Page::Suggest);
@@ -127,10 +128,10 @@ fn a_field_types_with_steamvr_s_keyboard() {
     let key = |typed: &str| vr::Event::keyboard_event(vr::event::KEYBOARD_CHAR_INPUT, typed);
     run.turn(&[key("H"), key("i"), key("x"), key("\u{8}"), key("!")]);
     run.settle();
-    assert_eq!(run.tab.home_mut().menu_host().unwrap().menu.suggestion, "Hi!");
+    assert_eq!(run.tab.home_mut().feedback_mut().text(), "Hi!");
     run.turn(&[vr::Event::keyboard_event(vr::event::KEYBOARD_DONE, "")]);
     run.settle();
-    assert_eq!(run.tab.home_mut().menu_host().unwrap().menu.suggestion, "Hi!", "Done is no line break in the field");
+    assert_eq!(run.tab.home_mut().feedback_mut().text(), "Hi!", "Done is no line break in the field");
     assert!(!run.ctx.text_edit_focused(), "Done let the field go");
     assert_eq!(run.keyboard, [KeyboardCall::Show], "SteamVR closed its keyboard itself: nothing to ask");
     // Pressed again, then the tab hides: the keyboard it opened is to be closed.

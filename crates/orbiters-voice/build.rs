@@ -18,4 +18,6 @@ fn main() {
         icon: Some("../orbiters-desktop/assets/icon.ico"),
         manifest: Some(resources::MANIFEST),
     });
+    #[cfg(target_os = "macos")]
+    resources::list_functions();
 }

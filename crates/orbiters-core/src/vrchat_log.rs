@@ -22,6 +22,8 @@ pub enum LogEvent {
     JoinedRoom { name: String },
     /// `[Behaviour] OnLeftRoom`, with the line's time (Unix seconds)
     LeftRoom { at: Option<u64> },
+    /// `[Behaviour] OnDisconnected: <why>`, when the why is that the connection failed ([`lost`]), with the line's time.
+    Dropped { at: Option<u64> },
     /// VRChat started placing players, before the local PlayerAPI necessarily exists.
     SpawningPlayers,
     /// `[Behaviour] Initialized PlayerAPI "<name>" is local`
@@ -387,6 +389,9 @@ pub struct WorldState {
     /// ([`LogEvent::Microphone`]).
     #[serde(default)]
     pub microphone: Option<String>,
+    /// When VRChat last lost its connection in this log (Unix seconds, [`LogEvent::Dropped`]).
+    #[serde(default)]
+    pub dropped_at: Option<u64>,
 }
 
 impl WorldState {
@@ -423,6 +428,7 @@ impl WorldState {
                 self.held_still.gone();
                 self.moves.happened(true, *at);
             }
+            LogEvent::Dropped { at } => self.dropped_at = *at,
             LogEvent::SpawningPlayers => self.spawn_started = true,
             LogEvent::Placed { at } => self.moves.happened(false, *at),
             LogEvent::PictureTaken => self.pictures_taken += 1,
@@ -666,6 +672,12 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     parse_message(line[start..].trim_end(), &line[..19])
 }
 
+/// Whether VRChat was disconnected by a connection that failed, in the words of its network library (Photon Realtime's `DisconnectCause`).
+/// `DisconnectByClientLogic` is every change of world, `DisconnectByServerLogic` and `DisconnectByDisconnectMessage` someone's or the server's decision.
+fn lost(why: &str) -> bool {
+    matches!(why, "ClientTimeout" | "ServerTimeout" | "Exception" | "SendException" | "ReceiveException" | "ExceptionOnConnect" | "DnsExceptionOnConnect" | "DisconnectByServerReasonUnknown") // i18n: not shown (VRChat's log)
+}
+
 /// A message's event; `stamp` is its line's time (`2026.10.18 20:23:20`).
 fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
     if message.starts_with(orbiters_contracts::world_feedback::MARKER) {
@@ -699,6 +711,9 @@ fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
     }
     if rest == "OnLeftRoom" {
         return Some(LogEvent::LeftRoom { at: crate::visited::log_time(stamp) });
+    }
+    if let Some(why) = rest.strip_prefix("OnDisconnected: ") {
+        return lost(why.trim()).then(|| LogEvent::Dropped { at: crate::visited::log_time(stamp) });
     }
     if let Some(who) = rest.strip_prefix("OnPlayerJoined ") {
         let (name, user_id) = name_and_id(who);
@@ -1789,5 +1804,17 @@ mod tests {
         }
         // Saving the last avatar's data is no change of avatar.
         assert!(parse_line("2026.10.19 02:23:21 Debug      -  Saving Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf").is_none());
+    }
+
+    #[test]
+    fn a_connection_that_failed_is_told_from_a_change_of_world() {
+        let line = |why: &str| format!("2026.10.19 03:50:02 Debug      -  [Behaviour] OnDisconnected: {why}");
+        let mut world = WorldState::default();
+        for by_itself in ["DisconnectByClientLogic", "DisconnectByDisconnectMessage", "DisconnectByServerLogic", ""] {
+            assert_eq!(parse_line(&line(by_itself)), None, "{by_itself}");
+        }
+        world.apply(&parse_line(&line("ClientTimeout")).unwrap());
+        assert_eq!(world.dropped_at, crate::visited::log_time("2026.10.19 03:50:02"));
+        assert!(world.dropped_at.is_some());
     }
 }

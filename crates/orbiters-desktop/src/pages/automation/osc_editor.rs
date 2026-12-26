@@ -936,9 +936,9 @@ impl Editor {
     }
 }
 
-/// Those a route can have here: MIDI is Windows' for now (one that has it already keeps it).
+/// Those a route can have here: MIDI is Windows' and a Mac's for now (one that has it already keeps it).
 fn kinds(all: &[Kind], now: Kind) -> Vec<Kind> {
-    all.iter().copied().filter(|k| *k != Kind::Midi || cfg!(windows) || now == Kind::Midi).collect()
+    all.iter().copied().filter(|k| *k != Kind::Midi || cfg!(any(windows, target_os = "macos")) || now == Kind::Midi).collect()
 }
 
 fn kind_choice(kind: Kind) -> Choice {

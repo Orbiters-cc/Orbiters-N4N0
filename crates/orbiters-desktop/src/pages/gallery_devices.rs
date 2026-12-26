@@ -16,9 +16,10 @@ use crate::controller::shares::{Entry, Local};
 use crate::devices::{Action, Command, FetchFail, PictureAction, PicturesView, Reach};
 use crate::device_pictures::TileOut;
 use egui::{pos2, vec2, Align2, Color32, Rect};
+use crate::transfer_view::{self, Doing};
+use orbiters_core::transfer::Reading;
 use orbiters_i18n::tr;
 use orbiters_pictures::{hex, Kind};
-use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{weight, Txt};
 use orbiters_ui::{icons, theme, widgets};
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,7 @@ pub struct Caption {
     pub line: String,
     pub glyph: &'static str,
     pub color: Color32,
-    pub progress: Option<f32>,
+    pub progress: Option<Reading>,
     pub duration_s: u32,
 }
 
@@ -74,6 +75,8 @@ pub struct State {
     said: (f64, Vec<String>),
     /// A tile opened (or shared: `true`) before it was here: its window opens once it is.
     open_when_here: Option<(String, bool)>,
+    /// How far each of those coming is, looked at once a frame, by its id.
+    readings: HashMap<String, Reading>,
     /// Screenshots: a made-up list and view, instead of the service's.
     fixture: Option<(Vec<TileOut>, PicturesView, HashSet<String>)>,
 }
@@ -164,6 +167,10 @@ impl State {
     /// Follows the service's list: read again (on a worker) when its revision or its thumbnails' moved. Whether what shows
     /// changed. Off (the switch, another account, removed): nothing shows.
     pub fn poll(&mut self, ctx: &egui::Context, cx: &Cx) -> bool {
+        self.readings = view(self, cx).map_or_else(HashMap::new, |v| {
+            let coming = v.fetching.iter().filter(|f| f.failed.is_none());
+            coming.map(|f| (f.id.clone(), transfer_view::follow(ctx, egui::Id::unique(("device-fetch", &f.id)), f.done, f.total))).collect()
+        });
         if let Some((tiles, view, thumbs)) = self.fixture.clone() {
             if self.loaded.is_none() {
                 let from = (0, view.tiles_file.clone(), view.revision, view.thumbs_revision);
@@ -365,9 +372,15 @@ impl State {
                 };
                 return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None });
             }
-            let fraction = if f.total > 0 { (f.done as f64 / f.total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let text = tr!("Getting it from {device}… {percent}%", device = name, percent = format!("{:.0}", fraction * 100.0));
-            return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(fraction) });
+            // One that is here in a moment says nothing new.
+            if let Some(r) = self.readings.get(&f.id).filter(|r| r.shows) {
+                let from = tr!("From {device}", device = name);
+                // Waiting for its turn is not a line that stands.
+                let text = if f.total == 0 { from.clone() } else { transfer_view::lines(r, Doing { now: "", then: tr("Checking…") }).pop().unwrap_or_default() };
+                // The device last: where there is little room, it goes first.
+                let line = if f.total == 0 { from } else { format!("{text} · {from}") };
+                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text), line, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(*r) });
+            }
         }
         let reach = best.map_or(Reach::Offline, |d| d.reach);
         let (text, color) = match reach {
@@ -516,7 +529,7 @@ pub(super) fn menu_rows(state: &State, cx: &Cx, key: &str) -> Vec<(super::Menu, 
 
 /// A tile's caption on its picture: where it lives (or why it cannot come) in a quiet pill on its top right, cut to the
 /// picture's width, and the transfer's progress along its bottom.
-pub(super) fn paint(p: &egui::Painter, ui: &egui::Ui, id: egui::Id, thumb: Rect, tile: bool, left_used: f32, c: &Caption) {
+pub(super) fn paint(p: &egui::Painter, ui: &egui::Ui, thumb: Rect, tile: bool, left_used: f32, c: &Caption) {
     if let Some(text) = &c.badge {
         let t = Txt::new(text.as_str(), 10.5).weight(weight::SEMIBOLD).tracking(0.025).color(c.color);
         let room = (thumb.width() - 12.0 - left_used - 8.0).max(48.0);
@@ -526,13 +539,10 @@ pub(super) fn paint(p: &egui::Painter, ui: &egui::Ui, id: egui::Id, thumb: Rect,
         widgets::icon(p, pos2(r.left() + 13.0, r.center().y), c.glyph, 11.5, c.color);
         widgets::text_truncated(p, pos2(r.left() + 23.0, r.center().y), Align2::LEFT_CENTER, &t, w - 31.0);
     }
-    if let Some(f) = c.progress {
+    if let Some(r) = &c.progress {
         let inset = if tile { 12.0 } else { 0.0 };
         let bar = Rect::from_min_max(pos2(thumb.left() + inset, thumb.bottom() - 3.0 - inset * 0.5), pos2(thumb.right() - inset, thumb.bottom() - inset * 0.5));
-        let f = anim::spring_from(ui.ctx(), id.with("device-fetch"), [0.0], [f], Spring::SOFT)[0].clamp(0.0, 1.0);
-        let round = if tile { 1.5 } else { 0.0 };
-        p.rect_filled(bar, round, theme::white(0.08));
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, 3.0)), round, theme::accent());
+        transfer_view::bar(p, bar, r);
     }
 }
 

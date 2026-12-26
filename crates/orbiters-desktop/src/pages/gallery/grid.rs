@@ -317,7 +317,7 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
         crate::pages::sessions::badge(&p, ui, pos2(x, thumb.top() + 12.0), tr("Sharing…"), theme::black(0.55), theme::accent(), false);
     }
     if let Some(c) = look.elsewhere.as_ref() {
-        devices::paint(&p, ui, id, thumb, tile, x - thumb.left(), c);
+        devices::paint(&p, ui, thumb, tile, x - thumb.left(), c);
     }
     // A narrow card can truncate the destination on the recording's badge.
     let resp = if let Some(c) = look.elsewhere.as_ref().filter(|_| e.is_video() && e.local.is_some()) {

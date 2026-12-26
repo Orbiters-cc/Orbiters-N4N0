@@ -281,7 +281,6 @@
   "Stop recording": "録画を停止",
   "Stop this picture": "この撮影を止める",
   "Strip decoded": "ストリップ読み取り",
-  "Suggest a feature": "機能を提案",
   "Suggestions": "候補",
   "Switches apply to the next recording": "切り替えは次の録画から反映されます",
   "T-pose: eyes at {eyes} m, hands {hands} m apart": "Tポーズ：目の高さ{eyes} m、両手の間隔{hands} m",
@@ -337,7 +336,6 @@
   "Waiting to reconstruct": "再構築待ち",
   "Waiting · cancel": "待機中 · キャンセル",
   "Watch": "見る",
-  "What should N4N0 do next? The Orbiters team reads every idea": "N4N0に次は何をしてほしい？ Orbitersチームがすべてのアイデアを読みます",
   "What the captures and 3D pictures take, and freeing it": "キャプチャと3D写真が使っている容量と、その解放",
   "What the world's video player plays now": "ワールドの動画プレイヤーが今再生している内容",
   "What this computer plays, and its volume": "このコンピューターで再生中の内容と音量",
@@ -435,7 +433,6 @@
   "No sound from {app} to set yet.": "{app} にはまだ調整できる音がありません。",
   "Beta feedback": "ベータのフィードバック",
   "Menu mismatch buttons": "メニューずれ報告ボタン",
-  "Three buttons, on your wrist in VR and in a corner of VRChat's window on the desktop, to press when N4N0's menus do not match VRChat's; each press keeps a report on this computer, never what you type or say.": "VRでは手首に、デスクトップではVRChatのウィンドウの隅に出る3つのボタン。N4N0のメニューがVRChatと合わないときに押すと、レポートをこのコンピューターに保存します（入力や発話の内容は含みません）。",
   "no answer": "応答がありません",
   "VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later, and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open here, in Photos & captures.": "MacでVRChatのカメラを使うには、Obeliskのエンジン0.1.16以降と、設定の「オーバーレイと VR」で「VRChatのマウスとカメラを使う」をオンにする必要があります。ほかで撮ったキャプチャは、ここの「写真とキャプチャ」で開けます。",
   "Ready: a capture is tagged with the world you are in": "準備完了：キャプチャには今いるワールドが記録されます"

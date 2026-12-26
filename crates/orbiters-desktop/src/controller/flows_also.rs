@@ -49,7 +49,7 @@ struct Kept {
 pub(super) trait Outside: Send + Sync {
     /// Posts `body` to a channel's address; Discord's status, none: it could not be reached.
     fn post(&self, address: &str, body: &str) -> Option<u16>;
-    fn close(&self, pid: Option<u32>) -> Result<(), String>;
+    fn close(&self, ctl: &Controller, pid: Option<u32>) -> Result<(), String>;
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -71,7 +71,14 @@ impl Outside for This {
         agent.post(&address).header("Content-Type", "application/json").send(body.as_bytes()).ok().map(|r| r.status().as_u16()) // i18n: not shown (a header)
     }
 
-    fn close(&self, pid: Option<u32>) -> Result<(), String> {
+    /// On a Mac the game Home started alone, by the engine's own Quit.
+    #[cfg(target_os = "macos")]
+    fn close(&self, ctl: &Controller, _: Option<u32>) -> Result<(), String> {
+        ctl.close_home_vrchat()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn close(&self, _: &Controller, pid: Option<u32>) -> Result<(), String> {
         if !cfg!(windows) || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
             return Err(tr("VRChat can only be closed from here on Windows").into());
         }
@@ -200,7 +207,7 @@ impl Controller {
             }
             Step::Close => {
                 let pid = self.view().vrchat.pid;
-                self.flows_outside()?.close(pid)
+                self.flows_outside()?.close(self, pid)
             }
             _ => Ok(()),
         }

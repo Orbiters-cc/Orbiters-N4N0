@@ -2,7 +2,8 @@
 //! writes as it makes a program (`/MAP`, asked for by `dist`), the private ones too, which the debug database beside a program leaves
 //! out. The program is the same with it and without. `dist` keeps each program's, compressed, in
 //! `~/.orbiters-release/symbols/<version>/<commit>`, and `cargo xtask symbolize <version> <program> <offset>…` reads it. No lines: those
-//! change the program (docs/releasing.md).
+//! change the program (docs/releasing.md). A Mac's linker writes such a list too (`-map`), kept and read the same way: its programs are told
+//! from Windows' by having no `.exe`.
 //!
 //! They are private. Nothing uploads them, and they lie outside every repository and outside the folder `publish` and `github` take
 //! their files from.
@@ -47,7 +48,8 @@ fn keep_in(home: &Path, version: &str, commit: &str, programs: &[PathBuf]) -> an
     for program in programs {
         let map = beside(program);
         let bytes = std::fs::read(program).with_context(|| format!("{} cannot be read", program.display()))?;
-        let pe = Program::read(&bytes).with_context(|| format!("{} is not a Windows program", program.display()))?;
+        let read = Program::read(&bytes).or_else(|| Program::read_mac(&bytes));
+        let pe = read.with_context(|| format!("{} is no program of Windows or of a Mac", program.display()))?;
         let name = program.file_name().context("a program has a name")?.to_string_lossy().into_owned();
         let to = folder.join(format!("{name}.functions.zst"));
         // The same program again, not linked anew: what was kept of it is its own.
@@ -56,7 +58,8 @@ fn keep_in(home: &Path, version: &str, commit: &str, programs: &[PathBuf]) -> an
             continue;
         }
         let file = std::fs::File::open(&map).with_context(|| format!("{} cannot be read", map.display()))?;
-        let list = functions(std::io::BufReader::new(file), &pe, &bytes).with_context(|| format!("{} and {}", map.display(), program.display()))?;
+        let lines = std::io::BufReader::new(file);
+        let list = if pe.mac.is_some() { mac_functions(lines, &pe) } else { functions(lines, &pe, &bytes) }.with_context(|| format!("{} and {}", map.display(), program.display()))?;
         let packed = zstd::bulk::compress(written(pe.stamp, &list).as_bytes(), LEVEL)?;
         std::fs::write(&to, &packed)?;
         kept += packed.len() as u64;
@@ -120,9 +123,56 @@ fn functions(map: impl BufRead, pe: &Program, program: &[u8]) -> anyhow::Result<
     Ok(list)
 }
 
-/// What is read of a Windows program.
+/// `functions` for a Mac's program. Its linker's list names no build: it is of this one when every section it tells is where the program
+/// has it, as large.
+fn mac_functions(map: impl BufRead, program: &Program) -> anyhow::Result<BTreeMap<u32, String>> {
+    let mac = program.mac.as_ref().context("not a Mac's program")?;
+    let hex = |text: &str| u64::from_str_radix(text.strip_prefix("0x")?, 16).ok();
+    let (mut part, mut sections, mut list) = (String::new(), Vec::new(), BTreeMap::new());
+    for line in map.split(b'\n') {
+        let line = line?;
+        let text = String::from_utf8_lossy(&line);
+        if let Some(title) = text.strip_prefix("# ") {
+            if title.ends_with(':') {
+                part = title.to_owned();
+            }
+            continue;
+        }
+        // `0x100000924 0x00000050 [  2] __RNv…`, apart by tabs; under "Sections" the segment and the section follow.
+        let mut words = text.splitn(3, '\t');
+        let (Some(address), Some(size), Some(rest)) = (words.next().and_then(hex), words.next().and_then(hex), words.next()) else { continue };
+        match part.as_str() {
+            "Sections:" => sections.push((address, size)),
+            "Symbols:" => {
+                let Some((_, name)) = rest.split_once("] ") else { continue };
+                let Some(at) = address.checked_sub(mac.base).and_then(|a| u32::try_from(a).ok()) else { continue };
+                if size > 0 && program.is_code(at) {
+                    // Every name has a `_` before it on a Mac.
+                    list.entry(at).or_insert_with(|| name.strip_prefix('_').unwrap_or(name).to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    sections.sort_unstable();
+    anyhow::ensure!(sections == mac.sections, "the list is of another build (its sections are not the program's)");
+    anyhow::ensure!(!list.is_empty(), "the list names no function");
+    Ok(list)
+}
+
+/// What a Mac's program has that a Windows one has not.
+struct Mac {
+    /// Where the program says it is loaded: a report's addresses count from there.
+    base: u64,
+    /// Every section: where it is, its size.
+    sections: Vec<(u64, u64)>,
+}
+
+/// What is read of a program.
 struct Program {
+    /// When it was linked; of a Mac's, the first bytes of its own identifier (`LC_UUID`), which is made from what is in it.
     stamp: u32,
+    mac: Option<Mac>,
     /// The sections that are code: from, to.
     code: Vec<(u32, u32)>,
     /// The table of functions (`.pdata`): where it is in the file, its bytes.
@@ -152,7 +202,44 @@ impl Program {
                 table = Some(((exceptions.0 - from + raw) as usize, exceptions.1));
             }
         }
-        Some(Self { stamp: u32_at(pe + 8)?, code, table })
+        Some(Self { stamp: u32_at(pe + 8)?, mac: None, code, table })
+    }
+
+    /// A Mac's program of one kind of processor (Mach-O, 64 bits), as every one built here is.
+    fn read_mac(d: &[u8]) -> Option<Self> {
+        let u32_at = |o: usize| Some(u32::from_le_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?));
+        let u64_at = |o: usize| Some(u64::from_le_bytes(d.get(o..o.checked_add(8)?)?.try_into().ok()?));
+        if u32_at(0)? != 0xfeed_facf {
+            return None;
+        }
+        let (mut base, mut stamp, mut sections, mut code) = (None, None, Vec::new(), Vec::new());
+        let mut at = 32;
+        for _ in 0..u32_at(16)? {
+            match u32_at(at)? {
+                // LC_SEGMENT_64, its sections of 80 bytes behind it
+                0x19 => {
+                    if d.get(at + 8..at + 24)?.starts_with(b"__TEXT\0") {
+                        base = u64_at(at + 24);
+                    }
+                    for s in (0..u32_at(at + 64)? as usize).map(|i| at + 72 + i * 80) {
+                        let (from, size) = (u64_at(s + 32)?, u64_at(s + 40)?);
+                        sections.push((from, size));
+                        // S_ATTR_PURE_INSTRUCTIONS
+                        if u32_at(s + 64)? & 0x8000_0000 != 0 {
+                            code.push((from, from + size));
+                        }
+                    }
+                }
+                // LC_UUID
+                0x1b => stamp = d.get(at + 8..at + 12).and_then(|b| Some(u32::from_be_bytes(b.try_into().ok()?))),
+                _ => {}
+            }
+            at = at.checked_add(u32_at(at + 4)? as usize)?;
+        }
+        let base = base?;
+        let code = code.into_iter().filter_map(|(from, to)| Some((u32::try_from(from.checked_sub(base)?).ok()?, u32::try_from(to.checked_sub(base)?).ok()?))).collect();
+        sections.sort_unstable();
+        Some(Self { stamp: stamp?, mac: Some(Mac { base, sections }), code, table: None })
     }
 
     fn is_code(&self, address: u32) -> bool {
@@ -202,6 +289,19 @@ fn program_named(name: &str) -> String {
     }
 }
 
+/// Which kept program a report's `word` is, and its list: a Mac's report names a program without `.exe`, as a person may Windows'.
+fn kept_as(folder: &Path, word: &str) -> (String, PathBuf) {
+    let windows = program_named(word);
+    let list = |name: &str| folder.join(format!("{name}.functions.zst"));
+    let mac = windows.trim_end_matches(".exe").to_owned();
+    if !word.to_ascii_lowercase().ends_with(".exe") && list(&mac).exists() {
+        let list = list(&mac);
+        return (mac, list);
+    }
+    let list = list(&windows);
+    (windows, list)
+}
+
 /// An offset as reports write it: hexadecimal, `0x` and a `+` before it or not.
 fn offset(text: &str) -> anyhow::Result<u32> {
     let digits = text.trim_start_matches('+');
@@ -244,8 +344,7 @@ pub fn symbolize(args: &[String]) -> anyhow::Result<()> {
     let tag = format!("desktop-v{version}^{{commit}}");
     let tagged = crate::output(std::process::Command::new("git").current_dir(crate::root()).args(["rev-parse", "--verify", "--quiet", &tag])).ok();
     let folder = build(&home().join(version), commit.as_deref(), tagged.as_deref().map(str::trim))?;
-    let program = program_named(program);
-    let packed = folder.join(format!("{program}.functions.zst"));
+    let (program, packed) = kept_as(&folder, program);
     let list = zstd::stream::decode_all(std::fs::File::open(&packed).with_context(|| format!("{} is not kept", packed.display()))?)?;
     let list = read(&String::from_utf8(list)?)?;
     println!("{program} {version}, commit {}", folder.file_name().unwrap_or_default().to_string_lossy());
@@ -332,9 +431,10 @@ mod tests {
 
     /// A real program made here by the linker the releases use: a public function and a private one are found, a function the list does
     /// not have is not given another's name, and a list of another build is not kept.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_functions_of_a_program_are_kept_and_found() {
+        const FILE: &str = if cfg!(windows) { "orbiters-capture.exe" } else { "orbiters-capture" };
         let folder = folder("program");
         std::fs::create_dir_all(folder.join("release/deps")).unwrap();
         let source = folder.join("orbiters_capture.rs");
@@ -345,16 +445,28 @@ mod tests {
              fn main() { println!(\"{} {:p} {:p}\", public_one(1), private_one as fn(usize) -> usize, public_one as fn(usize) -> usize); }",
         )
         .unwrap();
-        let program = folder.join("release/orbiters-capture.exe");
-        let build = || {
+        let program = folder.join("release").join(FILE);
+        let linked = |listed: bool| {
             let mut rustc = std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-            rustc.args(["-O", "--edition=2021", "-C"]).arg(format!("link-arg=/MAP:{}", beside(&program).display())).arg("-o").arg(&program).arg(&source);
-            crate::output(&mut rustc).unwrap();
+            rustc.args(["-O", "--edition=2021", "-C", "strip=symbols"]);
+            if listed {
+                let asked = if cfg!(windows) { "/MAP:" } else { "-Wl,-map," };
+                rustc.arg("-C").arg(format!("link-arg={asked}{}", beside(&program).display()));
+            }
+            crate::output(rustc.arg("-o").arg(&program).arg(&source)).unwrap();
         };
+        let build = || linked(true);
+        if cfg!(target_os = "macos") {
+            linked(false);
+        }
+        let without = std::fs::read(&program).unwrap_or_default();
         build();
+        // (Windows' linker writes the time into a program: two are never the same there.)
+        assert!(cfg!(windows) || std::fs::read(&program).unwrap() == without, "the list changes nothing in the program");
         let home = folder.join("symbols");
         let kept = keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap();
-        let packed = home.join("0.3.18-nightly.8/aaaa1111/orbiters-capture.exe.functions.zst");
+        let (named, packed) = kept_as(&home.join("0.3.18-nightly.8/aaaa1111"), "capture");
+        assert_eq!(named, FILE);
         assert_eq!(kept, std::fs::metadata(&packed).unwrap().len());
         assert!(!beside(&program).exists(), "the linker's own list is not left lying");
         assert_eq!(keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap(), kept, "the same program again");
@@ -370,9 +482,18 @@ mod tests {
         assert!(at(&read(&written(1, &list)).unwrap(), start + 5).starts_with("a function the linker did not name"));
         // Another build's list beside the program.
         build();
-        let map = std::fs::read_to_string(beside(&program)).unwrap();
-        let stamp = Program::read(&std::fs::read(&program).unwrap()).unwrap().stamp;
-        std::fs::write(beside(&program), map.replace(&format!("{stamp:08x}"), "00000001")).unwrap();
+        let map = String::from_utf8_lossy(&std::fs::read(beside(&program)).unwrap()).into_owned();
+        let bytes = std::fs::read(&program).unwrap();
+        let of_another = match Program::read_mac(&bytes) {
+            // One section a little larger.
+            Some(mac) => {
+                let (at, size) = mac.mac.unwrap().sections[0];
+                map.replacen(&format!("0x{at:09X}\t0x{size:08X}"), &format!("0x{at:09X}\t0x{:08X}", size + 4), 1)
+            }
+            None => map.replace(&format!("{:08x}", Program::read(&bytes).unwrap().stamp), "00000001"),
+        };
+        assert_ne!(of_another, map);
+        std::fs::write(beside(&program), of_another).unwrap();
         let said = format!("{:#}", keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap_err());
         assert!(said.contains("another build"), "{said}");
         std::fs::remove_dir_all(&folder).unwrap();

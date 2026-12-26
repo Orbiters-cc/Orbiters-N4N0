@@ -3,8 +3,6 @@
   "From the avatar's last build": "アバターの最後のビルドから",
   "Getting {avatar} ready…": "{avatar} を準備しています…",
   "Downloading the studio (only the first time)…": "スタジオをダウンロードしています（初回のみ）…",
-  "{done} of {total} MB · about {seconds} s left": "{done} / {total} MB · 残り約 {seconds} 秒",
-  "{done} of {total} MB": "{done} / {total} MB",
   "Downloading {avatar} from VRChat…": "VRChat から {avatar} をダウンロードしています…",
   "The Windows version you uploaded, with your VRChat account. Nothing is uploaded.": "アップロード済みの Windows 版を、あなたの VRChat アカウントで取得します。何もアップロードされません。",
   "Waiting for Unity to open the project…": "Unity がプロジェクトを開くのを待っています…",

@@ -4,6 +4,7 @@
 
 mod capture;
 mod input;
+mod pace;
 mod widgets;
 mod window;
 
@@ -22,7 +23,7 @@ pub(in crate::overlay::orbit) use window::{exclude_overlays_now, lay_hwnd, place
 
 use capture::{Answer, Ask, Capture, Looker};
 use input::{alt_held, button_down, card_window_at, client_origin, client_size, cursor_at, front_is, front_said, full_screen_exclusive, seen_at, switch_key_held, Keys};
-use widgets::{report_picture_with_extra, MismatchNoted, Pill, VideoBadge};
+use widgets::{report_picture_with_extra, EarMark, MismatchNoted, Pill, VideoBadge};
 use window::{drain_clicks, mouse_has_events, on_screen, Windows, EXCLUDE_OVERLAYS, MOUSE, WHEEL};
 
 #[cfg(test)]
@@ -114,6 +115,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     let mut game = Game::default();
+    let mut pace = pace::Pace::default();
     let mut windows = Windows::default();
     let mut panels = desktop_panels(backend.clone());
     let mut watcher = Watcher::default();
@@ -127,6 +129,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut widget_ctx = WidgetCtx::default();
     let mut pill = Pill::default();
     let mut video_badge = VideoBadge::default();
+    let mut ear_mark = EarMark::default();
     let mut pointer = pointer::Pointer::default();
     let mut scroller = scroll::Scroller::default();
     let mut said: Option<OrbitStatus> = None;
@@ -206,6 +209,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let exclude_capture = snap.video_rec.window_mode && recording;
         EXCLUDE_OVERLAYS.with(|c| c.set(exclude_capture));
         let found = game.find(&snap);
+        if let Some(second) = pace.turn(found.filter(|h| snap.senses.frames && on_screen(*h))) {
+            backend.pace(second);
+        }
         let front = found.is_some_and(front_is);
         // Exclusive full screen shows no other window: only query shell state while VRChat is actually in front.
         if front && exclusive_said.1.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
@@ -264,6 +270,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                                 link_card.window.as_ref(),
                                 stop_card.window.as_ref(),
                                 video_badge.window.as_ref(),
+                                ear_mark.window.as_ref(),
                             ],
                         ),
                     )
@@ -280,6 +287,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 link_card.raise();
                 stop_card.raise();
                 video_badge.raise();
+                ear_mark.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -289,6 +297,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         } else {
             video_badge.hide();
         }
+        ear_mark.show(!exclusive && crate::senses_view::listens(&snap), shown_on.map(|w| (client_origin(w), client_size(w))), turn, &mut widget_ctx);
         set_all_overlays_excluded(
             exclude_capture,
             &windows,
@@ -305,6 +314,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 want_to_play_card.window.as_ref(),
                 link_card.window.as_ref(),
                 stop_card.window.as_ref(),
+                ear_mark.window.as_ref(),
             ],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
@@ -347,6 +357,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     &mut corner,
                     &mut pill,
                     &mut video_badge,
+                    &mut ear_mark,
                     &mut widget_ctx,
                     &mut notice,
                     &mut gun_card,
@@ -684,6 +695,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     &mut corner,
                     &mut pill,
                     &mut video_badge,
+                    &mut ear_mark,
                     &mut widget_ctx,
                     &mut notice,
                     &mut gun_card,
@@ -813,6 +825,7 @@ fn evict_desktop_idle(
     corner: &mut Corner,
     pill: &mut Pill,
     video_badge: &mut VideoBadge,
+    ear_mark: &mut EarMark,
     widget_ctx: &mut WidgetCtx,
     notice: &mut super::desk_notice::Card<crate::controller::explorer::WorldNotice>,
     gun_card: &mut super::desk_notice::Card<crate::controller::avatar_gun::Card>,
@@ -829,6 +842,7 @@ fn evict_desktop_idle(
     corner.evict();
     pill.evict();
     video_badge.evict();
+    ear_mark.evict();
     notice.evict();
     gun_card.evict();
     capture_card.evict();
@@ -839,6 +853,7 @@ fn evict_desktop_idle(
     let any_widget_up = corner.showing()
         || pill.showing()
         || video_badge.showing()
+        || ear_mark.showing()
         || notice.showing()
         || gun_card.showing()
         || capture_card.showing()

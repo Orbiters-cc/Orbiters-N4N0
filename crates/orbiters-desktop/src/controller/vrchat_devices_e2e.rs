@@ -2086,6 +2086,22 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
 }
 
 #[test]
+fn nothing_read_through_another_computer_is_kept_unsealed() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    let dir = crate::pages::test_root().join("through-kept-unsealed");
+    let _ = std::fs::remove_dir_all(&dir);
+    b.ctl.kept_at_for_tests(dir.join("vrchat"));
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some());
+    b.ctl.kept_save(true);
+    let account = orbiters_core::vrchat_store::Account::verified(b.ctl.view().launcher.verified_for.as_ref().unwrap()).unwrap();
+    assert!(!orbiters_core::vrchat_store::there(&dir.join("vrchat"), &account), "no store of an account not signed in here");
+    assert!(b.ctl.kept_with(&account, |_| ()).is_none());
+}
+
+#[test]
 fn a_computer_that_goes_away_leaves_what_is_known_and_comes_back_by_itself() {
     let srv = MemServer::default();
     let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);

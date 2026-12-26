@@ -300,7 +300,8 @@ impl Controller {
         input.next_in = (next > 0 && gx::next_due(&friends, &reads, at, &BUDGET).is_some()).then(|| (next - at).max(0));
         input.crawl = said(&user);
         // Opened before, the service started since: the crawl has not looked yet, and looks at once (rung above).
-        if input.crawl.doing == Doing::Off {
+        // Through another computer nothing is crawled (its friends' groups are read there): no "Starting" that never starts.
+        if input.crawl.doing == Doing::Off && self.vrchat_through_held().is_none() {
             input.crawl.doing = if gx::next_due(&friends, &reads, at, &BUDGET).is_some() { Doing::Starting } else { Doing::Done };
         }
         Ok(input)

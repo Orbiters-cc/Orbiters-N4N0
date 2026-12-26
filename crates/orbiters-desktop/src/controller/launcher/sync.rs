@@ -1,9 +1,15 @@
 use super::*;
 use crate::controller::vrchat_login::Acts;
+use orbiters_core::launcher::Friend;
 
 /// Everything VRChat says, read once: friends (online pages then offline pages), the account, favourite groups and who
 /// is in them, invites and boops waiting. Each call is paced by the client (one a second per kind).
 pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+    read_knowing(client, &|_: &str| None)
+}
+
+/// [`read_signed_in`], with whom it reads as they are `known`: for a friend no page gives and the account lists all the same.
+fn read_knowing(client: &ClientLock, known: &dyn Fn(&str) -> Option<Friend>) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
     let mut vrchat = Turns::new(client);
     let mut friends = BTreeMap::new();
     let mut worn = BTreeMap::new();
@@ -37,6 +43,13 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
             }
         }
     }
+    // Whoever the account lists is a friend, also when they slipped between two pages: missing from the list, they were taken for a
+    // friend lost, and their time in the game for ended.
+    for (id, state) in &states {
+        if !friends.contains_key(id) {
+            friends.insert(id.clone(), launcher_feed::listed_only(id, state, known(id)));
+        }
+    }
     crate::worlds::profile_pictures::note(&fields.line());
     me_value["state"] = serde_json::Value::String("online".into());
     let me = launcher_feed::friend(&me_value, false);
@@ -64,6 +77,7 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     for f in &mut state.friends {
         f.favourite_groups = members.get(&f.id).cloned().unwrap_or_default();
     }
+    state.set_unnamed_apart();
     let icons: HashMap<String, String> = state.friends.iter().map(|f| (f.id.clone(), f.look.icon.clone())).collect();
     for i in &mut state.invites {
         i.from_icon = icons.get(&i.from_id).cloned().unwrap_or_default();
@@ -745,11 +759,22 @@ impl Controller {
         });
     }
 
+    /// The friend `id` of `user`'s as they are known here: on the list on show when it is that account's, else by the name their
+    /// conversation keeps.
+    pub(super) fn launcher_knows(&self, user: &str, id: &str) -> Option<Friend> {
+        let view = self.view();
+        let theirs = matches!(&view.launcher.source, Source::SignedIn { user_id, .. } if user_id == user);
+        view.launcher.friend(id).filter(|_| theirs).cloned().or_else(|| {
+            let name = self.social_name(user, id)?;
+            Some(Friend { id: id.to_string(), name, ..Friend::default() })
+        })
+    }
+
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
         let through = client.locked().goes_through();
         let says = || self.view().vrchat_login.through.as_ref().map(|t| t.acts).unwrap_or_default();
         let acts = says();
-        let read = if through { read_through(client, &by.user, acts) } else { read_signed_in(client) };
+        let read = if through { read_through(client, &by.user, acts) } else { read_knowing(client, &|id: &str| self.launcher_knows(&by.user, id)) };
         // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
         // next look starts again.
         if !self.launcher_client().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
@@ -856,7 +881,7 @@ impl Controller {
                 state.leaving = shown.leaving.clone();
             }
             // (Someone who is no friend is in no list: their window stays.)
-            state.profile = shown.profile.clone().filter(|p| same_account && (p.stranger || state.friends.iter().any(|f| f.id == p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
+            state.profile = shown.profile.clone().filter(|p| same_account && (p.stranger || state.is_friend(&p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
             state.notice = shown.notice.clone();
             state.loading = false;
             *shown = state;
@@ -883,6 +908,7 @@ impl Controller {
             possible: l.possible.clone(),
             me: l.me.clone(),
             friends: l.friends.clone(),
+            unnamed: l.unnamed.clone(),
             groups: l.groups.clone(),
             invites: l.invites.clone(),
             boops: l.boops.clone(),

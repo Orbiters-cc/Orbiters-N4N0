@@ -477,7 +477,11 @@ mod macos_watch {
     type DispatchQueue = *mut c_void;
 
     const SINCE_NOW: FSEventStreamEventId = 0xFFFF_FFFF_FFFF_FFFF;
-    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x04 | 0x10;
+    /// At once, and a word for each file. Never `kFSEventStreamCreateFlagWatchRoot` (0x04): with it the system opens every folder
+    /// down to each one followed, and when descriptors run out partway (an app opened by macOS may have 256) it closes descriptor 0
+    /// once for each folder it had not come to, whoever has that number now: the link's kqueue once (macOS 27.0), a database one day.
+    /// Without it a stream takes no descriptor. What is lost: a folder above one followed, moved away, is not told by itself.
+    const STREAM_FLAGS: FSEventStreamCreateFlags = 0x02 | 0x10;
     const MUST_SCAN_SUBDIRS: u32 = 0x01;
     const USER_DROPPED: u32 = 0x02;
     const KERNEL_DROPPED: u32 = 0x04;
@@ -697,6 +701,34 @@ mod macos_watch {
         Some(Subscription { stream, state })
     }
 
+    /// A stream refused for want of descriptors closed descriptor 0, whoever had it. In a process of its own: the limit is the whole process's.
+    #[test]
+    fn following_folders_closes_nobody_s_descriptor_when_they_run_short() {
+        if !crate::mac_descriptors::alone("folder_watch::macos_watch::following_folders_closes_nobody_s_descriptor_when_they_run_short") {
+            return;
+        }
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("few-descriptors-{}", std::process::id()));
+        let folders: Vec<PathBuf> = (0..32).map(|i| root.join(i.to_string())).collect();
+        folders.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        // SAFETY: plain calls into this test's own variables; descriptor 0 (this process's input, not used) becomes a kqueue.
+        let watch = unsafe {
+            let few = libc::rlimit { rlim_cur: 64, rlim_max: libc::RLIM_INFINITY };
+            let mut now = few;
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut now), 0);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_max: now.rlim_max, ..few }), 0);
+            libc::close(0);
+            assert_eq!(libc::kqueue(), 0);
+            let watch = subscribe_tree(folders, || {});
+            let none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            let mut event = std::mem::zeroed();
+            let polled = libc::kevent(0, std::ptr::null(), 0, &mut event, 1, &none);
+            assert_eq!(polled, 0, "somebody's kqueue was closed: {}", std::io::Error::last_os_error());
+            watch
+        };
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(watch.is_some(), "the folders are followed all the same");
+    }
+
     #[test]
     fn rotating_gallery_subscriptions_releases_streams_and_callbacks() {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gallery-watch-{}", std::process::id()));
@@ -746,8 +778,19 @@ mod macos_watch {
 
 #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use crate::locks::*;
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    /// Until nothing is told any more. A Mac also tells of what was made in the moment before a watch began (its journal takes it in
+    /// a little later: always at once after, never after 50 ms), which is one look too many and no fault.
+    fn settle(rx: &mpsc::Receiver<()>) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while rx.recv_timeout(Duration::from_millis(500)).is_ok() {
+            assert!(Instant::now() < until, "told without end");
+        }
+    }
 
     #[cfg(target_os = "macos")]
     static ROOT_CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -755,7 +798,7 @@ mod tests {
     #[test]
     fn what_changes_in_a_folder_is_told_and_nothing_else_is() {
         #[cfg(target_os = "macos")]
-        let _isolate = ROOT_CHANGES.lock().unwrap();
+        let _isolate = ROOT_CHANGES.locked();
         let root = std::env::temp_dir().join(format!("orbiters-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (a, b) = (root.join("a"), root.join("later").join("b"));
@@ -771,6 +814,7 @@ mod tests {
             while rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
             first
         };
+        settle(&rx);
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "nothing changed");
         std::fs::write(a.join("file"), "one").unwrap();
         assert!(told(), "a file made");
@@ -795,7 +839,7 @@ mod tests {
     #[test]
     fn a_tree_is_followed_at_any_depth() {
         #[cfg(target_os = "macos")]
-        let _isolate = ROOT_CHANGES.lock().unwrap();
+        let _isolate = ROOT_CHANGES.locked();
         let root = std::env::temp_dir().join(format!("orbiters-watch-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pictures = root.join("VRChat");
@@ -809,6 +853,8 @@ mod tests {
             let _ = flat_tx.send(());
         }));
         let drain = |rx: &mpsc::Receiver<()>| while rx.recv_timeout(Duration::from_millis(300)).is_ok() {};
+        settle(&tree_rx);
+        settle(&flat_rx);
         std::fs::write(pictures.join("2026-11").join("VRChat_1.png"), "one").unwrap();
         assert!(tree_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a picture in a month's folder");
         assert!(flat_rx.recv_timeout(Duration::from_millis(500)).is_err(), "one folder's watch does not see below it");
@@ -824,7 +870,7 @@ mod tests {
     #[test]
     fn a_folder_replaced_by_another_of_its_name_is_followed_at_the_new_one() {
         #[cfg(target_os = "macos")]
-        let _isolate = ROOT_CHANGES.lock().unwrap();
+        let _isolate = ROOT_CHANGES.locked();
         let root = std::env::temp_dir().join(format!("orbiters-watch-replaced-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let requests = root.join("requests");

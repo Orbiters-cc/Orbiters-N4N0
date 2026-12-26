@@ -112,6 +112,10 @@ fn a_device_that_came_back_stays_connected_while_its_old_connections_end() {
         assert!(began.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(100));
     }
+    // A file asked for now is answered over a new connection, not waited for on the dead one.
+    let asked = Instant::now();
+    assert!(phone.block_on(|l| l.fetch_blob(peer, [9; 32], FetchReason::Asked)).is_err(), "it has no files");
+    assert!(asked.elapsed() < Duration::from_secs(5), "waited {:?} on the connection that died", asked.elapsed());
     // Longer than a dead connection is held (30 s idle).
     let (began, mut status) = (Instant::now(), phone.status());
     std::thread::sleep(Duration::from_secs(1));

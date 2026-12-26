@@ -51,7 +51,8 @@ fn a_worker_that_is_gone_is_found_and_nothing_waits_on_it() {
 }
 
 /// The device that came back without a goodbye is let in at once, whoever dialled the connection it lost: the other one held on
-/// to that until it was found idle, half a minute later, and closed every new one meanwhile.
+/// to that until it was found idle, half a minute later, and closed every new one meanwhile. And what the other one asks anew
+/// (a picture) reaches it: its dials went to the address of the link that died, for as long as one of its connections was held.
 #[test]
 fn a_device_whose_link_died_is_let_in_again_at_once() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,6 +67,8 @@ fn a_device_whose_link_died_is_let_in_again_at_once() {
     while !matches!(staying.block_on(|l| l.call(idd, wire::PING, &[])), Ok(Reply::Ok(_))) {
         assert!(published.elapsed() < Duration::from_secs(20));
     }
+    let dials = |wait: u64| staying.block_on(|l| async move { tokio::time::timeout(Duration::from_millis(wait), l.dial_again_for_tests(idd, wire::ALPN_BLOBS)).await.is_ok_and(|r| r.is_ok()) });
+    assert!(dials(5000));
     std::thread::sleep(Duration::from_millis(3500));
     dying.spawn(async {
         loop {
@@ -78,6 +81,10 @@ fn a_device_whose_link_died_is_let_in_again_at_once() {
     while !matches!(back.block_on(|l| l.call(ids, wire::PING, &[])), Ok(Reply::Ok(_))) {
         assert!(began.elapsed() < Duration::from_secs(8), "refused for the connection that died");
         std::thread::sleep(Duration::from_millis(100));
+    }
+    let began = Instant::now();
+    while !dials(1000) {
+        assert!(began.elapsed() < Duration::from_secs(3), "dialled where nobody is any more");
     }
 }
 

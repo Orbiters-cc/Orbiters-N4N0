@@ -1,0 +1,8 @@
+{
+  "That computer couldn’t use your VRChat sign-in yet. It will try again.": "そのパソコンでは、あなたの VRChat サインインをまだ使えませんでした。自動でもう一度試します。",
+  "This computer couldn’t use that VRChat sign-in yet. It will try again.": "このパソコンでは、その VRChat サインインをまだ使えませんでした。自動でもう一度試します。",
+  "VRChat asked for a code here. Sign in to VRChat on this computer.": "ここで VRChat からコードを求められました。このパソコンで VRChat にサインインしてください。",
+  "VRChat asked for a code on that computer. Sign in to VRChat there.": "そのパソコンで VRChat からコードを求められました。そちらで VRChat にサインインしてください。",
+  "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "もう一方のパソコンのサインインは、ここでは VRChat に受け付けられませんでした。このパソコンで VRChat にサインインしてください。",
+  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "あなたのサインインは、そのパソコンでは VRChat に受け付けられませんでした。そちらで VRChat にサインインしてください。"
+}

@@ -1049,6 +1049,67 @@ mod lines {
         assert_eq!(ended(&p, 20).0, State::Local(Some(Reason::Disk)));
         assert_eq!(p.local.here.load(Ordering::Relaxed), 1);
     }
+    /// While this computer records, one "may I go on?" without an answer is a lost line, twice over if need be, and no Stop: neither for the
+    /// helper that fetches the capture nor for this computer when it fetches the view.
+    #[test]
+    fn b1_a_cut_while_it_waits_is_no_stop() {
+        let p = Pair::new(false);
+        *p.a.service().wire.locked() = Some(2 << 20);
+        p.start(false);
+        p.until(|j| j.sent > 0);
+        p.local.capacity.locked().capturing = true;
+        for _ in 0..2 {
+            p.a.service().cut.store(true, Ordering::Release);
+            // Asked once the hold is over there, or at once by a transfer that starts anew.
+            wait_for(|| !p.a.service().cut.load(Ordering::Acquire));
+            thread::sleep(Duration::from_millis(2500));
+        }
+        p.local.capacity.locked().capturing = false;
+        assert_eq!(ended(&p, 60).0, State::Finished);
+        assert_eq!(p.local.here.load(Ordering::Relaxed), 0);
+
+        let p = Pair::new(false);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(false);
+        p.until(|j| j.first);
+        *p.b.service().wire.locked() = Some(2 << 20);
+        p.remote.hold.store(false, Ordering::Release);
+        p.until(|j| j.state == State::Returning);
+        p.b.service().cut.store(true, Ordering::Release);
+        assert_eq!(ended(&p, 60).0, State::Finished);
+        assert!(!p.b.service().cut.load(Ordering::Acquire), "it was cut");
+        assert_eq!(p.local.here.load(Ordering::Relaxed), 0);
+    }
+    /// With no second computer nothing runs, but for what a restart cut off: a request that goes home, and what is left of a capture sent here.
+    #[test]
+    fn what_a_restart_cut_off_is_seen_without_starting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("3d");
+        assert!(!Exchange::unfinished(&data));
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("speed"), "900").unwrap();
+        fs::write(data.join("ab.ended"), "").unwrap();
+        assert!(!Exchange::unfinished(&data));
+        for left in ["ab.request", "in-ab", ".discard-ab"] {
+            fs::create_dir(data.join(left)).unwrap();
+            assert!(Exchange::unfinished(&data), "{left}");
+            fs::remove_dir(data.join(left)).unwrap();
+        }
+    }
+    /// A computer that does not answer keeps nobody waiting: a press has its row at once.
+    #[test]
+    fn c2_a_silent_computer_does_not_hold_a_press() {
+        let p = Pair::new(false);
+        p.b.service().slow.store(4000, Ordering::Release);
+        p.a.command(Command::Estimate(p.dir.clone()));
+        thread::sleep(Duration::from_millis(400));
+        let pressed = Instant::now();
+        p.start(false);
+        wait_for(|| !p.a.snapshot().unwrap().jobs.is_empty());
+        assert!(pressed.elapsed() < Duration::from_secs(1), "{:?}", pressed.elapsed());
+        p.b.service().slow.store(0, Ordering::Release);
+        assert_eq!(ended(&p, 60).0, State::Finished);
+    }
     /// The computer that helps plays: what it sends and what it takes keep to the same limits as on the computer that asks.
     #[test]
     fn b1_the_helper_s_own_game_is_spared_too() {

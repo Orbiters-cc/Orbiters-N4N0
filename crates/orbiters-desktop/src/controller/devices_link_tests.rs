@@ -96,6 +96,35 @@ fn two_members_link_directly_and_a_removed_one_is_cut_off() {
     assert!(b.actor.direct.is_none());
 }
 
+/// Batch 1239: the link's only worker died (its event queue was closed under it) and the devices stayed apart until the app was
+/// started again. It is noticed, made again by itself, and the devices reach each other again.
+#[test]
+fn a_link_whose_worker_died_is_made_again_by_itself() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    link_on(&a);
+    link_on(&b);
+    let lan = |d: &Dev| d.status().devices.iter().any(|d| d.link == Some(LinkLine::Lan));
+    until(&mut a, &mut b, "each reaches the other", |a, b| lan(a) && lan(b));
+    for time in 1..=2 {
+        let idb = link_id(&b);
+        let first = a.actor.direct.as_ref().unwrap().background();
+        // Something waits on the link as it dies, with a timeout only the dead worker could end.
+        let waiting = first.upgrade().unwrap();
+        let waits = std::thread::spawn(move || {
+            waiting.try_block_on(|l| async move { tokio::time::timeout(Duration::from_secs(4), async { l.id(); std::future::pending::<()>().await }).await }).is_err()
+        });
+        // Longer than two dials that cross: what b still holds is not taken for one of those.
+        std::thread::sleep(Duration::from_millis(3500));
+        a.actor.direct.as_ref().unwrap().lose_worker();
+        until(&mut a, &mut b, "a's link made again", |a, _| a.actor.direct.as_ref().is_some_and(|l| !l.died()) && first.upgrade().is_none_or(|old| old.died()) && a.actor.link_deaths_all == time);
+        assert!(waits.join().unwrap(), "what waited on the dead link was let go of");
+        until(&mut a, &mut b, "each reaches the other again", |a, b| lan(a) && lan(b));
+        let reply = a.actor.direct.as_ref().unwrap().running().block_on(|l| l.call(idb, wire::PING, &[]));
+        assert_eq!(reply.unwrap(), Reply::Ok(Default::default()));
+    }
+}
+
 #[test]
 fn the_link_stops_with_its_account_s_actor() {
     let srv = MemServer::default();
@@ -201,6 +230,21 @@ fn a_3d_view_is_sent_and_stopped_while_the_server_keeps_the_actor_waiting() {
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(rows(), 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A member with a single computer has nobody to make a view for: the exchange and its thread start with the second one, or for a request
+/// that a restart cut off.
+#[test]
+fn the_3d_exchange_waits_for_a_second_computer() {
+    let srv = MemServer::default();
+    let mut a = first(&srv);
+    link_on(&a);
+    a.pump();
+    let runs = |d: &Dev| d.actor.direct.as_ref().is_some_and(|l| l.reconstruction.running());
+    assert!(a.actor.direct.is_some() && !runs(&a) && a.status().reconstruction.is_none());
+    let mut b = Dev::new(&srv);
+    join(&mut a, &mut b, false);
+    until(&mut a, &mut b, "it starts with the second", |a, _| runs(a));
 }
 
 /// The whole way by hand, with the real worker: two of this app's controllers on loopback, each with its own captures. `ORBITERS_REAL_CAPTURE`

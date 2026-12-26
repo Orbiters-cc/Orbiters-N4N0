@@ -239,6 +239,8 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
                 player = None;
                 last = None;
                 pair = (None, None);
+                // Nor the picture a window that no longer draws never took (8 MB of a 1080p video): it shows the one it has.
+                drop(shared.next.lock().map(|mut next| next.take()));
                 shared.open.store(false, Ordering::Relaxed);
             }
             std::thread::sleep(Duration::from_millis(50));

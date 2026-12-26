@@ -27,6 +27,8 @@
 //! of its own; `ORBITERS_DIAGNOSTICS_API=<base>`: to a server under test, from another queue, never with a credential), nor do
 //! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
 
+#[cfg(windows)]
+pub mod big_blocks;
 mod ended;
 pub use ended::installed;
 #[cfg(windows)]

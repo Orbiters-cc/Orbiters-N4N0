@@ -958,9 +958,10 @@ impl Infos {
         if !self.asked[e].contains(id) {
             self.asked[e].insert(id.to_string());
             // What is kept on this computer shows in this very frame, however old; a new page takes its place.
-            let kept = at_once::read(self.ctx.input(|i| i.time), false, || {
+            let asked = id.to_string();
+            let kept = at_once::read(self.ctx.input(|i| i.time), false, move || {
                 let (_, keep) = public_api_of(server);
-                let file = cache_dir().join("worlds").join(server.cache_name()).join(format!("{id}.json"));
+                let file = cache_dir().join("worlds").join(server.cache_name()).join(format!("{asked}.json"));
                 keep.then(|| std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten()?.page
             });
             if let Some(Some(page)) = kept {

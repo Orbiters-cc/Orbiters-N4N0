@@ -1,0 +1,27 @@
+# How automations are written down
+
+A flow made today must do the same in every later version, and one made in a later version must never be misread by an older one. That holds for the flows kept on a computer and for those that travel.
+
+`crates/orbiters-n4n0-core/src/flows/form.rs` reads and writes them; `samples/flows/kind-N.json` beside it holds samples of every block since the first released one, with what each does.
+
+## The rules
+
+1. **What a released block does never changes.** Not what it does, not what a value means, not what a missing value means. A block that is to do something else is a new version of it.
+2. **Every value is written**, those left as they were included. A new default then changes nothing already written. No `skip_serializing_if` on a block.
+3. **A block that is not wholly known is kept exactly as it came** (`Step::Later` and its like): its name, its version, one value or one field is enough. It is shown, written back, never run, and neither is the flow around it.
+4. **What a block costs, whether others see it, whether it asks first** is decided by the program that runs it, never by what is written.
+5. **Reading ends**, whatever is in the file: 512 KB and 48 levels at most.
+
+A flow says in `kind` which number of the language it needs (`Flow::needs`). A program that knows a lower one keeps the flow and does not run it.
+
+## A new block in five steps
+
+1. Add the variant to `Start`, `Step`, or `Condition`/`Clock`/`More` in `flows.rs`. If its kind of flow was already released, raise `KIND` and let `Flow::needs` return it for the block.
+2. Add its line to `BLOCKS` in `flows/form.rs` (version 1, its kind), and the first version of the app with that kind to `RELEASED`.
+3. Add a sample to `samples/flows/kind-N.json`: the flow, what happens (`when`), how things are then (`now`). No `does` yet. Made-up people and worlds only. One that must start nothing says `"starts": false`.
+4. Run `ORBITERS_NEW_SAMPLES=1 cargo test -p orbiters-n4n0-core what_was_ever_written`: it writes what the new samples do. Read it: is that what the block should do, for ever?
+5. Run the tests again without it. From its release on, that sample is never edited.
+
+## Changing what a block does
+
+Add a variant named after it with the version (`Tell2`, written `tell_2` by serde), and a line in `BLOCKS` with the same name and version 2: it is stored as `"do": "tell", "v": 2`. The page offers the new one; the old one stays, with its samples, and goes on doing what it did. A new field on a released block is such a change too.

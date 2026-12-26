@@ -43,6 +43,8 @@ pub mod launcher_seen;
 mod launcher_live;
 pub mod locks;
 #[cfg(target_os = "macos")]
+pub mod mac_descriptors;
+#[cfg(target_os = "macos")]
 pub mod mac_memory;
 #[cfg(target_os = "macos")]
 pub mod mac_ports;
@@ -67,6 +69,7 @@ pub mod pose;
 pub mod processes;
 pub mod protocol;
 pub mod proton;
+pub mod recent;
 pub mod reconstruction;
 pub mod search;
 pub mod sealed;

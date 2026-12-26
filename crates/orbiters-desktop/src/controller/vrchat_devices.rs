@@ -1093,11 +1093,11 @@ impl Share {
         #[cfg(test)]
         SENT.lock().unwrap().push((self.me, scope.share));
         // A request on a direct path only (the link binds it to that path before its first byte); its reply a small ack.
-        let sent = link.block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.call(to, wire::SESSION_GIVE, &body)).await });
+        let sent = link.try_block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.call(to, wire::SESSION_GIVE, &body)).await });
         drop(link);
         drop(machine);
-        if matches!(sent, Ok(Ok(_))) {
-            orbiters_core::log_info!("VRChat: this device's sign-in was given to another of your devices ({code})", code = code_of(&asker)); // i18n: not shown (the log)
+        if matches!(sent, Ok(Ok(Ok(_)))) {
+            orbiters_core::log_info!("VRChat: this device's sign-in was handed to another of your devices, which looks whether VRChat takes it there"); // i18n: not shown (the log)
             ctl.vrchat_shared_now();
         }
     }
@@ -1394,9 +1394,9 @@ impl Share {
     fn call(&self, peer: &DeviceId, kind: orbiters_link::Kind, body: &[u8], wait: Duration) -> Option<Reply> {
         let to = link_id(peer)?;
         let link = self.link.locked().upgrade()?;
-        let reply = link.block_on(|l| async move { tokio::time::timeout(wait, l.call(to, kind, body)).await });
+        let reply = link.try_block_on(|l| async move { tokio::time::timeout(wait, l.call(to, kind, body)).await });
         drop(link);
-        reply.ok()?.ok()
+        reply.ok()?.ok()?.ok()
     }
 }
 
@@ -1984,7 +1984,7 @@ impl Share {
             let share = self.clone();
             orbiters_core::threads::start("vrchat-nudge", move || {
                 if let (Some(to), Some(link)) = (link_id(&id), share.link.locked().upgrade()) {
-                    let _ = link.block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.notify(to, wire::SESSION_ASK, b"nudge")).await });
+                    let _ = link.try_block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.notify(to, wire::SESSION_ASK, b"nudge")).await });
                 }
             });
         }

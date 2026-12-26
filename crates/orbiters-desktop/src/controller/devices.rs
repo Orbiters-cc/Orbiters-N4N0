@@ -51,6 +51,10 @@ const INVITE_TTL: u64 = 3 * DAY_MS;
 const LONG_TTL: u64 = 29 * DAY_MS;
 /// A catch-up at least this often, whatever the stream says.
 const TICK: Duration = Duration::from_secs(60);
+/// A link whose worker died this often in this long rests this long before it is made again.
+const LINK_DEATHS_MOST: usize = 3;
+const LINK_DEATHS_IN: Duration = Duration::from_secs(10 * 60);
+const LINK_REST: Duration = Duration::from_secs(5 * 60);
 const RETRY_MOST: Duration = Duration::from_secs(300);
 const CAPABILITY_EVERY_MS: u64 = 3600 * 1000;
 const STREAM_IDLE: Duration = Duration::from_secs(70);
@@ -566,6 +570,9 @@ pub(super) struct Actor {
     /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
     share: Option<Arc<super::vrchat_devices::Share>>,
     /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
+    /// When its links' workers died lately, and how many in all.
+    link_deaths: Vec<Instant>,
+    link_deaths_all: u32,
     /// fresh, S01).
     synced_at: Option<std::time::Instant>,
     /// Set when this actor is retired: its connection refuses every call (shared with its handle and its connection).
@@ -610,7 +617,7 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone(), seen.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -630,6 +637,25 @@ impl Actor {
     /// Orbiters said yes, and nothing since put that in doubt: only then is anything new applied, or anything done outside
     /// this app (fail closed, B5).
     fn granted(&self) -> bool {
+    /// The link's worker is gone: the link is made again at the turn that follows, and the log says what else happened then.
+    /// After [`LINK_DEATHS_MOST`] in [`LINK_DEATHS_IN`] it rests a while first.
+    fn link_died(&mut self) {
+        // An older link's word: the one there now runs.
+        if !self.direct.as_ref().is_some_and(|l| l.died()) {
+            return;
+        }
+        self.link_deaths_all += 1;
+        self.link_deaths.retain(|t| t.elapsed() < LINK_DEATHS_IN);
+        self.link_deaths.push(Instant::now());
+        orbiters_core::log_warn!("the device link's worker stopped (time {n} since N4N0 started); the link is made again. Around it: {around}", n = self.link_deaths_all, around = orbiters_core::recent::within(Duration::from_secs(90))); // i18n: not shown (the log)
+        self.drop_link();
+    }
+
+    /// Whether a link that died again and again rests now.
+    fn link_rests(&self) -> bool {
+        self.link_deaths.len() >= LINK_DEATHS_MOST && self.link_deaths.last().is_some_and(|t| t.elapsed() < LINK_REST)
+    }
+
         self.capable == Some(true) && !self.doubt
     }
 
@@ -703,6 +729,7 @@ impl Actor {
             Msg::Link(message) => {
                 let now = self.now();
                 if let Some(direct) = &mut self.direct {
+            Msg::Link(crate::device_link::ToActor::Died) => self.link_died(),
                     direct.message(message, &mut self.engine, now);
                 }
             }
@@ -726,7 +753,7 @@ impl Actor {
         if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) || self.share.as_ref().is_some_and(|s| s.key.genesis != genesis) {
             self.direct = None;
         }
-        if !on {
+        if !on || (self.direct.is_none() && self.link_rests()) {
             return;
         }
         if self.direct.is_none() {
@@ -1767,6 +1794,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => immediate = true,
+                        Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if !actor.current() {

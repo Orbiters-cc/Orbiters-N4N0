@@ -266,7 +266,7 @@ impl Exchange {
                         let q = store::cursor(&db, &peer, &scope.account)?;
                         let bytes = serde_json::to_vec(&q)?;
                         let bg = weak.upgrade().ok_or(orbiters_link::LinkError::Stopped)?;
-                        let reply = bg.block_on(|link| async { tokio::time::timeout(Duration::from_secs(8), link.call(id, HISTORY, &bytes)).await })??;
+                        let reply = bg.try_block_on(|link| async { tokio::time::timeout(Duration::from_secs(8), link.call(id, HISTORY, &bytes)).await })???;
                         let data = reply_data(reply)?;
                         ensure!(scope.valid() && service.active().is_some_and(|s| s.account == scope.account));
                         ensure!(

@@ -41,6 +41,8 @@ pub enum Want {
     Picture { url: String },
     /// The rest of an answer longer than one reply.
     More { token: String, from: u64 },
+    /// The friends' list as that computer has it now: no request to VRChat at all.
+    Home,
 }
 
 /// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
@@ -312,6 +314,10 @@ impl Transport for Through {
         true
     }
 
+    fn home(&self) -> Result<Vec<u8>> {
+        Ok(self.read(Want::Home, Instant::now() + READ_WAIT)?.body)
+    }
+
     fn send(&self, r: Request) -> Result<Response> {
         // Nothing of a sign-in, and no bytes for a storage address.
         if r.basic.is_some() || r.upload.is_some() {
@@ -360,9 +366,17 @@ impl Client {
         let mut client = Client::new(allowed);
         client.store = None;
         client.origin = "through";
+        // Paced where the requests are made; a wait VRChat asked of this computer is not that one's.
+        client.limiter = Arc::new(std::sync::Mutex::new(crate::vrchat_api::Limiter { unpaced: true, ..Default::default() }));
         client.transport = Arc::new(Through { carrier, me: user.id.clone() });
         client.set_user(Some(user));
         client
+    }
+
+    /// The friends' list as the signed-in computer has it now, in the words of whoever keeps its desk ([`super::desk::Room::home`]).
+    pub fn home(&mut self) -> Result<Vec<u8>> {
+        self.authenticated()?;
+        self.transport.home()
     }
 
     /// Whether another computer makes this client's requests ([`Client::through`]).

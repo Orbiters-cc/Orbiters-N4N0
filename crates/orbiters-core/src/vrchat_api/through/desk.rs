@@ -27,6 +27,8 @@ pub trait Room: Send + Sync {
     fn fetch(&self, photo: &Photo) -> Option<Vec<u8>>;
     /// A picture this computer holds already.
     fn held_picture(&self, url: &str) -> Option<Vec<u8>>;
+    /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
+    fn home(&self, me: &str) -> Option<Vec<u8>>;
     /// An action was done for it, or may have been.
     fn did(&self, rule: &'static Rule, outcome: &Outcome);
 }
@@ -80,6 +82,13 @@ impl Desk {
             // An action's outcome is said whoever is signed in by now: it was done, or not.
             Want::Became { id } => frame(&Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }, &[]),
             Want::More { token, from } => self.more(device, &token, from),
+            Want::Home => match own(client, &me) {
+                Err(why) => not(why),
+                Ok(()) => match room.home(&me) {
+                    Some(list) => self.said(device, 200, Arc::new(list)),
+                    None => not(Why::Unavailable),
+                },
+            },
             Want::Picture { url } => match own(client, &me) {
                 Err(why) => not(why),
                 Ok(()) => match room.held_picture(&url) {
@@ -396,6 +405,7 @@ mod tests {
         /// This many replies are lost on their way back.
         lose: AtomicUsize,
         cut: AtomicBool,
+        older: AtomicBool,
         lent: Mutex<Option<Vec<u8>>>,
         did: Mutex<Vec<(&'static str, Outcome)>>,
         crossed: Mutex<Vec<Vec<u8>>>,
@@ -411,6 +421,9 @@ mod tests {
         fn held_picture(&self, _: &str) -> Option<Vec<u8>> {
             None
         }
+        fn home(&self, me: &str) -> Option<Vec<u8>> {
+            (me == ME).then(|| b"the list".to_vec())
+        }
         fn did(&self, rule: &'static Rule, outcome: &Outcome) {
             self.0.did.locked().push((rule.method, outcome.clone()));
         }
@@ -424,6 +437,9 @@ mod tests {
         fn carry(&self, message: &[u8], _: Duration) -> Carried {
             if self.between.cut.load(Ordering::SeqCst) {
                 return Carried::NotSent;
+            }
+            if self.between.older.load(Ordering::SeqCst) {
+                return Carried::Older;
             }
             let room: Arc<dyn Room> = Arc::new(There(self.between.clone()));
             let reply = self.desk.answer("mac", message, &self.client, &room);
@@ -476,6 +492,14 @@ mod tests {
             let words = String::from_utf8_lossy(message);
             assert!(!words.contains("kept-here") && !words.contains("p***@x") && !words.contains("steamId"), "{words}");
         }
+    }
+
+    #[test]
+    fn the_friends_list_comes_without_a_request() {
+        let (mut here, _, there, seen) = two(|_| panic!("nothing is asked of VRChat"));
+        assert_eq!(here.home().unwrap(), b"the list");
+        assert_eq!(there.locked().home().unwrap_err(), Error::NotThrough);
+        assert!(seen.locked().is_empty());
     }
 
     #[test]
@@ -545,6 +569,11 @@ mod tests {
         assert_eq!(here.user(YOU).unwrap_err(), Error::Unavailable);
         assert!(seen.locked().is_empty());
         drop(between);
+        // An N4N0 from before this, over there.
+        let (mut here, older, _, _) = two(|_| json(serde_json::json!({})));
+        older.older.store(true, Ordering::SeqCst);
+        assert_eq!(here.user(YOU).unwrap_err(), Error::OlderThere);
+        assert_eq!(pressed(|| here.boop(YOU, None)).unwrap_err(), Error::OlderThere);
         // VRChat's pause is said with its length.
         let (mut here, _, _, _) = two(|_| Ok((429, vec![])));
         assert_eq!(here.user(YOU).unwrap_err(), Error::RateLimited(Duration::from_secs(9)));

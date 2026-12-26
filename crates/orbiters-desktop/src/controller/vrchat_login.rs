@@ -64,6 +64,33 @@ pub struct Status {
     /// Active QR code (device authorization) sign-in flow, if any.
     #[serde(default)]
     pub qr: Option<QrLogin>,
+    /// Batch 1239: nobody is signed in here, and VRChat is used through another of the member's computers, which is: `user` is
+    /// who it is signed in as. Anything that needs a session of this computer's own (a hand-over, holding the events, a flow)
+    /// goes by [`Status::own_user`]; signing in here stays offered.
+    #[serde(default)]
+    pub through: Option<Through>,
+    /// Nobody signed in here and VRChat not used through another computer: the one it could be, and what that takes.
+    #[serde(default)]
+    pub through_offer: Option<ThroughOffer>,
+}
+
+/// A computer VRChat could be used through (its name).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum ThroughOffer {
+    /// Once the person says so: they signed out here.
+    Use(String),
+    /// Once its N4N0 is updated.
+    Update(String),
+}
+
+/// The computer VRChat is used through (`controller/vrchat_devices/through.rs`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Through {
+    /// Its id among the member's devices.
+    pub device: String,
+    pub name: String,
+    /// It can be reached now; otherwise what is known stays, as it was.
+    pub live: bool,
 }
 
 /// Active QR code sign-in state shown in Settings -> VRChat account.
@@ -120,6 +147,10 @@ impl Status {
         } else {
             Presence::SignedOut
         }
+    }
+    /// Who is signed in on this very computer: nobody while VRChat is used through another one.
+    pub fn own_user(&self) -> Option<&User> {
+        self.user.as_ref().filter(|_| self.through.is_none())
     }
     /// What a view says while it connects: "Getting your sign-in from <device>…" during a hand-over (sync 1130 S), else
     /// `None` (the view's own words).
@@ -191,7 +222,7 @@ pub(crate) mod bytes_b64 {
         }
     }
 }
-fn picture(bytes: Vec<u8>) -> Option<Picture> {
+pub(super) fn picture(bytes: Vec<u8>) -> Option<Picture> {
     let image = image::load_from_memory(&bytes).ok()?.thumbnail(96, 96).to_rgba8();
     Some(Picture { width: image.width(), height: image.height(), rgba: image.into_raw().into() })
 }
@@ -213,6 +244,8 @@ pub enum Command {
     /// Sync 1130 S: signs out everywhere: VRChat is told, which ends the session on every device holding it. A shared session
     /// is signed out only by this or [`Command::SignOutHere`] (S08): a plain [`Command::SignOut`] of one is refused.
     SignOutEverywhere { version: u64 },
+    /// Batch 1239: after a sign-out here, the person's press of "Use VRChat through <computer>".
+    UseThrough,
     /// Sync 1130 S: a session another of the member's devices gave, taken here for the account it is of, over the session state
     /// (`version`), under the Orbiters identity (`epoch`) and in the devices' share generation (`generation`, round 5) the
     /// question was asked from. Made in the service alone, never over the window's link (not serialized).
@@ -266,6 +299,8 @@ pub(super) enum Orbiters {
 pub(super) struct Runtime {
     pub(super) gate: Arc<Gate>,
     client: Arc<ClientLock>,
+    /// VRChat through another of the member's computers, while nobody is signed in here (batch 1239).
+    pub(super) through: Option<super::vrchat_devices::through::Held>,
     /// The Orbiters identity (its server's address and credential) the gate is for.
     identity: Option<(String, String)>,
     /// Orbiters' answers by identity: an environment or account switched back to finds its own yes (r20).
@@ -371,7 +406,7 @@ impl Default for Runtime {
         let ask: Asker = Arc::new(|_: &Api, _: &str| Err(anyhow::anyhow!("tests never reach Orbiters")));
         #[cfg(not(test))]
         let ask: Asker = Arc::new(|api: &Api, token: &str| api.vrchat_login_feature(token));
-        Self { client: Arc::new(ClientLock::new(client)), gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
+        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
     }
 }
 impl Runtime {
@@ -388,14 +423,55 @@ impl Runtime {
         let gate = Arc::new(Gate::for_owner(lifetime, self.owner.clone()));
         let client = old.hand_over(gate.clone());
         drop(old);
-        self.gate.revoke();
+        self.revoke();
         self.gate = gate;
         self.client = Arc::new(ClientLock::new(client));
         true
     }
+    /// The grant ends, and with it what goes through another computer.
+    fn revoke(&mut self) {
+        self.gate.revoke();
+        self.end_through();
+    }
+    /// Nothing goes through another computer any more, what is under way included.
+    pub(super) fn end_through(&mut self) {
+        if let Some(held) = self.through.take() {
+            held.gate.revoke();
+        }
+    }
+    /// The client VRChat is asked with now: this computer's own, or the one that goes through another.
+    fn usable(&self) -> (&Arc<ClientLock>, &Arc<Gate>) {
+        match &self.through {
+            Some(held) if self.gate.signed_in_user_id().is_none() => (&held.client, &held.gate),
+            _ => (&self.client, &self.gate),
+        }
+    }
+    /// The status as this computer's own sign-in left it, without who is signed in elsewhere: what its writers change
+    /// ([`Self::paint_through`] puts that back).
+    pub(super) fn unpaint_through(st: &mut Status) {
+        if st.through.take().is_some() {
+            st.user = None;
+            st.picture = None;
+        }
+    }
+    /// Whoever is signed in on the computer VRChat is used through, onto a status with nobody of its own.
+    pub(super) fn paint_through(&mut self, st: &mut Status) {
+        if self.gate.signed_in_user_id().is_some() || st.user.is_some() || !self.gate.allowed() {
+            self.end_through();
+        }
+        if self.gate.signed_in_user_id().is_some() {
+            st.through_offer = None;
+        }
+        if let Some(held) = &self.through {
+            st.user = Some(held.user.clone());
+            st.picture = held.picture.clone();
+            st.through = Some(held.shown.clone());
+            st.through_offer = None;
+        }
+    }
     /// Stops the grant (the Orbiters account changing or gone). The session stays in memory and on disk.
     pub(super) fn suspend(&mut self) {
-        self.gate.revoke();
+        self.revoke();
         self.identity = None;
         self.generation += 1;
         self.busy = false;
@@ -552,7 +628,7 @@ impl Controller {
             let mut rt = self.vrchat_login.locked();
             let asker = rt.ask.clone();
             if rt.identity != identity {
-                rt.gate.revoke();
+                rt.revoke();
                 rt.identity = identity.clone();
                 rt.owner = stamp.as_ref().map(|s| s.owner.member.clone());
                 rt.generation += 1;
@@ -570,7 +646,7 @@ impl Controller {
                         self.vrchat_keep_grant(&mut rt, remaining);
                     } else if rt.gate.allowed() {
                         // Orbiters' last yes is too old.
-                        rt.gate.revoke();
+                        rt.revoke();
                         rt.generation += 1;
                     }
                     (due, asker)
@@ -597,7 +673,7 @@ impl Controller {
                     if allowed {
                         self.vrchat_keep_grant(&mut rt, remaining);
                     } else {
-                        rt.gate.revoke();
+                        rt.revoke();
                         rt.generation += 1;
                         rt.busy = false;
                         rt.qr_active = false;
@@ -689,6 +765,7 @@ impl Controller {
             }
         }
         self.settle_vrchat_status(matches!(orbiters, Orbiters::Gone));
+        self.vrchat_through_follows_devices();
     }
     /// The session waits for Orbiters, which was asked and did not answer (out of reach), or whose last yes is too old.
     pub(super) fn vrchat_orbiters_unanswered(&self) -> bool {
@@ -730,6 +807,7 @@ impl Controller {
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
         if rt.gate.allowed() {
             rt.gate.extend(remaining);
+            rt.through.iter().for_each(|held| held.gate.extend(remaining));
         } else if rt.grant(remaining) {
             rt.generation += 1;
             rt.busy = false;
@@ -762,6 +840,7 @@ impl Controller {
         match (stamp, granted) {
             // Read for that member, with the grant it was read with: written for them only, while both still are.
             (Some(stamp), true) => {
+                let mut over = false;
                 self.publish_login(&stamp, |st, rt| {
                     if rt.generation != generation {
                         return;
@@ -790,6 +869,7 @@ impl Controller {
                                 // A data lookup found the session ended (a 401 looked into).
                                 st.picture = None;
                                 st.error = Some(ended_text(ended.as_ref()));
+                                over = true;
                             }
                             if ended.is_some() {
                                 st.known = ended;
@@ -799,10 +879,15 @@ impl Controller {
                         }
                     }
                 });
+                // At once from another of the member's devices, or through it (batch 1239).
+                if let Some(share) = over.then(|| self.devices_share()).flatten() {
+                    share.nudged();
+                }
             }
             // Kept for a grant that is not there now: what this member had on show stays, and nothing else comes.
             (stamp, _) => {
                 let kept = |st: &mut Status| {
+                    Runtime::unpaint_through(st);
                     let known = st.user.take().or(st.known.take());
                     *st = if waiting {
                         Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), verified_for: st.verified_for.take(), ..Status::default() }
@@ -833,6 +918,9 @@ impl Controller {
             return self.vrchat_start_qr();
         }
         let Some((api, token, stamp)) = self.vrchat_ready() else { return false };
+        if matches!(command, Command::UseThrough) {
+            return self.vrchat_choose_through(&stamp);
+        }
         let identity = (api.url(""), token);
         // Sync 1130 S: whose devices' preference a sign-out or sign-in here changes is read now, under the Orbiters identity
         // being admitted, and must still be that identity's at admission (round 5, blocker 2): it is then written to that very
@@ -898,7 +986,7 @@ impl Controller {
         // Who leaves, when this signs out.
         let leaving = {
             let login = &self.view().vrchat_login;
-            login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone())
+            login.own_user().or(login.known.as_ref()).map(|u| u.id.clone())
         };
         let replacing_session = matches!(&command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. } | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
         let scope = scope_known.clone().ok().flatten();
@@ -950,7 +1038,7 @@ impl Controller {
             let plain_of_shared = matches!(command, Command::SignOut) && c.shared() && !c.borrowed();
             let stale = matches!(&command, Command::SignOutHere { version } | Command::SignOutEverywhere { version } if *version != c.session_version());
             let mut result = match command {
-                Command::StartQr => unreachable!(),
+                Command::StartQr | Command::UseThrough => unreachable!(),
                 Command::SignOut if plain_of_shared => Err(Error::Disabled),
                 Command::SignIn { username, password } => c.sign_in(username.trim(), &password.0).map(Some),
                 Command::Verify { method, code } => c.verify(method, code.0.trim()).map(Some),
@@ -1436,7 +1524,7 @@ impl Controller {
     pub(super) fn vrchat_granted(&self) -> Option<(Arc<ClientLock>, Stamp)> {
         let (api, token, stamp) = self.vrchat_ready()?;
         let rt = self.vrchat_login.locked();
-        rt.allowed_for(&(api.url(""), token)).then(|| (rt.client.clone(), stamp))
+        rt.allowed_for(&(api.url(""), token)).then(|| (rt.usable().0.clone(), stamp))
     }
     /// Whether the session signed in now is another app's (VRCX's), without waiting for the client (sync 1130 S).
     pub(super) fn vrchat_borrowed_now(&self) -> bool {
@@ -1474,19 +1562,19 @@ impl Controller {
     /// already holds: what it sends is bound to whoever that credential is, never to whoever is signed in by then.
     pub(super) fn vrchat_client_for(&self, api: &Api, token: &str) -> Option<Arc<ClientLock>> {
         let rt = self.vrchat_login.locked();
-        rt.allowed_for(&(api.url(""), token.to_string())).then(|| rt.client.clone())
+        rt.allowed_for(&(api.url(""), token.to_string())).then(|| rt.usable().0.clone())
     }
     /// Call `avatar`, `friends`, `user`, `instance_alive` or `image` on a background thread.
     pub fn vrchat_source(&self) -> orbiters_core::vrchat_source::Source {
         let orbiters = self.vrchat_identity();
         let direct = orbiters.as_ref().and_then(|(api, token)| {
             let rt = self.vrchat_login.locked();
-            rt.allowed_for(&(api.url(""), token.clone())).then(|| rt.client.clone())
+            rt.allowed_for(&(api.url(""), token.clone())).then(|| rt.usable().0.clone())
         });
         let snap = self.view();
         let w = &snap.vrchat.world;
         let log = w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id.clone()));
-        let operation = self.vrchat_login.locked().gate.operation(Instant::now() + Duration::from_secs(60));
+        let operation = self.vrchat_login.locked().usable().1.operation(Instant::now() + Duration::from_secs(60));
         orbiters_core::vrchat_source::Source::scoped(direct, orbiters, log, operation)
     }
 }
@@ -1571,11 +1659,24 @@ impl Controller {
             }
             orbiters_core::write_atomic_private(&file, b"1")
         };
-        write().map_err(|e| e.to_string())
+        write().map_err(|e| e.to_string())?;
+        // Signed out here: nothing by itself, through another computer neither, until the person says so again.
+        if let Some(chosen) = self.through_chosen_file(owner) {
+            match std::fs::remove_file(chosen) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Beside the sign-out's mark: the person chose to use VRChat through another computer all the same.
+    pub(super) fn through_chosen_file(&self, owner: &str) -> Option<std::path::PathBuf> {
+        Some(self.local_sign_out_file(owner)?.with_file_name(format!("vrchat-through-{owner}"))) // i18n: not shown (filename)
     }
 
     fn clear_local_sign_out(&self, owner: &str) {
-        if let Some(file) = self.local_sign_out_file(owner) {
+        for file in [self.local_sign_out_file(owner), self.through_chosen_file(owner)].into_iter().flatten() {
             if let Err(e) = std::fs::remove_file(file) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     orbiters_core::log_warn!("VRChat: could not clear the local sign-out mark"); // i18n: not shown (the log)
@@ -2862,6 +2963,10 @@ impl Controller {
     pub(super) fn test_list(self: &Shared, list: orbiters_core::launcher::LauncherState) {
         let Some(session) = self.vrchat_session() else { return };
         self.launcher_commit_read(&session.by, list);
+    }
+    /// What the session is, said in the status (the look's last step).
+    pub(super) fn test_settle(self: &Shared) {
+        self.settle_vrchat_status(false);
     }
     /// A sign-in (or a restore) that ends with `result`.
     pub(super) fn test_finish(self: &Shared, result: orbiters_core::vrchat_api::Result<Option<Login>>) {

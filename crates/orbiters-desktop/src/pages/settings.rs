@@ -2382,7 +2382,9 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.saw_busy = false;
     }
     let busy = status.busy || state.pending;
-    let subtitle = if let Some(user) = &status.user {
+    let subtitle = if let (Some(user), Some(through)) = (&status.user, &status.through) {
+        tr!("{username}, through {device}", username = user.display_name, device = through.name)
+    } else if let Some(user) = &status.user {
         tr!("Signed in as {username}", username = user.display_name)
     } else if let (true, Some(user)) = (status.waiting, &status.known) {
         tr!("{username}, waiting for Orbiters", username = user.display_name)
@@ -2407,7 +2409,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             ui.add_space(6.0);
             // Sync 1130 S: "Getting your sign-in from <device>…" while another device gives its session.
             super::sharing::working(ui, &status.connecting_from().unwrap_or_else(|| cx.snap.account.connecting().to_string()));
-        } else if let Some(user) = &status.user {
+        } else if let Some(user) = status.own_user() {
             if let Some(picture) = &status.picture {
                 if state.picture.as_ref().is_none_or(|(id, revision, _)| id != &user.id || *revision != status.revision) {
                     let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
@@ -2441,6 +2443,8 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             }
         } else {
             state.picture = None;
+            // Batch 1239: VRChat through another of the member's computers, or how it could be; signing in here stays below.
+            vrchat_through(ui, status, busy, &mut command);
             ui.add_enabled_ui(!busy, |ui| {
                 if status.methods.is_empty() {
                     if let Some(qr) = &status.qr {
@@ -2592,6 +2596,36 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.code.clear();
         cx.ctl.vrchat_login(command);
         orbiters_ui::anim::wake(ui.ctx());
+    }
+}
+
+/// The computer VRChat is used through while nobody is signed in here, or could be.
+fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status, busy: bool, command: &mut Option<crate::controller::vrchat_login::Command>) {
+    use crate::controller::vrchat_login::{Command, ThroughOffer};
+    if let Some(through) = &status.through {
+        let hint = if through.live {
+            tr("This computer uses VRChat through that one. Your sign-in stays there. To sign in on this computer, use the form below.").to_string()
+        } else {
+            tr!("{device} can't be reached right now.", device = through.name)
+        };
+        widgets::field(ui, &tr!("Through {device}", device = through.name), Some(&hint), 0.0, |_| {});
+        widgets::separator(ui);
+        return;
+    }
+    match &status.through_offer {
+        Some(ThroughOffer::Use(device)) => {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(tr("This computer can use VRChat through that one. Your sign-in stays there.")), 300.0, |ui| {
+                if vrchat_pressed(Button::new(&tr!("Use VRChat through {device}", device = device)).icon(icons::DESKTOP).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).show(ui)) {
+                    *command = Some(Command::UseThrough);
+                }
+            });
+            widgets::separator(ui);
+        }
+        Some(ThroughOffer::Update(device)) => {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(&tr!("Update N4N0 on {device} to use VRChat through it.", device = device)), 0.0, |_| {});
+            widgets::separator(ui);
+        }
+        None => {}
     }
 }
 

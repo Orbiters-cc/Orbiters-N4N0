@@ -655,6 +655,9 @@ pub enum BehindWhy {
     Orbiters,
     /// VRChat did not answer the last read of the list: VRChat's words (or the network's), in the page's language.
     Vrchat(String),
+    /// Nobody is signed in to VRChat here, and the computer it is used through (its name) cannot be reached: what is known
+    /// stays, and goes on by itself. Said quietly.
+    Away(String),
     /// VRChat's live updates (its pipeline) dropped and are being connected again: the list is read in full meanwhile.
     Live,
 }
@@ -662,7 +665,7 @@ pub enum BehindWhy {
 impl Behind {
     /// Whether the page says it plainly (a reason and a way out), rather than quietly as a moment of connecting.
     pub fn loud(&self) -> bool {
-        !matches!(self.why, BehindWhy::Connecting)
+        !matches!(self.why, BehindWhy::Connecting | BehindWhy::Away(_))
     }
 }
 

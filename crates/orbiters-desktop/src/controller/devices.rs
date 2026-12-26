@@ -255,6 +255,9 @@ pub(super) struct Runtime {
     /// Legacy protocol tests drive each pairing step and start the network themselves.
     #[cfg(test)]
     pub(super) manual: bool,
+    /// Tests: VRChat may be used through another device (else only its own tests see that).
+    #[cfg(test)]
+    pub(super) through: bool,
     #[cfg(test)]
     start_network: bool,
     /// The gallery protocol tests assert the precise mailbox inventory with no VRChat client.

@@ -35,6 +35,7 @@ pub(super) fn words(behind: &Behind, now: i64) -> (String, String) {
         BehindWhy::Vrchat(error) => orbiters_i18n::tr!("{error} N4N0 keeps trying by itself.", error = error.trim()),
         BehindWhy::Live => tr("VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every 10 minutes until then.").to_string(),
         // Said quietly ([`note`]), never as a card.
+        BehindWhy::Away(device) => orbiters_i18n::tr!("{device} can't be reached right now.", device = device),
         BehindWhy::Connecting => tr("Connecting to VRChat…").to_string(),
     };
     (title, body)
@@ -48,6 +49,9 @@ pub(super) fn note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: Rect, y: 
     if !behind.loud() {
         // As the sign-in's line said it while connecting: a spinner and the account's name.
         let login = &cx.snap.vrchat_login;
+        if let BehindWhy::Away(_) = behind.why {
+            return Some(away(ui, inner, y, &behind, state.now()));
+        }
         let name = login.shown_user().map(|u| u.display_name.clone()).filter(|n| !n.trim().is_empty());
         let text = match name {
             _ if login.user.is_some() => tr("Reading your friends from VRChat…").to_string(),
@@ -82,6 +86,19 @@ pub(super) fn note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: Rect, y: 
         state.mine_listed.clear();
     }
     Some(y + h + 10.0)
+}
+
+/// The computer VRChat is used through cannot be reached: one quiet line, with the time of what is on show.
+fn away(ui: &mut Ui, inner: Rect, y: f32, behind: &Behind, now: i64) -> f32 {
+    let (title, body) = words(behind, now);
+    let p = ui.painter().clone();
+    let row = Rect::from_min_size(pos2(inner.left() + 2.0, y), vec2(inner.width() - 4.0, 52.0));
+    widgets::frame(&p, row, 12.0, theme::white(0.04));
+    widgets::icon(&p, pos2(row.left() + 18.0, row.center().y), icons::CLOCK, 15.0, theme::fg_3());
+    let w = row.width() - 44.0;
+    widgets::text_truncated(&p, pos2(row.left() + 34.0, row.top() + 17.0), Align2::LEFT_CENTER, &Txt::new(&body, 12.5).color(theme::fg_2()), w);
+    widgets::text_truncated(&p, pos2(row.left() + 34.0, row.top() + 35.0), Align2::LEFT_CENTER, &Txt::new(&title, 12.0).color(theme::fg_3()), w);
+    y + row.height() + 10.0
 }
 
 #[cfg(test)]

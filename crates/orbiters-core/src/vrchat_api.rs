@@ -1148,6 +1148,10 @@ trait Transport: Send + Sync {
     fn through(&self) -> bool {
         false
     }
+    /// The friends' list the other computer has ([`Client::home`]).
+    fn home(&self) -> Result<Vec<u8>> {
+        Err(Error::NotThrough)
+    }
     /// A large file at `url` written into `to` as it comes, with no cookie and no redirect (an own avatar's build).
     fn download(&self, _url: &str, _to: &mut dyn std::io::Write, _max: u64, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         Err(Error::Unavailable)
@@ -1309,8 +1313,7 @@ struct Limiter {
     /// This computer's own requests waiting for their turn, by family: the other computers' wait behind them.
     waiting: HashMap<&'static str, usize>,
     blocked: Option<Instant>,
-    /// Tests of long request sequences go without the one-second spacing.
-    #[cfg(any(test, feature = "test-support"))]
+    /// No one-second spacing: another computer paces the requests ([`Client::through`]); and tests of long sequences.
     unpaced: bool,
 }
 impl Limiter {
@@ -1321,7 +1324,6 @@ impl Limiter {
         self.waiting.get(family).is_some_and(|n| *n > 0)
     }
     fn used(&mut self, family: &'static str, now: Instant) {
-        #[cfg(any(test, feature = "test-support"))]
         if self.unpaced {
             return;
         }

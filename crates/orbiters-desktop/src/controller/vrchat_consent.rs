@@ -507,6 +507,13 @@ impl Machine {
         }
     }
 
+    /// Whether `device` may use VRChat through this computer: nothing of it was refused or taken back, and what was decided can
+    /// be read.
+    pub(crate) fn lets(&self, device: &str) -> bool {
+        let Some(kept) = self.kept() else { return false };
+        !self.no.iter().any(|(d, _)| d == device) && !self.pending() && !kept.entries.iter().any(|(key, e)| key.split('|').next() == Some(device) && matches!(e, Entry::Revoked { .. }))
+    }
+
     /// What `device`'s `request` for `user`'s session gets now. A new question is the transition to `asked` (written).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide(&mut self, device: &str, request: &str, user: &str, user_name: &str, code: &str, borrowed: bool, conflict: bool, now: Instant) -> Decision {

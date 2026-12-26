@@ -1,0 +1,534 @@
+//! VRChat through another of the member's computers (batch 1239): with nobody signed in here, everything VRChat is asked goes to
+//! one that is, over the sealed direct link (`orbiters_core::vrchat_api::through`: the list of what may, and both ends' words).
+//!
+//! 1. **Asking** ([`Share::look_through`]): which computer, from what each says of itself (`vrcstate`): of this member, signed in
+//!    to the account last used here (or the only one there is), reachable directly; the one holding the account's events first.
+//!    A hand-over of the sign-in itself is tried before; after "Sign out here only" nothing happens until the person says so.
+//!    What is held ([`Held`]) lives beside the sign-in's own client in its runtime, never in its place: `vrchat_login.through`
+//!    says so, and whatever needs a session of this computer's own goes by `own_user`.
+//! 2. **Answering** ([`Share::through_request`]): the desk, asked for the member's own devices only, and again as each answer
+//!    leaves; what is taken back or removed gets nothing.
+//! 3. **Events**: the events' holder sends them to such a computer too ([`Share::subscribe`]); it is asked by who it is and may
+//!    be served, as it has no sign-in to prove.
+
+use super::*;
+use crate::controller::vrchat_login::{Picture, Through, ThroughOffer};
+use crate::controller::vrchat_scope::Stamp;
+use orbiters_core::vrchat_api::through::carry::{frame, Carried, Carrier, Photo, Said, Why};
+use orbiters_core::vrchat_api::through::desk::Room;
+use orbiters_core::vrchat_api::through::{Outcome as Done, Rule};
+use orbiters_core::vrchat_api::{Client, ClientLock, Error, Gate, User};
+use orbiters_link::LinkError;
+
+/// A hand-over under way is waited for this long before VRChat is used through the other computer meanwhile.
+const HAND_OVER_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// Something that did not work is looked at again after this.
+const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// Tries in a row at that pace; then at the actor's own turns, and whenever the way to a computer changes.
+const TRIES: u32 = 6;
+/// What was granted at first; the sign-in's own turns extend it with its grant.
+const GRANTED: Duration = Duration::from_secs(5 * 60);
+/// Questions of the other computers answered at once at most.
+const AT_ONCE: usize = 12;
+
+/// VRChat through another computer: its client, and who is signed in there.
+pub(in crate::controller) struct Held {
+    pub(in crate::controller) shown: Through,
+    pub(in crate::controller) user: User,
+    pub(in crate::controller) picture: Option<Picture>,
+    pub(in crate::controller) client: Arc<ClientLock>,
+    pub(in crate::controller) gate: Arc<Gate>,
+}
+
+/// What the share knows of its own looks.
+#[derive(Default)]
+pub(super) struct Looks {
+    /// What the others say of themselves was read once: before that nothing is concluded from it.
+    pub(super) ready: bool,
+    running: bool,
+    again: bool,
+    /// Another look is on its way ([`Share::later`]).
+    due: bool,
+    misses: u32,
+    pub(super) holder: Option<DeviceId>,
+    /// Since when a hand-over is asked for.
+    asking: Option<Instant>,
+    /// The holder's last yes to this device's subscription, and the launcher's stand-in it was told to.
+    yes: Option<(Instant, usize)>,
+    direct: BTreeSet<DeviceId>,
+}
+
+/// The way to `device`: whichever link runs at the time.
+struct Over {
+    ctl: Weak<Controller>,
+    device: DeviceId,
+}
+
+impl Carrier for Over {
+    fn carry(&self, message: &[u8], within: Duration) -> Carried {
+        let Some(share) = self.ctl.upgrade().and_then(|c| c.devices_share()) else { return Carried::NotSent };
+        if share.on().is_none() || !share.roster.locked().contains_key(&self.device) || share.removed.locked().contains(&self.device) {
+            return Carried::NotSent;
+        }
+        share.carry(&self.device, message, within)
+    }
+
+    fn lend(&self, _png: &[u8]) -> Option<Photo> {
+        None
+    }
+
+    fn done_with(&self, _photo: &Photo) {}
+}
+
+/// The desk's side of one question: who asks, and what this computer has for them.
+struct AtDesk {
+    share: Weak<Share>,
+    device: DeviceId,
+}
+
+impl Room for AtDesk {
+    fn still(&self) -> bool {
+        self.share.upgrade().is_some_and(|s| s.serves(&self.device))
+    }
+
+    fn fetch(&self, _photo: &Photo) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn held_picture(&self, _url: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn home(&self, me: &str) -> Option<Vec<u8>> {
+        self.share.upgrade()?.ctl()?.launcher_home(me)
+    }
+
+    fn did(&self, rule: &'static Rule, outcome: &Done) {
+        let how = match outcome {
+            Done::Done { .. } => "done", // i18n: not shown (the log)
+            _ => "its outcome not known", // i18n: not shown (the log)
+        };
+        orbiters_core::log_info!("VRChat: {method} of the kind {family} for another of your devices: {how}", method = Word(rule.method), family = Word(rule.family), how = Word(how)); // i18n: not shown (the log)
+    }
+}
+
+impl Share {
+    /// Whether `device` may use this computer's VRChat: one of the member's, sharing on, nothing of it taken back.
+    pub(super) fn serves(&self, device: &DeviceId) -> bool {
+        self.on().is_some()
+            && !self.retired.load(Ordering::SeqCst)
+            && !self.fenced.load(Ordering::SeqCst)
+            && self.roster.locked().contains_key(device)
+            && !self.removed.locked().contains(device)
+            && !self.conflict(device)
+            && self.machine.locked().lets(&device.to_string())
+    }
+
+    /// One question of another computer, answered on a thread of its own: the link's few are never held by VRChat.
+    pub(super) async fn through_request(self: Arc<Self>, from: orbiters_link::DeviceId, body: Vec<u8>) -> Vec<u8> {
+        struct One(Arc<Share>);
+        impl Drop for One {
+            fn drop(&mut self) {
+                self.0.at_desk.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let busy = || frame(&Said::Not { why: Why::Busy }, &[]);
+        let before = self.at_desk.fetch_add(1, Ordering::SeqCst);
+        let one = One(self);
+        if before >= AT_ONCE {
+            return busy();
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let started = orbiters_core::threads::start("vrchat-desk", move || {
+            let reply = one.0.through_answer(&from, &body);
+            let _ = tx.send(reply);
+        });
+        if !started {
+            return busy();
+        }
+        rx.await.unwrap_or_else(|_| frame(&Said::Not { why: Why::Unavailable }, &[]))
+    }
+
+    fn through_answer(&self, from: &orbiters_link::DeviceId, body: &[u8]) -> Vec<u8> {
+        let off = |why: Why| frame(&Said::Not { why }, &[]);
+        let (Some(ctl), Some(device)) = (self.on(), self.known(from)) else { return off(Why::Off) };
+        let room: Arc<dyn Room> = Arc::new(AtDesk { share: self.weak_self.locked().clone(), device });
+        if !room.still() {
+            return off(Why::Off);
+        }
+        // One that itself goes through another computer serves nobody (the desk looks at that too).
+        let Some((client, _)) = ctl.vrchat_granted() else { return off(Why::SignedOut) };
+        self.desk.answer(&device.to_string(), body, &client, &room)
+    }
+
+    /// One message to `peer`, and whether it can have arrived.
+    fn carry(&self, peer: &DeviceId, message: &[u8], within: Duration) -> Carried {
+        let Some(to) = link_id(peer) else { return Carried::NotSent };
+        let Some(link) = self.link.locked().upgrade() else { return Carried::NotSent };
+        // Without a way there now it would wait for a new one: whoever asks hears at once, and the way back is noticed.
+        if !self.direct(peer) {
+            return Carried::NotSent;
+        }
+        let reply = link.try_block_on(|l| async move { tokio::time::timeout(within, l.call(to, wire::VRCHAT_THROUGH, message)).await });
+        drop(link);
+        match reply {
+            Ok(Ok(Ok(Reply::Ok(bytes)))) => Carried::Answer(bytes.to_vec()),
+            Ok(Ok(Ok(Reply::Ignored | Reply::Version(_)))) => Carried::Older,
+            // Turned away before anybody read it.
+            Ok(Ok(Ok(Reply::Busy | Reply::NotApproved))) => Carried::NotSent,
+            Ok(Ok(Err(LinkError::NotApproved | LinkError::Unreachable | LinkError::OutboundOnly | LinkError::BothOutboundOnly | LinkError::NotDirect | LinkError::TooLarge | LinkError::Start(_)))) => Carried::NotSent,
+            _ => Carried::Lost,
+        }
+    }
+
+    /// Looks at everything of this again, on a thread of its own; one at a time, and once more when asked meanwhile.
+    pub(in crate::controller) fn look_through(self: &Arc<Self>) {
+        {
+            let mut looks = self.looks.locked();
+            if !looks.ready {
+                return;
+            }
+            if std::mem::replace(&mut looks.running, true) {
+                looks.again = true;
+                return;
+            }
+        }
+        struct Ends(Arc<Share>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.looks.locked().running = false;
+            }
+        }
+        let ends = Ends(self.clone());
+        orbiters_core::threads::start("vrchat-through-look", move || loop {
+            ends.0.through_look();
+            // Asked again meanwhile, or done: said in one step, so that no question falls between.
+            let mut looks = ends.0.looks.locked();
+            if !std::mem::take(&mut looks.again) {
+                looks.running = false;
+                return;
+            }
+        });
+    }
+
+    /// A look a little later; one is enough.
+    fn later(self: &Arc<Self>, after: Duration) {
+        if std::mem::replace(&mut self.looks.locked().due, true) {
+            return;
+        }
+        let share = Arc::downgrade(self);
+        let started = orbiters_core::threads::start("vrchat-through-again", move || {
+            std::thread::sleep(after);
+            if let Some(share) = share.upgrade() {
+                share.looks.locked().due = false;
+                share.look_through();
+            }
+        });
+        if !started {
+            self.looks.locked().due = false;
+        }
+    }
+
+    /// Something did not work: again soon a few times, then with the actor's turns.
+    fn missed_one(self: &Arc<Self>) {
+        let misses = {
+            let mut looks = self.looks.locked();
+            looks.misses += 1;
+            looks.misses
+        };
+        if misses <= TRIES {
+            self.later(AGAIN);
+        }
+    }
+
+    /// The way to a computer opened or closed: looked at within the moment, not at the next turn. Called on the link's thread.
+    pub(super) fn paths_moved(self: &Arc<Self>, now: &LinkStatus) {
+        let direct: BTreeSet<DeviceId> = now.peers.iter().filter(|(_, p)| matches!(p, PeerPath::Direct { .. })).map(|(d, _)| sync_id(d)).collect();
+        {
+            let mut looks = self.looks.locked();
+            if looks.direct == direct {
+                return;
+            }
+            looks.direct = direct;
+            looks.misses = 0;
+        }
+        self.look_through();
+    }
+
+    /// The hand-over's question is on its way, or came to its end.
+    pub(super) fn asking_now(self: &Arc<Self>, asking: bool) {
+        self.looks.locked().asking = asking.then(Instant::now);
+        if !asking {
+            self.look_through();
+        }
+    }
+
+    /// The other computers signed in to VRChat by their own word, with the account each says: this member's, not being removed
+    /// here, told apart from every other.
+    fn signed_in_there(&self) -> Vec<(DeviceId, String)> {
+        let others = self.others.locked().clone();
+        let known: BTreeSet<DeviceId> = self.roster.locked().keys().copied().collect();
+        let removed = self.removed.locked().clone();
+        others.into_iter().filter(|(d, (on, _, _))| *on && known.contains(d) && !removed.contains(d)).filter_map(|(d, (_, user, _))| Some((d, user?))).filter(|(d, _)| !self.conflict(d)).collect()
+    }
+
+    fn through_look(self: &Arc<Self>) {
+        let Some(ctl) = self.ctl() else { return };
+        #[cfg(test)]
+        if !ctl.devices.locked().through {
+            return;
+        }
+        if self.on().is_none() {
+            // Another actor's by now: what is held is looked at by its share. Switched off: over.
+            if !switched(&ctl) {
+                ctl.vrchat_through_ends();
+            }
+            return;
+        }
+        let login = ctl.view().vrchat_login.clone();
+        if ctl.vrchat_signed_in_now().is_some() || login.own_user().is_some() {
+            self.looks.locked().misses = 0;
+            return;
+        }
+        let Some(stamp) = ctl.vrchat_now().filter(|_| login.allowed) else { return };
+        let holder = self.looks.locked().holder;
+        let mut there = self.signed_in_there();
+        there.sort_by_key(|(d, _)| (Some(*d) != holder, *d));
+        let held = ctl.vrchat_through_held();
+        if let Some((device, user, live)) = &held {
+            let id = device.parse::<DeviceId>().ok();
+            let same: Vec<DeviceId> = there.iter().filter(|(_, u)| u == user).map(|(d, _)| *d).collect();
+            let direct = id.is_some_and(|d| same.contains(&d) && self.direct(&d));
+            // It is gone, or cannot be reached while another one can: that one, as the same account.
+            let next = same.iter().copied().find(|d| Some(*d) != id && self.direct(d));
+            match (direct, next) {
+                (true, _) => {
+                    if !live {
+                        ctl.vrchat_through_says(device, true);
+                        ctl.rests.wake("launcher");
+                    }
+                    self.borrow_events(&ctl, user, id);
+                }
+                (false, Some(next)) => self.go_through(&ctl, &stamp, next, user),
+                // Signed out there, or no device of the member's any more: nothing of it stays.
+                (false, None) if id.is_none_or(|d| !same.contains(&d)) => {
+                    orbiters_core::log_info!("VRChat: no longer used through another of your devices: it is signed out there, or was removed"); // i18n: not shown (the log)
+                    ctl.vrchat_through_ends();
+                    self.set_role(&ctl, Role::Alone);
+                }
+                (false, None) => {
+                    if *live {
+                        orbiters_core::log_info!("VRChat: the device it is used through cannot be reached; what is known stays"); // i18n: not shown (the log)
+                        ctl.vrchat_through_says(device, false);
+                        self.set_role(&ctl, Role::Alone);
+                    }
+                }
+            }
+            return;
+        }
+        // The account last used here, and no other; with none, the only one there is.
+        let last = login.known.as_ref().map(|u| u.id.clone());
+        let users: BTreeSet<&String> = there.iter().map(|(_, u)| u).filter(|u| last.as_ref().is_none_or(|l| l == *u)).collect();
+        let user = match users.iter().next() {
+            Some(user) if users.len() == 1 => (*user).clone(),
+            _ => return ctl.vrchat_through_offers(&stamp, None),
+        };
+        let Some(device) = there.iter().find(|(d, u)| *u == user && self.direct(d)).map(|(d, _)| *d) else { return ctl.vrchat_through_offers(&stamp, None) };
+        if !ctl.vrchat_may_go_through(&stamp) {
+            return ctl.vrchat_through_offers(&stamp, Some(ThroughOffer::Use(self.name_of(&device))));
+        }
+        // A sign-in under way here, or a hand-over: that first.
+        let asking = self.looks.locked().asking;
+        if login.busy || login.restoring || login.waiting || !login.methods.is_empty() || asking.is_some_and(|t| t.elapsed() < HAND_OVER_FIRST) {
+            return self.later(HAND_OVER_FIRST);
+        }
+        self.go_through(&ctl, &stamp, device, &user);
+    }
+
+    /// From now on VRChat through `device`, once it answered who is signed in there.
+    fn go_through(self: &Arc<Self>, ctl: &Shared, stamp: &Stamp, device: DeviceId, user: &str) {
+        let gate = Arc::new(Gate::for_owner(GRANTED, Some(stamp.owner.member.clone())));
+        let who = User { id: user.to_string(), ..Default::default() };
+        let mut client = Client::through(gate.clone(), who, Arc::new(Over { ctl: self.ctl.clone(), device }));
+        let signed_in = client.current_user();
+        let there = match signed_in {
+            Ok(there) if there.id == user => there,
+            Err(Error::OlderThere) => return ctl.vrchat_through_offers(stamp, Some(ThroughOffer::Update(self.name_of(&device)))),
+            Ok(_) => return self.missed_one(),
+            Err(e) => {
+                orbiters_core::log_info!("VRChat: not used through another of your devices yet ({class})", class = Word(e.class())); // i18n: not shown (the log)
+                return self.missed_one();
+            }
+        };
+        let client = Arc::new(ClientLock::new(client));
+        let shown = Through { device: device.to_string(), name: self.name_of(&device), live: true };
+        let held = Held { shown, user: there.clone(), picture: ctl.vrchat_through_picture(user), client: client.clone(), gate };
+        if self.on().is_none() || !ctl.vrchat_through_starts(stamp, held) {
+            return;
+        }
+        self.looks.locked().misses = 0;
+        orbiters_core::log_info!("VRChat: used through another of your devices, which is signed in"); // i18n: not shown (the log)
+        ctl.rests.wake("launcher");
+        self.borrow_events(ctl, user, Some(device));
+        // After who it is, as with a sign-in here.
+        if !there.picture().is_empty() {
+            if let Some(picture) = client.detached("through_portrait", |_| Ok(()), |c| c.image(there.picture())).ok().and_then(crate::controller::vrchat_login::picture) {
+                ctl.vrchat_through_shows(&device.to_string(), picture);
+            }
+        }
+    }
+
+    /// The account's events, from the computer that holds them (it need not be the one VRChat is used through).
+    fn borrow_events(self: &Arc<Self>, ctl: &Shared, user: &str, through: Option<DeviceId>) {
+        let stop = self.follow_stop.locked().clone().filter(|(_, u)| u == user).map(|(s, _)| s);
+        let stand_in = stop.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize);
+        let (holder, yes) = {
+            let looks = self.looks.locked();
+            (looks.holder, looks.yes)
+        };
+        let current = match self.role.locked().clone() {
+            Role::Follow { host, user: u } if u == user => Some(host),
+            _ => None,
+        };
+        if current.is_some() && yes.is_some_and(|(at, told)| at.elapsed() < FOLLOW_LIFE / 3 && (told == stand_in || stand_in == 0)) {
+            return;
+        }
+        let mut hosts: Vec<DeviceId> = Vec::new();
+        for d in [current, holder, through].into_iter().flatten() {
+            if !hosts.contains(&d) && self.direct(&d) && self.roster.locked().contains_key(&d) {
+                hosts.push(d);
+            }
+        }
+        let body = json!({ "follow": user, "through": true }).to_string();
+        for host in hosts {
+            let said = match self.call(&host, wire::HOST_EVENTS, body.as_bytes(), Duration::from_secs(3)) {
+                Some(Reply::Ok(b)) => serde_json::from_slice::<Value>(&b).ok().filter(|v| v["ok"] == true),
+                _ => None,
+            };
+            let Some(said) = said else { continue };
+            // Signed in here meanwhile: this device's own business again.
+            if ctl.vrchat_through_held().is_none_or(|(_, u, _)| u != user) {
+                return;
+            }
+            *self.follow_until.locked() = Some(Instant::now() + FOLLOW_LIFE.saturating_sub(FOLLOW_MARGIN));
+            *self.delivery.locked() = said["delivery"].as_u64();
+            self.looks.locked().yes = Some((Instant::now(), stand_in));
+            self.set_role(ctl, Role::Follow { host, user: user.to_string() });
+            if let (Some(up), Some(stop)) = (said["up"].as_bool(), &stop) {
+                ctl.launcher_pipeline_says(stop, up);
+            }
+            return;
+        }
+        if current.is_some() && self.follow_until.locked().is_none_or(|t| Instant::now() >= t) {
+            self.set_role(ctl, Role::Alone);
+        }
+        self.missed_one();
+    }
+
+    /// Whether this device follows the events with no sign-in of its own.
+    pub(super) fn borrows(&self) -> bool {
+        self.ctl().and_then(|c| c.vrchat_through_held()).is_some_and(|(_, user, _)| matches!(&*self.role.locked(), Role::Follow { user: u, .. } if *u == user))
+    }
+}
+
+impl Controller {
+    /// The computer VRChat is used through, who is signed in there, and whether it can be reached.
+    pub(in crate::controller) fn vrchat_through_held(&self) -> Option<(String, String, bool)> {
+        self.vrchat_login.locked().through.as_ref().map(|h| (h.shown.device.clone(), h.user.id.clone(), h.shown.live))
+    }
+
+    fn vrchat_through_starts(&self, stamp: &Stamp, held: Held) -> bool {
+        let device = held.shown.device.clone();
+        let mut held = Some(held);
+        self.publish_login(stamp, |st, rt| {
+            rt.end_through();
+            rt.through = held.take();
+            st.restoring = false;
+        });
+        self.vrchat_through_held().is_some_and(|(d, _, _)| d == device)
+    }
+
+    fn vrchat_through_says(&self, device: &str, live: bool) {
+        let Some(stamp) = self.vrchat_now() else { return };
+        self.publish_login(&stamp, |_, rt| {
+            if let Some(held) = rt.through.as_mut().filter(|h| h.shown.device == device) {
+                held.shown.live = live;
+            }
+        });
+    }
+
+    fn vrchat_through_shows(&self, device: &str, picture: Picture) {
+        let Some(stamp) = self.vrchat_now() else { return };
+        self.publish_login(&stamp, |_, rt| {
+            if let Some(held) = rt.through.as_mut().filter(|h| h.shown.device == device) {
+                held.picture = Some(picture);
+            }
+        });
+    }
+
+    /// The picture already on show for that account: another computer it is used through does not take it away.
+    fn vrchat_through_picture(&self, user: &str) -> Option<Picture> {
+        self.vrchat_login.locked().through.as_ref().filter(|h| h.user.id == user).and_then(|h| h.picture.clone())
+    }
+
+    pub(in crate::controller) fn vrchat_through_ends(&self) {
+        self.vrchat_login.locked().end_through();
+        match self.vrchat_now() {
+            Some(stamp) => {
+                self.publish_login(&stamp, |st, _| st.through_offer = None);
+            }
+            None => self.forget_login(|st| {
+                if st.through.take().is_some() {
+                    st.user = None;
+                    st.picture = None;
+                }
+                st.through_offer = None;
+            }),
+        }
+        self.rests.wake("launcher");
+    }
+
+    fn vrchat_through_offers(&self, stamp: &Stamp, offer: Option<ThroughOffer>) {
+        if self.view().vrchat_login.through_offer != offer {
+            self.publish_login(stamp, |st, _| st.through_offer = offer);
+        }
+    }
+
+    /// Not signed out here on purpose, or the person chose this all the same.
+    fn vrchat_may_go_through(&self, stamp: &Stamp) -> bool {
+        !self.deliberately_signed_out() || self.through_chosen_file(&stamp.owner.member).is_some_and(|f| f.try_exists().unwrap_or(false))
+    }
+
+    /// The person's press of "Use VRChat through <computer>".
+    pub(in crate::controller) fn vrchat_choose_through(&self, stamp: &Stamp) -> bool {
+        let Some(file) = self.through_chosen_file(&stamp.owner.member) else { return false };
+        if let Err(e) = orbiters_core::write_atomic_private(&file, b"1") {
+            orbiters_core::log_warn!("VRChat: the choice to use it through another device could not be kept ({e})", e = e); // i18n: not shown (the log)
+            return false;
+        }
+        if let Some(share) = self.devices_share() {
+            share.look_through();
+        }
+        true
+    }
+
+    /// What is held stays only while this computer is one of the member's devices and they are used together; a link that is
+    /// being made again, or Orbiters out of reach, ends nothing (at the sign-in's own turns).
+    pub(in crate::controller) fn vrchat_through_follows_devices(&self) {
+        use crate::devices::State;
+        if self.vrchat_login.locked().through.is_none() {
+            return;
+        }
+        let view = self.view();
+        let kept = matches!(view.devices.state, State::Member | State::Connecting | State::Unavailable(_));
+        if !switched_ctl(self) || !kept {
+            return self.vrchat_through_ends();
+        }
+        // No share: no way there now.
+        if self.devices_share().is_none() {
+            if let Some((device, _, true)) = self.vrchat_through_held() {
+                self.vrchat_through_says(&device, false);
+            }
+        }
+    }
+}

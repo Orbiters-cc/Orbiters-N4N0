@@ -1956,3 +1956,191 @@ fn signing_out_with_sync_off_still_blocks_automatic_restore() {
     b.ctl.update(|s| s.settings.devices.sync = true);
     never(&mut a, &mut b, Duration::from_secs(8), "signed back in after sign-out", |_, b| user_of(b).is_some());
 }
+
+// ---- VRChat through another of the member's computers (batch 1239) ----------------------------------------------------------
+
+const NOVA: &str = "usr_00000000-0000-4000-8000-0000000000cc";
+
+/// [`vrchat`], with one friend in the account's list, whose page can be read.
+fn vrchat_with_a_friend(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
+    let account = vrchat(who);
+    Arc::new(move |s: &Sent| {
+        let nova = json!({ "id": NOVA, "displayName": "Nova", "location": "offline", "status": "active" });
+        let path = s.url.split("/api/1").nth(1).unwrap_or_default();
+        match path.split('?').next().unwrap_or_default() {
+            "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([nova]) } else { json!([]) }),
+            "/favorite/groups" | "/favorites" | "/auth/user/notifications" | "/notifications" => Routed::Answer(200, json!([])),
+            p if p.ends_with(NOVA) => Routed::Answer(200, nova),
+            _ => account(s),
+        }
+    })
+}
+
+type Sents = Arc<Mutex<Vec<Sent>>>;
+
+/// a signed in with its list read, b with nobody signed in and its last account `last`: b may use VRChat through a.
+fn borrowing(srv: &MemServer, last: &str) -> (Dev, Dev, Arc<Mutex<Option<&'static str>>>, Sents, Sents) {
+    let (a, b) = linked(srv);
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let a_sent = a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_with_a_friend(who.clone()));
+    a.ctl.launcher_tick();
+    assert!(a.ctl.view().launcher.friend(NOVA).is_some(), "a's own list");
+    let b_sent = signed_out(&b, last, &who);
+    (a, b, who, a_sent, b_sent)
+}
+
+fn through(d: &Dev) -> Option<bool> {
+    d.ctl.view().vrchat_login.through.as_ref().map(|t| t.live)
+}
+
+fn nova_of(d: &Dev) -> Option<orbiters_core::launcher::Presence> {
+    d.ctl.view().launcher.friend(NOVA).map(|f| f.presence)
+}
+
+fn nova_is(online: bool) -> String {
+    let (kind, content) = match online {
+        true => ("friend-online", json!({"userId": NOVA, "location": "private", "platform": "standalonewindows", "user": {"id": NOVA, "displayName": "Nova", "status": "active"}})),
+        false => ("friend-offline", json!({"userId": NOVA})),
+    };
+    json!({"type": kind, "content": content.to_string()}).to_string()
+}
+
+#[test]
+fn a_computer_with_no_sign_in_reads_and_follows_through_the_one_that_has_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b, _, a_sent, b_sent) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let login = b.ctl.view().vrchat_login.clone();
+    assert_eq!(login.user.as_ref().map(|u| u.id.as_str()), Some(VRCHAT), "every page has its account");
+    assert!(login.own_user().is_none() && !login.shared && login.session == 0, "and nobody is signed in here");
+    assert!(b.ctl.vrchat_signed_in_now().is_none());
+    // The list, as a has it: not one request to VRChat for it, from either.
+    let before = a_sent.lock().unwrap().len();
+    b.ctl.launcher_tick();
+    assert!(nova_of(&b).is_some(), "b shows the account's friends");
+    assert_eq!(a_sent.lock().unwrap().len(), before, "{:?}", a_sent.lock().unwrap()[before..].iter().map(|s| s.url.clone()).collect::<Vec<_>>());
+    // Its events, once b's list is there.
+    until(&mut a, &mut b, "a holds the events and b follows them", |a, b| matches!((role_of(a), role_of(b)), (Some(Role::Host { .. }), Some(Role::Follow { .. }))));
+    b.ctl.launcher_tick();
+    a.ctl.vrchat_forward(VRCHAT, &nova_is(true));
+    until(&mut a, &mut b, "the friend online on b too", |_, b| nova_of(b) == Some(orbiters_core::launcher::Presence::InGame));
+    // A person's page opened on both: read once.
+    let read = |d: &Dev| d.ctl.vrchat_session().unwrap().client.detached("test", |_| Ok(()), |c| c.user(NOVA)).map(|u| u.display_name);
+    assert_eq!(read(&b).as_deref(), Ok("Nova"));
+    assert_eq!(read(&b).as_deref(), Ok("Nova"));
+    let pages = a_sent.lock().unwrap().iter().filter(|s| s.url.ends_with(NOVA)).count();
+    assert_eq!(pages, 1);
+    // Nothing of a flow or a background pass changes anything through it.
+    let boop = b.ctl.vrchat_session().unwrap().client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None));
+    assert_eq!(boop.err(), Some(orbiters_core::vrchat_api::Error::NotThrough));
+    assert!(a_sent.lock().unwrap().iter().all(|s| s.method == "GET"));
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+}
+
+#[test]
+fn a_computer_that_goes_away_leaves_what_is_known_and_comes_back_by_itself() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    until(&mut a, &mut b, "b follows a's events", |_, b| matches!(role_of(b), Some(Role::Follow { .. })));
+    a.ctl.update(|s| s.settings.devices.sync = false);
+    a.pump();
+    until(&mut a, &mut b, "b says a is away", |_, b| through(b) == Some(false));
+    b.ctl.launcher_tick();
+    let view = b.ctl.view();
+    assert!(nova_of(&b).is_some(), "what is known stays");
+    assert!(matches!(view.launcher.behind.as_ref().map(|b| &b.why), Some(orbiters_core::launcher::BehindWhy::Away(_))), "{:?}", view.launcher.behind);
+    assert!(view.launcher.notice.is_none(), "no error in the way");
+    assert!(!matches!(role_of(&b), Some(Role::Follow { .. })));
+    // What happened meanwhile is there once a is back, with nothing pressed.
+    a.ctl.launcher_message(&nova_is(true));
+    switches_on(&a);
+    until(&mut a, &mut b, "b goes on through a", |_, b| through(b) == Some(true));
+    let start = Instant::now();
+    while nova_of(&b) != Some(orbiters_core::launcher::Presence::InGame) {
+        assert!(start.elapsed() < Duration::from_secs(20), "what b missed never came");
+        a.pump();
+        b.pump();
+        b.ctl.launcher_tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    b.ctl.launcher_tick();
+    assert!(b.ctl.view().launcher.behind.is_none(), "{:?}", b.ctl.view().launcher.behind);
+}
+
+#[test]
+fn a_sign_in_that_ends_or_a_device_removed_ends_what_went_through_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b, _, a_sent, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    b.ctl.launcher_tick();
+    let client = b.ctl.vrchat_session().unwrap().client;
+    // Removed on a: nothing is answered from that press on, whatever b still believes.
+    let b_id = b.actor.engine.id().to_string();
+    a.press(Action::Remove(b_id));
+    a.pump();
+    let asked = a_sent.lock().unwrap().len();
+    assert!(client.detached("test", |_| Ok(()), |c| c.user(NOVA)).is_err());
+    assert_eq!(a_sent.lock().unwrap().len(), asked);
+    until(&mut a, &mut b, "nothing of it is left on b", |_, b| {
+        b.ctl.vrchat_through_follows_devices();
+        through(b).is_none() && user_of(b).is_none()
+    });
+    assert!(nova_of(&b).is_none(), "nor on its pages");
+}
+
+#[test]
+fn signed_out_there_or_another_account_nothing_goes_through() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+    until(&mut a, &mut b, "a signed out: nothing to go through", |_, b| through(b).is_none() && user_of(b).is_none());
+    // Another account than the one last used here is not taken for it.
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, "usr_someone_else");
+    never(&mut a, &mut b, Duration::from_secs(3), "another account shown", |_, b| user_of(b).is_some());
+}
+
+#[test]
+fn after_a_sign_out_here_only_a_press_goes_through_and_a_sign_in_here_ends_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let dir = crate::pages::test_root().join("through-chosen");
+    std::fs::create_dir_all(&dir).unwrap();
+    b.ctl.vrchat_login.lock().unwrap().cache_path = Some(dir.join("account.json"));
+    b.ctl.update(|s| s.devices.offered = Some(true));
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_in(&b, &who);
+    b.pump();
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+    until(&mut a, &mut b, "offered, nothing by itself", |_, b| b.ctl.view().vrchat_login.through_offer.is_some());
+    never(&mut a, &mut b, Duration::from_secs(3), "through a with nothing pressed", |_, b| through(b).is_some());
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::UseThrough);
+    until(&mut a, &mut b, "through a once pressed", |_, b| through(b) == Some(true));
+    assert!(b.ctl.view().vrchat_login.through_offer.is_none());
+    // Signed in here: this computer's own from then on, and never both.
+    signed_in(&b, &who);
+    until(&mut a, &mut b, "its own sign-in", |_, b| b.ctl.view().vrchat_login.own_user().is_some());
+    assert!(through(&b).is_none() && b.ctl.vrchat_through_held().is_none());
+    assert!(!b.ctl.vrchat_session().unwrap().client.lock().unwrap().goes_through());
+}
+
+#[test]
+fn a_session_vrchat_ended_goes_through_the_other_computer_at_once() {
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    // b has its own session, and VRChat ends it.
+    let ended = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&b, &ended);
+    b.pump();
+    assert!(through(&b).is_none());
+    *ended.lock().unwrap() = None;
+    assert!(b.ctl.vrchat_session().unwrap().client.locked().current_user().is_err());
+    b.ctl.test_settle();
+    until(&mut a, &mut b, "through a, with nothing pressed", |_, b| through(b) == Some(true));
+}

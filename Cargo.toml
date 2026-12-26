@@ -51,7 +51,8 @@ dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
 rosc = "0.11"
-mdns-sd = "0.21"
+# Not below 0.22: earlier ones can change their own name without end (crates/orbiters-link/LINK.md, "Finding peers").
+mdns-sd = "0.23.1"
 flate2 = "1"
 egui = "0.37"
 egui-wgpu = "0.37"

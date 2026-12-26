@@ -8,12 +8,11 @@
 //! the tag of each approved device for yesterday, today and tomorrow and know it at once. A match only adds an address
 //! to try: the connection is then authenticated by the device key and admitted by [`crate::admission`] as any other.
 
+use crate::mdns::{Mdns, Stop};
 use crate::{now_ms, Inner};
 use iroh::{EndpointAddr, TransportAddr};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::Weak;
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "_orbiters-link._udp.local.";
@@ -21,8 +20,7 @@ const SERVICE: &str = "_orbiters-link._udp.local.";
 pub(crate) struct Lan {
     key: Zeroizing<[u8; 32]>,
     announce: bool,
-    daemon: mdns_sd::ServiceDaemon,
-    stop: Arc<AtomicBool>,
+    _stop: Stop,
 }
 
 fn day() -> u32 {
@@ -60,69 +58,43 @@ impl Lan {
         let port = i.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4() && !a.ip().is_loopback()).map(|a| a.port())?;
         let me = *i.endpoint.id().as_bytes();
         drop(i);
-        let daemon = mdns_sd::ServiceDaemon::new().ok()?;
         let mut announced = day();
-        let mut fullname = announcement(&key, &me, announced, port).filter(|_| announce).and_then(|a| {
-            let name = a.get_fullname().to_string();
-            daemon.register(a).ok().map(|()| name)
-        });
-        let events = daemon.browse(SERVICE).ok()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let (thread_daemon, thread_stop, thread_key) = (daemon.clone(), stop.clone(), Zeroizing::new(key));
+        let (mut mdns, stop) = Mdns::start(SERVICE, announcement(&key, &me, announced, port).filter(|_| announce))?;
+        let thread_key = Zeroizing::new(key);
         std::thread::Builder::new()
             .name("link-lan".into())
             .spawn(move || {
-                // Wakes for announcements, and every ten minutes to change the day's tag: never a busy loop.
-                while !thread_stop.load(Ordering::Relaxed) {
-                    let event = events.recv_timeout(Duration::from_secs(600));
-                    if thread_stop.load(Ordering::Relaxed) {
-                        break;
-                    }
+                // Wakes for announcements, and once a minute: never a busy loop.
+                while let Some(event) = mdns.next() {
                     if announce && day() != announced {
                         announced = day();
-                        if let Some(old) = fullname.take() {
-                            let _ = thread_daemon.unregister(&old);
+                        if let Some(a) = announcement(&thread_key, &me, announced, port) {
+                            mdns.announce(a);
                         }
-                        fullname = announcement(&thread_key, &me, announced, port).and_then(|a| {
-                            let name = a.get_fullname().to_string();
-                            thread_daemon.register(a).ok().map(|()| name)
-                        });
                     }
-                    match event {
-                        Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
-                            let Some(t) = info.get_property_val_str("t").map(str::to_owned) else { continue };
-                            let Some(inner) = inner.upgrade() else { break };
-                            let today = day();
-                            let found = inner.peers.approved().into_iter().find(|p| {
-                                p.as_bytes() != &me && [today.wrapping_sub(1), today, today + 1].iter().any(|d| tag(&thread_key, p.as_bytes(), *d) == t)
-                            });
-                            if let Some(peer) = found {
-                                inner.on_lan.lock().unwrap_or_else(|e| e.into_inner()).insert(peer, std::time::Instant::now());
-                                let port = info.get_port();
-                                let addrs: Vec<TransportAddr> = info
-                                    .get_addresses_v4()
-                                    .into_iter()
-                                    .map(|ip| TransportAddr::Ip(SocketAddr::new(IpAddr::V4(ip), port)))
-                                    .collect();
-                                if !addrs.is_empty() {
-                                    inner.lookup.add_endpoint_info(EndpointAddr::from_parts(peer, addrs));
-                                }
-                            }
+                    let Some(mdns_sd::ServiceEvent::ServiceResolved(info)) = event else { continue };
+                    let Some(t) = info.get_property_val_str("t").map(str::to_owned) else { continue };
+                    let Some(inner) = inner.upgrade() else { break };
+                    let today = day();
+                    let found = inner.peers.approved().into_iter().find(|p| {
+                        p.as_bytes() != &me && [today.wrapping_sub(1), today, today + 1].iter().any(|d| tag(&thread_key, p.as_bytes(), *d) == t)
+                    });
+                    if let Some(peer) = found {
+                        inner.on_lan.lock().unwrap_or_else(|e| e.into_inner()).insert(peer, std::time::Instant::now());
+                        let port = info.get_port();
+                        let addrs: Vec<TransportAddr> = info
+                            .get_addresses_v4()
+                            .into_iter()
+                            .map(|ip| TransportAddr::Ip(SocketAddr::new(IpAddr::V4(ip), port)))
+                            .collect();
+                        if !addrs.is_empty() {
+                            inner.lookup.add_endpoint_info(EndpointAddr::from_parts(peer, addrs));
                         }
-                        Ok(_) | Err(mdns_sd::RecvTimeoutError::Timeout) => {}
-                        Err(_) => break, // the daemon stopped
                     }
                 }
             })
             .ok()?;
-        Some(Lan { key: Zeroizing::new(key), announce, daemon, stop })
-    }
-}
-
-impl Drop for Lan {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.daemon.shutdown();
+        Some(Lan { key: Zeroizing::new(key), announce, _stop: stop })
     }
 }
 

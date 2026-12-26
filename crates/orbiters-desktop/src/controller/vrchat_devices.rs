@@ -1931,7 +1931,11 @@ impl Share {
             return;
         }
         let since = if same { held.and_then(|(r, _)| r?.body["since"].as_u64()).unwrap_or(t) } else { t };
-        let body = json!({ "in": signed_in, "user": user, "since": since, "version": version, "vrchat": vrchat_here, "through": through, "r": Engine::op_id() });
+        let mut body = json!({ "in": signed_in, "user": user, "since": since, "version": version, "vrchat": vrchat_here, "r": Engine::op_id() });
+        // Never "false": what does not say it is not known ([`Self::read_states`]).
+        if through {
+            body["through"] = json!(true);
+        }
         if engine.write(&Engine::op_id(), STATE_KIND, &me, body, false, STATE_TTL_MS, now).is_ok() {
             *self.wrote_state.locked() = Some(t);
         }

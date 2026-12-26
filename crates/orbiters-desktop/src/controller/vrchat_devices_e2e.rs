@@ -2897,6 +2897,12 @@ fn an_older_n4n0_there_is_said_until_it_is_updated() {
     runs(&mut a, false);
     until(&mut a, &mut b, "a is gone", |_, b| b.status().devices.iter().all(|d| d.link != Some(crate::device_link_view::LinkLine::Lan)));
     never(&mut a, &mut b, Duration::from_secs(4), "something else said", |_, b| !older(b));
+    // With nothing remembered, its record alone, which does not say that it can, is no proof that it cannot.
+    let record = |b: &Dev| b.actor.engine.st.slots.iter().filter(|(k, _)| k.starts_with("vrcstate/")).filter_map(|(_, s)| s.record.clone()).find(|r| r.source != b.actor.engine.id().to_string()).unwrap().body;
+    assert_eq!((record(&b)["in"].as_bool(), record(&b).get("through")), (Some(true), None));
+    runs(&mut b, false);
+    runs(&mut b, true);
+    until(&mut a, &mut b, "not known: no direct way", |_, b| matches!(offer_of(b), Some(ThroughOffer::NoWay(_))));
     a.ctl.devices.locked().before_through = false;
     runs(&mut a, true);
     until(&mut a, &mut b, "by itself through a", |_, b| through(b) == Some(true));

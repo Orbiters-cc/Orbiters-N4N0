@@ -4,6 +4,7 @@
 
 use super::*;
 use orbiters_core::launcher::{Decoration, LeaveStep, Leaving, PersonGroup, PersonGroups, Worn};
+use orbiters_core::vrchat_api::through::carry;
 use orbiters_core::vrchat_api::{GroupFailure, GroupRefusal, NotLeft};
 use orbiters_core::vrchat_store::{kind, Change, ONLY};
 
@@ -34,6 +35,8 @@ pub(super) struct Kept {
 struct Leave {
     group: String,
     by: By,
+    /// On a press: the worker that sends it is another thread ([`carry::pressed_if`]).
+    pressed: bool,
 }
 
 impl Controller {
@@ -160,8 +163,8 @@ impl Controller {
             Ok(session) => session.by,
             Err(why) => return Some(why),
         };
-        if self.view().vrchat_login.through.is_some() {
-            return Some(Notice::Error(tr("This can only be done on the computer that is signed in to VRChat.").into()));
+        if let Some(why) = self.view().vrchat_login.through.as_ref().and_then(|t| t.why_not()) {
+            return Some(Notice::Error(why.into()));
         }
         let first = {
             let mut rt = self.launcher.locked();
@@ -173,7 +176,7 @@ impl Controller {
             if under_way {
                 return None;
             }
-            rt.person.leaves.push_back(Leave { group: group.to_string(), by: by.clone() });
+            rt.person.leaves.push_back(Leave { group: group.to_string(), by: by.clone(), pressed: carry::is_pressed() });
             self.launcher_leaving(&by, group, LeaveStep::Waiting);
             !std::mem::replace(&mut rt.person.leaving, true)
         };
@@ -227,7 +230,7 @@ impl Controller {
         }
     }
 
-    fn launcher_leave_one(&self, Leave { group, by }: &Leave) -> LeaveStep {
+    fn launcher_leave_one(&self, Leave { group, by, pressed }: &Leave) -> LeaveStep {
         for waited in 0..=WAITS {
             // Still that account's session (it may have changed while this one waited), and still running.
             let client = match self.launcher_sender(Some(&by.user)) {
@@ -238,7 +241,8 @@ impl Controller {
             let left = client.detached(
                 "launcher_leave_group",
                 |c| if c.signed_in_user_id() == Some(by.user.as_str()) { Ok(()) } else { Err(Error::Unauthorized) },
-                |c| Ok(c.leave_group(group)),
+                // (Where the account stands is read before it: anew, also through another computer.)
+                |c| Ok(carry::pressed_if(*pressed, || carry::afresh(|| c.leave_group(group)))),
             );
             let why = match left {
                 Ok(Ok(())) => {
@@ -251,7 +255,8 @@ impl Controller {
             };
             let wait = match &why {
                 NotLeft::Api(GroupFailure::RateLimited(seconds), _) => Some(*seconds),
-                NotLeft::Api(GroupFailure::Unknown, _) => Some(AFTER_LOST),
+                // Through another computer it is asked for once: that one looked for the answer already.
+                NotLeft::Api(GroupFailure::Unknown, _) if !client.locked_as("launcher_leave_group").goes_through() => Some(AFTER_LOST),
                 _ => None,
             };
             if let Some(seconds) = wait.filter(|_| waited < WAITS) {

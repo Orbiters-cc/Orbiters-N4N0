@@ -191,7 +191,7 @@ impl super::Controller {
             .name("notice-switch".into())
             .spawn(move || {
                 log_info!("world notice: switching to {avatar} (the person's press)", avatar = avatar); // i18n: not shown (a log's line)
-                let worn = ctl.avatar_gun_wear(&avatar, || true);
+                let worn = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.avatar_gun_wear(&avatar, || true));
                 let signed_in = ctl.vrchat_source().direct_available();
                 ctl.update_if(|s| {
                     let Some(n) = s.explorer.notice.as_mut().filter(|n| n.id == id) else { return false };

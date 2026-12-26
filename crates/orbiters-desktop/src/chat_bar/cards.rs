@@ -134,7 +134,7 @@ fn request_invite(id: &str, snap: &Snapshot, requested: &std::collections::HashS
     let blocked = if account(snap).is_none() {
         Some(tr("Sign in to VRChat in Settings to ask for invites from here."))
     } else if snap.launcher.elsewhere {
-        Some(tr("This can only be done on the computer that is signed in to VRChat."))
+        Some(snap.launcher.elsewhere_why())
     } else if requested.contains(id) || friend.request_ready_at.is_some_and(|at| at > now) {
         Some(tr("You asked them for an invite a moment ago."))
     } else {
@@ -239,7 +239,7 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
         Cited::Avatar { id, .. } => vec![
             // Wearing it needs a VRChat session: without one, its page on VRChat's website.
             match account(snap) {
-                Some(_) => Act { label: tr("Wear"), glyph: icons::PERSON, does: Does::Wear(id.clone()), blocked: snap.launcher.elsewhere.then(|| tr("This can only be done on the computer that is signed in to VRChat.")) },
+                Some(_) => Act { label: tr("Wear"), glyph: icons::PERSON, does: Does::Wear(id.clone()), blocked: snap.launcher.elsewhere.then(|| snap.launcher.elsewhere_why()) },
                 None => Act { label: tr("On VRChat's website"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Browse(format!("https://vrchat.com/home/avatar/{id}")), blocked: None },
             },
             copy(tr("Copy avatar ID"), id.clone()),

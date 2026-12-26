@@ -307,6 +307,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ("launcher-b1217-together-met", None, 0.0),
         ("launcher-b1217-together-loading", None, 0.0),
         ("launcher-b1217-together-failed", None, 0.0),
+        // Batch 1239: VRChat used through another of the person's computers: its line on Home, and an invite asked for through it.
+        ("launcher-through", None, 0.0),
+        ("launcher-through-asked", None, 0.0),
+        // That computer did not say yet whether it does what is pressed here.
+        ("launcher-through-checking", None, 0.0),
         ("launcher-b1217-asked-rows", None, 0.0),
     ] {
         let mut snapshot = with_alerts(&base, name);
@@ -317,6 +322,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.social.account = Some(me);
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000002".into(), NOW - 12 * 60);
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000005".into(), NOW - 48 * 60);
+        if name.starts_with("launcher-through") {
+            snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts: crate::controller::vrchat_login::Acts::Does });
+        }
+        if name == "launcher-through-checking" {
+            snapshot.vrchat_login.through.as_mut().unwrap().acts = crate::controller::vrchat_login::Acts::Unknown;
+        }
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }
     // REQUEST17: the list's pictures are VRChat addresses (made up) kept on this computer from an earlier run: read from
@@ -950,6 +961,9 @@ fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snaps
 pub(super) fn data(name: &str) -> LauncherState {
     let mut s = sample();
     more_people(&mut s);
+    if name == "launcher-through-checking" {
+        s.only_shows(true);
+    }
     // REQUEST20 2: the invite's world is the sketch's "Chill House"; signed out of VRChat, Play alone and no list's places.
     if WHERE.contains(&name) || PREVIOUS.contains(&name) || STARS.contains(&name) {
         if let Some(place) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).and_then(|i| i.place.as_mut()) {
@@ -1512,7 +1526,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             state.open_met_profile(ctx, "usr_00000000-0000-4000-8000-000000000919", "River", Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
             state.stand_in_shared(shared_visits());
         }
-        "launcher-b1217-together" | "launcher-b1217-together-scrolled" | "launcher-b1217-together-empty" if f == 30 => {
+        "launcher-through-asked" | "launcher-b1217-together" | "launcher-b1217-together-scrolled" | "launcher-b1217-together-empty" if f == 30 => {
             let pixel = "usr_00000000-0000-4000-8000-000000000002";
             let who = if name == "launcher-b1217-together-empty" { "usr_00000000-0000-4000-8000-000000000003" } else { pixel };
             state.open_profile(ctx, who, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));

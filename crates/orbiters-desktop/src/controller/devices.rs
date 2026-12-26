@@ -579,6 +579,8 @@ pub(super) struct Actor {
     link_deaths_all: u32,
     /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
     share: Option<Arc<super::vrchat_devices::Share>>,
+    /// What was done at VRChat for the other devices: read with or without a share, whatever this one's standing.
+    deeds: Arc<Mutex<super::vrchat_devices::deeds::Deeds>>,
     /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
     /// fresh, S01).
     synced_at: Option<std::time::Instant>,
@@ -624,7 +626,8 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone(), seen.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
+        let deeds = super::vrchat_devices::deeds::Deeds::of(super::vrchat_devices::deeds::file_of(&account));
+        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, link_deaths: Vec::new(), link_deaths_all: 0, share: None, deeds, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -777,7 +780,7 @@ impl Actor {
                     let _ = tx.locked().send(Msg::Sync);
                 });
                 let genesis = self.engine.st.chain.as_ref().map(|c| c.genesis);
-                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.key().to_bytes(), self.engine.ctx.clone(), genesis, wake)
+                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.key().to_bytes(), self.engine.ctx.clone(), genesis, wake, self.deeds.clone())
             };
             let tx = Mutex::new(tx);
             let wake: crate::device_link::Wake = Arc::new(move |m| {
@@ -790,7 +793,7 @@ impl Actor {
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
                 self.engine.on_roster(direct.narrower());
-                share.attach(direct.background(), direct.watch(), direct.relays_off());
+                share.attach(direct.background(), direct.watch(), direct.relays_off(), direct.lent());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();
                 if let Some(h) = rt.actor.as_mut().filter(|h| h.generation == self.generation) {
@@ -958,7 +961,7 @@ impl Actor {
         };
         if let Some(f) = said {
             if self.current() {
-                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+                self.ctl.devices_says(self.epoch, NoticeKind::Error, fail_text(&f));
             }
         }
     }
@@ -1155,7 +1158,8 @@ impl Actor {
                 let name = self.names().get(&id.to_string()).map(|n| n.0.clone())
                     .or_else(|| self.engine.st.pairings.iter().find(|p| p.new_device == *id).map(|p| p.name.clone()))
                     .unwrap_or_else(|| id.to_string()[..6].to_string());
-                self.ctl.notify(NoticeKind::Info, fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]));
+                let text = fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]);
+                self.ctl.devices_says(self.epoch, NoticeKind::Info, text);
             }
         }
         self.tell(was);
@@ -1480,6 +1484,9 @@ impl Actor {
         self.code_for = code_for;
         match &action {
             Action::Forget => self.forget(),
+            Action::Leave if result.is_ok() => {
+                self.deeds.locked().end();
+            }
             Action::Rename(_) | Action::Retry => {
                 self.engine.resync();
                 self.capable = None;
@@ -1495,7 +1502,7 @@ impl Actor {
             }
             orbiters_core::log_warn!("devices: {action}: {f}", action = orbiters_core::app_log::Word(label(&action)), f = Cause::of(&f)); // i18n: not shown (the log)
             if self.current() {
-                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+                self.ctl.devices_says(self.epoch, NoticeKind::Error, fail_text(&f));
             }
         }
         self.turn();
@@ -1507,7 +1514,7 @@ impl Actor {
         let refused = |actor: &Self, what: String| {
             orbiters_core::log_warn!("devices: {what}; nothing was reset", what = what); // i18n: not shown (the log)
             if actor.current() {
-                actor.ctl.notify(NoticeKind::Error, fail_text(&Fail::Stopped));
+                actor.ctl.devices_says(actor.epoch, NoticeKind::Error, fail_text(&Fail::Stopped));
             }
         };
         // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
@@ -1551,12 +1558,13 @@ impl Actor {
         if !self.current() {
             return;
         }
-        let mut said: Vec<(String, NoticeKind, String, String)> = Vec::new();
+        // Each with what the system says of it, which names nothing ([`Controller::devices_tells_system`]).
+        let mut said: Vec<(String, String, &'static str, &'static str)> = Vec::new();
         if let Some(p) = &self.engine.st.pending_reset {
             let own = self.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&self.engine.ctx) == p.genesis);
             if !own {
                 let text = fill(&tr("{name} asked to reset your devices. If that was not you, press This was not me in Settings, My devices, and change your Orbiters password."), &[("name", &if p.name.is_empty() { p.by.to_string()[..6].to_string() } else { p.name.clone() })]);
-                said.push((format!("reset:{}", b64(&p.genesis)), NoticeKind::Warning, tr("Someone asked to reset your devices").to_string(), text));
+                said.push((format!("reset:{}", b64(&p.genesis)), text, tr("Someone asked to reset your devices"), tr("If that was not you, open N4N0 and press This was not me in Settings, My devices.")));
             }
         }
         let now = self.engine.st.status;
@@ -1568,10 +1576,10 @@ impl Actor {
                 _ => None,
             };
             if let Some(text) = text {
-                said.push((format!("state:{now:?}:{}", self.now()), NoticeKind::Warning, tr("My devices").to_string(), text.to_string()));
+                said.push((format!("state:{now:?}:{}", self.now()), text.to_string(), tr("My devices"), text));
             }
         }
-        for (key, kind, title, text) in said {
+        for (key, text, title, plain) in said {
             {
                 let mut rt = self.ctl.devices.locked();
                 if rt.told.contains(&key) {
@@ -1579,10 +1587,8 @@ impl Actor {
                 }
                 rt.told.push(key);
             }
-            let shown = crate::system_notice::told("devices", &title, &text);
-            if !shown || kind == NoticeKind::Warning {
-                self.ctl.notify(kind, text);
-            }
+            self.ctl.devices_says(self.epoch, NoticeKind::Warning, text);
+            self.ctl.devices_tells_system(self.epoch, "devices", title, plain);
         }
     }
 
@@ -1596,7 +1602,12 @@ impl Actor {
         }
         let mut status = self.status();
         let views = self.direct.as_ref().map(|l| l.reconstruction.clone());
+        let (ctl, fence, epoch) = (self.ctl.clone(), self.fence.clone(), self.epoch);
         self.ctl.update_if(|s| {
+            // Another identity since: this is not theirs to see (`devices_unshown` came first, or comes after this).
+            if ctl.identity_epoch() != epoch || fence.load(Ordering::SeqCst) {
+                return false;
+            }
             // As it is now: the link may have shown a later one since (`devices_reconstruction_shown`).
             status.reconstruction = views.and_then(|v| v.snapshot());
             let changed = s.devices != status;
@@ -1690,6 +1701,7 @@ impl Actor {
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
+            vrchat_deeds: self.deeds.locked().list().to_vec(),
             vrchat_asks: vrchat_asks
                 .into_iter()
                 .filter_map(|q| {
@@ -1894,6 +1906,55 @@ impl Controller {
         let user = account.user.as_deref().map(str::trim).filter(|u| !u.is_empty())?.to_string();
         let (key, ctx) = account_key(&format!("{}{user}", crate::member::prefix(server)))?;
         Some((epoch, key, ctx, orbiters_core::account::Api::new(server), account.token))
+    }
+
+    /// The window says something of the devices of the identity `epoch`; not at all to another one. What was said goes with the
+    /// identity ([`Self::devices_unshown`]), and is kept in no log: the next member at this computer reads that one too. Whether
+    /// it was said.
+    pub(super) fn devices_says(&self, epoch: u64, kind: NoticeKind, text: String) -> bool {
+        // Held over these few steps alone, and an account change waits for no more than them: either it comes before the look, or
+        // it finds the words here to take back.
+        let mut said = self.devices_said.locked();
+        #[cfg(test)]
+        self.devices_test_point();
+        if self.identity_epoch() != epoch {
+            return false;
+        }
+        self.notify_unkept(kind, text.clone());
+        said.push(text);
+        let excess = said.len().saturating_sub(16);
+        said.drain(..excess);
+        true
+    }
+
+    /// The system's own notification of the same, for whoever is not at the window. The system may take seconds over it, and what
+    /// it shows is not taken back: called with nothing locked, and `title` and `text` name nothing of the member's (no device,
+    /// person or group), whoever is signed in by the time it is up. The names are in the window ([`Self::devices_says`]).
+    pub(super) fn devices_tells_system(&self, epoch: u64, who: &'static str, title: &str, text: &str) {
+        if self.identity_epoch() == epoch {
+            crate::system_notice::told(who, title, text);
+        }
+    }
+
+    /// Tests: what `devices_between` does, once, between the lock of what was said and the look at the identity.
+    #[cfg(test)]
+    fn devices_test_point(&self) {
+        let hook = self.devices_between.locked().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Another identity is signed in (its epoch is set): nothing of the devices of the one before stays on show, their names,
+    /// what was done for them and what was said of them. Its actor ends later.
+    pub(super) fn devices_unshown(&self) {
+        let said = std::mem::take(&mut *self.devices_said.locked());
+        self.retract_notices(said);
+        self.update_if(|s| {
+            let changed = s.devices != Status::default();
+            s.devices = Status::default();
+            changed
+        });
     }
 
     /// The actor wanted now: none (off, signed out, not here, not offered), or the account's; started or kept. When to look
@@ -2264,7 +2325,7 @@ impl Controller {
             Err(f) => {
                 orbiters_core::log_warn!("devices: a change could not be kept ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 self.devices.locked().unkept.push((account, op, note));
-                self.notify(NoticeKind::Error, fail_text(&f));
+                self.devices_says(stamp.epoch, NoticeKind::Error, fail_text(&f));
                 false
             }
         }

@@ -295,7 +295,7 @@ pub(super) fn settle(state: &mut State, clock: f64) {
 
 /// Why nothing of the account is changed from here: it is signed in on another of the member's computers (batch 1239).
 fn not_here(state: &State) -> Option<&'static str> {
-    state.data.elsewhere.then(|| tr("Change your profile on the computer that is signed in to VRChat."))
+    state.data.elsewhere.then(|| if state.data.checking { state.data.elsewhere_why() } else { tr("Change your profile on the computer that is signed in to VRChat.") })
 }
 
 /// `resp` with what a press of it does, or why it does nothing.

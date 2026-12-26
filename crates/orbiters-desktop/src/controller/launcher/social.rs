@@ -1,16 +1,18 @@
 use super::*;
+use orbiters_core::vrchat_api::through::carry;
 
 impl Controller {
     /// What Home sends. Runs on its own thread; the outcome shows in `launcher.notice` for a few seconds, and an action
-    /// that could not be done is said in the app's toast too.
-    pub fn launcher_action(self: &Shared, action: Action) {
+    /// that could not be done is said in the app's toast too. `pressed`: a person did press it, there and then: only that may go
+    /// through another of their computers.
+    pub fn launcher_action(self: &Shared, action: Action, pressed: bool) {
         let ctl = self.clone();
         // Its outcome is said to the member who asked for it.
         let asked = self.vrchat_now();
         // What it changes for the member's other devices goes under the Orbiters sign-in of the press (My devices, VERIFY5 B1).
         let stamp = self.devices_stamp();
         std::thread::Builder::new().name("launcher-action".into()).spawn(move || {
-            let Some(notice) = ctl.launcher_do_as(action, stamp) else { return };
+            let Some(notice) = carry::pressed_if(pressed, || ctl.launcher_do_as(action, stamp)) else { return };
             ctl.launcher_notice(asked.as_ref(), notice.clone());
             std::thread::sleep(NOTICE_FOR);
             ctl.launcher_notice_over(asked.as_ref(), &notice);
@@ -127,7 +129,8 @@ impl Controller {
             Action::LeaveGroup { group } => self.launcher_leave_group(&group, account),
             Action::JoinAgain => {
                 let kept = self.launcher.locked().kept.clone()?;
-                let errand = Errand { again: true, running_only: false, ..kept };
+                // (A press of its own, whatever the one before it was.)
+                let errand = Errand { again: true, running_only: false, pressed: carry::is_pressed(), ..kept };
                 // Its card is back: accepted as from there.
                 let back = errand.invite.clone().filter(|id| self.view().launcher.invites.iter().any(|i| i.id == *id));
                 Some(match (back, errand.account.clone()) {
@@ -169,6 +172,7 @@ impl Controller {
                 self.addon_yields_start();
                 let ctl = self.clone();
                 let asked = self.vrchat_now();
+                let pressed = carry::is_pressed();
                 std::thread::Builder::new().name("launcher-restart-lost".into()).spawn(move || {
                     // Its account is the one signed in; its place goes with the start or is delivered after it, by the profiles there
                     // are now, however it went the first time.
@@ -181,7 +185,7 @@ impl Controller {
                         *with_it.locked() = None;
                         let Some(place) = launch.place() else { return Ok(launch.args.clone()) };
                         let profile = orbiters_core::vrchat_launch::profile_of(&launch.args);
-                        let errand = Errand { bound: launch.bound, asked: asked.clone(), ..Errand::plain(LaunchMode::Desktop, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
+                        let errand = Errand { bound: launch.bound, asked: asked.clone(), pressed, ..Errand::plain(LaunchMode::Desktop, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
                         let mut args = launch.without_place();
                         match ctl.launcher_start_way(machine.as_ref(), &errand, profile) {
                             Way::Direct => {
@@ -391,7 +395,8 @@ impl Controller {
         if HIDE_SPY.with(|s| s.borrow().is_some()) {
             return true;
         }
-        self.launcher_sender(Some(account)).is_ok()
+        // Through another computer: that one has the session, and hides it itself.
+        self.launcher_sender(Some(account)).is_ok_and(|session| !session.client.locked().goes_through())
     }
 
     /// Hides the invite or request `id` at VRChat (nobody is told), when this computer has a session for `account`. Whether it went.
@@ -437,11 +442,12 @@ impl Controller {
         saved
     }
 
-    /// Whether `account` is the one signed in right now (the session, not the list on show). Never waits for what VRChat is being
-    /// asked: it is looked at while a start is held.
+    /// Whether `account` is the one VRChat is used as right now (the session here or on the computer VRChat is used through, not
+    /// the list on show). Never waits for what VRChat is being asked: it is looked at while a start is held. It says whose press
+    /// may still go on, not that anything can be sent: that is [`Self::launcher_sender`]'s to say.
     pub(super) fn launcher_live(&self, account: Option<&str>) -> bool {
         let Some(account) = account else { return false };
-        match self.vrchat_signed_in_now() {
+        match self.vrchat_used_as_now() {
             Some(now) => now == account,
             // Stream V round 2: no session here, and the list on show is VRCX's / VRCNext's copy of that account, followed now.
             None => self.launcher_copy_of(account),
@@ -470,15 +476,14 @@ impl Controller {
         if let Err(until) = taken {
             return Notice::CoolingDown { to: to.into(), until };
         }
-        // With the press's account only, checked under the lock the send takes.
-        let sent = {
-            let mut c = session.client.locked();
-            if c.signed_in_user_id() != Some(account) {
-                drop(c);
+        // With the press's account only; the client is held by nobody while VRChat answers.
+        let sent = match sent_as(&session.client, account, |c| if boop { c.boop(to, emoji) } else { c.request_invite(to) }) {
+            Ok(()) => Ok(()),
+            Err(Some(e)) => Err(e),
+            Err(None) => {
                 self.launcher.locked().cooldowns.release(boop, to);
                 return failed(changed_account());
             }
-            if boop { c.boop(to, emoji) } else { c.request_invite(to) }
         };
         let notice = match sent {
             Ok(()) => {
@@ -502,8 +507,8 @@ impl Controller {
 
     /// Social (batch 1201 D): an invite into the instance the account is in now, or an invite request, carrying `message`
     /// in one of VRChat's twelve saved messages of that kind: one that says it already, else the last VRChat lets change now
-    /// (written first), else nothing is sent and the person is told how long to wait. A request keeps the request's
-    /// cool-down. Only with the press's account, checked under the lock the send takes.
+    /// (written first), else nothing is sent and the person is told how long to wait
+    /// ([`orbiters_core::vrchat_api::Client::invite_saying`]). A request keeps the request's cool-down. Only with the press's account.
     /// An invite or an invite request, with `message` in a saved message, and `picture` (a file on this computer) when one
     /// was chosen: made ready by [`super::super::invite_picture::prepare`] and sent in the same request to VRChat (VRChat Plus).
     /// The account's home world set, for a flow of the person's that says so.
@@ -515,28 +520,12 @@ impl Controller {
     /// The invite, or the request, `id` answered with `message`: in one of the account's saved answers, as an invite's message goes
     /// ([`Self::launcher_invite_with`]).
     pub(in crate::controller) fn launcher_answer(&self, id: &str, request: bool, message: &str, account: &str) -> Result<(), String> {
-        use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
         let session = self.launcher_sender(Some(account)).map_err(said)?;
-        let kind = if request { MessageKind::RequestAnswer } else { MessageKind::Answer };
         let text = orbiters_core::social::message(message);
-        let mut waits = None;
-        send_as(&session.client, account, |c| {
-            let slot = match choose_slot(&c.saved_messages(kind)?, &text) {
-                Slot::Use(slot) => slot,
-                Slot::Write(slot) => c.write_saved_message(kind, slot, &text).map(|_| slot)?,
-                Slot::Wait(minutes) => {
-                    waits = Some(minutes);
-                    return Ok(());
-                }
-            };
-            c.answer_invite(id, slot)
-        })
-        .map_err(said)?;
-        waits.map_or(Ok(()), |minutes| Err(tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes)))
+        send_as(&session.client, account, |c| c.answer_saying(id, request, &text)).map_err(said)
     }
 
     pub(super) fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, picture: Option<&std::path::Path>, account: Option<&str>) -> Notice {
-        use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
         let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
         let failed = |text: String| Notice::Failed { to: to.into(), action: kind, text };
         let (session, account) = match (self.launcher_sender(account), account) {
@@ -577,36 +566,21 @@ impl Controller {
                 me.launcher.locked().cooldowns.release(false, to);
             }
         };
-        let sent = {
-            let mut c = session.client.locked();
-            if c.signed_in_user_id() != Some(account) {
-                drop(c);
+        let sent = sent_as(&session.client, account, |c| match (&location, &message, png.clone()) {
+            (Some(location), Some(text), png) => c.invite_saying(to, location, text, png),
+            (Some(location), None, Some(png)) => c.invite_with_photo(to, location, None, png),
+            (Some(location), None, None) => c.invite(to, location, None),
+            (None, Some(text), png) => c.request_invite_with(to, text, png),
+            (None, None, Some(png)) => c.request_invite_with_photo(to, None, png),
+            (None, None, None) => c.request_invite(to),
+        });
+        let sent = match sent {
+            Ok(()) => Ok(()),
+            Err(Some(e)) => Err(e),
+            Err(None) => {
                 release(self);
                 return failed(tr("This list is of another VRChat account now: nothing was sent.").into());
             }
-            let slot = match &message {
-                None => Ok(None),
-                Some(text) => {
-                    let kind = if invite { MessageKind::Invite } else { MessageKind::Request };
-                    match c.saved_messages(kind).map(|saved| choose_slot(&saved, text)) {
-                        Ok(Slot::Use(slot)) => Ok(Some(slot)),
-                        Ok(Slot::Write(slot)) => c.write_saved_message(kind, slot, text).map(|_| Some(slot)),
-                        Ok(Slot::Wait(minutes)) => {
-                            drop(c);
-                            release(self);
-                            return failed(tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes));
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-            };
-            slot.and_then(|slot| match (invite, slot, &location, png.clone()) {
-                (true, slot, Some(location), Some(png)) => c.invite_with_photo(to, location, slot, png),
-                (false, slot, _, Some(png)) => c.request_invite_with_photo(to, slot, png),
-                (true, slot, Some(location), None) => c.invite(to, location, slot),
-                (false, Some(slot), _, None) => c.request_invite_saying(to, slot),
-                _ => c.request_invite(to),
-            })
         };
         match sent {
             Ok(()) => {
@@ -632,7 +606,7 @@ impl Controller {
                 }
                 // With a picture, whether it reached VRChat: it goes in the same request, so a refusal means it did not.
                 match (&png, &e) {
-                    (None, _) => failed(error_text(&e)),
+                    (None, _) | (_, Error::MessagesWait(_)) => failed(error_text(&e)),
                     (Some(_), Error::OutcomeUnknown) => failed(tr("VRChat may have received it with the picture: look in VRChat before sending it again.").into()),
                     // VRChat answers a photo invite it will not take with a 403: no VRChat Plus (any more), or no longer friends.
                     (Some(_), Error::NotFound) => failed(tr("VRChat refused the picture: it takes one only from VRChat Plus, and only between friends. Nothing was sent.").into()),
@@ -738,6 +712,15 @@ impl Controller {
             }
         });
         drop(rt);
+    }
+
+    /// Tests: the starts made so far, and the places on the way, are over.
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_starts_are_over_for_tests(&self) {
+        *self.launcher_started.locked() = None;
+        let mut rt = self.launcher.locked();
+        rt.starting.clear();
+        (rt.pending, rt.arriving, rt.kept) = (None, None, None);
     }
 
     #[cfg(test)]

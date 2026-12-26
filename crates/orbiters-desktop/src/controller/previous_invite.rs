@@ -26,7 +26,8 @@ impl Controller {
         if client.locked().signed_in_user_id() != Some(account) {
             return None;
         }
-        Some(invite_self(&client, account, &orbiters_n4n0_core::invites::read_rows(), location))
+        // Invite me is a button of N4N0's: a press.
+        Some(orbiters_core::vrchat_api::through::carry::pressed(|| invite_self(&client, account, &orbiters_n4n0_core::invites::read_rows(), location)))
     }
 }
 

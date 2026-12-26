@@ -138,6 +138,14 @@ pub enum Error {
     NotThrough,
     /// That computer's N4N0 is from before it could do this.
     OlderThere,
+    /// That computer could not write down first what it was to do, so it did not do it.
+    NotWrittenThere,
+    /// That computer cannot read one of its lists of what was done, so it did not do it.
+    NotReadThere,
+    /// That computer has done as much for this one as it does in a minute or a day ([`through::A_MINUTE`], [`through::A_DAY`]).
+    EnoughThere,
+    /// None of the account's saved messages says it, and VRChat lets none change for this many minutes: nothing was sent.
+    MessagesWait(u32),
     /// VRChat answered with an error status the request does not expect, with its message when it gave one.
     Refused(u16, String),
 }
@@ -160,6 +168,11 @@ impl std::fmt::Display for Error {
             Self::Processing => f.write_str(tr("VRChat is still processing the picture. Try again in a minute.")),
             Self::NotThrough => f.write_str(tr("This can only be done on the computer that is signed in to VRChat.")),
             Self::OlderThere => f.write_str(tr("Update N4N0 on the computer that is signed in to VRChat.")),
+            Self::NotWrittenThere => f.write_str(tr("The computer that is signed in to VRChat could not write down what it was to do, so it did nothing. Is its disk full?")),
+            // (Both lists: read again at a start; left behind by leaving, `acts.bin` with the key that starting again replaces.)
+            Self::NotReadThere => f.write_str(tr("The computer that is signed in to VRChat cannot read its list of what was done, so nothing was sent. Restart N4N0 there. If that does not help, leave My devices on that computer and start again there.")),
+            Self::EnoughThere => f.write_str(&tr!("The computer that is signed in to VRChat does at most {minute} actions a minute and {day} a day for this one. Nothing was done: try again later.", minute = through::A_MINUTE, day = through::A_DAY)),
+            Self::MessagesWait(minutes) => f.write_str(&tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes)),
             Self::Refused(status, message) if message.is_empty() => f.write_str(&tr!("VRChat refused the request (HTTP {status}). Try again shortly.", status = status)),
             Self::Refused(status, message) => f.write_str(&tr!("VRChat refused the request (HTTP {status}: {message}).", status = status, message = message)),
         }
@@ -186,8 +199,16 @@ impl Error {
             Self::Processing => "processing",
             Self::NotThrough => "not_through",
             Self::OlderThere => "older_there",
+            Self::NotWrittenThere => "not_written_there",
+            Self::NotReadThere => "not_read_there",
+            Self::EnoughThere => "enough_there",
+            Self::MessagesWait(_) => "messages_wait",
             Self::Refused(..) => "refused",
         }
+    }
+    /// Whether it says for certain that nothing reached VRChat (a refusal of VRChat's own did).
+    pub fn never_left(&self) -> bool {
+        matches!(self, Self::Disabled | Self::DeadlineExceeded | Self::Unavailable | Self::Upload | Self::NotThrough | Self::OlderThere | Self::NotWrittenThere | Self::NotReadThere | Self::EnoughThere | Self::MessagesWait(_))
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1046,9 +1067,9 @@ impl Form {
 }
 /// Sends whose effect VRChat may have made before its answer was lost (a dropped connection, a timeout, a 5xx, a body
 /// that could not be read, the grant ending meanwhile): their outcome is unknown, never "not sent" (B2). Every group
-/// write is one, beside instance creation and invites.
+/// write is one, beside instance creation, invites and favorites.
 fn ambiguous(method: &str, family: &str) -> bool {
-    (method == "POST" && matches!(family, "instances" | "invites")) || (method != "GET" && family == groups::WRITES)
+    (method == "POST" && matches!(family, "instances" | "invites")) || (method != "GET" && (family == groups::WRITES || family == "favorites"))
 }
 struct Upload {
     mime: &'static str,
@@ -1150,10 +1171,23 @@ const PAGE: usize = 100;
 
 trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Response>;
+    /// [`Self::send`], for one that may wait before it hands the request on: `still` is asked again then.
+    fn send_while(&self, request: Request, _still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        self.send(request)
+    }
+    /// Something a person pressed that is no single request here: the signed-in computer makes the requests of it
+    /// ([`Client::does`]).
+    fn does(&self, _deed: through::deed::Deed, _png: Option<Vec<u8>>, _deadline: Option<Instant>, _still: &dyn Fn() -> Result<()>) -> Result<Response> {
+        Err(Error::NotThrough)
+    }
     /// Another computer makes the requests ([`Client::through`]): it paces them, and its errors say by themselves whether
     /// something may have been done.
     fn through(&self) -> bool {
         false
+    }
+    /// [`Client::acts_there`].
+    fn acts(&self) -> Result<bool> {
+        Err(Error::NotThrough)
     }
     /// The friends' list the other computer has ([`Client::home`]).
     fn home(&self) -> Result<Vec<u8>> {
@@ -1727,6 +1761,8 @@ pub struct Client {
     yields: bool,
     /// For the length of one request to where VRChat stores its pictures: no session goes with it, and none is taken from it.
     bare: bool,
+    /// The last request was handed to the network: before that, whatever went wrong, VRChat was asked nothing.
+    went: bool,
     /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
     detached: Option<DetachedState>,
 }
@@ -1771,6 +1807,7 @@ impl Client {
             version: 0,
             yields: false,
             bare: false,
+            went: false,
             detached: None,
         }
     }
@@ -1800,6 +1837,7 @@ impl Client {
             version: self.version,
             yields: false,
             bare: false,
+            went: false,
             detached: Some(DetachedState {
                 snap_gate_version: self.allowed.session_version(),
                 ..DetachedState::default()
@@ -2054,6 +2092,7 @@ impl Client {
             version: self.version,
             yields: false,
             bare: false,
+            went: false,
             detached: None,
         };
         next.allowed.version.store(next.version, Ordering::Release);
@@ -2120,14 +2159,9 @@ impl Client {
     /// How long `family`'s turn is away; `None` when it is there (taken now, when `take`).
     fn turn(&self, family: &'static str, take: bool) -> Result<Option<Duration>> {
         self.permitted()?;
+        self.unblocked()?;
         let mut limiter = self.limiter.locked();
         let now = Instant::now();
-        if let Some(blocked) = limiter.blocked {
-            let wait = blocked.saturating_duration_since(now);
-            if !wait.is_zero() {
-                return Err(Error::RateLimited(wait));
-            }
-        }
         let wait = limiter.wait(family, now);
         if !wait.is_zero() {
             return Ok(Some(wait));
@@ -2136,6 +2170,11 @@ impl Client {
             limiter.used(family, now);
         }
         Ok(None)
+    }
+    /// Not while VRChat's own pause lasts.
+    fn unblocked(&self) -> Result<()> {
+        let wait = self.limiter.locked().blocked.map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now()));
+        if wait.is_zero() { Ok(()) } else { Err(Error::RateLimited(wait)) }
     }
     fn pace(&self, family: &'static str) -> Result<()> {
         // One budget with the member's other devices sharing this session, while one of them holds VRChat's events (sync 1130
@@ -2223,6 +2262,7 @@ impl Client {
         accept: &[u16],
         leave: Option<Leave>,
     ) -> Result<Response> {
+        self.went = false;
         self.pace(family)?;
         let verifying = family == "auth" && url.contains("/twofactorauth/") && url.ends_with("/verify");
         // A request of a signed-in session (not a password, not a code under way): a 401 to it is looked into once.
@@ -2231,7 +2271,8 @@ impl Client {
         let session_host = !self.bare && (url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/"));
         let cookie = if session_host { self.cookies.header() } else { String::new() };
         self.permitted()?;
-        let unknown = ambiguous(method, family);
+        // (Through another computer, whatever changes something: what became of it there does not hang on this one's session.)
+        let unknown = ambiguous(method, family) || method != "GET" && self.transport.through();
         let shape_url = url.clone();
         let changes = method != "GET";
         // The groups' own policy (verify-r22 Major 2): an invite or an instance VRChat rate-limits says so, as before.
@@ -2251,9 +2292,20 @@ impl Client {
             Some(leave) => Some(leave().ok_or(Error::Disabled)?),
             None => None,
         };
-        let sent = self.transport.send(request);
+        // Asking that may have waited: signed out, or told to slow down meanwhile, it does not go either.
+        if held.is_some() {
+            self.permitted()?;
+            self.unblocked()?;
+        }
+        self.went = true;
+        let sent = self.transport.send_while(request, &|| self.permitted());
         drop(held);
         let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown && !self.transport.through() { Error::OutcomeUnknown } else { e })?;
+        // VRChat's own no to a change another computer sent: known, whatever its number. The pause that goes with it is kept
+        // there, and the session is that one's.
+        if changes && self.transport.through() && matches!(response.status, 401 | 429) {
+            return Err(Error::Refused(response.status, error_message(&response.body)));
+        }
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {

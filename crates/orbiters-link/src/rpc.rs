@@ -13,8 +13,10 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path.
+/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path: nothing was done with it.
 pub(crate) const NOT_DIRECT: &[u8] = b"not direct";
+/// The same once it was handled and only its reply has no direct path left: the caller must not take it for one that never came.
+const REPLY_NOT_DIRECT: &[u8] = b"handled, its reply not direct";
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type RequestHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<Result<Bytes, String>> + Send + Sync>;
@@ -195,8 +197,9 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     }
     // Its reply takes a direct path, and another when that one closes; with none left, nothing personal is written.
     if direct.is_some() {
-        let kept = blobs::direct_path(&conn).and_then(|path| blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace));
-        let Some(kept) = kept else { return reply(&inner, send, Status::Failed, NOT_DIRECT).await };
+        let kept = blobs::direct_path(&conn).filter(|_| !inner.no_way_back.load(Ordering::SeqCst));
+        let kept = kept.and_then(|path| blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace));
+        let Some(kept) = kept else { return reply(&inner, send, Status::Failed, REPLY_NOT_DIRECT).await };
         // Until the other device has all of it (this returns before: its place among the requests is free again).
         let (sent, most) = (send.clone(), inner.limits.call_timeout);
         tokio::spawn(async move {
@@ -253,7 +256,8 @@ fn closed(e: impl std::fmt::Display) -> LinkError {
     LinkError::Closed(e.to_string())
 }
 
-pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
+/// `still`: asked with the way there and a stream on it, right before the first byte is written.
+pub(crate) async fn call<S: Fn() -> bool + ?Sized>(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8], still: &S) -> Result<Reply, LinkError> {
     if body.len() as u64 > kind.max_request as u64 {
         return Err(LinkError::TooLarge);
     }
@@ -277,6 +281,10 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
             Some(path) => Some(blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace).ok_or(LinkError::NotDirect)?),
             None => None,
         };
+        if !still() {
+            let _ = send.reset(VarInt::from_u32(0));
+            return Err(LinkError::CalledOff);
+        }
         let exchange = async {
             // The other side can answer before it has read it all, and then reads no more: a request it does not know, one too many, one it
             // refuses. Its answer is there to read; an end of the writing alone was taken for a lost device, "offline" for "older".

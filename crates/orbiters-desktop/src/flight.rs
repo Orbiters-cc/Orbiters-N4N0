@@ -170,7 +170,7 @@ fn begin_pending() {
 pub const OFF_SWITCH: &str = "flight-off";
 
 /// CPU time this thread has used, in nanoseconds (0 where it cannot be read).
-fn thread_cpu_ns() -> u64 {
+pub fn thread_cpu_ns() -> u64 {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::FILETIME;

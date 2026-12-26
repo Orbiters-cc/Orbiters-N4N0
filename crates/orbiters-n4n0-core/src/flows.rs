@@ -12,8 +12,10 @@
 
 pub mod also;
 pub mod asked;
+pub mod form;
 pub mod moves;
 pub mod vrcnext;
+pub mod walk;
 
 use also::{Dial, Hook};
 use asked::{Event, Takes};
@@ -27,7 +29,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 5;
+pub const KIND: u32 = 6;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -126,7 +128,7 @@ impl Who {
 
 /// What starts a flow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "on", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "on", rename_all = "snake_case")]
 pub enum Start {
     /// A friend comes to be `when`; [`When::Any`] with no words: their status changes. `contains`: their status text comes to
     /// hold these words (with a state, both).
@@ -148,6 +150,13 @@ pub enum Start {
     Every { minutes: u16 },
     /// The person arrives in another instance.
     World,
+    /// The same, into one of these worlds (none: any) and an instance of one of these kinds (none: any).
+    Into {
+        #[serde(default)]
+        worlds: Vec<Person>,
+        #[serde(default)]
+        access: Vec<InstanceAccess>,
+    },
     /// Someone joins the instance the person is in, or leaves it, as the game's log says it.
     Someone { who: Who, comes: bool },
     /// The person's own status changes, to `to` or to any.
@@ -170,6 +179,9 @@ pub enum Start {
     },
     /// A pad, key, knob or wheel of a MIDI device of this computer comes to be so; its numbers are the device's own (0 to 127).
     Midi { dial: Dial, is: Goes },
+    /// Of a later version, as it came ([`form`]): it never starts anything here.
+    #[serde(skip)]
+    Later(serde_json::Value),
 }
 
 /// What a parameter comes to; numbers in thousandths ([`ONE`]).
@@ -267,13 +279,13 @@ pub enum More {
     /// Their status text holds these words; `whole`: it is exactly them.
     TheirText {
         contains: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
         whole: bool,
     },
     /// The person's own does.
     MyText {
         contains: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default)]
         whole: bool,
     },
     /// They are in the person's instance.
@@ -308,13 +320,16 @@ impl More {
 
 /// What must hold for a flow to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(remote = "Self", untagged)]
 pub enum Check {
     There(Condition),
     Clock(Clock),
     More(More),
     /// Either it or the check before it: those joined so are one check, that holds when any of them does.
     Or { or: Box<Check> },
+    /// Of a later version, as it came ([`form`]): it never holds here.
+    #[serde(skip)]
+    Later(serde_json::Value),
 }
 
 impl Check {
@@ -413,7 +428,7 @@ impl Sound {
 
 /// One thing a flow does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "do", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "do", rename_all = "snake_case")]
 pub enum Step {
     /// Told in the headset and by this computer's notification; no words: what happened. `{friend}`, `{time}`, `{world}` and
     /// `{people}` are filled in.
@@ -483,6 +498,20 @@ pub enum Step {
     Close,
     /// Nothing until `check` holds, then the steps after it; not in `minutes`: they are left.
     Until { check: Box<Check>, minutes: u16 },
+    /// Its steps again and again ([`walk`]).
+    Loop { how: walk::How, steps: Vec<Step> },
+    /// Its steps when its checks hold, else the others.
+    If {
+        only_if: Vec<Check>,
+        steps: Vec<Step>,
+        #[serde(default)]
+        otherwise: Vec<Step>,
+    },
+    /// Out of the repeat it is in, on with what follows that.
+    Stop,
+    /// Of a later version, as it came ([`form`]): never done here.
+    #[serde(skip)]
+    Later(serde_json::Value),
 }
 
 /// A parameter of the avatar worn, as the page offers it.
@@ -567,7 +596,7 @@ pub struct Flow {
     pub only_if: Vec<Check>,
     pub steps: Vec<Step>,
     /// What it does instead when its checks do not hold.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub otherwise: Vec<Step>,
     pub on: bool,
     /// Since when it is on (Unix seconds): [`Start::Every`] counts from here.
@@ -580,7 +609,7 @@ pub struct Flow {
     #[serde(default)]
     pub once: bool,
     /// It runs at most once in this many seconds; 0: each time it starts.
-    #[serde(default, skip_serializing_if = "none")]
+    #[serde(default)]
     pub rest: u32,
     #[serde(default)]
     pub by: SetBy,
@@ -600,10 +629,6 @@ fn first_kind() -> u32 {
     1
 }
 
-fn none(n: &u32) -> bool {
-    *n == 0
-}
-
 /// A flow's last run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Last {
@@ -621,13 +646,17 @@ pub enum Went {
     /// Its checks did not hold, or could not be checked.
     NotRun { why: Why },
     /// The step numbered `step` (from 0) failed; those after it did not run. What it does otherwise is numbered from
-    /// [`STEPS_MOST`] on ([`Flow::step_at`]).
+    /// [`Flow::others_from`] on ([`Flow::step_at`]).
     Failed { step: usize, text: String },
     /// A time it missed (Unix seconds): the computer slept or its clock was set.
     Missed { due: i64 },
     /// It asked; the answer was no, or none came.
     Refused,
     Unanswered,
+    /// All of it ran, but a repeat went on for as long as it may, `minutes`; `why`: what it waited for had not come.
+    TimeUp { minutes: u16, why: Option<Why> },
+    /// Its repeats were ended before their time: by the person, or (`closed`) because the app closed or the account signed out.
+    Stopped { closed: bool },
 }
 
 /// A line of the history.
@@ -677,13 +706,6 @@ pub struct Run {
     pub otherwise: Option<Why>,
     /// What the person said yes to, by the number of its step, exactly as it goes out.
     pub said: Vec<(usize, String)>,
-}
-
-impl Run {
-    /// The number its step `i` is failed under.
-    pub fn numbered(&self, i: usize) -> usize {
-        if self.otherwise.is_some() { STEPS_MOST + i } else { i }
-    }
 }
 
 impl Run {
@@ -838,6 +860,23 @@ impl Start {
         self.who().is_some() || matches!(self, Start::Asked { takes: Some(Takes::Friend), .. })
     }
 
+    /// Whether the person's coming somewhere, or someone's coming to them, starts it: where the person is must be followed.
+    pub fn of_a_place(&self) -> bool {
+        matches!(self, Start::World | Start::Into { .. } | Start::Someone { .. })
+    }
+
+    /// Whether the person's arriving at `location` (`wrld_…:…`) starts it.
+    pub fn enters(&self, location: &str) -> bool {
+        match self {
+            Start::World => true,
+            Start::Into { worlds, access } => {
+                let (world, instance) = location.split_once(':').unwrap_or((location, ""));
+                (worlds.is_empty() || worlds.iter().any(|w| w.id == world)) && (access.is_empty() || access.contains(&orbiters_core::launcher_feed::access(instance).0))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether it starts by ChatGPT's asking.
     pub fn asked(&self) -> bool {
         matches!(self, Start::Asked { .. })
@@ -860,6 +899,7 @@ impl Start {
     /// "When [Kira] comes online", its values marked ([`marked`]).
     pub fn says(&self) -> String {
         match self {
+            Start::Later(_) => tr("When something only a newer N4N0 knows happens").into(),
             Start::Friend { who, when, contains } => {
                 let name = marked(&who.says());
                 match (when, contains) {
@@ -879,6 +919,16 @@ impl Start {
             }
             Start::Every { minutes } => marked(&every_says(*minutes)),
             Start::World => tr("When I enter another world").into(),
+            Start::Into { worlds, access } => {
+                let kinds: Vec<&str> = access.iter().map(|a| access_name(*a)).collect();
+                let (world, kinds) = (if worlds.is_empty() { "…".to_string() } else { listed(worlds) }, either(&kinds));
+                let (world, kinds) = (marked(&world), marked(&kinds));
+                match (worlds.is_empty(), access.is_empty()) {
+                    (_, true) => tr!("When I enter {worlds}", worlds = world),
+                    (true, false) => tr!("When I enter an instance of the kind {kinds}", kinds = kinds),
+                    (false, false) => tr!("When I enter {worlds} in an instance of the kind {kinds}", worlds = world, kinds = kinds),
+                }
+            }
             Start::Someone { who, comes: true } => tr!("When {name} joins my instance", name = marked(&who.says())),
             Start::Someone { who, comes: false } => tr!("When {name} leaves my instance", name = marked(&who.says())),
             Start::MyStatus { to: None } => tr("When my status changes").into(),
@@ -975,6 +1025,15 @@ pub fn plain(sentence: &str) -> String {
 }
 
 /// "Kira", "Kira or Moss", "Kira, Moss or Pip"; past three, "Kira, Moss or 4 others".
+/// "Midnight Rooftop or Moon Cafe", and the kinds of instance alike.
+pub fn any_of(all: &[Person]) -> String {
+    listed(all)
+}
+
+pub fn kinds_say(access: &[InstanceAccess]) -> String {
+    either(&access.iter().map(|a| access_name(*a)).collect::<Vec<_>>())
+}
+
 fn one_of(people: &[Person]) -> String {
     match people {
         [] => tr("a friend").into(),
@@ -1029,6 +1088,7 @@ impl Check {
     pub fn says(&self) -> String {
         let marked = |value: &str| marked(if value.is_empty() { "…" } else { value });
         match self {
+            Check::Later(_) => tr("a check of a newer N4N0 holds").into(),
             Check::There(Condition::MyStatus { any_of }) => {
                 let list: Vec<&str> = any_of.iter().map(|s| automations::status_name(*s)).collect();
                 tr!("my status is {statuses}", statuses = marked(&either(&list)))
@@ -1152,6 +1212,7 @@ impl Step {
     /// Its words in a flow's sentence: "tell me in VR".
     pub fn says(&self) -> String {
         match self {
+            Step::Later(_) => tr("a block of a newer N4N0").into(),
             // A Mac has no headset.
             Step::Tell { .. } if cfg!(target_os = "macos") => tr("tell me").into(),
             Step::Tell { .. } => tr("tell me in VR").into(),
@@ -1187,6 +1248,9 @@ impl Step {
             Step::Discord { hook, .. } => tr!("post to {channel} on Discord", channel = named(&hook.name)),
             Step::Close => tr("close VRChat").into(),
             Step::Until { check, .. } => tr!("wait until {check}", check = plain(&check.says())),
+            Step::Loop { how, steps } => walk::loop_says(how, steps),
+            Step::If { only_if, steps, otherwise } => walk::if_says(only_if, steps, otherwise),
+            Step::Stop => tr("stop repeating").into(),
         }
     }
 }
@@ -1233,20 +1297,30 @@ impl Flow {
         out
     }
 
-    /// Everything it may do, when its checks hold and when they do not.
+    /// Everything it may do, when its checks hold and when they do not, with what its steps hold.
     pub fn all_steps(&self) -> impl Iterator<Item = &Step> {
-        self.steps.iter().chain(&self.otherwise)
+        walk::all(&self.steps).into_iter().chain(walk::all(&self.otherwise))
     }
 
-    /// Every check it asks: what must hold, and what a step waits for.
+    /// Every check it asks: what must hold, and what its steps look at.
     pub fn checks(&self) -> impl Iterator<Item = &Check> {
-        let waited = self.all_steps().filter_map(|s| match s { Step::Until { check, .. } => Some(check.bare()), _ => None });
-        self.only_if.iter().map(Check::bare).chain(waited)
+        self.only_if.iter().chain(self.all_steps().flat_map(Step::looks_at)).map(Check::bare)
+    }
+
+    /// What the first step of what it does otherwise is numbered: past those of what it does.
+    pub fn others_from(&self) -> usize {
+        if walk::holds_steps(self) { walk::ALL_MOST } else { STEPS_MOST }
+    }
+
+    /// The number the step `n` of `run` is failed under.
+    pub fn numbered(&self, run: &Run, n: usize) -> usize {
+        if run.otherwise.is_some() { self.others_from() + n } else { n }
     }
 
     /// The step a failure names.
     pub fn step_at(&self, n: usize) -> Option<&Step> {
-        n.checked_sub(STEPS_MOST).map_or_else(|| self.steps.get(n), |n| self.otherwise.get(n))
+        let (list, n) = n.checked_sub(self.others_from()).map_or((&self.steps, n), |n| (&self.otherwise, n));
+        walk::all(list).get(n).copied()
     }
 
     /// The steps a run of it takes.
@@ -1256,8 +1330,11 @@ impl Flow {
 
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
     /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
-    /// Orbiters; 5, what [`also`] holds.
+    /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]).
     pub fn needs(&self) -> u32 {
+        if walk::uses(self) {
+            return 6;
+        }
         if also::uses(self) {
             return 5;
         }
@@ -1279,7 +1356,7 @@ impl Flow {
 
     /// Whether this program can run it.
     pub fn known(&self) -> bool {
-        self.kind <= KIND
+        self.kind <= KIND && !self.later()
     }
 
     pub fn live(&self, now: i64) -> bool {
@@ -1301,13 +1378,7 @@ impl Flow {
 
     /// "Only if my status is [Join me] and [Kira] is here"; none without checks.
     pub fn checks_say(&self) -> Option<String> {
-        let all = groups(&self.only_if).into_iter().map(|group| {
-            let mut either = group.into_iter().map(Check::says);
-            let first = either.next().unwrap_or_default();
-            either.fold(first, |a, b| fill(tr_ctx("checks", "{first} or {second}"), &[("first", &a), ("second", &b)]))
-        });
-        let all = all.reduce(|a, b| fill(tr_ctx("checks", "{first} and {second}"), &[("first", &a), ("second", &b)]))?;
-        Some(tr!("Only if {checks}", checks = all))
+        joined(&self.only_if).map(|checks| tr!("Only if {checks}", checks = checks))
     }
 
     /// Whether the step asks the person each time: an invite, but to someone they named who asked for it; and what someone else
@@ -1333,6 +1404,9 @@ impl Flow {
 
     /// Whether it can be kept, or what is missing.
     pub fn valid(&self) -> Result<(), Wrong> {
+        if self.later() {
+            return Err(tr("It has a block of a newer N4N0"));
+        }
         let people_ok = |p: &[Person]| !p.is_empty() && p.len() <= automations::PEOPLE_MOST && p.iter().all(|p| automations::is_user_id(&p.id));
         let days_ok = |d: &[u8]| d.iter().all(|d| *d < 7);
         match self.start.who() {
@@ -1346,15 +1420,22 @@ impl Flow {
             Start::Every { minutes } if *minutes == 0 || *minutes > 1440 => return Err(tr("Choose from 1 minute to 24 hours")),
             Start::Parameter { name, .. } if !parameter_ok(name) => return Err(tr("Choose a parameter")),
             Start::Asked { name, .. } if !asked::name_ok(name) => return Err(tr("Name it, as ChatGPT will see it")),
+            Start::Into { worlds, access } if worlds.is_empty() && access.is_empty() => return Err(tr("Choose at least one world")),
+            Start::Into { worlds, .. } if worlds.len() > automations::PEOPLE_MOST => return Err(tr("Choose at least one world")),
             Start::Midi { dial, .. } if !dial.ok() => return Err(tr("Press the pad or turn the knob you mean")),
             _ => {}
         }
         if self.steps.is_empty() {
             return Err(tr("Choose what it does"));
         }
-        if self.steps.len() > STEPS_MOST || self.otherwise.len() > STEPS_MOST || self.only_if.len() > CHECKS_MOST {
+        if self.only_if.len() > CHECKS_MOST {
             return Err(tr("A flow holds 8 of each at most"));
         }
+        if walk::all(&self.steps).len() > walk::ALL_MOST || walk::all(&self.otherwise).len() > walk::ALL_MOST {
+            return Err(tr("A flow holds 60 blocks at most"));
+        }
+        walk::valid(&self.steps, false, 0)?;
+        walk::valid(&self.otherwise, false, 0)?;
         if !self.start.can_invite() && self.all_steps().any(|s| *s == Step::Invite) {
             return Err(tr("An invite needs a friend to start it"));
         }
@@ -1513,6 +1594,16 @@ impl Flow {
         let whole = told && self.only_if.is_empty() && self.until.is_none() && self.rest == 0 && self.name.trim().is_empty() && (*when != When::Any || contains.is_some());
         whole.then(|| (friend.id.clone(), *when, contains, !self.once))
     }
+}
+
+/// "my status is [Join me] and [Kira] is here"; none of no checks.
+fn joined(checks: &[Check]) -> Option<String> {
+    let all = groups(checks).into_iter().map(|group| {
+        let mut either = group.into_iter().map(Check::says);
+        let first = either.next().unwrap_or_default();
+        either.fold(first, |a, b| fill(tr_ctx("checks", "{first} or {second}"), &[("first", &a), ("second", &b)]))
+    });
+    all.reduce(|a, b| fill(tr_ctx("checks", "{first} and {second}"), &[("first", &a), ("second", &b)]))
 }
 
 /// "[wait 5 min], then [tell me in VR]"; none of no steps.
@@ -1781,7 +1872,7 @@ impl Engine {
     /// Where the person is now (none: between two worlds, out of the game, or who is there is not known): the flows their arriving
     /// there, or someone joining them, starts. Who leaves is told by [`Self::left`]. The first look only takes note.
     pub fn room(&mut self, flows: &[Flow], place: Option<Spot<'_>>, known: Known<'_>, now: i64) -> Vec<Run> {
-        let wanted: Vec<&Flow> = self.on(flows, now).into_iter().filter(|f| matches!(f.start, Start::World | Start::Someone { .. })).collect();
+        let wanted: Vec<&Flow> = self.on(flows, now).into_iter().filter(|f| f.start.of_a_place()).collect();
         if wanted.is_empty() {
             (self.room, self.leaving) = (None, Vec::new());
             return Vec::new();
@@ -1804,7 +1895,7 @@ impl Engine {
             let another = was.place != there.place && !known_already;
             *was = there;
             self.leaving.clear();
-            return wanted.iter().filter(|f| another && f.start == Start::World).map(|f| Run::new(f.id, now, Vec::new(), Cause::World)).collect();
+            return wanted.iter().filter(|f| another && f.start.enters(place.location)).map(|f| Run::new(f.id, now, Vec::new(), Cause::World)).collect();
         }
         // Back before it was said that they left: nothing happened.
         let back: Vec<String> = self.leaving.iter().map(|(p, _)| key(p)).filter(|k| there.people.contains_key(k)).collect();
@@ -2082,8 +2173,8 @@ fn someone(flows: &[&Flow], people: &[Person], comes: bool, known: Known<'_>, no
 pub fn read(rows: &[(u64, String)]) -> (Vec<Flow>, Vec<(u64, String)>) {
     let (mut known, mut newer) = (Vec::new(), Vec::new());
     for (id, json) in rows {
-        match serde_json::from_str::<Flow>(json) {
-            Ok(f) if f.known() => known.push(Flow { id: *id, ..f }),
+        match form::read(json) {
+            Some(f) if f.known() => known.push(Flow { id: *id, ..f }),
             _ => {
                 let name = serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
                 newer.push((*id, name.unwrap_or_default()));

@@ -9,24 +9,28 @@ use crate::state::Snapshot;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use std::sync::Arc;
 
-struct Window {
-    ctx: egui::Context,
+pub(super) struct Window {
+    pub ctx: egui::Context,
     recorder: Arc<Recorder>,
-    snap: Snapshot,
-    state: State,
+    pub snap: Snapshot,
+    pub state: State,
     launcher: crate::pages::launcher::State,
     toasts: orbiters_ui::toast::Toasts,
     time: f64,
     /// How long until the window would draw again by itself, as the last frame left it.
-    rests_for: std::time::Duration,
+    pub rests_for: std::time::Duration,
 }
 
 impl Window {
-    fn new(snap: Snapshot) -> Self {
+    pub fn new(snap: Snapshot) -> Self {
+        Self::on(snap, Tab::Flows)
+    }
+
+    pub fn on(snap: Snapshot, tab: Tab) -> Self {
         widgets::watch_controls();
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State::default(), launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
+        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State { tab, ..Default::default() }, launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
         w.settle();
         // Whether this member has ChatGPT's tab is asked once a visit, whatever else is on the page.
         let said = w.said();
@@ -35,7 +39,7 @@ impl Window {
         w
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
+    pub fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(self.time), events, ..Default::default() };
         let ctl: Arc<dyn Backend> = self.recorder.clone();
@@ -48,42 +52,42 @@ impl Window {
         self.rests_for = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         for _ in 0..70 {
             self.frame(Vec::new());
         }
     }
 
-    fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key) {
         for pressed in [true, false] {
             self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
         }
         self.frame(Vec::new());
     }
 
-    fn click(&mut self, at: Pos2) {
+    pub fn click(&mut self, at: Pos2) {
         for pressed in [true, false] {
             self.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
         }
         self.settle();
     }
 
-    fn at(&self, label: &str) -> Rect {
+    pub fn at(&self, label: &str) -> Rect {
         widgets::control(&self.ctx, label).unwrap_or_else(|| panic!("{label} is drawn")).0
     }
 
     /// Where the keyboard is.
-    fn focus(&self) -> Option<Rect> {
+    pub fn focus(&self) -> Option<Rect> {
         self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)).map(|r| r.rect)
     }
 
-    fn is_on(&self, label: &str) -> bool {
+    pub fn is_on(&self, label: &str) -> bool {
         let to = self.at(label);
         self.focus().is_some_and(|r| (r.center() - to.center()).length() < 3.0)
     }
 
     /// Tab until the keyboard is on `label`.
-    fn tab_to(&mut self, label: &str) {
+    pub fn tab_to(&mut self, label: &str) {
         for _ in 0..80 {
             if self.is_on(label) {
                 return;
@@ -93,7 +97,7 @@ impl Window {
         panic!("Tab never comes to {label}; the keyboard is at {:?}, it is at {:?}", self.focus(), self.at(label));
     }
 
-    fn said(&self) -> Vec<String> {
+    pub fn said(&self) -> Vec<String> {
         std::mem::take(&mut *self.recorder.said.lock().unwrap())
     }
 }
@@ -397,7 +401,7 @@ fn the_vrcnext_tab_moves_what_fits_and_asks_first_when_a_switch_is_shared() {
         w.frame(Vec::new());
     }
     assert!(w.said().contains(&"Vrcnext".to_string()));
-    w.tab_to("Flows");
+    w.tab_to("List");
     w.key(Key::Space);
     w.said();
     for _ in 0..60 * 8 {

@@ -6,7 +6,7 @@
 use super::{Block, Book, Theirs, TRIGGER};
 use crate::automations::{is_user_id, Condition, Person};
 use crate::flows::also::{self, Hook};
-use crate::flows::{Check, Clock, Flow, More, Start, Step, Turn, Who, ACCESS, NAME_MOST, ONE, REST_MOST, TEXT_MOST, WAIT_MOST};
+use crate::flows::{walk, Check, Clock, Flow, More, Start, Step, Turn, Who, ACCESS, NAME_MOST, ONE, REST_MOST, TEXT_MOST, WAIT_MOST};
 use crate::watches::When;
 use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_i18n::{tr, tr_ctx};
@@ -308,8 +308,7 @@ impl Reader<'_> {
                 from = Some(people);
                 continue;
             }
-            let group = group.into_iter().filter_map(|h| match h { Holds::Is(c) => Some(c), _ => None }).fold(Vec::new(), joined);
-            only_if.extend(group.into_iter().enumerate().map(|(i, c)| c.joined(i > 0)));
+            only_if.extend(either(group));
         }
         if let (Some(people), Some(who)) = (from, start.who_mut()) {
             *who = Who::People { people };
@@ -338,7 +337,9 @@ impl Reader<'_> {
                 let mut checks = self.holds(start, only.input("IF0"), false)?;
                 let inner = self.body(start, only.input("DO0"))?;
                 if !inner.otherwise.is_empty() {
-                    return Err(tr("An “if” with “else” inside another “if”").into());
+                    // Its "else" is not for when this one does not hold: it stays a block of its own.
+                    let steps = self.steps(start, &only.input("DO0").map(Block::chain).unwrap_or_default())?;
+                    return Ok(Body { checks, steps, ..Default::default() });
                 }
                 checks.extend(inner.checks);
                 Ok(Body { checks, ..inner })
@@ -361,7 +362,7 @@ impl Reader<'_> {
         let mut out = Vec::new();
         // What follows a wait in the same row does not wait there: it is done first.
         let mut after: Option<(Step, Vec<Step>)> = None;
-        for block in all {
+        for (i, block) in all.iter().enumerate() {
             if matches!(block.kind(), "af_wait_for" | "af_wait_until") {
                 let Some(first) = block.input("DO") else { continue };
                 if after.is_some() {
@@ -371,7 +372,11 @@ impl Reader<'_> {
                 after = Some((wait, self.steps(start, &first.chain())?));
                 continue;
             }
-            out.push(self.step(start, *block)?);
+            let step = self.step(start, *block)?;
+            if matches!(step, Step::If { .. }) && i + 1 < all.len() && walk::all(std::slice::from_ref(&step)).iter().any(|s| s.waits()) {
+                return Err(tr("An “if” that waits, with more after it").into());
+            }
+            out.push(step);
             if block.kind() == "af_set_status" && !block.text("TEXT").is_empty() {
                 out.push(Step::StatusText { text: block.text("TEXT").to_string() });
             }
@@ -413,7 +418,14 @@ impl Reader<'_> {
 
     fn step(&self, start: &Start, block: Block<'_>) -> Result<Step, No> {
         Ok(match block.kind() {
-            "af_if" | "af_if_else" => return Err(tr("An “if” among other steps").into()),
+            "af_if" | "af_if_else" => {
+                let all = self.holds(start, block.input("IF0"), false)?;
+                if all.iter().flatten().any(|h| matches!(h, Holds::From(_))) {
+                    return Err(tr("Who invites, among other checks").into());
+                }
+                let list = |what: &str| self.steps(start, &block.input(what).map(Block::chain).unwrap_or_default());
+                Step::If { only_if: all.into_iter().flat_map(either).collect(), steps: list("DO0")?, otherwise: list("ELSE")? }
+            }
             "af_cooldown" => return Err(tr("A cooldown among other steps").into()),
             "af_set_status" => Step::Status { status: status(if block.text("STATUS").is_empty() { "active" } else { block.text("STATUS") })? }, // i18n: not shown (VRChat's own word)
             "af_invite_friend" => match self.whom(start, block)? {
@@ -682,6 +694,12 @@ impl Reader<'_> {
 }
 
 /// `more` joined to the checks of a group: of the same kind, they are one with a choice.
+/// The checks of `group`, one of which is enough, as a flow holds them.
+fn either(group: Vec<Holds>) -> Vec<Check> {
+    let all = group.into_iter().filter_map(|h| match h { Holds::Is(c) => Some(c), Holds::From(_) => None }).fold(Vec::new(), joined);
+    all.into_iter().enumerate().map(|(i, c)| c.joined(i > 0)).collect()
+}
+
 fn joined(mut group: Vec<Check>, more: Check) -> Vec<Check> {
     for c in &mut group {
         match (c, &more) {

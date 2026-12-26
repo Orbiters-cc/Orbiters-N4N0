@@ -102,6 +102,7 @@ mod b1235_tools;
 mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
+mod b1239_play;
 mod b1237_calls;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -3572,6 +3573,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1236_other_tools::append(&mut scenarios);
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
+    b1239_play::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3596,6 +3598,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
         return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
+    }
+    if let (Some("b1239-live"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::live(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
+    }
+    if let (Some(only @ ("b1239-film" | "b1239-pace")), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::film(gpu, &out, &settings, scale, vec2(width, height), &scenarios, only == "b1239-pace");
     }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
@@ -3753,6 +3761,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     b1216_shell::before(&ctl, sc);
     b1236_other_tools::before(sc.name);
     b1237_automation::before(&ctl, sc);
+    b1239_play::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3921,6 +3930,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
+        b1239_play::stage(&ctx, &mut app, sc, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);

@@ -30,3 +30,12 @@ crates/orbiters-desktop/src/controller/midi.rs
 crates/orbiters-desktop/src/controller/osc_routes/wires.rs
 crates/orbiters-desktop/src/controller/flows_also.rs
 crates/orbiters-desktop/src/pages/automation/learn.rs
+crates/orbiters-desktop/src/pages/automation/play.rs
+crates/orbiters-desktop/src/pages/automation/play/around.rs
+crates/orbiters-desktop/src/pages/automation/play/palette.rs
+crates/orbiters-desktop/src/pages/automation/play/surface.rs
+crates/orbiters-desktop/src/pages/automation/play/layout.rs
+crates/orbiters-desktop/src/pages/automation/play/doc.rs
+crates/orbiters-desktop/src/pages/automation/play/kept.rs
+crates/orbiters-n4n0-core/src/flows/walk.rs
+crates/orbiters-n4n0-core/src/flows/form.rs

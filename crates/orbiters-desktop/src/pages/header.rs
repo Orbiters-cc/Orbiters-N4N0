@@ -95,7 +95,7 @@ const SEARCH_W: f32 = 240.0;
 const SEARCH_COMPACT_W: f32 = 200.0;
 
 impl Header<'_> {
-    fn title_width(&self, ui: &Ui) -> f32 {
+    pub(super) fn title_width(&self, ui: &Ui) -> f32 {
         let title = widgets::text_size(ui, &Txt::new(self.title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015)).x;
         let sub = widgets::text_size(ui, &Txt::new(self.sub, 13.0)).x + if self.busy { 22.0 } else { 0.0 };
         title.max(sub.min(300.0))

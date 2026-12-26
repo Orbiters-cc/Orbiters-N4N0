@@ -1772,6 +1772,9 @@ pub(crate) mod tests {
         fn automations(&self, command: crate::controller::automations::Command) {
             self.push(format!("{command:?}"));
         }
+        fn friend_watch(&self, command: crate::controller::friend_watch::Command) {
+            self.push(format!("{command:?}"));
+        }
         fn osc_routes(&self, command: crate::controller::osc_routes::Command) {
             self.push(format!("{command:?}"));
         }

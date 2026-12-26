@@ -692,7 +692,7 @@ mod tests {
     /// or draws in memory), with why. A thread added later and not classified fails this test.
     #[test]
     fn every_thread_the_window_starts_is_counted_or_classified() {
-        const IDLE: [(&str, &str); 22] = [
+        const IDLE: [(&str, &str); 23] = [
             ("window.rs:window-link", "makes the link to the service once, while the GPU starts, before the first frame"),
             ("pages/editor/preview.rs", "draws the editor's previews in memory"),
             ("pages/gallery/live.rs", "draws the cards of 3D captures in memory, from small sets it keeps on the disk (a cache)"),
@@ -714,6 +714,7 @@ mod tests {
             ("pages/event_instances.rs:event-instances", "reads a group's live instances from VRChat into memory"),
             ("pages/capture_background.rs:capture-background-video", "encodes for the job that makes the background, which is counted and waits for it"),
             ("pages/automation/editor.rs:flow-worlds", "reads the worlds the person was in (this computer's history) into memory"),
+            ("pages/automation/editor.rs:flow-linked-world", "asks VRChat the name of a world whose link was pasted, into memory"),
             ("pages/launcher/vr_start.rs:vr-start-read", "reads the programs that can start with VRChat into memory"),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

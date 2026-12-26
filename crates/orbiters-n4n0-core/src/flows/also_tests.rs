@@ -1,6 +1,6 @@
 use super::*;
 use crate::automations::{Condition, Here, Person, Why};
-use crate::flows::{Around, Cause, Engine, Moment, Who, KIND, ONE};
+use crate::flows::{Around, Cause, Engine, Moment, Who, ONE};
 use crate::routes::midi::Moved;
 use orbiters_core::launcher::Status;
 
@@ -67,16 +67,16 @@ fn an_older_app_is_not_given_what_it_cannot_run() {
     let tell = |text: &str| vec![Step::Tell { text: text.into() }];
     let needs = |f: Flow| f.needs();
     assert_eq!(needs(flow(Start::Press, tell("{people} here"))), 2);
-    assert_eq!(needs(flow(Start::Press, tell("As {avatar}"))), KIND);
-    assert_eq!(needs(flow(Start::Press, vec![Step::Close])), KIND);
+    assert_eq!(needs(flow(Start::Press, tell("As {avatar}"))), 5);
+    assert_eq!(needs(flow(Start::Press, vec![Step::Close])), 5);
     let date = Check::Clock(Clock::Date { month: 12, day: 31, year: None });
-    assert_eq!(needs(Flow { only_if: vec![date.clone()], ..flow(Start::Press, tell("x")) }), KIND);
+    assert_eq!(needs(Flow { only_if: vec![date.clone()], ..flow(Start::Press, tell("x")) }), 5);
     let waits = flow(Start::Press, vec![Step::Until { check: Box::new(date), minutes: 5 }, Step::Sound { sound: Default::default() }]);
-    assert_eq!(waits.needs(), KIND);
+    assert_eq!(waits.needs(), 5);
     let json = serde_json::to_string(&waits).unwrap();
     assert_eq!(serde_json::from_str::<Flow>(&json).unwrap(), waits);
     let theirs = |whole| Check::More(More::TheirText { contains: "x".into(), whole });
-    assert!(!serde_json::to_string(&theirs(false)).unwrap().contains("whole"), "written as before");
+    assert!(serde_json::to_string(&theirs(false)).unwrap().contains("\"whole\":false"), "said, not left to be guessed");
 }
 
 #[test]

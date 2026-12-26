@@ -41,6 +41,8 @@ pub mod handoff;
 pub mod launcher_seen;
 pub mod locks;
 #[cfg(target_os = "macos")]
+pub mod mac_descriptors;
+#[cfg(target_os = "macos")]
 pub mod mac_memory;
 #[cfg(target_os = "macos")]
 pub mod mac_ports;

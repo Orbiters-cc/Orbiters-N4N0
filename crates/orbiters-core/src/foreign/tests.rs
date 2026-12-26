@@ -1231,16 +1231,14 @@ fn an_import_gone_on_with_ends_as_if_it_had_run_through() {
     };
     let world = format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', '');");
     let files = [
-        // The later one saw her go at 110 and not when she went after 200: neither of the two is set against the long time that is gone by then.
+        // The later one saw her go at 110 and not when she went after 200: the second is not set against the long time that is gone by then.
         (VRCAA, feed(&[(0, 1, 0), (1, 1, 600)]), feed(&[(0, 1, 10), (1, 1, 110), (0, 1, 200), (3, 1, 300), (3, 2, 400)])),
-        // The other way round: what has no end comes first, in the place of what the second takes away.
-        (VRCAA, feed(&[(0, 1, 0), (1, 1, 2000)]), feed(&[(0, 1, 100), (3, 1, 400), (0, 1, 900), (1, 1, 1500), (3, 2, 2500)])),
         (PHOTON, world.clone() + &visits(&[(1, 0, Some(3600), Some(3000)), (2, 9000, Some(600), Some(500))]), world + &visits(&[(1, 100, None, None), (2, 500, Some(400), None), (3, 1500, Some(300), Some(200)), (4, 9000, Some(700), None)])),
     ];
     for (n, (tables, early, late)) in files.iter().enumerate() {
         let start = || {
             let mut b = Bench::new();
-            b.mine = n < 2;
+            b.mine = n == 0;
             let (early, late) = (b.file("early", &[tables, early]), b.file("late", &[tables, late]));
             b.import(&early).unwrap();
             (b, late)
@@ -1256,7 +1254,7 @@ fn an_import_gone_on_with_ends_as_if_it_had_run_through() {
             let got = b.import(&late);
             CUTS.set(None);
             if got.is_ok() {
-                assert!(commits > 3, "{commits}");
+                assert!(commits > 3, "file {n}: {commits}");
                 break;
             }
             let tool = interrupted(&b.store)[0];

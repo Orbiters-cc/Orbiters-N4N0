@@ -286,8 +286,11 @@ name could not be told apart, and names change.
 **Whose it is.** VRCM writes the account. VRCTimeline, Albums and PhotoN write who was in each visit, the person included, but not which of them kept the file.
 So of each visit the account on show has only the time it was there itself, by its own coming and going, and of the others and the videos what lies in that time:
 a guest of two minutes gets two minutes of the owner's hour. A visit whose people have ids and the account is not among them is another account's, also when the time of
-such a row cannot be read, and stays out;
+such a row or of the visit itself, or its place, cannot be read, and stays out;
 a file with only such visits is refused.
+
+VRChat Albums notes who came and went, and the worlds beside it: people belong to the world entered last. When a world in the file has no time that can be read, the account's second coming ends
+the world before it, and what follows belongs to none until the next one that can be placed.
 
 What says nothing of whose it is stays out: a visit whose people have no ids, a video of no visit, the game log in a VRCM export of two accounts, and all of VRCAA and
 VRChatActivityTools. When a file has nothing else, the card asks whether it belongs to the account on show, by name, and only a yes brings it in. That yes
@@ -310,8 +313,11 @@ Local times are placed by the rules this computer's time zone had on that day, e
 its people, videos and "seen there" entries, and the file's takes its place, in one transaction for each visit. So the last import counts, whether it says more or less. One
 without a known end never takes the place of one with it, and the same holds for each meeting in it: who has no known leaving in the new file keeps the one that is known, as far
 as the visit goes. Where one visit ends as the next begins, that moment is the next one's; a video, which has only its world's name, stays when another visit to a world of
-that name was there too. What a file does not speak of stays. A visit that is there as it is now is not written again, so the
-same file twice changes nothing. Friends' times online (VRCM, VRCAA) are replaced the same way, person by person.
+that name was there too. What a file does not speak of stays. The meetings in a VRCM export come with the visit they were in, where the file has it with an end. Friends' times online (VRCM,
+VRCAA) are replaced the same way, each person's times as one: first those with a known end take the place of what they meet, then the others are set against what remains.
+
+A visit that is there as it is now is not written again. The same file twice changes nothing, and an import that is gone on with after any of its commits ends with the same rows as one that ran
+through: a visit without a known end that a known one stood in the way of is looked at again when all others are in.
 
 **Several computers.** Rows of these tools go to the person's other computers as any other (device sync, under the kinds `other:…`; an Orbiters that is older sets them aside and takes
 them in once it is updated). An import replaces also what came from another computer. Two computers that import different copies before they meet both keep theirs: of a
@@ -320,11 +326,13 @@ known, never both (`foreign/choice.rs`). The next import on either puts it in or
 
 Two that begin at the same second are one row. Of two values of the same revision device sync otherwise takes the greater text; for the visits, meetings and own times of these tools
 it takes the shorter one whose length is known, in whichever order the two computers meet (`length` in `orbiters-records/src/store.rs`; the friends' own times online keep the
-other rule, for there the longer one was read later). What belonged to the longer visit is in the history still, and of VRCTimeline, Albums and PhotoN nothing counts that
-lies in no visit that counts, nor for longer than the visit. No row says which copy it came from: somebody or a video that only the longer copy has, within the time of the shorter
+other rule, for there the longer one was read later). What belonged to the longer visit is in the history still. **Of VRChatActivityTools, VRCTimeline, Albums and PhotoN a meeting, a place or a
+video that came with a visit counts only where a visit of that tool that counts, to that world, holds it**, and for no longer than the visit; with none left it does not count. (A video has the
+world's name only; one without a name is of no visit and counts.) No row says which copy it came from: somebody or a video that only the longer copy has, within the time of the shorter
 visit, counts. An older Orbiters that set such rows aside reads its peers once more when it is updated.
 
-**Others who write into the history meanwhile.** Nothing is read from the file or reckoned while the history is held; after 0.4 seconds it is let go for a tenth of one, long enough
+**Others who write into the history meanwhile.** Nothing is read from the file or reckoned while the history is held, except who was in the visits of before, when somebody else wrote in the
+moment since that was read; after 0.4 seconds it is let go for a tenth of one, long enough
 for who waits to get in, between two visits or two times of a friend. One visit is written whole, and goes back at once when the app quits.
 
 **Taking it out again**: "Remove" in the tool's row in Settings, after a question that says how many visits, people and videos go. All rows with the tool's number and
@@ -343,6 +351,10 @@ one visit's and the reckoning of the friends' times included, and all of it ends
 - VRC PhotoN keeps one row for each person of a visit: someone who left and came back counts from the first coming to the last going.
 - The game log in VRCM's export has only the visits shared with friends; the others are not in the file.
 - A tool found here whose file was imported from elsewhere before is not offered on Home until it is a quarter larger; "Import again" in the settings does it at once.
+- When one computer has imported a visit twice with different lengths and others have imported it once, the one imported twice counts; an import again, or "Remove", puts it right.
+- VRCM's file has friends' times without the visit too, so its meetings count also where no visit is left, and the account's own time online that came with a visit may be longer than the visit
+  that counts, when two computers imported different copies.
+- An earlier visit that the file now has as two or more: a known leaving in it is kept for the first of them only.
 - A visit removed by an import on one computer and changed on another before they meet: the later of the two counts, as everywhere in device sync.
 
 Tests: `foreign/tests.rs`, from each tool's own CREATE statements, and `orbiters-records/src/tests.rs` for two computers (both orders, a third import, the removal).

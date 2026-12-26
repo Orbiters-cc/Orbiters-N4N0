@@ -344,7 +344,10 @@ impl<'a> Keep<'a> {
             for o in old.iter().filter(|o| p.uptime.iter().any(|t| t.start <= o.start && o.start <= t.end) && person.unknown.iter().all(|n| n.start != o.start)) {
                 self.run("DELETE FROM unknown WHERE user_idx = ?1 AND source = ?2 AND start_at = ?3", params![u, self.src, o.start])?; // i18n: not shown (SQL)
             }
-            for n in &person.unknown {
+            // Nor does it take the place of what is known.
+            let known = self.stretches("SELECT start_at, end_at FROM sessions WHERE user_idx = ?1 AND source = ?2 ORDER BY start_at", u)?; // i18n: not shown (SQL)
+            let in_known = |at: i64| known[..known.partition_point(|k| k.start <= at)].last().is_some_and(|k| at < k.end);
+            for n in person.unknown.iter().filter(|n| !in_known(n.start)) {
                 self.run("INSERT INTO unknown (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = excluded.end_at WHERE end_at <> excluded.end_at", params![u, self.src, n.start, n.end])?; // i18n: not shown (SQL)
             }
             if let Some(first) = person.first_seen {

@@ -1195,8 +1195,10 @@ fn friends_times_are_corrected_and_not_joined() {
     let was = b.everything();
     b.import(&second).unwrap();
     assert_eq!(b.everything(), was);
+    assert_eq!(b.rows("SELECT count(*) FROM unknown"), ["0"]);
+    // The older file, which did not see the end, says nothing against the newer one.
     b.import(&first).unwrap();
-    assert_eq!(b.sessions(), ["6 | 01 | 0 | 900", "6 | 01 | 1200 | 1500"]);
+    assert_eq!(b.everything(), was);
     // The same evening by a phone whose clock was two minutes off: instead of it, not beside it.
     let third = b.file("3", &[VRCAA, &feed(&[(0, 120), (1, 1020), (0, 1320), (1, 1620)])]);
     b.import(&third).unwrap();

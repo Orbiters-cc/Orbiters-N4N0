@@ -146,8 +146,8 @@ pub(super) fn read(db: &Db, tool: Source, of: For, watch: &Watch, take: &mut Tak
     let Feed { rows_at, events, last_seen, met, own } = r.feed;
     let tally = r.tally;
     let has = tool.keeps_friends() && !(rows_at.is_empty() && met.is_empty() && own.is_empty());
-    // As of its last row: the same file gives the same whenever it is read.
-    let until = rows_at.iter().copied().chain(met.iter().map(|(_, i)| i.end)).chain(own.iter().map(|i| i.end)).max().unwrap_or(0).min(of.now);
+    // As of a second after its last row: the same file gives the same whenever it is read, and who was online then is known to have no end in it.
+    let until = rows_at.iter().copied().chain(met.iter().map(|(_, i)| i.end)).chain(own.iter().map(|i| i.end)).max().map_or(0, |last| last + 1).min(of.now);
     Ok((tally, has.then(|| ph::derive_feed(rows_at, events, &last_seen, met, own, until))))
 }
 

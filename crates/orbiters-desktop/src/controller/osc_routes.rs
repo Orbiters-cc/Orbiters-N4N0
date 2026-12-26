@@ -4,6 +4,8 @@
 
 pub(crate) mod runner;
 #[cfg(test)]
+mod flows_tests;
+#[cfg(test)]
 mod tests;
 mod wires;
 
@@ -12,6 +14,7 @@ use super::{Controller, NoticeKind, Shared};
 use crate::osc_routes_view::{holder, Brought, Devices, Saved, Shown, State, Status};
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
+use orbiters_n4n0_core::flows;
 use orbiters_n4n0_core::routes::wire::Line;
 use orbiters_n4n0_core::routes::{self, bring, From, Here, How, Place, Reach, Route, Wire, KIND, LONGEST_FIELD, MOST, VRCHAT_SENDS_TO};
 use runner::{light_port, Door, LightPorts, Running, Tap};
@@ -81,6 +84,8 @@ pub(super) struct Runtime {
     /// None in a test that gave none: nothing is kept.
     file: Option<PathBuf>,
     slots: Vec<Slot>,
+    /// What the automations hear, as routes that send nothing.
+    ears: Vec<Route>,
     all_muted: bool,
     next: u64,
     /// The file is there and could not be read: nothing is written over it before a copy is put aside.
@@ -120,6 +125,7 @@ impl Routes {
             rt: Mutex::new(Runtime {
                 file: (!cfg!(test)).then(|| orbiters_core::paths::config_dir().join("osc-routes.json")),
                 slots: Vec::new(),
+                ears: Vec::new(),
                 all_muted: false,
                 next: 1,
                 unread: false,
@@ -182,6 +188,12 @@ impl runner::World for World {
         let Some(ctl) = self.0.upgrade() else { return };
         // On a thread of its own: stopping the routes waits for the one that says this.
         let _ = std::thread::Builder::new().name("osc-routes-stop".into()).spawn(move || ctl.osc_routes_circled(&ids));
+    }
+
+    fn heard(&self, port: Option<u16>, came: Vec<rosc::OscMessage>) {
+        if let Some(ctl) = self.0.upgrade() {
+            ctl.flows_heard(port, &came);
+        }
     }
 }
 
@@ -288,6 +300,13 @@ impl Runtime {
                     run.push(r.clone());
                 }
                 Ok(()) => {}
+            }
+        }
+        for ear in &self.ears {
+            let no = match ear.from { From::Port { port, .. } => routes::listens(port, &self.here), _ => None };
+            match no {
+                Some(no) => _ = self.states.insert(ear.id, State::Not(no)),
+                None => run.push(ear.clone()),
             }
         }
         self.midi = None;
@@ -406,6 +425,18 @@ impl Runtime {
         });
     }
 
+    /// The ports the automations hear nothing at, and why.
+    fn deaf(&self) -> Vec<(u16, State)> {
+        let mut out: Vec<(u16, State)> = Vec::new();
+        for ear in &self.ears {
+            let (From::Port { port, .. }, Some(state)) = (&ear.from, self.states.get(&ear.id)) else { continue };
+            if !state.runs() && !out.iter().any(|(p, _)| p == port) {
+                out.push((*port, state.clone()));
+            }
+        }
+        out
+    }
+
     fn shown(&self) -> Vec<Shown> {
         self.ours().into_iter().map(|route| Shown { state: self.states.get(&route.id).cloned().unwrap_or_default(), route }).collect()
     }
@@ -461,13 +492,21 @@ impl Controller {
         if let Some(running) = &rt.running {
             running.watch(self.osc_routes.shows.load(Ordering::Acquire));
         }
-        let (routes, newer, all_muted) = (rt.shown(), rt.newer(), rt.all_muted);
+        let (routes, newer, all_muted, deaf) = (rt.shown(), rt.newer(), rt.all_muted, rt.deaf());
         self.update_if(|s| {
             let now = Status { routes, newer, all_muted, problem, ..s.osc_routes.clone() };
-            let changed = s.osc_routes != now;
-            s.osc_routes = now;
+            let changed = s.osc_routes != now || s.automations.deaf != deaf;
+            (s.osc_routes, s.automations.deaf) = (now, deaf);
             changed
         });
+    }
+
+    /// What the automations hear from now on: the ports are the routes' own, each opened once.
+    pub(super) fn osc_routes_ears(self: &Shared, wants: &[flows::osc::Wants]) {
+        let from = |w: &flows::osc::Wants| w.port.map_or(From::Avatar, |port| From::Port { port, others: w.others, only: None });
+        self.osc_routes.rt.locked().ears = wants.iter().enumerate().map(|(n, w)| routes::ear(n, from(w), &w.only)).collect();
+        let problem = self.view().osc_routes.problem.clone();
+        self.osc_routes_settle(problem);
     }
 
     /// Kept, then run.
@@ -667,7 +706,7 @@ impl Controller {
             if rt.here != self.osc_routes_here(&ours) {
                 true
             } else {
-                let on: Vec<&Route> = ours.iter().filter(|r| r.on && !matches!(rt.states.get(&r.id), None | Some(State::Not(_)))).collect();
+                let on: Vec<&Route> = ours.iter().chain(&rt.ears).filter(|r| r.on && !matches!(rt.states.get(&r.id), None | Some(State::Not(_)))).collect();
                 let held = rt.held(&on.iter().map(|r| (*r).clone()).collect::<Vec<_>>());
                 // A MIDI device came or went.
                 let midi = on.iter().any(|r| uses_midi(r)) && {

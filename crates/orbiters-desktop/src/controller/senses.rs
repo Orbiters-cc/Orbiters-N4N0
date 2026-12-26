@@ -327,15 +327,11 @@ impl Controller {
     }
 
     fn felt(&self, felt: Vec<Felt>) {
-        felt.into_iter().for_each(|f| self.flows_felt(f));
-    }
-
-    /// The flows that start by it start. Whoever runs the flows puts this where they are.
-    fn flows_felt(&self, felt: Felt) {
-        #[cfg(test)]
-        self.senses.locked().told.push(felt);
-        #[cfg(not(test))]
-        let _ = felt;
+        for f in felt {
+            self.flows_felt(&f);
+            #[cfg(test)]
+            self.senses.locked().told.push(f);
+        }
     }
 
     // ---- The connection ---------------------------------------------------------------------------------------------------------------

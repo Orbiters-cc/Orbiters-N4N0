@@ -1674,6 +1674,14 @@ impl App {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
                 }
+                pages::Go::Group { card, member } => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.open_group(*card, member);
+                }
+                pages::Go::Conversation(user) => {
+                    self.set_page(Page::Social, anim::time(&ctx));
+                    self.social.pick(pages::social::Conv::Person(user));
+                }
                 pages::Go::Shared { world_id, instance, name, at, end } => {
                     self.set_page(Page::History, anim::time(&ctx));
                     self.history.open_shared(world_id, instance, name, at, end);
@@ -2068,6 +2076,10 @@ impl eframe::App for App {
                 // The camera's "Add N4N0 to my avatar" (batch 1209): Unity projects, its dialog that adds N4N0 open on the avatar worn.
                 self.set_page(Page::Projects, anim::time(ctx));
                 self.projects.ask_add_n4n0(ctx, worn);
+                bring_to_front(ctx);
+            } else if page == crate::automation_open::PAGE {
+                self.set_page(Page::Automation, anim::time(ctx));
+                self.automation.files.look();
                 bring_to_front(ctx);
             } else if page == "vrchat-account" {
                 // Previous instances' Connect VRChat in the menus around VRChat (REQUEST20 4): where Home's Sign in to VRChat leads.

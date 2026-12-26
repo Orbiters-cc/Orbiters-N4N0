@@ -337,6 +337,12 @@ impl State {
         self.groups.reveal();
     }
 
+    /// A group's page in Home's place, whoever's group it is (batch 1239: pressed in someone's profile).
+    pub fn open_group(&mut self, card: orbiters_core::groups::GroupCard, member: bool) {
+        self.back_home();
+        self.groups.open_group(card, member);
+    }
+
     /// The page that tells the Orbiters team, on this kind (Settings' buttons).
     pub fn open_feedback(&mut self, kind: orbiters_core::feedback::Kind) {
         self.back_home();
@@ -455,7 +461,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A group's page (or the banner studio) takes Home's place (REQUEST22).
     if state.groups.page_open() {
         state.music.stop();
-        return super::groups::show_page(ui, cx, &mut state.groups);
+        super::groups::show_page(ui, cx, &mut state.groups);
+        // A member pressed: their window, over the group's page (one going away as the page opened is drawn to its end).
+        let person = state.groups.person.take();
+        if person.is_some() || state.launcher.holds() {
+            let ctx = ui.ctx().clone();
+            state.launcher.wire(&ctx, cx);
+            if let Some((id, name, from)) = person {
+                state.launcher.open_person(&ctx, cx, &id, &name, from);
+            }
+            let page = ui.max_rect();
+            super::launcher::over_page(ui, cx, &mut state.launcher, page);
+        }
+        return;
     }
     // So does Public Avatars (batch 1201 E).
     if state.avatars_open {

@@ -105,6 +105,7 @@ mod b1237_automation;
 mod b1239_play;
 mod b1239_download;
 mod b1237_calls;
+pub(crate) mod b1239_person;
 mod mac_b1221_ui2;
 mod mac_b1222;
 mod b1227_guide;
@@ -3735,6 +3736,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1235_tools::append(&mut scenarios);
     b1235_effects::append(&mut scenarios);
     b1237_calls::append(&mut scenarios);
+    // Batch 1239: a person's window, their groups and what they wear.
+    b1239_person::append(&mut scenarios);
     b1236_other_tools::append(&mut scenarios);
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
@@ -3771,8 +3774,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if let (Some("b1239-pads"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return b1239_play::pads(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
     }
-    if let (Some(only @ ("b1239-film" | "b1239-pace")), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
-        return b1239_play::film(gpu, &out, &settings, scale, vec2(width, height), &scenarios, only == "b1239-pace");
+    if let (Some(only @ ("b1239-film" | "b1239-film-mine" | "b1239-pace")), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::film(gpu, &out, &settings, scale, vec2(width, height), &scenarios, only);
     }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
@@ -4085,6 +4088,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
+        b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
@@ -4824,6 +4828,11 @@ impl<'a> Run<'a> {
     fn frame(&mut self, mut events: Vec<Event>, capture: bool) -> anyhow::Result<Option<egui::ColorImage>> {
         let t = self.time();
         self.stepped = self.stepped.map(|t| t + 1.0 / 60.0);
+        // The keys held with a press are held in its frame.
+        let held = events.iter().rev().find_map(|e| match e { Event::PointerButton { modifiers, .. } | Event::Key { modifiers, .. } => Some(*modifiers), _ => None }).unwrap_or_default();
+        if held != self.ctx.input(|i| i.modifiers) {
+            events.insert(0, Event::ModifiersChanged(held));
+        }
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(t), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() });
         if let Some(p) = self.release.take() {

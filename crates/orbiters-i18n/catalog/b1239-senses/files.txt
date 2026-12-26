@@ -3,3 +3,5 @@ crates/orbiters-n4n0-core/src/senses.rs
 crates/orbiters-n4n0-core/src/senses/poses.rs
 crates/orbiters-desktop/src/senses_view.rs
 crates/orbiters-desktop/src/overlay/ear_mark.rs
+crates/orbiters-n4n0-core/src/flows/feels.rs
+crates/orbiters-desktop/src/pages/automation/feel_fields.rs

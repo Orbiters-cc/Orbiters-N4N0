@@ -761,7 +761,7 @@ mod destructive_tests {
     /// step the editor can undo.
     #[test]
     fn every_destructive_button_takes_a_press_of_its_own() {
-        const NOT: [(&str, &str); 11] = [
+        const NOT: [(&str, &str); 13] = [
             ("pages/editor/controls.rs", "b = b.danger();"),
             ("pages/editor/looks.rs", "Item::new(r).icon(orbiters_ui::icons::TRASH).danger()"),
             ("pages/projects/menus.rs", "Item::new("),
@@ -773,10 +773,12 @@ mod destructive_tests {
             ("pages/automation.rs", "Item::new(tr(\"Delete\"))"),
             ("pages/automation/editor.rs", "vec![Item::new(tr(\"Remove\"))"),
             ("pages/automation/osc.rs", "Item::new(tr(\"Delete\"))"),
+            ("pages/automation/exchange.rs", "Entry::new(tr(\"Stop sharing\"))"),
             ("pages/automation/osc_editor.rs", "&[Item::new(tr(\"Remove\"))"),
             // And of the menus of the playground, a flow's and a block's (`popup::context_menu`); its Undo brings back what they remove.
             ("pages/automation/play/around.rs", "if *glyph == icons::TRASH { item.danger() }"),
             ("pages/automation/play/surface.rs", "if *glyph == icons::TRASH { item.danger() }"),
+            ("pages/automation/play/mine.rs", "if *glyph == icons::TRASH { item.danger() }"),
         ];
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

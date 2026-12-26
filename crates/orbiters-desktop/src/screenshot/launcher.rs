@@ -790,10 +790,16 @@ fn more_people(state: &mut LauncherState) {
     orbiters_core::launcher_feed::regroup(state, &groups);
     if let Some(profile) = state.profile.as_mut() {
         profile.friend = state.friends[0].clone();
+        // A profile someone dressed up: a picture of their avatar, a frame, a nameplate, badges of every kind.
+        let look = &mut profile.friend.look;
+        (look.banner, look.nameplate, look.icon_frame, look.supporter) = ("sample://portrait/2".into(), "sample://banner/5".into(), "sample://frame/1".into(), true);
+        profile.friend.note = "Met on the rooftop, knows a lot about shaders. Ask about the lanterns next time.".into(); // i18n: not shown (made-up words)
+        profile.adult = true;
         profile.bio = "Made-up person for drawing the page. Likes quiet worlds, rooftop sunsets and long talks about shaders.\nAlways up for a boop.".into();
         profile.links = vec!["https://example.com/nova".into(), "https://example.org/gallery".into()];
         profile.languages = vec!["eng".into(), "fra".into(), "jpn".into()];
         profile.badges.push(Badge { id: "bdg_sample2".into(), name: "Early supporter".into(), description: "Another made-up badge".into(), picture: String::new() });
+        profile.badges.extend((3..14).map(|n| Badge { id: format!("bdg_sample{n}"), name: format!("Badge {n}"), description: "A made-up badge".into(), picture: format!("sample://badge/{n}") })); // i18n: not shown (made-up words)
     }
 }
 
@@ -887,7 +893,7 @@ fn quick_clean_after(base: &crate::state::Snapshot) -> crate::state::Snapshot {
 
 /// Made-up stays shared with a friend (b1217 [D1]), the newest first: one an hour ago, yesterday's, this week's, older
 /// ones; one whose length was not recorded.
-fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
+pub(super) fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
     const H: i64 = 3600;
     let stay = |n: u32, name: &str, access, region: &str, ago: i64, seconds: Option<i64>| orbiters_core::social::shared::SharedVisit {
         place: Place {
@@ -1147,6 +1153,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             }
         }
     }
+    super::b1239_person::dress(name, &mut s);
     s
 }
 
@@ -1209,7 +1216,21 @@ pub(super) fn picture(url: &str) -> ColorImage {
         }
         return ColorImage::new([n, n], pixels);
     }
-    let (w, h) = if url.contains("/world/") { (320usize, 180usize) } else { (360usize, 120usize) };
+    if url.contains("/badge/") {
+        // A gem on nothing.
+        let n = 64usize;
+        let ink = rgb(hue, 0.55, 0.95);
+        let pixels = (0..n * n).map(|i| {
+            let (dx, dy) = ((i % n) as f32 / n as f32 - 0.5, (i / n) as f32 / n as f32 - 0.5);
+            let d = dx.abs() + dy.abs();
+            let shade = if dx + dy < 0.0 { 1.0 } else { 0.72 } * if d < 0.26 { 1.0 } else { 0.8 };
+            if d < 0.46 { px([ink[0] * shade, ink[1] * shade, ink[2] * shade]) } else { Color32::TRANSPARENT }
+        });
+        return ColorImage::new([n, n], pixels.collect());
+    }
+    // An avatar's picture: the creature in front of its world, 4:3 as VRChat makes them.
+    let portrait = url.contains("/portrait/");
+    let (w, h) = if portrait { (640usize, 480usize) } else if url.contains("/world/") { (320usize, 180usize) } else { (360usize, 120usize) };
     let a = rgb(hue, 0.7, 0.55);
     let b = rgb((hue + 0.18).fract(), 0.8, 0.35);
     let lights: Vec<(f32, f32, f32)> = (0..9).map(|k| {
@@ -1234,6 +1255,22 @@ pub(super) fn picture(url: &str) -> ColorImage {
                 let d = ((fx - lx) * (w as f32 / h as f32)).powi(2) + (fy - ly).powi(2);
                 let g = (1.0 - d / (r * r)).max(0.0) * 0.5;
                 c = [c[0] + g, c[1] + g * 0.9, c[2] + g * 0.8];
+            }
+            if portrait {
+                let fur = rgb((hue + 0.5).fract(), 0.25, 0.92);
+                let (cx, top) = (0.62, 0.22);
+                let head = ((fx - cx) * 1.3).powi(2) + ((fy - top - 0.2) * 1.1).powi(2) < 0.024;
+                let ear = |ex: f32| fy > top - 0.04 && fy < top + 0.16 && (fx - ex).abs() < (fy - top + 0.04) * 0.24;
+                let torso = fy > top + 0.3 && (fx - cx).abs() < 0.07 + (fy - top - 0.3) * 0.32;
+                let eye = [cx - 0.045, cx + 0.045].iter().any(|ex| ((fx - ex) * 1.33).powi(2) + (fy - top - 0.19).powi(2) < 0.0005);
+                let shade = 1.05 - 0.35 * fy;
+                if eye {
+                    c = [0.08, 0.08, 0.1];
+                } else if head || ear(cx - 0.075) || ear(cx + 0.075) {
+                    c = fur.map(|v| v * shade);
+                } else if torso {
+                    c = a.map(|v| v * 0.45 * shade + 0.08);
+                }
             }
             pixels.push(px([c[0].min(1.0), c[1].min(1.0), c[2].min(1.0)]));
         }
@@ -1352,12 +1389,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             }
         }
         let mut urls: Vec<String> = Vec::new();
-        for fr in data.friends.iter().chain(data.me.iter()) {
+        for fr in data.friends.iter().chain(data.me.iter()).chain(data.profile.iter().map(|p| &p.friend)) {
             urls.extend([fr.look.icon.clone(), fr.look.banner.clone(), fr.look.nameplate.clone(), fr.look.icon_frame.clone()]);
             if let Whereabouts::World(p) = &fr.whereabouts {
                 urls.push(p.world_picture.clone());
             }
         }
+        urls.extend(data.profile.iter().flat_map(|p| p.badges.iter().map(|b| b.picture.clone())));
         if let Some(mine) = &data.mine {
             urls.push(mine.avatar_picture.clone());
             urls.extend(mine.icons.iter().flatten().chain(mine.gallery.iter().flatten()).map(|p| p.url.clone()));

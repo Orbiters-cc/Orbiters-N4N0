@@ -212,3 +212,39 @@ fn a_phrase_is_told_while_vrchat_runs_and_what_was_said_just_before_a_mute_too()
     ctl.senses_heard(&said(&["lights off"]));
     assert_eq!(told(&ctl).len(), 3);
 }
+
+/// From a flow turned on to its run, and back to nothing measured and nothing heard once it is off or its time is over.
+#[test]
+fn a_flow_that_is_on_is_felt_for_and_one_turned_off_lets_go() {
+    use crate::controller::flows::tests::{kit, tell};
+    use orbiters_n4n0_core::flows::{Check, Flow, More, Start, Went};
+    let k = kit(0x9301, vec![]);
+    k.in_a_room();
+    let wanted = || k.ctl.senses.locked().wanted.clone();
+    let hears = Feel::Said { phrases: vec!["lights off".into()], while_muted: false, without_vrchat: false };
+    let id = k.on(Flow::new(Start::of_feel(hears.clone()), vec![tell()]));
+    let slow = k.on(Flow { only_if: vec![Check::More(More::of_feel(Feel::SILENT, true).unwrap())], ..Flow::new(Start::of_feel(Feel::SLOW), vec![tell()]) });
+    k.turn();
+    assert_eq!(wanted(), [hears.clone(), Feel::SLOW, Feel::SILENT]);
+
+    k.ctl.senses.locked().running = true;
+    k.ctl.senses_heard(&["lights off".to_string()]);
+    k.turn();
+    assert_eq!((k.went(), k.flow(id).ran), (vec![Went::Done], 1));
+    assert_eq!(k.band().expect("told in the headset").text, "N4N0 heard you say it");
+    // The other checks whether the connection answers, which it never did: that is not known, and nothing is done.
+    k.ctl.felt(vec![Felt { feel: Feel::SLOW, value: Some(200) }]);
+    k.turn();
+    assert_eq!(k.flow(slow).ran, 0);
+
+    k.ctl.flows_switch(id, false).unwrap();
+    k.turn();
+    assert_eq!(wanted(), [Feel::SLOW, Feel::SILENT], "no flow listens: the microphone is closed");
+    // One whose time is over lets go by itself: the task wakes for that alone.
+    let until = super::super::flows::now_s() + 2;
+    k.on(Flow { until: Some(until), ..k.flow(slow) });
+    assert!(k.turn().is_some_and(|d| d <= Duration::from_secs(3)));
+    std::thread::sleep(Duration::from_millis(2_300));
+    k.turn();
+    assert_eq!(wanted(), []);
+}

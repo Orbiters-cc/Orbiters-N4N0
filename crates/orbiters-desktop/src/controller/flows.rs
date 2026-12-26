@@ -8,7 +8,9 @@
 //!
 //! Runs go one after the other, in the order they started, on that one task: a flow's steps from the top, and the rest left
 //! when one fails. An invite that asks first is parked with what follows it until the yes, a no, or [`flows::ASK_S`]; so is what
-//! follows a wait, until its moment, and it is dropped when the flow is turned off or changed meanwhile.
+//! follows a wait, until its moment, and it is dropped when the flow is turned off or changed meanwhile. A repeat is laid down the same
+//! way between two rounds: nothing runs then but the scheduler's sleep, and Stop or turning it off ends it there
+//! (`orbiters_n4n0_core::flows::walk`). A flow that repeats is under way once at a time, and does not go on after the app closed.
 //!
 //! The auto-accept rules (`controller/automations.rs`) and the friend alerts (`controller/friend_watch.rs`) run as they always did.
 
@@ -17,7 +19,7 @@ use super::flows_also::{hooks, shown, Outside, LOOK_S};
 use super::flows_moves::SWITCHES;
 use super::notify_sounds::Cue;
 use super::{unix_ms, Controller, NoticeKind, Shared};
-use crate::automations_view::{Ask, Old, Tried};
+use crate::automations_view::{Ask, Old, Running, Tried};
 use crate::controller::friend_watch::{Alert, ALERT_MS};
 use crate::state::Snapshot;
 use orbiters_core::automation_store as store;
@@ -28,10 +30,16 @@ use orbiters_core::osc::OscValue;
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
 use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
+use orbiters_n4n0_core::flows::walk::{self, Next, Walk};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The flows whose repeat is under way, in the account's store: a service that finds any was closed in the middle of it.
+const REPEATING: &str = "flow_repeating"; // i18n: not shown (a store's key)
+/// The page's playground, in the account's store, and the most of it that is kept (bytes).
+const BOARD: &str = "flow_board"; // i18n: not shown (a store's key)
+const BOARD_MOST: usize = 4 << 20;
 const TASK: &str = "flows"; // i18n: not shown (a task's name)
 /// A run whose checks cannot be known yet (the game's log catching up after a join) is looked at again this often.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -40,21 +48,21 @@ const ASKED_UNKNOWN_S: i64 = 8;
 /// How long the headset's band asks; the page asks as long as the question stands ([`flows::ASK_S`]).
 const ASK_BAND_MS: u64 = 30_000;
 
-/// A run that waits for a yes, until `until` (Unix seconds): `steps`, those it was started with, from `from` on are still to come.
+/// A run that waits for a yes, until `until` (Unix seconds): it stands at `walk` in `steps`, those it was started with.
 struct Parked {
     ask: u64,
     run: Run,
-    from: usize,
+    walk: Walk,
     steps: Vec<Step>,
     until: i64,
 }
 
-/// A run that waits for its moment (`at`, Unix seconds): `steps`, those it was started with, from `from` on. `over`: it waits for the
-/// step `from` to hold, looked at again at `at`, until then at the latest.
+/// A run that waits for its moment (`at`, Unix seconds), at `walk` in `steps`, those it was started with. `over`: it waits for the
+/// step it stands at to hold, looked at again at `at`, until then at the latest.
 pub(super) struct Later {
     pub(super) at: i64,
     pub(super) run: Run,
-    pub(super) from: usize,
+    pub(super) walk: Walk,
     pub(super) steps: Vec<Step>,
     pub(super) over: Option<i64>,
 }
@@ -72,9 +80,20 @@ struct Told {
     carded: bool,
 }
 
+/// Why the steps being done now are the last ones: Stop, or the flow turned off or removed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Stop,
+    Off,
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     pub(super) engine: Engine,
+    /// The flow whose steps are being done.
+    doing: Option<(u64, Option<End>)>,
+    /// What [`REPEATING`] holds.
+    repeating: BTreeSet<u64>,
     /// Invites and invite requests looked at in this run of the service.
     requests: HashSet<String>,
     /// The flow deleted last, for Undo: its number, its row as it was written, whose it is.
@@ -108,14 +127,21 @@ pub(super) struct Read {
     pub(super) ran: Vec<Ran>,
     pub(super) switches: Vec<String>,
     pub(super) hooks: Vec<flows::also::Hook>,
+    pub(super) board: Option<String>,
 }
 
 impl Runtime {
+    /// Whether a run of flow `id` waits for something.
+    fn under_way(&self, id: u64) -> bool {
+        self.parked.iter().map(|p| &p.run).chain(self.later.iter().map(|l| &l.run)).any(|r| r.flow == id)
+    }
+
     /// Another account signed in, or none: nothing of the one before waits any more.
     fn of_account(&mut self, account: Option<&str>) {
         if self.engine.account(account) {
             (self.queue, self.waiting, self.parked, self.answers) = Default::default();
             self.later.clear();
+            self.repeating.clear();
             (self.told, self.gone) = (None, None);
         }
     }
@@ -145,6 +171,12 @@ fn together(a: &[Person], b: &[Person]) -> Vec<Person> {
     all
 }
 
+/// Whether `flow` may use VRChat from this computer: every run asks it as it begins and as it goes on after a wait. A flow runs only
+/// where its own account is signed in.
+fn vrchat_here(s: &Snapshot, flow: &Flow) -> bool {
+    signed_in(s) == Some(flow.account.as_str())
+}
+
 impl Controller {
     /// The task that runs them: asleep until something starts, a moment comes or the person answers.
     pub(super) fn start_flows(self: &Shared) {
@@ -155,6 +187,26 @@ impl Controller {
             }
             Turn::Wait(ctl.flows_turn())
         });
+    }
+
+    /// The page tried with the real engine (`--only b1239-live`): `account`'s flows are kept in the file at `path`, no one's own, and run.
+    pub(crate) fn flows_live_stand_in(self: &Shared, account: &str, path: &std::path::Path) -> Result<(), String> {
+        let conn = orbiters_core::history_store::open(path).map_err(|e| e.to_string())?;
+        {
+            let mut rt = self.automations.locked();
+            (rt.account, rt.conn) = (Some(account.to_string()), Some(conn));
+        }
+        let Read { flows, newer, ran, switches, hooks, board } = self.flows_read();
+        self.update(|s| s.automations = crate::automations_view::Status { account: Some(account.into()), flows, newer, ran, switches, hooks, board, ..Default::default() });
+        self.flows_were_running();
+        self.start_flows();
+        Ok(())
+    }
+
+    /// As the program closing: what runs is left where it is.
+    pub(crate) fn flows_live_closed(&self) {
+        self.quitting.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.flows_wake();
     }
 
     pub(super) fn flows_wake(&self) {
@@ -172,7 +224,7 @@ impl Controller {
         let (known, newer) = flows::read(&rows);
         let ran = store::recent_flows(conn, HISTORY_SHOWN).unwrap_or_default().iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let switches = orbiters_core::history_store::meta(conn, SWITCHES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-        Read { flows: known, newer, ran, switches, hooks: hooks(conn) }
+        Read { flows: known, newer, ran, switches, hooks: hooks(conn), board: orbiters_core::history_store::meta(conn, BOARD) }
     }
 
     /// The friends list, the invite requests or the account's place were published changed: what they start is queued.
@@ -206,7 +258,7 @@ impl Controller {
                     rt.queue.extend(runs);
                 }
             }
-            if st.flows.iter().any(|f| f.on && matches!(f.start, flows::Start::World | flows::Start::Someone { .. })) || rt.engine.follows_room() {
+            if st.flows.iter().any(|f| f.on && f.start.of_a_place()) || rt.engine.follows_room() {
                 // The game's log says this one, whether the friends list is followed or not.
                 let room = account.and_then(|a| Some((super::social::own_instance(s)?, automations::room_of(&s.vrchat.world, s.vrchat.running, a).ok()?)));
                 let spot = room.as_ref().map(|(location, room)| Spot { location, people: &room.people });
@@ -339,6 +391,7 @@ impl Controller {
             let Some(run) = self.flows.locked().queue.pop_front() else { break };
             self.flows_run(run);
         }
+        self.flows_under_way();
         let now_ms = unix_ms() as i64;
         let flows = self.view().automations.flows.clone();
         let mut rt = self.flows.locked();
@@ -357,9 +410,13 @@ impl Controller {
         let now = now_s();
         // ChatGPT is told of a run that cannot be; of the others nobody asked.
         let not = |run: &Run, result| run.request().into_iter().for_each(|r| self.chatgpt_end(r, result));
-        let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now)).cloned() else { return not(&run, "not_possible") };
+        let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now) && vrchat_here(&s, f)).cloned() else { return not(&run, "not_possible") };
         if !self.moves_let(&account, &flow) {
             return not(&run, "not_possible");
+        }
+        // One that repeats is under way once.
+        if flow.repeats() && self.flows.locked().under_way(flow.id) {
+            return not(&run, "busy");
         }
         let moment = Moment::new(here(&s, &account, now), s.vrchat.running, around(&s, &account, &flow, &run.people), &offset);
         drop(s);
@@ -397,31 +454,56 @@ impl Controller {
         }
         if run.request().is_some() {
             // One question for all of it, before any of it is done: ChatGPT waits a minute at most.
-            if flow.steps_of(&run).iter().any(|s| flow.asks(s)) {
-                return self.flows_ask(&flow, run, 0);
+            if walk::all(flow.steps_of(&run)).iter().any(|s| flow.asks(s)) {
+                return self.flows_ask(&flow, run, Walk::default());
             }
             if let Err(text) = self.chatgpt_begin(&run) {
                 return self.flows_went(&account, &run, Went::Failed { step: 0, text });
             }
         }
-        self.flows_steps(&account, &flow, run, 0, false);
+        self.flows_steps(&account, &flow, run, Walk::default(), false);
     }
 
-    /// The steps of `flow` from the one numbered `from`, for `run`; the first that fails ends it. `yes`: the person said yes to
+    /// The steps of `flow` from where `walk` stands, for `run`; the first that fails ends it. `yes`: the person said yes to
     /// that one; a run ChatGPT asked for had its yes to all of them.
-    pub(super) fn flows_steps(self: &Shared, account: &str, flow: &Flow, mut run: Run, from: usize, yes: bool) {
+    pub(super) fn flows_steps(self: &Shared, account: &str, flow: &Flow, run: Run, walk: Walk, yes: bool) {
+        self.flows.locked().doing = Some((flow.id, None));
+        let went = self.flows_walk(account, flow, run, walk, yes);
+        self.flows.locked().doing = None;
+        if let Some((run, went)) = went {
+            self.flows_went(account, &run, went);
+        }
+    }
+
+    /// [`Self::flows_steps`]' own: how the run went; none: it waits, or its flow was turned off.
+    fn flows_walk(self: &Shared, account: &str, flow: &Flow, mut run: Run, mut walk: Walk, mut yes: bool) -> Option<(Run, Went)> {
         let steps = flow.steps_of(&run).to_vec();
-        for (i, step) in steps.iter().enumerate().skip(from) {
+        loop {
+            match self.flows.locked().doing.and_then(|d| d.1) {
+                Some(End::Stop) => return Some((run, Went::Stopped { closed: false })),
+                Some(End::Off) => return None,
+                None => {}
+            }
+            let now = now_s();
+            let (n, list, at) = match walk.next(&steps, &mut run.people, now, |checks, people| self.flows_hold(account, flow, checks, people)) {
+                Next::End => break,
+                Next::Rest { until } => return self.flows_lay_down(flow, Later { at: until, run, walk, steps, over: None }),
+                Next::Do { n, list, at } => (n, list, at),
+            };
+            let step = &list[at];
             let ready = self.flows_ready(step);
+            let agreed = std::mem::take(&mut yes);
             let done = match step {
                 _ if ready.is_err() => ready,
-                step if flow.asks(step) && run.request().is_none() && !(yes && i == from) => return self.flows_ask(flow, run, i),
+                step if flow.asks(step) && run.request().is_none() && !agreed => {
+                    self.flows_ask(flow, run, walk);
+                    return None;
+                }
                 Step::Tell { text } => {
-                    self.flows_tell(flow, i, &run, text);
+                    self.flows_tell(flow, (n, list, at), &run, text);
                     Ok(())
                 }
-                // One told before it plays it ([`Self::flows_tell`]).
-                Step::Sound { .. } if flow.steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => Ok(()),
+                Step::Sound { .. } if told_before(list, at) => Ok(()),
                 Step::Sound { sound } => {
                     self.notify_sound_alone(cue(*sound));
                     Ok(())
@@ -438,47 +520,151 @@ impl Controller {
                     })
                 }
                 Step::Invite => self.flows_invite(account, &run),
-                Step::Wait { .. } | Step::Until { .. } => {
-                    let now = now_s();
-                    let (at, from, over) = match step {
-                        Step::Until { check, minutes } => match self.flows_come(account, flow, check, &run.people) {
-                            Ok(people) => {
-                                run.people = people;
-                                continue;
-                            }
-                            Err(_) => (now + LOOK_S, i, Some(now + i64::from(*minutes) * 60)),
-                        },
-                        Step::Wait { seconds } => (now + i64::from(*seconds), i + 1, None),
-                        _ => continue,
-                    };
-                    let mut rt = self.flows.locked();
-                    if rt.later.len() < LATER_MOST {
-                        // What comes after is not waited for by who asked.
-                        run.request().into_iter().for_each(|r| self.chatgpt_end(r, "started"));
-                        rt.later.push(Later { at, run, from, steps, over });
-                        return;
+                Step::Wait { seconds } => return self.flows_lay_down(flow, Later { at: now + i64::from(*seconds), run, walk, steps, over: None }),
+                Step::Until { check, minutes } => match self.flows_come(account, flow, check, &run.people) {
+                    Ok(people) => {
+                        run.people = people;
+                        Ok(())
                     }
-                    Err(tr("Too many flows are waiting already").into())
-                }
-                step if step.is_new() => self.flows_also(account, &run, i, step),
+                    Err(_) => return self.flows_lay_down(flow, Later { at: now + LOOK_S, over: Some(now + i64::from(*minutes) * 60), run, walk, steps }),
+                },
+                step if step.is_new() => self.flows_also(account, &run, n, step),
                 _ => self.flows_does(account, &run, step),
             };
             if let Err(text) = done {
-                let step = run.numbered(i);
-                self.flows_went(&account, &run, Went::Failed { step, text });
-                return;
+                let step = flow.numbered(&run, n);
+                return Some((run, Went::Failed { step, text }));
+            }
+            walk.done();
+        }
+        let went = match (walk.over, run.otherwise.clone()) {
+            (Some((minutes, why)), _) => Went::TimeUp { minutes, why },
+            (None, Some(why)) => Went::Otherwise { why },
+            (None, None) => Went::Done,
+        };
+        Some((run, went))
+    }
+
+    /// `later` waits for its moment; how its run went when it cannot.
+    pub(super) fn flows_lay_down(&self, flow: &Flow, later: Later) -> Option<(Run, Went)> {
+        let mut rt = self.flows.locked();
+        // Stop came while its steps were being done.
+        if rt.doing.is_none_or(|d| d.1.is_none()) && rt.later.len() < LATER_MOST {
+            // What comes after is not waited for by who asked.
+            later.run.request().into_iter().for_each(|r| self.chatgpt_end(r, "started"));
+            rt.later.push(later);
+            return None;
+        }
+        match rt.doing.and_then(|d| d.1) {
+            Some(End::Off) => None,
+            Some(End::Stop) => Some((later.run, Went::Stopped { closed: false })),
+            None => {
+                let step = flow.numbered(&later.run, later.walk.number(&later.steps));
+                Some((later.run, Went::Failed { step, text: tr("Too many flows are waiting already").into() }))
             }
         }
-        let went = run.otherwise.clone().map_or(Went::Done, |why| Went::Otherwise { why });
-        self.flows_went(&account, &run, went);
+    }
+
+    /// Stop: what flow `id` is doing now ends, wherever it is; the flow stays on.
+    pub(super) fn flows_stop(&self, id: u64) -> Result<(), String> {
+        let account = self.view().automations.account.clone().unwrap_or_default();
+        let (runs, asks) = {
+            let mut rt = self.flows.locked();
+            let rt = &mut *rt;
+            if let Some(doing) = rt.doing.as_mut().filter(|d| d.0 == id) {
+                doing.1 = Some(End::Stop);
+            }
+            rt.queue.retain(|r| r.flow != id);
+            rt.waiting.retain(|r| r.flow != id);
+            let (parked, still): (Vec<_>, Vec<_>) = std::mem::take(&mut rt.parked).into_iter().partition(|p| p.run.flow == id);
+            rt.parked = still;
+            let (later, still): (Vec<_>, Vec<_>) = std::mem::take(&mut rt.later).into_iter().partition(|l| l.run.flow == id);
+            rt.later = still;
+            let asks: Vec<u64> = parked.iter().map(|p| p.ask).collect();
+            (parked.into_iter().map(|p| p.run).chain(later.into_iter().map(|l| l.run)).collect::<Vec<_>>(), asks)
+        };
+        self.flows_unasked(&asks);
+        for run in runs {
+            self.flows_went(&account, &run, Went::Stopped { closed: false });
+        }
+        self.flows_under_way();
+        self.flows_wake();
+        Ok(())
+    }
+
+    /// These questions are asked no more.
+    fn flows_unasked(&self, asks: &[u64]) {
+        if !asks.is_empty() {
+            self.update(|s| {
+                s.automations.asks.retain(|a| !asks.contains(&a.id));
+                s.friend_watch.alert.take_if(|a| a.ask.is_some_and(|ask| asks.contains(&ask)));
+            });
+        }
+    }
+
+    /// What is under way, for the page; and which of it repeats, for a service that starts after this one was closed in the middle.
+    fn flows_under_way(&self) {
+        let s = self.view();
+        let flow = |id: u64| s.automations.flows.iter().find(|f| f.id == id);
+        let (running, repeating) = {
+            let mut rt = self.flows.locked();
+            let at = |run: &Run, walk: &Walk, steps: &[Step], until: Option<i64>| {
+                let flow = flow(run.flow)?;
+                let step = walk.step(steps);
+                Some(Running {
+                    flow: flow.id,
+                    step: step.map(|_| flow.numbered(run, walk.number(steps))),
+                    rounds: walk.rounds(steps).into_iter().map(|(n, round)| (flow.numbered(run, n), round)).collect(),
+                    until: until.filter(|_| matches!(step, Some(Step::Wait { .. }))),
+                })
+            };
+            let parked = rt.parked.iter().filter_map(|p| at(&p.run, &p.walk, &p.steps, None));
+            let running: Vec<Running> = parked.chain(rt.later.iter().filter_map(|l| at(&l.run, &l.walk, &l.steps, Some(l.at)))).collect();
+            let repeating: BTreeSet<u64> = running.iter().map(|r| r.flow).filter(|id| flow(*id).is_some_and(Flow::repeats)).collect();
+            let changed = rt.repeating != repeating;
+            rt.repeating.clone_from(&repeating);
+            (running, changed.then_some(repeating))
+        };
+        if let Some(all) = repeating {
+            let rt = self.automations.locked();
+            if let Some(conn) = rt.conn.as_ref().filter(|_| rt.account == s.automations.account) {
+                let _ = orbiters_core::history_store::set_meta(conn, REPEATING, &serde_json::to_string(&all).unwrap_or_default());
+            }
+        }
+        if s.automations.running != running {
+            self.update(|s| s.automations.running = running);
+        }
+    }
+
+    /// The service is gone without a word, as a crash leaves it: its store closes, nothing is written.
+    #[cfg(test)]
+    fn flows_shut_for_tests(&self) {
+        self.automations.locked().conn = None;
+    }
+
+    /// The account's store was just read: a repeat that was under way when the app closed does not go on, and its flow says so.
+    pub(super) fn flows_were_running(&self) {
+        let (account, were) = {
+            let rt = self.automations.locked();
+            let (Some(account), Some(conn)) = (rt.account.clone(), rt.conn.as_ref()) else { return };
+            let were: BTreeSet<u64> = orbiters_core::history_store::meta(conn, REPEATING).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+            if were.is_empty() {
+                return;
+            }
+            let _ = orbiters_core::history_store::set_meta(conn, REPEATING, "[]"); // i18n: not shown (JSON)
+            (account, were)
+        };
+        for flow in were {
+            self.flows_went(&account, &Run::new(flow, now_s(), Vec::new(), Cause::Press), Went::Stopped { closed: true });
+        }
     }
 
     /// What `later` waited for has come: its steps go on, unless its flow is off, gone or does something else now, or the moment
     /// passed long ago (the computer slept).
-    fn flows_go_on(self: &Shared, later: Later, now: i64) {
+    fn flows_go_on(self: &Shared, mut later: Later, now: i64) {
         let s = self.view();
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
-        let Some(flow) = s.automations.flows.iter().find(|f| f.id == later.run.flow && f.account == account && f.live(now)).cloned() else { return };
+        let Some(flow) = s.automations.flows.iter().find(|f| f.id == later.run.flow && f.account == account && f.live(now) && vrchat_here(&s, f)).cloned() else { return };
         drop(s);
         if flow.steps_of(&later.run) != later.steps {
             return;
@@ -489,7 +675,10 @@ impl Controller {
         if now - later.at > flows::LATE_S {
             return self.flows_went(&account, &later.run, Went::Missed { due: later.at });
         }
-        self.flows_steps(&account, &flow, later.run, later.from, false);
+        if matches!(later.walk.step(&later.steps), Some(Step::Wait { .. })) {
+            later.walk.done();
+        }
+        self.flows_steps(&account, &flow, later.run, later.walk, false);
     }
 
     /// The steps that take a program besides this one, or this one's own switches.
@@ -576,13 +765,13 @@ impl Controller {
 
     /// The headset's band (when the overlay runs) and one notification on the desktop, with the flow's sound. Friends who come
     /// within [`flows::TOGETHER_S`] of each other are one message, that grows.
-    fn flows_tell(&self, flow: &Flow, step: usize, run: &Run, text: &str) {
+    fn flows_tell(&self, flow: &Flow, (step, list, at): (usize, &[Step], usize), run: &Run, text: &str) {
         let now = now_s();
         let before = self.flows.locked().told.take().filter(|t| t.flow == flow.id && t.step == step && !run.people.is_empty() && now - t.at <= flows::TOGETHER_S);
         let people = before.as_ref().map_or_else(|| run.people.clone(), |t| together(&t.people, &run.people));
         let words = Flow::told(text, &Run { people: people.clone(), ..run.clone() }, &facts(&self.view(), run, now));
         let alert = self.flows_band(&words, before.as_ref().map(|t| t.alert), None, ALERT_MS);
-        let own = flow.steps_of(run)[step..].iter().find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
+        let own = list[at..].iter().take_while(|s| at_once(s)).find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
         let carded = self.flows_desktop(&words, own.unwrap_or(Cue::Other), before.map(|t| t.carded));
         self.flows.locked().told = Some(Told { flow: flow.id, step, alert, at: now, people, carded });
     }
@@ -616,11 +805,12 @@ impl Controller {
             Some(false) => return false,
             None => {}
         }
-        // On a Mac the card is no more than a sound: its notification is the system's.
-        if self.notify_sound_with(cue, None, card()) && cfg!(windows) {
+        // On a Mac the card is no more than a sound: its notification is the system's, silent when ours played, and opens this page.
+        let sounded = self.notify_sound_with(cue, None, card());
+        if sounded && cfg!(windows) {
             return true;
         }
-        let shown = crate::system_notice::told("flows", words, tr(super::friend_watch::FROM_FLOW));
+        let shown = crate::system_notice::told_on("flows", words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION, sounded);
         if !shown {
             self.notify(NoticeKind::Info, words.to_string());
         }
@@ -661,16 +851,20 @@ impl Controller {
         Err(tr("Your flows asked VRChat 20 things in 10 minutes: this one was left out").into())
     }
 
-    /// `run` waits for a yes to its step `at` (one ChatGPT asked for: to all that asks): asked on the band, on the desktop and on
+    /// `run` waits for a yes to the step `walk` stands at (one ChatGPT asked for: to all that asks): asked on the band, on the desktop and on
     /// the page.
-    fn flows_ask(&self, flow: &Flow, mut run: Run, at: usize) {
+    fn flows_ask(&self, flow: &Flow, mut run: Run, walk: Walk) {
         run.at = now_s();
         let steps = flow.steps_of(&run).to_vec();
         let all = run.request().is_some();
-        let asked = steps.iter().enumerate().filter(|(i, s)| if all { flow.asks(s) } else { *i == at });
+        let at = walk.number(&steps);
+        let asked: Vec<(usize, &Step)> = walk::all(&steps).into_iter().enumerate().filter(|(i, s)| if all { flow.asks(s) } else { *i == at }).collect();
+        let often = walk::how_often(&steps);
+        let often = asked.iter().filter(|_| all).filter_map(|(i, _)| often.get(*i)).fold((1, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         // A post goes out as it is read now.
         let s = self.view();
         let asking: Vec<Step> = asked
+            .into_iter()
             .map(|(i, step)| {
                 let (step, body) = shown(&s, &run, step);
                 run.said.retain(|(n, _)| *n != i);
@@ -680,6 +874,12 @@ impl Controller {
             .collect();
         drop(s);
         let (mut says, yes) = question(&asking.iter().collect::<Vec<_>>(), &run.people);
+        // One yes to all its rounds says how many those are.
+        says = match often {
+            (_, 1..) => tr!("Again and again for up to {time}: {question}", time = flows::lasts(u32::from(often.1) * 60), question = says),
+            (2.., _) => orbiters_i18n::fill(&orbiters_i18n::tr_n("Up to {count} time: {question}", "Up to {count} times: {question}", u64::from(often.0)), &[("question", &says)]),
+            _ => says,
+        };
         let mut until = run.at + flows::ASK_S;
         let mut band = ASK_BAND_MS;
         if let Cause::Asked { until: over, .. } = &run.cause {
@@ -697,7 +897,7 @@ impl Controller {
             }
             rt.asked += 1;
             let ask = rt.asked;
-            rt.parked.push(Parked { ask, run, from: at, steps, until });
+            rt.parked.push(Parked { ask, run, walk, steps, until });
             rt.told = None;
             ask
         };
@@ -742,8 +942,8 @@ impl Controller {
                     return p.run.request().into_iter().for_each(|r| self.chatgpt_end(r, "not_possible"));
                 }
                 match self.chatgpt_begin(&p.run) {
-                    Ok(()) => return self.flows_steps(&account, &flow, p.run, p.from, true),
-                    Err(text) => Went::Failed { step: p.run.numbered(p.from), text },
+                    Ok(()) => return self.flows_steps(&account, &flow, p.run, p.walk, true),
+                    Err(text) => Went::Failed { step: flow.numbered(&p.run, p.walk.number(&p.steps)), text },
                 }
             }
         };
@@ -776,7 +976,11 @@ impl Controller {
             }
         }
         self.flows_change(account, run.flow, |f| {
-            if went == Went::Done {
+            // One an older version of the app can run stays so: that it was stopped is in the history alone.
+            if matches!(went, Went::Stopped { .. }) && !f.repeats() {
+                return;
+            }
+            if matches!(went, Went::Done | Went::TimeUp { .. }) {
                 f.ran = f.ran.saturating_add(1);
                 f.on &= !f.once;
             }
@@ -830,6 +1034,24 @@ impl Controller {
             });
         }
         kept
+    }
+
+    /// The page's playground as it is now, kept with the account's flows. It runs nothing.
+    pub(super) fn flows_board(&self, board: String) -> Result<(), String> {
+        if board.len() > BOARD_MOST {
+            return Err(Self::not_saved());
+        }
+        {
+            let rt = self.automations.locked();
+            let kept = rt.conn.as_ref().map(|c| orbiters_core::history_store::set_meta(c, BOARD, &board));
+            if !matches!(kept, Some(Ok(()))) {
+                drop(rt);
+                self.notify(NoticeKind::Error, Self::not_saved());
+                return Err(Self::not_saved());
+            }
+        }
+        self.update(|s| s.automations.board = Some(board));
+        Ok(())
     }
 
     pub(super) fn not_saved() -> String {
@@ -991,15 +1213,14 @@ impl Controller {
             rt.parked = still;
             gone.iter().filter_map(|p| p.run.request()).for_each(|r| self.chatgpt_end(r, "not_possible"));
             let off = gone.iter().map(|p| p.ask).collect();
-            rt.later.retain(|l| on(l.run.flow));
+            rt.later.retain(|l| s.automations.flows.iter().any(|f| f.id == l.run.flow && f.on && f.steps_of(&l.run) == l.steps));
+            if let Some(doing) = rt.doing.as_mut().filter(|d| !on(d.0)) {
+                doing.1.get_or_insert(End::Off);
+            }
             off
         };
-        if !off.is_empty() {
-            self.update(|s| {
-                s.automations.asks.retain(|a| !off.contains(&a.id));
-                s.friend_watch.alert.take_if(|a| a.ask.is_some_and(|ask| off.contains(&ask)));
-            });
-        }
+        self.flows_unasked(&off);
+        self.flows_under_way();
         self.flows_observe(&s);
         self.flows_wake();
     }
@@ -1034,9 +1255,9 @@ impl Controller {
             flows::Start::InviteRequest { .. } => Cause::Request { id: String::new() },
             flows::Start::Invited { .. } => Cause::Invited { id: String::new(), world: s.vrchat.world.world_name.clone().unwrap_or_default() },
             flows::Start::Someone { comes, .. } => Cause::Room { comes: *comes },
-            flows::Start::World => Cause::World,
+            flows::Start::World | flows::Start::Into { .. } => Cause::World,
             flows::Start::MyStatus { to } => Cause::Status { status: to.or(s.launcher.me.as_ref().map(|me| me.status)).unwrap_or(Dot::Active) },
-            flows::Start::Press => Cause::Press,
+            flows::Start::Press | flows::Start::Later(_) => Cause::Press,
             flows::Start::Asked { .. } => Cause::Asked { request: String::new(), until: now, status: Some(Dot::Active) },
             flows::Start::Parameter { name, is } => {
                 let to = match is { flows::Goes::Off => 0, flows::Goes::Equal { to } => *to, flows::Goes::Above { than } | flows::Goes::Below { than } => *than, _ => flows::ONE };
@@ -1055,13 +1276,15 @@ impl Controller {
         };
         drop(s);
         let run = Run::new(0, now, people, cause);
-        for (i, step) in flow.steps.iter().enumerate() {
+        // Each once: what repeats goes one round.
+        for (n, list, at) in walk::placed(&flow.steps) {
+            let step = &list[at];
             match step {
                 Step::Tell { text } => {
                     self.flows.locked().told = None;
-                    self.flows_tell(flow, i, &run, text);
+                    self.flows_tell(flow, (n, list, at), &run, text);
                 }
-                Step::Sound { .. } if flow.steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => {}
+                Step::Sound { .. } if told_before(list, at) => {}
                 Step::Sound { sound } => self.notify_sound_alone(cue(*sound)),
                 Step::Music { .. } => drop(self.flows_does(&account, &run, step)),
                 // What others would see, and what would stay changed after.
@@ -1071,6 +1294,16 @@ impl Controller {
         self.flows.locked().told = None;
         self.update(|s| s.automations.tried = Some(Tried { token, at: now, with, would_not }));
     }
+}
+
+/// Whether what follows `step` is done in the same moment.
+fn at_once(step: &Step) -> bool {
+    !step.waits() && !matches!(step, Step::Loop { .. } | Step::If { .. })
+}
+
+/// Whether the sound `list[at]` was played with what was told before it in the same moment ([`Controller::flows_tell`]).
+fn told_before(list: &[Step], at: usize) -> bool {
+    list[..at].iter().rev().take_while(|s| at_once(s)).any(|s| matches!(s, Step::Tell { .. }))
 }
 
 /// Whether `id` is a friend of the account's, and then whether a favourite.
@@ -1110,7 +1343,7 @@ pub(super) fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]
 }
 
 /// A parameter's value in thousandths; none: it is no number.
-fn thousandths(value: &OscValue) -> Option<i64> {
+pub(super) fn thousandths(value: &OscValue) -> Option<i64> {
     match value {
         OscValue::Bool(on) => Some(i64::from(*on) * flows::ONE),
         OscValue::Int(n) => Some(i64::from(*n) * flows::ONE),
@@ -1216,11 +1449,15 @@ pub fn went_says(went: &Went) -> String {
         Went::Done => tr("Ran").into(),
         Went::Otherwise { why } => tr!("Did what it does otherwise: {why}", why = why.says()),
         Went::NotRun { why } => tr!("Did not run: {why}", why = why.says()),
-        Went::Failed { step: 0 | flows::STEPS_MOST, text } => tr!("Did not work: {why}", why = text),
+        Went::Failed { step: 0 | flows::STEPS_MOST | walk::ALL_MOST, text } => tr!("Did not work: {why}", why = text),
         Went::Failed { text, .. } => tr!("Stopped halfway: {why}", why = text),
         Went::Missed { due } => tr!("Skipped {time}: this computer was asleep or its clock was changed", time = crate::words::local_time_unix((*due).max(0) as u64)),
         Went::Refused => tr("You said no").into(),
         Went::Unanswered => tr("You did not answer in time").into(),
+        Went::TimeUp { minutes, why: None } => tr!("Stopped repeating after {time}", time = flows::lasts(u32::from(*minutes) * 60)),
+        Went::TimeUp { minutes, why: Some(why) } => tr!("Stopped repeating after {time}: {why}", time = flows::lasts(u32::from(*minutes) * 60), why = why.says()),
+        Went::Stopped { closed: false } => tr("You stopped it").into(),
+        Went::Stopped { closed: true } => tr("Stopped: Orbiters - N4N0 closed while it repeated").into(),
     }
 }
 
@@ -1230,3 +1467,6 @@ pub(in crate::controller) mod tests;
 #[cfg(test)]
 #[path = "flows_moves_tests.rs"]
 mod moves_tests;
+#[cfg(test)]
+#[path = "flows_loop_tests.rs"]
+mod loop_tests;

@@ -43,6 +43,7 @@ mod device;
 mod devices;
 mod developer_run;
 mod dev_input;
+mod transfer_view;
 mod translate_words;
 mod device_link;
 mod device_pictures;
@@ -89,6 +90,7 @@ mod overlay_soak;
 mod vr_idle_bench;
 mod osc_off;
 mod osc_routes_view;
+mod senses_view;
 mod overlay;
 mod overlay_bell;
 mod perf;
@@ -262,6 +264,18 @@ fn main() -> anyhow::Result<()> {
     orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
     orbiters_core::diagnostics::bridge_logs();
     orbiters_core::start_trace::stage("log");
+    #[cfg(target_os = "macos")]
+    {
+        use orbiters_core::mac_descriptors;
+        if role == "service" {
+            if let Err(e) = mac_descriptors::raise_limit() {
+                log_warn!("this process keeps the few open files macOS allows it ({e})", e = e); // i18n: not shown (the log)
+            }
+        }
+        if let Err(e) = mac_descriptors::guard_zero() {
+            log_warn!("descriptor 0 is not guarded ({e})", e = e); // i18n: not shown (the log)
+        }
+    }
     #[cfg(all(windows, feature = "ram-study", not(test)))]
     if role == "service" {
         ram_alloc::dump_every("service", String::new);

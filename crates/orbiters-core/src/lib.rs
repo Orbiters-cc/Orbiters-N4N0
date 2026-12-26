@@ -24,6 +24,7 @@ pub mod frame_progress;
 pub mod folder_watch;
 pub mod picture;
 pub mod features;
+pub mod feedback;
 pub mod gallery_talk;
 pub mod event_form;
 pub mod event_sources;
@@ -46,7 +47,11 @@ pub mod launcher_seen;
 mod launcher_live;
 pub mod locks;
 #[cfg(target_os = "macos")]
+pub mod mac_descriptors;
+#[cfg(target_os = "macos")]
 pub mod mac_memory;
+#[cfg(target_os = "macos")]
+pub mod mac_ports;
 #[cfg(target_os = "macos")]
 pub mod mac_process;
 pub mod mac_sight;
@@ -68,6 +73,7 @@ pub mod pose;
 pub mod processes;
 pub mod protocol;
 pub mod proton;
+pub mod recent;
 pub mod reconstruction;
 pub mod search;
 pub mod sealed;
@@ -88,6 +94,7 @@ pub mod presence_history;
 pub mod social;
 pub mod start_trace;
 pub mod threads;
+pub mod transfer;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;

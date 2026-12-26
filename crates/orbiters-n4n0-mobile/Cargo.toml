@@ -31,6 +31,7 @@ devices = ["dep:orbiters-sync", "dep:ureq", "dep:zeroize"]
 link = ["devices", "dep:orbiters-link", "dep:orbiters-pictures", "dep:blake3"]
 
 [dev-dependencies]
+orbiters-core = { workspace = true, features = ["test-support"] }
 # The two-device tests use the in-memory reference server.
 orbiters-sync = { workspace = true, features = ["fake"] }
 # The media tests hold files of their own.

@@ -3,8 +3,6 @@
   "From the avatar's last build": "来自虚拟形象的上一次构建",
   "Getting {avatar} ready…": "正在准备 {avatar}…",
   "Downloading the studio (only the first time)…": "正在下载工作室（仅首次）…",
-  "{done} of {total} MB · about {seconds} s left": "{done} / {total} MB · 约剩 {seconds} 秒",
-  "{done} of {total} MB": "{done} / {total} MB",
   "Downloading {avatar} from VRChat…": "正在从 VRChat 下载 {avatar}…",
   "The Windows version you uploaded, with your VRChat account. Nothing is uploaded.": "你用自己的 VRChat 账号上传的 Windows 版本。不会上传任何内容。",
   "Waiting for Unity to open the project…": "正在等待 Unity 打开项目…",

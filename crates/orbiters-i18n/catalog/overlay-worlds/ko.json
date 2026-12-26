@@ -21,7 +21,6 @@
   "Done": "완료",
   "Downloading": "다운로드 중",
   "Downloading {percent}%": "다운로드 중 {percent}%",
-  "Downloading {read} of {total} MB": "다운로드 중 {total}MB 중 {read}MB",
   "Drag the picture to look around": "사진을 드래그해서 둘러보세요",
   "Every VRChat world": "모든 VRChat 월드",
   "Every VRChat world whose name matches": "이름이 일치하는 모든 VRChat 월드",

@@ -124,7 +124,7 @@ impl Kit {
     }
 
     fn held(&self, held: Vec<(u16, u32)>) {
-        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect();
+        let held: Vec<UdpHeld> = held.into_iter().map(|(port, pid)| UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }).collect(); // network: not a socket (a port another program is said to hold)
         self.ctl.osc_routes.rt.locked().held_by = Arc::new(move || held.clone());
     }
 }
@@ -217,7 +217,7 @@ fn a_taken_port_is_said_with_its_program_and_taken_once_it_is_let_go() {
     assert!(matches!(k.state(id), State::Taken { program: None, .. }), "{:?}", k.state(id));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_system_says_who_holds_a_port() {
     let p = program();
@@ -227,6 +227,38 @@ fn the_system_says_who_holds_a_port() {
     let name = crate::roster::program_name(std::process::id()).unwrap();
     assert!(name.starts_with("orbiters") && !name.ends_with(".exe"), "{name}");
     assert!(crate::roster::program_name(u32::MAX - 3).is_none());
+    let waits = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = waits.local_addr().unwrap().port();
+    assert!(crate::roster::tcp_held().iter().any(|h| (h.at, h.port, h.pid) == (Ipv4Addr::LOCALHOST, port, std::process::id())));
+}
+
+/// Another program's connection port, listened on everywhere: macOS would let the route in beside it and give it that program's calls.
+/// The program is a stand-in (a list of ours): one that really listened everywhere would have macOS ask about it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_leaves_a_connection_port_to_the_program_that_has_it() {
+    let k = kit("tcp-held");
+    let port = unheld_tcp();
+    let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = other.id();
+    k.ctl.osc_routes.rt.locked().held_tcp = Arc::new(move || vec![UdpHeld { at: Ipv4Addr::UNSPECIFIED, port, pid }]); // network: not a socket (as above)
+    let id = k.save(made(From::Wire(Wire { to: None, port, slip: false, others: false }), "", to(unheld()), ""));
+    let state = k.state(id);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(matches!(&state, State::Taken { port: p, program: Some(name), .. } if *p == port && name == "sleep"), "{state:?}");
+}
+
+/// The port offered is one the system lets a route have, whatever the list of ports held says.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_offers_a_port_that_can_be_listened_on() {
+    let k = kit("offered");
+    let there = program();
+    k.ctl.osc_routes.rt.locked().held_by = Arc::new(Vec::new);
+    let free = k.ctl.osc_routes.rt.locked().free(&[], there.port - 1).unwrap();
+    assert!(free > there.port, "{free} is held");
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, free)).is_ok());
 }
 
 /// A program that sends back all it is sent, as some do.
@@ -634,4 +666,58 @@ fn osc_routes_cost() {
     k.ctl.osc_routes_command(Command::Remove(id));
     k.save(made(From::Avatar, "v2/*", to(b.port), "/face/*"));
     run("the avatar's route", 0, true);
+}
+
+/// Developer: the same on a Mac, at 1,000 messages a second from one port to another (`-- --ignored --nocapture osc_routes_cost_on_a_mac`):
+/// the processor time of this process without the two programs that send and hear, whose threads count their own.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn osc_routes_cost_on_a_mac() {
+    fn spent(of: libc::clockid_t) -> f64 {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a clock of this process read into a variable of ours.
+        unsafe { libc::clock_gettime(of, &mut t) };
+        t.tv_sec as f64 * 1_000.0 + t.tv_nsec as f64 / 1_000_000.0
+    }
+    let k = kit("cost");
+    let (a, b, listens) = (program(), program(), unheld());
+    let (got, theirs) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (hears, n, t) = (b.socket.try_clone().unwrap(), got.clone(), theirs.clone());
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2_048];
+        loop {
+            if hears.recv_from(&mut buf).is_ok() {
+                n.fetch_add(1, Ordering::Relaxed);
+                t.store((spent(libc::CLOCK_THREAD_CPUTIME_ID) * 1_000.0) as u64, Ordering::Relaxed);
+            }
+        }
+    });
+    let run = |what: &str, to: Option<u16>| {
+        std::thread::sleep(Duration::from_millis(500));
+        got.store(0, Ordering::Relaxed);
+        let all = || (spent(libc::CLOCK_PROCESS_CPUTIME_ID), spent(libc::CLOCK_THREAD_CPUTIME_ID), theirs.load(Ordering::Relaxed) as f64 / 1_000.0);
+        let (before, began) = (all(), Instant::now());
+        for turn in 0..500u64 {
+            for n in 0..20 {
+                if let Some(to) = to {
+                    a.says(to, &format!("/avatar/parameters/v2/Face{n}"), (turn * 20 + n) as f32 / 10_000.0);
+                }
+            }
+            std::thread::sleep((began + Duration::from_millis((turn + 1) * 20)).saturating_duration_since(Instant::now()));
+        }
+        let ms = began.elapsed().as_secs_f64() * 1_000.0;
+        std::thread::sleep(Duration::from_millis(200));
+        let after = all();
+        let ours = (after.0 - before.0) - (after.1 - before.1) - (after.2 - before.2);
+        println!("{what}: {:.2} % of a core; {} of 10000 arrived in {ms:.0} ms", ours / ms * 100.0, got.load(Ordering::Relaxed));
+    };
+    run("nothing sent", None);
+    run("a program alone", Some(b.port));
+    let id = k.save(made(port(listens), "/avatar/parameters/*", to(b.port), "/face/*"));
+    assert!(k.state(id).runs());
+    run("a route, the page closed", Some(listens));
+    k.ctl.osc_routes_command(Command::Watch);
+    k.ctl.osc_routes.watched_until.store(super::super::unix_ms() + 12_000, Ordering::Release);
+    run("the same on show", Some(listens));
 }

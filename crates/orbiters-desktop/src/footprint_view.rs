@@ -36,6 +36,7 @@ pub struct Row {
 /// 600 MB while live translation runs on this computer is the translation model (956 MB). When the speech model is let go
 /// (five idle minutes, `orbiters-voice`) is the worker's own: it does not say, so no countdown is shown.
 pub const SPEECH_LOADED: &str = mark("speech model in memory (it is let go after five idle minutes)");
+pub const SPEECH_FOR_FLOWS: &str = mark("speech model in memory: an automation listens for what you say");
 pub const SPEECH_UNLOADED: &str = mark("speech model not loaded: it loads for the next sentence");
 pub const SPEECH_DOWNLOADING: &str = mark("downloading the speech models");
 pub const TRANSLATION_LOADED: &str = mark("live translation: its model is in memory");
@@ -115,6 +116,7 @@ fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<(
         // The worker's own word (batch 1208), not its size: a recogniser on its way is not loaded yet.
         "voice worker" if snap.n4n0.voice.downloading.is_some() => Some((tr(SPEECH_DOWNLOADING).to_string(), Some(TurnOff::SpeechDownload))), // i18n: not shown (a process's role)
         // (Off a moment ago, the worker still ending: nothing left to turn off, no button.)
+        "voice worker" if snap.n4n0.voice.recognizer_loaded && snap.n4n0.voice.phrases => Some((tr(SPEECH_FOR_FLOWS).to_string(), None)), // i18n: not shown (a process's role)
         "voice worker" if snap.n4n0.voice.recognizer_loaded => Some((tr(SPEECH_LOADED).to_string(), assistant.then_some(TurnOff::Speech))), // i18n: not shown (a process's role)
         "voice worker" if snap.n4n0.voice.running => Some((tr(SPEECH_UNLOADED).to_string(), assistant.then_some(TurnOff::Speech))), // i18n: not shown (a process's role)
         // VRChat's camera's Translate reads in the SteamVR overlay with the switch itself off.

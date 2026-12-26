@@ -225,6 +225,8 @@ pub struct Controller {
     explorer: Mutex<explorer::ExplorerState>,
     /// What friends share with the member, as it arrives (controller/shared_inbox.rs).
     shared_inbox: Mutex<shared_inbox::Inbox>,
+    /// What the Orbiters team said of what the member sent it (feedback_news.rs).
+    feedback_news: Mutex<feedback_news::State>,
     /// Linking the VRChat account played here to the member (controller/vrchat_link.rs).
     vrchat_link: Mutex<vrchat_link::Linker>,
     /// VRChat's frame rate per world, gathered for Orbiters (controller/performance.rs).
@@ -263,6 +265,10 @@ pub struct Controller {
     chatgpt: Mutex<chatgpt::Runtime>,
     /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
     flows_listen: std::sync::atomic::AtomicBool,
+    /// A flow wants a pose of the avatar, or one is shown to N4N0.
+    senses_hear: std::sync::atomic::AtomicBool,
+    /// What the flows can feel (controller/senses.rs): VRChat's frames, the connection.
+    senses: Mutex<senses::Runtime>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -404,6 +410,7 @@ pub mod friend_watch;
 pub mod automations;
 mod midi;
 pub mod osc_routes;
+mod senses;
 pub mod flows;
 pub mod chatgpt;
 mod flows_moves;
@@ -472,6 +479,7 @@ pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
 pub mod shared_inbox;
+pub mod feedback_news;
 mod window_rest;
 mod world_anchor;
 mod world_captures;
@@ -608,6 +616,7 @@ impl Controller {
             menu_shares: Mutex::new(menu_shares::MenuShares::default()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
             shared_inbox: Mutex::new(shared_inbox::Inbox::default()),
+            feedback_news: Mutex::default(),
             vrchat_link: Mutex::new(vrchat_link::Linker::default()),
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
@@ -628,6 +637,8 @@ impl Controller {
             flow_writes: Mutex::new(()),
             chatgpt: Mutex::new(chatgpt::Runtime::default()),
             flows_listen: std::sync::atomic::AtomicBool::new(false),
+            senses_hear: std::sync::atomic::AtomicBool::new(false),
+            senses: Mutex::new(senses::Runtime::default()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -764,11 +775,13 @@ impl Controller {
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
+        feedback_news::spawn(self.clone());
         vrchat_link::spawn(self.clone());
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
         self.start_flows();
+        self.start_senses();
         self.osc_routes_start();
         self.start_moves();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
@@ -810,6 +823,7 @@ impl Controller {
     pub fn subscribe(&self, mailbox: Arc<Mailbox>) {
         // A window shows nothing queued for an identity before this one (controller/shared_inbox.rs).
         self.shared_inbox_prune();
+        self.feedback_prune();
         let _turn = self.publishing.locked();
         mailbox.post_snapshot(self.view());
         mailbox.post(ToClient::Library { version: self.library_version() });

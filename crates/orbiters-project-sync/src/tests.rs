@@ -1020,3 +1020,43 @@ fn maximum_project() {
         eprintln!("{} entries, edit {edit}, elapsed {:?}", card.count, start.elapsed());
     }
 }
+
+/// The system says nothing of a followed project when a folder above it is moved (a Mac, `orbiters_core::folder_watch`): each look tells
+/// by the folder's own identity that another one is in its place, however quiet the watch was.
+#[test]
+fn a_project_whose_parent_was_swapped_is_not_taken_for_the_one_in_its_place() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("here/Sample");
+    fixture(&path);
+    fixture(&root.join("there/Sample"));
+    fs::write(root.join("there/Sample/Assets/other.txt"), b"another project").unwrap();
+    let ex = Exchange::default();
+    let bg = start(&MemoryBoard::new(), &root, 1, 2, Some(&ex));
+    let sv = ex.attach(
+        &bg,
+        vec![],
+        Some(Instant::now() + Duration::from_secs(1800)),
+        host(root.join("a"), Arc::new(Mutex::new(vec![path.clone()])), Default::default()),
+    );
+    let mut b = Book::default();
+    sv.collect(&mut b).unwrap();
+    let (first, revision) = b.local.iter().map(|(id, f)| (id.clone(), f.card.revision)).next().unwrap();
+    let swap = |from: &str, to: &str| fs::rename(root.join(from), root.join(to)).unwrap();
+    // Gone from its place: missing at the next look.
+    swap("here", "away");
+    sv.collect(&mut b).unwrap();
+    assert!(!b.local[&first].registered);
+    swap("away", "here");
+    sv.collect(&mut b).unwrap();
+    assert!(b.local[&first].registered && b.local.len() == 1);
+    // Another in its place: its own entry, with its own files.
+    swap("here", "away");
+    swap("there", "here");
+    sv.collect(&mut b).unwrap();
+    assert!(!b.local[&first].registered);
+    assert_eq!(b.local[&first].card.revision, revision);
+    let (_, other) = b.local.iter().find(|(id, _)| **id != first).unwrap();
+    assert!(other.registered && other.path == path && other.card.error.is_none());
+    assert_ne!(other.card.revision, revision);
+}

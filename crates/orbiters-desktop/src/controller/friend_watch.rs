@@ -407,7 +407,9 @@ impl Controller {
     /// What fired, told where the person is: the system's notification, else the window's.
     fn friend_alert_out(&self, fired: &Fired) {
         let text = fired.says();
-        let shown = crate::system_notice::told("friend alerts", &text, tr("A friend alert you asked N4N0 for")); // i18n: not shown (the log)
+        // (On a Mac a click on it opens that friend.)
+        let route = crate::desktop_notify::social_user_route(&fired.friend);
+        let shown = crate::system_notice::told_on("friend alerts", &text, tr("A friend alert you asked N4N0 for"), &route, false); // i18n: not shown (the log)
         if !shown {
             self.notify(NoticeKind::Info, text);
         }

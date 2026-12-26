@@ -83,7 +83,7 @@ impl Runtime {
 fn told(went: &Went, begun: bool) -> &'static str {
     // i18n: not shown (Orbiters' own words for it)
     match went {
-        Went::Done | Went::Otherwise { .. } if begun => "done",
+        Went::Done | Went::Otherwise { .. } | Went::TimeUp { .. } if begun => "done",
         Went::NotRun { .. } if begun => "not_held",
         _ if begun => "failed",
         Went::Refused => "declined",

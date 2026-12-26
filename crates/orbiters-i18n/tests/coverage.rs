@@ -98,7 +98,7 @@ fn no_translation_is_the_english_again() {
         "Take a 3D picture", "+1 Explorer point",
     ];
     let word = |w: &str| !w.contains('{') && w.chars().filter(|c| c.is_alphabetic()).count() > 1;
-    let (mut same, mut short) = (Vec::new(), BTreeSet::new());
+    let (mut same, mut short) = (Vec::new(), BTreeSet::<&str>::new());
     for language in Language::TRANSLATED {
         for (area, english, translated) in entries(language) {
             let text = english.rsplit('\u{4}').next().unwrap_or(&english);

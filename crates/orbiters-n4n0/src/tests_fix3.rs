@@ -650,8 +650,10 @@ fn without_the_drone_no_question_counts_as_shown_on_the_avatar() {
     n.publish();
     model_asks_status(&t, &n, "ask_me", "orbit-a");
     let question = question_shown(&t).unwrap();
-    // The panel of an avatar that has one shows it whole well within this.
-    std::thread::sleep(Duration::from_millis(2500));
+    // Nothing on its way to a panel that would say it was shown there, nor said shown by N4N0's next steps.
+    assert_eq!(n.n4n0.lock().unwrap().take_panel_question(), None);
+    let steps = n.steps();
+    until("two steps", || n.steps() >= steps + 2);
     assert_eq!(n.own_stamp(Surface::Avatar).question, None);
     assert_eq!(question_shown(&t), Some(question), "it waits where it can be read");
     press_answer(&n, false, Some(question), shown_epoch(&t));

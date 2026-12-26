@@ -211,21 +211,39 @@ fn started(n: &Shared) {
     n.n4n0.lock().unwrap().voice.installed = true;
 }
 
+/// `count` once it stood still for longer than N4N0's thread looks around (four times a second): what starting sets off is over.
+fn settled(count: impl Fn() -> u64) -> u64 {
+    let started = Instant::now();
+    let (mut last, mut since) = (count(), Instant::now());
+    while since.elapsed() < Duration::from_millis(400) {
+        assert!(started.elapsed() < AT_MOST, "never still: {last}");
+        std::thread::sleep(Duration::from_millis(10));
+        let now = count();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+    last
+}
+
 /// What N4N0 hands over while nobody does anything, its threads running: nothing, with the assistant off as with it on and its ears
 /// there.
 #[test]
 fn nothing_is_handed_over_while_nothing_happens() {
-    for assistant in [false, true] {
+    // Both at once: one wait is enough for them.
+    let running = [false, true].map(|assistant| {
         let (t, n, device) = ready();
         t.settings.lock().unwrap().n4n0.assistant = assistant;
         t.sign_in("http://127.0.0.1:9/".into(), "orbit-a");
         started(&n);
         until("the ears follow", || device.ears.workers.lock().unwrap().len() == assistant as usize);
-        std::thread::sleep(Duration::from_millis(800));
-        let before = t.publishes.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(t.publishes.load(Ordering::SeqCst) - before, 0, "the assistant {assistant}");
-        t.shutdown(&n);
+        (assistant, t, n)
+    });
+    let before = running.each_ref().map(|(_, t, _)| settled(|| t.publishes.load(Ordering::SeqCst) as u64));
+    std::thread::sleep(Duration::from_millis(1000));
+    for ((assistant, t, n), before) in running.iter().zip(before) {
+        assert_eq!(t.publishes.load(Ordering::SeqCst) as u64 - before, 0, "the assistant {assistant}");
+        t.shutdown(n);
     }
 }
 
@@ -239,32 +257,30 @@ fn it_sleeps_while_nothing_happens_and_wakes_for_what_does() {
     t.settings.lock().unwrap().n4n0.assistant = false;
     started(&n);
     n.look();
-    std::thread::sleep(Duration::from_millis(800));
-    let steps = n.steps();
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(n.steps() - steps <= 1, "{} steps in a second and a half", n.steps() - steps);
-    // Written to by another thread, which publishes nothing.
+    let steps = settled(|| n.steps());
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(n.steps() - steps <= 1, "{} steps in a second", n.steps() - steps);
+    // Written to by another thread, which publishes nothing (at rest its next step of its own is a minute away).
     n.n4n0.lock().unwrap().line(N4n0Who::Note, "unannounced");
-    let wrote = Instant::now();
     until("a line", || t.view().lines.iter().any(|l| l.text == "unannounced"));
-    assert!(wrote.elapsed() < Duration::from_secs(5));
     // What it looks at in the app.
-    std::thread::sleep(Duration::from_millis(500));
-    let steps = n.steps();
+    let steps = settled(|| n.steps());
     n.look();
     until("a step", || n.steps() > steps);
     // VRChat runs: four looks a second.
     t.scene(|s| s.vrchat = true);
     n.look();
-    std::thread::sleep(Duration::from_millis(500));
+    until("it sees VRChat", || n.n4n0.lock().unwrap().vrchat_running);
     let steps = n.steps();
-    std::thread::sleep(Duration::from_secs(2));
+    let looking = Instant::now();
+    while n.steps() - steps < 4 && looking.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(n.steps() - steps >= 4, "{}", n.steps() - steps);
     t.scene(|s| s.vrchat = false);
     n.look();
-    std::thread::sleep(Duration::from_millis(800));
-    let steps = n.steps();
-    std::thread::sleep(Duration::from_millis(1500));
+    let steps = settled(|| n.steps());
+    std::thread::sleep(Duration::from_millis(1000));
     assert!(n.steps() - steps <= 1, "asleep again: {}", n.steps() - steps);
     t.shutdown(&n);
 }

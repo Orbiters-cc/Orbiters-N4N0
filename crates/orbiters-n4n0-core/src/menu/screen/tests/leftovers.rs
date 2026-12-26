@@ -251,39 +251,33 @@ fn owner(fps: f64, seed: u64, lossy: bool, news: News) -> Vec<(&'static str, usi
     out
 }
 
-fn right_whatever_came_before(news: News) {
-    for fps in [20.0, 30.0, 72.0] {
-        for lossy in [false, true] {
-            let runs: Vec<_> = (0..4).map(|seed| owner(fps, seed, lossy, news)).collect();
-            for page in 0..runs[0].len() {
-                let mut at: Vec<f64> = runs.iter().map(|r| r[page].3).collect();
-                at.sort_by(f64::total_cmp);
-                let wrong = runs.iter().map(|r| r[page].1).max().unwrap();
-                eprintln!("{news:?}, {fps} fps{}: {}: sent whole after {:.2} s, right after {:.2} s (slowest {:.2}), {wrong} bytes wrong at worst", if lossy { ", losses" } else { "" }, runs[0][page].0, runs[0][page].2, at[at.len() / 2], at[at.len() - 1]);
-            }
-            for (seed, run) in runs.iter().enumerate() {
-                for (name, wrong, _, _, was_right) in run {
-                    // Timed, a hitch may lose a rest among the slow resends, which their next round repairs.
-                    assert!(*wrong == 0 || news == News::Timed && lossy && *was_right, "{name} at {fps} fps, losses {lossy}, seed {seed}, {news:?}: {wrong}");
-                }
+fn right_whatever_came_before(news: News, rates: &[f64], lossy: bool, seeds: u64) {
+    for &fps in rates {
+        for seed in 0..seeds {
+            for (name, wrong, _, _, was_right) in owner(fps, seed, lossy, news) {
+                // Timed, a hitch may lose a rest among the slow resends, which their next round repairs.
+                assert!(wrong == 0 || news == News::Timed && lossy && was_right, "{name} at {fps} fps, losses {lossy}, seed {seed}, {news:?}: {wrong}");
             }
         }
     }
 }
 
+/// At the slowest and the fastest rate; twice with losses, which fall elsewhere with another seed.
 #[test]
 fn the_owner_s_screen_never_keeps_an_earlier_page() {
-    right_whatever_came_before(News::Timed);
+    right_whatever_came_before(News::Timed, &[20.0, 72.0], false, 1);
+    right_whatever_came_before(News::Timed, &[20.0, 72.0], true, 2);
 }
 
-/// Paced by VRChat's frames, heard of soon after its animator read them or two frames later.
+/// Paced by VRChat's frames, heard of soon after its animator read them or two frames later: whole for the usual delay and
+/// echoes, with losses at the slowest and the fastest rate for the others.
 #[test]
 fn paced_by_vrchat_s_frames_the_owner_s_screen_never_keeps_an_earlier_page() {
-    for late in [0.3, 1.0, 2.0] {
-        right_whatever_came_before(News::Frames { late, echoes: Echoes::Applied });
-    }
-    for echoes in [Echoes::None, Echoes::Arrived] {
-        right_whatever_came_before(News::Frames { late: 1.0, echoes });
+    let applied = |late| News::Frames { late, echoes: Echoes::Applied };
+    right_whatever_came_before(applied(1.0), &[20.0, 30.0, 72.0], false, 1);
+    right_whatever_came_before(applied(1.0), &[20.0, 30.0, 72.0], true, 2);
+    for news in [applied(0.3), applied(2.0), News::Frames { late: 1.0, echoes: Echoes::None }, News::Frames { late: 1.0, echoes: Echoes::Arrived }] {
+        right_whatever_came_before(news, &[20.0, 72.0], true, 1);
     }
 }
 

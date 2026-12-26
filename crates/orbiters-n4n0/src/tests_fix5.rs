@@ -27,7 +27,6 @@ fn wardrobe() -> (Arc<TestHost>, Shared, UdpSocket) {
         rt.manifest = true;
     }
     n.publish();
-    received(&vrchat, Duration::from_millis(300));
     (t, n, vrchat)
 }
 
@@ -35,12 +34,17 @@ fn set(control: &str, on: bool) -> Value {
     call("c", "set_avatar_control", json!({ "control": control, "on": on }))
 }
 
-/// What VRChat was sent of the wardrobe.
-fn worn(vrchat: &UdpSocket) -> Vec<String> {
-    let mut out: Vec<String> = received(vrchat, Duration::from_millis(400))
-        .into_iter()
-        .filter_map(|(a, v)| a.strip_prefix("/avatar/parameters/").filter(|p| ["HairRed", "ShirtRed", "Hat", "AllOff", "Hood", "Bare"].contains(p)).map(|p| format!("{p}={v:?}")))
-        .collect();
+/// What VRChat was sent of the wardrobe by a turn that ended: at least the `count` writes awaited, and any too many (a turn's
+/// writes go before it ends).
+fn worn(vrchat: &UdpSocket, count: usize) -> Vec<String> {
+    let of = |sent: &[Message]| -> Vec<String> {
+        sent.iter()
+            .filter_map(|(a, v)| a.strip_prefix("/avatar/parameters/").filter(|p| ["HairRed", "ShirtRed", "Hat", "AllOff", "Hood", "Bare"].contains(p)).map(|p| format!("{p}={v:?}")))
+            .collect()
+    };
+    let mut sent = if count > 0 { received_until(vrchat, |sent| of(sent).len() >= count) } else { Vec::new() };
+    sent.extend(received(vrchat, Duration::from_millis(150)));
+    let mut out = of(&sent);
     out.dedup();
     out
 }
@@ -91,7 +95,7 @@ fn two_controls_of_one_label_are_told_apart_or_asked_about() {
         let bodies = turn(&t, &n, text, json!([set(control, true)]));
         let told = bodies.lock().unwrap()[0]["context"]["summary"].as_str().unwrap().to_string();
         assert!(told.contains("\"Hair / Red\" (toggle") && told.contains("\"Shirt / Red\" (toggle"), "{told}");
-        assert_eq!(worn(&vrchat), expected, "{text:?}, {control}");
+        assert_eq!(worn(&vrchat, expected.len()), expected, "{text:?}, {control}");
         assert!(question_shown(&t).is_none(), "{text:?}: the owner says which, not yes or no");
         if expected.is_empty() {
             let said = result(&bodies, 0);
@@ -115,7 +119,7 @@ fn a_control_is_set_by_its_exact_name_only() {
         let (t, n, vrchat) = wardrobe();
         let bodies = turn(&t, &n, text, json!([set(control, on)]));
         assert!(bodies.lock().unwrap()[0]["context"]["summary"].as_str().unwrap().contains("\"Clothes / Top hat\""), "{text}");
-        assert_eq!(worn(&vrchat), expected, "{text:?}, {control}");
+        assert_eq!(worn(&vrchat, expected.len()), expected, "{text:?}, {control}");
         assert!(question_shown(&t).is_none(), "{text:?}");
         assert_eq!(result(&bodies, 0).contains("done"), !expected.is_empty(), "{}", result(&bodies, 0));
         t.shutdown(&n);
@@ -130,13 +134,13 @@ fn a_control_alone_is_set_after_the_avatars_labels() {
     let walk = || call("w", "orbiters_walk", json!({ "intent": "fast_walk", "on": true }));
     let (t, n, vrchat) = wardrobe();
     turn(&t, &n, "put my hoodie on and make me walk fast", json!([set("Clothes / Hoodie", true), walk()]));
-    assert_eq!(worn(&vrchat), ["Hood=Bool(true)"]);
+    assert_eq!(worn(&vrchat, 1), ["Hood=Bool(true)"]);
     assert!(!t.settings().walk_boost.enabled && question_shown(&t).is_some(), "the walk waits");
     press_answer(&n, true, question_shown(&t), shown_epoch(&t));
     assert!(t.settings().walk_boost.enabled);
     // A follow-up, with what was said and done with it: still the avatar's labels alone.
     turn(&t, &n, "take it off", json!([set("Clothes / Hoodie", false)]));
-    assert_eq!(worn(&vrchat), ["Hood=Bool(false)"]);
+    assert_eq!(worn(&vrchat, 1), ["Hood=Bool(false)"]);
     t.shutdown(&n);
     // Other people's text beside.
     let (t, n, vrchat) = wardrobe();
@@ -145,11 +149,11 @@ fn a_control_alone_is_set_after_the_avatars_labels() {
         w.world_name = Some("INJECTED WORLD".into());
     });
     turn(&t, &n, "what is this world called, and put my hoodie on", json!([set("Clothes / Hoodie", true)]));
-    assert!(worn(&vrchat).is_empty() && question_shown(&t).is_some());
+    assert!(worn(&vrchat, 0).is_empty() && question_shown(&t).is_some());
     t.shutdown(&n);
     let (t, n, vrchat) = wardrobe();
     turn(&t, &n, "my avatar, bare please", json!([set("Clothes / Bare", true)]));
-    assert!(worn(&vrchat).is_empty() && question_shown(&t).is_some());
+    assert!(worn(&vrchat, 0).is_empty() && question_shown(&t).is_some());
     t.shutdown(&n);
 }
 
@@ -163,7 +167,7 @@ fn asking_for_a_control_is_not_asking_about_the_world() {
     });
     let bodies = turn(&t, &n, "can you put my hoodie on?", json!([set("Clothes / Hoodie", true)]));
     assert!(!bodies.lock().unwrap()[0].to_string().contains("INJECTED"));
-    assert_eq!(worn(&vrchat), ["Hood=Bool(true)"]);
+    assert_eq!(worn(&vrchat, 1), ["Hood=Bool(true)"]);
     t.shutdown(&n);
 }
 

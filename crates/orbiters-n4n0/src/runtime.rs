@@ -476,7 +476,7 @@ pub(crate) struct N4n0Runtime {
     /// Testing (the N4N0 page): the state N4N0 is held in, when every state began to show in turn, the owner acted as
     /// away.
     pub(crate) test_face: Option<N4n0Face>,
-    test_cycle: Option<Instant>,
+    pub(crate) test_cycle: Option<Instant>,
     test_afk: bool,
     /// The bot as the avatar holds it (`N4N0/Visible`, Show N4N0): `None` until known, or on an avatar without it.
     pub(crate) bot: Option<bool>,
@@ -495,7 +495,7 @@ pub(crate) struct N4n0Runtime {
     pub(crate) states: StatesRuntime,
     /// Tracks locomotion pose across avatar switches (GoGo Loco, WetCat LocomotionFix, Nirvash Laydown).
     pub(crate) pose_carry: locomotion::PoseCarryMachine,
-    pose_playback: PosePlayback,
+    pub(crate) pose_playback: PosePlayback,
     /// Only this load's short-lived timer may advance playback or release its buttons.
     pose_worker: Option<u64>,
     /// Optional GoGo controls discovered by the normal tree refresh while a pose is still loading.

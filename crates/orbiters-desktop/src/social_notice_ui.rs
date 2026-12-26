@@ -433,8 +433,7 @@ pub fn prime_art(url: &str, user: Option<&str>, backend: &Ctl, snap: &crate::sta
         let via = Some(crate::worlds::profile_fetch(&backend, &scope));
         let later = deliver.clone();
         let interim = deliver.clone();
-        let account = scope.account();
-        if let Some(found) = crate::worlds::profile_pictures::Profiles::of(account.as_ref()).load(
+        if let Some(found) = crate::worlds::profile_pictures::Profiles::for_scope(&scope).load(
             &url,
             user.as_deref(),
             via,

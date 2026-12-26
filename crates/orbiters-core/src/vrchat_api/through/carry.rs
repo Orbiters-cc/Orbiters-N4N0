@@ -1,0 +1,400 @@
+//! The asking computer's side: a client's requests handed to the signed-in computer instead of VRChat ([`Client::through`]).
+//! Everything above it (pages, caches, parsing) is as with a session of its own.
+
+use super::{Asked, No, Outcome};
+use crate::vrchat_api::{Client, Error, Gate, Request, Response, Result, Transport, User, BASE};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The version of the words below: another one is told so.
+pub const VERSION: u8 = 1;
+/// One reply carries at most this much of an answer; the rest is asked for in parts.
+pub const PART: usize = 900 * 1024;
+/// A whole answer at most (as VRChat's own are read).
+const WHOLE_MOST: u64 = 16 * 1024 * 1024;
+/// A read with no deadline of its own is waited for this long.
+const READ_WAIT: Duration = Duration::from_secs(45);
+/// An action whose answer is missing is asked about this long.
+const ASK_ABOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 25 });
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 400 });
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Message {
+    pub v: u8,
+    /// The VRChat account it is for: another one signed in there answers nothing.
+    pub me: String,
+    pub want: Want,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "w", rename_all = "snake_case")]
+pub enum Want {
+    Do {
+        asked: Asked,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<Photo>,
+    },
+    /// What became of an action whose answer was lost.
+    Became { id: String },
+    /// A picture VRChat serves, by its address.
+    Picture { url: String },
+    /// The rest of an answer longer than one reply.
+    More { token: String, from: u64 },
+    /// The friends' list as that computer has it now: no request to VRChat at all.
+    Home,
+}
+
+/// A picture sent with an action: fetched by its hash from the asking computer, by the link's own way for files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Photo {
+    pub hash: String,
+    pub size: u64,
+}
+
+/// The head of a reply; an answer's bytes follow it ([`frame`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "s", rename_all = "snake_case")]
+pub enum Said {
+    /// VRChat's answer, `size` bytes in all; `token` asks for what did not fit.
+    Answer {
+        status: u16,
+        size: u64,
+        #[serde(default)]
+        token: String,
+    },
+    /// Of an action, or of a read still under way ([`Outcome::Running`]: asked again, it is not made twice).
+    Became { outcome: Outcome },
+    /// Certain: nothing was done.
+    Not { why: Why },
+    /// These words are of a version this computer does not know.
+    Version { v: u8 },
+}
+
+/// Why nothing was done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    NotAllowed,
+    NotPressed,
+    /// No sign-in there now, or another account's.
+    SignedOut,
+    /// Not shared with this computer (any more).
+    Off,
+    /// Too much at once: again in a moment.
+    Busy,
+    /// VRChat told it to wait, in seconds.
+    Wait(u64),
+    Unavailable,
+    /// The picture did not come, or is not one that may be sent.
+    Photo,
+    Refused(u16, String),
+    /// What was asked for more of is not held any more.
+    Gone,
+}
+
+impl Why {
+    /// Whether it ends the use of that computer, and not this one question alone.
+    pub fn ends(&self) -> bool {
+        matches!(self, Why::SignedOut | Why::Off)
+    }
+}
+
+impl From<No> for Why {
+    fn from(no: No) -> Why {
+        match no {
+            No::NotAllowed => Why::NotAllowed,
+            No::NotPressed => Why::NotPressed,
+        }
+    }
+}
+
+/// A head and its bytes as one message.
+pub fn frame(said: &Said, bytes: &[u8]) -> Vec<u8> {
+    let head = serde_json::to_vec(said).unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + head.len() + bytes.len());
+    out.extend_from_slice(&(head.len() as u32).to_be_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(bytes);
+    out
+}
+
+pub fn unframe(message: &[u8]) -> Option<(Said, &[u8])> {
+    let (len, rest) = message.split_first_chunk::<4>()?;
+    let len = u32::from_be_bytes(*len) as usize;
+    let head = rest.get(..len)?;
+    Some((serde_json::from_slice(head).ok()?, &rest[len..]))
+}
+
+/// How a message went.
+pub enum Carried {
+    Answer(Vec<u8>),
+    /// Certain: not a byte of it left this computer.
+    NotSent,
+    /// It may have arrived.
+    Lost,
+    /// The other computer's N4N0 does not know such messages yet.
+    Older,
+}
+
+/// What brings a message to the signed-in computer: the member's own sealed link, never a server.
+pub trait Carrier: Send + Sync {
+    fn carry(&self, message: &[u8], within: Duration) -> Carried;
+    /// Holds `png` ready to be fetched by that computer, until [`Carrier::done_with`].
+    fn lend(&self, png: &[u8]) -> Option<Photo>;
+    fn done_with(&self, photo: &Photo);
+    /// That computer said it answers no more: it is signed out, or not shared with this one ([`Why::ends`]).
+    fn over(&self, _why: &Why) {}
+}
+
+thread_local! {
+    static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as what a person pressed just now: only inside it does an action go through another computer (a flow, a rule and a
+/// background pass never do). For this thread, until `f` returns.
+pub fn pressed<T>(f: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            PRESSED.set(self.0);
+        }
+    }
+    let _back = Back(PRESSED.replace(true));
+    f()
+}
+
+pub(crate) fn random_id() -> Option<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new().fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+struct Through {
+    carrier: Arc<dyn Carrier>,
+    me: String,
+}
+
+impl Through {
+    fn message(&self, want: Want) -> Result<Vec<u8>> {
+        serde_json::to_vec(&Message { v: VERSION, me: self.me.clone(), want }).map_err(|_| Error::InvalidResponse)
+    }
+
+    /// [`Self::not`] of what the other computer said: its goodbye is heard, whatever was asked.
+    fn told(&self, why: Why) -> Error {
+        if why.ends() {
+            self.carrier.over(&why);
+        }
+        Self::not(why)
+    }
+
+    fn not(why: Why) -> Error {
+        match why {
+            Why::NotAllowed | Why::NotPressed => Error::NotThrough,
+            Why::Wait(seconds) => Error::RateLimited(Duration::from_secs(seconds.clamp(1, 3600))),
+            Why::Refused(status, words) => Error::Refused(status, words),
+            Why::Photo => Error::Upload,
+            // Never this computer's "session expired": it has none.
+            Why::SignedOut | Why::Off | Why::Busy | Why::Unavailable | Why::Gone => Error::Unavailable,
+        }
+    }
+
+    /// The whole answer: what came with the first reply, and the rest in parts.
+    fn whole(&self, first: &[u8], size: u64, token: &str, until: Instant) -> Result<Vec<u8>> {
+        if size > WHOLE_MOST || first.len() as u64 > size {
+            return Err(Error::InvalidResponse);
+        }
+        let mut body = first.to_vec();
+        let mut misses = 0;
+        while (body.len() as u64) < size {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || misses > 3 {
+                return Err(Error::Unavailable);
+            }
+            let more = self.message(Want::More { token: token.into(), from: body.len() as u64 })?;
+            match self.carrier.carry(&more, left) {
+                Carried::Answer(reply) => match unframe(&reply) {
+                    Some((Said::Answer { size: same, .. }, part)) if same == size && !part.is_empty() && body.len() as u64 + part.len() as u64 <= size => {
+                        body.extend_from_slice(part);
+                        misses = 0;
+                    }
+                    // Full for a moment, there: the same part again.
+                    Some((Said::Not { why: Why::Busy }, _)) => std::thread::sleep(AGAIN.min(until.saturating_duration_since(Instant::now()))),
+                    Some((Said::Not { why }, _)) => return Err(self.told(why)),
+                    _ => return Err(Error::Unavailable),
+                },
+                Carried::Older => return Err(Error::Unavailable),
+                Carried::NotSent | Carried::Lost => {
+                    misses += 1;
+                    std::thread::sleep(AGAIN);
+                }
+            }
+        }
+        Ok(body)
+    }
+
+    fn response(status: u16, body: Vec<u8>) -> Response {
+        Response { status, cookies: Vec::new(), retry_after: None, location: None, body }
+    }
+
+    /// Something that changes nothing: asked again while nothing came back, within its time.
+    fn read(&self, want: Want, until: Instant) -> Result<Response> {
+        let message = self.message(want)?;
+        let mut misses = 0;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(if misses > 0 { Error::Unavailable } else { Error::DeadlineExceeded });
+            }
+            match self.carrier.carry(&message, left) {
+                Carried::Older => return Err(Error::OlderThere),
+                Carried::NotSent | Carried::Lost => {
+                    misses += 1;
+                    if misses > 2 {
+                        return Err(Error::Unavailable);
+                    }
+                }
+                Carried::Answer(reply) => match unframe(&reply) {
+                    Some((Said::Answer { status, size, token }, part)) => return Ok(Self::response(status, self.whole(part, size, &token, until)?)),
+                    Some((Said::Became { outcome: Outcome::Running }, _)) | Some((Said::Not { why: Why::Busy }, _)) => {}
+                    Some((Said::Not { why }, _)) => return Err(self.told(why)),
+                    Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
+                    Some((Said::Became { .. }, _)) | None => return Err(Error::InvalidResponse),
+                },
+            }
+            std::thread::sleep(AGAIN.min(until.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    /// Something a person pressed: sent once. With no answer it is asked about by its id, never sent again.
+    fn act(&self, asked: Asked, photo: Option<Photo>, until: Instant) -> Result<Response> {
+        let id = asked.id.clone();
+        let message = self.message(Want::Do { asked, photo })?;
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::DeadlineExceeded);
+        }
+        match self.carrier.carry(&message, left) {
+            Carried::NotSent => return Err(Error::Unavailable),
+            Carried::Older => return Err(Error::OlderThere),
+            Carried::Lost => {}
+            Carried::Answer(reply) => match unframe(&reply) {
+                // Done, whatever comes of the rest of its words.
+                Some((Said::Answer { status, size, token }, part)) => {
+                    return Ok(Self::response(status, self.whole(part, size, &token, until).unwrap_or_default()));
+                }
+                Some((Said::Not { why }, _)) => return Err(self.told(why)),
+                Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
+                Some((Said::Became { outcome }, _)) => {
+                    if let Some(known) = Self::known(outcome) {
+                        return known;
+                    }
+                }
+                None => {}
+            },
+        }
+        // Past its own time too: what became of it is worth more than being quick.
+        let ask = self.message(Want::Became { id })?;
+        let until = Instant::now() + ASK_ABOUT;
+        loop {
+            std::thread::sleep(AGAIN);
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::OutcomeUnknown);
+            }
+            if let Carried::Answer(reply) = self.carrier.carry(&ask, left) {
+                if let Some((Said::Became { outcome }, _)) = unframe(&reply) {
+                    if let Some(known) = Self::known(outcome) {
+                        return known;
+                    }
+                }
+            }
+        }
+    }
+
+    fn known(outcome: Outcome) -> Option<Result<Response>> {
+        Some(match outcome {
+            Outcome::Running => return None,
+            Outcome::Done { status, body } => Ok(Self::response(status, body.into_bytes())),
+            Outcome::Unknown => Err(Error::OutcomeUnknown),
+            Outcome::Never => Err(Error::Unavailable),
+        })
+    }
+}
+
+impl Transport for Through {
+    fn through(&self) -> bool {
+        true
+    }
+
+    fn home(&self) -> Result<Vec<u8>> {
+        Ok(self.read(Want::Home, Instant::now() + READ_WAIT)?.body)
+    }
+
+    fn send(&self, r: Request) -> Result<Response> {
+        // Nothing of a sign-in, and no bytes for a storage address.
+        if r.basic.is_some() || r.upload.is_some() {
+            return Err(Error::NotThrough);
+        }
+        let until = r.deadline.unwrap_or_else(|| Instant::now() + READ_WAIT);
+        if let Some(picture) = (r.method == "GET").then(|| super::wall::Served::of(&r.url)).flatten() {
+            return self.read(Want::Picture { url: picture.url }, until);
+        }
+        let path = r.url.strip_prefix(BASE).ok_or(Error::NotThrough)?.to_string();
+        let changes = r.method != "GET";
+        let mut asked = Asked { id: String::new(), method: r.method.into(), path, body: r.body, pressed: changes && PRESSED.get() };
+        if !changes {
+            asked.rule(&self.me).map_err(|no| Self::not(no.into()))?;
+            return self.read(Want::Do { asked, photo: None }, until);
+        }
+        asked.id = random_id().ok_or(Error::Unavailable)?;
+        let mut png = None;
+        if let Some(form) = r.form {
+            asked.body = form.fields.iter().find(|(name, _)| *name == "data").map(|(_, data)| data.clone());
+            png = Some(form.bytes);
+        }
+        let rule = asked.rule(&self.me).map_err(|no| Self::not(no.into()))?;
+        if rule.photo() != png.is_some() {
+            return Err(Error::NotThrough);
+        }
+        // An empty object and none are the same to VRChat, and one form to the list.
+        let photo = match &png {
+            Some(png) => Some(self.carrier.lend(png).ok_or(Error::Upload)?),
+            None => None,
+        };
+        if r.handoff.as_ref().is_some_and(|h| h.now().is_err()) {
+            photo.iter().for_each(|p| self.carrier.done_with(p));
+            return Err(Error::Disabled);
+        }
+        let done = self.act(asked, photo.clone(), until);
+        photo.iter().for_each(|p| self.carrier.done_with(p));
+        done
+    }
+}
+
+impl Client {
+    /// A client with no session, whose requests another of the member's computers makes with its own: `user` is who that one is
+    /// signed in as. Nothing is read from or written to this computer's session file.
+    pub fn through(allowed: Arc<Gate>, user: User, carrier: Arc<dyn Carrier>) -> Client {
+        let mut client = Client::new(allowed);
+        client.store = None;
+        client.origin = "through";
+        // Paced where the requests are made; a wait VRChat asked of this computer is not that one's.
+        client.limiter = Arc::new(std::sync::Mutex::new(crate::vrchat_api::Limiter { unpaced: true, ..Default::default() }));
+        client.transport = Arc::new(Through { carrier, me: user.id.clone() });
+        client.set_user(Some(user));
+        client
+    }
+
+    /// The friends' list as the signed-in computer has it now, in the words of whoever keeps its desk ([`super::desk::Room::home`]).
+    pub fn home(&mut self) -> Result<Vec<u8>> {
+        self.authenticated()?;
+        self.transport.home()
+    }
+
+    /// Whether another computer makes this client's requests ([`Client::through`]).
+    pub fn goes_through(&self) -> bool {
+        self.transport.through()
+    }
+}

@@ -255,6 +255,9 @@ pub(super) struct Runtime {
     /// Legacy protocol tests drive each pairing step and start the network themselves.
     #[cfg(test)]
     pub(super) manual: bool,
+    /// Tests: VRChat may be used through another device (else only its own tests see that).
+    #[cfg(test)]
+    pub(super) through: bool,
     #[cfg(test)]
     start_network: bool,
     /// The gallery protocol tests assert the precise mailbox inventory with no VRChat client.
@@ -512,6 +515,7 @@ fn label(a: &Action) -> &'static str {
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
         Action::VrchatStop(_) => "VRChat stop", // i18n: not shown (the log)
+        Action::VrchatAllow(_) => "VRChat allow", // i18n: not shown (the log)
         Action::VrchatTryAgain(_) => "VRChat again", // i18n: not shown (the log)
         Action::VrchatReset => "VRChat reset", // i18n: not shown (the log)
     }
@@ -1465,6 +1469,12 @@ impl Actor {
                     }
                     Ok(())
                 }
+                Action::VrchatAllow(device) => {
+                    if let (Some(share), Some(scope)) = (&self.share, &scope) {
+                        share.allow(scope, device);
+                    }
+                    Ok(())
+                }
             }
         };
         self.code_for = code_for;
@@ -1599,6 +1609,7 @@ impl Actor {
         let now = self.now();
         let names = self.names();
         let (vrchat_asks, vrchat_always, vrchat_trouble) = self.share.as_ref().map(|s| s.view()).unwrap_or_default();
+        let vrchat_refused = self.share.as_ref().map(|s| s.refused()).unwrap_or_default();
         let colliding = super::vrchat_devices::colliding(&self.engine.roster().into_iter().collect::<Vec<_>>());
         let e = &mut self.engine;
         let me = e.id();
@@ -1634,6 +1645,8 @@ impl Actor {
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
                 history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
+                vrchat_through: self.share.as_ref().is_some_and(|s| s.uses_this(&d)),
+                vrchat_refused: vrchat_refused.contains(&d.to_string()),
                 hand_over: self.ctl.vrchat_hand_over(&self.account, &d),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),

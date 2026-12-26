@@ -78,6 +78,33 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     Ok((state, groups, worn))
 }
 
+/// How soon a list not read through the other computer is asked for again, twice as long after each try, at most
+/// [`THROUGH_MOST`]; not at all while that one cannot be reached.
+const THROUGH_AGAIN: Duration = Duration::from_secs(3);
+const THROUGH_MOST: Duration = Duration::from_secs(60);
+
+/// The friends' list as the signed-in computer has it, with what [`read_signed_in`] gives beside it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AtHome {
+    list: LauncherState,
+    favourites: Vec<(String, String)>,
+    worn: BTreeMap<String, Decorations>,
+}
+
+/// [`read_signed_in`] through another of the member's computers: what that one has already, no request to VRChat at all.
+fn read_through(client: &ClientLock, user: &str) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+    let bytes = client.detached("launcher_home", |_| Ok(()), Client::home)?;
+    let AtHome { mut list, favourites, worn } = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
+    if !matches!(&list.source, Source::SignedIn { user_id, .. } if user_id == user) {
+        return Err(Error::InvalidResponse);
+    }
+    list.boop_emojis = emojis::offered(Some(user));
+    // What reaches a person is sent on that computer, not from here ([`LauncherState::elsewhere`]).
+    (list.possible.invites, list.possible.request_invite, list.possible.boop) = (false, false, false);
+    list.elsewhere = true;
+    Ok((list, favourites, worn))
+}
+
 /// Which field each person's picture came from in VRChat's friends list ([`launcher_feed::ICON_FIELDS`]), for the
 /// pictures' log: counts, and digests of the ids of those with none (never a name or an address).
 #[derive(Default)]
@@ -265,6 +292,9 @@ impl Controller {
         let mut dropped = false;
         let mut forgotten = false;
         let following = account.as_deref().is_some_and(|u| self.vrchat_following(u));
+        let through = client.as_ref().is_some_and(|c| c.locked().goes_through());
+        // The computer it goes through cannot be reached: nothing is tried until it can (this is woken then).
+        let away = through && self.vrchat_through_held().is_none_or(|(_, _, live)| !live);
         let (due, machine, check_game) = {
             let mut rt = self.launcher.locked();
             // Another account of VRChat's, or the same one for another Orbiters member (or at another time of theirs).
@@ -323,6 +353,7 @@ impl Controller {
             // While the live updates are down, the list is read in full more often (they are tried again meanwhile).
             let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
             let every = match account {
+                Some(_) if live_down && through => Duration::from_secs(60),
                 Some(_) if live_down => FULL_WHILE_DOWN,
                 // The event host does the periodic reads; this device reads again when the host says it missed messages.
                 Some(_) if following => FOLLOWER_FULL_EVERY,
@@ -330,7 +361,8 @@ impl Controller {
                 None => LOCAL_EVERY,
             };
             // The pipeline came back: a full read, but not more often than every few minutes (kept pending meanwhile).
-            let resync = rt.resync.load(Ordering::Acquire) && rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER);
+            // Through another computer the list is what that one has already: no request, so at once.
+            let resync = rt.resync.load(Ordering::Acquire) && (through || rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER));
             // Woken from a sleep: read now, unless VRChat itself asked to wait.
             // Stream V: no sign-in, and VRCX or VRCNext wrote since their copy was read (one look at their files' times).
             let wrote = account.is_none() && rt.retry_at.is_none() && rt.loaded_at.is_some_and(|t| t.elapsed() > LOCAL_SOON) && local_stamp() != rt.local_stamp;
@@ -342,6 +374,13 @@ impl Controller {
                     Some(at) => Instant::now() >= at,
                     None => resync || rt.loaded_at.is_none_or(|t| t.elapsed() > every),
                 };
+            if due && away {
+                rt.loaded_for = Some(account.clone());
+                rt.loaded_by = by.as_ref().map(|b| b.stamp.clone());
+                rt.failures = 0;
+                rt.retry_at = Some(Instant::now());
+            }
+            let due = due && !away;
             if due {
                 rt.resync.store(false, Ordering::Release);
             }
@@ -677,7 +716,8 @@ impl Controller {
     }
 
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
-        let read = read_signed_in(client);
+        let through = client.locked().goes_through();
+        let read = if through { read_through(client, &by.user) } else { read_signed_in(client) };
         // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
         // next look starts again.
         if !self.launcher_client().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
@@ -720,15 +760,25 @@ impl Controller {
                 }
             }
             Err(e) => {
-                {
+                let first = {
                     // Tried for this account: the next try after a growing wait, never every two seconds.
                     let mut rt = self.launcher.locked();
                     rt.loaded_for = Some(account);
                     rt.loaded_by = Some(by.stamp.clone());
                     rt.failures += 1;
-                    rt.retry_at = Some(Instant::now() + retry_wait(rt.failures, &e, random()));
-                    rt.following.failed = Some(error_text(&e));
+                    // Through another computer: asked again soon, it costs VRChat nothing, and is no error to say (what is known
+                    // stays; whether that computer can be reached is said by itself).
+                    rt.retry_at = Some(Instant::now() + if through { THROUGH_AGAIN.saturating_mul(1 << (rt.failures - 1).min(5)).min(THROUGH_MOST) } else { retry_wait(rt.failures, &e, random()) });
+                    rt.following.failed = (!through).then(|| error_text(&e));
                     rt.following.rate_limited = matches!(e, Error::RateLimited(_));
+                    rt.failures == 1
+                };
+                if through && !first {
+                    return;
+                }
+                if through {
+                    log_info!("friends list: not read through the other device yet ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (a log line)
+                    return;
                 }
                 let text = error_text(&e);
                 // Said once per run of failures (an expired session, VRChat unreachable), not at every try again.
@@ -762,6 +812,35 @@ impl Controller {
         });
     }
 
+    /// The list as it is here now, for another of the member's computers with no sign-in (batch 1239): of the account `user`,
+    /// read in this run and followed since; none otherwise. Nothing of what this computer alone says goes with it.
+    pub(in crate::controller) fn launcher_home(&self, user: &str) -> Option<Vec<u8>> {
+        let (favourites, worn) = {
+            let rt = self.launcher.locked();
+            if rt.loaded_at.is_none() || rt.loaded_for.as_ref()?.as_deref() != Some(user) {
+                return None;
+            }
+            (rt.favourite_groups.clone(), rt.worn.clone())
+        };
+        let view = self.view();
+        let l = &view.launcher;
+        if l.kept.is_some() || !matches!(&l.source, Source::SignedIn { user_id, .. } if user_id == user) {
+            return None;
+        }
+        let list = LauncherState {
+            source: l.source.clone(),
+            possible: l.possible.clone(),
+            me: l.me.clone(),
+            friends: l.friends.clone(),
+            groups: l.groups.clone(),
+            invites: l.invites.clone(),
+            boops: l.boops.clone(),
+            group_announcements: l.group_announcements.clone(),
+            ..LauncherState::default()
+        };
+        serde_json::to_vec(&AtHome { list, favourites, worn }).ok()
+    }
+
     /// The worlds' names and pictures, and the decorations', known in this run ([`super::super::vrchat_kept`] keeps them).
     pub(in crate::controller) fn launcher_lookups(&self) -> (HashMap<String, (String, String)>, HashMap<String, String>) {
         let rt = self.launcher.locked();
@@ -785,6 +864,10 @@ impl Controller {
         // Another of the member's devices holds this account's events (sync 1130 S): its messages come over the direct link,
         // through this very stand-in, and no websocket is opened here.
         if self.vrchat_follows(&user, &stop) {
+            return;
+        }
+        // With no session here there is nothing to open one with: the holder's messages come once it is followed (batch 1239).
+        if client.locked().goes_through() {
             return;
         }
         // Tests never open a websocket to VRChat.
@@ -879,6 +962,14 @@ impl Controller {
         self.launcher_pipeline(session.client, session.by);
     }
 
+    /// Tests: the list is due at the next look; how many reads in a row failed before.
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_due_for_tests(&self) -> u32 {
+        let mut rt = self.launcher.locked();
+        rt.loaded_at = None;
+        rt.failures
+    }
+
     /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.
     /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
     pub(in crate::controller) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) -> bool {
@@ -933,6 +1024,7 @@ impl Controller {
                 // Read in this run, for this very account (not the list kept from before).
                 read: rt.loaded_at.is_some() && rt.loaded_for.as_ref() == Some(&user) && view.launcher.kept.is_none(),
                 failed: rt.following.failed.clone(),
+                away: login.through.as_ref().filter(|t| !t.live).map(|t| t.name.clone()),
                 pipeline_up: rt.following.pipeline_up,
                 down_for: rt.following.pipeline_down.map(|t| t.elapsed()),
             }
@@ -949,6 +1041,7 @@ impl Controller {
                     Some(BehindWhy::Connecting) => "connecting",        // i18n: not shown (a log line)
                     Some(BehindWhy::Orbiters) => "waiting for Orbiters", // i18n: not shown (a log line)
                     Some(BehindWhy::Vrchat(_)) => "VRChat not answering", // i18n: not shown (a log line)
+                    Some(BehindWhy::Away(_)) => "the device VRChat is used through is away", // i18n: not shown (a log line)
                     Some(BehindWhy::Live) => "live updates down",       // i18n: not shown (a log line)
                 };
                 log_info!("friends list: {why}", why = why); // i18n: not shown (a log line)

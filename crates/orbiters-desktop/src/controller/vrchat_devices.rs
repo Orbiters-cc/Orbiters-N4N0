@@ -44,6 +44,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+pub(in crate::controller) mod through;
+
 pub use crate::devices::Consent;
 
 /// The mailbox item naming the event host of a VRChat account (source `vrchat:<user>`, inside the encryption).
@@ -582,6 +584,8 @@ pub(super) fn batch(at: Option<Position>, term: u64, delivery: u64, seq: u64, re
 pub(super) struct Follower {
     renewed: Instant,
     evidence: u64,
+    /// It has no sign-in of its own (batch 1239): it goes by who it is and whether it may be served, asked at each delivery.
+    through: bool,
     /// This subscription's delivery epoch: random, new for every new subscription.
     pub(super) delivery: u64,
     seq: u64,
@@ -597,7 +601,7 @@ pub(super) struct Follower {
 impl Follower {
     pub(super) fn new(now: Instant, evidence: u64) -> Self {
         // A new follower reads its list once (what it missed before following).
-        Follower { renewed: now, evidence, delivery: random_u64(), seq: 0, items: VecDeque::new(), inflight: None, sent_at: now, lost: 1, covered: 0 }
+        Follower { renewed: now, evidence, through: false, delivery: random_u64(), seq: 0, items: VecDeque::new(), inflight: None, sent_at: now, lost: 1, covered: 0 }
     }
 
     pub(super) fn owes(&self) -> bool {
@@ -849,6 +853,13 @@ pub(super) struct Share {
     settled_cv: Condvar,
     /// Rounds in a row that brought nothing for a passing reason.
     missed: AtomicU64,
+    /// VRChat through one another (batch 1239, [`through`]): what is asked of this computer, how much of it now, and this
+    /// one's own looks for a computer to go through.
+    desk: Arc<orbiters_core::vrchat_api::through::desk::Desk>,
+    at_desk: std::sync::atomic::AtomicUsize,
+    looks: Mutex<through::Looks>,
+    /// Who used this device's VRChat, and when last.
+    used_by: Mutex<BTreeMap<DeviceId, Instant>>,
 }
 
 impl Share {
@@ -857,6 +868,8 @@ impl Share {
         let key = StoreKey { account: account.to_string(), device: me.to_string(), genesis: genesis.map(|g| orbiters_sync::ids::b64u(&g)).unwrap_or_default() };
         // The machine starts by reading the marks of a revocation not kept, then the store (round 5).
         let machine = Machine::start(key.clone());
+        // Each action another device asks for is done once, a restart of this app in between included.
+        let ledger = orbiters_core::vrchat_api::through::Ledger::open((!cfg!(test)).then(|| mark_dirs(&key)[0].join("through.bin")));
         let share = Arc::new(Share {
             ctl: Arc::downgrade(ctl),
             generation,
@@ -912,6 +925,10 @@ impl Share {
             settled: Mutex::new(None),
             settled_cv: Condvar::new(),
             missed: AtomicU64::new(0),
+            desk: orbiters_core::vrchat_api::through::desk::Desk::new(ledger),
+            at_desk: Default::default(),
+            looks: Default::default(),
+            used_by: Default::default(),
         });
         *share.weak_self.locked() = Arc::downgrade(&share);
         share
@@ -922,13 +939,27 @@ impl Share {
     }
 
     pub(super) fn attach(&self, link: Weak<Background>, status: tokio::sync::watch::Receiver<LinkStatus>, relays_off: bool) {
+        if let Some(running) = link.upgrade() {
+            let (share, mut moved) = (self.weak_self.locked().clone(), status.clone());
+            running.spawn(async move {
+                loop {
+                    let now = moved.borrow_and_update().clone();
+                    let Some(share) = share.upgrade() else { return };
+                    share.paths_moved(&now);
+                    drop(share);
+                    if moved.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
         *self.link.locked() = link;
         *self.status.locked() = Some(status);
         self.relays_off.store(relays_off, Ordering::SeqCst);
     }
 
     pub(super) fn handlers(self: &Arc<Self>) -> orbiters_link::Handlers {
-        let (ask, nudge, give, result, host, slot) = (self.clone(), self.clone(), self.clone(), self.clone(), self.clone(), self.clone());
+        let (ask, nudge, give, result, host, slot, desk) = (self.clone(), self.clone(), self.clone(), self.clone(), self.clone(), self.clone(), self.clone());
         orbiters_link::Handlers::new()
             .on_request(wire::SESSION_ASK, move |from, body| {
                 let share = ask.clone();
@@ -941,6 +972,7 @@ impl Share {
                 let share = nudge.clone();
                 async move {
                     if share.on().is_some() && share.known(&from).is_some() {
+                        share.looks_again_at(&from);
                         share.nudged();
                     }
                 }
@@ -965,6 +997,10 @@ impl Share {
                     let reply = tokio::task::spawn_blocking(move || share.host_request(&from, &body)).await.unwrap_or_else(|_| NO.to_vec());
                     Ok(reply.into())
                 }
+            })
+            .on_request(wire::VRCHAT_THROUGH, move |from, body| {
+                let share = desk.clone();
+                async move { Ok(share.through_request(from, body.to_vec()).await.into()) }
             })
             .on_request(wire::RATE_SLOT, move |from, body| {
                 let share = slot.clone();
@@ -1055,6 +1091,7 @@ impl Share {
         let _m = self.machine.locked();
         if let Ok(id) = device.parse::<DeviceId>() {
             self.removed.locked().insert(id);
+            self.desk.let_go(|d| d != device);
         }
     }
 
@@ -1367,15 +1404,26 @@ impl Share {
         let Some(device) = self.known(from) else { return NO.to_vec() };
         let user = asked["follow"].as_str().unwrap_or_default().to_string();
         let presented = asked["evidence"].as_u64().unwrap_or(0);
+        let through = asked["through"] == true;
         let Some(queue) = self.host_queue.locked().clone().filter(|q| q.user == user) else { return NO.to_vec() };
-        let Some(counter) = self.evidence_of(&device, &user) else {
-            (self.wake)();
-            return NO.to_vec();
+        let counter = if through {
+            self.keep_fresh(FOLLOW_LIFE);
+            if !self.serves(&device) {
+                return NO.to_vec();
+            }
+            self.used_now(device);
+            0
+        } else {
+            let Some(counter) = self.evidence_of(&device, &user) else {
+                (self.wake)();
+                return NO.to_vec();
+            };
+            if presented != counter {
+                (self.wake)();
+                return NO.to_vec();
+            }
+            counter
         };
-        if presented != counter {
-            (self.wake)();
-            return NO.to_vec();
-        }
         let now = Instant::now();
         let delivery = {
             let mut q = queue.inner.locked();
@@ -1383,19 +1431,19 @@ impl Share {
                 return NO.to_vec();
             }
             // A subscription that lapsed here is a new one: a new delivery epoch (the follower reads its list again).
-            let lapsed = q.followers.get(&device).is_some_and(|f| now.duration_since(f.renewed) >= FOLLOW_LIFE);
+            let lapsed = q.followers.get(&device).is_some_and(|f| now.duration_since(f.renewed) >= FOLLOW_LIFE || f.through != through);
             if lapsed {
                 q.followers.remove(&device);
             }
             match q.followers.get_mut(&device) {
-                Some(f) if counter > f.evidence => {
+                Some(f) if through || counter > f.evidence => {
                     f.renewed = now;
                     f.evidence = counter;
                     f.delivery
                 }
                 Some(_) => return NO.to_vec(),
                 None => {
-                    let f = Follower::new(now, counter);
+                    let f = Follower { through, ..Follower::new(now, counter) };
                     let delivery = f.delivery;
                     q.followers.insert(device, f);
                     q.kick = true;
@@ -1461,7 +1509,8 @@ impl Share {
         drop(p);
         *self.heard.locked() = Some(Instant::now());
         // The host's own VRChat feed is down: this device reads VRChat itself again (the host gives the lease up).
-        if events.feed_down {
+        // (One with no sign-in has none to read with: it stays, and is told when the feed is back.)
+        if events.feed_down && !self.borrows() {
             self.abandon(device, &ctl, "its host's VRChat feed is down"); // i18n: not shown (the log)
         }
         // Tests: the acknowledgement of a batch applied here lost on its way back.
@@ -1479,6 +1528,7 @@ impl Share {
         *self.abandoned.locked() = Some((host, Instant::now()));
         if let Some(me) = self.weak_self.locked().upgrade() {
             me.set_role(ctl, Role::Alone);
+            me.look_through();
         }
     }
 
@@ -1537,7 +1587,7 @@ impl Share {
     fn start_forwarding(self: &Arc<Self>, queue: Arc<HostQueue>) {
         let share = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("vrchat-host-events".into()).spawn(move || loop {
-            let work: Vec<(DeviceId, Events)> = {
+            let work: Vec<(DeviceId, bool, Events)> = {
                 let q = queue.inner.locked();
                 let idle = |q: &QueueInner| !q.closed && !q.kick && q.followers.values().all(|f| f.items.is_empty() && f.inflight.is_none() && !f.owes() && f.sent_at.elapsed() < HEARTBEAT);
                 let (mut q, _) = queue.cv.wait_timeout_while_locked(q, Duration::from_millis(500), |q| idle(q));
@@ -1553,18 +1603,29 @@ impl Share {
                 if share.upgrade().is_some_and(|s| HOST_MUTE.lock().unwrap().contains(&s.me)) {
                     continue;
                 }
-                q.followers.iter_mut().filter_map(|(d, f)| f.next_batch(&user, term, feed_down).map(|e| (*d, e))).collect()
+                q.followers.iter_mut().filter_map(|(d, f)| f.next_batch(&user, term, feed_down).map(|e| (*d, f.through, e))).collect()
             };
             let Some(share) = share.upgrade() else { return };
             let mut missed = false;
-            for (device, events) in work {
+            for (device, through, mut events) in work {
                 if !matches!(&*share.role.locked(), Role::Host { user, term } if *user == queue.user && *term == queue.term) {
                     return;
                 }
                 // The follower's evidence still holds at delivery (S10): else it is dropped, nothing sent.
-                if share.evidence_of(&device, &queue.user).is_none() {
+                let holds = if through { share.serves(&device) } else { share.evidence_of(&device, &queue.user).is_some() };
+                if !holds {
                     queue.inner.locked().followers.remove(&device);
                     continue;
+                }
+                if through {
+                    share.keep_fresh(FOLLOW_LIFE);
+                    // By the rules of an answer: nothing private of the account and nothing of the session goes with an event
+                    // either. Without a client to know the session by, none goes: the same batch again shortly.
+                    let Some((client, _)) = share.ctl().and_then(|c| c.vrchat_granted()) else {
+                        missed = true;
+                        continue;
+                    };
+                    events.m = orbiters_core::vrchat_api::through::events_for_another(&client, &queue.user, std::mem::take(&mut events.m));
                 }
                 let Ok(body) = serde_json::to_vec(&events) else { continue };
                 let ack = match share.call(&device, wire::HOST_EVENTS, &body, Duration::from_secs(5)) {
@@ -1741,6 +1802,7 @@ impl Share {
             if !departed.is_empty() {
                 self.share_generation.store(next_generation(), Ordering::SeqCst);
                 machine.departed(&departed);
+                departed.iter().for_each(|d| self.desk.forget(d));
             }
             // Revocations waiting are tried again each turn (and in the background); a machine holding nothing recovers.
             if machine.pending() {
@@ -1757,12 +1819,19 @@ impl Share {
             }
         }
         self.verified_cv.notify_all();
+        self.desk.let_go(|d| d.parse().is_ok_and(|d| self.serves(&d)));
         let user = ctl.vrchat_signed_in_now();
         let on = switched(&ctl);
         if !on {
             self.invalidate();
         }
         self.read_states(t.engine);
+        {
+            let account = ctl.vrchat_through_held().map(|(_, user, _)| user).or_else(|| self.others.locked().values().find(|(on, _, _)| *on).and_then(|(_, u, _)| u.clone()));
+            let mut looks = self.looks.locked();
+            looks.ready = true;
+            looks.holder = account.and_then(|u| lease::observe(t.engine, LEASE_KIND, &lease_source(&u), t.now).holder);
+        }
         let version = ctl.vrchat_session_version();
         if on {
             // While VRChat runs here the record is written again on time: its freshness is what the others go by.
@@ -1777,7 +1846,8 @@ impl Share {
                 if let Role::Host { user, .. } = self.role.locked().clone() {
                     let _ = lease::release(t.engine, t.server, LEASE_KIND, &lease_source(&user), LEASE_TTL_MS, t.now);
                 }
-                Role::Alone
+                // With no sign-in of its own it follows by its own looks ([`through`]).
+                if user.is_none() && on && t.link_runs && self.borrows() { self.role.locked().clone() } else { Role::Alone }
             }
         };
         self.set_role(&ctl, role);
@@ -1790,6 +1860,9 @@ impl Share {
             // Signed in here by whatever way: what was refused before is over.
             ctl.devices.locked().hand_overs.0.iter_mut().filter(|((account, _), _)| *account == self.key.account).for_each(|(_, s)| s.here = None);
             self.shown.store(false, Ordering::SeqCst);
+        }
+        if t.link_runs || !on {
+            self.look_through();
         }
     }
 
@@ -2023,6 +2096,10 @@ impl Share {
         if following {
             *self.follow_stop.locked() = Some((stop.clone(), user.to_string()));
             *self.position.locked() = None;
+            // Whether the host's feed is up is said to this very stand-in.
+            if let Some(me) = self.weak_self.locked().upgrade().filter(|me| me.borrows()) {
+                me.look_through();
+            }
         }
         following
     }
@@ -2037,7 +2114,7 @@ impl Share {
     fn maybe_ask(self: &Arc<Self>, ctl: &Shared, engine: &Engine) {
         let login = ctl.view().vrchat_login.clone();
         let takes = self.machine.locked().takes();
-        if !takes || !login.allowed || login.busy || !login.methods.is_empty() || login.user.is_some() || login.restoring || login.waiting || ctl.deliberately_signed_out() {
+        if !takes || !login.allowed || login.busy || !login.methods.is_empty() || login.own_user().is_some() || login.restoring || login.waiting || ctl.deliberately_signed_out() {
             return;
         }
         if self.ask_after.locked().is_some_and(|t| Instant::now() < t) || self.asking.swap(true, Ordering::SeqCst) {
@@ -2081,12 +2158,15 @@ impl Share {
         };
         let share = self.clone();
         let ctl = ctl.clone();
+        self.asking_now(true);
         let spawned = std::thread::Builder::new().name("vrchat-handover".into()).spawn(move || {
             share.ask_round(&ctl, pending, peers);
             share.asking.store(false, Ordering::SeqCst);
+            share.asking_now(false);
         });
         if spawned.is_err() {
             self.asking.store(false, Ordering::SeqCst);
+            self.asking_now(false);
         }
     }
 
@@ -2198,10 +2278,14 @@ impl Share {
             ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep this answer, so nothing was given: the device asks again."));
             return;
         }
-        if consent == Consent::No {
-            return;
+        if consent != Consent::No {
+            self.nudge(&question.device);
         }
-        if let Ok(id) = question.device.parse::<DeviceId>() {
+    }
+
+    /// Tells `device` to look again what it may use here.
+    fn nudge(self: &Arc<Self>, device: &str) {
+        if let Ok(id) = device.parse::<DeviceId>() {
             let share = self.clone();
             orbiters_core::threads::start("vrchat-nudge", move || {
                 if let (Some(to), Some(link)) = (link_id(&id), share.link.locked().upgrade()) {
@@ -2211,7 +2295,24 @@ impl Share {
         }
     }
 
-    /// "Always" taken back for a device (every account): in the machine's lock (after any hand-off in progress), authoritative
+    /// A device refused before may use this one's VRChat again: written, and it is told to look.
+    pub(super) fn allow(self: &Arc<Self>, scope: &Scope, device: &str) {
+        let Some(ctl) = self.ctl() else { return };
+        let kept = {
+            let mut machine = self.machine.locked();
+            if !still_current(&ctl, scope) {
+                return;
+            }
+            machine.allow(device)
+        };
+        if kept {
+            self.nudge(device);
+        } else {
+            ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep that change: no device gets your VRChat sign-in until it can."));
+        }
+    }
+
+    /// A device stopped, whatever it was let before (every account): in the machine's lock (after any hand-off in progress), authoritative
     /// at once, marked, written; retried in the background until it reads back.
     pub(super) fn revoke(self: &Arc<Self>, scope: &Scope, device: &str) {
         let kept = {
@@ -2251,6 +2352,11 @@ impl Share {
         if spawned.is_err() {
             self.keeping.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// For the view: the devices refused, until the person lets them again.
+    pub(super) fn refused(&self) -> BTreeSet<String> {
+        self.machine.locked().refused()
     }
 
     /// For the view: the questions up, the devices allowed always, and why nothing is held (plain words).
@@ -2493,8 +2599,10 @@ impl Controller {
                 }
             }
         }
+        // Answered where the account is signed in: here it is only shown.
+        let answer = if published.launcher.elsewhere { tr("Answer it on the computer that is signed in to VRChat.") } else { tr("Answer it in N4N0.") };
         for title in fresh {
-            crate::system_notice::told("VRChat", &title, tr("Answer it in N4N0."));
+            crate::system_notice::told("VRChat", &title, answer);
         }
     }
 }

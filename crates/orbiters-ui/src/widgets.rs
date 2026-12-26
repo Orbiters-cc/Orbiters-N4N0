@@ -1002,12 +1002,13 @@ pub struct IconButton<'a> {
     icon_size: f32,
     danger: bool,
     backdrop: Option<Color32>,
+    blocked: Option<&'a str>,
     id_salt: Option<IdSalt>,
 }
 
 impl<'a> IconButton<'a> {
     pub fn new(glyph: &'a str, label: &'a str) -> Self {
-        Self { glyph, label, size: 36.0, icon_size: 17.0, danger: false, backdrop: None, id_salt: None }
+        Self { glyph, label, size: 36.0, icon_size: 17.0, danger: false, backdrop: None, blocked: None, id_salt: None }
     }
 
     /// What tells this button from others with the same icon and label in one place, for [`IconButton::show_at`].
@@ -1034,42 +1035,61 @@ impl<'a> IconButton<'a> {
         self
     }
 
+    /// With a reason: greyed, pressed in no way, and its tooltip says why (in the language now).
+    pub fn blocked(mut self, why: Option<&'a str>) -> Self {
+        self.blocked = why;
+        self
+    }
+
+    fn sense(&self) -> Sense {
+        if self.blocked.is_some() { Sense::hover() } else { Sense::click() }
+    }
+
+    fn said(&self, resp: Response) -> Response {
+        match self.blocked {
+            Some(why) => resp.on_hover_text(why),
+            None => resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr(self.label)),
+        }
+    }
+
     pub fn show(self, ui: &mut Ui) -> Response {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(self.size), Sense::click());
-        note_control(ui.ctx(), self.label, rect, true);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(self.size), self.sense());
+        note_control(ui.ctx(), self.label, rect, self.blocked.is_none());
         mark_labelled(self.label, "icon-button", rect);
         if resp.clicked() {
             note_press(self.label);
         }
         self.paint(ui, rect, &resp);
-        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr(self.label))
+        self.said(resp)
     }
 
     /// Shows the button in a given rect; its id comes from its icon and label (or [`IconButton::id_salt`]), never
     /// from where it is.
     pub fn show_at(self, ui: &mut Ui, rect: Rect) -> Response {
         let key = self.id_salt.unwrap_or_else(|| IdSalt::new((self.glyph, orbiters_i18n::english_of(self.label))));
-        let resp = ui.interact(rect, ui.scope_id().with("icon-button").with_salt(key), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with("icon-button").with_salt(key), self.sense());
         pressed(&resp);
-        note_control(ui.ctx(), self.label, rect, true);
+        note_control(ui.ctx(), self.label, rect, self.blocked.is_none());
         mark_labelled(self.label, "icon-button", rect);
         if resp.clicked() {
             note_press(self.label);
         }
         self.paint(ui, rect, &resp);
-        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr(self.label))
+        self.said(resp)
     }
 
     fn paint(&self, ui: &Ui, rect: Rect, resp: &Response) {
         let ctx = ui.ctx();
-        let hover = anim::toggle(ctx, resp.id.with("hover"), resp.hovered(), Spring::SNAPPY);
-        let press = anim::toggle(ctx, resp.id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+        let hover = anim::toggle(ctx, resp.id.with("hover"), resp.hovered() && self.blocked.is_none(), Spring::SNAPPY);
+        let press = anim::toggle(ctx, resp.id.with("press"), resp.is_pointer_button_down_on() && self.blocked.is_none(), Spring::SNAPPY);
         let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.12 * press) * crate::morph::bounce(ctx, rect));
         let p = ui.painter();
         if let Some(c) = self.backdrop {
             p.circle_filled(r.center(), r.width() * 0.5, c);
         }
-        let (bg, fg) = if self.danger {
+        let (bg, fg) = if self.blocked.is_some() {
+            (Color32::TRANSPARENT, theme::fg_4())
+        } else if self.danger {
             (theme::alpha(theme::DANGER, 0.15 * hover), theme::mix(theme::fg_2(), theme::DANGER, hover))
         } else {
             (theme::white(0.08 * hover), theme::mix(theme::fg_2(), theme::fg(), hover))

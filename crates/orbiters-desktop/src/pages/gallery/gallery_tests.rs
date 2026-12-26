@@ -1071,7 +1071,11 @@ impl Tall {
                 uploaded_edits: None,
             });
         }
+        // Staged twice, as the scenes do (their first frame, and once the page's own list landed).
+        state.stage_extra(entries.clone());
         state.stage_extra(entries);
+        let keys: std::collections::HashSet<&str> = state.locals.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys.len(), state.locals.len(), "each picture is listed once: two cards with one key share a widget id");
         state.stage_made_up_only();
         (Self { ctx, ctl, capture: Default::default(), projects: Default::default(), time: 0.0 }, state)
     }

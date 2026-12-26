@@ -29,6 +29,8 @@ crates/orbiters-world-map/src/sim.rs
 crates/orbiters-world-map/src/explore.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
+# A person's window against a made-up VRChat (batch 1239): tests only.
+crates/orbiters-desktop/src/controller/launcher_person_tests.rs
 # What AI clients read, not people.
 crates/orbiters-n4n0-core/src/intents/model.rs
 # What the assistant's offline path hears (phrases matched, never shown), and its tests.

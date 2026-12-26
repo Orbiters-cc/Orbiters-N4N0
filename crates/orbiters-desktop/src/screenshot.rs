@@ -105,6 +105,7 @@ mod b1237_automation;
 mod b1239_play;
 mod b1239_download;
 mod b1237_calls;
+pub(crate) mod b1239_person;
 mod mac_b1221_ui2;
 mod mac_b1222;
 mod b1227_guide;
@@ -3735,6 +3736,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1235_tools::append(&mut scenarios);
     b1235_effects::append(&mut scenarios);
     b1237_calls::append(&mut scenarios);
+    // Batch 1239: a person's window, their groups and what they wear.
+    b1239_person::append(&mut scenarios);
     b1236_other_tools::append(&mut scenarios);
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
@@ -4085,6 +4088,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
+        b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);

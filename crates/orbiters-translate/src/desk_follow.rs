@@ -944,7 +944,7 @@ mod tests {
         f.walks = true;
         let mut waiting: Option<(f32, Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
         let mut had: Option<(Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
-        let (mut found, mut asked, mut off, mut took) = (0u32, 0u32, Vec::new(), Vec::new());
+        let (mut found, mut asked, mut off) = (0u32, 0u32, Vec::new());
         let mut sizes = Vec::new();
         let (mut told, mut frames) = (0u32, 0u32);
         for i in 0..150 {
@@ -959,11 +959,9 @@ mod tests {
             let lens = Lens::new(size, 60.0);
             // (what the frames show as a turn may be whoever walks, and is told apart line by line)
             let (_, pose) = f.view.now().unwrap_or_default();
-            let began = std::time::Instant::now();
             let now = f.track_lines(step, delta, pose, lens, t as f64, false, Some(3), false, had.as_ref().map(|h| &h.0), &ts, &mut |parts| {
                 parts.iter().map(|p| Some(full.cut(*p))).collect()
             });
-            took.push(began.elapsed().as_secs_f32() * 1000.0);
             if waiting.as_ref().is_some_and(|w| t >= w.0 + 1.2) {
                 let (_, look, targets) = waiting.take().unwrap();
                 had = Some((look, targets));
@@ -1004,19 +1002,10 @@ mod tests {
         off.sort_by(f32::total_cmp);
         sizes.sort_by(f32::total_cmp);
         let (small, large) = sizes.get(sizes.len() / 20).copied().zip(sizes.get(sizes.len() * 19 / 20).copied()).unwrap_or_default();
-        eprintln!("as large as the line: {small:.3} to {large:.3}");
         let at = |p: f32| off.get(((off.len() as f32 * p) as usize).min(off.len().saturating_sub(1))).copied().unwrap_or(f32::MAX);
-        eprintln!(
-            "a frame's lines: {:.1} ms, {:.1} at most; found {found} of {asked}, off {:.1} px at the median, {:.1} at 95 %",
-            took.iter().sum::<f32>() / took.len() as f32,
-            took.iter().copied().fold(0.0, f32::max),
-            at(0.5),
-            at(0.95)
-        );
         assert!(found as f32 > 0.95 * asked as f32, "found {found} of {asked}");
         assert!(small > 0.96 && large < 1.04, "its size is told {small} to {large} of its own");
         assert!(at(0.5) < 3.0 && at(0.95) < 12.0, "off {} and {}", at(0.5), at(0.95));
-        eprintln!("told walked in {told} of {frames} frames");
         told as f32 / frames as f32
     }
 }

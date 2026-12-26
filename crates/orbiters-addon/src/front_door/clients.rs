@@ -902,13 +902,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What is said of a program that hangs, whose second is over at the first look at the clock.
+    #[cfg(windows)]
+    fn given_up_on() -> String {
+        let start = Instant::now();
+        let time = std::cell::Cell::new(start);
+        let said = run_with_clock(
+            &std::env::current_exe().unwrap(),
+            &["--exact", "front_door::clients::tests::a_client_waiting_for_its_answer", "--ignored"],
+            None,
+            &[],
+            Duration::from_secs(1),
+            || time.replace(start + Duration::from_secs(2)),
+        );
+        said.err().expect("it hangs")
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_program_given_up_on_says_so_in_the_language_now() {
         use orbiters_i18n::{in_language, Language};
-        if !cfg!(windows) {
-            return;
-        }
-        let said = |language| in_language(language, || run(Path::new("cmd"), &["/c", "ping -n 30 127.0.0.1 >nul"], None, &[], Duration::from_secs(1)).err().expect("it hangs"));
+        let said = |language| in_language(language, given_up_on);
         assert_eq!(said(Language::En), "It did not answer within 1 s.");
         assert_eq!(said(Language::Fr), "Il n’a pas répondu en 1\u{a0}s.");
         assert_eq!(said(Language::Ja), "1秒以内に応答がありませんでした。");
@@ -1225,17 +1239,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_that_hangs_is_given_up_on() {
-        let start = Instant::now();
-        let time = std::cell::Cell::new(start);
-        let said = run_with_clock(
-            &std::env::current_exe().unwrap(),
-            &["--exact", "bridge::clients::tests::a_client_waiting_for_its_answer", "--ignored"],
-            None,
-            &[],
-            Duration::from_secs(1),
-            || time.replace(start + Duration::from_secs(2)),
-        );
-        assert!(said.is_err_and(|e| e.contains("did not answer")));
+        assert!(given_up_on().contains("did not answer"));
         let said = run(Path::new("cmd"), &["/c", "echo hello & echo there 1>&2 & exit 3"], None, &[], Duration::from_secs(20)).unwrap();
         assert!(!said.success && said.out.contains("hello") && said.err.contains("there"));
         assert!(run(Path::new("no-such-program-here"), &[], None, &[], Duration::from_secs(1)).is_err());

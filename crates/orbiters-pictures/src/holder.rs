@@ -435,16 +435,18 @@ mod tests {
     /// and one obtained longer ago than the grace authorizes nothing.
     #[test]
     fn the_lease_runs_from_when_the_roster_was_obtained() {
-        let slot = Slot::default();
-        std::thread::sleep(Duration::from_millis(50));
-        let obtained = Instant::now() - Duration::from_millis(40);
-        slot.authorize_from(obtained, Duration::from_millis(60));
+        // A slot made 100 s ago, and a roster obtained 50 s ago.
+        let now = Instant::now();
+        let ago = |seconds| now - Duration::from_secs(seconds);
+        let mut slot = Slot { base: ago(100), ..Slot::default() };
+        slot.authorize_from(ago(50), Duration::from_secs(60));
         assert!(slot.authorized());
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(!slot.authorized(), "60 ms after it was obtained, not after it was recorded");
-        let slot = Slot::default();
-        std::thread::sleep(Duration::from_millis(30));
-        slot.authorize_from(Instant::now() - Duration::from_millis(20), Duration::from_millis(10));
+        assert_eq!(slot.until.load(Ordering::SeqCst), 110_000, "60 s after it was obtained, not after it was recorded");
+        // 20 s later.
+        slot.base = ago(120);
+        assert!(!slot.authorized());
+        let slot = Slot { base: ago(100), ..Slot::default() };
+        slot.authorize_from(ago(20), Duration::from_secs(10));
         assert!(!slot.authorized(), "a renewal already run out authorizes nothing");
     }
 }

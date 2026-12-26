@@ -262,9 +262,11 @@ fn a_long_look_never_closes_a_door() {
     let mut map = Map::new([0.0, 1.6, 0.0]);
     let door = |u: f32, v: f32| ((0.499..0.505).contains(&u) && (0.448..0.457).contains(&v)).then_some(2.1);
     let stray = frame(5.0, door);
+    let clear = frame(5.0, |_, _| None);
     let at = stray.points().iter().copied().find(|p| p[2] < 3.0).expect("a stray sample");
-    for i in 0..1200 {
-        map.add(&if i % 7 == 0 { stray.clone() } else { frame(5.0, |_, _| None) });
+    // The frames that look through run out of numbers at the 298th; strays alone counted from there would close it by the 600th.
+    for i in 0..700 {
+        map.add(if i % 7 == 0 { &stray } else { &clear });
         assert!(i < 7 || map.at(at) == Kind::Free, "closed after {i} frames");
     }
     assert_eq!(map.at([0.1, 1.7, 5.1]), Kind::Solid);

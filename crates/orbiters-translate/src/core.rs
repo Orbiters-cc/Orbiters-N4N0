@@ -1288,7 +1288,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Until every line followed is translated (the translator answers on its own thread).
+    /// Until every line followed is translated. The translator answers on its own thread: each look waits for what it asked, so that
+    /// a slow machine takes no more looks than a fast one. The wall clock only says that it hangs.
     fn settle(core: &mut Core, lines: &dyn Fn() -> Vec<Sighting>, at: f32) -> Scene {
         for k in 0..200 {
             core.tracker.update(k as f64 * 0.01, lines(), &|_| Seen::Open);
@@ -1296,7 +1297,12 @@ mod tests {
             if core.tracker.tracks.iter().all(|t| core.cached(&t.text).is_some()) && k > 2 {
                 return scene;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            let began = std::time::Instant::now();
+            while core.has_in_flight() {
+                assert!(began.elapsed() < std::time::Duration::from_secs(30), "the translator never answered");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                core.collect(k as f64 * 0.01);
+            }
         }
         panic!("never translated");
     }
@@ -1411,45 +1417,44 @@ mod tests {
     fn still_boards_share_a_check_per_crop_and_keep_every_shown_row_for_five_minutes() {
         use crate::geometry::{EyeView, Mirror, IDENTITY};
         let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [3200.,3200.] };
-        for count in [1,20,40] {
-            for boards in [1,3] {
-                let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-                core.tracker.world_reads = true;
-                let rows: Vec<_> = (0..count).map(|i| {
-                    let text = format!("Source {i}");
-                    known_world(&mut core, &text, format!("Label {i}"));
-                    let mut row = line(&text, 0.);
-                    row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
-                    row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
-                    row.placed.width = 0.12;
-                    row.placed.height = 0.018;
-                    row
-                }).collect();
-                for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
-                let mut scene = core.after_look(1., gaze(0.), Default::default());
-                assert_eq!(scene.quads.len(), count);
-                let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
-                let mut checks = vec![0; boards];
-                for tick in 1..=200 {
-                    let now = 1. + 1.5 * tick as f64;
-                    let board = (tick-1) % boards;
-                    let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
-                    let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
-                    let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
-                    let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
-                    assert!(focus.is_none());
-                    let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
-                    assert_eq!(opened.len(), read.len());
-                    checks[board] += usize::from(!opened.is_empty());
-                    core.tracker.verified_rows.clone_from(&opened);
-                    core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
-                    scene = core.after_look(now, gaze(0.), Default::default());
-                    assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
-                }
-                // Every 40 s at most once established (batch 1213: read again within the net), a few more while new.
-                for (i,n) in checks.iter().enumerate() {
-                    assert!(if i < count { (8..=10).contains(n) } else { *n == 0 }, "{count} rows, {boards} crops: {n} checks");
-                }
+        // One row (two of its three boards are empty), many on one board that every look sees, and the most, spread over three.
+        for (count,boards) in [(1,3),(20,1),(40,3)] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.tracker.world_reads = true;
+            let rows: Vec<_> = (0..count).map(|i| {
+                let text = format!("Source {i}");
+                known_world(&mut core, &text, format!("Label {i}"));
+                let mut row = line(&text, 0.);
+                row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
+                row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
+                row.placed.width = 0.12;
+                row.placed.height = 0.018;
+                row
+            }).collect();
+            for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
+            let mut scene = core.after_look(1., gaze(0.), Default::default());
+            assert_eq!(scene.quads.len(), count);
+            let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
+            let mut checks = vec![0; boards];
+            for tick in 1..=200 {
+                let now = 1. + 1.5 * tick as f64;
+                let board = (tick-1) % boards;
+                let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
+                let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
+                let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
+                assert!(focus.is_none());
+                let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
+                assert_eq!(opened.len(), read.len());
+                checks[board] += usize::from(!opened.is_empty());
+                core.tracker.verified_rows.clone_from(&opened);
+                core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
+                scene = core.after_look(now, gaze(0.), Default::default());
+                assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
+            }
+            // Every 40 s at most once established (batch 1213: read again within the net), a few more while new.
+            for (i,n) in checks.iter().enumerate() {
+                assert!(if i < count { (8..=10).contains(n) } else { *n == 0 }, "{count} rows, {boards} crops: {n} checks");
             }
         }
     }

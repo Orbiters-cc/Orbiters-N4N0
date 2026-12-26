@@ -130,6 +130,8 @@ pub struct LocalIndex {
     seq: u64,
     /// Changes at or below this number may have lost their removal: an incremental cursor below it starts over.
     floor: u64,
+    /// [`MAX_TOMBS`], but for a test.
+    pub(crate) most_tombs: usize,
 }
 
 /// A generation number nobody else picked (the system's randomness).
@@ -142,7 +144,7 @@ impl LocalIndex {
     /// The index kept in `db`; an empty store starts a new generation (the others read it whole again).
     pub fn open(db: Arc<Db>) -> LocalIndex {
         let generation = db.meta_u64("generation").filter(|g| *g != 0);
-        let mut index = LocalIndex { generation: generation.unwrap_or_else(new_generation), seq: db.meta_u64("seq").unwrap_or(0), floor: db.meta_u64("floor").unwrap_or(0), db };
+        let mut index = LocalIndex { generation: generation.unwrap_or_else(new_generation), seq: db.meta_u64("seq").unwrap_or(0), floor: db.meta_u64("floor").unwrap_or(0), most_tombs: MAX_TOMBS, db };
         if generation.is_none() {
             let conn = index.db.lock();
             let _ = index.db.set_meta_u64(&conn, "generation", index.generation);
@@ -271,8 +273,8 @@ impl LocalIndex {
         }
         // The oldest removals past the cap go; incremental cursors before them start over.
         let tombs: i64 = tx.query_row("SELECT COUNT(*) FROM tomb", [], |r| r.get(0)).map_err(err)?;
-        if tombs as usize > MAX_TOMBS {
-            let excess = tombs as usize - MAX_TOMBS;
+        if tombs as usize > self.most_tombs {
+            let excess = tombs as usize - self.most_tombs;
             let cut: i64 = tx.query_row("SELECT seq FROM tomb ORDER BY seq LIMIT 1 OFFSET ?1", [excess as i64 - 1], |r| r.get(0)).map_err(err)?;
             tx.execute("DELETE FROM tomb WHERE seq <= ?1", [cut]).map_err(err)?;
             self.floor = self.floor.max(cut as u64);
@@ -459,15 +461,16 @@ mod tests {
     #[test]
     fn a_whole_read_finishes_after_more_removals_than_are_kept() {
         let mut index = index();
-        index.update(found(0..30_000)).unwrap();
-        index.update(found(0..5_000)).unwrap(); // 25 000 removed: the floor is now above the 5 000 kept
-        assert!(index.floor > 0);
+        index.most_tombs = 400;
+        index.update(found(0..1500)).unwrap();
+        index.update(found(0..500)).unwrap(); // 1000 removed: the floor is now above the 500 kept
+        assert!(index.floor > 1500);
         let mut after = 0;
         let mut start = 0;
         let mut fresh = false;
         let mut generation = 0;
         let mut got = std::collections::HashSet::new();
-        for _ in 0..1000 {
+        for pages in 1..1000 {
             let p = index.page(&IndexAsk { v: VERSION, generation, after, max_bytes: 16 * 1024, fresh, start });
             if p.reset {
                 assert!(got.is_empty(), "sent back to the beginning after {} pictures", got.len());
@@ -478,10 +481,11 @@ mod tests {
             got.extend(p.entries.iter().map(|e| e.id));
             after = p.next;
             if !p.more {
+                assert!(pages > 3);
                 break;
             }
         }
-        assert_eq!(got.len(), 5_000);
+        assert_eq!(got.len(), 500);
         // The cursor it ends with is the head: the next look is incremental and finds nothing (B11).
         assert_eq!(after, index.head());
         let next = index.page(&IndexAsk { v: VERSION, generation, after, max_bytes: 16 * 1024, fresh: false, start: 0 });

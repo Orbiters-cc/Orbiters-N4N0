@@ -523,10 +523,13 @@ fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result
     let path = dir.join("from.sqlite3");
     let dest = dir.join("to.sqlite3");
     let mut db = history_store::open(&path)?;
+    // A page takes half a megabyte: with names this long, one row each.
     db.execute_batch(
-        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33000) INSERT INTO stays SELECT i,'world',1,20,'World','42' FROM n",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<70) INSERT INTO stays SELECT i,'world',1,20,hex(zeroblob(132000)),'42' FROM n",
     )?;
     setup(&mut db)?;
+    let first = serde_json::to_value(page(&db, &cursor(&db, "peer", "usr_test")?)?)?;
+    assert_eq!(first["rows"].as_array().map(Vec::len), Some(1));
     drop(db);
     let source = start(1, 2, &a)?;
     let until = Instant::now() + Duration::from_secs(90);
@@ -547,7 +550,7 @@ fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result
     let state = b.state(&source.id().to_string());
     drop((source, target));
     std::fs::remove_dir_all(dir)?;
-    assert_eq!(count, 33000, "one turn ended at {state:?}");
+    assert_eq!(count, 70, "one turn ended at {state:?}");
     assert!(matches!(state, HistoryState::Synced(_)));
     Ok(())
 }

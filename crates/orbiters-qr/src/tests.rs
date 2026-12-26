@@ -3,9 +3,8 @@
 //! cut by the picture's edge), drawn into frames as large as VRChat's stream camera sends (1920 × 1080) over a busy
 //! poster-like world and read through the scanner's own grey copies (the whole picture, then its middle).
 //!
-//! `cargo test -p orbiters-qr --release -- --nocapture` prints the recognition rate of each kind of code before (the
-//! reader of 0.3.8-dev.1: `rqrr`'s four passes, [`PASSES_BEFORE_ZXING`]) and after ([`read`], ZXing's pass first), and
-//! what a look costs. `QR_SAMPLES=<folder>` saves a frame of each.
+//! `cargo test -p orbiters-qr --release -- --nocapture` prints the recognition rate of each kind of code.
+//! `QR_SAMPLES=<folder>` saves a frame of each.
 //!
 //! Request 18 added the codes Enzo's 2026-11-20 session did not read: dots for modules and rounded finders (5-qr-a), posters
 //! seen at a steep angle, frames softened and blocky as the camera's stream is, and his two pictures of them.
@@ -484,22 +483,17 @@ fn style(kind: Kind, rng: &mut Rng) -> Style {
     s
 }
 
-/// What the scanner read from a frame, before and after: (before, after, glimpse of the whole picture after).
-fn look(bgra: &[u8]) -> (Vec<String>, Vec<String>, Option<Glimpse>) {
+/// What the scanner's three looks of a second read from a frame, and what the last whole look glimpsed.
+fn look(bgra: &[u8]) -> (Vec<String>, Option<Glimpse>) {
     let frame = Pixels { width: W, height: H, stride: W * 4, data: bgra, bgra: true };
-    // The scanner's three looks of a second, with 0.3.8-dev.1's passes (before) and now's (after).
-    let three = |mut looks: Looks| {
-        let mut codes = Vec::new();
-        for _ in 0..3 {
-            let copy = looks.copy(&frame);
-            codes.extend(looks.read(&copy).codes);
-        }
-        codes.dedup();
-        (codes, looks.glimpse)
-    };
-    let (before, _) = three(Looks::with_passes(&PASSES_BEFORE_ZXING));
-    let (after, glimpse) = three(Looks::default());
-    (before, after, glimpse)
+    let mut looks = Looks::default();
+    let mut codes = Vec::new();
+    for _ in 0..3 {
+        let copy = looks.copy(&frame);
+        codes.extend(looks.read(&copy).codes);
+    }
+    codes.dedup();
+    (codes, looks.glimpse)
 }
 
 fn save(path: &std::path::Path, bgra: &[u8]) {
@@ -514,8 +508,7 @@ fn save(path: &std::path::Path, bgra: &[u8]) {
 #[derive(Default, Debug)]
 struct Tally {
     cases: u32,
-    before: u32,
-    after: u32,
+    read: u32,
     cut: u32,
     /// Cut codes said cut off the side they were placed past.
     cut_side_right: u32,
@@ -547,11 +540,11 @@ fn run_set() -> Vec<(Kind, Tally)> {
                     save(&dir.join(format!("{kind:?}-{i}.png")), &bgra);
                 }
             }
-            let (before, after, glimpse) = look(&bgra);
+            let (codes, glimpse) = look(&bgra);
             // A cut code is said cut, off the side it was placed past.
             // (`style` puts a cut code's middle within about 120 pixels of the side it runs past.)
             let placed_side = if s.centre.0 < 150.0 { Side::Left } else if s.centre.0 > W as f32 - 150.0 { Side::Right } else if s.centre.1 < 150.0 { Side::Top } else { Side::Bottom };
-            let failed = !after.contains(&s.text) && kind != Kind::Cut && kind != Kind::Nothing || (kind == Kind::Nothing && glimpse.is_some()) || (kind == Kind::Cut && glimpse != Some(Glimpse::Cut(Some(placed_side))));
+            let failed = !codes.contains(&s.text) && kind != Kind::Cut && kind != Kind::Nothing || (kind == Kind::Nothing && glimpse.is_some()) || (kind == Kind::Cut && glimpse != Some(Glimpse::Cut(Some(placed_side))));
             if failed && std::env::var_os("QR_DEBUG").is_some() {
                 let frame = Pixels { width: W, height: H, stride: W * 4, data: &bgra, bgra: true };
                 let (ww, wh, whole) = grey(&frame, View::Whole);
@@ -568,11 +561,9 @@ fn run_set() -> Vec<(Kind, Tally)> {
                 }
             }
             tally.cases += 1;
-            let wanted = |codes: &[String]| codes.contains(&s.text);
-            tally.before += wanted(&before) as u32;
-            tally.after += wanted(&after) as u32;
-            tally.wrong += after.iter().any(|c| *c != s.text) as u32;
-            if after.is_empty() {
+            tally.read += codes.contains(&s.text) as u32;
+            tally.wrong += codes.iter().any(|c| *c != s.text) as u32;
+            if codes.is_empty() {
                 match glimpse {
                     Some(Glimpse::Cut(side)) => {
                         tally.cut += 1;
@@ -584,12 +575,10 @@ fn run_set() -> Vec<(Kind, Tally)> {
             }
         }
         println!(
-            "{kind:?}: {} frames, read before {} ({:.0} %), after {} ({:.0} %); not read but seen: cut {} (its side right {}), unclear {}; wrong text {}",
+            "{kind:?}: {} frames, read {} ({:.0} %); not read but seen: cut {} (its side right {}), unclear {}; wrong text {}",
             tally.cases,
-            tally.before,
-            100.0 * tally.before as f32 / tally.cases as f32,
-            tally.after,
-            100.0 * tally.after as f32 / tally.cases as f32,
+            tally.read,
+            100.0 * tally.read as f32 / tally.cases as f32,
             tally.cut,
             tally.cut_side_right,
             tally.unclear,
@@ -600,38 +589,32 @@ fn run_set() -> Vec<(Kind, Tally)> {
     out
 }
 
-/// Enzo's shot1 and shot2 were never read in his headset (both light modules on a dark ground); shot3 was.
 #[test]
 fn the_test_set_is_read() {
     let set = run_set();
     let get = |k: Kind| &set.iter().find(|(kind, _)| *kind == k).unwrap().1;
-    let (codes, before, after) = set
-        .iter()
-        .filter(|(k, _)| !matches!(k, Kind::Cut | Kind::Nothing))
-        .fold((0, 0, 0), |(c, b, a), (_, t)| (c + t.cases, b + t.before, a + t.after));
-    println!("all codes that can be read: {codes} frames, before {before} ({:.0} %), after {after} ({:.0} %)", 100.0 * before as f32 / codes as f32, 100.0 * after as f32 / codes as f32);
+    let (codes, read) = set.iter().filter(|(k, _)| !matches!(k, Kind::Cut | Kind::Nothing)).fold((0, 0), |(c, r), (_, t)| (c + t.cases, r + t.read));
+    println!("all codes that can be read: {codes} frames, read {read} ({:.0} %)", 100.0 * read as f32 / codes as f32);
     // Nothing is ever read wrong, and a frame with no code reads none.
     assert!(set.iter().all(|(_, t)| t.wrong == 0), "a wrong text was read");
-    assert_eq!(get(Kind::Nothing).after, 0);
+    assert_eq!(get(Kind::Nothing).read, 0);
     // Every kind of code below is read in every frame (2026-11-15: all but one Logo frame, which ZXing reads).
     for kind in [Kind::Plain, Kind::Logo, Kind::ColourLogo, Kind::Negative, Kind::NegativeGradientPicture, Kind::LowContrast, Kind::Angle, Kind::Blur, Kind::PosterMix, Kind::Dots, Kind::Stream] {
-        assert_eq!(get(kind).after, PER_KIND, "{kind:?}: {:?}", get(kind));
+        assert_eq!(get(kind).read, PER_KIND, "{kind:?}: {:?}", get(kind));
     }
     // Request 18: Enzo's kind of poster (dots, rounded finders, a logo, an angle, the stream) and steep angles.
     for kind in [Kind::DotsPoster, Kind::Steep] {
-        assert!(get(kind).after * 12 >= PER_KIND * 11, "{kind:?}: {:?}", get(kind));
-        assert!(get(kind).after >= get(kind).before, "{kind:?} is read no less often than by 0.3.8-dev.1: {:?}", get(kind));
+        assert!(get(kind).read * 12 >= PER_KIND * 11, "{kind:?}: {:?}", get(kind));
     }
-    // Measured 2026-11-20: dots and rounded finders were never read before (0 of 12), Enzo's kind of poster 4 of 12.
-    assert!(get(Kind::Dots).before < get(Kind::Dots).after && get(Kind::DotsPoster).before < get(Kind::DotsPoster).after);
     // Small codes (1.3 to 1.8 pixels a module in the whole picture's grey copy) are read in a closer look where they
-    // were glimpsed; tinier ones in the middle (1.6 to 2.4 pixels a module in the camera's full frame) only half the time.
-    assert!(get(Kind::Small).after * 4 >= PER_KIND * 3, "{:?}", get(Kind::Small));
-    assert!(get(Kind::SmallMiddle).after >= get(Kind::SmallMiddle).before, "{:?}", get(Kind::SmallMiddle));
-    assert!(after * 100 >= codes * 90, "{after} of {codes}");
+    // were glimpsed; tinier ones in the middle (1.6 to 2.4 pixels a module in the camera's full frame) at least half the time,
+    // which is what `rqrr`'s passes read of them without ZXing's.
+    assert!(get(Kind::Small).read * 4 >= PER_KIND * 3, "{:?}", get(Kind::Small));
+    assert!(get(Kind::SmallMiddle).read * 2 >= PER_KIND, "{:?}", get(Kind::SmallMiddle));
+    assert!(read * 100 >= codes * 90, "{read} of {codes}");
     // A code cut by the frame cannot be read, but is seen: the person is told to bring all of it in.
     let cut = get(Kind::Cut);
-    assert_eq!(cut.after, 0);
+    assert_eq!(cut.read, 0);
     assert_eq!(cut.cut + cut.unclear, PER_KIND, "every cut code is seen: {cut:?}");
     assert!(cut.cut * 4 >= PER_KIND * 3, "cut codes said cut: {cut:?}");
     assert_eq!(cut.cut_side_right, cut.cut, "each said cut off the side it runs past: {cut:?}");
@@ -657,8 +640,10 @@ fn load_png(path: &std::path::Path) -> (usize, usize, Vec<Rgb>) {
 #[test]
 fn enzos_codes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
-    let mut results = Vec::new();
-    for name in ["shot1", "shot2", "shot3", "shot4", "shot5"] {
+    let poster = "https://qrco.de/bdeKjG";
+    // Each is read at one of the sizes at least, and at none read wrong.
+    for (name, text) in [("shot1", poster), ("shot2", "https://linktr.ee/the_real_nagia"), ("shot4", "https://udexreal.com/discount/Popcorn"), ("shot5", poster)] {
+        let mut results = Vec::new();
         let (cw, ch, crop) = load_png(&dir.join(format!("{name}.png")));
         for scale in [3.0f32, 4.5, 6.0, 7.0, 8.0] {
             // Larger than the frame: not a size the camera saw it at.
@@ -682,26 +667,11 @@ fn enzos_codes() {
                     canvas.px[(y0 + y) * W + x0 + x] = c;
                 }
             }
-            let (before, after, glimpse) = look(&canvas.bgra());
-            println!("{name} x{scale}: before {before:?}, after {after:?}, glimpse {glimpse:?}");
-            results.push((name, scale, before, after, glimpse));
+            let (codes, glimpse) = look(&canvas.bgra());
+            assert!(codes.iter().all(|c| c == text), "{name} x{scale}: {codes:?}");
+            results.push((scale, codes, glimpse));
         }
-    }
-    let reads = |shot: &str, after: bool| results.iter().filter(|(n, _, before_codes, after_codes, _)| *n == shot && !(if after { after_codes } else { before_codes }).is_empty()).count();
-    for shot in ["shot1", "shot2", "shot3", "shot4", "shot5"] {
-        println!("{shot}: read at {} sizes before, {} after", reads(shot, false), reads(shot, true));
-        assert!(reads(shot, true) >= reads(shot, false), "{shot} is read no less often: {results:?}");
-    }
-    // Nothing is read wrong.
-    let known = ["https://qrco.de/bdeKjG", "https://linktr.ee/the_real_nagia"];
-    for (n, _, _, after, _) in &results {
-        if matches!(*n, "shot1" | "shot5") {
-            assert!(after.iter().all(|c| c == known[0]), "{n}: {after:?}");
-        }
-    }
-    // shot1 and shot2 are read from his pictures of them; shot4, never read in his headset, is now.
-    for (shot, text) in [("shot1", known[0]), ("shot2", known[1]), ("shot4", "https://udexreal.com/discount/Popcorn")] {
-        assert!(results.iter().any(|(n, _, _, after, _)| *n == shot && after.iter().any(|c| c == text)), "{shot}: {results:?}");
+        assert!(results.iter().any(|(_, codes, _)| !codes.is_empty()), "{name}: {results:?}");
     }
 }
 

@@ -2229,11 +2229,11 @@ mod tests {
         assert_eq!(std::fs::read(&part).unwrap(), body);
         drop(release);
         held.join().unwrap();
-        // Both silent: an error of the install (said and reported), not the watchdog's.
+        // Both silent: an error of the install (said and reported), not the watchdog's. (Nobody has to answer in time here, so the time is short.)
         std::fs::remove_file(&part).unwrap();
         let (mirror, release, held) = serve_silent(body.clone(), None);
         let (upstream, release_up, held_up) = serve_silent(body.clone(), None);
-        let e = fetch_within(&model_of(&upstream, &body), &folder(&mirror), &part, &Progress::new(), silent).unwrap_err();
+        let e = fetch_within(&model_of(&upstream, &body), &folder(&mirror), &part, &Progress::new(), Duration::from_millis(300)).unwrap_err();
         let causes = causes_of(&e);
         assert!(matches!(causes[..], [InstallCause::Silent { source: Source::Mirror, have: 0, .. }, InstallCause::Silent { source: Source::Upstream, have: 0, .. }]), "{causes:?}");
         // The report names the model and the source (a test's file and server are said as "another").

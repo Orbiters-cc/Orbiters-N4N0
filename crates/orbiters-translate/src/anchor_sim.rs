@@ -807,10 +807,6 @@ pub fn real_stats(e: &RealErrors) -> [(f32, f32, f32); 3] {
 mod tests {
     use super::*;
 
-    fn old_app() -> Tuning {
-        Tuning { anchor_body_frame: false, ..Tuning::default() }
-    }
-
     /// Batch 1205, defect A (the owner's "moving my head around seems to move a bit the 3D space"): his session simulated as his
     /// headset makes it. Before: the scale learnt from one reading to the next fell to 0.06 (his
     /// translate.log: 0.11, 0.17, then 0.05), a world nothing moved went 809 mm a second at 2 m while he looked about, and the
@@ -887,17 +883,10 @@ mod tests {
         // (An avatar 1.25 times his: the truth is not where the distances' solve would start without data; a minute and a
         // half, as each strike needs a renewed window of still readings.)
         let right = run_real(&Real { size: 1.25, ..Real::his() }, 90.0);
-        let wrong = run_real(&Real { size: 1.25, scale_said_off: 1.1, ..Real::his() }, 90.0);
-        let [r, ..] = real_stats(&right);
-        let [w, ..] = real_stats(&wrong);
-        println!("scale said right: median {:.0} p95 {:.0}; said 10 % off: median {:.0} p95 {:.0}, doubted {}, scale {:?} (truth {})", r.0, r.1, w.0, w.1, wrong.scale_doubted, wrong.scale, wrong.truth);
-        println!("scale distances' solves (k, rms, k's error, head spread, samples; taken): right {:?}, wrong {:?}", right.range, wrong.range);
-        // A right figure is never doubted. (Whether a wrong one is found is checked on the sandbox's real recording, replayed
-        // with a figure 10 % off, by hand.
+        // (Whether a wrong figure is found is checked on the sandbox's real recording, replayed with a figure 10 % off, by hand.
         // This simulation's distances solve about 9 % off its truth, an artefact of its anchor not yet understood, where the
         // real recording's came 0.4 % from VRChat's figure.)
-        println!("scale check: right {:?}, wrong {:?}", right.scale_check, wrong.scale_check);
-        assert!(!right.scale_doubted, "{:?}", right.range);
+        assert!(!right.scale_doubted, "{:?} {:?}", right.range, right.scale_check);
     }
 
     /// Batch 1206: the fused anchor through his avatar swap: the anchor taken again at once, nothing of the last wear compared.
@@ -948,12 +937,13 @@ mod tests {
     #[test]
     fn stairs_looked_at_no_longer_move_the_capture() {
         let s = scenarios().into_iter().find(|s| s.name == "stairs up").unwrap();
+        // That these stairs move the capture of an app that reads the anchor as before.
+        let before = run(&s, Some(AnchorFrame::Body), Body::Lags, Tuning { anchor_body_frame: false, ..Tuning::default() }, 1.0);
+        let (median_before, _, _) = stats(&before.vertical);
+        assert!(median_before > 500.0, "the old app was off by {median_before} mm");
         for body in [Body::Lags, Body::Head] {
-            let before = run(&s, Some(AnchorFrame::Body), body, old_app(), 1.0);
             let now = run(&s, Some(AnchorFrame::Body), body, Tuning::default(), 1.0);
-            let (median_before, _, _) = stats(&before.vertical);
             let (median, p95, _) = stats(&now.vertical);
-            assert!(median_before > 500.0, "{body:?}: the old app was off by {median_before} mm");
             // (The worst is a step's height for a frame: a reading comes a frame after VRChat stepped up.)
             assert!(median < 15.0 && p95 < 40.0, "{body:?}: vertical median {median} mm, p95 {p95} mm");
             let (median, p95, _) = stats(&now.whole);

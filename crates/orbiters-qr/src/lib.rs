@@ -124,9 +124,6 @@ pub enum Pass {
 /// do not), then the rest for what it misses.
 pub const PASSES: [Pass; 5] = [Pass::Zxing, Pass::Rows, Pass::RowsInverted, Pass::Square, Pass::SquareInverted];
 
-/// The passes of 0.3.8-dev.1, before ZXing's (the comparisons of Request 18).
-pub const PASSES_BEFORE_ZXING: [Pass; 4] = [Pass::Rows, Pass::RowsInverted, Pass::Square, Pass::SquareInverted];
-
 /// ZXing's QR reader on a grey picture: the code's text, if it read one.
 fn zxing(width: usize, height: usize, grey: &[u8]) -> Option<(String, Option<Corners>)> {
     use rxing::{common::HybridBinarizer, BinaryBitmap, DecodeHints, Luma8Source, Reader};
@@ -668,8 +665,6 @@ pub struct Grey {
 #[derive(Default)]
 pub struct Looks {
     count: u64,
-    /// The passes each look tries ([`PASSES`] when none are said).
-    passes: Option<&'static [Pass]>,
     /// Where the last whole look, and the last middle one, glimpsed a code, in the frame's pixels.
     near_whole: Option<Near>,
     near_middle: Option<Near>,
@@ -680,11 +675,6 @@ pub struct Looks {
 }
 
 impl Looks {
-    /// Looks that try only `passes` (comparisons).
-    pub fn with_passes(passes: &'static [Pass]) -> Self {
-        Self { passes: Some(passes), ..Default::default() }
-    }
-
     /// Looks that tell every code apart, for marking each where it is.
     pub fn every() -> Self {
         Self { every: true, ..Default::default() }
@@ -714,7 +704,7 @@ impl Looks {
     pub fn read(&mut self, copy: &Grey) -> Reading {
         self.count += 1;
         let edges = copy.look == Look::Whole;
-        let mut reading = if self.every { read_every(copy.width, copy.height, &copy.grey, edges) } else { read_with(copy.width, copy.height, &copy.grey, edges, self.passes.unwrap_or(&PASSES)) };
+        let mut reading = if self.every { read_every(copy.width, copy.height, &copy.grey, edges) } else { read(copy.width, copy.height, &copy.grey, edges) };
         let (fw, fh) = copy.frame;
         let (x0, y0, times) = match copy.look {
             Look::Whole => (0.0, 0.0, fw as f32 / copy.width.max(1) as f32),

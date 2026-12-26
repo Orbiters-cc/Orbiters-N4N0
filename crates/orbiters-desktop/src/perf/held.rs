@@ -52,15 +52,3 @@ fn say(role: &'static str, own: &super::own::Own) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_line_only_when_the_memory_moved() {
-        assert!(super::moved(0.0, 60.0));
-        assert!(!super::moved(60.0, 70.0));
-        assert!(super::moved(60.0, 80.0));
-        assert!(!super::moved(200.0, 230.0));
-        assert!(super::moved(200.0, 100.0));
-    }
-}

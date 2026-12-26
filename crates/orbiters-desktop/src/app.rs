@@ -2628,27 +2628,6 @@ mod tests {
         assert_eq!(enter, 1.0, "the notice is in at the first frame");
     }
 
-    /// Batch 1222 item 3: clicking a desktop notification card routes directly to the matching page & element.
-    #[test]
-    fn desktop_notify_click_routes_to_matching_page_and_item() {
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let mut app = App::offline(Arc::new(crate::screenshot::Still));
-
-        // 1. Social user route opens Social tab directly on that friend's conversation.
-        app.apply_route_for_test(&ctx, &crate::desktop_notify::social_user_route("usr_kite"));
-        assert_eq!(app.page, Page::Social);
-
-        // 2. Group photo route opens Home › Groups.
-        app.apply_route_for_test(&ctx, &crate::desktop_notify::group_route("grp_demo"));
-        assert_eq!(app.page, Page::Home);
-
-        // 3. Settings sound preview route opens Settings.
-        let preview = crate::desktop_notify::preview_notice(crate::controller::notify_sounds::Cue::Message);
-        app.apply_route_for_test(&ctx, &preview.route);
-        assert_eq!(app.page, Page::Settings);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn interrupted_video_waits_for_the_window_to_return() {

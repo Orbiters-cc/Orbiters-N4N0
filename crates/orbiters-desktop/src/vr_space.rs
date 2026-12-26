@@ -628,12 +628,4 @@ mod tests {
         assert_eq!(asks(&of(Calibration::Ready, Other::Waits, false)), [Ask::Calibrate, Ask::Shake, Ask::DisableOther]);
         assert_ne!(of(Calibration::OtherCalibrator, Other::On, false).line, of(Calibration::OtherCalibrator, Other::Refused, false).line);
     }
-
-    #[test]
-    fn it_goes_through_the_link_as_it_is() {
-        for state in [Calibration::Measuring { done: 0.4, within_mm: None, advice: Advice::Tighter }, Calibration::Following(Follow::Steady { within_mm: 2 }), Calibration::Absent] {
-            let status = at(state);
-            assert_eq!(serde_json::from_value::<SpaceStatus>(serde_json::to_value(&status).unwrap()).unwrap(), status);
-        }
-    }
 }

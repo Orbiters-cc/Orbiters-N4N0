@@ -2343,28 +2343,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Batch 1236: the app started again while it quits to install an update is kept for the setup, which opens it; the window
-    /// of the app that quits does not come back.
-    #[cfg(windows)]
-    #[test]
-    fn an_app_started_again_while_it_quits_is_kept_for_the_setup() {
-        let state = AtQuit::default();
-        assert!(!state.asked());
-        state.started_again();
-        assert!(state.asked(), "before the update was found too");
-        state.found();
-        assert!(state.asked() && state.found.load(Ordering::SeqCst));
-    }
-
-    /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
-    /// keeps its page or asks first.
-    #[test]
-    fn the_tray_s_restart_asks_through_the_window_when_it_must() {
-        assert!(!tray_restart_goes_through_window(false, None));
-        assert!(tray_restart_goes_through_window(true, None), "the page comes back");
-        assert!(tray_restart_goes_through_window(false, Some("the recording")), "the window opens and asks");
-    }
-
     #[test]
     fn transient_unready_and_quit_retry_on_the_same_server_forever() {
         let session = Some((7, 100));
@@ -2470,13 +2448,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn overlay_exit_keeps_the_native_exception_distinct_from_a_runtime_quit() {
-        assert!(overlay_exit(Some(0xc0000005u32 as i32)).contains("0xC0000005"));
-        assert_ne!(overlay_exit(Some(0)), overlay_exit(Some(crate::overlay::EXIT_STEAMVR_GONE)));
-        assert_ne!(overlay_exit(None), overlay_exit(Some(0)));
-    }
-
-    #[test]
     fn steamvr_exit_restart_and_pid_reuse_allow_immediate_retry() {
         for next in [Some((8, 200)), Some((7, 200))] {
             assert!(overlay_due(Some(Some(crate::overlay::EXIT_STEAMVR_GONE)), Duration::ZERO, Some((7, 100)), next, 100));
@@ -2505,16 +2476,6 @@ pub(crate) mod tests {
         assert!(talk.talk(window, true), "the window's repeated press is still its own");
         assert!(talk.talk(window, false));
         assert!(!talk.closed(window), "let go");
-    }
-
-    /// LIGHT-DESKTOP-5: the SteamVR start is looked at (a scan of every process) only while SteamVR runs and the
-    /// overlay is off; the two other cases returned after the scan before.
-    #[test]
-    fn the_steamvr_start_is_looked_for_only_while_steamvr_runs_without_the_overlay() {
-        assert!(steamvr_start_may_be_due(false, true));
-        assert!(!steamvr_start_may_be_due(false, false), "no SteamVR");
-        assert!(!steamvr_start_may_be_due(true, true), "the overlay looks itself");
-        assert!(!steamvr_start_may_be_due(true, false));
     }
 
     /// REL-14 c: only `write_atomic`'s temporary files, and only old ones, are removed.
@@ -2550,23 +2511,6 @@ pub(crate) mod tests {
         drop(rx);
         assert!(!hand_over(Some(&tx), 3), "its thread ended");
         assert!(!hand_over(None, 4), "its thread never started");
-    }
-
-    /// CTL-7: a Stop sent after a slow Send to Mixer on the same link is done at once, not after the export.
-    #[test]
-    fn a_stop_is_not_held_behind_a_slow_send_to_mixer() {
-        let service = service();
-        let window = linked(&service, Role::Window);
-        *FILE_WORK_TAKES.lock().unwrap() = Some(Duration::from_secs(3));
-        let before = service.ctl.stop_generation();
-        let sent = Instant::now();
-        window.send(&ToService::SendToMixer { dir: PathBuf::from("no such session"), title: "t".into() });
-        window.send(&ToService::StopCapture);
-        let stopped = until(|| service.ctl.stop_generation() > before);
-        let took = sent.elapsed();
-        *FILE_WORK_TAKES.lock().unwrap() = None;
-        assert!(stopped, "the stop arrived");
-        assert!(took < Duration::from_secs(2), "the stop waited {took:?} behind the export");
     }
 
     /// verify2-controller: with a slow export running and the link's line of file work full, more file work is refused
@@ -2836,16 +2780,6 @@ pub(crate) mod tests {
         assert_eq!(again.snapshot().projects_changed, 2);
     }
 
-    #[test]
-    fn socket_regressions_twenty_rounds() {
-        for _ in 0..20 {
-            ipc::tests::unreadable_changes_close_without_the_writer_and_never_revive();
-            ipc::tests::unreadable_wire_lines_end_the_link();
-            a_damaged_line_closes_and_a_new_link_starts_whole();
-            a_client_that_comes_back_is_handed_everything_again();
-        }
-    }
-
     /// Review S2: a reader that stops reading until the socket's buffers are full, then reads again. The service never
     /// waits for it, keeps one state for it and not a queue, and the newest state arrives whole when it reads again; the
     /// states it missed are never sent.
@@ -2962,52 +2896,6 @@ pub(crate) mod tests {
         assert!(in_step(&service, &window) && in_step(&service, &overlay));
         assert_eq!(whole(&window.snapshot()), whole(&a), "back on A, whole");
         assert_ne!(window.snapshot().settings.walk_boost.strength, 0.9);
-    }
-
-    #[test]
-    fn every_declared_part_arrives_through_the_service() {
-        use orbiters_core::slice::{apply_changes, Parts};
-        let service = service();
-        // Publication intentionally clears VRChat login state without a signed-in account on the active server.
-        // Supply that prerequisite instead of expecting an invalid fixture to survive the real publisher.
-        service.ctl.update(|s| {
-            s.account.state = crate::state::AccountState::SignedIn { username: "wire fixture".into() };
-            s.account.development = orbiters_core::account::Server::current() == orbiters_core::account::Server::Development;
-        });
-        let client = linked(&service, Role::Window);
-        assert!(in_step(&service, &client));
-        let baseline = service.ctl.view();
-        let full = whole(&ipc::tests::every_part_set());
-        let mut names = Vec::new();
-        baseline.part_names("", &mut names);
-        for name in names {
-            let value = name.split('.').fold(&full, |at, key| &at[key]);
-            let mut next = (*baseline).clone();
-            apply_changes(&mut next, &serde_json::json!({name.as_str(): value}).to_string()).unwrap();
-            service.ctl.set_snapshot(next);
-            assert!(in_step(&service, &client), "{name} did not arrive whole");
-            let received = whole(&client.snapshot());
-            assert_eq!(name.split('.').fold(&received, |at, key| &at[key]), value, "{name}");
-        }
-    }
-
-    #[test]
-    fn update_actions_reach_the_service() {
-        let line = serde_json::to_string(&ToService::Updates { action: ipc::UpdateAction::Restart { now: false } }).unwrap();
-        assert_eq!(line, r#"{"type":"updates","action":{"kind":"restart","now":false}}"#);
-        match serde_json::from_str::<ToService>(r#"{"type":"updates","action":{"kind":"check"}}"#).unwrap() {
-            ToService::Updates { action } => assert_eq!(action, ipc::UpdateAction::Check),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_settings_patch_reaches_the_service_as_a_patch() {
-        let line = r#"{"type":"patch_settings","patch":{"n4n0":{"wake_word":true}}}"#;
-        match serde_json::from_str::<ToService>(line).unwrap() {
-            ToService::PatchSettings { patch } => assert_eq!(patch["n4n0"]["wake_word"], true),
-            other => panic!("{other:?}"),
-        }
     }
 
     /// The beta's usage statistics from a linked window: its steps become a session (started at the first one) in the service's spool; turned

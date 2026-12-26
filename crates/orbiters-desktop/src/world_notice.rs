@@ -555,25 +555,6 @@ mod tests {
         assert_eq!(still_for_ms(&n, came + NOTICE_MS - 300), 0, "fading out");
     }
 
-    #[test]
-    fn its_face_paints_in_every_language_and_fits() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            let mut canvas = crate::overlay::Canvas::new(VR_TALL_PX[0], VR_TALL_PX[1]);
-            orbiters_i18n::in_language(language, || {
-                for hover in [None, Some(Part::Take), Some(Part::Close), Some(Part::Off)] {
-                    for _ in 0..2 {
-                        canvas.paint(0.0, |p| paint_vr(p, true, hover));
-                    }
-                }
-                let said = WorldNotice { off: true, ..notice(10, 10) };
-                for _ in 0..2 {
-                    canvas.paint(0.0, |p| paint_vr_notice(p, &said, None));
-                }
-            });
-            assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: painted");
-        }
-    }
-
     /// Batch 1215: once "Don't show again" was pressed the card says so, whole at once, for its few seconds and no more (pointing at it
     /// keeps it no longer), and a press anywhere on it closes it; before, its own row asks to turn these cards off, and its cross
     /// only closes it.

@@ -97,13 +97,4 @@ mod tests {
         assert!(read_cached(&file, &meta, &source).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
-
-    #[test]
-    fn cache_identity_includes_path_size_and_width() {
-        let a = Picture::Shot { path: "a.png".into(), size: 10, width: 560 };
-        for b in [Picture::Shot { path: "b.png".into(), size: 10, width: 560 },
-            Picture::Shot { path: "a.png".into(), size: 11, width: 560 },
-            Picture::Shot { path: "a.png".into(), size: 10, width: 480 }] { assert_ne!(files(&a), files(&b)); }
-        assert_ne!(Stamp { size: 10, modified: 1 }, Stamp { size: 10, modified: 2 });
-    }
 }

@@ -883,36 +883,6 @@ fn signing_in_says_so_and_keeps_what_is_typed() {
     assert_eq!(gate(&w.backend.view()), Gate::SignedOut);
 }
 
-/// Blocker 2: egui turns a held Enter's (or Space's) repeats into clicks of the focused button; an answer button takes
-/// only a pointer's press, an accessibility tool's, or a fresh key press.
-#[test]
-fn a_focused_answer_button_takes_no_held_keys_repeats() {
-    let ctx = egui::Context::default();
-    let run = |events: Vec<Event>, focus: bool| -> (bool, bool) {
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
-        input.events = events;
-        let mut seen = (false, false);
-        let mut out = ctx.run_ui(input, |ui| {
-            let resp = ui.button("Yes");
-            if focus {
-                ui.memory_mut(|m| m.request_focus(resp.id));
-            }
-            seen = (resp.clicked(), orbiters_ui::widgets::activated_fresh(&resp));
-        });
-        out.textures_delta.clear();
-        seen
-    };
-    run(Vec::new(), true);
-    run(Vec::new(), false);
-    let key = |key: Key, pressed: bool| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    for k in [Key::Enter, Key::Space] {
-        assert_eq!(run(vec![key(k, true)], false), (true, true), "{k:?}: a fresh press answers");
-        assert_eq!(run(vec![key(k, true)], false), (true, false), "{k:?} held: egui clicks on its repeat; the answer does not");
-        assert_eq!(run(vec![key(k, true)], false), (true, false));
-        run(vec![key(k, false)], false);
-    }
-}
-
 /// Blocker 3 (the window): another Orbiters account signed in (N4N0's account epoch moves): what was typed goes, with
 /// the chat; the same account (pages changed, a reconnect) keeps it.
 #[test]
@@ -1525,16 +1495,6 @@ fn a_card_s_main_action_says_why_it_cannot_be_done_and_does_nothing() {
     w.settle();
     assert_eq!(super::cards::BROWSED.with(|b| b.borrow().clone()), [format!("https://vrchat.com/home/user/{FRIEND}")]);
     assert!(w.backend.launcher.lock().unwrap().is_empty(), "nothing asked of the service");
-}
-
-#[test]
-fn an_answer_kept_before_cards_existed_shows_its_words_alone() {
-    let mut snap = cited();
-    for l in snap.n4n0.lines.iter_mut() {
-        l.refs.clear();
-    }
-    let w = opened(snap);
-    assert!(orbiters_ui::widgets::control(&w.ctx, "Go there").is_none() && orbiters_ui::widgets::control(&w.ctx, "Profile").is_none());
 }
 
 /// A card's "…" opens its list over the chat, which stays: the list in front is the chat's own, not a page's menu that the

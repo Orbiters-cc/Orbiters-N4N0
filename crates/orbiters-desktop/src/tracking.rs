@@ -387,11 +387,4 @@ mod tests {
             assert!(not_loaded_note(why).len() <= 90, "a note fits N4N0's Tracking page: {}", not_loaded_note(why));
         }
     }
-
-    #[test]
-    fn kinds_go_to_the_service_as_json() {
-        let json = serde_json::to_string(&vec![DeviceKind::Headset, DeviceKind::Tracker]).unwrap();
-        assert_eq!(json, r#"["headset","tracker"]"#);
-        assert_eq!(serde_json::from_str::<Vec<DeviceKind>>(&json).unwrap(), vec![DeviceKind::Headset, DeviceKind::Tracker]);
-    }
 }

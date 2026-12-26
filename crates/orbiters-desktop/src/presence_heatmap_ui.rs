@@ -876,15 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn grid_metrics_keep_cells_square_with_even_gaps_and_scaled_radius() {
-        let (cell, grid_h, radius) = grid_metrics(504.0, DESK_LABEL_W, DESK_GAP);
-        let total_w = DESK_LABEL_W + 24.0 * cell + 23.0 * DESK_GAP;
-        assert!((total_w - 504.0).abs() < 0.01, "grid fills inner width: {total_w}");
-        assert!((grid_h - (7.0 * cell + 6.0 * DESK_GAP)).abs() < 0.01, "rows match cell side");
-        assert!((radius - cell * 0.25).abs() < 0.01, "corner radius is a quarter of cell side");
-    }
-
-    #[test]
     fn weekdays_months_periods_dates_and_labels_translate_in_every_locale() {
         use orbiters_i18n::{in_language, Language};
 

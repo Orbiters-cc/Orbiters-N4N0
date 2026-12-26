@@ -188,13 +188,3 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    /// The scenes without the app: `CALCHECK_SHOTS=<folder>`.
-    #[test]
-    #[ignore]
-    fn b1227_guide_pictures() {
-        super::shots(std::path::Path::new(&std::env::var("CALCHECK_SHOTS").expect("CALCHECK_SHOTS"))).unwrap();
-    }
-}

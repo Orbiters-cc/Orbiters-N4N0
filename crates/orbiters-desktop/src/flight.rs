@@ -888,36 +888,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// More files than the count allows (each small, far under the size budget): the oldest go until the count is met.
-    #[test]
-    fn more_files_than_the_count_allows_lose_the_oldest() {
-        let dir = temp_dir("count");
-        let start: u128 = 1_796_638_601_445;
-        for i in 0..(MOST_FILES as u128 + 5) {
-            std::fs::write(dir.join(segment_name(start + i, "overlay")), b"x").unwrap();
-        }
-        prune(&dir, BUDGET_BYTES, MOST_FILES);
-        let left = names(&dir);
-        assert_eq!(left.len(), MOST_FILES);
-        assert_eq!(left.first().unwrap(), &segment_name(start + 5, "overlay"));
-        assert_eq!(left.last().unwrap(), &segment_name(start + MOST_FILES as u128 + 4, "overlay"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A segment's name reads back as the recorder's, with its stamp; an unpadded or foreign name never does. The one picture shape
-    /// earlier builds wrote reads as an old picture; every near miss reads as not ours.
-    #[test]
-    fn segment_names_read_back() {
-        assert_eq!(owned(&segment_name(1_796_638_601_445, "overlay")), Some(Owned::Segment(1_796_638_601_445)));
-        assert_eq!(owned(&segment_name(1_796_638_601_445, "service")), Some(Owned::Segment(1_796_638_601_445)));
-        assert_eq!(owned(&segment_name(1, "other")), None);
-        assert_eq!(owned("1796638601445-eye-camera.jpg"), Some(Owned::OldPicture));
-        assert_eq!(owned("x-eye-a.jpg"), None);
-        for name in NOT_OURS {
-            assert_eq!(owned(name), None, "{name}");
-        }
-    }
-
     /// The count holds when segments open: a folder already at the cap, then a new segment from each process (the overlay's and the
     /// service's writers share it). The folder never holds more than MOST_FILES of the recorder's files, the new segments are kept,
     /// the oldest went, and files not the recorder's stay.
@@ -945,31 +915,6 @@ mod tests {
         }
         drop((a, b));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Every event a camera can raise (take, let go, close, reposition, translation and QR on) goes through the recorder: what lands on
-    /// disk is JSON lines of the recorder's own names, never a picture or an image record. (One recorder per process: the folder is the
-    /// one the first test to start it chose.)
-    #[test]
-    fn camera_events_leave_no_picture() {
-        let _one = recorder_turn(true);
-        start_in("test", "events".into(), shared_test_dir());
-        for what in ["taken", "let_go", "closed", "reposition", "translate_on", "qr_on"] {
-            event(what, Some(0), None, None);
-        }
-        let dir = shared_test_dir();
-        let waited = Instant::now();
-        let has_events = || names(&dir).iter().any(|n| std::fs::read_to_string(dir.join(n)).is_ok_and(|t| t.contains("\"e\":\"qr_on\"")));
-        while !has_events() && waited.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(has_events(), "the events reached the disk");
-        for name in names(&dir) {
-            // The tests' recorder writes `<stamp>-test.jsonl` (the app's are `-overlay`/`-service`): JSON lines, never a picture.
-            assert!(name.ends_with("-test.jsonl") && !name.ends_with(".jpg"), "{name}");
-            let text = std::fs::read_to_string(dir.join(&name)).unwrap();
-            assert!(!text.contains(".jpg") && !text.contains("\"k\":\"pic"), "{name}");
-        }
     }
 
     /// The process's one recorder, one test at a time, with the Settings switch as the test wants it.

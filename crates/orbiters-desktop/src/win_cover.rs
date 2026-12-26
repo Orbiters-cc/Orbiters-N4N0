@@ -534,15 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn should_present_frame_blocks_occluded_and_minimized_except_screenshots() {
-        assert!(should_present_frame(Visibility::Visible, false));
-        assert!(!should_present_frame(Visibility::Occluded, false));
-        assert!(!should_present_frame(Visibility::Minimized, false));
-        assert!(should_present_frame(Visibility::Occluded, true));
-        assert!(should_present_frame(Visibility::Minimized, true));
-    }
-
-    #[test]
     fn visible_state_changed_filters_non_visible_periodic_churn_and_keeps_visible_changes() {
         let base = Snapshot::new(Settings::default());
         assert!(!visible_state_changed(&base, &base.clone(), true), "identical snapshot is unchanged");

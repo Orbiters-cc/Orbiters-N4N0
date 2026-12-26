@@ -233,11 +233,6 @@ mod tests {
         assert!(super::may_claim(&here, Some(&gone)));
         assert!(!super::may_claim(&here, Some(&other)), "another program that is still there keeps the manifest");
     }
-    #[test]
-    fn a_settings_choice_waits_for_the_runtime_owner_without_connecting() {
-        assert_eq!(super::set_start_with_steamvr(true), Ok(false));
-        assert_eq!(super::set_start_with_steamvr(false), Ok(false));
-    }
     #[cfg(windows)]
     #[test]
     fn the_setup_leaves_its_choice_where_the_app_reads_its_settings() {

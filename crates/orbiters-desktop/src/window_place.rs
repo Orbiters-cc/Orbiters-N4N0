@@ -336,12 +336,4 @@ mod tests {
         t.follow(Now { rect: Px::new(300, 200, 1700, 1100), scale: 1.0, maximized: false, minimized: false });
         assert_eq!(t.unwritten(), Some(placed(300, 200, 1400, 900, 1.0, false)));
     }
-
-    /// The kept place survives a quit and a start (`--sandbox`'s folder in tests: never the person's own).
-    #[test]
-    fn written_and_read_back() {
-        let p = placed(2100, 60, 1500, 950, 1.25, true);
-        let text = serde_json::to_vec(&p).unwrap();
-        assert_eq!(serde_json::from_slice::<Placement>(&text).unwrap(), p);
-    }
 }

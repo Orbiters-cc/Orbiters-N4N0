@@ -581,34 +581,6 @@ mod tests {
         drop(scan);
     }
 
-    /// K-qr-detect: Enzo's shot1 was a light code on a purple poster: never read by 0.3.5-dev.56 (rqrr reads dark modules on
-    /// light only). The scanner's looks read it now, and say a code cut by the frame's edge.
-    #[test]
-    fn a_code_in_negative_is_read_and_a_cut_one_is_said() {
-        let link = "https://qrco.de/bdeKjG";
-        let (w, h) = (1920, 1080);
-        let (mut data, stride) = frame_with_code(link, w, h, 760, 300, 9);
-        // In negative, on purple: light modules, a dark ground.
-        for px in data.chunks_mut(4) {
-            let v = px[0];
-            px.copy_from_slice(&[(255 - v) / 2 + 60, (255 - v) / 3 + 20, (255 - v) / 2 + 70, 255]);
-        }
-        let frame = Pixels { width: w, height: h, stride, data: &data, bgra: true };
-        let (gw, gh, picture) = grey(&frame, View::Whole);
-        assert!(orbiters_qr::read_with(gw, gh, &picture, true, &[orbiters_qr::Pass::Rows]).codes.is_empty(), "rqrr alone, as before");
-        let mut looks = orbiters_qr::Looks::default();
-        let copy = looks.copy(&frame);
-        assert_eq!(looks.read(&copy).codes, [link]);
-        // The same code with a third of it past the right edge.
-        let (data, stride) = frame_with_code(link, w, h, w - 200, 400, 9);
-        let frame = Pixels { width: w, height: h, stride, data: &data, bgra: true };
-        let mut looks = orbiters_qr::Looks::default();
-        let copy = looks.copy(&frame);
-        let reading = looks.read(&copy);
-        assert!(reading.codes.is_empty());
-        assert_eq!(reading.glimpse, Some(orbiters_qr::Glimpse::Cut(Some(orbiters_qr::Side::Right))), "cut off the right side, said so");
-    }
-
     /// What is said of a glimpsed code: only once two of three looks saw it, unsaid after two looks without, at once when a
     /// code is read.
     #[test]

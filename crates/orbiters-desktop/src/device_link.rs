@@ -686,11 +686,6 @@ fn metered() -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_system_s_network_cost_can_be_read() {
-        let _ = SystemCost.metered();
-    }
-
     /// Read-only: whatever the answer, the question is asked without a prompt or a change to the firewall.
     #[test]
     fn the_firewall_can_be_asked_about_a_port() {

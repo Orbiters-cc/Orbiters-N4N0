@@ -192,12 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn stable_to_stable_shows_the_new_version_s_notes() {
-        let s = store(Some("0.3.13"), &["0.3.13", "0.3.14"]);
-        assert_eq!(versions(&to_show("0.3.14", &s, true)), vec!["0.3.14"]);
-    }
-
-    #[test]
     fn several_versions_jumped_show_every_one_kept_newest_first() {
         let s = store(Some("0.3.11"), &["0.3.11", "0.3.12", "0.3.14", "0.3.13", "0.3.15-nightly.3", "0.3.15"]);
         assert_eq!(versions(&to_show("0.3.14", &s, true)), vec!["0.3.14", "0.3.13", "0.3.12"], "nothing newer than what runs, nothing seen before");

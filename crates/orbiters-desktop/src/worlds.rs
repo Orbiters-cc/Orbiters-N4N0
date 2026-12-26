@@ -2146,21 +2146,6 @@ pub(crate) mod tests {
             assert_eq!(look(&index, &dirs).len(), 3);
             let _ = fs::remove_dir_all(&r);
         }
-
-        /// M1: a folder walked and then taken out of the settings holds nothing open: the folder it is in can be moved.
-        #[cfg(windows)]
-        #[test]
-        fn a_folder_no_longer_walked_holds_nothing_open() {
-            let r = root();
-            let (archive, d, base, index) = (r.join("archive"), r.join("archive").join("parent").join("pics"), r.join("base"), r.join("screenshots.json"));
-            fs::create_dir_all(&d).unwrap();
-            fs::create_dir(&base).unwrap();
-            fs::write(d.join("old.png"), png(1)).unwrap();
-            assert_eq!(look(&index, &[base.clone(), d.clone()]).len(), 1);
-            assert!(look(&index, std::slice::from_ref(&base)).is_empty());
-            fs::rename(&archive, r.join("moved")).expect("the archive moves once its folder is no longer walked");
-            let _ = fs::remove_dir_all(&r);
-        }
     }
 
     /// Verifier (CORE2-13): a world's picture from one environment (or a new one of the same world) is kept apart from

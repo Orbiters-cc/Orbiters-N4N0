@@ -312,12 +312,11 @@ mod tests {
     use super::super::moves::tests::{moved, UNIT};
     use super::*;
     use orbiters_openvr::Matrix34;
-    use windows::core::{s, w, Interface, HRESULT, PCSTR};
+    use windows::core::{s, w, HRESULT, PCSTR};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, D3D11_QUERY_DESC, D3D11_QUERY_TIMESTAMP,
-        D3D11_QUERY_TIMESTAMP_DISJOINT, D3D11_SDK_VERSION, D3D11_USAGE_STAGING, ID3D11Query,
+        D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -552,129 +551,5 @@ mod tests {
                 }
             }
         }
-    }
-
-
-    /// Films of a menu closing on a moving hand (of `ORBITERS_CLOSING_ONLY`, an effect, or all): `ORBITERS_CLOSING_FILM`, `ORBITERS_CLOSING_MENU` and `ORBITERS_CLOSING_SHARP` as below. Frames as raw
-    /// RGBA, and in `hands.txt` each film's size, count, sharpness and where the picture's middle is at each frame (units right, units down, turned).
-    #[test]
-    #[ignore = "writes films; run by name"]
-    fn films_on_a_hand() {
-        use std::fmt::Write as _;
-        use std::io::Write as _;
-        let out = std::path::PathBuf::from(std::env::var("ORBITERS_CLOSING_FILM").expect("ORBITERS_CLOSING_FILM"));
-        let image = image::open(std::env::var("ORBITERS_CLOSING_MENU").expect("ORBITERS_CLOSING_MENU")).unwrap().to_rgba8();
-        let sharp: f32 = std::env::var("ORBITERS_CLOSING_SHARP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let (device, context, _) = device();
-        let r = Renderer::new(device, context).unwrap();
-        let size = [image.width(), image.height()];
-        let rgba: Vec<u8> = image.pixels().flat_map(|p| [p[0], p[1], p[2]].map(|c| (u32::from(c) * u32::from(p[3]) / 255) as u8).into_iter().chain([p[3]])).collect();
-        let picture = Picture::of(r.device(), &r.texture(size, Some(&rgba)).unwrap()).unwrap();
-        let mut films = String::new();
-        for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
-            if std::env::var("ORBITERS_CLOSING_ONLY").is_ok_and(|only| !format!("{effect:?}").eq_ignore_ascii_case(&only)) {
-                continue;
-            }
-            let plane = plane_for(effect, size, sharp, true);
-            let target = r.texture(plane.target, None).unwrap();
-            for (hand, path) in HANDS {
-                let count = (length(effect) * 72.0).ceil() as u32 + 1;
-                let name = format!("{effect:?}-{hand}").to_lowercase();
-                let mut file = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{name}.rgba"))).unwrap());
-                write!(films, "{name} {} {} {count} {sharp} {} {}", plane.target[0], plane.target[1], plane.offset[0], plane.offset[1]).unwrap();
-                for n in 0..count {
-                    let at = n as f32 / 72.0;
-                    let flow = moved(path, 72.0, at).flow(effect, 0.0, UNIT);
-                    let color = if effect == ClosingEffect::Fire { [255, 110, 28] } else { [51, 142, 247] };
-                    r.draw(&plane, [size[0] as f32 / sharp, size[1] as f32 / sharp], &picture, &Moment { effect, color, at, length: length(effect), seed: 3.0, flow }, &target).unwrap();
-                    file.write_all(&read(&r, &target).1).unwrap();
-                    let m = path(at).m;
-                    write!(films, " {:.2},{:.2},{:.4}", m[0][3] / UNIT, -m[1][3] / UNIT, m[1][0].atan2(m[0][0])).unwrap();
-                }
-                films.push('\n');
-            }
-        }
-        std::fs::write(out.join("hands.txt"), films).unwrap();
-    }
-
-    /// Films, and what each effect costs: `ORBITERS_CLOSING_FILM` is the folder, `ORBITERS_CLOSING_MENU` a menu's picture (PNG), `ORBITERS_CLOSING_GPU` a
-    /// card's name, `ORBITERS_CLOSING_CARRIED` one of [`HANDS`] it is on. Frames as raw RGBA: `<effect>-<fps>.rgba`, whose size and count are in `films.txt`; the milliseconds in `cost.txt`.
-    #[test]
-    #[ignore = "writes films; run by name"]
-    fn films_and_cost() {
-        use std::fmt::Write as _;
-        use std::io::Write as _;
-        let out = std::path::PathBuf::from(std::env::var("ORBITERS_CLOSING_FILM").expect("ORBITERS_CLOSING_FILM"));
-        let image = image::open(std::env::var("ORBITERS_CLOSING_MENU").expect("ORBITERS_CLOSING_MENU")).unwrap().to_rgba8();
-        let sharp: f32 = std::env::var("ORBITERS_CLOSING_SHARP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let (device, context, card) = device();
-        let r = Renderer::new(device, context).unwrap();
-        let size = [image.width(), image.height()];
-        // Premultiplied, as the overlay's pictures are.
-        let rgba: Vec<u8> = image.pixels().flat_map(|p| [p[0], p[1], p[2]].map(|c| (u32::from(c) * u32::from(p[3]) / 255) as u8).into_iter().chain([p[3]])).collect();
-        let picture = Picture::of(r.device(), &r.texture(size, Some(&rgba)).unwrap()).unwrap();
-        let (mut films, mut cost) = (String::new(), format!("{card}, {}x{} at {sharp}\n", size[0], size[1]));
-        for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
-            let hand = std::env::var("ORBITERS_CLOSING_CARRIED").ok();
-            let plane = plane_for(effect, size, sharp, hand.is_some());
-            let path = HANDS.iter().find(|(name, _)| Some(*name) == hand.as_deref()).map(|(_, path)| *path);
-            let flow = |at: f32| path.map_or_else(Flow::default, |path| moved(path, 72.0, at).flow(effect, 0.0, UNIT));
-            let target = r.texture(plane.target, None).unwrap();
-            let draw = |at: f32| {
-                let color = if effect == ClosingEffect::Fire { [255, 110, 28] } else { [51, 142, 247] };
-                r.draw(&plane, [size[0] as f32 / sharp, size[1] as f32 / sharp], &picture, &Moment { effect, color, at, length: length(effect), seed: 3.0, flow: flow(at) }, &target).unwrap();
-            };
-            if std::env::var_os("ORBITERS_CLOSING_COST_ONLY").is_none() {
-                for fps in [72u32, 30] {
-                    let count = (length(effect) * fps as f32).ceil() as u32 + 1;
-                    let name = format!("{effect:?}-{fps}").to_lowercase();
-                    let mut file = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{name}.rgba"))).unwrap());
-                    for n in 0..count {
-                        draw(n as f32 / fps as f32);
-                        file.write_all(&read(&r, &target).1).unwrap();
-                    }
-                    writeln!(films, "{name} {} {} {count} {fps}", plane.target[0], plane.target[1]).unwrap();
-                }
-            }
-            // Its cost on the card, each frame timed by the card itself, the middle and the worst of three passes.
-            let query = |kind| {
-                let mut q: Option<ID3D11Query> = None;
-                // SAFETY: a valid description and out parameter.
-                unsafe { r.device().CreateQuery(&D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 }, Some(&mut q)) }.unwrap();
-                q.unwrap()
-            };
-            let wait = |q: &ID3D11Query, into: *mut std::ffi::c_void, bytes: u32| {
-                // SAFETY: as many bytes as the query's data has. `GetData` succeeds with S_FALSE while it is not there: `HRESULT` is asked for itself.
-                unsafe { while (Interface::vtable(r.context()).GetData)(Interface::as_raw(r.context()), Interface::as_raw(q), into, bytes, 0) != HRESULT(0) { std::thread::yield_now(); } }
-            };
-            let mut times = Vec::new();
-            for pass in 0..4 {
-                for n in 0..24 {
-                    let (span, from, to) = (query(D3D11_QUERY_TIMESTAMP_DISJOINT), query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP));
-                    // SAFETY: live queries of this device, begun and ended in order.
-                    unsafe {
-                        r.context().Begin(&span);
-                        r.context().End(&from);
-                        draw(length(effect) * n as f32 / 24.0);
-                        r.context().End(&to);
-                        r.context().End(&span);
-                    }
-                    let (mut said, mut a, mut b) = (D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default(), 0u64, 0u64);
-                    wait(&span, std::ptr::from_mut(&mut said).cast(), std::mem::size_of_val(&said) as u32);
-                    wait(&from, std::ptr::from_mut(&mut a).cast(), 8);
-                    wait(&to, std::ptr::from_mut(&mut b).cast(), 8);
-                    if pass > 0 && !said.Disjoint.as_bool() {
-                        times.push((b - a) as f64 / said.Frequency as f64 * 1000.0);
-                    }
-                }
-            }
-            times.sort_by(f64::total_cmp);
-            writeln!(cost, "{effect:?} into {}x{}: median {:.3} ms, worst {:.3} ms of {}", plane.target[0], plane.target[1], times[times.len() / 2], times[times.len() - 1], times.len()).unwrap();
-        }
-        if !films.is_empty() {
-            std::fs::write(out.join("films.txt"), films).unwrap();
-        }
-        std::fs::write(out.join("cost.txt"), &cost).unwrap();
-        eprintln!("{cost}");
     }
 }

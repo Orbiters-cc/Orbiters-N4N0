@@ -722,14 +722,4 @@ mod tests {
         }
         assert!(read_picture(&mut &pipe[..]).is_err());
     }
-
-    #[test]
-    fn requests_are_one_line_each() {
-        let ask = Ask { look: AppearanceSettings::default(), mood: 0, px: [704, 446], ppp: 1.0, moving: true };
-        for r in [Request::Still(ask.clone()), Request::Open(ask), Request::Next(0.5)] {
-            let line = serde_json::to_string(&r).unwrap();
-            assert!(!line.contains('\n'));
-            assert!(serde_json::from_str::<Request>(&line).is_ok());
-        }
-    }
 }

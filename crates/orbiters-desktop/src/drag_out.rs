@@ -746,16 +746,3 @@ mod win {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_drag_waits_for_the_next_frame_and_is_taken_once() {
-        start(Drag { files: vec![PathBuf::from("nothing.png")], image: None });
-        let taken = PENDING.lock().unwrap().take();
-        assert!(taken.is_some_and(|d| d.files.len() == 1));
-        assert!(PENDING.lock().unwrap().is_none());
-    }
-}

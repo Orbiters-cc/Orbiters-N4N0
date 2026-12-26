@@ -9,7 +9,9 @@
 //!   nothing that moves;
 //! - `launcher-b1239-own-worn`: the account's own window with a banner and all three; `launcher-b1239-plain`, `-own-plain`: a
 //!   friend's and its own with none of it, no banner either;
-//! - `b1239-group-visitor`: the page of a group the account is not in.
+//! - `launcher-b1239-own-elsewhere`: its own while VRChat is used through another computer: the crosses are greyed;
+//! - `b1239-group-visitor`: the page of a group the account is not in; `-group-visitor-elsewhere`, `-group-elsewhere`: that
+//!   one, and one the account manages (a member's roles open), through another computer: what acts is greyed.
 
 use super::{App, Scenario};
 use egui::{pos2, vec2, Rect, TextureOptions};
@@ -22,7 +24,7 @@ const RIVER: &str = "usr_00000000-0000-4000-8000-000000000919";
 const OTHER: &str = "usr_00000000-0000-4000-8000-000000000777";
 
 /// The frames a scene runs, and how far what is under the pointer is scrolled.
-const SCENES: [(&str, u32, f32); 15] = [
+const SCENES: [(&str, u32, f32); 16] = [
     ("launcher-b1239-groups", 130, 4000.0),
     ("launcher-b1239-own-groups", 130, 700.0),
     ("launcher-b1239-leave", 130, 0.0),
@@ -38,7 +40,12 @@ const SCENES: [(&str, u32, f32); 15] = [
     ("launcher-b1239-own-worn", 130, 0.0),
     ("launcher-b1239-plain", 130, 0.0),
     ("launcher-b1239-own-plain", 130, 0.0),
+    ("launcher-b1239-own-elsewhere", 130, 0.0),
 ];
+
+/// The scenes of a group's page, and the scene of the groups' own each starts as.
+const GROUP_SCENES: [(&str, &str); 3] =
+    [("b1239-group-visitor", "groups-home-several"), ("b1239-group-visitor-elsewhere", "groups-home-several"), ("b1239-group-elsewhere", "groups-members-roles")];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let find = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| (s.page, s.snapshot.clone()));
@@ -50,8 +57,13 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             add.push(Scenario { name, page, snapshot, frames, open_detail: false, toasts: vec![], pointer: (scroll != 0.0).then_some(pos2(800.0, 560.0)), scroll, world: None, home: None, library: None });
         }
     }
-    if let Some((page, snapshot)) = find("groups-home-several") {
-        add.push(Scenario { name: "b1239-group-visitor", page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    for (name, from) in GROUP_SCENES {
+        if let Some((page, mut snapshot)) = find(from) {
+            if name.ends_with("-elsewhere") {
+                snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true });
+            }
+            add.push(Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        }
     }
     scenarios.extend(add);
 }
@@ -101,7 +113,8 @@ pub(super) fn dress(name: &str, s: &mut LauncherState) {
             let shown = groups(9, &me.id);
             s.profile = Some(Profile { friend: me, bio: "Made-up account for drawing the page.".into(), date_joined: "2021-04-01".into(), groups: PersonGroups::Shown(shown), worn: if worn { all(true) } else { Worn::default() }, ..Default::default() });
         }
-        "own-groups" | "leave" | "leaving" => {
+        "own-groups" | "leave" | "leaving" | "own-elsewhere" => {
+            s.elsewhere = scene == "own-elsewhere";
             let n = if scene == "own-groups" { 200 } else { 9 };
             let shown = groups(n, &me.id);
             if scene == "leaving" {
@@ -203,9 +216,9 @@ pub(crate) fn act(ctx: &egui::Context, app: &mut App, scene: &str, snapshot: &cr
 }
 
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &crate::state::Snapshot, f: u32) {
-    if name == "b1239-group-visitor" {
-        super::groups::stage(ctx, app, "groups-home-several", snapshot, f);
-        if f == 0 {
+    if let Some((_, from)) = GROUP_SCENES.iter().find(|(scene, _)| *scene == name) {
+        super::groups::stage(ctx, app, from, snapshot, f);
+        if f == 0 && *from == "groups-home-several" {
             let state = app.home_mut().groups_mut();
             for url in ["sample://world/3", "sample://icon/25"] {
                 crate::pages::groups::stage::picture(ctx, state, url, super::launcher::picture(url));
@@ -234,7 +247,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &c
     let from = Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0));
     if f == 30 {
         match scene {
-            "own-groups" | "leave" | "leaving" | "own-worn" | "own-plain" => {
+            "own-groups" | "leave" | "leaving" | "own-worn" | "own-plain" | "own-elsewhere" => {
                 let me = super::launcher::data(name).me.map(|m| m.id).unwrap_or_default();
                 state.open_profile(ctx, &me, from);
             }

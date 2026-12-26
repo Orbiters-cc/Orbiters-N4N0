@@ -203,48 +203,8 @@ fn read_eyes() -> [Matrix34; 2] {
 struct Scores {
     worst_m: f32,
     worst_deg: f32,
-    worst_uncorrected_m: f32,
     /// The pairs not measured, and why (a press then goes on with the next pictures).
     missed: Vec<String>,
-}
-
-/// Every pair, `degrade`d, measured from the eyes SteamVR would say: the panel against the truth.
-fn run(degrade: impl Fn(&Crop) -> Crop) -> Scores {
-    let mut scores = Scores::default();
-    for (name, origins) in PAIRS {
-        let (truth, unit) = truth(name, origins);
-        let copy = believed(&truth);
-        let room = markers_in_room(&copy, unit);
-        let mut shots = Vec::new();
-        for (k, side) in ["left", "right"].into_iter().enumerate() {
-            let mut c = crop(&format!("{name}-{side}.png"), origins[k]);
-            draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
-            let c = degrade(&c);
-            let read = read_eyes()[k];
-            let markers = markers_on(&c, &read, &mirrors()[k], &room);
-            assert!(markers.iter().all(Option::is_some), "{name} {side}: every marker found: {markers:?}");
-            shots.push(EyeShot { size: WHOLE, mirror: mirrors()[k], eye: read, markers, panel: found(&c), marks: [None; MARKS], frame: Some(0) });
-        }
-        let m = match measure(&shots[0], Some(&shots[1]), &room, eyes(), width_m(unit)) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("{name}: not measured: {e}");
-                scores.missed.push(format!("{name}: {e}"));
-                continue;
-            }
-        };
-        let (by, deg) = (apart_m(&m.frame, &truth), turned_deg(&m.frame, &truth));
-        // The same pictures without the markers' correction: the eyes as SteamVR said them.
-        let l = shots[0].panel.unwrap();
-        let r = shots[1].panel.unwrap();
-        let rel = [identity(), then(&undone(&shots[0].eye), &shots[1].eye)];
-        let uncorrected = camera_track::stereo_pose(&l, &r, [WHOLE; 2], mirrors(), rel, &shots[0].eye).map(|(f, ..)| apart_m(&f, &truth)).unwrap_or(f32::INFINITY);
-        eprintln!("{name}: {:.1} mm, {:.2}°, stereo {}, markers {:.2} px, eye off {:.2}° | without the markers {:.1} mm", by * 1000.0, deg, m.stereo, m.marker_rms_px, m.eye_off_deg, uncorrected * 1000.0);
-        scores.worst_m = scores.worst_m.max(by);
-        scores.worst_deg = scores.worst_deg.max(deg);
-        scores.worst_uncorrected_m = scores.worst_uncorrected_m.max(uncorrected);
-    }
-    scores
 }
 
 #[test]

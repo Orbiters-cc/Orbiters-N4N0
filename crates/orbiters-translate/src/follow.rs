@@ -451,7 +451,3 @@ mod tests {
         assert!(locate(&template, &wall).is_none_or(|f| f.1 < TRUSTED));
     }
 }
-
-#[cfg(test)]
-#[path = "follow_measure.rs"]
-mod measure;

@@ -1534,7 +1534,7 @@ mod tests {
         assert!(!places.any() && !places.failing);
         assert_eq!(written, vec![("usr_me".to_string(), vec![1, 2, 3])], "nothing lost, in order, one write");
         // The cause is said, by its kind and code.
-        use orbiters_core::app_log::{Arg, ByError as _, ByNothing as _, ByPlain as _};
+        use orbiters_core::app_log::{Arg, ByPlain as _};
         assert_eq!((&&&Arg(&PlacesNotKept("SqliteFailure(DatabaseBusy) (code 5)".into()))).shown(), "SqliteFailure(DatabaseBusy) (code 5)");
         // A history that never takes them keeps the newest few thousand only.
         let mut never = |_: &str, _: &[(String, social::Visit)]| Err(PlacesNotKept("x".into()));

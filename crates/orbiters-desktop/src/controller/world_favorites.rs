@@ -34,12 +34,6 @@ pub(super) struct Runtime {
     said: u64,
 }
 
-/// A world's id from a VRChat location (`wrld_…:<instance>`), when it names one.
-pub fn world_of(location: &str) -> Option<&str> {
-    let world = location.split_once(':').map_or(location, |(w, _)| w);
-    orbiters_core::vrchat_log::is_world_id(world).then_some(world)
-}
-
 impl Controller {
     /// The signed-in VRChat account's id, when its session may be used here.
     fn favorites_user(&self) -> Option<String> {

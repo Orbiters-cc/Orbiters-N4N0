@@ -414,7 +414,6 @@ fn people_together_are_one_subject_and_time_is_shared_out() {
 /// The way a flight gets its depth while recording: a real depth file and record, a record half written, and again.
 #[test]
 fn depth_frames_are_read_as_they_are_written() {
-    use orbiters_contracts::frame_record::FrameRecord;
     let dir = std::env::temp_dir().join(format!("orbiters-around-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(DEPTH_DIR)).unwrap();

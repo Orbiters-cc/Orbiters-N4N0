@@ -37,9 +37,9 @@ pub const SPAN_ONLINE: i64 = 1;
 /// Larger gaps (app restart, OS sleep, disconnect) terminate the old span and begin a new one.
 pub const MAX_HEARTBEAT_GAP_SECS: i64 = 120;
 /// Sanity upper bound for a single paired historical session (24 h; guards corrupt external timestamps).
-const MAX_PAIRED_SESSION_SECS: i64 = 24 * 3600;
+pub(crate) const MAX_PAIRED_SESSION_SECS: i64 = 24 * 3600;
 /// Minimum duration for a valid session slice (60 s) so tiny flickers don't distort counts.
-const MIN_SESSION_SECS: i64 = 60;
+pub(crate) const MIN_SESSION_SECS: i64 = 60;
 /// Recency window for the default 3-month view (last 30 days weigh 2×).
 pub const RECENT_WINDOW_DAYS: i64 = 30;
 /// Recency weight applied to the past 30 days in the default 3-month view.
@@ -1367,6 +1367,28 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
     met_only.sort_by(|a, b| a.0.cmp(&b.0));
     people.extend(met_only.into_iter().map(|(uid, measured)| (uid, PersonEvidence { measured, ..PersonEvidence::default() })));
     finish_all(res, rows_at, measured_all, people, now)
+}
+
+/// The same of a tool that keeps the friends' feed in a form of its own ([`crate::foreign`]): when it wrote a row, their comings and goings, its last row
+/// about each, the time it measured with somebody and that the account was in VRChat.
+pub(crate) fn derive_feed(rows_at: Vec<i64>, events: HashMap<String, Vec<PresenceEvent>>, last_seen: &HashMap<String, i64>, met: Vec<(String, Interval)>, own: Vec<Interval>, now: i64) -> ExternalAll {
+    let sound = |i: Interval| (i.len() >= MIN_SESSION_SECS).then_some(Interval::new(i.start, i.end.min(i.start + MAX_PAIRED_SESSION_SECS)));
+    let mut people: HashMap<String, PersonEvidence> = HashMap::new();
+    let mut measured = Vec::new();
+    for (who, mut events) in events {
+        let ev = person_evidence(&mut events, now, last_seen.get(&who).copied(), false);
+        measured.extend(ev.measured.iter().copied());
+        people.insert(who, ev);
+    }
+    for (who, i) in met {
+        let Some(i) = sound(i) else { continue };
+        // Who is not in the feed was met, and is not made a friend.
+        let ev = people.entry(who).or_default();
+        ev.first_seen = ev.first_seen.map(|f| f.min(i.start));
+        ev.measured.push(i);
+    }
+    let res = ExternalAll { owner_sessions: own.into_iter().filter_map(sound).collect(), had_any_table: true, ..ExternalAll::default() };
+    finish_all(res, rows_at, measured, people.into_iter().collect(), now)
 }
 
 /// [`read_vrcnext_presence`] for every friend at once (one VRCNext database is one account's).

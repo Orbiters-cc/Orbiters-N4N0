@@ -325,8 +325,22 @@ pub fn time_in_groups(mut visits: Vec<Visit>) -> HashMap<String, i64> {
 /// What the account's history knows for the crawl and the time view: seconds spent with each person (the recorder that
 /// knew the most), and every visit of a group's instance. Read only.
 pub fn read_history(conn: &rusqlite::Connection) -> (HashMap<String, i64>, Vec<Visit>) {
+    use crate::foreign::choice::{Choice, FIRST};
+    let choice = Choice::of(conn);
     let mut together: HashMap<String, i64> = HashMap::new();
-    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.source, SUM(m.seconds) FROM met m JOIN users u ON u.id = m.user_idx GROUP BY u.vrc_id, m.source") { // i18n: not shown (SQL)
+    // Of the tools that are only imported a time may be in the history twice, from two computers: only one of the two counts.
+    if let Ok(mut q) = conn.prepare("SELECT m.source, u.vrc_id, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source >= ?1") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([FIRST], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?)))) {
+            let mut by: HashMap<(i64, String), Vec<(i64, i64)>> = HashMap::new();
+            rows.flatten().for_each(|(key, time)| by.entry(key).or_default().push(time));
+            for ((src, who), times) in by {
+                let s: i64 = times.iter().zip(choice.times(src, &times)).filter(|(_, counts)| *counts).map(|(t, _)| t.1).sum();
+                let e = together.entry(who).or_default();
+                *e = (*e).max(s);
+            }
+        }
+    }
+    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.source, SUM(m.seconds) FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source < 5 GROUP BY u.vrc_id, m.source") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(2)?))) {
             for (who, s) in rows.flatten() {
                 let e = together.entry(who).or_default();
@@ -335,9 +349,9 @@ pub fn read_history(conn: &rusqlite::Connection) -> (HashMap<String, i64>, Vec<V
         }
     }
     let mut visits = Vec::new();
-    if let Ok(mut q) = conn.prepare("SELECT start_at, world, seconds, instance FROM stays WHERE instance LIKE '%~group(%'") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map([], |r| Ok(Visit { start: r.get(0)?, world: r.get(1)?, seconds: r.get(2)?, instance: r.get(3)? })) {
-            visits.extend(rows.flatten());
+    if let Ok(mut q) = conn.prepare("SELECT start_at, world, seconds, instance, source FROM stays WHERE instance LIKE '%~group(%'") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([], |r| Ok((r.get(4)?, Visit { start: r.get(0)?, world: r.get(1)?, seconds: r.get(2)?, instance: r.get(3)? }))) {
+            visits.extend(rows.flatten().filter(|(src, v)| choice.visit(*src, &v.world, v.start)).map(|(_, v)| v));
         }
     }
     (together, visits)

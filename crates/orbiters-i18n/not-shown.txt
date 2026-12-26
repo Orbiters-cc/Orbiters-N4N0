@@ -235,3 +235,11 @@ crates/orbiters-n4n0-core/src/flows/vrcnext/tests.rs
 crates/orbiters-n4n0-core/src/routes/tests.rs
 crates/orbiters-desktop/src/pages/automation/tests.rs
 crates/orbiters-desktop/src/pages/automation/window_tests.rs
+
+# Batch 1236: the smaller VRChat tools' databases, all SQL, and words for the log.
+crates/orbiters-core/src/foreign.rs
+crates/orbiters-core/src/foreign/choice.rs
+crates/orbiters-core/src/foreign/file.rs
+crates/orbiters-core/src/foreign/keep.rs
+crates/orbiters-core/src/foreign/tests.rs
+crates/orbiters-core/src/foreign/tools.rs

@@ -1,5 +1,6 @@
 //! Shared stays read from the account store. The log follower backfills retained logs, including
 //! runs without Orbiters. A friends-list location alone is never evidence that two people met.
+use crate::foreign::choice::{Choice, FIRST};
 use crate::{history_store as hs, launcher::Place};
 use std::collections::BTreeMap;
 
@@ -31,24 +32,27 @@ pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<Share
          FROM met m JOIN stays s ON s.source = m.source AND s.start_at = (
             SELECT x.start_at FROM stays x WHERE x.start_at <= m.start_at AND x.source = m.source
             ORDER BY x.start_at DESC LIMIT 1)
-         WHERE m.user_idx = ?1 AND m.start_at < s.start_at + s.seconds AND m.seconds > 0
+         WHERE m.user_idx = ?1 AND m.source < 5 AND m.start_at < s.start_at + s.seconds AND m.seconds > 0
          AND NOT EXISTS (SELECT 1 FROM stays alt WHERE alt.start_at=s.start_at AND alt.source=s.source
                          AND alt.world<>s.world AND m.start_at < alt.start_at + alt.seconds)
          ORDER BY m.source, s.start_at, m.start_at",
     )?;
-    let mut rows = query.query([user])?;
+    let mut found: Vec<Together> = query
+        .query_map([user], |row| {
+            let start = row.get(3)?;
+            Ok(Together { location: format!("{}:{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?), name: row.get(2)?, start, seconds: row.get(4)?, at: row.get(5)?, with: row.get(6)?, source: row.get(7)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    let choice = Choice::of(db);
+    found.extend(imported(db, user, &choice)?);
     // Each recorder has its own join time. Prefer the app's key when another recorder
     // saw the same visit, but keep distinct visits to the very same instance.
     let mut visits: BTreeMap<(String, i64), SharedVisit> = BTreeMap::new();
     let mut previous = None;
     let mut until = 0;
-    while let Some(row) = rows.next()? {
-        let location = format!("{}:{}", row.get::<_, String>(0)?, row.get::<_, String>(1)?);
-        let start = row.get::<_, i64>(3)?;
-        let end = start.saturating_add(row.get(4)?);
-        let at = row.get::<_, i64>(5)?;
-        let left = at.saturating_add(row.get(6)?).min(end);
-        let source = row.get::<_, i64>(7)?;
+    for Together { location, name, start, seconds, at, with, source } in found {
+        let end = start.saturating_add(seconds);
+        let left = at.saturating_add(with).min(end);
         let key = (location.clone(), start);
         if previous.as_ref() != Some(&(source, key.clone())) {
             previous = Some((source, key.clone()));
@@ -67,17 +71,20 @@ pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<Share
             continue;
         }
         until = left;
-        let Some(place) = crate::launcher_feed::place(&location, &row.get::<_, String>(2)?) else { continue };
+        let Some(place) = crate::launcher_feed::place(&location, &name) else { continue };
         let visit = visits.entry(key).or_insert(SharedVisit { place, start, end: Some(end), seconds: None });
         visit.seconds = Some(visit.seconds.unwrap_or_default() + seconds);
     }
     // Older recorded encounters can have an exact location but no reliable leave time.
     // Keep them without inventing a duration. Live observations may begin mid-stay.
-    let mut q = db.prepare("SELECT at, location, world_name FROM places WHERE user_idx=?1 AND together=1 ORDER BY at")?; // i18n: not shown (SQL)
+    let mut q = db.prepare("SELECT at, location, world_name, source FROM places WHERE user_idx=?1 AND together=1 ORDER BY at")?; // i18n: not shown (SQL)
     let mut rows = q.query([user])?;
     while let Some(row) = rows.next()? {
         let at: i64 = row.get(0)?;
         let location: String = row.get(1)?;
+        if !choice.seen(row.get(3)?, &location, at) {
+            continue;
+        }
         let before = visits.range((location.clone(), i64::MIN)..=(location.clone(), at)).next_back();
         if before.is_some_and(|(_, v)| at <= v.end.unwrap_or(v.start + crate::my_history::SAME_VISIT)) {
             continue;
@@ -90,6 +97,40 @@ pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<Share
     }
     let mut out: Vec<_> = visits.into_values().collect();
     out.sort_by_key(|v| std::cmp::Reverse(v.start));
+    Ok(out)
+}
+
+/// A time together with the visit it was in.
+struct Together {
+    location: String,
+    name: String,
+    start: i64,
+    seconds: i64,
+    at: i64,
+    with: i64,
+    source: i64,
+}
+
+/// The same of the tools that are only imported: of a visit two computers brought differently one counts, and the times in it.
+fn imported(db: &hs::Store, user: i64, choice: &Choice) -> rusqlite::Result<Vec<Together>> {
+    let mut q = db.prepare("SELECT source, start_at, seconds FROM met WHERE user_idx = ?1 AND source >= ?2 AND seconds > 0 ORDER BY source, start_at")?; // i18n: not shown (SQL)
+    let met: Vec<(i64, i64, i64)> = q.query_map([user, FIRST], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut visits = db.prepare("SELECT world, instance, name, start_at, seconds FROM stays WHERE source = ?1 AND start_at BETWEEN ?2 - 604800 AND ?2 AND start_at + seconds > ?2 ORDER BY start_at DESC")?; // i18n: not shown (SQL)
+    let mut out = Vec::new();
+    for of in met.chunk_by(|a, b| a.0 == b.0) {
+        let times: Vec<(i64, i64)> = of.iter().map(|m| (m.1, m.2)).collect();
+        for ((source, at, with), _) in of.iter().zip(choice.times(of[0].0, &times)).filter(|(_, counts)| *counts) {
+            let rows = visits.query_map([source, at], |r| {
+                Ok((r.get::<_, String>(0)?, Together { location: format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?), name: r.get(2)?, start: r.get(3)?, seconds: r.get(4)?, at: *at, with: *with, source: *source }))
+            })?;
+            let in_it: Vec<Together> = rows.flatten().filter(|(world, t)| choice.visit(*source, world, t.start)).map(|(_, t)| t).collect();
+            // Two worlds at one moment: only a place could tell which.
+            if in_it.iter().skip(1).all(|t| t.start != in_it[0].start) {
+                out.extend(in_it.into_iter().next());
+            }
+        }
+    }
+    out.sort_by_key(|t| (t.source, t.start, t.at));
     Ok(out)
 }
 

@@ -1,10 +1,11 @@
 # Other VRChat tools' databases
 
-Two things are done with them. **Kept up to date**: while N4N0 is open and VRCX (or a fork of it), VRCX-0, VRCX-0-Nanashi or VRCNext is closed, N4N0
+Three things are done with them. **Kept up to date**: while N4N0 is open and VRCX (or a fork of it), VRCX-0, VRCX-0-Nanashi or VRCNext is closed, N4N0
 writes what the tool missed into the tool's own database (batch 1235). **Imported**: Home's cards put what these hold into N4N0's own history (batch 1214,
-`orbiters_core::history_import`), those of the forks as those of the tools they come from.
+`orbiters_core::history_import`), those of the forks as those of the tools they come from. **Imported only**: six smaller tools are read and never written
+(batch 1236, the section at the end).
 
-What follows is about writing.
+What follows, up to that section, is about writing.
 Settings › Capture & storage › Other VRChat tools: one switch for each tool found, off until turned on. Code: `orbiters_core::other_tools`
 (what and how), `orbiters_core::friend_journal` (where the friends' part comes from), `orbiters-desktop/src/controller/other_tools.rs` (when).
 
@@ -235,3 +236,95 @@ Times on an M-series Mac with a fast disk, release build, a million rows of frie
 | Longest another program's write waited meanwhile | 64 ms | 64 ms | 64 ms |
 
 VRCX-0-Nanashi: 60 random rounds (first seed 41001, `R_ONLY=nanashi`), 13,330 entries written in 784 openings, held.
+
+## Tools that are only imported
+
+Code: `orbiters_core::foreign`. Nothing is ever written to these files. Each tool has a number of its own (`history_store::Source`, 5 to 10), every row it
+brings carries it, and an import touches only rows with that number.
+
+| Tool | Read in its source | Where it is | Times | What comes in |
+| --- | --- | --- | --- | --- |
+| VRCM (vrcmteam/VRCM) | `23c28d3`: `storage/StatisticsArchive.kt` (the export), `schemas/…VrcmDatabase/6.json` (its own) | `VRCM/vrcm.db` in the settings folder; the `.sqlite` export picked | export: VRCX's text; own: Unix ms | friends online and offline, their places; times spent with friends |
+| VRCAA (an Android app) | `820cbe1`: `helper/DatabaseHelper.kt`, `manager/FeedManager.kt`, `manager/DatabaseManager.kt` | on a phone: its `vrcaa.db`, picked | **local** clock of the phone, written as seconds | friends online and offline |
+| VRChatActivityTools | `96e6474`: `Database/DatabaseContext.cs`, `VRChatActivityLogger.cs` | run from any folder: picked | **local** text | own visits, videos |
+| VRCTimeline | `338db69`: `Data/AppDbContext.cs`, `Models/WorldVisit.cs`, `Services/SelfPlayerService.cs` | `VRCTimeline/vrchat_activity.db` in the settings folder | **local** text | own visits, people met, videos |
+| VRChat Albums | `eb85c99`: `electron/module/{logInfo,logSync,VRChatPlayerJoinLogModel,VRChatPlayerLeaveLogModel,vrchatWorldJoinLog}` | `vrchat-albums` or `VRChatAlbums`, `db.sqlite` in the settings folder | UTC text | own visits, people met |
+| VRC PhotoN | `18b6519`: `crates/core/src/db/schema.rs` | `vrc-photon/library.db` in the local data folder | Unix seconds | own visits, people met |
+
+The settings folder is `%APPDATA%`, `~/Library/Application Support`, `~/.config`. Picked files are known by their tables, never by their names.
+
+**An import is one thing that does not change.** The file is copied once, as of one moment and with its write-ahead log, from where it truly is (not from beside a
+link), into `imports/` beside the history. Only the copy is read from then on: whose tool it is, whose account, what it brings, whether there is something to ask, and the
+import. Its content (SHA-256) is what it is known by; other content is another import, from its beginning.
+
+- Which tool it is of is known before anything is asked, and a question comes only when a yes would bring something in. The yes is of that content: whatever lies
+  at the file's place by then, what was asked about is what comes in.
+- One that was cut short goes on by itself, from the copy and from the beginning (rows that are there are not written again). When the copy is gone, the card says so
+  until a file is picked; a tool's own database is simply offered again.
+- The folder has a file in it that says what it is, and only files named exactly as such a copy are ever cleaned out of it: a day old, and none an import goes on with. That
+  happens before the free space is asked for (twice the file's size and 1 GB).
+
+**Refused, with the reason said**: not a database; damaged; of no tool known here; another VRChat account's; empty; VRCX's, VRCX-0's or VRCNext's own (these
+are read where the tool keeps them); and tools that keep **names without ids** (VRCToolBox, VRChatToolBox, VRC Memory Archive, VRCLogAnalyzer): two people of one
+name could not be told apart, and names change.
+
+**Left out of what is taken**
+
+- VRChatActivityTools writes people by name only: its meetings stay out, and the card says how many. It does not write when a visit ended either: its length is
+  unknown. So do Albums and Timeline for the people their older logs had no id for.
+- VRCTimeline's entries made by hand (`IsManual`).
+- VRCAA has the world and no instance: no "seen there" entry is made of it.
+- Of status, avatar, bio and name changes only the moment is used: the friend was seen then, and the tool was watching.
+- A row with an id, a place or a time that is not one, or dated before VRChat or more than five minutes after now (a clock that was a little wrong).
+- What does not say whose it is (below). The card says how much.
+
+**Whose it is.** VRCM writes the account. VRCTimeline, Albums and PhotoN write who was in each visit, the person included, but not which of them kept the file.
+So of each visit the account on show has only the time it was there itself, by its own coming and going, and of the others and the videos what lies in that time:
+a guest of two minutes gets two minutes of the owner's hour. A visit whose people have ids and the account is not among them is another account's, and stays out;
+a file with only such visits is refused.
+
+What says nothing of whose it is stays out: a visit whose people have no ids, a video of no visit, the game log in a VRCM export of two accounts, and all of VRCAA and
+VRChatActivityTools. When a file has nothing else, the card asks whether it belongs to the account on show, by name, and only a yes brings it in. That yes
+does not help against what the file does say: with a visit of another account in it, or this account among a VRCAA file's friends, it stays out.
+
+The account is the one on show when the file window opens. Another one on show when the file is chosen: nothing is imported, and the card asks for it again.
+
+**Times** are what the file says. Somebody who came and went in one second was there 0 seconds; one whose going is not in the file has no known length, and none is made
+up. An end before somebody's coming is none (a tool that finds a visit left open by a crash closes it where it began).
+
+Local times are placed by the rules this computer's time zone had on that day, each with its own summer time:
+
+- the hour an autumn night has twice: told from all rows of a visit together, by their order and by when it began; the first one where nothing tells;
+- the hour a spring night skips: moved on by an hour;
+- made in another zone (a phone on a journey, a computer moved since): these times are off by the difference. Nothing in the file tells.
+
+**What is there already.** A visit the tool brought before, to the same world at a time that meets this one's, in an instance that does not say otherwise, is the same visit: it goes with
+its people, videos and "seen there" entries, and the file's takes its place, in one transaction for each visit. So the last import counts, whether it says more or less. One
+without a known end never takes the place of one with it. What a file does not speak of stays. A visit that is there as it is now is not written again, so the
+same file twice changes nothing. Friends' times online (VRCM, VRCAA) are replaced the same way, person by person.
+
+**Several computers.** Rows of these tools go to the person's other computers as any other (device sync, under the kinds `other:…`; an Orbiters that is older sets them aside and takes
+them in once it is updated). An import replaces also what came from another computer. Two computers that import different copies before they meet both keep theirs: of a
+visit that is there twice, everything that is shown or counted (lists, hours in a world, time with somebody, times online) takes the shorter one whose length is
+known, never both (`foreign/choice.rs`). The next import on either puts it in order.
+
+**Taking it out again**: "Remove" in the tool's row in Settings, after a question that says how many visits, people and videos go. All rows with the tool's number and
+no others, in one transaction; on the other computers too. Home does not offer that tool's database again; the row in Settings does.
+
+**A file from someone else.** The copy is opened read only, with views and triggers of its own never run, `ATTACH` off, no text over 1 MB, all from before the first
+query; then `quick_check`. Every value is checked before it is used. Rows that share a number count once (the first), of the people and videos of a visit too. At most
+3 million entries, 256 MB of text and 50,000 people in one visit are taken, else nothing. Copying, checking and looking through may take 20 minutes, asked within every loop,
+one visit's included, and all of it ends at once when the app quits.
+
+**Known, and left**
+
+- **The time zone**: the same file of a tool with local times, imported on two computers in different zones, or on one before and after a move, gives other times for the same
+  visits. Those shifted by more than their length are then there twice. "Remove", then one import, puts it right.
+- VRC PhotoN keeps one row for each person of a visit: someone who left and came back counts from the first coming to the last going.
+- The game log in VRCM's export has only the visits shared with friends; the others are not in the file.
+- A tool found here whose file was imported from elsewhere before is not offered on Home until it is a quarter larger; "Import again" in the settings does it at once.
+- A visit removed by an import on one computer and changed on another before they meet: the later of the two counts, as everywhere in device sync.
+
+Tests: `foreign/tests.rs`, from each tool's own CREATE statements, and `orbiters-records/src/tests.rs` for two computers (both orders, a third import, the removal).
+
+**Left out**: VRC Friend Connect.

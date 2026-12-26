@@ -264,15 +264,18 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(30));
                 asked.store(true, std::sync::atomic::Ordering::SeqCst);
             });
-            sleep_unless(Duration::from_secs(5), &|| asked.load(std::sync::atomic::Ordering::SeqCst))
+            sleep_unless(Duration::from_secs(60), &|| asked.load(std::sync::atomic::Ordering::SeqCst))
         });
-        assert!(cut && began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(cut && began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
         assert!(!sleep_unless(Duration::from_millis(5), &|| false));
         // The desktop's rest (250 ms for a slow part) ends at once when the pause was already asked, and says so.
         let mut desktop = Governor::with(None, 11.1);
-        let began = Instant::now();
-        assert!(desktop.wait(Duration::from_secs(1), &|| true));
-        assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+        let looks = std::cell::Cell::new(0);
+        assert!(desktop.wait(Duration::from_secs(1), &|| {
+            looks.set(looks.get() + 1);
+            true
+        }));
+        assert_eq!(looks.get(), 1, "at its first look, with no rest before it");
         assert_eq!(desktop.tally.cut_by_pause, 1);
     }
 }

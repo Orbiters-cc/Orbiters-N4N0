@@ -2996,7 +2996,9 @@ mod tests {
         let old = host.shared.clone();
         let began = Instant::now();
         let status = host.turn_off();
-        assert!(began.elapsed() < Duration::from_millis(100), "Off waited {:?} on the reading thread", began.elapsed());
+        // The state is held until this test lets go of it: a wait on it would be found by the watch, as it was then.
+        let watch = super::super::orbit::block::STUCK_AFTER;
+        assert!(began.elapsed() < watch, "Off waited {:?} on the reading thread", began.elapsed());
         assert_eq!(status.state, TranslateState::Off);
         assert!(host.thread.is_none() && host.retired.0.len() == 1, "the thread is left to end by itself, joined later");
         assert!(!Arc::ptr_eq(&old, &host.shared), "the next reader gets state of its own");
@@ -3004,7 +3006,7 @@ mod tests {
         // Pressed again at once (a second press, or the camera tile's Stop): nothing to wait on either.
         let began = Instant::now();
         let status = host.turn_off();
-        assert!(began.elapsed() < Duration::from_millis(100));
+        assert!(began.elapsed() < watch);
         assert_eq!(status.state, TranslateState::Off);
         assert!(old.try_lock().is_err(), "the old reader still holds its own state: Off never needed it");
         drop(let_go);
@@ -3021,7 +3023,7 @@ mod tests {
         let began = Instant::now();
         host.turn_off();
         let fresh = fresh_shared(host.load);
-        assert!(began.elapsed() < Duration::from_millis(100));
+        assert!(began.elapsed() < super::super::orbit::block::STUCK_AFTER);
         assert_eq!(fresh.load.frames, 60);
         drop(let_go);
         host.retired.join_all();

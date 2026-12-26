@@ -15,7 +15,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 fn finished_now() -> Finished {
-    for _ in 0..200 {
+    for _ in 0..4000 {
         if let Some(f) = take_finished() {
             return f;
         }

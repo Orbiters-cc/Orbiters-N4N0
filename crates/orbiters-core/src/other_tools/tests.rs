@@ -122,6 +122,8 @@ thread_local! {
     pub static CHECKS: Cell<u32> = const { Cell::new(0) };
     /// How often the tool is looked for on this thread while something takes long.
     pub static LOOKS: Cell<Duration> = const { Cell::new(Duration::from_millis(40)) };
+    /// Whether the last watched work was ended in its middle, not at its own end.
+    pub static CUT_SHORT: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Bench {

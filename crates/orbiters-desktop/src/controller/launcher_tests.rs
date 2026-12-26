@@ -832,7 +832,7 @@ fn a_destination_on_a_mac_is_an_invite_to_oneself_now_or_once_the_game_is_up() {
     machine.running.lock().unwrap().push((42, true));
     c.launcher_game(machine.as_ref());
     let sent = |n: usize| {
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if calls.lock().unwrap().len() >= n {
                 break;
             }
@@ -2024,7 +2024,7 @@ fn a_mac_offers_a_restart_only_for_a_confirmed_lost_picture_checked_on_the_click
     assert!(matches!(restart("s1"), Some(Notice::Error(_))));
     assert!(machine.restarts.lock().unwrap().is_empty());
     assert_eq!(restart("s2"), None);
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if !machine.restarts.lock().unwrap().is_empty() {
             break;
         }
@@ -2057,7 +2057,7 @@ fn a_mac_s_engine_files_are_said_on_home_and_repaired_from_it() {
     machine.hold_repair.store(true, Ordering::Relaxed);
     assert_eq!(c.launcher_do(Action::RepairEngine), None);
     let until = |done: &dyn Fn() -> bool| {
-        for _ in 0..400 {
+        for _ in 0..2000 {
             if done() {
                 return;
             }

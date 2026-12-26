@@ -2615,9 +2615,9 @@ mod tests {
             leaving.leave_unless_same(None);
             let _ = done_tx.send(());
         });
-        assert!(done_rx.recv_timeout(Duration::from_secs(3)).is_ok(), "the departure did not wait on the worker");
+        assert!(done_rx.recv_timeout(Duration::from_secs(20)).is_ok(), "the departure did not wait on the worker");
         // Ended by its own handle: the filler's write fails once the process is gone.
-        assert!(full_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker's process ended");
+        assert!(full_rx.recv_timeout(Duration::from_secs(20)).is_ok(), "the worker's process ended");
     }
 
     /// Verify5 (4): only a confirmed change of identity leaves. An account file that cannot be read for a moment, or a

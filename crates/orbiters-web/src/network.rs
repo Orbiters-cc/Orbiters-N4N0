@@ -197,7 +197,7 @@ mod tests {
         let port = proxy.port;
         assert!(TcpStream::connect(("127.0.0.1", port)).is_ok(), "listening");
         drop(proxy);
-        let closed = (0..100).any(|_| {
+        let closed = (0..1000).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
             TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, port).into(), Duration::from_millis(200)).is_err()
         });

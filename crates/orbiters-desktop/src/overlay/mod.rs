@@ -465,7 +465,7 @@ mod review_texture_registration {
         old_started.recv().unwrap();
         let (done, received) = mpsc::channel();
         let input = std::thread::spawn(move || done.send(canvas.atlas_bytes()).unwrap());
-        let arrived = received.recv_timeout(std::time::Duration::from_secs(2));
+        let arrived = received.recv_timeout(std::time::Duration::from_secs(20));
         let old_blocked = old_received.try_recv().is_err();
         release.send(()).unwrap(); layout.join().unwrap(); input.join().unwrap(); old.join().unwrap();
         assert!(old_blocked, "the previous font-context read must exercise the held layout lock");
@@ -502,7 +502,7 @@ mod review_texture_registration {
         old_started.recv().unwrap();
         let (done, received) = mpsc::channel(); let textures = canvas.textures.clone();
         let input = std::thread::spawn(move || { done.send(textures.load_texture("arrival", egui::ColorImage::filled([4,4], egui::Color32::RED), egui::TextureOptions::LINEAR)).unwrap(); });
-        let arrived = received.recv_timeout(std::time::Duration::from_secs(2));
+        let arrived = received.recv_timeout(std::time::Duration::from_secs(20));
         let old_blocked = old_received.try_recv().is_err();
         release.send(()).unwrap(); layout.join().unwrap(); input.join().unwrap(); old.join().unwrap();
         let image = arrived.expect("texture ingestion waited for a held layout/font context");

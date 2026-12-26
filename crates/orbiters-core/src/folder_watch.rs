@@ -745,7 +745,7 @@ mod macos_watch {
         }
         drop(current);
         assert_eq!(live(), 0);
-        for _ in 0..100 {
+        for _ in 0..2000 {
             if callbacks.iter().all(|state| state.strong_count() == 0) {
                 break;
             }

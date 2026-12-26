@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn settle(finder: &Finder, version: u64) {
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if finder.version() >= version && finder.lock().asking.is_none() {
                 return;
             }

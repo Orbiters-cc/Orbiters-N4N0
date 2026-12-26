@@ -249,7 +249,7 @@ fn the_no_keyframe_reason_never_holds_the_snapshot_while_it_waits_for_osc_values
         std::thread::spawn(move || ctl.no_strip_reason())
     };
     std::thread::sleep(Duration::from_millis(100));
-    let until = Instant::now() + Duration::from_secs(1);
+    let until = Instant::now() + Duration::from_secs(20);
     let mut took = false;
     while !took && Instant::now() < until {
         took = ctl.snapshot.try_lock().is_ok();
@@ -469,7 +469,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
         // The OSC receiver stays up and receives packets while discovery is blocked.
         let ping = rosc::OscPacket::Message(rosc::OscMessage { addr: "/avatar/parameters/OrbitersRecord".into(), args: vec![rosc::OscType::Bool(false)] });
         peer.send_to(&rosc::encoder::encode(&ping).unwrap(), receiver).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline && ctl.with_osc(|o| o.last_received_ns()).flatten().is_none() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -507,7 +507,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
         let reply = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut stream, _) = vrchat.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             let mut request = [0; 1024];
             let _ = stream.read(&mut request).unwrap();
             let body = osc::host_info("VRChat-Client-TEST", Ipv4Addr::LOCALHOST, addr.port()).to_string();

@@ -1337,7 +1337,7 @@ fn what_was_sent_for_a_is_done_by_nobody_through_the_real_handler() {
             let message: ToService = serde_json::from_value(json).unwrap();
             let what = format!("{message:?}");
             service.handle_for_test(Role::Window, message);
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while ctl.view().capture_shares.iter().any(|j| j.outcome.is_none()) && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }

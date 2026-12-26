@@ -1225,7 +1225,7 @@ mod tests {
         }))
         .unwrap();
         quest.send_to(&packet, to_phone).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while core.latest.lock().unwrap().first(&format!("{PARAMETERS_PREFIX}GoLocoPose")).is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }

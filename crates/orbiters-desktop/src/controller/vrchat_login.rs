@@ -2131,7 +2131,7 @@ mod tests {
         write_account_cache(&path, &user, None, "a member's key");
         c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
         c.vrchat_command(Command::SignOut);
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if !c.view().vrchat_login.busy {
                 break;
             }
@@ -2288,7 +2288,7 @@ mod tests {
         c.vrchat_login.lock().unwrap().cache_path = Some(cache.clone());
         break_it(&session, &cache);
         c.vrchat_command(Command::SignOut);
-        for _ in 0..600 {
+        for _ in 0..4000 {
             if !c.view().vrchat_login.busy {
                 break;
             }
@@ -2414,7 +2414,7 @@ mod tests {
         let (c, key) = first_member(vec![(200, me)]);
         switches_at(&c, "finish", "someone-else");
         c.vrchat_command(Command::Resume);
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if owner_now(&c).is_some_and(|k| k != key) && c.vrchat_login.lock().unwrap().between.is_some() {
                 break;
             }
@@ -2666,7 +2666,7 @@ mod tests {
         orbiters_core::vrchat_api::set_test_store(&mut client.lock().unwrap(), &session);
         let finished = |c: &Shared| {
             c.vrchat_command(Command::SignOut);
-            for _ in 0..600 {
+            for _ in 0..4000 {
                 if !c.view().vrchat_login.busy {
                     break;
                 }

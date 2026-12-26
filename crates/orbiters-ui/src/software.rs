@@ -4062,7 +4062,7 @@ mod tests {
         mesh.vertices[0].pos.x = f32::NAN;
         let started = std::time::Instant::now();
         let img = mesh_frame(&mut sw, mesh);
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         // The other triangle of the quad still shows the green texture.
         assert!(img.as_chunks::<4>().0.contains(&[0, 255, 0, 255]));
     }

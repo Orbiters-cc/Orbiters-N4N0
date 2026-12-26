@@ -315,13 +315,13 @@ fn the_first_check_is_not_made_beside_vrchat_and_stops_for_the_tool() {
         if large {
             // Closed at the first looks, open from the third: that is while the file is read.
             let looks = Cell::new(0);
-            let began = std::time::Instant::now();
+            CUT_SHORT.set(false);
             let done = b.pass_with(true, &|_| {
                 looks.set(looks.get() + 1);
                 Some(looks.get() > 2)
             });
             assert_eq!(done.standing, Standing::Open, "{tool:?}");
-            assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+            assert!(CUT_SHORT.get(), "the check was ended in its middle, not read to its end");
             assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
         }
         assert!(b.wrote() > 0);

@@ -128,7 +128,9 @@ pub struct Sandbox {
     pub attempts: AtomicU64,
     pub awake: Arc<AtomicBool>,
     pub parked: AtomicU64,
+    /// An installation that has begun goes on until this is off again (a minute at most).
     pub slow_publish: AtomicBool,
+    pub publishing: AtomicBool,
     pub real: Option<PathBuf>,
     child: Mutex<Option<Child>>,
     progress: Arc<Mutex<Progress>>,
@@ -158,6 +160,7 @@ impl Sandbox {
             awake: Default::default(),
             parked: Default::default(),
             slow_publish: Default::default(),
+            publishing: Default::default(),
             real,
             child: Default::default(),
             progress: Default::default(),
@@ -270,8 +273,12 @@ impl Queue for Sandbox {
         }
     }
     fn publish(&self, _: &Path, first: bool, install: &mut dyn FnMut() -> Result<()>) -> Result<()> {
-        if self.slow_publish.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_secs(2))
+        self.publishing.store(true, Ordering::Release);
+        for _ in 0..6000 {
+            if !self.slow_publish.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10))
         }
         install()?;
         self.published.locked().push(first);

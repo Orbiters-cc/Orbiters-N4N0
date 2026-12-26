@@ -2104,7 +2104,7 @@ mod tests {
                 });
             }
             // Total silence after the last observation: timer MUST flush without any unrelated event!
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut flushed = false;
             while Instant::now() < deadline {
                 if read(t0 + 120).is_some_and(|raw| raw.friend_sessions == vec![Interval::new(t0, t0 + 60)]) {
@@ -2129,7 +2129,7 @@ mod tests {
             });
             let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
             writer2.send(PresenceWriterMsg::Flush { ack: ack_tx });
-            ack_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(20)).unwrap();
         }
         let raw = read(t0 + 3600).unwrap();
         assert_eq!(raw.earliest_known, Some(t0));

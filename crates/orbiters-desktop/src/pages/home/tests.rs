@@ -533,7 +533,7 @@ fn where_chooses_the_place_play_starts_vrchat_in() {
     click(&mut h, "Lantern Garden");
     assert!(h.recorder.asked.lock().unwrap().is_empty(), "a choice asks nothing of VRChat");
     click(&mut h, "Play in VR");
-    for _ in 0..400 {
+    for _ in 0..4000 {
         if sent(&h).len() == 3 {
             break;
         }
@@ -878,7 +878,7 @@ fn a_previous_instance_chosen_in_where_is_where_play_starts_vrchat() {
         }
     };
     let until = |h: &mut Harness, what: &str, done: &dyn Fn(&mut Harness) -> bool| {
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if done(h) {
                 return;
             }
@@ -1513,7 +1513,7 @@ fn a_profile_s_chip_can_be_taken_off_the_choice() {
 }
 
 fn frames_until(h: &mut Harness, what: &str, done: impl Fn(&mut Harness) -> bool) {
-    for _ in 0..400 {
+    for _ in 0..4000 {
         if done(h) {
             return;
         }

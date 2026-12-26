@@ -2412,7 +2412,7 @@ mod tests {
             player.seek((cfr.pts[target] - cfr.pts[mid]) as f64 / 1e7);
             let (_, tag) = shown(&player, serial);
             assert_eq!(tag, target as u32, "player: seek");
-            assert!(player.close_with_timeout(std::time::Duration::from_secs(2)));
+            assert!(player.close_with_timeout(std::time::Duration::from_secs(20)));
             let _ = std::fs::remove_dir_all(&dir);
         }
 

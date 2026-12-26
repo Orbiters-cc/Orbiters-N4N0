@@ -1693,7 +1693,7 @@ pub(crate) mod tests {
         assert_eq!(client.snapshot().capture.trail, snapshot.capture.trail);
         client.send(&ToService::Pause { paused: true });
         assert!(matches!(server.join().unwrap(), ToService::Pause { paused: true }));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while client.library_version() != 7 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

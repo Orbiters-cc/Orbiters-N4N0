@@ -734,9 +734,9 @@ mod tests {
         let mut png = encode_png(&image::RgbaImage::new(1, 1)).unwrap();
         png[16..20].copy_from_slice(&30000u32.to_be_bytes());
         png[20..24].copy_from_slice(&30000u32.to_be_bytes());
-        let started = std::time::Instant::now();
-        assert!(decode_bounded(&png, SOURCE_PIXELS).is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1), "refused from its header");
+        let refused = decode_bounded(&png, SOURCE_PIXELS).unwrap_err();
+        // For what its header says, not for the pixels it has not got (that is a decoding error).
+        assert!(matches!(refused.downcast_ref::<image::ImageError>(), Some(image::ImageError::Limits(_))), "{refused:#}");
         let ok = encode_png(&image::RgbaImage::new(64, 64)).unwrap();
         assert!(decode_bounded(&ok, 64 * 64).is_ok());
         assert!(decode_bounded(&ok, 64 * 63).is_err(), "one pixel over the bound");

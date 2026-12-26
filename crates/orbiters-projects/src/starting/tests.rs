@@ -195,8 +195,9 @@ fn a_change_waits_while_unity_opens_then_runs() {
     }
     for fake in [Fake::with(10, &project(), Face::Open), Fake::default(), Fake::with(10, &project(), Face::Unknown)] {
         let began = Instant::now();
-        block(o.clear_of_opening(&fake, &project(), &Request::new())).unwrap();
-        assert!(began.elapsed() < Duration::from_millis(500));
+        // Looked at once: the next look would be a minute later.
+        block(o.clear_of_opening_every(&fake, &project(), &Request::new(), Duration::from_secs(60))).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 }
 

@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
         let sleeper = Sleeper::start(&dir.0, "blender.exe");
         let parent = sleeper.child.id();
         let mut os = Only(vec![parent]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if !os.list().is_empty() {
                 break;
             }
@@ -1108,7 +1108,7 @@ pub(crate) mod tests {
         assert_eq!(lower(&store, &mut os).unwrap(), 1);
         let child = sleeper.spawn_child();
         let mut both = Only(vec![parent, child]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if both.list().len() == 2 {
                 break;
             }
@@ -1163,7 +1163,7 @@ pub(crate) mod tests {
         let pid: u32 = std::env::var("ORBITERS_BOOSTER_OWNER_PID").unwrap().parse().unwrap();
         let store = Store::new(&dir, Box::new(NotArmed));
         let mut os = Only(vec![pid]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if !os.list().is_empty() {
                 break;
             }

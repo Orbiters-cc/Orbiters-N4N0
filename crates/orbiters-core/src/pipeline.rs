@@ -569,7 +569,8 @@ mod tests {
         let mut c = open_url(&format!("ws://127.0.0.1:{port}/live"), "test", &[], Duration::from_millis(100)).expect("opened");
         let start = Instant::now();
         assert!(matches!(c.next_message(), Ok(None)));
-        assert!(start.elapsed() < Duration::from_secs(1), "waited {:?}", start.elapsed());
+        // Well under the opening's 10 s, which it waited once, and far more than a busy computer adds to 100 ms.
+        assert!(start.elapsed() < Duration::from_secs(5), "waited {:?}", start.elapsed());
         drop(c);
         let _ = server.join();
     }

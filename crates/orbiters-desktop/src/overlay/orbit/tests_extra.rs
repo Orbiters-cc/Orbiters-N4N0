@@ -492,11 +492,13 @@ mod b1213_media_tests {
         fn two(_: &std::path::Path, _: &[PathBuf]) -> Vec<LoadedRecent> {
             vec![video("a.mp4", "A", 2), video("b.mp4", "B", 1)]
         }
+        // The rest between two readings is the promise (it was five seconds once); how long a busy computer then takes is not.
+        const { assert!(super::recents::LIST_AGAIN.as_millis() < 1000) };
         let mut recents = Recents { lister: Some(two), ..Default::default() };
         let wait = |recents: &mut Recents, version: (u64, u64)| {
             let began = Instant::now();
             while !recents.follow(version, std::path::Path::new(""), &[], None) {
-                assert!(began.elapsed() < Duration::from_secs(1), "version {version:?} was not listed within a second");
+                assert!(began.elapsed() < Duration::from_secs(20), "version {version:?} was never listed");
                 std::thread::sleep(Duration::from_millis(5));
             }
         };

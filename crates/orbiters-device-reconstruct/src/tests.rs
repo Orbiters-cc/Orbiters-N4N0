@@ -626,10 +626,14 @@ mod review {
         let p = Pair::new(false);
         p.local.slow_publish.store(true, Ordering::Release);
         p.start(true);
-        wait_for(|| p.a.service().traffic.locked().1 > 0);
-        thread::sleep(Duration::from_millis(1300));
+        // From the installation's start until this test lets it end, the other computer goes on hearing from this one.
+        wait_for(|| p.local.publishing.load(Ordering::Acquire));
         let i = p.b.service().incoming.locked().clone().unwrap();
-        assert!(i.last.locked().elapsed() < Duration::from_millis(900));
+        for _ in 0..3 {
+            let heard = *i.last.locked();
+            wait_for(|| *i.last.locked() > heard);
+        }
+        p.local.slow_publish.store(false, Ordering::Release);
     }
     #[test]
     fn b3_held_here_is_not_an_immediate_choice() {
@@ -1116,13 +1120,15 @@ mod lines {
     #[test]
     fn c2_a_silent_computer_does_not_hold_a_press() {
         let p = Pair::new(false);
-        p.b.service().slow.store(4000, Ordering::Release);
+        // It would take a minute to answer, and is waited for as long.
+        p.b.service().slow.store(60_000, Ordering::Release);
+        p.a.service().times.locked().answer = Duration::from_secs(60);
         p.a.command(Command::Estimate(p.dir.clone()));
         thread::sleep(Duration::from_millis(400));
         let pressed = Instant::now();
         p.start(false);
         wait_for(|| !p.a.snapshot().unwrap().jobs.is_empty());
-        assert!(pressed.elapsed() < Duration::from_secs(1), "{:?}", pressed.elapsed());
+        assert!(pressed.elapsed() < Duration::from_secs(10), "{:?}", pressed.elapsed());
         p.b.service().slow.store(0, Ordering::Release);
         assert_eq!(ended(&p, 60).0, State::Finished);
     }

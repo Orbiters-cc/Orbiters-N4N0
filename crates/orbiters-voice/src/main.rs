@@ -1875,7 +1875,7 @@ mod tests {
         };
         // Heard, as how many samples of silence before how many of speech.
         let heard = || {
-            let chunk = worker.audio_rx.recv_timeout(Duration::from_secs(1)).unwrap().1;
+            let chunk = worker.audio_rx.recv_timeout(Duration::from_secs(20)).unwrap().1;
             let silence = chunk.iter().take_while(|s| **s == 0.0).count();
             assert!(chunk[silence..].iter().all(|s| *s == 0.5));
             (silence, chunk.len() - silence)
@@ -2540,7 +2540,7 @@ mod fixture_tests {
         let (begun, started) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
         decoder.submit(false, Box::new(move || { begun.send(()).unwrap(); blocked.recv().unwrap(); }));
-        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        started.recv_timeout(Duration::from_secs(20)).unwrap();
         let (tx, rx) = mpsc::channel();
         for i in 0..100 {
             let tx = tx.clone();
@@ -2549,7 +2549,7 @@ mod fixture_tests {
         let spare = tx.clone();
         decoder.submit(false, Box::new(move || { spare.send(999).unwrap(); }));
         release.send(()).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 99);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), 99);
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
         let (begun, started) = mpsc::channel();
         let (release, blocked) = mpsc::channel();

@@ -808,7 +808,11 @@ fn watched<T: Send>(db: &mut Connection, stop: impl Fn() -> Result<(), Why>, wor
         let mut why = None;
         loop {
             match rx.recv_timeout(looks()) {
-                Ok(done) => return why.map_or_else(|| done.map_err(|e| failed(&e)), Err),
+                Ok(done) => {
+                    #[cfg(test)]
+                    tests::CUT_SHORT.set(why.is_some() && done.is_err());
+                    return why.map_or_else(|| done.map_err(|e| failed(&e)), Err);
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(Why::Failed),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     why = why.or(stop().err());

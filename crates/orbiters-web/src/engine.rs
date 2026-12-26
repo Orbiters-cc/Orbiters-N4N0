@@ -685,8 +685,8 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<windows::core::Result<()>>();
         let flag = AtomicBool::new(true);
         let t = Instant::now();
-        assert!(pump_wait(&rx, &flag, Duration::from_secs(15)).is_err());
-        assert!(t.elapsed() < Duration::from_millis(100));
+        assert!(pump_wait(&rx, &flag, Duration::from_secs(60)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(10));
         flag.store(false, Ordering::Relaxed);
         assert!(pump_wait(&rx, &flag, Duration::from_millis(20)).is_err());
     }

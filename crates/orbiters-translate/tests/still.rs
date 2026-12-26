@@ -1231,7 +1231,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
     }
     let mut scene = core.follow(2., &look, feed(displaced), Default::default(), gaze);
     assert!(scene.moved.is_none());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while scene.quads.len() != 3 && std::time::Instant::now() < until {
         if let Some(update) = core.poll(2., gaze) {
             scene = update;

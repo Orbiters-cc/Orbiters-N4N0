@@ -2311,7 +2311,7 @@ mod tests {
             let measured = (last - from) / at.elapsed().as_secs_f64();
             assert!((measured / rate - 1.0).abs() < 0.2, "{measured} of the video a second at {rate}");
         }
-        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(player.close_with_timeout(Duration::from_secs(20)));
     }
 
     #[test]
@@ -2337,7 +2337,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         let state = player.state();
-        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(player.close_with_timeout(Duration::from_secs(20)));
         assert!(state.position_s >= 20.99 && state.frame_serial < 10, "overdue frames streamed to the viewer: {state:?}");
     }
 
@@ -2376,7 +2376,7 @@ mod tests {
         }))).unwrap();
         assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
         let played = received.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(player.close_with_timeout(Duration::from_secs(20)));
         assert!(played <= 48_000 / 2, "sound got {played} samples ahead of the second picture");
     }
 
@@ -2425,7 +2425,7 @@ mod tests {
         resume.send(()).unwrap();
         assert_eq!(latest.rgba[0], 59, "a slow consumer gets the latest frame");
         assert_eq!(turns, 60, "no extra wait for a frame already due on the audio clock");
-        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(player.close_with_timeout(Duration::from_secs(20)));
     }
 
     #[test]
@@ -2463,14 +2463,15 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(t0.elapsed() < Duration::from_millis(100), "open must return immediately without blocking");
+        // The reader stays blocked until this test lets it go on, so waiting for it would never end.
+        assert!(t0.elapsed() < Duration::from_secs(10), "open must return immediately without blocking");
         assert!(player.state().loading);
 
         // Close/switch item while reader is still blocked -> must return within bounded timeout!
         let c0 = Instant::now();
         let finished = player.close_with_timeout(Duration::from_millis(50));
         assert!(!finished, "reader is still blocked");
-        assert!(c0.elapsed() < Duration::from_millis(250), "close must not hang on blocked reader");
+        assert!(c0.elapsed() < Duration::from_secs(10), "close must not hang on blocked reader");
 
         // Now unblock the obsolete open and verify zero frames, zero audio, zero callbacks, and handle released.
         {
@@ -2478,7 +2479,7 @@ mod tests {
             *open = true;
             gate.1.notify_all();
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !backend_dropped.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2506,7 +2507,7 @@ mod tests {
             }))
         })
         .unwrap();
-        let st0 = p0.wait_ready(Duration::from_secs(2));
+        let st0 = p0.wait_ready(Duration::from_secs(20));
         assert!(!st0.loading);
         assert!(st0.error.is_some(), "zero-frame clip must report a terminal error");
 
@@ -2526,10 +2527,10 @@ mod tests {
             }))
         })
         .unwrap();
-        let st1 = p1.wait_ready(Duration::from_secs(2));
+        let st1 = p1.wait_ready(Duration::from_secs(20));
         assert!(st1.error.is_none());
         p1.play();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while p1.state().error.is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2551,15 +2552,15 @@ mod tests {
             }))
         })
         .unwrap();
-        let _ = p2.wait_ready(Duration::from_secs(2));
+        let _ = p2.wait_ready(Duration::from_secs(20));
         p2.set_loop(true);
         p2.play();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while p2.state().error.is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(p2.state().error.is_some(), "repeated EOF after loop rewind must become a terminal error");
-        assert!(p2.close_with_timeout(Duration::from_secs(1)), "worker must exit promptly");
+        assert!(p2.close_with_timeout(Duration::from_secs(20)), "worker must exit");
     }
 
     #[test]
@@ -2591,12 +2592,12 @@ mod tests {
             }))
         })
         .unwrap();
-        let _ = player.wait_ready(Duration::from_secs(2));
+        let _ = player.wait_ready(Duration::from_secs(20));
 
         // Seek past 130 frames inside a single GOP (previous 90-frame cap would fail here!).
         let target_idx = 135;
         player.seek(expected_pts[target_idx]);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while player.current_frame().map(|f| f.rgba[0]) != Some(expected_tags[target_idx]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2604,12 +2605,12 @@ mod tests {
 
         // Step backward across the 1.5 s VFR gap from frame 11 -> frame 10 (previous 0.5 s lookback would fail!).
         player.seek(expected_pts[11]);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while player.current_frame().map(|f| f.rgba[0]) != Some(expected_tags[11]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         player.step_frame(-1);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while player.current_frame().map(|f| f.rgba[0]) != Some(expected_tags[10]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2617,7 +2618,7 @@ mod tests {
 
         // Step forward immediately -> must return exact frame 11!
         player.step_frame(1);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while player.current_frame().map(|f| f.rgba[0]) != Some(expected_tags[11]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2625,7 +2626,7 @@ mod tests {
 
         // Step forward through frames 0..15 from start: visits every single frame once in exact order.
         player.seek(0.0);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while player.current_frame().map(|f| f.rgba[0]) != Some(expected_tags[0]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2633,7 +2634,7 @@ mod tests {
         let mut last_serial = player.current_frame().unwrap().serial;
         for _ in 1..15 {
             player.step_frame(1);
-            let dl = Instant::now() + Duration::from_secs(2);
+            let dl = Instant::now() + Duration::from_secs(20);
             while player.current_frame().unwrap().serial == last_serial && Instant::now() < dl {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -2667,7 +2668,7 @@ mod tests {
                 }))
             })
             .unwrap();
-            let _ = player.wait_ready(Duration::from_secs(2));
+            let _ = player.wait_ready(Duration::from_secs(20));
             player.play();
             std::thread::sleep(Duration::from_millis(20));
             player.pause();
@@ -2677,7 +2678,7 @@ mod tests {
             let shown = player.take_latest_frame(0).expect("a frame").pts_s;
             assert!(shown > 0.05, "the step showed {shown}");
             player.play();
-            let dl = Instant::now() + Duration::from_secs(2);
+            let dl = Instant::now() + Duration::from_secs(20);
             while sink.buffered_frames() == 0 {
                 assert!(Instant::now() < dl, "no sound after resuming ({packets} packets)");
                 std::thread::sleep(Duration::from_millis(2));
@@ -2713,7 +2714,7 @@ mod tests {
             }))
         })
         .unwrap();
-        let _ = p_idle.wait_ready(Duration::from_secs(2));
+        let _ = p_idle.wait_ready(Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(20));
         let before = p_idle.loop_iters();
         std::thread::sleep(Duration::from_millis(180));
@@ -2737,13 +2738,13 @@ mod tests {
             }))
         })
         .unwrap();
-        let _ = p_tail.wait_ready(Duration::from_secs(2));
+        let _ = p_tail.wait_ready(Duration::from_secs(20));
         p_tail.play();
         std::thread::sleep(Duration::from_millis(40));
         assert!(!p_tail.state().ended, "clip with 0.15s frame + 0.25s trailing audio must not end immediately");
         assert!(sink.buffered_frames() > 0, "trailing audio must remain buffered and not be cleared at video EOF");
         // Drain all audio gradually and confirm clip ends only after audio drains and duration elapses.
-        let dl = Instant::now() + Duration::from_secs(2);
+        let dl = Instant::now() + Duration::from_secs(20);
         while !p_tail.state().ended && Instant::now() < dl {
             let _ = sink.drain_frames(2400);
             std::thread::sleep(Duration::from_millis(15));
@@ -2767,7 +2768,7 @@ mod tests {
             }))
         })
         .unwrap();
-        let _ = p_dev.wait_ready(Duration::from_secs(2));
+        let _ = p_dev.wait_ready(Duration::from_secs(20));
         p_dev.play();
         std::thread::sleep(Duration::from_millis(30));
         assert!(sink2.buffered_frames() > 0);

@@ -291,7 +291,12 @@ impl Service {
                 Ask::Ready => Ok(Answer::Ready(!self.host.queue.transfer_held())),
                 Ask::Status => {
                     #[cfg(test)]
-                    thread::sleep(Duration::from_millis(self.slow.load(Ordering::Acquire)));
+                    {
+                        let asked = Instant::now();
+                        while asked.elapsed() < Duration::from_millis(self.slow.load(Ordering::Acquire)) {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
                     Ok(Answer::Status(self.capacity(), self.host.version.clone()))
                 }
                 Ask::Has(id) => {

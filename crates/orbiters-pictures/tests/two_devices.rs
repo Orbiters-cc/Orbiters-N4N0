@@ -165,7 +165,7 @@ async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_t
     let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
     let mut thumb = Err(ClientError::NotYet);
-    for _ in 0..100 {
+    for _ in 0..1000 {
         thumb = client::thumbnail(&a.link, &holders, &pic).await;
         if thumb != Err(ClientError::NotYet) {
             break;

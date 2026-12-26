@@ -18,7 +18,7 @@ fn held(h: &mut Harness) -> mpsc::Sender<Result<Outcome, String>> {
 }
 fn end(h: &mut Harness, tx: mpsc::Sender<Result<Outcome, String>>, how: Result<Outcome, String>) {
     tx.send(how).ok().unwrap();
-    for _ in 0..400 {
+    for _ in 0..4000 {
         if !h.state.action.running() {
             break;
         }

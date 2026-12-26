@@ -2408,7 +2408,7 @@ mod tests {
         ctl.start_video_recording(false, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
         ctl.stop_video_recording();
-        let dl = Instant::now() + Duration::from_secs(3);
+        let dl = Instant::now() + Duration::from_secs(20);
         while ctl.view().video_rec.state != VideoRecState::Idle && Instant::now() < dl {
             std::thread::sleep(Duration::from_millis(10));
         }

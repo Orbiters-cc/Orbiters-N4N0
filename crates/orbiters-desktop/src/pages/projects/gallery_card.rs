@@ -765,7 +765,7 @@ pub(super) mod tests {
         h.press("card-update-0");
         // The preparation's own task (Toolkit and My Avatar changed, request written) comes back with what stopped it.
         h.state.action = Job::spawn(&h.ctx, || Err("Toolkit could not be updated: a file is in use".to_string()));
-        for _ in 0..200 {
+        for _ in 0..4000 {
             if !h.state.action.running() {
                 break;
             }

@@ -55,6 +55,53 @@ async fn two_devices_find_each_other_through_the_mailbox_and_talk() {
     b.link.shutdown().await;
 }
 
+/// Two devices often have several paths between them at first (here IPv4 and IPv6 loopback), and iroh closes the spare ones moments after
+/// the connection is made. A request and its reply sent just then go on over the path that stays: none waits its whole time (20 s), and none
+/// is carried out twice (a kind that must not be).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_sent_while_the_spare_paths_close_arrives() {
+    const { assert!(!wire::RECONSTRUCT.idempotent && wire::RECONSTRUCT.direct_only) };
+    static CARRIED_OUT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn slow() -> Handlers {
+        Handlers::new().on_request(wire::RECONSTRUCT, |_from, body: Bytes| async move {
+            CARRIED_OUT.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(u64::from(body[0]) * 7 % 50)).await;
+            Ok(Bytes::from(vec![body[0]; 20_000]))
+        })
+    }
+    let pairs: Vec<_> = (0..12u8).map(|pair| tokio::spawn(async move {
+        let board = MemoryBoard::new();
+        let a = std::sync::Arc::new(device(pair * 2 + 1, &board, &[pair * 2 + 2], slow(), Setup::default()).await);
+        let b = std::sync::Arc::new(device(pair * 2 + 2, &board, &[pair * 2 + 1], slow(), Setup::default()).await);
+        published(&board, a.id()).await;
+        published(&board, b.id()).await;
+        let calls: Vec<_> = (0..60u8).map(|i| {
+            let (from, to) = if i % 2 == 0 { (a.clone(), b.id()) } else { (b.clone(), a.id()) };
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(u64::from(i) * 8)).await;
+                let start = std::time::Instant::now();
+                let reply = from.link.call(to, wire::RECONSTRUCT, &[i]).await;
+                assert_eq!(reply.unwrap(), Reply::Ok(Bytes::from(vec![i; 20_000])));
+                start.elapsed()
+            })
+        }).collect();
+        let mut longest = Duration::ZERO;
+        for call in calls {
+            longest = longest.max(call.await.unwrap());
+        }
+        std::sync::Arc::into_inner(a).unwrap().link.shutdown().await;
+        std::sync::Arc::into_inner(b).unwrap().link.shutdown().await;
+        longest
+    })).collect();
+    let mut longest = Vec::new();
+    for pair in pairs {
+        longest.push(pair.await.unwrap());
+    }
+    println!("the longest call of each pair: {longest:?}");
+    assert!(longest.iter().all(|l| *l < Duration::from_secs(15)), "{longest:?}");
+    assert_eq!(CARRIED_OUT.load(Ordering::SeqCst), 12 * 60);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn events_arrive_once_and_an_unknown_one_is_dropped() {
     let board = MemoryBoard::new();

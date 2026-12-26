@@ -28,8 +28,16 @@ pub enum PublicAvatarsCommand {
     Equip { id: String, name: String },
     /// Undo pressed after an Equip: the avatar worn before it is put back (batch 1216 [14]).
     Undo,
-    /// The star: `avatar` put in the account's avatar favourite group `group` (`on`), or taken out of its group (batch 1216 [15]).
-    Favorite { avatar: String, name: String, group: Option<String>, on: bool },
+    /// The star: `avatar` put in the avatar favourite group `group` (`on`) of the account it was shown for, or taken out of its group
+    /// (batch 1216 [15]).
+    Favorite {
+        #[serde(default)]
+        account: String,
+        avatar: String,
+        name: String,
+        group: Option<String>,
+        on: bool,
+    },
     /// The avatar favourites are read again (the Refresh beside them), or read for the first time when `force` is false.
     FavoritesRead { force: bool },
 }
@@ -361,8 +369,15 @@ pub enum ToService {
     },
     /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
     WorldFavoritesRead,
-    /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.
-    WorldFavorite { world: String, group: Option<String>, on: bool },
+    /// A world's star pressed, as shown for the VRChat account `account`: put in the favourite group `group` (none: the first with
+    /// room), or taken out.
+    WorldFavorite {
+        #[serde(default)]
+        account: String,
+        world: String,
+        group: Option<String>,
+        on: bool,
+    },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,
@@ -1983,6 +1998,9 @@ pub(crate) mod tests {
         s.db_import = crate::parts::db_import::Status {
             looked: true,
             cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
+            once: vec![crate::parts::db_import::Once { here: true, imported: Some(Default::default()), refused: Some(crate::parts::db_import::No::NotOne), asks: Some("a".into()), removing: Some(crate::parts::db_import::Removing::Failed), ..crate::parts::db_import::Once::of(crate::parts::db_import::Tool::Timeline) }],
+            file: Some(crate::parts::db_import::FileState::Failed { why: crate::parts::db_import::Why::Refused(crate::parts::db_import::No::NamesOnly) }),
+            whose: "usr_a".into(),
             called: "VRCXF".into(),
         };
         s.other_tools = crate::parts::other_tools::Status {

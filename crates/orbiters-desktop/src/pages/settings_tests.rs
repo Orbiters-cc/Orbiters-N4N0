@@ -27,6 +27,7 @@ struct Recorder {
     updates: Mutex<Vec<crate::ipc::UpdateAction>>,
     /// What the other VRChat tools' card asked (batch 1235).
     other_tools: Mutex<Vec<crate::parts::other_tools::Ask>>,
+    db_import: Mutex<Vec<crate::parts::db_import::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -60,6 +61,9 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.db_import.lock().unwrap().push(ask);
+    }
     fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
         self.other_tools.lock().unwrap().push(ask);
     }
@@ -1769,8 +1773,85 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::Newest)]);
     h.snap.other_tools.rows[0].restored = Some(Restored::Done);
     h.settle_a_little();
-    // No tool here (a Mac without them): no card.
+    // No tool here (a Mac without them): no switch, and the card still takes a file.
     h.snap.other_tools.rows.clear();
     h.settle_a_little();
-    assert!(!h.state.seen_controls.iter().any(|(_, k, _)| k.starts_with("other-tools-")));
+    assert!(!h.state.seen_controls.iter().any(|(_, k, _)| k.starts_with("other-tools-vrc")));
+    assert!(orbiters_ui::widgets::control(&h.ctx, "Choose a file").is_some());
+}
+
+/// Batch 1236: a tool that is only imported has a button while its database is here, none while it is being imported or when nothing of it can be
+/// had; a file is taken only for an account, and not a second one meanwhile; what came from a tool is taken out at the second press.
+#[test]
+fn the_smaller_tools_are_imported_when_asked() {
+    use crate::parts::db_import::{Ask, CameFrom, Card, CardState, FileState, Imported, No, Once, Removing, Tool};
+    orbiters_ui::widgets::watch_controls();
+    let button = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label);
+    let press = |h: &mut Harness, label: &str| {
+        let at = orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("no {label}")).0.center();
+        h.press(at);
+        h.recorder.db_import.lock().unwrap().last().cloned()
+    };
+    let came = CameFrom { visits: 3, people: 2, videos: 0, any: true };
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 6000.0);
+    h.snap.other_tools.rows.clear();
+    h.snap.db_import.once = vec![Once { here: true, imported: Some(Imported { at: 5, visits: 3, ..Imported::default() }), came, ..Once::of(Tool::Timeline) }];
+    h.snap.launcher.source = orbiters_core::launcher::Source::Nothing;
+    h.open("capture");
+    assert!(h.recorder.db_import.lock().unwrap().is_empty(), "for nobody nothing is looked for");
+    assert!(button(&h, "Import again").is_none(), "nobody's history to put it in");
+    assert!(!button(&h, "Choose a file").expect("the file row").1);
+    h.snap.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_me".into(), name: "Me".into() };
+    h.settle_a_little();
+    assert!(button(&h, "Choose a file").unwrap().1);
+    assert_eq!(*h.recorder.db_import.lock().unwrap(), [Ask::Look], "once for each account and visit");
+    assert_eq!(press(&mut h, "Import again"), Some(Ask::Import { tool: Tool::Timeline, account: "usr_me".into() }));
+    // Another account came on show and its look is not done: the rows are still the first one's, and none can be pressed for this one.
+    h.snap.db_import.cards = vec![Card { tool: Tool::Timeline, state: CardState::Failed { why: crate::parts::db_import::Why::Store } }];
+    assert_eq!(crate::pages::db_import_card::of(&h.snap).len(), 1);
+    h.snap.db_import.whose = "usr_before".into();
+    assert!(crate::pages::db_import_card::of(&h.snap).is_empty(), "nor on Home");
+    h.snap.db_import.cards.clear();
+    h.settle_a_little();
+    assert!(button(&h, "Remove").is_none() && button(&h, "Import again").is_none());
+    h.snap.db_import.whose = "usr_me".into();
+    h.settle_a_little();
+    // Taken out at the second press, never at the first, and not after a "Cancel".
+    let removed = |h: &Harness| h.recorder.db_import.lock().unwrap().iter().filter(|a| matches!(a, Ask::Remove { .. })).count();
+    press(&mut h, "Remove");
+    h.settle_a_little();
+    press(&mut h, "Cancel");
+    h.settle_a_little();
+    assert!(button(&h, "Import again").is_some() && removed(&h) == 0);
+    press(&mut h, "Remove");
+    h.settle_a_little();
+    assert_eq!(press(&mut h, "Remove"), Some(Ask::Remove { tool: Tool::Timeline, account: "usr_me".into() }));
+    h.snap.db_import.once[0].removing = Some(Removing::Running);
+    h.settle_a_little();
+    assert!(button(&h, "Remove").is_none() && button(&h, "Import again").is_none() && removed(&h) == 1);
+    h.snap.db_import.once[0].removing = None;
+    h.snap.db_import.cards = vec![Card { tool: Tool::Timeline, state: CardState::Importing { done: 1, total: 9 } }];
+    h.snap.db_import.file = Some(FileState::Reading { done: 0, total: 0 });
+    h.settle_a_little();
+    assert!(button(&h, "Import again").is_none() && button(&h, "Remove").is_none() && !button(&h, "Choose a file").unwrap().1);
+    h.snap.db_import.cards.clear();
+    h.snap.db_import.once = vec![Once { here: true, refused: Some(No::OtherAccount), ..Once::of(Tool::Albums) }];
+    h.settle_a_little();
+    assert!(button(&h, "Import").is_none() && button(&h, "Import again").is_none() && button(&h, "Remove").is_none());
+    // Neither the tool's own database nor a picked file says whose it is: each is asked about, for the account on show only.
+    h.snap.db_import.once = vec![Once { here: true, asks: Some("a".into()), ..Once::of(Tool::PhotoN) }];
+    h.snap.db_import.file = None;
+    h.settle_a_little();
+    let mine = |tool, id: &str, picked, yes| Some(Ask::Mine { tool, id: id.into(), account: "usr_me".into(), picked, yes });
+    assert_eq!(press(&mut h, "Yes, add it"), mine(Tool::PhotoN, "a", false, true));
+    h.snap.db_import.once.clear();
+    h.snap.db_import.file = Some(FileState::Whose { tool: Tool::Vrcaa, id: "b".into(), account: "usr_me".into() });
+    h.settle_a_little();
+    assert!(button(&h, "Choose a file").is_none());
+    assert_eq!(press(&mut h, "Yes, add it"), mine(Tool::Vrcaa, "b", true, true));
+    assert_eq!(press(&mut h, "Cancel"), mine(Tool::Vrcaa, "b", true, false));
+    h.snap.db_import.file = Some(FileState::Whose { tool: Tool::Vrcaa, id: "b".into(), account: "usr_before".into() });
+    h.settle_a_little();
+    assert!(button(&h, "Yes, add it").is_none() && button(&h, "Choose a file").is_some(), "asked of another account");
 }

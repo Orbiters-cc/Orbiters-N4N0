@@ -9,6 +9,7 @@
 use super::{Controller, Shared};
 use orbiters_core::avatar_search::Searcher;
 use orbiters_core::locks::*;
+use orbiters_core::vrchat_source::Source;
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
@@ -175,7 +176,7 @@ impl Controller {
                     self.public_avatar_equip(previous.id, previous.name, Some(e.id));
                 }
             }
-            Command::Favorite { avatar, name, group, on } => self.avatar_favorite(avatar, name, group, on),
+            Command::Favorite { account, avatar, name, group, on } => self.avatar_favorite(account, avatar, name, group, on),
             Command::FavoritesRead { force } => self.avatar_favorites_read(force),
         }
     }
@@ -398,7 +399,7 @@ impl Controller {
         std::thread::Builder::new()
             .name("avatar-favorites".into())
             .spawn(move || {
-                let _ = ctl.avatar_favorites_fetch(&user);
+                let _ = ctl.avatar_favorites_fetch(&user, &ctl.vrchat_source().for_account(&user));
                 ctl.update(|s| {
                     if s.public_avatars.favorites.user.as_deref() == Some(user.as_str()) {
                         s.public_avatars.favorites.reading = false;
@@ -409,8 +410,7 @@ impl Controller {
     }
 
     /// Reads the groups, the limits and the avatars in them for `user`, and shows them if `user` is still the one signed in.
-    fn avatar_favorites_fetch(&self, user: &str) -> anyhow::Result<()> {
-        let source = self.vrchat_source();
+    fn avatar_favorites_fetch(&self, user: &str, source: &Source) -> anyhow::Result<()> {
         let read = source.favorite_avatar_groups().and_then(|groups| Ok((groups, source.avatar_favorite_limits()?, source.avatar_favorites()?)));
         if self.avatar_favorites_user().as_deref() != Some(user) {
             anyhow::bail!("the account changed"); // i18n: not shown (a log's line)
@@ -433,15 +433,18 @@ impl Controller {
         }
     }
 
-    /// The person's press on `avatar`'s star: `on` puts it in the group `group` (none chosen: the first with room), off
+    /// The person's press on `avatar`'s star, shown for the VRChat account `account` (never done for another): `on` puts it in the group `group` (none chosen: the first with room), off
     /// takes it out of the group it is in. What VRChat holds is read first and after; what it did is said.
-    fn avatar_favorite(self: &Shared, avatar: String, name: String, group: Option<String>, on: bool) {
+    fn avatar_favorite(self: &Shared, account: String, avatar: String, name: String, group: Option<String>, on: bool) {
         if !orbiters_core::contracts::avatar_gun::is_avatar_id(&avatar) {
             return;
         }
         let Some(user) = self.avatar_favorites_user() else {
             return self.avatar_favorite_said(&avatar, tr(FAV_SIGN_IN).to_string(), true);
         };
+        if user != account {
+            return self.avatar_favorite_said(&avatar, tr("Your VRChat account changed: try again.").to_string(), true);
+        }
         let mut start = false;
         self.update(|s| {
             let f = &mut s.public_avatars.favorites;
@@ -479,12 +482,15 @@ impl Controller {
     /// The change itself, on its own thread: what it did, or why not, in words.
     fn avatar_favorite_change(&self, user: &str, avatar: &str, group: Option<String>, on: bool) -> Result<String, String> {
         let failed = |e: &anyhow::Error| orbiters_i18n::fill(tr(if on { FAV_NOT_ADDED } else { FAV_NOT_REMOVED }), &[("error", &fav_said_of(e))]);
-        // What VRChat holds now, first: a list read minutes ago may be out of date.
-        if let Err(e) = self.avatar_favorites_fetch(user) {
+        // What VRChat holds now, first: a list read minutes ago may be out of date. Read and changed as one account, by one session.
+        let source = self.vrchat_source().for_account(user);
+        if let Err(e) = self.avatar_favorites_fetch(user, &source) {
             return Err(failed(&e));
         }
         let status = self.view().public_avatars.favorites.clone();
-        let source = self.vrchat_source();
+        if status.user.as_deref() != Some(user) {
+            return Err(tr("Your VRChat account changed: try again.").to_string());
+        }
         let here = status.avatars.iter().find(|f| f.avatar == avatar).cloned();
         let result = if on {
             if let Some(f) = here {
@@ -506,7 +512,7 @@ impl Controller {
             source.remove_favorite(&f.id).map(|_| orbiters_i18n::fill(tr(FAV_REMOVED), &[("group", &status.group_name(&f.group))]))
         };
         // What VRChat holds after it, whatever it answered (an answer lost on the way, "you already have that favorited").
-        let after = self.avatar_favorites_fetch(user).is_ok().then(|| self.view().public_avatars.favorites.avatars.iter().find(|f| f.avatar == avatar).map(|f| f.group.clone()));
+        let after = self.avatar_favorites_fetch(user, &self.vrchat_source().for_account(user)).is_ok().then(|| self.view().public_avatars.favorites.avatars.iter().find(|f| f.avatar == avatar).map(|f| f.group.clone()));
         match (result, after) {
             (Ok(words), _) => Ok(words),
             (Err(_), Some(now)) if now.is_some() == on => {
@@ -765,7 +771,7 @@ mod tests {
     fn an_avatar_is_put_in_a_list_with_room_and_taken_out() {
         let fake = Fake::new(&[(WORE, "avatars1"), (PRIVATE, "avatars1")]);
         let (ctl, sent) = signed_in(&fake);
-        let add = |group: Option<&str>| ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: group.map(str::to_string), on: true });
+        let add = |group: Option<&str>| ctl.public_avatars_command(Command::Favorite { account: "usr_test".into(), avatar: PICKED.into(), name: "Paper Robot".into(), group: group.map(str::to_string), on: true });
         add(Some("avatars1"));
         let s = said(&ctl, 0);
         assert!(s.failed && s.words.contains("Party") && s.words.contains("full"), "{}", s.words);
@@ -778,7 +784,7 @@ mod tests {
         let s = said(&ctl, s.id);
         assert!(!s.failed && s.words.contains("Cozy"), "{}", s.words);
         assert_eq!(favorites(&ctl).star(Some("usr_test"), PICKED), Star::On { group: "avatars2".into(), name: "Cozy".into() });
-        ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: false });
+        ctl.public_avatars_command(Command::Favorite { account: "usr_test".into(), avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: false });
         let s = said(&ctl, s.id);
         assert!(!s.failed && s.words.contains("Cozy"), "{}", s.words);
         assert_eq!(favorites(&ctl).star(Some("usr_test"), PICKED), Star::Off);
@@ -792,7 +798,7 @@ mod tests {
     fn signed_out_a_favourite_press_says_to_sign_in() {
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         ctl.public_avatars_command(Command::FavoritesRead { force: true });
-        ctl.public_avatars_command(Command::Favorite { avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: true });
+        ctl.public_avatars_command(Command::Favorite { account: "usr_test".into(), avatar: PICKED.into(), name: "Paper Robot".into(), group: None, on: true });
         let s = favorites(&ctl).said.unwrap();
         assert!(s.failed && s.words == tr(FAV_SIGN_IN));
         assert!(!favorites(&ctl).reading);

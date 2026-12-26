@@ -2031,13 +2031,17 @@ mod tests {
                 let done = Arc::new(AtomicBool::new(false));
                 let done_t = done.clone();
                 let started = Instant::now();
+                let first = Arc::new(std::sync::OnceLock::<Instant>::new());
+                let first_t = first.clone();
                 let wiggle = &wiggle;
                 let refresh = scope.spawn(move || {
                     while !done_t.load(Ordering::Acquire) {
-                        // The other window is dragged across the panel for the first 600 ms, then rests.
-                        wiggle.store(started.elapsed() < Duration::from_millis(600), Ordering::Release);
+                        // The other window is dragged across the panel for the video's first 600 ms, then rests. Counted from the first
+                        // picture: on a busy PC the capture and its encoder alone took longer than the whole 1.2 s.
+                        let recorded = first_t.get().map_or(Duration::ZERO, Instant::elapsed);
+                        wiggle.store(recorded < Duration::from_millis(600), Ordering::Release);
                         beat.shown(now_ns());
-                        if started.elapsed() >= Duration::from_millis(1200) {
+                        if recorded >= Duration::from_millis(1200) || started.elapsed() >= Duration::from_secs(30) {
                             beat.stop();
                             break;
                         }
@@ -2045,7 +2049,7 @@ mod tests {
                     }
                 });
                 control.shown(now_ns());
-                let r = record_window(&config, &control, Frames::Window { hwnd: Some(game), screen }, |_| {}, || {});
+                let r = record_window(&config, &control, Frames::Window { hwnd: Some(game), screen }, |_| { first.get_or_init(Instant::now); }, || {});
                 done.store(true, Ordering::Release);
                 wiggle.store(false, Ordering::Release);
                 refresh.join().unwrap();

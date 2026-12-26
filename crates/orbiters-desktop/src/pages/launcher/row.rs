@@ -174,7 +174,14 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         .then(|| login.error.clone())
         .flatten();
     if states::live(&state.data) == states::Live::SignedIn {
-        return y;
+        return match &login.through {
+            Some(through) if through.live => {
+                let line = orbiters_i18n::tr!("Through {device}", device = through.name);
+                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_4()), inner.width() - 4.0);
+                y + 20.0
+            }
+            _ => y,
+        };
     }
     // Stream V: VRCX or VRCNext follows VRChat here: the list is live as their files; one quiet line instead of the card.
     if states::connected(&state.data).is_some() {

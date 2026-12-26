@@ -48,10 +48,12 @@ pub(super) fn line(ui: &Ui, of: &layout::Of<'_>, w: f32) -> Head<Piece> {
                 all.push((text, w, Some(field), 6.0));
             }
             Bit::Words(text) => {
+                // Two values side by side need no comma between them.
+                let text = if all.last().is_some_and(|a| a.2.is_some()) { text.trim_start_matches([',', '，', '、', ' ']) } else { text.as_str() };
                 for (i, word) in text.split_whitespace().enumerate() {
                     let before = if i > 0 {
                         4.0
-                    } else if word.starts_with([',', '，', '、', '.', '。']) {
+                    } else if word.starts_with([',', '，', '、', '.', '。', '-']) {
                         1.0
                     } else {
                         6.0
@@ -160,11 +162,11 @@ impl Play {
         let palette_w = self.palette_width(&ctx);
         let palette = Rect::from_min_size(area.min + vec2(10.0, 10.0), vec2(palette_w, area.height() - 20.0));
         let ready = self.account.as_deref() == Some(account);
-        if ready {
-            self.follow(ui, cx, list, area.width() - palette_w);
-        }
         // What of the surface nothing lies over.
         let sight = Rect::from_min_max(pos2(palette.right() + 14.0, area.top() + 10.0), pos2(area.right() - 14.0, area.bottom() - 24.0 - around::BAR));
+        if ready {
+            self.follow(ui, cx, list, sight.shrink(8.0).size());
+        }
 
         let ground = ui.interact(area, Id::unique("play-ground"), Sense::click_and_drag());
         widgets::frame(ui.painter(), area, 24.0, theme::mix(theme::ink_950(), theme::ink_900(), 0.7));
@@ -173,7 +175,7 @@ impl Play {
         su.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
         if self.view.is_none() && ready {
-            self.view = self.fitting(&su, sight.shrink(8.0)).or(Some(View { at: -(sight.min + vec2(24.0, 24.0) - area.min), zoom: 1.0 }));
+            self.view = self.fitting(&su, sight.shrink(8.0), layout::READS).or(Some(View { at: -(sight.min + vec2(24.0, 24.0) - area.min), zoom: 1.0 }));
         }
         if let Some(key) = self.goto.and_then(|o| self.doc.stacks.iter().find(|s| s.of == Some(o))).map(Stack::head) {
             self.goto = None;
@@ -310,7 +312,7 @@ impl Play {
     }
 
     pub(super) fn fit(&mut self, ui: &Ui, sight: Rect) {
-        if let Some(view) = self.fitting(ui, sight.shrink(8.0)) {
+        if let Some(view) = self.fitting(ui, sight.shrink(8.0), ZOOMS[0]) {
             self.glide_to(view, ui.ctx());
         }
     }
@@ -357,6 +359,8 @@ impl Play {
             self.zoom_by(&ctx, 1.25, sight);
         } else if press(command, Code::Minus) {
             self.zoom_by(&ctx, 0.8, sight);
+        } else if press(command, Code::F) {
+            self.find = true;
         }
         let Some(sel) = self.sel.filter(|k| self.doc.stack_of(*k).is_some()) else { return };
         if press(Modifiers::NONE, Code::Delete) || press(Modifiers::NONE, Code::Backspace) {

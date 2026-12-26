@@ -1012,5 +1012,6 @@
   "few\u0004Up to {count} times: {question}": "До {count} раз: {question}",
   "few\u0004Running, round {count}": "Работает, круг {count}",
   "Looking for that world…": "Ищу этот мир…",
-  "No world was found at that link": "По этой ссылке мир не найден"
+  "No world was found at that link": "По этой ссылке мир не найден",
+  "Choose a flow to try it": "Выбери сценарий, чтобы проверить его"
 }

@@ -18,7 +18,7 @@ const LEFT: f32 = 12.0;
 const RIGHT: f32 = 8.0;
 const PAD: f32 = 8.0;
 /// Over a stack: its name and how it is.
-pub const TOP: f32 = 58.0;
+pub const TOP: f32 = 62.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {
@@ -174,9 +174,11 @@ impl<P> Laid<P> {
     }
 }
 
+/// The room between two stacks side by side.
+const BESIDE: f32 = 44.0;
+
 /// Where a stack of this size goes among others (each its corner and its size), in so many columns: under the shortest one.
 pub fn free(others: &[(Pos2, Vec2)], columns: usize) -> Pos2 {
-    const BESIDE: f32 = 44.0;
     let bottom = |x: f32| others.iter().filter(|(at, size)| at.x < x + W + BESIDE * 0.5 && at.x + size.x > x - BESIDE * 0.5).map(|(at, size)| at.y + size.y).fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))));
     (0..columns.max(1))
         .map(|c| {
@@ -185,6 +187,36 @@ pub fn free(others: &[(Pos2, Vec2)], columns: usize) -> Pos2 {
         })
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .unwrap_or_default()
+}
+
+/// The least zoom at which the blocks' words are still read: the playground opens no smaller.
+pub const READS: f32 = 0.65;
+
+/// Where stacks of these sizes lie when none has a place yet: in as many columns as show them the largest in `sight`, or, where that would
+/// be too small to read, as many as are read side by side.
+pub fn arrange(sizes: &[Vec2], sight: Vec2) -> Vec<Pos2> {
+    let wide = |columns: usize| columns as f32 * (W + BESIDE) - BESIDE;
+    let lie = |columns: usize| {
+        let mut all: Vec<(Pos2, Vec2)> = Vec::new();
+        for size in sizes {
+            all.push((free(&all, columns), *size));
+        }
+        let high = all.iter().map(|(at, size)| at.y + size.y).fold(0.0, f32::max) + TOP;
+        ((sight.x / wide(columns)).min(sight.y / high).min(1.0), all)
+    };
+    let mut best = lie(1);
+    for columns in 2..=sizes.len().min(12) {
+        let next = lie(columns);
+        // As large either way: side by side, with room under each.
+        if next.0 >= best.0 {
+            best = next;
+        }
+    }
+    if best.0 < READS {
+        let beside = (1..=12).take_while(|c| *c == 1 || wide(*c) * READS <= sight.x).last().unwrap_or(1);
+        best = lie(beside);
+    }
+    best.1.into_iter().map(|(at, _)| at).collect()
 }
 
 /// The nearest place right of `at`, then under it, where a stack of `size` covers none of the others.
@@ -263,6 +295,20 @@ mod tests {
         // Four in the stack, two in the "only if", one otherwise, three in the repeat.
         assert_eq!(places.len(), 10, "{places:?}");
         assert!(before.spot(pos2(W + 80.0, 40.0)).is_none());
+    }
+
+    /// They are as large as they can be, and never too small to read, whatever there is.
+    #[test]
+    fn flows_without_a_place_use_the_room_there_is() {
+        let across = |sizes: &[Vec2], sight: Vec2| arrange(sizes, sight).iter().map(|p| p.x + W).fold(0.0, f32::max);
+        let tall = [vec2(W, 640.0), vec2(W, 620.0), vec2(W, 400.0)];
+        assert_eq!(across(&tall, vec2(770.0, 600.0)), 3.0 * (W + BESIDE) - BESIDE, "side by side, not two and one under them");
+        assert_eq!(across(&[vec2(W, 200.0); 2], vec2(770.0, 600.0)), 2.0 * W + BESIDE);
+        let many = [vec2(W, 500.0); 20];
+        for sight in [vec2(540.0, 500.0), vec2(770.0, 600.0), vec2(2_000.0, 1_100.0)] {
+            let wide = across(&many, sight) * READS;
+            assert!(wide <= sight.x && wide + (W + BESIDE) * READS > sight.x, "{sight:?}: {wide}");
+        }
     }
 
     #[test]

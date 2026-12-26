@@ -44,7 +44,7 @@ fn loops(s: &Snapshot) -> Vec<Flow> {
     let there = |not| if not { Check::There(Condition::Absent { people: vec![kira.clone()] }) } else { Check::There(Condition::Present { people: vec![kira.clone()] }) };
     vec![
         Flow {
-            name: "Waiting for Kira".into(),
+            name: format!("Waiting for {}", kira.name), // i18n: not shown (a made-up flow's name)
             ran: 3,
             last: Some(Last { at: now() - 86_000, went: Went::TimeUp { minutes: 30, why: None } }),
             ..kept(s, 1, online(Who::People { people: vec![kira.clone()] }), vec![
@@ -152,6 +152,16 @@ impl Hand<'_, '_> {
         self.rest(50)
     }
 
+    /// A block searched in the palette, then pressed.
+    fn pick(&mut self, label: &str) -> anyhow::Result<()> {
+        let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        self.run.frame(vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers }], false)?;
+        self.rest(20)?;
+        self.run.frame(vec![Event::Text(label.into())], false)?;
+        self.rest(20)?;
+        self.click(self.at(label)?.center())
+    }
+
     /// What is at `from` taken to `to` and held there; each frame's length, in milliseconds.
     fn hold(&mut self, from: Pos2, to: Pos2, frames: usize) -> anyhow::Result<Vec<f64>> {
         self.run.frame(vec![Event::PointerMoved(from)], false)?;
@@ -198,13 +208,13 @@ pub(super) fn live(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
             return Ok(());
         }
         hand.click(hand.at("When")?.center())?;
-        hand.click(hand.at("I press Run")?.center())?;
+        hand.pick("I press Run")?;
         hand.click(hand.at("Then")?.center())?;
         hand.click(hand.at("Repeat a number of times")?.center())?;
         hand.picture("live-how-often")?;
         hand.key(Key::Escape)?;
         hand.click(hand.at("Put a block here")?.center())?;
-        hand.click(hand.at("Turn a switch of mine")?.center())?;
+        hand.pick("Turn a switch of mine")?;
         hand.run.frame(vec![Event::Text("Lamp".into())], false)?;
         hand.rest(20)?;
         hand.picture("live-name")?;
@@ -250,8 +260,9 @@ pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     hand.rest(120)?;
     if pace {
         let says = |what: &str, mut ms: Vec<f64>| {
+            let longest = (0..ms.len()).max_by(|a, b| ms[*a].total_cmp(&ms[*b])).unwrap_or_default();
             ms.sort_by(f64::total_cmp);
-            println!("{what}: {} frames, median {:.2} ms, 95 % under {:.2} ms, longest {:.2} ms", ms.len(), ms[ms.len() / 2], ms[ms.len() * 95 / 100], ms[ms.len() - 1]); // i18n: not shown (a tool's message)
+            println!("{what}: {} frames, median {:.2} ms, 95 % under {:.2} ms, longest {:.2} ms (frame {longest})", ms.len(), ms[ms.len() / 2], ms[ms.len() * 95 / 100], ms[ms.len() - 1]); // i18n: not shown (a tool's message)
         };
         let still = size.to_pos2() - vec2(30.0, 120.0);
         says("at rest", hand.hold(still, still, 300)?); // i18n: not shown (a tool's message)
@@ -259,6 +270,10 @@ pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         hand.rest(30)?;
         let from = hand.block(0, 0)?;
         says("a block dragged", hand.hold(from, from + vec2(420.0, 200.0), 300)?); // i18n: not shown (a tool's message)
+        hand.key(Key::Escape)?;
+        hand.button(from, false)?;
+        hand.rest(30)?;
+        says("a block dragged again", hand.hold(from, from + vec2(420.0, 200.0), 300)?); // i18n: not shown (a tool's message)
         hand.key(Key::Escape)?;
         hand.button(from, false)?;
         hand.rest(30)?;
@@ -285,7 +300,7 @@ pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     hand.key(Key::Escape)?;
     hand.picture("waits")?;
     // A step into the repeat.
-    let from = hand.block(0, 1)?;
+    let from = hand.block(0, 2)?;
     let to = hand.at("Put a block here")?.center() + vec2(40.0, 0.0);
     hand.hold(from, to, 24)?;
     hand.rest(20)?;
@@ -295,7 +310,7 @@ pub(super) fn film(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     hand.picture("inside")?;
     // Over the palette: away with it.
     let from = hand.block(1, 0)?;
-    let to = hand.at("Take a picture").or_else(|_| hand.at("Then"))?.center();
+    let to = hand.at("Repeat while…")?.center();
     hand.hold(from, to, 24)?;
     hand.rest(20)?;
     hand.picture("away")?;

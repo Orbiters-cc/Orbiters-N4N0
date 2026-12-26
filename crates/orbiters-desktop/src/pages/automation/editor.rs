@@ -1826,8 +1826,8 @@ impl Editor {
                 }
             }
             Check::There(Condition::MyStatus { any_of }) => some_statuses(ui, "flow-my-status", any_of),
-            Check::There(Condition::MoreThan { players }) => count_row(ui, players, 0, automations::PLAYERS_MOST - 1),
-            Check::There(Condition::FewerThan { players }) => count_row(ui, players, 1, automations::PLAYERS_MOST + 1),
+            Check::There(Condition::MoreThan { players }) => count_row(ui, players, 0, automations::PLAYERS_MOST - 1, tr("in my instance, me included")),
+            Check::There(Condition::FewerThan { players }) => count_row(ui, players, 1, automations::PLAYERS_MOST + 1, tr("in my instance, me included")),
             Check::There(Condition::Present { people } | Condition::Absent { people }) => {
                 let mut all = friends;
                 for (id, name) in &cx.snap.vrchat.world.players {
@@ -1973,7 +1973,7 @@ impl Editor {
         match how {
             How::Times { times } if field == Field::Times => {
                 let mut n = u32::from(*times);
-                count_row(ui, &mut n, 1, u32::from(walk::TIMES_MOST));
+                count_row(ui, &mut n, 1, u32::from(walk::TIMES_MOST), "");
                 *times = n as u16;
                 ui.add_space(12.0);
                 let some = [2u16, 3, 5, 10, 20, 50, 100];
@@ -3002,7 +3002,7 @@ fn days_row(ui: &mut Ui, days: &mut Vec<u8>, every: bool) {
 }
 
 /// A number of people, with − and +.
-fn count_row(ui: &mut Ui, value: &mut u32, low: u32, high: u32) {
+fn count_row(ui: &mut Ui, value: &mut u32, low: u32, high: u32, of: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
     let minus = Rect::from_min_size(pos2(r.left(), r.top() + 2.0), vec2(32.0, 32.0));
     if widgets::activated(&IconButton::new(icons::MINUS, tr("Fewer")).size(32.0, 14.0).backdrop(theme::ink_700()).id_salt("flow-fewer").show_at(ui, minus)) && *value > low {
@@ -3013,7 +3013,7 @@ fn count_row(ui: &mut Ui, value: &mut u32, low: u32, high: u32) {
     if widgets::activated(&IconButton::new(icons::PLUS, tr("More")).size(32.0, 14.0).backdrop(theme::ink_700()).id_salt("flow-more").show_at(ui, plus)) && *value < high {
         *value += 1;
     }
-    widgets::text_truncated(ui.painter(), pos2(plus.right() + 14.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("in my instance, me included"), 13.0).color(theme::fg_3()), r.right() - plus.right() - 14.0);
+    widgets::text_truncated(ui.painter(), pos2(plus.right() + 14.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(of, 13.0).color(theme::fg_3()), r.right() - plus.right() - 14.0);
 }
 
 /// A time of day, written or a quarter of an hour at a time; after a word, when it has one.

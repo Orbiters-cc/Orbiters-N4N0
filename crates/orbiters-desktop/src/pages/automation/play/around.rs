@@ -34,7 +34,7 @@ impl Play {
         let left = corner.x + 2.0;
         // The switch is at the stack's right end, or at the edge of what is in sight.
         let right = (corner.x + width).min(sight.right()).max(left + 150.0 * h);
-        let (first, second) = (bottom - 33.0 * h, bottom - 11.0 * h);
+        let (first, second) = (bottom - 38.0 * h, bottom - 11.0 * h);
         let p = ui.painter().clone();
         let id = Id::unique(("play-over", key));
         let press = matches!(s.start, Some((_, Start::Press)));
@@ -72,6 +72,10 @@ impl Play {
             x2 = r.left() - 8.0;
         } else if waits && !locked {
             for (update, label, kind, able) in [(true, tr("Update"), Pill::Go, whole.is_ok()), (false, tr("Undo"), Pill::Quiet, true)] {
+                // What cannot be kept yet says why in its place.
+                if !able {
+                    continue;
+                }
                 let w = pill_width(ui, label, false, h);
                 let r = Rect::from_min_size(pos2(x2 - w, second - 11.0 * h), vec2(w, 22.0 * h));
                 if pill(ui, id.with(("draft", update)), r, label, None, kind, able, h) {
@@ -123,7 +127,7 @@ impl Play {
             _ if ask => (tr("Waits for your yes").to_string(), theme::accent()),
             (Some(row), _) if locked => (of_row(row), theme::WARN),
             _ if run.is_some() => (run.map(|r| runs(&ctx, r, now_s)).unwrap_or_default(), theme::accent()),
-            (Some(_), Err(why)) if waits => (tr!("Still runs as it was. {why}", why = why), theme::WARN),
+            (Some(_), Err(why)) if waits => (why.to_string(), theme::WARN),
             (Some(_), Ok(())) if waits => (tr("Still runs as it was").to_string(), theme::fg_2()),
             (_, Err(why)) => (why.to_string(), theme::WARN),
             (Some(row), _) if as_kept => (of_row(row), if failed(&row.flow) { theme::DANGER } else { theme::fg_3() }),
@@ -131,8 +135,12 @@ impl Play {
         };
         let says_txt = Txt::new(&says, letters(12.0, h)).color(ink);
         widgets::text_truncated(&p, pos2(left, second), Align2::LEFT_CENTER, &says_txt, x2 - left);
-        if widgets::text_size(ui, &says_txt).x > x2 - left {
-            ui.interact(Rect::from_min_max(pos2(left, second - 9.0 * h), pos2(x2, second + 9.0 * h)), id.with("says"), Sense::hover()).on_hover_text(&says);
+        let full = match whole {
+            Err(why) if waits && row.is_some() && !locked && run.is_none() && !ask => tr!("Still runs as it was. {why}", why = why),
+            _ => says.clone(),
+        };
+        if full != says || widgets::text_size(ui, &says_txt).x > x2 - left {
+            ui.interact(Rect::from_min_max(pos2(left, second - 9.0 * h), pos2(x2, second + 9.0 * h)), id.with("says"), Sense::hover()).on_hover_text(&full);
         }
     }
 
@@ -185,7 +193,8 @@ impl Play {
             [one] => Some(one),
             _ => None,
         };
-        let able = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).filter(|s| self.flow_of(s).is_ok()).map(|s| s.key);
+        let chosen = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).map(|s| self.flow_of(s).map(|_| s.key));
+        let able = chosen.and_then(Result::ok);
         let try_b = Button::new(tr("Try it now")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).enabled(able.is_some()).id_salt("play-try");
         let try_w = try_b.desired_width(ui);
         let w = 8.0 + 72.0 + 13.0 + 156.0 + 13.0 + try_w + 8.0;
@@ -236,6 +245,10 @@ impl Play {
         rule(x);
         let at = Rect::from_min_size(pos2(r.right() - 8.0 - try_w, r.center().y - 16.0), vec2(try_w, 32.0));
         let resp = try_b.show_at(ui, at);
+        if able.is_none() {
+            let why = chosen.and_then(Result::err).unwrap_or_else(|| tr("Choose a flow to try it"));
+            ui.interact(at, Id::unique("play-try-not"), Sense::hover()).on_hover_text(why);
+        }
         if let (true, Some(key)) = (widgets::activated_fresh(&resp), able) {
             self.try_it(cx, key);
         }

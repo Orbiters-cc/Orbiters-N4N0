@@ -991,5 +991,6 @@
   "You stopped it": "あなたが止めました",
   "Stopped: Orbiters - N4N0 closed while it repeated": "停止：繰り返しの途中でOrbiters - N4N0が閉じました",
   "Looking for that world…": "そのワールドを探しています…",
-  "No world was found at that link": "そのリンクのワールドは見つかりませんでした"
+  "No world was found at that link": "そのリンクのワールドは見つかりませんでした",
+  "Choose a flow to try it": "試すフローを選んでください"
 }

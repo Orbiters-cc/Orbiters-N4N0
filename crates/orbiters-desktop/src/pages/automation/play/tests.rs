@@ -117,6 +117,18 @@ fn a_block_is_dragged_in_and_out_and_a_running_flow_waits_for_update() {
     assert_eq!(steps(&w, 0).len(), 2);
 }
 
+/// Ctrl+F goes to the search with nothing chosen; what is typed there finds a block of the other side too, and Enter lays it down.
+#[test]
+fn a_block_is_found_by_its_name() {
+    let mut w = window(|_| vec![]);
+    press(&mut w, Code::F, CTRL);
+    w.frame(vec![Event::Text("play a sound".into())]);
+    w.settle();
+    press(&mut w, Code::Enter, Modifiers::NONE);
+    assert!(w.state.play.doc.stacks.len() == 1 && w.state.play.doc.stacks[0].blocks[0].step == sound(), "{:?}", w.state.play.doc.stacks);
+    assert!(w.state.play.search.is_empty());
+}
+
 /// Escape while something is held: everything is where it was, and there is nothing to undo.
 #[test]
 fn escape_puts_back_what_is_held() {

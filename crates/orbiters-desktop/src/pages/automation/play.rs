@@ -273,7 +273,7 @@ impl Play {
     }
 
     /// Follows what the service keeps, and is told: flows made, changed and removed elsewhere, and the answers to what was sent.
-    fn follow(&mut self, ui: &Ui, cx: &Cx, list: &[Row], room: f32) {
+    fn follow(&mut self, ui: &Ui, cx: &Cx, list: &[Row], sight: Vec2) {
         let st = &cx.snap.automations;
         let now = anim::time(ui.ctx());
         self.sent.retain(|_, s| now - s.at < ANSWERS);
@@ -291,6 +291,7 @@ impl Play {
                 self.stamp += 1;
             }
         }
+        let mut placeless = Vec::new();
         for row in list {
             let own = own(row.kept);
             if self.leaving.contains_key(&own) {
@@ -323,12 +324,16 @@ impl Play {
                             }
                         }
                         None => {
-                            let at = self.places.get(&own).copied().unwrap_or_else(|| {
+                            let place = self.places.get(&own).copied();
+                            let at = place.unwrap_or_else(|| {
                                 let others = self.others(ui, None);
-                                let p = layout::free(&others, ((room / 0.8 / (W + 44.0)) as usize).clamp(2, 4));
+                                let p = layout::free(&others, ((sight.x / 0.8 / (W + 44.0)) as usize).clamp(2, 4));
                                 [p.x, p.y]
                             });
                             let key = self.doc.add(Some(own), at, drawn);
+                            if place.is_none() {
+                                placeless.push(key);
+                            }
                             self.owns.insert(key, own);
                         }
                     }
@@ -336,6 +341,16 @@ impl Play {
                 }
             }
             self.based.insert(own, row.flow.clone());
+        }
+        // The first time: all of them together, as large as they fit.
+        if placeless.len() > 1 && placeless.len() == self.doc.stacks.len() {
+            let sizes: Vec<Vec2> = placeless.iter().map(|k| self.laid(ui, *k, None).size).collect();
+            for (key, at) in placeless.iter().zip(layout::arrange(&sizes, sight)) {
+                if let Some(s) = self.doc.stack_mut(*key) {
+                    s.at = [at.x, at.y];
+                }
+            }
+            self.stamp += 1;
         }
         // Gone elsewhere; one that is being replaced by what was sent stays until that comes.
         let there: Vec<Own> = list.iter().map(|r| own(r.kept)).collect();
@@ -723,14 +738,14 @@ impl Play {
     }
 
     /// The view that shows everything (or `only`) in `area`.
-    fn fitting(&mut self, ui: &Ui, area: Rect) -> Option<View> {
+    fn fitting(&mut self, ui: &Ui, area: Rect, least: f32) -> Option<View> {
         let mut all: Option<Rect> = None;
         for (at, size) in self.others(ui, None) {
             let r = Rect::from_min_max(at - vec2(0.0, layout::TOP), at + size);
             all = Some(all.map_or(r, |a| a.union(r)));
         }
         let all = all?;
-        let zoom = (area.width() / all.width()).min(area.height() / all.height()).clamp(ZOOMS[0], 1.0);
+        let zoom = (area.width() / all.width()).min(area.height() / all.height()).clamp(least, 1.0);
         // (The view is reckoned from the surface's corner, whatever lies over its edges.)
         Some(View { at: all.min.to_vec2() - (area.min - self.origin) / zoom, zoom })
     }

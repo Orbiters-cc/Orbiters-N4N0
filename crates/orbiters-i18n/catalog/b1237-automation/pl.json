@@ -1010,5 +1010,6 @@
   "few\u0004Up to {count} times: {question}": "Do {count} razy: {question}",
   "few\u0004Running, round {count}": "Działa, runda {count}",
   "Looking for that world…": "Szukam tego świata…",
-  "No world was found at that link": "Pod tym linkiem nie ma świata"
+  "No world was found at that link": "Pod tym linkiem nie ma świata",
+  "Choose a flow to try it": "Wybierz przepływ, żeby go wypróbować"
 }

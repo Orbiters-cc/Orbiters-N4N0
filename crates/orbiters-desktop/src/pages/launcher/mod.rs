@@ -108,6 +108,8 @@ struct Modal {
     from: Rect,
     opened: f64,
     closing: Option<f64>,
+    /// What the window is made of in this frame.
+    pane: orbiters_ui::glass::Pane,
     /// Selected presence heatmap period (defaults to 3 months weighted).
     heatmap_period: orbiters_core::presence_history::Period,
     /// Last `(person_id, period)` requested from the service for this modal.
@@ -538,6 +540,7 @@ impl State {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            pane: orbiters_ui::glass::Pane::Solid,
             shared: None,
             sample_shared: None,
         });
@@ -1465,6 +1468,7 @@ mod tests {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            pane: orbiters_ui::glass::Pane::Solid,
             shared: None,
             sample_shared: None,
         });

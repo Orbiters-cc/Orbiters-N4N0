@@ -196,7 +196,7 @@ impl Handles {
     pub fn shed_all_ui_targets(&self) -> usize {
         let mut renderer = self.textures.write();
         let res = &mut renderer.callback_resources;
-        orbiters_ui::blur::shed_all(res) + orbiters_ui::background::shed_all(res)
+        orbiters_ui::blur::shed_all(res) + orbiters_ui::backdrop::shed_all(res) + orbiters_ui::background::shed_all(res)
     }
 
     /// Releases offscreen blur and background render targets not painted on `current_pass` (page or sub-tab switch).
@@ -392,6 +392,8 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..base };
         wgpu::DeviceDescriptor {
             label: Some("orbiters window"), // i18n: not shown
+            // Its clock, where it has one: panels are glass only where the GPU keeps up (`orbiters_ui::glass::SLOW`).
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: within(limits(base), &gpu),
             memory_hints: WINDOW_MEMORY,
             ..Default::default()

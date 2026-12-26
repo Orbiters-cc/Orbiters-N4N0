@@ -293,7 +293,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
 
     // Their icon over the picture's corner, in their frame.
     let icon = Rect::from_min_size(pos2(r.left() + PAD, band.bottom() + ICON_DROP - ICON), Vec2::splat(ICON));
-    p.circle_filled(icon.center(), ICON * 0.5 + 4.0, theme::surface_strong());
+    state.modal.as_ref().map_or(orbiters_ui::glass::Pane::Solid, |m| m.pane.clone()).disc(&p, icon.center(), ICON * 0.5 + 4.0);
     let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
     widgets::avatar(&p, icon, face.as_ref(), &friend.name);
     let ring = icon.expand(ICON * FRAME);

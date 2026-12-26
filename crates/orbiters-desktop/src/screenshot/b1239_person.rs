@@ -215,6 +215,13 @@ pub(crate) fn act(ctx: &egui::Context, app: &mut App, scene: &str, snapshot: &cr
     }
 }
 
+/// Opens a friend's window as the scenes do at their 30th frame, now: the bench's.
+pub(crate) fn open(ctx: &egui::Context, app: &mut App) {
+    let state = app.home_mut().launcher_mut();
+    state.open_profile(ctx, NOVA, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+    state.stand_in_heatmap(orbiters_core::presence_history::sample_heatmap(NOVA, orbiters_core::presence_history::Period::Days90, 1_795_000_000));
+}
+
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &crate::state::Snapshot, f: u32) {
     if let Some((_, from)) = GROUP_SCENES.iter().find(|(scene, _)| *scene == name) {
         super::groups::stage(ctx, app, from, snapshot, f);

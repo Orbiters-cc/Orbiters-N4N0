@@ -134,3 +134,20 @@ Measure with `orbiters-desktop --gpu-bench backgrounds [--gpu integrated|graphic
 lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` on any scene
 (`orbiters:nunito:pattern-waves:accent`); the custom background's scenes are `appearance-custom-*` and
 `appearance-home-custom-*`. Frames at rest: `--idle-frames [--focused] --appearance <look>` or `--video`.
+
+## Glass panels
+
+`orbiters_ui::glass::panel` (batch 1244): a window that opens over a page as a body of glass. The profile's window is the first
+(`pages/launcher/modal.rs`); another takes it with one call and, for what lies in it, the `Pane` it gives back:
+
+- `Pane::tokens`: the text colours that pass (4.5:1) on the brightest the glass can be; draw the window's words inside
+  `theme::in_tokens(&pane.tokens(), ...)`. The faintest step (`fg_4`) carries no words.
+- `Pane::fade` where what scrolls runs out, `Pane::disc` around a round picture: the glass itself again, never a grey.
+- Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`). `brightest` is the grey nothing in the body passes.
+
+What is behind it: every layer under the panel's own, and the moving background's own picture under them. GPU content of its own
+(a 3D view) is not in it: the page under it is. Nothing is drawn again while nothing changes, and all is given back in the first
+frame without the panel. It is the plain surface without a GPU, in Optimized, and where the copy and its blurs take the GPU
+longer than `glass::SLOW` (by its own clock; decided at each opening).
+
+`--screenshot ... --glass solid|clear|panel|frosted` draws it another way; `--gpu-bench frametime --glass solid/panel` measures it.

@@ -19,12 +19,14 @@ pub mod first_window;
 pub mod fonts;
 pub mod format;
 pub mod front;
+pub mod glass;
 pub mod glow;
 pub mod icons;
 pub mod layout;
 pub mod logo;
 pub mod look;
 pub mod markdown;
+mod meter;
 pub mod morph;
 pub mod n4n0_face;
 pub mod n4n0_logo;
@@ -95,6 +97,7 @@ pub fn install(ctx: &egui::Context) {
     fonts::install(ctx);
     theme::apply(ctx);
     scrollbars::install(ctx);
+    glass::install(ctx);
 }
 
 /// What a renderer draws into, for paint callbacks that build their own pipelines (kept in its callback resources).
@@ -117,6 +120,7 @@ pub fn install_wgpu(device: &egui_wgpu::wgpu::Device, format: egui_wgpu::wgpu::T
     glow::install(device, format, msaa_samples, resources);
     blur::install(device, format, msaa_samples, resources);
     backdrop::install(device, format, msaa_samples, resources);
+    glass::install_wgpu(device, format, msaa_samples, resources);
     background::install(device, format, msaa_samples, resources);
 }
 

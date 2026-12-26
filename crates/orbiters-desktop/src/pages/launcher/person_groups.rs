@@ -180,7 +180,7 @@ pub(super) fn dialogs(ctx: &egui::Context, cx: &mut Cx, state: &mut State, clock
         let response = Dialog::new(id, ask.from, &title).glyph(icons::SIGN_OUT).width(460.0).footer(true).show(ctx, |ui, part| match part {
             Part::Body => {
                 para(ui, tr("You lose your roles in it, and coming back may take an invite or a request."), 13.0, theme::fg_2());
-                para(ui, tr("Enter leaves it, Escape keeps it."), 12.0, theme::fg_4());
+                para(ui, tr("Enter leaves it, Escape keeps it."), 12.0, theme::fg_3());
             }
             Part::Footer => {
                 if widgets::activated_fresh(&Button::new(tr("Leave")).icon(icons::SIGN_OUT).variant(Variant::Danger).id_salt("person-leave-group-go").show(ui)) && open {
@@ -241,7 +241,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
         let p = ui.painter().clone();
         let caption = widgets::text(&p, pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Groups"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
         if !list.is_empty() {
-            widgets::text(&p, pos2(caption.right() + 8.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(list.len().to_string(), 13.0).color(theme::fg_4()));
+            widgets::text(&p, pos2(caption.right() + 8.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(list.len().to_string(), 13.0).color(theme::fg_3()));
         }
         let area = Rect::from_min_max(pos2(r.left(), r.top() + CAPTION_H), r.max);
         match groups {

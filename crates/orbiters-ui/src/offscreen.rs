@@ -111,6 +111,7 @@ impl Offscreen {
         let mut renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions { msaa_samples: 1, dithering: true, ..Default::default() });
         crate::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
         crate::background::at_once(&mut renderer.callback_resources);
+        crate::glass::at_once(&mut renderer.callback_resources);
         Ok(Self { adapter, device, queue, renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)), format })
     }
 

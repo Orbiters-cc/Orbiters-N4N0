@@ -24,6 +24,7 @@
 //! ([`crate::perf::own`]) and the GPU allocations of the window's device are printed at every step. With `--budget-mb`,
 //! the run fails when the commit after the last rest on Home is over it: memory a page took that did not come back.
 
+mod glass;
 mod person;
 
 use orbiters_core::locks::*;
@@ -660,9 +661,63 @@ struct Drawing {
     target_view: eframe::wgpu::TextureView,
     desc: eframe::egui_wgpu::ScreenDescriptor,
     info: eframe::wgpu::AdapterInfo,
+    /// The GPU's own clock, where it has one: before anything, before the window's pass, after it ([`Drawing::timed`]).
+    marks: Option<(eframe::wgpu::QuerySet, eframe::wgpu::Buffer, eframe::wgpu::Buffer)>,
 }
 
 impl Drawing {
+    /// What the device holds in allocations of its own, in MB.
+    fn allocated(&self) -> f64 {
+        self.device.generate_allocator_report().map_or(0.0, |r| r.total_allocated_bytes as f64 / 1e6)
+    }
+
+    /// As [`Drawing::present`], into the first `size` pixels of the target, and timed by the GPU: this thread's part (shapes made,
+    /// commands written; not the waiting), the GPU's before the window's pass and in it, in ms.
+    fn timed(&self, ctx: &egui::Context, mut full: egui::FullOutput, size: [u32; 2], scale: f32) -> anyhow::Result<(f64, f64, f64)> {
+        use eframe::wgpu;
+        let (marks, resolved, read) = self.marks.as_ref().context("this GPU has no clock")?;
+        let desc = eframe::egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: scale };
+        let at = Instant::now();
+        let jobs = ctx.tessellate(full.shapes, full.pixels_per_point);
+        let mut r = self.renderer.write();
+        for (id, deltas) in full.textures_delta.set.drain() {
+            for delta in deltas {
+                r.update_texture(&self.device, &self.queue, id, &delta);
+            }
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.write_timestamp(marks, 0);
+        let mut commands = r.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);
+        encoder.write_timestamp(marks, 1);
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            r.render(&mut pass.forget_lifetime(), &jobs, &desc);
+        }
+        encoder.write_timestamp(marks, 2);
+        encoder.resolve_query_set(marks, 0..3, resolved, 0);
+        encoder.copy_buffer_to_buffer(resolved, 0, read, 0, 24);
+        commands.push(encoder.finish());
+        self.queue.submit(commands);
+        let cpu = at.elapsed().as_secs_f64() * 1e3;
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).context("GPU frametime poll")?;
+        let t: [u64; 3] = bytemuck::pod_read_unaligned(&read.slice(..).get_mapped_range()?[..]);
+        read.unmap();
+        for id in full.textures_delta.free.drain() {
+            r.free_texture(&id);
+        }
+        let ms = |a: u64, b: u64| b.saturating_sub(a) as f64 * f64::from(self.queue.get_timestamp_period()) / 1e6;
+        Ok((cpu, ms(t[0], t[1]), ms(t[1], t[2])))
+    }
+
     fn handles(&self) -> crate::gpu::Handles {
         crate::gpu::Handles {
             device: self.device.clone(),
@@ -737,6 +792,7 @@ impl Drawing {
     fn shed(&self) {
         let mut r = self.renderer.write();
         orbiters_ui::blur::shed_all(&mut r.callback_resources);
+        orbiters_ui::backdrop::shed_all(&mut r.callback_resources);
         orbiters_ui::background::shed_all(&mut r.callback_resources);
     }
 }
@@ -758,6 +814,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut optimized = false;
     // A person's window with what they wear, at rest and moving ([`person`]).
     let mut person = false;
+    // The same window's glass beside the plain one ([`glass`]).
+    let mut of_glass = None::<String>;
+    let (mut scale, mut rounds) = (1.0f32, 5usize);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -777,6 +836,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--optimized" => optimized = true,
             "--groups" => groups = true,
             "--person" => person = true,
+            "--glass" => of_glass = Some(it.next().context("--glass <looks>")?.clone()),
+            "--scale" => scale = it.next().context("--scale <n>")?.parse()?,
+            "--rounds" => rounds = it.next().context("--rounds <n>")?.parse()?,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -810,8 +872,11 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         max_storage_buffer_binding_size: gpu_limits.max_storage_buffer_binding_size,
         ..base_limits
     });
+    let clock = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    let clock = if adapter.features().contains(clock) { clock } else { wgpu::Features::empty() };
     let (device, queue) = orbiters_ui::offscreen::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("orbiters frametime bench"), // i18n: not shown
+        required_features: clock,
         required_limits: limits,
         memory_hints: crate::gpu::WINDOW_MEMORY,
         ..Default::default()
@@ -824,6 +889,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     );
     orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
     orbiters_ui::background::at_once(&mut renderer.callback_resources);
+    orbiters_ui::glass::at_once(&mut renderer.callback_resources);
     let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
 
     let (w, h) = (size[0].round() as u32, size[1].round() as u32);
@@ -841,7 +907,18 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
 
     println!("adapter {} ({:?}, {:?}) {}x{}", info.name, info.device_type, info.backend, w, h);
     let desc = eframe::egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
-    let drawing = Drawing { device, queue, renderer, target_view, desc, info };
+    let marks = (!clock.is_empty()).then(|| {
+        let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 24, usage, mapped_at_creation: false });
+        (
+            device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 3 }),
+            buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+        )
+    });
+    let drawing = Drawing { device, queue, renderer, target_view, desc, info, marks };
+    if let Some(looks) = of_glass {
+        return glass::run(&drawing, &glass::Options { looks, size, scale, rounds, frames });
+    }
     if person {
         return person::run(&drawing, size);
     }

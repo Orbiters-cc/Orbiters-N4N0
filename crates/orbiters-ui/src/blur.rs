@@ -350,7 +350,7 @@ fn push_tex_id(tex_ids: &mut Vec<TextureId>, tid: TextureId) {
 /// Fast pre-tessellation shape fingerprint: hashes all geometry/visual fields of common egui shapes
 /// without cloning or tessellating them. Returns `false` if an exotic shape (e.g. closure-colored UV
 /// stroke or bezier) requires falling back to tessellated mesh fingerprinting.
-fn hash_shape(h: &mut Fingerprint, shape: &Shape, tex_ids: &mut Vec<TextureId>) -> bool {
+pub(crate) fn hash_shape(h: &mut Fingerprint, shape: &Shape, tex_ids: &mut Vec<TextureId>) -> bool {
     match shape {
         Shape::Noop | Shape::Callback(_) => {
             0u8.hash(h);

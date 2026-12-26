@@ -287,6 +287,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));
                 orbiters_ui::text_audit::turn_on();
             }
+            "--glass" => orbiters_ui::glass::study(it.next().and_then(|w| orbiters_ui::glass::Study::parse(w)).context("--glass <solid|clear|panel|frosted>[,...]")?),
             other => anyhow::bail!("unknown option {other}"),
         }
     }

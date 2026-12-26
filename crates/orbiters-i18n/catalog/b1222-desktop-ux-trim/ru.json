@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "Обновляет все готовые пакеты этого проекта",
+  "Updating {name}…": "Обновляем {name}…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "Сохраняет новое обрезанное видео, оригинал остаётся. Потоки копируются напрямую: быстро и без потерь.",
+  "New message": "Новое сообщение",
+  "Sent a picture": "Тебе прислали фото",
+  "Booped you": "Тебе буп",
+  "Sent you an invite": "Тебе приглашение",
+  "Requested an invite": "Запрос приглашения",
+  "Requested an invite: {message}": "Запрос приглашения: {message}",
+  "Invited you to {world}": "Приглашение в {world}",
+  "Friend alert": "Оповещение о друге",
+  "Invite request sent": "Запрос приглашения отправлен",
+  "Sent to {name}": "Отправлено: {name}",
+  "Wants to play with you": "Хочет играть с тобой",
+  "Wants to play · {place}": "Хочет играть · {place}"
+}

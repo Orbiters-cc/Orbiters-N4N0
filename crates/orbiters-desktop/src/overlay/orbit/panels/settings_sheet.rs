@@ -37,6 +37,9 @@ const ROW_GAP_LEAST: f32 = 10.0;
 /// The colour row's bar of every colour, under its swatches.
 const BAR_GAP: f32 = 10.0;
 const BAR_H: f32 = 40.0;
+/// The way to the closing effects, in a card's head: a laser's size.
+const EFFECTS_W: f32 = 224.0;
+const EFFECTS_H: f32 = 40.0;
 /// The page's height.
 const PAGE_H: f32 = 576.0;
 const PAGE_TOP_LEAST: f32 = 16.0;
@@ -300,6 +303,9 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
             }
         }
     }
+    if effects_offered(facts) {
+        out.push(Item { action: Action::Closing, rect: effects_button(facts), look: Look::ClosingOpen });
+    }
     for (at, before, after, name) in steppers {
         let step = CONTROL_H;
         out.push(Item { action: Action::Set(before), rect: Rect::from_min_size(at.min, vec2(step, step)), look: Look::Step(false) });
@@ -323,6 +329,18 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
         out.push(Item { action: Action::Set(Pick::Hue), rect: Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP), vec2(at.width(), BAR_H)), look: Look::HueBar });
     }
     out
+}
+
+/// Menus close with an effect in a headset, where this system draws them ([`crate::closing_look`]).
+fn effects_offered(facts: &Facts) -> bool {
+    crate::closing_look::DRAWN_HERE && !facts.mac && !facts.desktop
+}
+
+/// The way to the closing effects' page: at the end of Appearance's head, as the page has no room for a row more.
+fn effects_button(facts: &Facts) -> Rect {
+    let card = laid(facts).into_iter().find(|p| p.card.icon == icons::PALETTE).map(|p| p.rect).expect("Appearance is always there");
+    let head = card.top() + CARD_TOP + CARD_HEAD / 2.0;
+    Rect::from_min_max(pos2(card.right() - 10.0 - EFFECTS_W, head - EFFECTS_H / 2.0), pos2(card.right() - 10.0, head + EFFECTS_H / 2.0))
 }
 
 /// A row's name and, after it where it helps, a short line on it.
@@ -357,7 +375,8 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
         widgets::icon(p, tile.center(), placed.card.icon, 18.0, look::accent());
         let font = look::font(20.0, weight::BOLD);
         let x = tile.right() + 12.0;
-        let title = fit(p, placed.card.title, &font, head.right() - x);
+        let room = if placed.card.icon == icons::PALETTE && effects_offered(facts) { effects_button(facts).left() - 8.0 } else { head.right() };
+        let title = fit(p, placed.card.title, &font, room - x);
         let wide = p.layout_no_wrap(title.clone(), font.clone(), look::label()).size().x;
         p.text(pos2(x, head.center().y), Align2::LEFT_CENTER, title, font, look::label());
         if let Some(about) = placed.card.about {
@@ -472,6 +491,9 @@ pub(super) fn settings_caption(action: Action) -> Option<(String, String)> {
     let (a, b) = match action {
         Action::Settings => (tr("Settings"), tr("These menus' layout, colours, motion, sound and language.")),
         Action::Set(Pick::Hue) => (tr("Any colour"), tr("Press on the bar, or drag along it.")),
+        Action::Closing => (tr(crate::closing_look::TITLE), tr(crate::closing_look::WHY)),
+        Action::Set(Pick::Closing(effect)) => (crate::closing_look::name(effect), crate::closing_look::says(effect)),
+        Action::Set(Pick::FireSwatch(_)) => (tr(crate::closing_look::COLOUR), crate::closing_look::says(orbiters_core::settings::ClosingEffect::Fire)),
         Action::Set(Pick::Rendering(_)) => (tr("Rendering"), tr("Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.")),
         Action::Set(Pick::Sound(_)) => (tr("Sound in VR"), tr("The output Windows uses when SteamVR starts.")),
         Action::Set(Pick::Language(_)) => (tr("Language"), tr("Saved to your Orbiters account, and used on the website too.")),
@@ -523,7 +545,7 @@ mod tests {
         for language in Language::TRANSLATED {
             in_language(language, || {
                 for label in labels(&facts) {
-                    assert!(!english.contains(&label) || ["Retro", "Monochrome", "Normal"].contains(&label.as_str()), "{label} in {language:?}");
+                    assert!(!english.contains(&label) || ["Retro", "Monochrome", "Normal", "Modern"].contains(&label.as_str()), "{label} in {language:?}");
                 }
                 for word in words(&facts) {
                     assert!(!english_words.contains(&word) || ["Layout", "Retro"].contains(&word.as_str()), "{word} in {language:?}");

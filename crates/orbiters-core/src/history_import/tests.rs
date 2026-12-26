@@ -603,3 +603,57 @@ fn the_history_s_reads_by_recorder_use_their_indexes_in_the_same_order() {
     let ids: Vec<(i64, &str)> = order.iter().map(|(at, id)| (*at, id.as_str())).collect();
     assert_eq!(ids, [(70, "avtr_m"), (50, "avtr_a"), (50, "avtr_q"), (50, "avtr_z"), (10, "avtr_b")]);
 }
+
+/// VRCX-0-Nanashi's database, its times whole seconds as numbers, gives the history what VRCX-0's gives with the same rows: the account's own and
+/// nobody's, not another account's of the same file; and is offered with the same counts.
+#[test]
+fn nanashis_database_comes_in_as_vrcx_0s() {
+    use crate::other_tools::layout;
+    let fx = Fixture::new("nanashi");
+    let u = vrchat_accounts::vrcx_table_prefix(ME);
+    let t = 1_780_000_000;
+    let mut held = Vec::new();
+    for (src, sql, numbers) in [(Source::Vrcx0, layout::VRCX0, false), (Source::Vrcx0Nanashi, layout::NANASHI, true)] {
+        let path = fx.dir.join(format!("{}.sqlite3", src.key()));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(&sql.replace("{u}", &u)).unwrap();
+        let at = |s: i64| if numbers { rusqlite::types::Value::Integer(s) } else { rusqlite::types::Value::Text(iso(s)) };
+        db.execute("INSERT INTO owners (user_id) VALUES (?1), (?2)", [ME, MOTH]).unwrap();
+        for (s, kind, ms) in [(t, "Online", 0), (t + 7_200, "Offline", 7_200_000)] {
+            db.execute(&format!("INSERT INTO {u}_feed_online_offline (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES (?1, ?2, 'Kira', ?3, '', '', ?4, '')"), params![at(s), KIRA, kind, ms]).unwrap();
+        }
+        db.execute(&format!("INSERT INTO {u}_feed_gps (created_at, user_id, display_name, location, world_name, previous_location, time, group_name) VALUES (?1, ?2, 'Kira', ?3, 'Moon Garden', '', 0, '')"), params![at(t + 60), KIRA, format!("{W2}:1")]).unwrap();
+        // Mine, nobody's, another account's.
+        for (n, owner) in [1, 0, 2].into_iter().enumerate() {
+            let from = t + n as i64 * 10_000;
+            let place = format!("{W1}:{n}");
+            db.execute("INSERT INTO gamelog_location (created_at, location, world_id, world_name, time, group_name, owner_id) VALUES (?1, ?2, ?3, 'Rooftop', 3600000, '', ?4)", params![at(from), place, W1, owner]).unwrap();
+            for (s, kind, ms) in [(from + 60, "OnPlayerJoined", 0), (from + 660, "OnPlayerLeft", 600_000)] {
+                db.execute("INSERT INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time, owner_id) VALUES (?1, ?2, 'Kira', ?3, ?4, ?5, ?6)", params![at(s), kind, place, KIRA, ms, owner]).unwrap();
+            }
+            db.execute("INSERT INTO gamelog_video_play (created_at, video_url, video_name, video_id, location, display_name, user_id, owner_id) VALUES (?1, ?2, '', '', ?3, '', '', ?4)", params![at(from + 90), format!("https://example.com/{n}"), place, owner]).unwrap();
+        }
+        drop(db);
+        let mut conn = hs::open(&fx.dir.join(format!("history-{}.sqlite3", src.key()))).unwrap();
+        let p = preview(src, &path, ME).unwrap();
+        run(&mut conn, src, &path);
+        let dump = |conn: &Connection| -> Vec<String> {
+            ["stays", "met", "watched", "places", "sessions", "members", "unknown"]
+                .iter()
+                .flat_map(|table| {
+                    let columns: Vec<String> = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name <> 'source'")).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                    let list = columns.iter().map(|c| format!("quote({c})")).collect::<Vec<_>>().join(" || ',' || ");
+                    let mut rows: Vec<String> = conn.prepare(&format!("SELECT {list} FROM {table}")).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| format!("{table}: {}", r.unwrap())).collect();
+                    rows.sort();
+                    rows
+                })
+                .collect()
+        };
+        let first = dump(&conn);
+        assert_eq!(conn.query_row("SELECT count(*) FROM stays WHERE source = ?1", [src as i64], |r| r.get::<_, i64>(0)).unwrap(), 2, "{}: mine and nobody's", src.key());
+        run(&mut conn, src, &path);
+        assert_eq!(dump(&conn), first, "{}: once", src.key());
+        held.push(((p.people, p.visits, p.rows, p.first_at, p.last_at), first));
+    }
+    assert_eq!(held[0], held[1]);
+}

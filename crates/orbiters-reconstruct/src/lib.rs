@@ -20,6 +20,8 @@ pub mod governor;
 pub mod gpu;
 pub mod ground;
 pub mod init;
+pub mod lights;
+pub mod lights_gpu;
 pub mod metrics;
 pub mod ply;
 pub mod photodepth;

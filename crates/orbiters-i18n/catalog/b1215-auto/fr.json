@@ -1,6 +1,6 @@
 {
   "Set by you": "Créée par toi",
-  "Set by the assistant": "Créée par l’assistant",
+  "Set by the assistant": "Par l’assistant",
   "Accept invite requests from {names}": "Accepter les demandes d’invitation de {names}",
   "Invites them into your instance": "Les invite dans ton instance",
   "Choose who it answers": "Choisis à qui elle répond",
@@ -40,7 +40,7 @@
   "Your automations could not be saved on this computer.": "Tes automatisations n’ont pas pu être enregistrées sur cet ordinateur.",
   "Told {count} time": "Prévenu {count} fois",
   "Told {count} times": "Prévenu {count} fois",
-  "{count} on, also with this window closed": "{count} active(s), même fenêtre fermée",
+  "{count} on, also with this window closed": "{count} en marche, même fenêtre fermée",
   "{count} alert will be kept": "{count} alerte sera gardée",
   "{count} alerts will be kept": "{count} alertes seront gardées",
   "Until {time}": "Jusqu’à {time}",
@@ -101,5 +101,6 @@
   "Boop…": "Boop…",
   "Read your automations": "Lire tes automatisations",
   "Stop automation {n}": "Arrêter l’automatisation {n}",
-  "For {n} minutes": "Pendant {n} minutes"
+  "For {n} minutes": "Pendant {n} minutes",
+  "Your status text did not say it": "Ton texte de statut ne le disait pas"
 }

@@ -22,8 +22,8 @@ pub const REPORT_FILE: &str = "report.json";
 /// held one of its files): its parts may come from two runs until the marker goes. Nothing is shared from it meanwhile
 /// (night2, the verifier); the next reconstruction replaces the folder.
 pub const REPLACING_FILE: &str = "replacing";
-/// A render of the first held-out keyframe (QOI, RGB). With splat edits ([`EDIT_FILE`]) it is drawn again without the
-/// splats they remove, so that every picture of the capture (its card, its uploads, a drag out of the app) matches its
+/// A render of the first keyframe ([`Report::preview_keyframe`]; QOI, RGB). With splat edits ([`EDIT_FILE`]) it is drawn again without the
+/// splats they remove, and with lamps in their light, so that every picture of the capture (its card, its uploads, a drag out of the app) matches its
 /// shared files; the worker's own render waits aside ([`trained_preview_file`]) until the edits are undone.
 pub const PREVIEW_FILE: &str = "preview.qoi";
 
@@ -38,6 +38,12 @@ pub fn trained_preview_file(ply_hash: u64) -> String {
 pub fn is_trained_preview_file(name: &str) -> bool {
     name.strip_prefix("preview.trained-").and_then(|r| r.strip_suffix(".qoi")).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
+/// Which lamps [`PREVIEW_FILE`] was drawn again with (orbiters_reconstruct::lights::Lights::tag): there only while it shows some, so that
+/// a picture that shows others than the capture has is drawn again.
+pub const PREVIEW_LIGHTS_FILE: &str = "preview.lights";
+/// The capture's card in its lamps (QOI, RGB): the frame of the session's own picture drawn from the splats, there only while the capture
+/// has lamps ([`crate::bundle::read_thumbnail`] gives it instead of the recorded one, which stays as it is).
+pub const CARD_FILE: &str = "card.qoi";
 /// The splats hidden or deleted in the 3D view (orbiters_reconstruct::edit): beside [`PLY_FILE`], which is never
 /// rewritten, and applied wherever the splats leave the app (the VRChat trees, the web preview, the pictures). A new
 /// reconstruction replaces the folder and its edits with it: they name splats of the PLY they were made on.
@@ -45,6 +51,9 @@ pub const EDIT_FILE: &str = "splat-edits.bin";
 /// Where a paused run stands (orbiters_reconstruct::checkpoint): one file beside the result, in the session folder,
 /// deleted when the run ends or is stopped. What is written to replace it goes beside it, under this name and more.
 pub const CHECKPOINT_FILE: &str = "reconstruction.checkpoint";
+/// In the result folder: more training was tried for this result while nobody used the computer, and was not better
+/// ([`Improved`]): not tried again until another result replaces it.
+pub const TRIED_FILE: &str = "more-training.json";
 /// Renders of every held-out keyframe, named after the keyframe (`000004.qoi`).
 pub const HELD_OUT_DIR: &str = "held-out";
 
@@ -100,6 +109,9 @@ pub struct Report {
     /// Mean PSNR (dB) over a sample of the training keyframes.
     pub psnr_train: f32,
     pub held_out_keyframes: Vec<i32>,
+    /// The keyframe [`PREVIEW_FILE`] is a render of. `None` in an older result: the first one, or before 2026-11-06 the first held out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_keyframe: Option<i32>,
     pub width: u32,
     pub height: u32,
     pub adapter: String,
@@ -132,6 +144,59 @@ pub struct Report {
     /// Graphics memory when the run sized itself (RECONSTRUCT-17); `None` where it was not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemorySeen>,
+    /// Made on another of the person's computers: its name then, and its id. `None`: here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_on: Option<String>,
+    /// It replaced a result with fewer steps because it measured better (`--improve`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improved: Option<Improved>,
+}
+
+/// More training measured against the result it was to replace: the mean PSNR (dB) and SSIM of both on the same keyframes,
+/// which neither run trained on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Improved {
+    pub before: f32,
+    pub after: f32,
+    pub ssim_before: f32,
+    pub ssim_after: f32,
+    /// The view that lost most: the share of its places whose fine detail fell to less than half.
+    pub softer: f32,
+}
+
+impl Improved {
+    /// Two runs of the same steps differ by about this much, dB: less is no gain.
+    pub const LEAST: f32 = 0.1;
+    /// Good runs lose 0 to 0.03 of a view's places to one another, the one with a blurred floor 0.25.
+    pub const SOFTER: f32 = 0.05;
+
+    /// By all three: a dark floor whose planks went soft costs PSNR next to nothing (VRChat Home, twice the steps: +0.19 dB with
+    /// the whole floor blurred, SSIM 0.967 to 0.959), and SSIM little enough for gains elsewhere to hide it.
+    pub fn better(&self) -> bool {
+        self.after >= self.before + Self::LEAST && self.ssim_after >= self.ssim_before && self.softer <= Self::SOFTER
+    }
+}
+
+/// More training needs this many held-out keyframes (29 keyframes in all, one in eight being held out). Of few views it learns those by
+/// heart: with one held out, twice the steps ended 1.8 to 3.9 dB below the result there was (a Mac, six runs), and one picture is little to
+/// judge by; with seven to nineteen they ended level with it to 3.3 dB above (four captures). In between (an RTX 4080, 2026-12-25: 48 captures
+/// of 12 to 40 keyframes cut from eight recordings, scored on as many keyframes between them that neither run saw): with four or five held
+/// out it was better every time (16 of 16, +0.6 dB in the mean) and none of the 13 that [`Improved::better`] kept was worse; with three, one of
+/// the 9 kept was (0.15 dB), with one, one of 7 (0.6 dB).
+pub const LEAST_TO_IMPROVE: usize = 4;
+
+/// Whether more training can still be tried for a session's result: finished, whole, of enough views, not the product of it already, not
+/// tried in vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
+pub fn may_improve(session: &Path) -> bool {
+    let result = dir(session);
+    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some() && r.held_out_keyframes.len() >= LEAST_TO_IMPROVE)
+        && result.join(PLY_FILE).is_file()
+        && marked(&result) == Some(false)
+        && !result.join(EDIT_FILE).exists()
+        && !result.join(TRIED_FILE).exists()
 }
 
 /// Graphics memory as a run saw it when it sized itself, MB: what the driver let this process still take (the figure
@@ -284,6 +349,10 @@ pub enum Event {
     Done {
         report: Report,
     },
+    /// More training was not better than the result there is, which stays as it was.
+    Kept {
+        measured: Improved,
+    },
     Error {
         message: String,
     },
@@ -382,6 +451,35 @@ pub fn settle_replacing(result: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// More training is for a finished result as training left it, once.
+    #[test]
+    fn more_training_is_for_a_finished_result_nobody_changed() {
+        let measured = |after, ssim_after| Improved { before: 25.0, after, ssim_before: 0.96, ssim_after, softer: 0.01 };
+        assert!(measured(25.2, 0.961).better() && !measured(25.05, 0.961).better());
+        assert!(!measured(25.2, 0.955).better(), "sharper on the whole, soft where it is dark");
+        assert!(!Improved { softer: 0.2, ..measured(25.2, 0.961) }.better(), "one part of a view went soft");
+        let session = std::env::temp_dir().join(format!("orbiters-improve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&session);
+        let result = dir(&session);
+        std::fs::create_dir_all(&result).unwrap();
+        assert!(!may_improve(&session), "nothing finished");
+        let of = |held: i32, improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), held_out_keyframes: (0..held).collect(), improved, ..Default::default() }).unwrap();
+        let report = |improved| of(4, improved);
+        std::fs::write(result.join(PLY_FILE), b"ply").unwrap();
+        std::fs::write(result.join(REPORT_FILE), of(3, None)).unwrap();
+        assert!(!may_improve(&session), "too few views: it would learn them by heart");
+        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
+        assert!(may_improve(&session));
+        for file in [EDIT_FILE, TRIED_FILE, REPLACING_FILE] {
+            std::fs::write(result.join(file), b"{}").unwrap();
+            assert!(!may_improve(&session), "{file}");
+            std::fs::remove_file(result.join(file)).unwrap();
+        }
+        std::fs::write(result.join(REPORT_FILE), report(Some(Improved { before: 24.0, after: 25.0, ..Default::default() }))).unwrap();
+        assert!(!may_improve(&session), "it is the product of more training already");
+        std::fs::remove_dir_all(&session).unwrap();
+    }
 
     /// night4 (the second verifier): a result marked as being replaced is unmarked once its parts verify as the run that
     /// marked it (a crash after the last move); one whose parts differ, or whose mark lists nothing (older), stays marked.

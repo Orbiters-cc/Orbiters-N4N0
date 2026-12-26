@@ -439,8 +439,12 @@ fn rustls_client() -> Option<std::sync::Arc<rustls::ClientConfig>> {
     Some(std::sync::Arc::new(config))
 }
 
-fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
+fn connect(token: &str) -> Result<Connection<Box<dyn Socket>>, Refusal> {
     use std::net::ToSocketAddrs;
+    // A sandbox's stand-in for VRChat has its own feed, on this computer.
+    if let Some(feed) = crate::origin::stand_in_feed() {
+        return open_url(&format!("{feed}?authToken={}", crate::vrchat_api::encode(token)), &crate::vrchat_api::user_agent(), &[], Duration::from_secs(10));
+    }
     // Every address the name gives (an IPv6 one first may have no route here), within one overall deadline.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut tcp = None;
@@ -457,7 +461,7 @@ fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
     let tcp = tcp.ok_or(Refusal::from(None))?;
     tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
     tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
-    let tls = secure(tcp, HOST).ok_or(Refusal::from(None))?;
+    let tls: Box<dyn Socket> = Box::new(secure(tcp, HOST).ok_or(Refusal::from(None))?);
     let path = format!("/?authToken={}", crate::vrchat_api::encode(token));
     Connection::open(tls, HOST, &path, &crate::vrchat_api::user_agent())
 }
@@ -531,7 +535,7 @@ mod tests {
 
     /// The pipeline's TLS against a real server: its certificate is taken for its own name and for no other
     /// (`cargo test -p orbiters-core this_system_s_tls -- --ignored`, the network needed).
-        #[test]
+    #[test]
     #[ignore]
     fn this_system_s_tls_takes_a_certificate_for_its_own_name_only() {
         let dial = || std::net::TcpStream::connect(("orbiters.cc", 443)).expect("the network");
@@ -541,7 +545,7 @@ mod tests {
 
     /// A socket opened by [`open_url`] waits `read_wait` for a message, not the opening's 10 s: the hand player's owner sends its
     /// states between two reads (batch 1214: a pause reached the viewers 10 s late).
-        #[test]
+    #[test]
     fn a_quiet_socket_returns_after_its_read_wait() {
         use std::io::{BufRead as _, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -46,6 +46,18 @@ pub fn write<T: Serialize>(path: &Path, value: &T, entropy: &[u8]) -> anyhow::Re
     HERE.write(path, value, entropy)
 }
 
+/// `text` sealed, to be kept in a store beside what is no secret; `entropy` tells its use from others'.
+pub fn seal_text(text: &str, entropy: &[u8]) -> anyhow::Result<String> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode((HERE.crypt)(text.as_bytes(), entropy, true)?))
+}
+
+/// What [`seal_text`] sealed.
+pub fn open_text(sealed: &str, entropy: &[u8]) -> anyhow::Result<String> {
+    use base64::Engine;
+    Ok(String::from_utf8((HERE.crypt)(&base64::engine::general_purpose::STANDARD.decode(sealed)?, entropy, false)?)?)
+}
+
 /// Moves `path`, which could not be read, beside itself, out of the way of what is written next.
 pub fn set_aside(path: &Path) -> std::io::Result<()> {
     crate::move_aside(path)?;

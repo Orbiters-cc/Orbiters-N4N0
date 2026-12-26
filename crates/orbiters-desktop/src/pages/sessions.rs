@@ -29,6 +29,9 @@ struct Kept {
     thumb: Thumb,
     /// The session's manifest time when it was read: a session written since gets its picture again.
     modified: u64,
+    /// How often its pictures had been drawn again then (splats::drawn), and the newer one on its way: the one there stays until it is.
+    drawn: u64,
+    again: Option<Job<Option<ColorImage>>>,
     /// When a card last drew it (egui's clock), to let go of the oldest first.
     used: f64,
 }
@@ -60,6 +63,8 @@ struct Detail {
     wearer_row: Option<Option<orbiters_core::picture::WearerRow>>,
     /// Opened before the list came (from the menus around VRChat): its view is chosen once the list says whether it has a 3D view.
     view_waits: bool,
+    /// How high the lines that say where its 3D view is made are, as the last frame laid them out.
+    where_h: f32,
 }
 
 /// What the area under the stats shows.
@@ -277,6 +282,7 @@ impl State {
             reconstructing: false,
             wearer_row: None,
             view_waits: self.sessions.is_none(),
+            where_h: 0.0,
         });
     }
 }
@@ -499,7 +505,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     if let Some(v) = state.viewer.as_mut() {
-        v.follow_run(cx.snap.reconstruction.as_ref());
+        v.follow_run(cx.snap);
         let integrated = super::splats::on_integrated(cx);
         let window = ctx.content_rect();
         let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
@@ -592,12 +598,22 @@ fn thumbnail(ctx: &egui::Context, thumbs: &mut HashMap<PathBuf, Kept>, s: &Sessi
     if thumbs.get(&s.dir).is_some_and(|k| k.modified != s.modified) {
         thumbs.remove(&s.dir);
     }
-    let kept = thumbs.entry(s.dir.clone()).or_insert_with(|| {
+    let read = || {
         let dir = s.dir.clone();
-        let job = Job::spawn(ctx, move || bundle::read_thumbnail(&dir).map(|(w, h, rgba)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)));
-        Kept { thumb: Thumb::Loading(job), modified: s.modified, used: now }
-    });
+        Job::spawn(ctx, move || bundle::read_thumbnail(&dir).map(|(w, h, rgba)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)))
+    };
+    let drawn = super::splats::drawn(&s.dir);
+    let kept = thumbs.entry(s.dir.clone()).or_insert_with(|| Kept { thumb: Thumb::Loading(read()), modified: s.modified, drawn, again: None, used: now });
     kept.used = now;
+    if kept.drawn != drawn {
+        (kept.drawn, kept.again) = (drawn, Some(read()));
+    }
+    if let Some(image) = kept.again.as_mut().and_then(|j| j.take()) {
+        kept.again = None;
+        if let Some(image) = image {
+            kept.thumb = Thumb::Ready(ctx.load_texture(format!("session-thumb-{}", s.dir.display()), image, TextureOptions::LINEAR));
+        }
+    }
     if let Thumb::Loading(job) = &mut kept.thumb {
         if let Some(result) = job.take() {
             kept.thumb = match result {
@@ -696,13 +712,18 @@ fn waits_for_vr(snap: &crate::state::Snapshot) -> bool {
     snap.steamvr.running && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterVr))
 }
 
+/// Another computer was to make the one on show for the game's sake, and did not (batch 1236).
+fn waits_for_game(snap: &crate::state::Snapshot) -> bool {
+    snap.playing_here() && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterGame))
+}
+
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("A capture needs the graphics card. It continues when the capture ends.")
     } else if waits_for_vr(snap) {
         tr("You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("VRChat is running. It continues once VRChat closes or the headset has been off a minute.")
     } else {
         tr("It continues in a moment.")
@@ -715,7 +736,7 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
         tr("continues after the capture")
     } else if waits_for_vr(snap) {
         tr("continues once you leave VR")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("continues when VRChat closes")
     } else {
         tr("continues in a moment")
@@ -724,8 +745,12 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
 
 /// What a card's badge says of a run on show.
 pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) -> (String, Color32) {
-    if j.paused {
+    if let Some(away) = snap.away(&j.session_dir) {
+        (away.short(), if j.paused { theme::fg_2() } else { theme::accent() })
+    } else if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
+    } else if j.improve {
+        (tr!("Improving {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
     } else if j.first {
         // Its first picture opens already: what is left makes it sharper (batch 1231).
         (tr!("Sharpening {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
@@ -745,7 +770,7 @@ pub(crate) fn job_bar(j: &ReconstructionJob) -> Color32 {
 
 /// The reconstruction: its preview (a render of a keyframe it never trained on) with its scores, or the run's
 /// progress over the previous result.
-fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, why: &str) {
+fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, away: Option<&crate::made_on::Away>, why: &str) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     widgets::frame(&p, rect, theme::TILE_RADIUS, theme::surface_soft());
     if let Some(t) = tex {
@@ -756,7 +781,10 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
     }
     if let Some(j) = job {
         let c = rect.center();
-        let title = if j.paused {
+        let elsewhere = away.map(|a| a.short());
+        let title = if let Some(words) = &elsewhere {
+            words
+        } else if j.paused {
             tr("Paused")
         } else if j.resuming {
             tr("Continuing from where it paused")
@@ -770,7 +798,9 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
         if f > 0.001 {
             p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * f).max(6.0), 6.0)), theme::radius(3.0), job_bar(j));
         }
-        let detail = if j.paused {
+        let detail = if let Some(away) = away {
+            away.sentence()
+        } else if j.paused {
             let percent = format!("{:.0}", overall_progress(j) * 100.0);
             if j.gaussians > 0 {
                 tr!("{percent}% · {count} splats, kept", percent = percent, count = format::integer(j.gaussians as f64))
@@ -793,20 +823,28 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
             format!("{:.0}%", overall_progress(j) * 100.0)
         };
         widgets::text(&p, pos2(c.x, c.y + 24.0), Align2::CENTER_CENTER, &Txt::new(detail, 12.0).color(theme::fg_3()));
-        if j.paused {
+        if j.paused && away.is_none() {
             widgets::text(&p, pos2(c.x, c.y + 44.0), Align2::CENTER_CENTER, &Txt::new(why, 12.0).color(theme::fg_2()));
         }
         return;
     }
     let Some(r) = report else { return };
-    badge(&p, ui, pos2(rect.left() + 12.0, rect.bottom() - 12.0 - 22.0), tr("A view it never trained on"), theme::black(0.55), theme::fg_2(), false);
     let mut facts = vec![tr!("{count} splats", count = format::integer(r.gaussians as f64))];
     if let Some(q) = r.psnr_held_out {
         facts.push(tr!("{quality} dB", quality = format!("{q:.1}")));
     }
+    if let Some(m) = r.improved {
+        facts.push(tr!("improved, {before} dB before", before = format!("{:.1}", m.before)));
+    }
     facts.push(format::duration(r.seconds as f64));
     let line = facts.join(" · ");
-    badge(&p, ui, pos2(rect.right() - 12.0, rect.bottom() - 12.0 - 22.0), &line, theme::black(0.55), theme::fg_2(), true);
+    let bottom = rect.bottom() - 12.0 - 22.0;
+    let taken = badge(&p, ui, pos2(rect.right() - 12.0, bottom), &line, theme::black(0.55), theme::fg_2(), true);
+    // Beside it where there is room for both, else above.
+    let label = tr("A view it never trained on");
+    let wide = widgets::text_size(ui, &Txt::new(label, 10.5).weight(weight::SEMIBOLD).tracking(0.025)).x + 20.0;
+    let up = if wide + taken + 32.0 > rect.width() { 28.0 } else { 0.0 };
+    badge(&p, ui, pos2(rect.left() + 12.0, bottom - up), label, theme::black(0.55), theme::fg_2(), false);
 }
 
 /// UV rect that covers `target` with an image of `image_aspect`, zoomed by `zoom` around the centre.
@@ -867,7 +905,8 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     );
     let w =
         badge(&p, ui, pos2(thumb.left() + 12.0, thumb.top() + 12.0), &format::duration(s.manifest.stats.duration_s), theme::black(0.55), theme::fg_2(), false);
-    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == s.dir);
+    let job = cx.snap.run_of(&s.dir);
+    let job = job.as_ref();
     let cleaning = cx.snap.cleanup.as_ref().is_some_and(|j| j.of(&s.dir).is_some());
     let splats = match job {
         Some(j) => Some(job_badge(j, cx.snap)),
@@ -1070,6 +1109,48 @@ fn import_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State, anchor: R
     }
 }
 
+/// The detail's right column, what it is and what can be done with it, and the six facts on top of it.
+const SIDE_W: f32 = 300.0;
+const INFO_H: f32 = 16.0 * 2.0 + 6.0 * 22.0;
+/// The detail's picture: its height, and the least that still holds the name and the close button.
+const HEAD: f32 = 260.0;
+const HEAD_LEAST: f32 = 84.0;
+
+/// The detail's height on a page `page` high, and its picture's, when `body` is what the two columns under it need: everything stands
+/// inside the panel. It grows with its columns; on a low window the picture gives way first, then the space around the panel.
+fn detail_shape(page: f32, body: f32) -> (f32, f32) {
+    let rest = body + 48.0;
+    let height = (HEAD + rest).max(640.0).min(page - 64.0).max((HEAD_LEAST + rest).min(page - 24.0));
+    (height, (height - rest).clamp(HEAD_LEAST, HEAD))
+}
+
+/// The four numbers of the detail: side by side where each one's words fit its tile, else two and two.
+struct Stats {
+    across: usize,
+}
+
+impl Stats {
+    /// For a column `width` wide, each tile needing `tile`.
+    fn of(width: f32, tile: f32) -> Self {
+        Self { across: if tile <= (width - 36.0) / 4.0 { 4 } else { 2 } }
+    }
+
+    fn height(&self) -> f32 {
+        if self.across == 4 { 78.0 } else { 78.0 * 2.0 + 12.0 }
+    }
+
+    /// The least height of the 3D view's picture under them.
+    fn map_h(&self) -> f32 {
+        if self.across == 4 { 238.0 } else { 188.0 }
+    }
+
+    fn tile(&self, column: Rect, i: usize) -> Rect {
+        let w = (column.width() - 12.0 * (self.across - 1) as f32) / self.across as f32;
+        let (x, y) = ((i % self.across) as f32, (i / self.across) as f32);
+        Rect::from_min_size(column.min + vec2(x * (w + 12.0), y * 90.0), vec2(w, 78.0))
+    }
+}
+
 fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     let Some(d) = state.detail.as_mut() else { return };
     // A capture asked for before the list has come (from the menus around VRChat, a window just opened) waits for it: dropping it opened the page and not the capture.
@@ -1106,7 +1187,36 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     let k = t.clamp(0.0, 1.0);
     let target_w = (page.width() - 64.0).min(980.0);
-    let target_h = (page.height() - 64.0).min(640.0);
+    // What stands under the picture says how high the detail is: its two columns are laid out before it is drawn.
+    let ruler = ctx.layer_painter(egui::LayerId::background());
+    let made = cx.snap.run_of(&session.dir);
+    let job = made.as_ref();
+    if d.reconstructing && job.is_none() {
+        // A new result: what can be asked about its wearer may have changed.
+        d.wearer_row = None;
+    }
+    let offer = super::reconstruct_again::offer(&super::reconstruct_again::Facts::of_session(&session), cx.snap);
+    // With or without the wearer (orbiters_core::picture::wearer_row), once there is a result to redo.
+    let wearer = match offer {
+        super::reconstruct_again::Offer::Start { .. } => *d.wearer_row.get_or_insert_with(|| orbiters_core::picture::wearer_row(&session.dir)),
+        _ => None,
+    };
+    // What was done about the wearer, and a world that gave no depth, in their own words.
+    let lines = session.reconstruction.as_ref().map(|r| [orbiters_core::picture::wearer_line(r), orbiters_core::picture::depth_line(r)]).unwrap_or_default();
+    let lines: Vec<_> = lines.into_iter().flatten().map(|l| ruler.layout_job(Txt::new(l, 12.0).color(theme::fg_3()).line_height(17.0).job(SIDE_W - 8.0))).collect();
+    // Made on another of the person's computers: a row that says which, and where one can be made, the lines that say so.
+    let info_h = INFO_H + if session.reconstruction.as_ref().is_some_and(|r| r.computer.is_some()) { 22.0 } else { 0.0 };
+    let side_h = info_h + 12.0 + d.where_h + 52.0 * (2.0 + wearer.is_some() as u8 as f32) + lines.iter().map(|l| l.size().y + 12.0).sum::<f32>() + 40.0;
+    let stat_names = [tr("Duration"), tr("Frames"), tr("Keyframes"), tr_ctx("stat tile", "Depth frames")];
+    let numbers = &session.manifest.stats;
+    let decoded = tr!("{percent} decoded", percent = format::percent(numbers.strip_ok as f64, numbers.frames.max(1) as f64));
+    // A name stands after its icon, what is said under a number from the tile's own edge (mini_stat).
+    let width_of = |t: Txt| ruler.layout_job(t.job(f32::INFINITY)).size().x;
+    let widest = stat_names.iter().map(|n| 32.0 + width_of(Txt::caps(n)) + 10.0).fold(24.0 + width_of(Txt::new(decoded.as_str(), 11.0)), f32::max);
+    let stats = Stats::of(target_w - 48.0 - SIDE_W - 20.0, widest);
+    let (target_h, head) = detail_shape(page.height(), side_h.max(stats.height() + 16.0 + stats.map_h()));
+    // A run that starts or ends while it is open takes a row away or brings one: the detail follows, never jumps.
+    let [target_h, head] = anim::spring_from(ctx, id.with("shape"), [target_h, head], [target_h, head], Spring::SNAPPY);
     let target = Rect::from_center_size(page.center(), vec2(target_w, target_h));
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     let rect = Rect::from_min_max(
@@ -1141,7 +1251,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         ui.multiply_opacity(detail_opacity(t));
         let p = ui.painter();
         widgets::panel(p, rect, radius);
-        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, 260.0);
+        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, head);
         let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
         let r8 = radius.round().clamp(0.0, 255.0) as u8;
         thumb_shape(p, thumb, CornerRadius { nw: r8, ne: r8, sw: 0, se: 0 }, tex.as_ref(), 1.0);
@@ -1182,35 +1292,26 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
 
         // Body: stats and the path on the left, details and actions on the right.
         let body = Rect::from_min_max(pos2(rect.left() + 24.0, thumb.bottom() + 24.0 + dy), pos2(rect.right() - 24.0, rect.bottom() - 24.0 + dy));
-        let side_w = 300.0;
-        let main = Rect::from_min_max(body.min, pos2(body.right() - side_w - 20.0, body.bottom()));
+        let main = Rect::from_min_max(body.min, pos2(body.right() - SIDE_W - 20.0, body.bottom()));
         let side = Rect::from_min_max(pos2(main.right() + 20.0, body.top()), body.max);
         let st = &session.manifest.stats;
         let minis = [
-            (icons::CLOCK, tr("Duration"), format::duration(st.duration_s), None),
+            (icons::CLOCK, format::duration(st.duration_s), None),
             (
                 icons::STACK,
-                tr("Frames"),
                 format::integer(st.frames as f64),
-                Some(tr!("{percent} decoded", percent = format::percent(st.strip_ok as f64, st.frames.max(1) as f64))),
+                Some(decoded),
             ),
-            (icons::CUBE, tr("Keyframes"), format::integer(st.keyframes as f64), None),
-            (icons::CPU, tr_ctx("stat tile", "Depth frames"), format::integer(st.depth_frames as f64), None),
+            (icons::CUBE, format::integer(st.keyframes as f64), None),
+            (icons::CPU, format::integer(st.depth_frames as f64), None),
         ];
-        let mw = (main.width() - 36.0) / 4.0;
-        for (i, (glyph, label, value, sub)) in minis.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(main.left() + i as f32 * (mw + 12.0), main.top()), vec2(mw, 78.0));
-            mini_stat(&cp, r, glyph, label, value, sub.as_deref());
+        for (i, ((glyph, value, sub), label)) in minis.iter().zip(stat_names).enumerate() {
+            mini_stat(&cp, stats.tile(main, i), glyph, label, value, sub.as_deref(), false);
         }
-        let map = Rect::from_min_max(pos2(main.left(), main.top() + 78.0 + 16.0), main.max);
-        let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == session.dir);
+        let map = Rect::from_min_max(pos2(main.left(), main.top() + stats.height() + 16.0), main.max);
         // A run of this session starting brings its progress up.
         if job.is_some() && !d.reconstructing {
             d.view = View::Splats;
-        }
-        if d.reconstructing && job.is_none() {
-            // A new result: what can be asked about its wearer may have changed.
-            d.wearer_row = None;
         }
         d.reconstructing = job.is_some();
         let splats = job.is_some() || session.reconstruction.is_some();
@@ -1234,7 +1335,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
             View::Splats => {
                 let tex = preview(ctx, d, &session);
-                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, pause_why(cx.snap));
+                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, cx.snap.away(&session.dir).as_ref(), pause_why(cx.snap));
                 // Its first picture opens too while it sharpens (batch 1231).
                 let first = session.reconstruction.is_none() && job.is_some_and(|j| j.first);
                 if ((session.reconstruction.is_some() && job.is_none()) || first) && cx.gpu.is_some() {
@@ -1255,11 +1356,18 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if splats {
             let bar = Rect::from_min_max(pos2(map.left() + 10.0, map.top() + 10.0), pos2(map.right() - 10.0, map.top() + 50.0));
             let mut bu = cu.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)).id_salt("view-switch"));
-            widgets::segmented(&mut bu, "view", &mut d.view, &[SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))], true);
+            let options = [SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))];
+            // Over the picture its track lets a bright one through, and the other view's name is not readable: dark under it, as
+            // the button beside it.
+            if d.view == View::Splats {
+                let track = Rect::from_min_max(pos2(bar.right() - widgets::segmented_width(&bu, &options, true).min(bar.width()), bar.top()), pos2(bar.right(), bar.top() + 36.0));
+                bu.painter().rect_filled(track, theme::radius(18.0), theme::ink_900());
+            }
+            widgets::segmented(&mut bu, "view", &mut d.view, &options, true);
         }
 
         let c = &session.manifest.capture;
-        let rows = [
+        let mut rows = vec![
             (tr("Captured"), super::local_time(&session.manifest.created_utc)),
             (tr("Source"), if c.source_name.is_empty() { c.source.clone() } else { c.source_name.clone() }),
             (tr("Resolution"), if c.width > 0 { format!("{}×{}", c.width, c.height) } else { "–".into() }),
@@ -1274,12 +1382,14 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (tr("Size"), format::bytes(session.size_bytes as f64)),
             (tr("Format"), tr!("session v{version} · contracts {contracts}", version = session.manifest.version, contracts = session.manifest.contracts_version)),
         ];
-        let info = Rect::from_min_size(side.min, vec2(side.width(), 16.0 * 2.0 + rows.len() as f32 * 22.0));
+        // Made on another of the person's computers: which.
+        rows.extend(session.reconstruction.as_ref().and_then(|r| r.computer.clone()).map(|computer| (tr("3D view made on"), computer)));
+        let info = Rect::from_min_size(side.min, vec2(side.width(), info_h));
         widgets::card(&cp, info, 16.0);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = info.top() + 16.0 + 11.0 + i as f32 * 22.0;
             widgets::text(&cp, pos2(info.left() + 16.0, y), Align2::LEFT_CENTER, &Txt::new(*k, 12.5).color(theme::fg_3()));
-            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 120.0);
+            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 132.0);
         }
         let mut y = info.bottom() + 12.0;
         let full = |y: f32| Rect::from_min_size(pos2(side.left(), y), vec2(side.width(), 40.0));
@@ -1287,7 +1397,6 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         let cleaning = cx.snap.cleanup.as_ref().and_then(|j| j.of(&session.dir));
         let view_only = session.reconstruction.is_some() && (session.trimmed || cleaning == Some(false));
         let queued = cx.snap.reconstruct_queue.contains(&session.dir);
-        let offer = super::reconstruct_again::offer(&super::reconstruct_again::Facts::of_session(&session), cx.snap);
         let recording = cx.snap.capture.state != crate::state::CaptureState::Idle && cx.snap.capture.session_dir.as_ref() == Some(&session.dir);
         if view_only && job.is_none() && !queued {
             storage::view_only(&cp, full(y), cleaning.is_some());
@@ -1302,6 +1411,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
                 Offer::Paused { why, .. } => {
                     if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).hint(why).width(side.width()).show_at(&mut cu, full(y)).clicked() {
                         cx.ctl.stop_reconstruction();
+                    }
+                }
+                Offer::Away { .. } => {
+                    if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).width(side.width()).show_at(&mut cu, full(y)).clicked() {
+                        cx.ctl.unqueue_reconstruction(session.dir.clone());
                     }
                 }
                 Offer::Waiting { hint } => {
@@ -1331,36 +1445,38 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
         }
         y += 52.0;
-        // With or without the wearer (orbiters_core::picture::wearer_row), once there is a result to redo.
-        if matches!(offer, super::reconstruct_again::Offer::Start { .. }) {
-            let dir = &session.dir;
-            if let Some(row) = *d.wearer_row.get_or_insert_with(|| orbiters_core::picture::wearer_row(dir)) {
-                let b = Button::new(row.label()).icon(if row.takes_out() { icons::USER_MINUS } else { icons::USER_PLUS }).variant(Variant::Ghost).width(side.width()).id_salt("wearer-row").hint(if row.takes_out() {
-                    tr("A new 3D view with the avatar you wore taken out: what stood behind it comes from other frames, where they saw it. Anyone touching your avatar comes out with it")
-                } else {
-                    tr("A new 3D view with the avatar you wore left in it")
-                });
-                if b.show_at(&mut cu, full(y)).clicked() {
-                    match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&session.dir) {
-                        Ok(()) => {
-                            d.again = super::reconstruct_again::press(ctx, cx, &session.dir, &title(&session), None, full(y));
-                            d.view = View::Splats;
-                            d.wearer_row = None;
-                        }
-                        Err(e) => {
-                            cx.run(ctx, Err(e));
-                        }
-                    }
-                }
-                y += 52.0;
+        // Where its first 3D view is made, on one line, with the other ways.
+        d.where_h = 0.0;
+        if session.reconstruction.is_none() && !view_only {
+            let mut wu = cu.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(side.left() + 4.0, y - 4.0), side.max)).id_salt("made-where"));
+            if super::reconstruct_again::where_row(&mut wu, cx, &session.dir, offer) {
+                d.where_h = wu.min_rect().bottom() + 12.0 - y;
+                y += d.where_h;
             }
         }
-        // What was done about the wearer, and a world that gave no depth, in their own words.
-        let lines = session.reconstruction.as_ref().map(|r| [orbiters_core::picture::wearer_line(r), orbiters_core::picture::depth_line(r)]).unwrap_or_default();
-        for line in lines.into_iter().flatten() {
-            let job = cu.painter().layout_job(Txt::new(line, 12.0).color(theme::fg_3()).line_height(17.0).job(side.width() - 8.0));
-            let h = job.size().y;
-            cu.painter().galley(pos2(side.left() + 4.0, y), job, theme::fg_3());
+        if let Some(row) = wearer {
+            let b = Button::new(row.label()).icon(if row.takes_out() { icons::USER_MINUS } else { icons::USER_PLUS }).variant(Variant::Ghost).width(side.width()).id_salt("wearer-row").hint(if row.takes_out() {
+                tr("A new 3D view with the avatar you wore taken out: what stood behind it comes from other frames, where they saw it. Anyone touching your avatar comes out with it")
+            } else {
+                tr("A new 3D view with the avatar you wore left in it")
+            });
+            if b.show_at(&mut cu, full(y)).clicked() {
+                match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&session.dir) {
+                    Ok(()) => {
+                        d.again = super::reconstruct_again::press(ctx, cx, &session.dir, &title(&session), None, full(y));
+                        d.view = View::Splats;
+                        d.wearer_row = None;
+                    }
+                    Err(e) => {
+                        cx.run(ctx, Err(e));
+                    }
+                }
+            }
+            y += 52.0;
+        }
+        for line in lines {
+            let h = line.size().y;
+            cu.painter().galley(pos2(side.left() + 4.0, y), line, theme::fg_3());
             y += h + 12.0;
         }
         // Send to Mixer, and beside it Export… (what its 3D view shows, as a file for other tools).
@@ -1486,10 +1602,19 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     }
 }
 
-pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>) {
+/// Whether one of a row's labels does not fit beside its icon in a box `width` wide: the whole row then has plain ones, without icons.
+pub(super) fn minis_tight<'a>(p: &egui::Painter, width: f32, mut labels: impl Iterator<Item = &'a str>) -> bool {
+    labels.any(|label| p.layout_job(Txt::caps(label).job(f32::INFINITY)).size().x > width - 32.0 - 10.0)
+}
+
+pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>, tight: bool) {
     widgets::frame(p, r, 16.0, theme::surface_soft());
-    widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
-    widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    if tight {
+        widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(label, 10.5).color(theme::fg_3()), r.width() - 16.0);
+    } else {
+        widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
+        widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    }
     widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 44.0), Align2::LEFT_CENTER, &Txt::new(value, 18.0).weight(weight::SEMIBOLD), r.width() - 24.0);
     if let Some(sub) = sub {
         widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 64.0), Align2::LEFT_CENTER, &Txt::new(sub, 11.0).color(theme::fg_3()), r.width() - 24.0);
@@ -1499,6 +1624,36 @@ pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last row of buttons hung over the detail's lower edge once the column had a row more (batch 1236).
+    #[test]
+    fn the_details_columns_stand_inside_it_at_every_height() {
+        for page in (656..1500).step_by(7).map(|h| h as f32) {
+            for body in (332..=500).step_by(4).map(|h| h as f32) {
+                let (height, head) = detail_shape(page, body);
+                assert!(height - head - 48.0 >= body - 0.01, "page {page}, columns {body}: {height}, picture {head}");
+                assert!(height <= page - 24.0 && (HEAD_LEAST..=HEAD).contains(&head), "page {page}, columns {body}: {height}, picture {head}");
+            }
+        }
+        assert_eq!(detail_shape(900.0, 332.0), (640.0, 260.0), "as it was where it all fits");
+    }
+
+    /// A name longer than its tile ran into the next one in a narrow window.
+    #[test]
+    fn the_details_numbers_go_two_and_two_when_a_name_does_not_fit() {
+        for width in [366.0f32, 380.0, 612.0] {
+            for name in [30.0f32, 60.0, 90.0, 120.0] {
+                let s = Stats::of(width, 32.0 + name + 10.0);
+                let column = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+                let tiles: Vec<Rect> = (0..4).map(|i| s.tile(column, i)).collect();
+                for (i, t) in tiles.iter().enumerate() {
+                    assert!(32.0 + name <= t.width() && column.expand(0.01).contains_rect(*t) && t.bottom() <= s.height() + 0.01, "{width} {name} {t:?}");
+                    assert!(tiles[i + 1..].iter().all(|o| !o.shrink(0.1).intersects(*t)));
+                }
+            }
+        }
+        assert_eq!(Stats::of(612.0, 132.0).across, 4, "a wide window keeps them side by side");
+    }
 
     /// Night PAGES-UI-C2: a list that lands after a finished clean-up settles it, wherever the page takes it in: the
     /// page took it before the library could, the clean-up stayed "settled but unanswered", and the folder was read

@@ -292,7 +292,7 @@ pub fn treated(picture: image::RgbaImage, look: &CustomLook, most: u32) -> image
 }
 
 /// The brightest of `picture`'s parts the size of a word, or so (a 32 × 18 grid's).
-pub fn peak_of(picture: &image::RgbaImage) -> Color32 {
+pub fn peak_of<P: std::ops::Deref<Target = [u8]>>(picture: &image::ImageBuffer<image::Rgba<u8>, P>) -> Color32 {
     let small = image::imageops::resize(picture, 32, 18, image::imageops::FilterType::Triangle);
     small
         .pixels()

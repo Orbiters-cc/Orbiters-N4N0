@@ -1,0 +1,21 @@
+{
+  "Look at a 3D picture together?": "Посмотреть 3D-фото вместе?",
+  "{world} · it opens in front of you": "{world} · откроется перед тобой",
+  "Look at it together with": "Посмотреть вместе с",
+  "{name} can't open this 3D picture. Share it with them in the gallery first.": "{name} не может открыть это 3D-фото. Сначала поделись им в галерее.",
+  "This 3D picture can't be shown to friends.": "Это 3D-фото нельзя показать друзьям.",
+  "This 3D picture was replaced. Open it again to show it.": "Это 3D-фото заменено. Открой его снова, чтобы показать.",
+  "{name} has other 3D pictures waiting. Try again in a moment.": "У {name} уже ждут другие 3D-фото. Попробуй чуть позже.",
+  "{name} needs a newer Orbiters - N4N0 to look at it with you.": "Чтобы смотреть с тобой, {name} нужен более новый Orbiters - N4N0.",
+  "{name} can't be shown it right now.": "Сейчас это нельзя показать: {name}.",
+  "This friend can't be shown it right now.": "Сейчас это нельзя показать этому другу.",
+  "{name}'s 3D picture isn't shown any more.": "3D-фото от {name} больше не показывается.",
+  "{name}'s 3D picture could not be opened: {message}": "Не удалось открыть 3D-фото от {name}: {message}",
+  "it has no start view": "у него нет начального вида",
+  "Orbiters answered {status}": "Orbiters ответил {status}",
+  "{name} is looking at it with you.": "{name} смотрит вместе с тобой.",
+  "{name} said not now.": "{name}: не сейчас.",
+  "{name} stopped looking.": "{name} больше не смотрит.",
+  "{name} can't see it any more.": "{name} этого больше не видит.",
+  "{name} stopped showing their 3D picture.": "{name} больше не показывает своё 3D-фото."
+}

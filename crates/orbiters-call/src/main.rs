@@ -1,29 +1,38 @@
 //! N4N0's calls: the call worker of Orbiters - N4N0 (protocol: `orbiters_core::call`, the call itself:
 //! `contracts/Docs/n4n0-calls.md`). One WebRTC peer connection at a time with one two-way Opus track (48 kHz mono, about
-//! 32 kbit/s, inband FEC); candidates trickle both ways as JSON lines. The microphone and the speaker open once the
+//! 64 kbit/s while someone speaks, inband FEC); candidates trickle both ways as JSON lines. The microphone and the speaker open once the
 //! call connects and close when it ends.
 //!
 //! Every command names its call (the service's number) and every event says which call it is about: a command for a
 //! call that is over does nothing, and the service drops events of calls it ended.
 //!
-//! TURN goes over UDP only (webrtc-rs 0.21 allocates no other way): TURN over TCP or TLS is left out of the servers
-//! the service gives, and a network that blocks UDP makes a call end as `unreachable`.
+//! A connected call that changes networks, or hears nothing any more, is connected again beside the connection it has
+//! (`Again`; both sides' versions must know how, which their descriptions say): this process notices and says so
+//! (`Lost`), the service exchanges a new offer and answer, and the call goes over the new connection once it is there.
+//!
+//! The relay is reached over UDP, or over TCP or TLS (443 among them) where a network lets no UDP out (`tunnel`). The log
+//! says which way a call went.
 //!
 //! `orbiters-call loopback` connects two calls inside this process over 127.0.0.1, sends a tone each way and checks
 //! what arrives (no sound devices needed). `orbiters-call --no-sound` is the worker without sound devices (tests of the
-//! protocol): its calls send silence and play nothing.
+//! protocol): its calls send silence and play nothing. `--play` and `--record` put files in the devices' place (`files`).
 
 mod call;
+mod files;
 mod loopback;
 mod opus;
 mod protocol;
+mod rate;
+mod reports;
+mod tunnel;
 
-use call::{Call, MicQueue, PeerEvent};
-use orbiters_core::call::{CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
+use call::{Call, Ends, MicQueue, PeerEvent, Tag};
+use orbiters_core::call::{AgainCommand, AgainEvent, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
 use orbiters_i18n::tr;
 use orbiters_sound::Duplex;
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -38,8 +47,20 @@ const LOOPBACK_ADDR: &str = "127.0.0.1:0";
 /// A call that has not connected by then is given up (it rings for 30 s at most).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A connected call that hears nothing for this long is over: the other side always sends (muted, or with its
-/// microphone gone, a packet of a byte or two every 20 ms), so this is a call whose path died without a word.
+/// microphone gone, a packet of a byte at least every second), so this is a call whose path died without a word.
 const SILENT_CALL: Duration = Duration::from_secs(15);
+/// The same for a call that can be connected again, which takes a moment.
+const SILENT_AGAIN: Duration = Duration::from_secs(30);
+/// Hearing nothing for this long, a call that can be connected again asks to be: three of the packets the other side sends
+/// every second at least are missing.
+const LOST_AFTER: Duration = Duration::from_secs(4);
+/// How often it asks while it is not, and how often at most over a network it could do without (the call is still heard).
+const LOST_EVERY: Duration = Duration::from_secs(5);
+const LOST_MOST: u32 = 6;
+/// How long a new connection has before another is asked for in its place (over TLS, on a bad network, it takes a few seconds).
+const NEXT_LASTS: Duration = Duration::from_secs(10);
+/// How often this computer's network is looked at during a call.
+const ROUTE_EVERY: Duration = Duration::from_secs(2);
 /// How often levels are sent while connected.
 const LEVELS_EVERY: Duration = Duration::from_millis(200);
 /// The longest command line: a description is a few kB.
@@ -94,16 +115,57 @@ impl Sound for Duplex {
     }
 }
 
+impl Sound for files::Playing {
+    fn trouble(&self) -> Option<String> {
+        None
+    }
+}
+
 /// Opens them: a microphone (`None`: the default one) into the queue, the sound heard to the output. May take seconds.
 type Open = Arc<dyn Fn(Option<String>, Arc<MicQueue>, Arc<Mutex<VecDeque<f32>>>) -> anyhow::Result<Box<dyn Sound>> + Send + Sync>;
 
 /// What a call's devices opened on their own thread came to.
 type Opened = (u64, anyhow::Result<Box<dyn Sound>>);
 
+/// What a connected call that can be connected again knows of its connection.
+#[derive(Default)]
+struct Watch {
+    /// It failed.
+    failed: bool,
+    /// This computer reaches the network from another address than the call's.
+    moved: bool,
+    looked: Option<Instant>,
+    /// When [`CallEvent::Lost`] was last said, and how often since the call was last well.
+    told: Option<Instant>,
+    times: u32,
+}
+
+impl Watch {
+    /// Whether to say now that the call needs another connection, with nothing heard for `quiet`.
+    fn asks(&mut self, quiet: Duration, now: Instant) -> bool {
+        let silent = self.failed || quiet > LOST_AFTER;
+        if !silent && !self.moved {
+            (self.told, self.times) = (None, 0);
+            return false;
+        }
+        if self.told.is_some_and(|t| now.saturating_duration_since(t) < LOST_EVERY) || (!silent && self.times >= LOST_MOST) {
+            return false;
+        }
+        self.told = Some(now);
+        self.times += 1;
+        true
+    }
+}
+
 struct Worker {
-    events: UnboundedSender<(u64, PeerEvent)>,
+    events: UnboundedSender<(Tag, PeerEvent)>,
     opened: UnboundedSender<Opened>,
     call: Option<Call>,
+    /// The connection being made beside the call's own.
+    next: Option<Call>,
+    watch: Watch,
+    /// When the call's present connection was made.
+    since: Instant,
     /// The highest call number seen: a command for an earlier call is late.
     latest: u64,
     connected: Option<Instant>,
@@ -146,8 +208,9 @@ impl Worker {
                 }
             }
             CallCommand::Mute { call, on } if current == Some(call) => {
-                self.call.as_ref().expect("current").muted.store(on, std::sync::atomic::Ordering::Relaxed);
+                self.call.as_ref().expect("current").ends.muted.store(on, std::sync::atomic::Ordering::Relaxed);
             }
+            CallCommand::Again { call, round, step } if current == Some(call) && self.connected.is_some() => self.again(round, step).await,
             CallCommand::Hangup { call } if current == Some(call) => self.end(EndReason::Hangup).await,
             CallCommand::Quit => {
                 self.stop().await;
@@ -170,14 +233,14 @@ impl Worker {
         self.mic_device = mic;
         let servers = protocol::servers(ice_servers);
         if servers.skipped > 0 {
-            eprintln!("call: {} relay URL(s) left out (TURN over TCP or TLS, or unreadable)", servers.skipped);
+            eprintln!("call: {} relay URL(s) left out (STUN over TLS, no credentials, or unreadable)", servers.skipped);
         }
         if relay_only && !servers.relay {
             error(id, tr("No relay server this computer can use was given: the call cannot start without showing your address."));
             emit(&CallEvent::Ended { call: id, reason: EndReason::Failed });
             return;
         }
-        let mut call = match Call::new(id, servers.servers, relay_only, &default_route_addr(), self.events.clone()).await {
+        let mut call = match Call::new((id, 0), servers, relay_only, &default_route_addr(), Ends::default(), self.events.clone()).await {
             Ok(call) => call,
             Err(e) => {
                 error(id, tr!("The call could not start: {error}", error = format!("{e:#}")));
@@ -185,7 +248,7 @@ impl Worker {
                 return;
             }
         };
-        call.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
+        call.ends.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
         let description = match role {
             Role::Caller => call.offer().await.map(|sdp| CallEvent::Offer { call: id, sdp }),
             Role::Callee(offer) => call.answer(offer).await.map(|sdp| CallEvent::Answer { call: id, sdp }),
@@ -200,6 +263,83 @@ impl Worker {
         match description {
             Ok(event) => emit(&event),
             Err(e) => self.fail(tr!("Could not set up the call: {error}", error = format!("{e:#}"))).await,
+        }
+    }
+
+    /// A step of the call's connection number `round`, beside the one it has. What goes wrong with it is only logged: the
+    /// call still has its own, and asks again ([`Watch`]).
+    async fn again(&mut self, round: u32, step: AgainCommand) {
+        let Some(call) = &mut self.call else { return };
+        let (id, next) = (call.id, self.next.as_mut().filter(|n| n.round == round));
+        let done = match step {
+            AgainCommand::Offer { ice_servers } => self.begin_again(round, None, &ice_servers).await,
+            AgainCommand::Answer { offer, ice_servers } => self.begin_again(round, Some(offer), &ice_servers).await,
+            AgainCommand::RemoteAnswer { sdp } => match next {
+                Some(next) => next.remote_answer(sdp).await,
+                None => Ok(()),
+            },
+            AgainCommand::Candidates { candidates } => {
+                // Those that come once the call goes over it are of use still.
+                if let Some(to) = next.or((call.round == round).then_some(call)) {
+                    to.add_candidates(candidates).await;
+                }
+                Ok(())
+            }
+        };
+        if let Err(e) = done {
+            eprintln!("call: {id} could not be connected again: {e:#}");
+            self.drop_next();
+        }
+    }
+
+    async fn begin_again(&mut self, round: u32, offer: Option<String>, ice_servers: &[IceServer]) -> anyhow::Result<()> {
+        let Some(call) = &self.call else { return Ok(()) };
+        if round <= call.round || self.next.as_ref().is_some_and(|n| round <= n.round) {
+            // Late.
+            return Ok(());
+        }
+        let (id, relay_only, ends) = (call.id, call.relay_only, call.ends.clone());
+        self.drop_next();
+        let servers = protocol::servers(ice_servers);
+        anyhow::ensure!(!relay_only || servers.relay, "no relay to go through"); // i18n: not shown (the log)
+        let mut next = Call::new((id, round), servers, relay_only, &default_route_addr(), ends, self.events.clone()).await?;
+        let step = match offer {
+            None => next.offer().await.map(|sdp| AgainEvent::Offer { sdp }),
+            Some(offer) => next.answer(offer).await.map(|sdp| AgainEvent::Answer { sdp }),
+        };
+        self.next = Some(next);
+        emit(&CallEvent::Again { call: id, round, step: step? });
+        Ok(())
+    }
+
+    /// Closing says goodbye to the other side, over a way that may be gone: nothing waits for it.
+    fn drop_next(&mut self) {
+        if let Some(next) = self.next.take() {
+            tokio::spawn(next.close());
+        }
+    }
+
+    async fn next_event(&mut self, event: PeerEvent) {
+        let Some((id, round)) = self.next.as_ref().map(|n| (n.id, n.round)) else { return };
+        match event {
+            PeerEvent::Candidate(candidate) => emit(&CallEvent::Again { call: id, round, step: AgainEvent::Candidate { candidate } }),
+            PeerEvent::Gathered => {}
+            PeerEvent::Ended(_) => self.drop_next(),
+            PeerEvent::Connected => {
+                let Some(mut before) = std::mem::replace(&mut self.call, self.next.take()) else { return };
+                // The microphone is the new connection's from here on.
+                before.stop_sending();
+                tokio::spawn(before.close());
+                (self.watch, self.since) = (Watch::default(), Instant::now());
+                emit(&CallEvent::Again { call: id, round, step: AgainEvent::Connected });
+                let call = self.call.as_mut().expect("just put there");
+                if let Some(path) = call.path().await {
+                    eprintln!("call: connected again {}", path.name);
+                }
+                if let Err(e) = call.start_sending().await {
+                    error(id, tr!("The call's audio could not be sent: {error}", error = format!("{e:#}")));
+                }
+            }
         }
     }
 
@@ -222,42 +362,59 @@ impl Worker {
             close(audio);
         }
         self.audio_error = None;
-        self.connected = None;
+        self.watch = Watch::default();
+        self.drop_next();
+        let connected = self.connected.take();
         if let Some(call) = self.call.take() {
+            if let (Some(since), Some(path)) = (connected, call.path().await) {
+                let (seconds, kb) = (since.elapsed().as_secs(), |bytes: u64| bytes / 1000);
+                eprintln!("call: over after {seconds} s, {}: {} kB sent, {} kB received, {} ms there and back, last at {} kbit/s", path.name, kb(path.sent), kb(path.received), path.round_trip, call.bitrate.load(Ordering::Relaxed) / 1000);
+            }
             call.close().await;
         }
     }
 
-    async fn call_event(&mut self, id: u64, event: PeerEvent) {
-        if self.call.as_ref().is_none_or(|c| c.id != id) {
-            // From a call already ended.
+    async fn call_event(&mut self, tag: Tag, event: PeerEvent) {
+        if self.next.as_ref().is_some_and(|n| (n.id, n.round) == tag) {
+            return self.next_event(event).await;
+        }
+        if self.call.as_ref().is_none_or(|c| (c.id, c.round) != tag) {
+            // From a call already ended, or a connection it no longer goes over.
             return;
         }
+        let id = tag.0;
         match event {
             PeerEvent::Candidate(candidate) => emit(&CallEvent::Candidate { call: id, candidate }),
             PeerEvent::Gathered => {
                 let call = self.call.as_ref().expect("checked above");
                 if call.relay_only && call.found.relay.load(std::sync::atomic::Ordering::Relaxed) == 0 && self.connected.is_none() {
                     // Waiting longer changes nothing: no relay answered.
-                    error(id, tr("The call relay could not be reached: this network may block calls (UDP)."));
+                    error(id, tr("The call relay could not be reached: this network may block calls."));
                     self.end(EndReason::Unreachable).await;
                 }
             }
             PeerEvent::Connected => {
-                self.connected = Some(Instant::now());
+                self.since = Instant::now();
+                self.connected = Some(self.since);
                 emit(&CallEvent::Connected { call: id });
                 let call = self.call.as_mut().expect("checked above");
+                if let Some(path) = call.path().await {
+                    eprintln!("call: connected {}", path.name);
+                }
                 if let Err(e) = call.start_sending().await {
                     error(id, tr!("The call's audio could not be sent: {error}", error = format!("{e:#}")));
                 }
                 // On a thread of its own (N4N-5): the next command is not kept waiting for a device that is slow to open.
                 if let Some(open) = self.open.clone() {
-                    let (mic, speaker, device, opened) = (call.mic.clone(), call.speaker.clone(), self.mic_device.clone(), self.opened.clone());
+                    let (mic, speaker, device, opened) = (call.ends.mic.clone(), call.ends.speaker.clone(), self.mic_device.clone(), self.opened.clone());
                     tokio::task::spawn_blocking(move || {
                         let _ = opened.send((id, open(device, mic, speaker)));
                     });
                 }
             }
+            PeerEvent::Ended(EndReason::Failed) if self.connected.is_some() && self.call.as_ref().is_some_and(|c| c.again) => self.watch.failed = true,
+            // The other side already goes over the next one.
+            PeerEvent::Ended(EndReason::Closed) if self.next.is_some() => self.watch.failed = true,
             PeerEvent::Ended(EndReason::Failed) => {
                 let reason = self.call.as_ref().map(|c| if self.connected.is_some() { EndReason::Failed } else { c.failure() }).unwrap_or(EndReason::Failed);
                 self.end(reason).await;
@@ -279,8 +436,8 @@ impl Worker {
     async fn tick(&mut self) {
         let Some(call) = &self.call else { return };
         let id = call.id;
-        if let Some(connected) = self.connected {
-            let (mic, remote) = call.levels.take();
+        if self.connected.is_some() {
+            let (mic, remote) = call.ends.levels.take();
             emit(&CallEvent::Levels { call: id, mic, remote });
             if let Some(trouble) = self.audio.as_ref().and_then(|a| a.trouble()) {
                 if self.audio_error.as_ref() != Some(&trouble) {
@@ -288,9 +445,25 @@ impl Worker {
                     self.audio_error = Some(trouble);
                 }
             }
-            if call.quiet_for(connected) > SILENT_CALL {
-                error(id, tr("Nothing came from the other side for 15 s: the call dropped."));
-                self.end(EndReason::Failed).await;
+            let quiet = call.quiet_for(self.since);
+            let most = if call.again { SILENT_AGAIN } else { SILENT_CALL };
+            if quiet > most {
+                error(id, tr!("Nothing came from the other side for {seconds} s: the call dropped.", seconds = most.as_secs()));
+                return self.end(EndReason::Failed).await;
+            }
+            if call.again {
+                let now = Instant::now();
+                if self.watch.looked.is_none_or(|t| now.saturating_duration_since(t) >= ROUTE_EVERY) {
+                    let from = default_route_addr();
+                    self.watch.looked = Some(now);
+                    // With no network at all there is nothing to connect over yet.
+                    self.watch.moved = from != ANY_ADDR && from != call.udp_addr; // network: not a socket
+                }
+                let under_way = self.next.as_ref().is_some_and(|n| n.started.elapsed() < NEXT_LASTS);
+                if !under_way && self.watch.asks(quiet, now) {
+                    eprintln!("call: needs another connection ({})", if self.watch.moved { "this computer changed networks" } else { "nothing is heard" });
+                    emit(&CallEvent::Lost { call: id });
+                }
             }
         } else if call.started.elapsed() > CONNECT_TIMEOUT {
             let reason = call.failure();
@@ -367,7 +540,7 @@ enum Input {
     StdinClosed,
 }
 
-async fn serve(no_sound: bool) {
+async fn serve(open: Option<Open>) {
     let (inputs, mut input_rx) = unbounded_channel();
     // A thread of its own: tokio's stdin would hold the runtime open at exit.
     let _ = std::thread::Builder::new().name("stdin".into()).spawn(move || {
@@ -396,8 +569,7 @@ async fn serve(no_sound: bool) {
     });
     let (events, mut event_rx) = unbounded_channel();
     let (opened, mut opened_rx) = unbounded_channel();
-    let open: Option<Open> = (!no_sound).then(|| Arc::new(open_audio) as Open);
-    let mut worker = Worker { events, opened, call: None, latest: 0, connected: None, mic_device: None, audio: None, audio_error: None, early: None, open };
+    let mut worker = Worker { events, opened, call: None, next: None, watch: Watch::default(), since: Instant::now(), latest: 0, connected: None, mic_device: None, audio: None, audio_error: None, early: None, open };
     let mut ticker = tokio::time::interval(LEVELS_EVERY);
     emit(&CallEvent::Ready);
     loop {
@@ -451,7 +623,16 @@ fn main() {
             }
         }
     }
-    runtime.block_on(serve(args.iter().any(|a| a == "--no-sound")));
+    let file = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    let files = files::Files { play: file("--play"), record: file("--record") };
+    let open: Option<Open> = if files.play.is_some() || files.record.is_some() {
+        Some(Arc::new(move |_, mic, speaker| Ok(Box::new(files.start(mic, speaker)?) as Box<dyn Sound>)))
+    } else if args.iter().any(|a| a == "--no-sound") {
+        None
+    } else {
+        Some(Arc::new(open_audio))
+    };
+    runtime.block_on(serve(open));
     // The stdin thread may still be waiting for a line.
     std::process::exit(0);
 }
@@ -488,10 +669,10 @@ mod tests {
         assert_eq!(read[1], Ok("next".into()));
     }
 
-    fn worker() -> (Worker, tokio::sync::mpsc::UnboundedReceiver<(u64, PeerEvent)>) {
+    fn worker() -> (Worker, tokio::sync::mpsc::UnboundedReceiver<(Tag, PeerEvent)>) {
         let (events, rx) = unbounded_channel();
         let opened = unbounded_channel().0;
-        (Worker { events, opened, call: None, latest: 0, connected: None, mic_device: None, audio: None, audio_error: None, early: None, open: None }, rx)
+        (Worker { events, opened, call: None, next: None, watch: Watch::default(), since: Instant::now(), latest: 0, connected: None, mic_device: None, audio: None, audio_error: None, early: None, open: None }, rx)
     }
 
     fn offer(call: u64) -> CallCommand {
@@ -530,15 +711,15 @@ mod tests {
         w.opened = opened;
         w.command(offer(1)).await;
         let start = Instant::now();
-        w.call_event(1, PeerEvent::Connected).await;
+        w.call_event((1, 0), PeerEvent::Connected).await;
         w.command(CallCommand::Mute { call: 1, on: true }).await;
-        assert!(w.call.as_ref().unwrap().muted.load(Ordering::Relaxed));
+        assert!(w.call.as_ref().unwrap().ends.muted.load(Ordering::Relaxed));
         w.command(CallCommand::Hangup { call: 1 }).await;
         assert!(start.elapsed() < Duration::from_millis(700), "{:?}", start.elapsed());
         assert!(w.call.is_none());
         // The next call, whose devices come after the first one's.
         w.command(offer(2)).await;
-        w.call_event(2, PeerEvent::Connected).await;
+        w.call_event((2, 0), PeerEvent::Connected).await;
         let first = opened_rx.recv().await.unwrap();
         assert_eq!(first.0, 1);
         w.audio_opened(first);
@@ -560,13 +741,13 @@ mod tests {
         let (mut w, _rx) = worker();
         assert!(w.command(CallCommand::Offer { call: 2, ice_servers: vec![], mic: None, muted: true, relay_only: false }).await);
         assert_eq!(w.call.as_ref().map(|c| c.id), Some(2));
-        assert!(w.call.as_ref().unwrap().muted.load(std::sync::atomic::Ordering::Relaxed), "muted from the start");
+        assert!(w.call.as_ref().unwrap().ends.muted.load(std::sync::atomic::Ordering::Relaxed), "muted from the start");
         // An earlier call's offer, answer, mute and hang-up change nothing.
         w.command(CallCommand::Offer { call: 1, ice_servers: vec![], mic: None, muted: false, relay_only: false }).await;
         w.command(CallCommand::Mute { call: 1, on: false }).await;
         w.command(CallCommand::Hangup { call: 1 }).await;
         assert_eq!(w.call.as_ref().map(|c| c.id), Some(2));
-        assert!(w.call.as_ref().unwrap().muted.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(w.call.as_ref().unwrap().ends.muted.load(std::sync::atomic::Ordering::Relaxed));
         // Candidates for the next call wait for it.
         w.command(CallCommand::Candidates {
             call: 3,
@@ -577,6 +758,131 @@ mod tests {
         w.command(CallCommand::Hangup { call: 2 }).await;
         assert!(w.call.is_none());
         assert!(!w.command(CallCommand::Quit).await);
+    }
+
+    /// Silence, a failed connection or another network asks for a connection at once, then every five seconds; over another
+    /// network with the call still heard, only a few times.
+    #[test]
+    fn a_call_asks_to_be_connected_again() {
+        let (start, heard) = (Instant::now(), Duration::from_millis(900));
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut watch = Watch::default();
+        assert!(!watch.asks(heard, start) && !watch.asks(LOST_AFTER, at(1)));
+        let gone = LOST_AFTER + Duration::from_millis(1);
+        assert!(watch.asks(gone, at(2)) && !watch.asks(gone, at(6)) && watch.asks(gone, at(7)));
+        // Heard again: the next time counts from there.
+        assert!(!watch.asks(heard, at(8)) && watch.asks(gone, at(9)));
+        let mut moved = Watch { moved: true, ..Default::default() };
+        assert_eq!((0..100).filter(|&s| moved.asks(heard, at(s))).count(), LOST_MOST as usize);
+        assert!(Watch { failed: true, ..Default::default() }.asks(heard, start));
+    }
+
+    type Side = (Worker, tokio::sync::mpsc::UnboundedReceiver<(Tag, PeerEvent)>);
+
+    /// Passes the two sides' candidates between their connections number `round` until both are connected.
+    async fn join(a: &mut Side, b: &mut Side, round: u32) {
+        let mut connected = 0;
+        while connected < 2 {
+            let (of_a, (tag, event)) = tokio::time::timeout(Duration::from_secs(20), async {
+                tokio::select! {
+                    Some(said) = a.1.recv() => (true, said),
+                    Some(said) = b.1.recv() => (false, said),
+                }
+            })
+            .await
+            .expect("connected in time");
+            let (from, to) = if of_a { (&mut a.0, &mut b.0) } else { (&mut b.0, &mut a.0) };
+            match event {
+                PeerEvent::Candidate(candidate) if tag.1 == round => {
+                    let call = to.next.as_mut().filter(|n| n.round == round).or(to.call.as_mut().filter(|c| c.round == round));
+                    call.unwrap().add_candidates(vec![candidate]).await;
+                }
+                event => {
+                    connected += u32::from(matches!(event, PeerEvent::Connected));
+                    from.call_event(tag, event).await;
+                }
+            }
+        }
+    }
+
+    /// A tone into `from`, until `to` hears it.
+    async fn heard(from: &Worker, to: &Worker) -> bool {
+        let (mic, speaker) = (&from.call.as_ref().unwrap().ends.mic, &to.call.as_ref().unwrap().ends.speaker);
+        speaker.lock().unwrap().clear();
+        for i in 0..200 {
+            mic.push(&(0..960).map(|n| 0.3 * ((i * 960 + n) as f32 * 0.06).sin()).collect::<Vec<f32>>());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if speaker.lock().unwrap().iter().any(|v| v.abs() > 0.1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Two workers in a call: a second connection is made beside the first and the call goes over it, muted as it was; steps
+    /// of an earlier one change nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connected_call_goes_on_over_another_connection() {
+        let (mut a, mut b) = (worker(), worker());
+        a.0.command(offer(1)).await;
+        let sdp = a.0.call.as_ref().unwrap().local_sdp().await.unwrap();
+        b.0.command(CallCommand::Answer { call: 1, offer: sdp, ice_servers: vec![], mic: None, muted: false, relay_only: false }).await;
+        let sdp = b.0.call.as_ref().unwrap().local_sdp().await.unwrap();
+        a.0.command(CallCommand::RemoteAnswer { call: 1, sdp }).await;
+        join(&mut a, &mut b, 0).await;
+        assert!(a.0.call.as_ref().unwrap().again && b.0.call.as_ref().unwrap().again);
+        assert!(heard(&a.0, &b.0).await);
+        b.0.command(CallCommand::Mute { call: 1, on: true }).await;
+
+        a.0.command(CallCommand::Again { call: 1, round: 2, step: AgainCommand::Offer { ice_servers: vec![] } }).await;
+        // An earlier round comes late: the one under way stays.
+        a.0.command(CallCommand::Again { call: 1, round: 1, step: AgainCommand::Offer { ice_servers: vec![] } }).await;
+        assert_eq!(a.0.next.as_ref().map(|n| n.round), Some(2));
+        // Unanswered so far: the call goes on over the connection it has.
+        assert!(heard(&a.0, &b.0).await);
+        let sdp = a.0.next.as_ref().unwrap().local_sdp().await.unwrap();
+        b.0.command(CallCommand::Again { call: 1, round: 2, step: AgainCommand::Answer { offer: sdp, ice_servers: vec![] } }).await;
+        let sdp = b.0.next.as_ref().unwrap().local_sdp().await.unwrap();
+        a.0.command(CallCommand::Again { call: 1, round: 1, step: AgainCommand::RemoteAnswer { sdp: "late".into() } }).await;
+        assert_eq!(a.0.call.as_ref().map(|c| c.round), Some(0), "the call has its first connection meanwhile");
+        a.0.command(CallCommand::Again { call: 1, round: 2, step: AgainCommand::RemoteAnswer { sdp } }).await;
+        join(&mut a, &mut b, 2).await;
+        for w in [&a.0, &b.0] {
+            assert!(w.next.is_none() && w.call.as_ref().is_some_and(|c| c.round == 2) && w.connected.is_some());
+        }
+        assert!(heard(&a.0, &b.0).await);
+        assert!(!heard(&b.0, &a.0).await, "muted still");
+        // A candidate of the first connection, late: of no use, and no harm.
+        let late = IceCandidate { candidate: "candidate:1 1 udp 1 127.0.0.1 9 typ host".into(), sdp_mid: Some("0".into()), sdp_mline_index: Some(0), ..Default::default() };
+        b.0.command(CallCommand::Candidates { call: 1, candidates: vec![late] }).await;
+        assert!(heard(&a.0, &b.0).await);
+        // The first connection's end is not the call's.
+        a.0.call_event((1, 0), PeerEvent::Ended(EndReason::Closed)).await;
+        assert!(a.0.call.is_some());
+        for side in [&mut a.0, &mut b.0] {
+            side.command(CallCommand::Hangup { call: 1 }).await;
+        }
+    }
+
+    /// A friend whose version cannot connect a call again: this side never asks to, and keeps the connection it has for as long
+    /// as an earlier version does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_earlier_version_is_never_asked_to_connect_again() {
+        let (mut a, mut b) = (worker(), worker());
+        a.0.command(offer(1)).await;
+        let sdp = a.0.call.as_ref().unwrap().local_sdp().await.unwrap();
+        b.0.command(CallCommand::Answer { call: 1, offer: sdp, ice_servers: vec![], mic: None, muted: false, relay_only: false }).await;
+        let sdp: String = b.0.call.as_ref().unwrap().local_sdp().await.unwrap().split_inclusive('\n').filter(|l| !l.starts_with("a=x-orbiters")).collect();
+        a.0.command(CallCommand::RemoteAnswer { call: 1, sdp }).await;
+        join(&mut a, &mut b, 0).await;
+        assert!(heard(&a.0, &b.0).await);
+        tokio::time::sleep(LOST_AFTER + Duration::from_secs(1)).await;
+        a.0.watch.moved = true;
+        a.0.tick().await;
+        assert!(a.0.call.is_some() && a.0.watch.told.is_none() && a.0.next.is_none());
+        for side in [&mut a.0, &mut b.0] {
+            side.command(CallCommand::Hangup { call: 1 }).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

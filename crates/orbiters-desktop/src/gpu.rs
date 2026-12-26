@@ -392,7 +392,7 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..base };
         wgpu::DeviceDescriptor {
             label: Some("orbiters window"), // i18n: not shown
-            required_limits: limits(base),
+            required_limits: within(limits(base), &gpu),
             memory_hints: WINDOW_MEMORY,
             ..Default::default()
         }
@@ -441,6 +441,33 @@ pub fn prepare() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The window's GPU allocations and egui's textures by name, for [`crate::ram_alloc::dump_every`].
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+pub(crate) fn held_by_the_gpu(cc: &eframe::CreationContext<'_>) -> impl Fn() -> String + Send + 'static {
+    let (device, ctx) = (cc.wgpu_render_state.as_ref().map(|r| r.device.clone()), cc.egui_ctx.clone());
+    move || {
+        use std::fmt::Write;
+        let mut out = String::new();
+        if let Some(r) = device.as_ref().and_then(|d| d.generate_allocator_report()) {
+            let _ = writeln!(out, "GPU {} KB used of {} KB in {} blocks", r.total_allocated_bytes >> 10, r.total_reserved_bytes >> 10, r.blocks.len());
+            let mut all: Vec<_> = r.allocations.iter().map(|a| (a.size >> 10, a.name.clone())).collect();
+            all.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (kb, name) in all.iter().take(60) {
+                let _ = writeln!(out, "  gpu {kb} KB {name}");
+            }
+        }
+        let textures = ctx.tex_manager();
+        let textures = textures.read();
+        let mut all: Vec<_> = textures.allocated().map(|(_, m)| (m.bytes_used() >> 10, m.size, m.name.clone())).collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let _ = writeln!(out, "textures {} of {} KB", all.len(), all.iter().map(|a| a.0).sum::<usize>());
+        for (kb, size, name) in all.iter().take(60) {
+            let _ = writeln!(out, "  texture {kb} KB {size:?} {name}");
+        }
+        out
+    }
+}
+
 /// A device on the processor's integrated GPU for the 3D view's splats while the window draws on the graphics card
 /// (`settings::ViewGpu`), with the window's limits and small memory blocks.
 pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
@@ -460,9 +487,10 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
         .with_context(|| orbiters_i18n::tr("no integrated GPU"))?;
     let gpu = adapter.limits();
     let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..wgpu::Limits::default() };
-    let desc = wgpu::DeviceDescriptor { label: Some("orbiters 3D view"), required_limits: limits(base), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }; // i18n: not shown
+    let desc = wgpu::DeviceDescriptor { label: Some("orbiters 3D view"), required_limits: within(limits(base), &gpu), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }; // i18n: not shown
     let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| anyhow::anyhow!("{}: {e}", adapter.get_info().name))?;
     report_errors(&device);
+    crate::cleared_memory::after_a_new_device();
     Ok((device, queue))
 }
 
@@ -470,6 +498,16 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
 /// million (32 MB mapped at device creation).
 pub fn limits(base: wgpu::Limits) -> wgpu::Limits {
     wgpu::Limits { max_texture_dimension_2d: 8192, max_non_sampler_bindings: 16_384, ..base }
+}
+
+/// On Linux, no more than the GPU has: a small one (a Raspberry Pi 4's: textures of 4096, four colour attachments) refuses a device asked
+/// with more, and the window then never opened. Every GPU that Windows and macOS run the app on has them.
+fn within(wanted: wgpu::Limits, gpu: &wgpu::Limits) -> wgpu::Limits {
+    if cfg!(target_os = "linux") {
+        wanted.or_worse_values_from(gpu)
+    } else {
+        wanted
+    }
 }
 
 /// The adapter driving the primary display, else the best other GPU (discrete, integrated, virtual), never the
@@ -556,11 +594,16 @@ pub mod testing {
     /// fails, naming `what`, instead of waiting for ever.
     pub fn device(what: &str) -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
         let held = lock();
+        let (device, queue) = fresh(what)?;
+        Some((device, queue, held))
+    }
+
+    /// [`device`]'s, of an instance of its own, beside one the test holds the GPU with.
+    pub fn fresh(what: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
         use orbiters_reconstruct::gpu::block_on_within;
         let adapter = block_on_within(&format!("{what}: the GPU adapter"), SET_UP, instance.request_adapter(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        let (device, queue) = block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        Some((device, queue, held))
+        block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()
     }
 }
 
@@ -568,6 +611,16 @@ pub mod testing {
 mod tests {
     use eframe::egui_wgpu::{self, wgpu, WgpuSetup};
     use orbiters_core::settings::WindowGpu;
+
+    /// The window opened nowhere on a GPU below WebGPU's own limits (Linux on a small computer); elsewhere what is asked stays as it was.
+    #[test]
+    fn a_small_gpu_is_asked_for_no_more_than_it_has() {
+        let small = wgpu::Limits { max_texture_dimension_2d: 4096, max_color_attachments: 4, ..wgpu::Limits::default() };
+        let asked = super::within(super::limits(wgpu::Limits::default()), &small);
+        let here = cfg!(target_os = "linux");
+        assert_eq!((asked.max_texture_dimension_2d, asked.max_color_attachments), if here { (4096, 4) } else { (8192, 8) });
+        assert_eq!(asked.max_non_sampler_bindings, super::limits(wgpu::Limits::default()).max_non_sampler_bindings.min(if here { small.max_non_sampler_bindings } else { u32::MAX }));
+    }
 
     /// Batch 1230: the GPU listed alone is the first seen of the kind asked for; none of that kind lists all of them.
     #[test]
@@ -615,6 +668,11 @@ mod tests {
         // The renderer alone tells it too (a loss the callback has not said yet).
         let by_renderer = super::Loss { renderer: Some(renderer), ..Default::default() };
         assert_eq!(by_renderer.lost(), Some("no staging buffer"));
+        // Production 57358, 57376: what is first drawn between the loss and the window's new start makes its buffers then, and
+        // wgpu's own `create_buffer_init` panics there. So does a second renderer, as the blur's.
+        orbiters_ui::glow::install(&device, wgpu::TextureFormat::Bgra8Unorm, 1, &mut egui_wgpu::CallbackResources::default());
+        let late = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, Default::default());
+        assert!(late.staging_failed(), "a renderer made on a lost device says so");
     }
 
     /// Batch 1130 O (vendor/egui-wgpu/ORBITERS.md): the window's render state keeps only the adapter it draws on (each

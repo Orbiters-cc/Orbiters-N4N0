@@ -139,7 +139,7 @@ pub(super) fn idle_agent(connect: Duration, idle: Duration) -> ureq::Agent {
         }
     }
 
-    let config = ureq::Agent::config_builder().middleware(orbiters_core::origin::guard).tls_config(orbiters_core::http_tls()).timeout_connect(Some(connect)).build();
+    let config = ureq::Agent::config_builder().middleware(orbiters_core::origin::guard).tls_config(orbiters_core::http_tls()).input_buffer_size(orbiters_core::HTTP_READS).output_buffer_size(orbiters_core::HTTP_WRITES).timeout_connect(Some(connect)).build();
     ureq::Agent::with_parts(config, DefaultConnector::new().chain(Idle(idle)), DefaultResolver::default())
 }
 

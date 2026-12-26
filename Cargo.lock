@@ -2109,8 +2109,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c5642501a65ca657d05f00c643a5c14ff2346cb3818032bfe23d58e1f8e5f84"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5553,6 +5551,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.10",
  "webrtc",
  "winresource",
 ]
@@ -5654,6 +5654,7 @@ dependencies = [
  "orbiters-booster",
  "orbiters-contracts",
  "orbiters-core",
+ "orbiters-device-reconstruct",
  "orbiters-home",
  "orbiters-i18n",
  "orbiters-link",
@@ -5676,6 +5677,7 @@ dependencies = [
  "orbiters-version",
  "orbiters-video",
  "orbiters-web",
+ "orbiters-world-map",
  "parking_lot",
  "png",
  "qrcode",
@@ -5703,6 +5705,24 @@ dependencies = [
  "winresource",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "orbiters-device-reconstruct"
+version = "0.3.12"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "orbiters-core",
+ "orbiters-link",
+ "orbiters-pictures",
+ "orbiters-projects",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -6193,6 +6213,13 @@ dependencies = [
  "windows 0.62.2",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "orbiters-world-map"
+version = "0.3.12"
+dependencies = [
+ "orbiters-contracts",
 ]
 
 [[package]]
@@ -7653,6 +7680,12 @@ dependencies = [
  "smallvec 1.16.3",
  "sqlite-wasm-rs",
 ]
+
+[[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
@@ -11008,6 +11041,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
  "orbiters-update",
+ "rustc-demangle",
  "semver",
  "serde",
  "serde_json",

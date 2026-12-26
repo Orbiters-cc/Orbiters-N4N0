@@ -2971,11 +2971,17 @@ impl crate::backend::Backend for Heard {
     fn camera_qr(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "qr on" } else { "qr off" }.into());
     }
+    fn camera_picture_take(&self) {
+        self.camera.lock().unwrap().push("picture".into());
+    }
     fn camera_links(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "links on" } else { "links off" }.into());
     }
     fn camera_link_open(&self, url: String) {
         self.camera.lock().unwrap().push(format!("open {url}"));
+    }
+    fn camera_picture_keep(&self, id: u64) {
+        self.camera.lock().unwrap().push(format!("keep {id}"));
     }
     fn start_capture(&self) {}
     fn stop_capture(&self) {}
@@ -4911,6 +4917,39 @@ fn the_desktop_camera_s_column_says_what_a_3d_picture_waits_for() {
     assert_eq!(person.panels.facts.countdown, Some(3), "the tile counts down");
 }
 
+/// Batch 1235: with nothing to tell where VRChat's camera is, its tools say what a 3D picture needs before it is pressed for.
+#[test]
+fn the_camera_s_tools_say_to_move_it_before_a_picture_is_pressed_for() {
+    use super::panels::camera_words;
+    let (mut person, _) = at_the_desktop_camera();
+    let first = |person: &Person| camera_words(&person.panels.facts).map(|said| said.0);
+    let move_it = Some(orbiters_i18n::tr("Move VRChat's camera a little").to_string());
+    person.panels.hover(None);
+    person.turns(3);
+    assert_ne!(first(&person), move_it, "its place is known");
+    Arc::make_mut(&mut person.snap).camera_place_unknown = true;
+    person.turns(3);
+    assert_eq!(first(&person), move_it);
+}
+
+/// A flight that ends with nothing in it is not "saved": the note says why there is no picture.
+#[test]
+fn a_3d_picture_with_nothing_in_it_is_not_said_to_be_saved() {
+    use crate::state::{CaptureState, NoStrip};
+    for saved in [false, true] {
+        let (mut person, _) = at_the_desktop_camera();
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.photo_3d, capture.state) = (true, CaptureState::Recording);
+        person.turns(2);
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.state, capture.saved, capture.no_strip) = (CaptureState::Idle, saved, (!saved).then_some(NoStrip::MaskOff));
+        person.turns(2);
+        let (title, line) = person.panels.facts.note.clone().expect("the end of a flight is said");
+        assert_eq!(title, if saved { "3D picture saved" } else { "The 3D picture stopped" });
+        assert_eq!(line == NoStrip::MaskOff.note(), !saved, "{line}");
+    }
+}
+
 /// On the desktop nothing may lie on the camera's picture: a code found opens its page in the person's browser, once for that scan, and no page shows over the
 /// camera. In a headset the page still opens over it (`a_code_found_beside_the_camera_opens_its_page_over_it_once`).
 #[test]
@@ -4989,6 +5028,64 @@ fn the_camera_s_links_button_lists_what_it_read_and_opens_a_pick_as_a_code() {
     set(&mut person, &|s| s.camera_tools.links = Links::NoLink { lines: 0 });
     person.turns(3);
     assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("No text in view").to_string()));
+}
+
+/// Batch 1237: on an avatar without N4N0 the QR code button reads the pictures taken, and says so before and while it does; the code's site is
+/// listed as a link read is, with where the picture goes and "Keep the picture", which goes to the service; once it cannot be kept, only the words stay.
+#[test]
+fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
+    use crate::controller::camera_tools::{ByPicture, Fate, Links, Qr, ScannedPicture};
+    use orbiters_n4n0_core::links::ReadLink;
+    let headset = || { let (mut person, heard) = Person::heard(); person.around = Some(Around::Camera); (person, heard) };
+    for desktop in [false, true] {
+        let (mut person, heard) = if desktop { at_the_desktop_camera() } else { headset() };
+        let set = |person: &mut Person, change: &dyn Fn(&mut Snapshot)| {
+            let mut snap = (*person.snap).clone();
+            change(&mut snap);
+            person.snap = Arc::new(snap);
+            person.turns(3);
+        };
+        let said = |person: &Person| super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0);
+        set(&mut person, &|s| { s.camera_open_said = Some(true); s.worn_kit = Some(false); });
+        let caption = |person: &Person| super::panels::caption(Action::CameraQr, &person.panels.facts).unwrap().1;
+        // Held back, the button says and does what it did before: a second press stops the scan.
+        assert!(!caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), "{}", caption(&person));
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Looking);
+        assert_eq!(caption(&person), orbiters_i18n::tr("The camera goes back to being only a camera."));
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"));
+        crate::controller::camera_tools::TEST_PICTURES.set(true);
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Off);
+        assert_eq!(caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), cfg!(windows), "said before the press");
+        // Live first, as ever; a press while it looks takes a picture.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = true; });
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Looking for a QR code…")));
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Pictures(ByPicture::Take));
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Take a picture of the code")));
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("picture"), "a second press takes one");
+        // A scan that reads no pictures is stopped by it, as before.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = false; });
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"));
+        set(&mut person, &|s| {
+            s.camera_tools.qr = Qr::Off;
+            s.camera_tools.links = Links::Found(vec![ReadLink { url: "https://orbiters.cc/w/a".into(), read: "orbiters.cc".into() }]);
+            s.camera_tools.links_generation = 1;
+            s.camera_tools.picture = Some(ScannedPicture { id: 7, fate: Fate::Going });
+        });
+        assert!(person.panels.web.is_none() && person.panels.opened_in_browser.is_empty(), "nothing opens by itself");
+        assert!(person.find(Action::CameraLinkOpen(0)).is_some());
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("QR code found")));
+        assert!(person.press(Action::CameraPictureKeep).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("keep 7"));
+        for fate in [Fate::Kept, Fate::InTheBin, Fate::Stays, Fate::Moving] {
+            set(&mut person, &|s| s.camera_tools.picture = Some(ScannedPicture { id: 7, fate }));
+            assert!(person.find(Action::CameraPictureKeep).is_none(), "{fate:?}: nothing to choose any more");
+            assert!(person.find(Action::CameraLinkOpen(0)).is_some());
+        }
+        crate::controller::camera_tools::TEST_PICTURES.set(false);
+    }
 }
 
 /// Batch 1215, on the desktop (Enzo: "Don't put the link detection button in the QRcode one, but next to it"): the Links button is a tile of its
@@ -5197,6 +5294,7 @@ fn back_returns_to_the_screen_each_route_came_from() {
         ("VR settings", Action::Page(Target::Tracking), Sheet::Tracking, false),
         ("Settings", Action::Settings, Sheet::Settings, true),
         ("FPS booster", Action::Booster, Sheet::Booster, false),
+        ("Closing effect", Action::Closing, Sheet::Closing, false),
         ("Translation", Action::Translate, Sheet::Translate, false),
         ("YouTube's history", Action::VideoHistory, Sheet::VideoHistory, false),
         ("Avatar gun", Action::AvatarGun, Sheet::AvatarGun, false),
@@ -5585,8 +5683,10 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     person.turns_until_at_rest(name);
     // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
     let began = Instant::now();
-    while person.panels.stage.painter.busy() {
-        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
+    // The pictures too (batch 1235, 2026-12-24): they were not waited for, and on a starved computer one came among the turns counted.
+    while person.panels.stage.painter.busy() || person.panels.recents.pictures_awaited() > 0 {
+        let awaited = person.panels.recents.pictures_awaited();
+        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle, or {awaited} pictures never came");
         std::thread::sleep(Duration::from_millis(2));
         person.turn();
     }
@@ -5610,6 +5710,27 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     let wakes = super::WAKES.with(|w| w.borrow().iter().take(40).cloned().collect::<Vec<_>>().join("\n  "));
     assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}; what woke it:\n  {wakes}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
+}
+
+/// A picture asked for is awaited from the moment it is asked to the turn that takes it in, a failed one too: what a test at rest waits for.
+#[test]
+fn a_picture_is_awaited_until_a_turn_takes_it_in() {
+    use super::recents::{begin_next, PicturesAsked};
+    use orbiters_core::locks::*;
+    let mut person = Person::new();
+    let recents = &mut person.panels.recents;
+    assert_eq!(recents.pictures_awaited(), 0, "nothing asked");
+    let asked: PicturesAsked = Default::default();
+    let (give, got) = std::sync::mpsc::sync_channel(4);
+    recents.reader = Some((asked.clone(), got));
+    asked.0.locked().extend(["one", "two"].map(|p| crate::worlds::Picture::Session(p.into())));
+    assert_eq!(recents.pictures_awaited(), 2, "asked");
+    let picture = begin_next(&mut asked.0.locked(), &asked.2).unwrap();
+    assert_eq!(recents.pictures_awaited(), 2, "one being read");
+    give.send((picture, None)).unwrap();
+    assert_eq!(recents.pictures_awaited(), 2, "read, and no turn has taken it in");
+    recents.pictures_came();
+    assert_eq!(recents.pictures_awaited(), 1, "the other one is left");
 }
 
 /// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.
@@ -6436,10 +6557,10 @@ fn a_capture_just_taken_is_seen_on_the_sheet_from_its_making_to_its_3d() {
         captures(&[("sessions/old", "Sky Dream", true)])
     }
     fn taken(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        captures(&[("sessions/new", "Palm Point", false), ("sessions/old", "Sky Dream", true)])
+        captures(&[("sessions/new", "Palm Bay", false), ("sessions/old", "Sky Dream", true)])
     }
     fn made(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        captures(&[("sessions/new", "Palm Point", true), ("sessions/old", "Sky Dream", true)])
+        captures(&[("sessions/new", "Palm Bay", true), ("sessions/old", "Sky Dream", true)])
     }
     let mut person = Person::new();
     let mut snap = (*person.snap).clone();
@@ -6461,7 +6582,7 @@ fn a_capture_just_taken_is_seen_on_the_sheet_from_its_making_to_its_3d() {
     person.library = 1;
     person.turns_until("it opens", |p| p.panels.facts.opened.is_some());
     person.turns(2);
-    assert_eq!(person.panels.facts.recent.get(0).map(|t| t.title.as_str()), Some("Palm Point"));
+    assert_eq!(person.panels.facts.recent.get(0).map(|t| t.title.as_str()), Some("Palm Bay"));
     assert_eq!(person.panels.facts.opened, Some(0));
     assert_eq!(person.panels.facts.recent_making, [(0, Some(0.25))]);
     assert!(person.panels.sheet_view.is_none(), "nothing to turn yet");

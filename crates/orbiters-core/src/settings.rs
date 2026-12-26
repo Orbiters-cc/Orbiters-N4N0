@@ -56,6 +56,8 @@ pub struct OtherToolsSettings {
     pub vrcx_since: i64,
     pub vrcx0_since: i64,
     pub vrcnext_since: i64,
+    pub vrcx0nanashi: bool,
+    pub vrcx0nanashi_since: i64,
 }
 
 impl OtherToolsSettings {
@@ -65,7 +67,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx,
             Tool::Vrcx0 => self.vrcx0,
             Tool::Vrcnext => self.vrcnext,
-            Tool::N4n0 => false,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi,
+            _ => false,
         }
     }
 
@@ -76,7 +79,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
             Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
             Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
-            Tool::N4n0 => return,
+            Tool::Vrcx0Nanashi => (&mut self.vrcx0nanashi, &mut self.vrcx0nanashi_since),
+            _ => return,
         };
         if !on || !*switch || *since <= 0 {
             *since = if on { now } else { 0 };
@@ -92,7 +96,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx_since,
             Tool::Vrcx0 => self.vrcx0_since,
             Tool::Vrcnext => self.vrcnext_since,
-            Tool::N4n0 => 0,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi_since,
+            _ => 0,
         }
     }
 
@@ -144,6 +149,8 @@ pub struct Settings {
     pub photo_3d_timer: u32,
     /// Where reconstructions train while VRChat runs.
     pub reconstruct_while_playing: WhilePlaying,
+    /// Finished 3D captures train further while nobody uses this computer, and are replaced only by a better result.
+    pub improve_while_away: bool,
     /// The GPU the window draws on.
     pub window_gpu: WindowGpu,
     /// When the window's 3D view draws on the integrated GPU instead of the window's.
@@ -278,6 +285,10 @@ pub struct DevicesSettings {
     pub keep_copies: bool,
     /// Allow direct Unity catalogue and project transfers.
     pub share_projects: bool,
+    /// Take reconstruction work from this member's other computers while idle.
+    pub accept_reconstruction: bool,
+    /// Additional permission for borrowed work, still subject to the local game policy.
+    pub accept_during_play: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -286,7 +297,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, accept_reconstruction: true, accept_during_play: false, hide_at_vrchat: false }
     }
 }
 
@@ -590,6 +601,25 @@ impl CameraToolsOn {
     }
 }
 
+/// What a menu does as it closes in a headset (batch 1235, the owner: "instead of just disapearing"): `overlay::closing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosingEffect {
+    /// It disappears, as it always did.
+    #[default]
+    None,
+    /// It burns away, in [`OrbitSettings::closing_color`].
+    Fire,
+    /// It breaks into dust the wind takes.
+    Dust,
+    /// It comes apart into cells behind a line of light, in the menus' accent.
+    Cells,
+}
+
+impl ClosingEffect {
+    pub const ALL: [Self; 4] = [Self::None, Self::Fire, Self::Dust, Self::Cells];
+}
+
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -654,6 +684,9 @@ pub struct OrbitSettings {
     /// The default of [`OrbitSettings::camera_grab_reposition`] when these were saved: a file from while it was off by default (no such
     /// field) takes today's, on, once (`migrate_fields`); turned off after that, it stays off.
     pub camera_grab_reposition_default: bool,
+    /// "QR codes in view" (batch 1237): the QR codes of the world the person looks at are marked where they are, and one pointed at and pressed opens
+    /// its page (`overlay::codes`). Off by default: it reads the headset's picture twice a second.
+    pub codes_in_view: bool,
     /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
     /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
@@ -671,6 +704,10 @@ pub struct OrbitSettings {
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
     pub vr_smoothing_wheel_ms: f32,
+    /// "Smoother pages on the hand" (batch 1237): the page over VRChat's Quick Menu, with the tiles beside it, is told to SteamVR on the hand's controller while
+    /// VRChat is slower than the headset (`overlay::orbit::vr::riding::OnController`). Off by default: that it does not slide against VRChat's own menu
+    /// is for a real headset to say.
+    pub vr_pages_on_controller: bool,
     /// How long VRChat's menu button is held before it is the wheel's (the Action Menu) rather than the Quick Menu's, in milliseconds
     /// ([`OrbitSettings::wheel_hold`]). VRChat publishes no figure: the default is the best estimate, and this lets it be tuned in the headset.
     pub vr_wheel_hold_ms: u32,
@@ -706,9 +743,16 @@ pub struct OrbitSettings {
     pub hidden_wheel: bool,
     /// Social's friends list shows only the friends who run Orbiters - N4N0 with their VRChat account linked (batch 1213): those every N4N0 feature works with.
     pub friends_with_n4n0: bool,
+    /// What a menu does as it closes in a headset, and the colour of its fire.
+    pub closing: ClosingEffect,
+    pub closing_color: [u8; 3],
 }
 
 impl OrbitSettings {
+    /// The fire's own colour until one is chosen, and the ones offered beside it.
+    pub const FIRE: [u8; 3] = [255, 110, 28];
+    pub const FIRES: [[u8; 3]; 7] = [Self::FIRE, [255, 48, 64], [255, 70, 190], [160, 90, 255], [50, 125, 255], [30, 215, 205], [70, 225, 90]];
+
     pub const WHEEL_REST_MS: std::ops::RangeInclusive<u32> = 400..=1500;
 
     /// How long a rest opens a tool, in seconds.
@@ -817,7 +861,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, codes_in_view: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_pages_on_controller: false, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
     }
 }
 
@@ -856,6 +900,53 @@ pub struct FloatingSettings {
     pub placement: Option<[[f32; 4]; 3]>,
     /// The panel's width in metres, one of [`FloatingSettings::WIDTHS`].
     pub width_m: f32,
+    /// This computer's screen in the headset (batch 1237).
+    pub screen: VrScreenSettings,
+}
+
+/// This computer's screen in the headset: its button on the wrist beside the watch, and where the screen was left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrScreenSettings {
+    /// The button that opens and closes it shows on the wrist.
+    pub button: bool,
+    /// Where it was last left in the play space, as [`FloatingSettings::placement`]. None: it opens before the eyes.
+    pub placement: Option<[[f32; 4]; 3]>,
+    pub width_m: f32,
+    /// How much it is bent round the person: 0 flat, 1 a little, 2 more.
+    pub bend: u8,
+    /// The person chose that width, and that bend. Until then it opens as what it shows is read best.
+    pub sized: bool,
+    pub curved: bool,
+    /// The monitor it shows, by Windows' name for it. None: the main one.
+    pub monitor: Option<String>,
+    /// It hangs on this hand, not in the room; its place there (in the controller's space) and its size there.
+    pub hand: Option<Hand>,
+    pub hand_placement: Option<[[f32; 4]; 3]>,
+    pub hand_width_m: f32,
+}
+
+impl VrScreenSettings {
+    /// Its smaller and larger buttons' steps, in metres; held, it is sized to anything between the first and the last.
+    pub const WIDTHS: [f32; 9] = [0.4, 0.55, 0.75, 1.0, 1.25, 1.6, 2.0, 2.5, 3.0];
+
+    /// The width saved, within what it can be.
+    pub fn width(&self) -> f32 {
+        if self.width_m.is_finite() { self.width_m.clamp(Self::WIDTHS[0], Self::WIDTHS[8]) } else { Self::default().width_m }
+    }
+
+    /// The same on a hand, where it is smaller.
+    pub const HAND_WIDTHS: [f32; 9] = [0.16, 0.2, 0.25, 0.3, 0.36, 0.43, 0.52, 0.63, 0.75];
+
+    pub fn hand_width(&self) -> f32 {
+        if self.hand_width_m.is_finite() { self.hand_width_m.clamp(Self::HAND_WIDTHS[0], Self::HAND_WIDTHS[8]) } else { Self::default().hand_width_m }
+    }
+}
+
+impl Default for VrScreenSettings {
+    fn default() -> Self {
+        Self { button: true, placement: None, width_m: 1.0, bend: 1, sized: false, curved: false, monitor: None, hand: None, hand_placement: None, hand_width_m: 0.36 }
+    }
 }
 
 impl FloatingSettings {
@@ -865,7 +956,7 @@ impl FloatingSettings {
 
 impl Default for FloatingSettings {
     fn default() -> Self {
-        Self { watch: true, watch_hand: Hand::Left, placement: None, width_m: 0.8 }
+        Self { watch: true, watch_hand: Hand::Left, placement: None, width_m: 0.8, screen: VrScreenSettings::default() }
     }
 }
 
@@ -1191,6 +1282,9 @@ pub struct N4n0Settings {
     /// Calls may go straight between the two computers (a little faster on one network), each side then seeing the
     /// other's addresses. Off, they go through the relay, which shows the friend only its own.
     pub direct_calls: bool,
+    /// A call rings (batch 1237): what the person hears while they call and when they are called, and how loud (0 … 1).
+    pub call_ring: bool,
+    pub call_ring_volume: f32,
     /// N4N0's menu (fast walk, YouTube, calls, a 3D picture): what opens it, the keyboard's letters.
     pub menu: MenuSettings,
     /// The controllers' touchpads and sticks go to the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`),
@@ -1379,6 +1473,8 @@ impl Default for N4n0Settings {
             pins: Vec::new(),
             calls: false,
             direct_calls: false,
+            call_ring: true,
+            call_ring_volume: 0.6,
             menu: MenuSettings::default(),
             controller_input: true,
             watch_around: true,
@@ -1476,6 +1572,7 @@ impl Default for Settings {
             photo_3d_mode: PictureMode::default(),
             photo_3d_timer: 0,
             reconstruct_while_playing: WhilePlaying::default(),
+            improve_while_away: true,
             window_gpu: WindowGpu::default(),
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
@@ -1600,7 +1697,7 @@ impl Settings {
     /// so that what it reports (`tr!` in its messages) reads as the window it reports to does.
     pub fn language_wanted(&self) -> orbiters_i18n::Language {
         let from_settings = self.language.as_deref().and_then(orbiters_i18n::normalize);
-        from_settings.or_else(|| orbiters_i18n::normalize(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
+        from_settings.or_else(|| orbiters_i18n::Language::of_computer(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
     }
 
     /// Makes this program speak the language the saved settings ask for ([`Settings::language_wanted`]).
@@ -2111,6 +2208,10 @@ mod tests {
     #[test]
     fn following_vrchat_frame_timing_is_off_unless_turned_on() {
         assert!(!OrbitSettings::default().camera_frame_clock);
+        // Batch 1235: menus disappear as they did until an effect is chosen.
+        assert_eq!((OrbitSettings::default().closing, OrbitSettings::default().closing_color), (ClosingEffect::None, OrbitSettings::FIRE));
+        let chosen: OrbitSettings = serde_json::from_str(r#"{ "closing": "cells", "closing_color": [1, 2, 3] }"#).unwrap();
+        assert_eq!((chosen.closing, chosen.closing_color), (ClosingEffect::Cells, [1, 2, 3]));
         let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
         assert!(!saved.orbit.camera_frame_clock);
         let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_frame_clock": true } })).unwrap();

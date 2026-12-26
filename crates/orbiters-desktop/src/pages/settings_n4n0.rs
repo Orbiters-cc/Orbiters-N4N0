@@ -16,6 +16,11 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
 
+/// Whether the worn avatar's N4N0 has a bot to show or hide.
+fn bot_there(n4n0: &orbiters_n4n0::status::N4n0Status) -> bool {
+    n4n0.prop_sync.is_some() && !n4n0.without_drone
+}
+
 /// The N4N0 card: N4N0 on, the bot, the panel, the AFK message, what carries over and what is held.
 pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mut Settings, texts: &mut Texts) -> bool {
     let snap = cx.snap;
@@ -28,14 +33,16 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
         });
         widgets::separator(ui);
         // The bot and the menu are two choices (screen version 17); an older screen hides with the bot.
-        let bot_line = if n4n0.bot_keeps_menu || n4n0.prop_sync.is_none() {
+        let bot_line = if n4n0.without_drone {
+            tr("This avatar has no floating N4N0. To have one, turn on “Floating N4N0 and its menu” in My Avatar and upload the avatar again.")
+        } else if n4n0.bot_keeps_menu || n4n0.prop_sync.is_none() {
             tr("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same.")
         } else {
             tr("The bot beside your head, its beams and its panel. This avatar's N4N0 hides its menu screen with it: while the bot is off, the menu opens in Orbiters' overlay. Update N4N0 in My Avatar and upload the avatar again to keep the menu on the avatar without the bot.")
         };
-        let mut bot = n4n0.bot.unwrap_or(true);
+        let mut bot = n4n0.bot.unwrap_or(!n4n0.without_drone);
         widgets::field(ui, tr("Show N4N0"), Some(bot_line), 48.0, |ui| {
-            ui.add_enabled_ui(n4n0.prop_sync.is_some(), |ui| {
+            ui.add_enabled_ui(bot_there(n4n0), |ui| {
                 if widgets::toggle(ui, "n4n0-bot", &mut bot) {
                     cx.ctl.n4n0(N4n0Command::ShowBot { on: bot, avatar: n4n0.avatar_id.clone() });
                 }
@@ -370,6 +377,29 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
                     apply |= widgets::toggle(ui, "n4n0-direct-calls", &mut draft.n4n0.direct_calls);
                 },
             );
+            widgets::separator(ui);
+            let play = Button::new(tr("Play")).icon(icons::PLAY).variant(Variant::Ghost).size(Size::Sm).id_salt("n4n0-call-ring-play");
+            let play_w = play.desired_width(ui);
+            widgets::field(ui, tr(CALL_RING), Some(tr(CALL_RING_ABOUT)), play_w + 8.0 + 48.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // From the right: the switch in line with those above it.
+                    apply |= widgets::toggle(ui, "n4n0-call-ring", &mut draft.n4n0.call_ring);
+                    // Heard once, here, at the volume set, whatever keeps a real one silent.
+                    if play.show(ui).clicked() && !cfg!(test) {
+                        let once = orbiters_sound::Ringing::start(orbiters_sound::Ring::Called, draft.n4n0.call_ring_volume.max(0.05), Some(1));
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("n4n0-call-ring-once"), std::sync::Arc::new(once)));
+                    }
+                });
+            });
+            widgets::separator(ui);
+            let mut percent = draft.n4n0.call_ring_volume * 100.0;
+            widgets::field(ui, tr(CALL_RING_VOLUME), None, 284.0, |ui| {
+                if widgets::slider(ui, "n4n0-call-ring-volume", &mut percent, 0.0..=100.0, 1.0, |v| format!("{v:.0} %")) {
+                    draft.n4n0.call_ring_volume = (percent / 100.0).clamp(0.0, 1.0);
+                    apply = true;
+                }
+            });
         }
         if matches!(calls.link, CallLink::Linked { .. } | CallLink::NotLinked { .. }) {
             ui.add_space(4.0);
@@ -379,6 +409,12 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
     });
     apply
 }
+
+/// A call's ring (batch 1237).
+pub const CALL_RING: &str = mark("Ring sounds");
+pub const CALL_RING_ABOUT: &str =
+    mark("What you hear while you call a friend, and when a friend calls you. A friend's call stays silent while Windows' Do not disturb is on or your VRChat status is Do not disturb.");
+pub const CALL_RING_VOLUME: &str = mark("Ring volume");
 
 /// Under Calls: where the calls themselves are.
 const CALLS_ON_PAGE: &str = mark("Friends to call, and the call under way, are on the N4N0 page.");
@@ -406,6 +442,13 @@ pub fn ears_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mic: 
     let snap = cx.snap;
     let voice = &snap.n4n0.voice;
     let mut apply = false;
+    // No microphone is read there: the models would be half a gigabyte for nothing.
+    if !orbiters_core::here::HERE.sound {
+        section(ui, cx, index, icons::MICROPHONE, tr("N4N0's ears"), None, |ui| {
+            widgets::field(ui, tr("Microphone"), Some(tr("N4N0 does not hear you on Linux yet: write to it instead.")), 0.0, |_| {});
+        });
+        return false;
+    }
     // The last tenth of the progress is the unpacking.
     let unpacking = voice.downloading.is_some_and(|f| f >= 0.9);
     let ears_sub = if unpacking {
@@ -529,4 +572,14 @@ fn light_strength_says_off_at_zero_and_shows_with_room_light() {
     assert_eq!(light_strength_unmet(&snap), Some(LIGHT_STRENGTH_SHOWN));
     snap.settings.n4n0.player_room_light = true;
     assert_eq!(light_strength_unmet(&snap), None);
+}
+
+#[test]
+fn show_n4n0_is_offered_only_where_there_is_a_floating_n4n0() {
+    let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
+    assert!(!bot_there(&n4n0), "no N4N0");
+    n4n0.prop_sync = Some(8);
+    assert!(bot_there(&n4n0), "an N4N0 as every avatar had it");
+    n4n0.without_drone = true;
+    assert!(!bot_there(&n4n0), "its N4N0 has no drone");
 }

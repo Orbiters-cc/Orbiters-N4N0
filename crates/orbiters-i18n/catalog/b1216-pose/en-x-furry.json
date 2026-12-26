@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "Pose locked in ({addon}) ^w^",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "Pose not kept: this avatar has no sitting or lying add-on N4N0 recognises",
+  "Pose not kept: {addon} on this avatar has no pose like it": "Pose not kept: {addon} on this avatar has no matching pose",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "Pose not kept: picked before N4N0 was watching. Pick it again to keep it next time",
+  "Pose not kept: the new avatar did not answer in time": "Pose not kept: the new avatar didn't answer in time"
+}

@@ -38,6 +38,8 @@ pub struct Dialog<'a> {
     width: f32,
     glyph: Option<&'a str>,
     title: &'a str,
+    sentence: &'a [(String, bool)],
+    least: f32,
     subtitle: Option<&'a str>,
     footer: bool,
     busy: bool,
@@ -83,7 +85,7 @@ const BAR_GUTTER: i8 = 10;
 impl<'a> Dialog<'a> {
     /// A dialog `id` titled `title` that grows out of `origin`.
     pub fn new(id: Id, origin: Rect, title: &'a str) -> Self {
-        Self { id, origin, width: 640.0, glyph: None, title, subtitle: None, footer: false, busy: false, origin_fill: theme::surface_strong(), order: Order::Foreground }
+        Self { id, origin, width: 640.0, glyph: None, title, sentence: &[], least: 40.0, subtitle: None, footer: false, busy: false, origin_fill: theme::surface_strong(), order: Order::Foreground }
     }
 
     /// The colour of what it grows out of (a green button, a card), which it turns from into its own.
@@ -100,6 +102,19 @@ impl<'a> Dialog<'a> {
     /// The tinted icon tile beside the title.
     pub fn glyph(mut self, g: &'a str) -> Self {
         self.glyph = Some(g);
+        self
+    }
+
+    /// A sentence in the title's place, in its pieces, each with whether it is drawn strong ([`widgets::pieces_job`]), over two
+    /// lines at most: what the dialog makes, saying itself as it is made.
+    pub fn sentence(mut self, pieces: &'a [(String, bool)]) -> Self {
+        self.sentence = pieces;
+        self
+    }
+
+    /// The least its body takes: one whose content opens and closes keeps still around it.
+    pub fn least(mut self, h: f32) -> Self {
+        self.least = h;
         self
     }
 
@@ -148,7 +163,7 @@ impl<'a> Dialog<'a> {
         let chrome = PAD + HEAD_H + 16.0 + foot + PAD;
         // The body as tall as its content (measured last frame), within the window.
         let measured = ctx.data(|d| d.get_temp::<f32>(id.with("content-h"))).unwrap_or(220.0);
-        let body_target = measured.min(max_h - chrome).max(40.0);
+        let body_target = measured.max(self.least).min(max_h - chrome).max(40.0);
         let body_h = anim::spring(ctx, id.with("body-h"), [body_target], Spring::SOFT)[0].max(40.0);
         let size = vec2(width, chrome + body_h);
         let fin = Rect::from_center_size(screen.center(), size);
@@ -224,6 +239,10 @@ impl<'a> Dialog<'a> {
         }
         let title_w = head.right() - 48.0 - x;
         match self.subtitle {
+            _ if !self.sentence.is_empty() => {
+                let g = p.layout_job(widgets::pieces_job(self.sentence, 18.0, 23.0, [theme::fg(), theme::fg_3()], title_w, 2));
+                p.galley(pos2(x, (head.center().y - g.size().y * 0.5).round()), g, theme::fg());
+            }
             Some(sub) => {
                 widgets::text_truncated(p, pos2(x, head.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(self.title, 18.0).weight(weight::SEMIBOLD), title_w);
                 widgets::text_truncated(p, pos2(x, head.center().y + 12.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), title_w);

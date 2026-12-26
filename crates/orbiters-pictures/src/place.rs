@@ -549,10 +549,15 @@ impl Copies {
 
     /// Every copy (for the window's list), one at a time.
     pub fn for_each(&self, f: &mut dyn FnMut(Copy)) {
+        self.visit_until(&mut |copy| { f(copy); false });
+    }
+
+    /// Return as soon as the visitor has found its copy or cancelled a search.
+    pub fn visit_until(&self, found: &mut dyn FnMut(Copy) -> bool) {
         let ids: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
         for id in ids {
             if let Some(c) = <Id>::try_from(id.as_slice()).ok().and_then(|id| self.here(&id)) {
-                f(c);
+                if found(c) { break; }
             }
         }
     }

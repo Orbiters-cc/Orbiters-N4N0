@@ -172,7 +172,7 @@ impl App {
         #[cfg(windows)]
         {
             let placed = crate::window_place::load().and_then(|p| crate::window_place::fit(&p, &crate::window_place::win::screens()));
-            if let Some(p) = &placed {
+            if let Some(p) = placed.as_ref().filter(|_| !crate::window::on_its_ground()) {
                 crate::window_place::win::put(app.hwnd, p);
             }
             app.place = crate::window_place::Tracker::from(placed);
@@ -183,6 +183,7 @@ impl App {
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
+        crate::cleared_memory::after_a_new_device();
         app.opening_frames = OPENING_FRAMES;
         app.first_page_waits = true;
         // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
@@ -1196,7 +1197,7 @@ impl App {
         // Navigation with a pill that slides to the active page.
         let nav_top = logo_rect.bottom() + 28.0;
         let settings_entry = Some((Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL));
-        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
+        let shows_automation = self.page == Page::Automation || pages::automation::in_menu(snap);
         let all_items = [
             (Page::Home, tr("Home"), icons::HOUSE),
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
@@ -1658,6 +1659,7 @@ impl App {
                     self.sessions.open_storage(false);
                 }
                 pages::Go::Projects => self.set_page(Page::Projects, anim::time(&ctx)),
+                pages::Go::Automation => self.set_page(Page::Automation, anim::time(&ctx)),
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
@@ -1689,6 +1691,11 @@ impl App {
         // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
         if pages::friend_alerts::take_open_automation(&ctx) {
             self.set_page(Page::Automation, anim::time(&ctx));
+        }
+        // Settings' "OSC routes" (batch 1237): their tab, also before there is one.
+        if pages::automation::osc::take_open(&ctx) {
+            self.set_page(Page::Automation, anim::time(&ctx));
+            self.automation.show_osc();
         }
     }
 }
@@ -2167,6 +2174,21 @@ impl eframe::App for App {
         orbiters_core::start_trace::stage("frame");
         crate::start_shots::follow(ui.ctx());
         self.draw_with_snap(ui, &snap);
+        let took = start.elapsed();
+        if took >= std::time::Duration::from_secs(2) {
+            // Before a slow start's own line, so that its report says which page it was (59067).
+            let page = match self.page {
+                Page::Home => "Home", // i18n: not shown (the log)
+                Page::Social => "Social", // i18n: not shown (the log)
+                Page::Sessions => "Photos & captures", // i18n: not shown (the log)
+                Page::History => "History", // i18n: not shown (the log)
+                Page::Projects => "Projects", // i18n: not shown (the log)
+                Page::Events => "Events", // i18n: not shown (the log)
+                Page::Automation => "Automation", // i18n: not shown (the log)
+                Page::Settings => "Settings", // i18n: not shown (the log)
+            };
+            orbiters_core::log_info!("the page {page} took {ms} ms to draw", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64); // i18n: not shown (the log)
+        }
         orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
@@ -2220,7 +2242,9 @@ impl App {
             // Points on a Mac: what its windows are placed in.
             let (outer, maximized, minimized, scale) = ctx.input(|i| {
                 let vp = i.viewport();
-                (vp.outer_rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+                // Wayland tells no window where it is: its size alone is kept, and the desktop places it.
+                let rect = if cfg!(target_os = "linux") { vp.outer_rect.or_else(|| Some(Rect::from_min_size(pos2(0.0, 0.0), i.viewport_rect().size()))) } else { vp.outer_rect };
+                (rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
             });
             if let Some(r) = outer {
                 let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);
@@ -2709,6 +2733,10 @@ mod tests {
         assert_eq!(app.capture.revealing(), Some(Part::Vrchats));
         // Another page's name: that page, the element left as it was.
         let mut app = App::offline(ctl);
+        assert!(app.go_named("Events", 1.0));
+        // A press on a flow's notification (batch 1237).
+        app.apply_route_for_test(&egui::Context::default(), crate::controller::assistant::AUTOMATION);
+        assert_eq!(app.page, Page::Automation);
         assert!(app.go_named("Events", 1.0));
         assert_eq!(app.page, Page::Events);
         assert!(!app.capture.is_open());

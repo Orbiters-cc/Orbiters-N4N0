@@ -147,7 +147,7 @@ pub fn translation_switch(snap: &Snapshot) -> String {
     let facts = crate::translate_words::TranslateFacts {
         enabled: t.on_here(),
         provider: t.provider,
-        target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
+        target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().plain().tag().to_string()),
         keep_english: t.keep_english,
         agreed: if orbiters_core::here::HERE.eye_picture { t.orbiters_agreed } else { t.orbiters_agreed_window },
         show: t.show,
@@ -217,9 +217,9 @@ pub fn speech_switch(snap: &Snapshot) -> String {
 /// Memory in words: "179 MB", "1.0 GB".
 pub fn mb(mb: f32) -> String {
     if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1024.0)
+        orbiters_ui::format::sized(f64::from(mb) / 1024.0, 1, 3)
     } else {
-        format!("{:.0} MB", mb.max(0.0))
+        orbiters_ui::format::sized(f64::from(mb).max(0.0), 0, 2)
     }
 }
 

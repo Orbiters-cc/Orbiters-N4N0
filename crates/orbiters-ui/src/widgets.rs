@@ -466,6 +466,20 @@ pub fn text_size(ui: &Ui, txt: &Txt) -> Vec2 {
     layout_placeholder(ui.painter(), txt, f32::INFINITY, false).size()
 }
 
+/// A sentence in its pieces, each with whether it is one of its values: those semibold in `colors[0]`, the words between them in
+/// `colors[1]`; wrapped in `width`, cut with an ellipsis after `rows` lines.
+pub fn pieces_job(pieces: &[(String, bool)], size: f32, line_height: f32, colors: [Color32; 2], width: f32, rows: usize) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, strong) in pieces {
+        let (weight, color) = if *strong { (weight::SEMIBOLD, colors[0]) } else { (weight::REGULAR, colors[1]) };
+        job.append(text, 0.0, Txt::new("", size).weight(weight).color(color).line_height(line_height).format());
+    }
+    job.wrap.max_width = width;
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = rows == 1;
+    job
+}
+
 /// True on the frame the primary button went down on this widget; also noted for [`take_press`].
 pub fn pressed(resp: &Response) -> bool {
     let down = resp.is_pointer_button_down_on() && resp.ctx.input(|i| i.pointer.primary_pressed());
@@ -1267,7 +1281,8 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
     set_last_mark(rect);
     let resp = ui.interact(rect, id, Sense::click());
     let mut changed = false;
-    if pressed(&resp) {
+    // (Enter and Space on the focused switch too.)
+    if activated(&resp) {
         *on = !*on;
         changed = true;
         note_field_press();
@@ -1538,9 +1553,14 @@ pub fn pill(ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
 }
 
 /// Paints a small tag with its left edge centred on `left_center`; returns its width.
-pub fn pill_at(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+pub fn pill_at(painter: &Painter, ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+    pill_within(painter, ui, left_center, glyph, label, f32::INFINITY)
+}
+
+/// [`pill_at`] no wider than `room`: a longer text ends in an ellipsis.
+pub fn pill_within(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str, room: f32) -> f32 {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let g = layout_placeholder(painter, &t, room - if glyph.is_some() { 32.0 } else { 16.0 }, room.is_finite());
     let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));

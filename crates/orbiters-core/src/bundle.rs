@@ -414,6 +414,13 @@ pub fn capture_picture_rect(width: u32, height: u32) -> crate::contracts::image:
 
 /// The session thumbnail as top-down RGBA: (width, height, pixels).
 pub fn read_thumbnail(dir: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    // In its lamps, when it has some (one more file looked for otherwise).
+    let card = fs::read(crate::reconstruction::result_dir(dir).join(crate::reconstruction::CARD_FILE)).ok().and_then(|data| qoi::decode_rgba_max(&data, THUMBNAIL_PIXELS).ok());
+    card.map(|(h, rgba)| (h.width, h.height, rgba)).or_else(|| recorded_thumbnail(dir))
+}
+
+/// The session's own picture as it was recorded, whatever its card shows now.
+pub fn recorded_thumbnail(dir: &Path) -> Option<(u32, u32, Vec<u8>)> {
     read_thumbnail_with_cache(dir, !READ_ONLY_THUMBNAIL_CACHE.load(std::sync::atomic::Ordering::Relaxed))
 }
 

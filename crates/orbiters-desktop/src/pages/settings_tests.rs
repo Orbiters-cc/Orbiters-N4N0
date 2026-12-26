@@ -179,6 +179,7 @@ impl Harness {
         s.floating.watch = true;
         s.walk_boost.enabled = true;
         s.orbit.camera_tiles = true;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::Fire;
         s.performance.record_mic = true;
         s.launch.performance = true;
         s.translate.provider = orbiters_core::settings::TranslateProvider::Address;
@@ -202,7 +203,7 @@ impl Harness {
         // The other VRChat tools here, each with a copy of its database.
         {
             use crate::parts::other_tools::{Row, Standing, Status, Tool};
-            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
+            snap.other_tools = Status { called: String::new(), rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
         }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
@@ -259,7 +260,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -269,8 +270,10 @@ impl Harness {
         s.n4n0.calls = false;
         s.n4n0.player_room_light = false;
         s.floating.watch = false;
+        s.floating.screen.button = false;
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::None;
         s.performance.record_mic = false;
         s.launch.performance = false;
         s.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
@@ -942,7 +945,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 31] = [
+const DEPENDENT: [&str; 34] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -953,9 +956,12 @@ const DEPENDENT: [&str; 31] = [
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "n4n0.call-ring",
+    "n4n0.call-ring-volume",
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
+    "vr.closing-color",
     "vr.camera-find",
     "vr.frame-clock",
     "vr.camera-grab-reposition",
@@ -991,6 +997,17 @@ type DepState = (&'static str, fn(&mut Harness), Option<&'static str>);
 
 fn signed_in(h: &mut Harness) {
     h.snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
+}
+
+/// The states of what shows under Calls.
+fn under_calls() -> Vec<DepState> {
+    vec![
+        ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
+        ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
+        // Not open to this account: Calls is on and greyed, nothing to turn on.
+        ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
+        ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
+    ]
 }
 
 /// Every dependency, in each of its states: the account's (signed in, out, offline, expired), calls not open to this
@@ -1057,16 +1074,9 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             ],
         ),
         ("n4n0.afk-message", vec![("AFK on", |h| h.snap.settings.n4n0.afk_message_enabled = true, None), ("AFK off", |h| h.snap.settings.n4n0.afk_message_enabled = false, Some("Shown when AFK message is on"))]),
-        (
-            "n4n0.direct-calls",
-            vec![
-                ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
-                ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
-                // Not open to this account: Calls is on and greyed, nothing to turn on.
-                ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
-                ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
-            ],
-        ),
+        ("n4n0.direct-calls", under_calls()),
+        ("n4n0.call-ring", under_calls()),
+        ("n4n0.call-ring-volume", under_calls()),
         (
             "n4n0.player-light-strength",
             vec![
@@ -1080,11 +1090,19 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ),
         ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
         ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        (
+            "vr.closing-color",
+            vec![
+                ("fire", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Fire, None),
+                ("none", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None, Some("Shown when Closing effect is “Fire”")),
+                ("dust", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust, Some("Shown when Closing effect is “Fire”")),
+            ],
+        ),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
-        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
+        ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| { h.snap.settings.floating.watch = false; h.snap.settings.floating.screen.button = false; }, Some("Shown when Orbiters watch is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("capture.voice-mic", vec![("voice on", |h| h.snap.settings.performance.record_mic = true, None), ("voice off", |h| h.snap.settings.performance.record_mic = false, Some("Shown when Your voice is on"))]),
@@ -1296,6 +1314,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("settings_device_projects.rs"),
+        include_str!("settings_device_captures.rs"),
         include_str!("vrchat_link_card.rs"),
         // Account actions use the same labels in Settings and both popups.
         include_str!("../vrchat_link_ui.rs"),
@@ -1311,6 +1330,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("translate_card.rs"),
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
+        include_str!("closing_row.rs"),
         include_str!("experimental.rs"),
         include_str!("experimental/integrated.rs"),
         include_str!("network.rs"),
@@ -1711,7 +1731,7 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     let asked = |h: &Harness| h.recorder.other_tools.lock().unwrap().iter().filter(|a| **a != Ask::Look).copied().collect::<Vec<_>>();
     let spot = |h: &Harness, key: &str| h.state.seen_controls.iter().find(|(_, k, _)| k == key).map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{key}"));
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 3600.0);
     h.snap.other_tools.rows.truncate(1);
     h.open("capture");
     assert_eq!(*h.recorder.other_tools.lock().unwrap(), [Ask::Look], "looked for once a visit");

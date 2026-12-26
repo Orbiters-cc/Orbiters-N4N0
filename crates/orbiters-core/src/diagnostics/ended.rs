@@ -141,19 +141,28 @@ pub(crate) fn known_module(name: &str) -> Option<usize> {
 }
 
 /// The size of a crash record, and its layout: magic (8), generation (8), session (16), code (4), module (2), reserved (2),
-/// offset (8), done (4), reserved to the end (zero).
+/// offset (8; of memory refused: the bytes asked for), done (4), then of memory refused the MB Windows had left to give, the most it can
+/// give and the MB of memory free (4 each; the last two 0 in a record of before them); of a crash at an address of no module who called
+/// there: its module's index and one (2, 0: not known), reserved (2), its offset (8); else zero.
 pub(crate) const RECORD_SIZE: usize = 64;
 const MAGIC: &[u8; 8] = b"N4N0CRS1";
 const AT_CODE: usize = 32;
 const AT_MODULE: usize = 36;
 const AT_OFFSET: usize = 40;
 const AT_DONE: usize = 48;
+const AT_LEFT: usize = 52;
+const AT_LIMIT: usize = 56;
+const AT_FREE: usize = 60;
+const AT_CALLER: usize = 52;
+const AT_CALLED_FROM: usize = 56;
 /// The module of a crash record: not one of [`KNOWN_MODULES`], or no module the run knew of at the address.
 const EXTERNAL: u16 = 0xFFFF;
 const NO_MODULE: u16 = 0xFFFE;
 /// The code of a record that says Windows refused the app memory (STATUS_NO_MEMORY): Rust ends the process then without an
 /// exception or a panic (0xC0000409, as any `abort`).
 const NO_MEMORY: u32 = 0xC000_0017;
+/// The code Windows ends a process with that ended itself at once (`abort`): what a refused allocation comes to.
+const ABORTED: u32 = 0xC000_0409;
 
 /// Where a crash happened, as a record says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,9 +180,49 @@ pub(crate) struct Record {
     pub session: [u8; 16],
     pub code: u32,
     pub module: Module,
+    /// Of memory refused: what was asked for and what Windows had.
+    pub refused: Option<Refused>,
+    /// Of a crash at an address of no module: the code that called there (a module of the list and the offset in it).
+    pub caller: Option<(usize, u64)>,
+}
+
+/// Memory Windows refused (a huge ask with much left is the app's own fault, a small one with nothing left a full computer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub asked: u64,
+    /// The MB Windows had left to give, the most it can give (memory and page file; 0: a record of before this field) and the MB of memory
+    /// free.
+    pub left_mb: u32,
+    pub limit_mb: u32,
+    pub free_mb: u32,
+}
+
+impl Refused {
+    fn said(&self) -> String {
+        let mut said = format!("refused: {} bytes asked for, {} MB left to give", self.asked, self.left_mb); // i18n: not shown (a report)
+        if self.limit_mb > 0 {
+            said.push_str(&format!(" of {} MB, {} MB of memory free", self.limit_mb, self.free_mb)); // i18n: not shown (a report)
+        }
+        said
+    }
+}
+
+/// The crash record a run is said to have ended of, given the code Windows ended it with if anything saw it, and what is only a fact of it.
+/// Memory refused leaves a record even when what asked goes on without it: a run that then ended with another code (Task Manager's, a crash of
+/// its own) did not end of that.
+pub(crate) fn blamed(record: Option<Record>, code: Option<u32>) -> (Option<Record>, Option<String>) {
+    match record {
+        Some(Record { refused: Some(refused), .. }) if code.is_some_and(|c| c != ABORTED) => (None, Some(format!("earlier, memory {}", refused.said()))), // i18n: not shown (a report)
+        record => (record, None),
+    }
 }
 
 impl Record {
+    /// Whether run `before` wrote it, under the consent it ran with.
+    pub(super) fn is_of(&self, before: &super::Running) -> bool {
+        self.generation == record_generation(before.generation) && Some(self.session) == session_bytes(&before.session)
+    }
+
     /// `exception 0xC0000005 in d3d11.dll at +0x1A2B3`: words of the app's own and numbers only.
     pub(crate) fn said(&self) -> String {
         let code = self.code;
@@ -181,9 +230,15 @@ impl Record {
             return "Windows had no memory left to give it".into(); // i18n: not shown (a report)
         }
         match self.module {
-            Module::Known(i, offset) => format!("exception 0x{code:08X} in {} at +0x{offset:X}", KNOWN_MODULES[i]), // i18n: not shown (a report)
+            Module::Known(i, offset) => {
+                let from = self.caller.map(|(i, offset)| format!(", called from {} at +0x{offset:X}", KNOWN_MODULES[i])).unwrap_or_default(); // i18n: not shown (a report)
+                format!("exception 0x{code:08X} in {} at +0x{offset:X}{from}", KNOWN_MODULES[i]) // i18n: not shown (a report)
+            }
             Module::External => format!("exception 0x{code:08X} in a module not of the app's list"), // i18n: not shown (a report)
-            Module::None => format!("exception 0x{code:08X} at an address of no module known to the run"), // i18n: not shown (a report)
+            Module::None => match self.caller {
+                Some((i, offset)) => format!("exception 0x{code:08X} at an address of no module, called from {} at +0x{offset:X}", KNOWN_MODULES[i]), // i18n: not shown (a report)
+                None => format!("exception 0x{code:08X} at an address of no module known to the run"), // i18n: not shown (a report)
+            },
         }
     }
 }
@@ -217,7 +272,23 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Record> {
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
-    if u32_at(AT_DONE) != 1 || u16_at(AT_MODULE + 2) != 0 || bytes[AT_DONE + 4..].iter().any(|b| *b != 0) {
+    if u32_at(AT_DONE) != 1 || u16_at(AT_MODULE + 2) != 0 {
+        return None;
+    }
+    let nowhere = u16_at(AT_MODULE) == NO_MODULE;
+    let refused = (u32_at(AT_CODE) == NO_MEMORY && nowhere).then(|| Refused {
+        asked: u64_at(AT_OFFSET),
+        left_mb: u32_at(AT_LEFT),
+        limit_mb: u32_at(AT_LIMIT),
+        free_mb: u32_at(AT_FREE),
+    });
+    let caller = match u16_at(AT_CALLER) {
+        i if refused.is_none() && nowhere && i > 0 && usize::from(i) <= KNOWN_MODULES.len() && u16_at(AT_CALLER + 2) == 0 => {
+            Some((usize::from(i) - 1, u64_at(AT_CALLED_FROM)))
+        }
+        _ => None,
+    };
+    if refused.is_none() && caller.is_none() && bytes[AT_LEFT..].iter().any(|b| *b != 0) {
         return None;
     }
     let module = match u16_at(AT_MODULE) {
@@ -226,10 +297,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Record> {
         i if usize::from(i) < KNOWN_MODULES.len() => Module::Known(usize::from(i), u64_at(AT_OFFSET)),
         _ => return None,
     };
-    if !matches!(module, Module::Known(..)) && u64_at(AT_OFFSET) != 0 {
+    if refused.is_none() && !matches!(module, Module::Known(..)) && u64_at(AT_OFFSET) != 0 {
         return None;
     }
-    Some(Record { generation: u64_at(8), session: bytes[16..32].try_into().ok()?, code: u32_at(AT_CODE), module })
+    Some(Record { generation: u64_at(8), session: bytes[16..32].try_into().ok()?, code: u32_at(AT_CODE), module, refused, caller })
 }
 
 /// The crash record of the run before, if it left one (and it is gone either way: it is that run's alone), with the text
@@ -280,6 +351,12 @@ pub(crate) fn why(before: &super::Running, crash: Option<&Record>, panic: Option
     }
     if let Some(mb) = before.memory_mb {
         facts.push(format!("its memory then {mb} MB")); // i18n: not shown (a report)
+    }
+    if let Some((left, limit)) = before.left_mb.zip(before.limit_mb) {
+        facts.push(format!("the computer then had {left} MB of {limit} MB left to give")); // i18n: not shown (a report)
+    }
+    if let Some(refused) = crash.and_then(|c| c.refused) {
+        facts.push(refused.said());
     }
     if let Some(installed) = before.installed {
         facts.push(format!("the installed app: {}", if installed { "yes" } else { "no (a copy elsewhere)" })); // i18n: not shown (a report)
@@ -358,6 +435,28 @@ pub(crate) fn memory_mb() -> Option<u64> {
     None
 }
 
+/// The MB Windows can still give programs, and the most it can (memory and page file).
+#[cfg(windows)]
+pub(crate) fn computer_mb() -> Option<(u64, u64)> {
+    crash::computer().map(|(left, limit, _)| (left.into(), limit.into()))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn computer_mb() -> Option<(u64, u64)> {
+    None
+}
+
+/// The times Windows refused this process memory and gave it a moment later since this was last asked, with the longest wait in ms.
+#[cfg(windows)]
+pub(crate) fn memory_waits() -> Option<(u64, u64)> {
+    crash::waits()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn memory_waits() -> Option<(u64, u64)> {
+    None
+}
+
 /// From now on an exception that would end this process (nobody handled it) is written in the record at `dir`'s
 /// [`CRASH_RECORD`], bound to run `session` and consent `generation`. Windows' own handling goes on after.
 #[cfg(windows)]
@@ -402,11 +501,12 @@ pub(crate) fn retry_cleanup() {}
 /// at once. The mapped view's bytes reach the file when the process is gone (the system writes a file's mapped pages back).
 #[cfg(windows)]
 pub(crate) mod crash {
-    use super::{header, known_module, AT_CODE, AT_DONE, AT_MODULE, AT_OFFSET, EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
+    use super::{header, known_module, ABORTED, AT_CALLED_FROM, AT_CALLER, AT_CODE, AT_DONE, AT_FREE, AT_LEFT, AT_LIMIT, AT_MODULE, AT_OFFSET};
+    use super::{EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
     use crate::locks::*;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle as _;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Mutex, Once};
     use std::time::{Duration, Instant};
 
@@ -435,9 +535,8 @@ pub(crate) mod crash {
 
     type Filter = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
 
-    /// C's `abort` (a C or C++ library's: Rust's own does not come by here), and the code Windows ends the process with then.
+    /// C's `abort` (a C or C++ library's: Rust's own does not come by here).
     const SIGABRT: i32 = 22;
-    const FAIL_FAST: u32 = 0xC000_0409;
 
     // The C runtime's (ucrtbase.dll), the one the app's libraries share.
     unsafe extern "C" {
@@ -458,6 +557,42 @@ pub(crate) mod crash {
         fn VirtualLock(address: *mut c_void, size: usize) -> i32;
         fn VirtualUnlock(address: *mut c_void, size: usize) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+        fn Sleep(ms: u32);
+    }
+
+    /// Windows' MEMORYSTATUSEX.
+    #[repr(C)]
+    struct MemoryStatus {
+        length: u32,
+        load: u32,
+        /// Memory (total, left), what can be given to programs (total, left to this one), addresses (total, left), extended.
+        bytes: [u64; 7],
+    }
+
+    /// The MB Windows can still give this process, the most it can give, and the MB of memory free. Allocates nothing.
+    pub(super) fn computer() -> Option<(u32, u32, u32)> {
+        let mut status = MemoryStatus { length: std::mem::size_of::<MemoryStatus>() as u32, load: 0, bytes: [0; 7] };
+        // SAFETY: a structure of ours that says its size.
+        let asked = unsafe { GlobalMemoryStatusEx(&mut status) };
+        let mb = |i: usize| u32::try_from(status.bytes[i] >> 20).unwrap_or(u32::MAX);
+        (asked != 0).then(|| (mb(3), mb(2), mb(1)))
+    }
+
+    /// How often memory Windows refused is asked for again, and for how long in all. A refusal is often a moment's: Windows says no while it
+    /// makes its page file larger, or until the program that took the last of it has ended. A process of the app ended at once for it, 20
+    /// times in the reports of 2026-12.
+    const ASK_EVERY_MS: u32 = 50;
+    const ASK_AGAIN: u32 = 100;
+    /// The most that is waited for: a larger ask is not refused for want of a moment.
+    const WAITED_FOR: usize = 256 << 20;
+    static WAITS: AtomicU64 = AtomicU64::new(0);
+    static LONGEST_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn waits() -> Option<(u64, u64)> {
+        let n = WAITS.swap(0, Ordering::Relaxed);
+        let longest = LONGEST_WAIT_MS.swap(0, Ordering::Relaxed);
+        (n > 0).then_some((n, longest))
     }
 
     const CONTINUE_SEARCH: i32 = 0;
@@ -666,37 +801,59 @@ pub(crate) mod crash {
     unsafe impl std::alloc::GlobalAlloc for Memory {
         unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            told(unsafe { std::alloc::System.alloc(layout) })
+            given(layout.size(), || unsafe { std::alloc::System.alloc(layout) })
         }
         unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            told(unsafe { std::alloc::System.alloc_zeroed(layout) })
+            given(layout.size(), || unsafe { std::alloc::System.alloc_zeroed(layout) })
         }
         unsafe fn dealloc(&self, block: *mut u8, layout: std::alloc::Layout) {
             // SAFETY: a block of `System`'s, as the caller promises.
             unsafe { std::alloc::System.dealloc(block, layout) }
         }
         unsafe fn realloc(&self, block: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
-            // SAFETY: a block of `System`'s, as the caller promises.
-            told(unsafe { std::alloc::System.realloc(block, layout, size) })
+            // SAFETY: a block of `System`'s, as the caller promises; a refusal leaves it as it is.
+            given(size, || unsafe { std::alloc::System.realloc(block, layout, size) })
         }
     }
 
     #[inline(always)]
-    fn told(block: *mut u8) -> *mut u8 {
-        if block.is_null() {
-            no_memory();
-        }
-        block
+    fn given(size: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
+        let block = ask();
+        if block.is_null() { ask_again(size, ask) } else { block }
     }
 
     #[cold]
-    pub(super) fn no_memory() {
+    fn ask_again(size: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
+        if size <= WAITED_FOR {
+            for asked in 1..=ASK_AGAIN {
+                // SAFETY: a plain wait.
+                unsafe { Sleep(ASK_EVERY_MS) };
+                let block = ask();
+                if !block.is_null() {
+                    WAITS.fetch_add(1, Ordering::Relaxed);
+                    LONGEST_WAIT_MS.fetch_max(u64::from(asked * ASK_EVERY_MS), Ordering::Relaxed);
+                    return block;
+                }
+            }
+        }
+        no_memory(size);
+        std::ptr::null_mut()
+    }
+
+    #[cold]
+    pub(super) fn no_memory(asked: usize) {
         BUSY.fetch_add(1, Ordering::SeqCst);
         let view = VIEW.load(Ordering::SeqCst);
         if ARMED.load(Ordering::SeqCst) && !WRITTEN.load(Ordering::SeqCst) && !view.is_null() {
             // SAFETY: the view is mapped while armed and busy.
-            unsafe { put(view, NO_MEMORY, 0) };
+            unsafe {
+                let (left, limit, free) = computer().unwrap_or_default();
+                for (at, mb) in [(AT_LEFT, left), (AT_LIMIT, limit), (AT_FREE, free)] {
+                    std::ptr::write_volatile(view.add(at).cast::<u32>(), mb.to_le());
+                }
+                put(view, NO_MEMORY, (NO_MODULE, asked as u64));
+            }
         }
         BUSY.fetch_sub(1, Ordering::SeqCst);
     }
@@ -711,7 +868,7 @@ pub(crate) mod crash {
             let runtime = [known_module("ucrtbase.dll"), known_module("vcruntime140.dll")];
             let caller = frames[..usize::from(n)].iter().map(|f| *f as usize).find(|f| !runtime.contains(&Some(usize::from(module_at(*f).0))));
             // SAFETY: the view is mapped while armed and busy.
-            unsafe { put(view, FAIL_FAST, caller.unwrap_or(0)) };
+            unsafe { put(clean(view), ABORTED, caller.map_or((NO_MODULE, 0), module_at)) };
         });
     }
 
@@ -745,13 +902,43 @@ pub(crate) mod crash {
             let record = if info.is_null() { std::ptr::null_mut() } else { (*info).record };
             if record.is_null() { (0, 0) } else { ((*record).code, (*record).address as usize) }
         };
+        let place = if address == 0 { (NO_MODULE, 0) } else { module_at(address) };
         // SAFETY: the caller's view.
-        unsafe { put(view, code, address) };
+        unsafe { put(clean(view), code, place) };
+        // An address of no module is mostly a call into a library that is gone: who called is the last thing on the stack. Written after the
+        // record is whole: a stack that cannot be read costs this alone.
+        #[cfg(target_arch = "x86_64")]
+        if place.0 == NO_MODULE && !info.is_null() {
+            /// Where a CONTEXT has its stack pointer (x64).
+            const RSP: usize = 0x98;
+            // SAFETY: the context Windows gave, checked for null; the top of the stack of the thread that faulted.
+            unsafe {
+                let context = (*info).context;
+                if !context.is_null() {
+                    let stack = std::ptr::read_volatile(context.cast::<u8>().add(RSP).cast::<*const usize>());
+                    if !stack.is_null() && stack.is_aligned() {
+                        let (module, offset) = module_at(std::ptr::read_volatile(stack));
+                        if module != NO_MODULE && module != EXTERNAL {
+                            std::ptr::write_volatile(view.add(AT_CALLED_FROM).cast::<u64>(), offset.to_le());
+                            std::ptr::write_volatile(view.add(AT_CALLER).cast::<u16>(), (module + 1).to_le());
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    /// The code, the module and the offset written in the view, then that it is whole.
-    unsafe fn put(view: *mut u8, code: u32, address: usize) {
-        let (module, offset) = if address == 0 { (NO_MODULE, 0) } else { module_at(address) };
+    /// The view with nothing of an earlier refusal after its fields.
+    unsafe fn clean(view: *mut u8) -> *mut u8 {
+        for at in [AT_LEFT, AT_LIMIT, AT_FREE] {
+            // SAFETY: the view is RECORD_SIZE bytes, page-aligned.
+            unsafe { std::ptr::write_volatile(view.add(at).cast::<u32>(), 0) };
+        }
+        view
+    }
+
+    /// The code, the module and the offset (or the bytes asked for) written in the view, then that it is whole.
+    unsafe fn put(view: *mut u8, code: u32, (module, offset): (u16, u64)) {
         // SAFETY: the view is RECORD_SIZE bytes, page-aligned: each field at its aligned place in it.
         unsafe {
             std::ptr::write_volatile(view.add(AT_CODE).cast::<u32>(), code.to_le());
@@ -806,6 +993,8 @@ mod tests {
             logon: None,
             alive,
             memory_mb: Some(812),
+            left_mb: None,
+            limit_mb: None,
             installed: Some(false),
             generation: 3,
             error: None,
@@ -814,7 +1003,7 @@ mod tests {
     }
 
     fn record(module: Module) -> Record {
-        Record { generation: 3, session: [7; 16], code: 0xC000_0005, module }
+        Record { generation: 3, session: [7; 16], code: 0xC000_0005, module, refused: None, caller: None }
     }
 
     /// Production 484: every report said "it crashed, or it was ended from outside". Each cause is its own now; without one
@@ -856,7 +1045,7 @@ mod tests {
         bytes[AT_MODULE..AT_MODULE + 2].copy_from_slice(&2u16.to_le_bytes());
         bytes[AT_OFFSET..AT_OFFSET + 8].copy_from_slice(&0x40u64.to_le_bytes());
         bytes[AT_DONE..AT_DONE + 4].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(parse(&bytes), Some(Record { generation: 9, session, code: 0xC000_0005, module: Module::Known(2, 0x40) }));
+        assert_eq!(parse(&bytes), Some(Record { generation: 9, session, code: 0xC000_0005, module: Module::Known(2, 0x40), refused: None, caller: None }));
         let mut outside = bytes;
         outside[AT_MODULE..AT_MODULE + 2].copy_from_slice(&(KNOWN_MODULES.len() as u16).to_le_bytes());
         assert_eq!(parse(&outside), None);
@@ -875,20 +1064,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-ended-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "diagnostics::ended::tests::crashing_child", "--ignored", "--nocapture", "--test-threads=1"])
-            .env("ORBITERS_TEST_CRASH_DIR", &dir)
-            .env("ORBITERS_TEST_CRASH_MODULE", module)
-            .env("ORBITERS_TEST_CRASH_DISARMED", if disarmed { "1" } else { "" })
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
+        let status = child("crashing_child", |command| {
+            command
+                .env("ORBITERS_TEST_CRASH_DIR", &dir)
+                .env("ORBITERS_TEST_CRASH_MODULE", module)
+                .env("ORBITERS_TEST_CRASH_DISARMED", if disarmed { "1" } else { "" });
+        });
         let left = dir.join(CRASH_RECORD).exists() || dir.join(OLD_CRASH_NOTE).exists();
         let record = take_crash_record(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!status.success(), "the child crashed");
         (left, record)
+    }
+
+    /// The ignored test `name` of this module, in a process of its own.
+    #[cfg(windows)]
+    fn child(name: &str, with: impl FnOnce(&mut std::process::Command)) -> std::process::ExitStatus {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", &format!("diagnostics::ended::tests::{name}"), "--ignored", "--nocapture", "--test-threads=1"])
+            .env("ORBITERS_TEST_CRASH_DIR", std::env::temp_dir())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        with(&mut command);
+        command.status().unwrap()
     }
 
     #[cfg(windows)]
@@ -935,9 +1134,104 @@ mod tests {
     #[test]
     fn memory_refused_is_said_unless_something_else_crashed_after() {
         let (_, record) = crash_in_a_child("memory", "memory", false);
-        assert_eq!(record.expect("the record").said(), "Windows had no memory left to give it");
+        let record = record.expect("the record");
+        assert_eq!(record.said(), "Windows had no memory left to give it");
+        let refused = record.refused.expect("what was refused");
+        assert!(refused.asked > 1 << 30, "the bytes asked for: {refused:?}");
+        assert!(refused.left_mb > 0 && refused.limit_mb >= refused.left_mb && refused.free_mb > 0, "what Windows had: {refused:?}");
         let (_, record) = crash_in_a_child("memory-then", "memory-then", false);
         assert_eq!(record.expect("the record").code, 0xE04F_5242);
+    }
+
+    /// Production 59070, 59075, 58985 (0.3.17): the service ended itself because Windows refused it memory once, with 39 to 104 MB in use. A
+    /// refusal that lasts a moment is waited out. (The child has a memory limit of its own, taken away after 400 ms.)
+    #[cfg(windows)]
+    #[test]
+    fn memory_refused_for_a_moment_ends_nothing() {
+        let status = child("a_child_short_of_memory_for_a_moment", |_| {});
+        assert_eq!(status.code(), Some(0), "0x{:08X}", status.code().unwrap_or_default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by memory_refused_for_a_moment_ends_nothing in a process of its own"]
+    fn a_child_short_of_memory_for_a_moment() {
+        use std::alloc::GlobalAlloc as _;
+        #[repr(C)]
+        #[derive(Default)]
+        struct Limits {
+            times: [i64; 2],
+            flags: u32,
+            working_set: [usize; 2],
+            processes: u32,
+            affinity: usize,
+            classes: [u32; 2],
+            io: [u64; 6],
+            process_memory: usize,
+            job_memory: usize,
+            peaks: [usize; 2],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> isize;
+            fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+            fn SetInformationJobObject(job: isize, class: i32, info: *const Limits, length: u32) -> i32;
+        }
+        if std::env::var_os("ORBITERS_TEST_CRASH_DIR").is_none() {
+            return;
+        }
+        const EXTENDED: i32 = 9;
+        const PROCESS_MEMORY: u32 = 0x100;
+        let limit = |job: isize, limits: Limits| {
+            // SAFETY: a job of this test's and a structure of ours with its size.
+            assert!(unsafe { SetInformationJobObject(job, EXTENDED, &limits, std::mem::size_of::<Limits>() as u32) } != 0, "{}", std::io::Error::last_os_error());
+        };
+        // SAFETY: a job of no name, for this process (its pseudo-handle) alone.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(job != 0 && unsafe { AssignProcessToJobObject(job, -1) } != 0, "{}", std::io::Error::last_os_error());
+        let relief = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            limit(job, Limits::default());
+        });
+        let now = memory_mb().unwrap() as usize;
+        limit(job, Limits { flags: PROCESS_MEMORY, process_memory: (now + 8) << 20, ..Limits::default() });
+        let layout = std::alloc::Layout::from_size_align(32 << 20, 8).unwrap();
+        // SAFETY: a layout of some size; the block is let go of below.
+        assert!(unsafe { std::alloc::System.alloc(layout) }.is_null(), "it is short of memory");
+        // SAFETY: the same.
+        let block = unsafe { crash::Memory.alloc(layout) };
+        assert!(!block.is_null(), "refused although there was memory a moment later");
+        // SAFETY: allocated just above with this layout.
+        unsafe { crash::Memory.dealloc(block, layout) };
+        let (times, longest) = memory_waits().expect("the wait is counted");
+        assert!(times == 1 && (50..=5000).contains(&longest), "{times} {longest}");
+        assert_eq!(memory_waits(), None);
+        relief.join().unwrap();
+    }
+
+    /// A refusal the run lived through is no cause of an end with another code.
+    #[test]
+    fn a_refusal_survived_is_not_what_ended_a_run_that_was_killed() {
+        let refused = Some(Refused { asked: 24, left_mb: 0, limit_mb: 17_000, free_mb: 90 });
+        let refusal = Record { code: NO_MEMORY, module: Module::None, refused, ..record(Module::None) };
+        assert_eq!(blamed(Some(refusal), Some(ABORTED)), (Some(refusal), None));
+        assert_eq!(blamed(Some(refusal), None), (Some(refusal), None), "nothing says otherwise");
+        let (record, fact) = blamed(Some(refusal), Some(1));
+        assert_eq!(record, None, "Task Manager ended it");
+        assert_eq!(fact.as_deref(), Some("earlier, memory refused: 24 bytes asked for, 0 MB left to give of 17000 MB, 90 MB of memory free"));
+        let crash = super::tests::record(Module::External);
+        assert_eq!(blamed(Some(crash), Some(1)), (Some(crash), None));
+    }
+
+    /// Production 58841: "exception 0xC0000005 at an address of no module" named nothing. Who called there is named.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn a_call_to_where_nothing_is_names_its_caller() {
+        let (_, record) = crash_in_a_child("nowhere", "nowhere", false);
+        let record = record.expect("the crash record");
+        assert_eq!((record.code, record.module), (0xC000_0005, Module::None));
+        assert_eq!(record.caller.map(|(i, _)| KNOWN_MODULES[i]), Some("kernel32.dll"), "{}", record.said());
+        assert!(record.said().contains("called from kernel32.dll at +0x"), "{}", record.said());
     }
 
     /// Astra 1214 #1: with diagnostics off, a crash leaves nothing.
@@ -987,6 +1281,19 @@ mod tests {
             assert!(unsafe { crash::Memory.alloc(std::alloc::Layout::from_size_align(1 << 46, 8).unwrap()) }.is_null());
             if how == "memory" {
                 std::process::abort();
+            }
+        }
+        if how == "nowhere" {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn CreateThread(a: *const std::ffi::c_void, stack: usize, start: usize, with: *const std::ffi::c_void, flags: u32, id: *mut u32) -> isize;
+                fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+            }
+            // A thread that starts where no code is: kernel32.dll calls there.
+            // SAFETY: the process ends there, as the test wants.
+            unsafe {
+                let thread = CreateThread(std::ptr::null(), 0, 0x10_0000_0000, std::ptr::null(), 0, std::ptr::null_mut());
+                WaitForSingleObject(thread, 10_000);
             }
         }
         if std::env::var("ORBITERS_TEST_CRASH_MODULE").as_deref() == Ok("abort") {

@@ -957,6 +957,14 @@ pub fn read_local(dir: &std::path::Path, progress: &Progress) -> anyhow::Result<
     let (v, ground) = crate::views::eye_level(dir, &g, &views[start]);
     let depth = crate::views::depth_ahead(&g, &v);
     let target = [v.position[0] + v.forward[0] * depth, v.position[1] + v.forward[1] * depth, v.position[2] + v.forward[2] * depth];
+    // The lamps put into it (Edit in 3D), once where it opens is known: that is the place's, not theirs.
+    let mut sky = sky;
+    if !first {
+        orbiters_reconstruct::lights::apply(&result, &mut g);
+        let lights = orbiters_reconstruct::lights::of_result(&result);
+        sky = sky.map(|map| if lights.own_light() < 1.0 { lights.sky(&map) } else { map });
+        progress.check()?;
+    }
     let flip = |p: [f32; 3]| [p[0], p[1], -p[2]];
     let mut capture = Capture::new(g, sky, StartView { position: flip(v.position), target: flip(target), floor: Some(ground.floor), eye_height: Some(ground.eye_height) });
     capture.first = first;
@@ -1105,7 +1113,7 @@ mod tests {
     use super::*;
 
     const LISTING: &str = r#"{"slots":1024,"previews":[
-        {"slot":0,"key":2140057312,"id":7,"worldId":"wrld_home","name":"VRChat Home","author":"vrchat","uploader":"blackorbit",
+        {"slot":0,"key":2140057312,"id":7,"worldId":"wrld_home","name":"VRChat Home","author":"vrchat","uploader":"junowave",
          "splats":{"pc":1026271,"quest":513098,"coarse":42801},
          "view":{"position":[-0.148,1.469,-0.35],"target":[2.627,1.046,2.227],"floor":null,"eyeHeight":null},"sky":false,"official":false},
         {"slot":null,"key":5,"id":9,"worldId":"wrld_dawn","name":"Silent Dawn","author":"Mei","uploader":"someone",
@@ -1243,7 +1251,7 @@ mod tests {
         assert_eq!(find(""), vec![7, 9]);
         assert_eq!(find("home"), vec![7]);
         assert_eq!(find("MEI"), vec![9]);
-        assert_eq!(find("blackorbit"), vec![7]);
+        assert_eq!(find("junowave"), vec![7]);
         assert_eq!(find("  dawn "), vec![9]);
         assert!(find("nothing like it").is_empty());
     }

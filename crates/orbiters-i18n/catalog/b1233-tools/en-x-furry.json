@@ -1,0 +1,18 @@
+{
+  "{name} (its program was not found)": "{name} (program not found)",
+  "{name} (SteamVR does not list it any more)": "{name} (SteamVR no longer lists it)",
+  "{name} (SteamVR did not answer)": "{name} (SteamVR didn't answer)",
+  "{name} (it did not open)": "{name} (did not open)",
+  "Not found on this computer, so it does not start. It stays selected for when it is back.": "Not found on this computer, so it won't start. Stays checked for when it returns.",
+  "It was off in SteamVR. Orbiters - N4N0 turned it back on, as you selected it here.": "It was switched off in SteamVR. Orbiters - N4N0 flipped it back on since you picked it here.",
+  "Installed by Orbiters - N4N0 from its publisher's GitHub.": "Grabbed by Orbiters - N4N0 straight from its maker's GitHub.",
+  "Installed by Steam.": "Grabbed via Steam.",
+  "Orbiters - N4N0 installed this copy and deletes it: its program, and its start with VRChat. It is closed first.": "Orbiters - N4N0 installed this copy and deletes it: its program and its start with VRChat. It is closed first.",
+  "The copy from Steam stays, with its settings and its videos.": "The copy from Steam stays, along with its settings and videos.",
+  "Its own settings stay on this computer.": "Its own prefs stay cozy on this PC *tilts head*",
+  "It does not start with VRChat any more.": "It no longer starts with VRChat.",
+  "Confirm in Steam": "Nod in Steam",
+  "Steam installs VRCVideoCacher: confirm in the window it opened.": "Steam is setting up VRCVideoCacher — give it a nod in the window it popped open!",
+  "Installs VRCVideoCacher from Steam (free) to help YouTube playback, starts it, and sets it to start with VRChat.": "Grabs VRCVideoCacher free from Steam to smooth out YouTube clips, wakes it, and launches it with VRChat o.o",
+  "Installs VRCVideoCacher from its publisher's GitHub to help YouTube playback, starts it, and sets it to start with VRChat.": "Grabs VRCVideoCacher from its maker's GitHub to smooth out YouTube clips, wakes it, and launches it with VRChat."
+}

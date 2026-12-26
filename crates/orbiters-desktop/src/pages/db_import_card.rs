@@ -6,10 +6,10 @@
 
 use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
-use crate::parts::db_import::{Card, CardState, Tool, Why};
+use crate::parts::db_import::{Card, CardState, Why};
+use crate::parts::other_tools::name;
 use crate::presence_heatmap_ui::fmt_date;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
-use orbiters_core::history_import::app_name;
 use orbiters_i18n::{tr, tr_n_grouped};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -33,14 +33,14 @@ pub fn ensure_looked(ctx: &egui::Context, ctl: &crate::backend::Ctl, account: Op
 /// The cards, one list of rows 8 points apart (`index`: the first one's entrance step). Returns how many were drawn.
 pub fn cards(ui: &mut Ui, cx: &mut Cx, index: usize) -> usize {
     ensure_looked(ui.ctx(), &cx.ctl, crate::controller::social::any_account_of(cx.snap));
-    let shown: Vec<Card> = cx.snap.db_import.cards.clone();
-    for (i, c) in shown.iter().enumerate() {
+    let shown = &cx.snap.db_import;
+    for (i, c) in shown.cards.iter().enumerate() {
         if i > 0 {
             ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
         }
-        card(ui, cx, index + i, c);
+        card(ui, cx, index + i, name(&shown.called, c.tool), c);
     }
-    shown.len()
+    shown.cards.len()
 }
 
 /// "From 3 Mar 2023 to 12 Dec 2026", or nothing when the dates are not known.
@@ -83,14 +83,14 @@ pub fn line(state: &CardState) -> String {
     }
 }
 
-fn title(tool: Tool, state: &CardState) -> String {
+fn title(app: &str, state: &CardState) -> String {
     match state {
-        CardState::Done { .. } => tr!("{app} imported", app = app_name(tool)),
-        _ => tr!("Import from {app}", app = app_name(tool)),
+        CardState::Done { .. } => tr!("{app} imported", app = app),
+        _ => tr!("Import from {app}", app = app),
     }
 }
 
-fn card(ui: &mut Ui, cx: &mut Cx, index: usize, c: &Card) {
+fn card(ui: &mut Ui, cx: &mut Cx, index: usize, app: &str, c: &Card) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, HEIGHT), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
@@ -124,7 +124,7 @@ fn card(ui: &mut Ui, cx: &mut Cx, index: usize, c: &Card) {
         x -= 12.0;
     }
     let room = x - chip.right() - 12.0;
-    let head = Txt::new(title(c.tool, &c.state), 14.0).weight(weight::SEMIBOLD);
+    let head = Txt::new(title(app, &c.state), 14.0).weight(weight::SEMIBOLD);
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y - 9.0), Align2::LEFT_CENTER, &head, room);
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line(&c.state), 12.0).color(theme::fg_3()), room);
     if let CardState::Importing { done, total } = c.state {

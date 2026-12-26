@@ -40,8 +40,7 @@ pub struct Overview {
 pub fn busy(s: &SessionSummary, snap: &Snapshot) -> bool {
     let c = &snap.capture;
     (c.state != CaptureState::Idle && c.session_dir.as_ref() == Some(&s.dir))
-        || snap.reconstruction.as_ref().is_some_and(|j| j.session_dir == s.dir)
-        || snap.reconstruct_queue.contains(&s.dir)
+        || snap.making(&s.dir)
         || snap.cleanup.as_ref().is_some_and(|j| j.of(&s.dir).is_some())
 }
 
@@ -453,7 +452,7 @@ fn note(p: &Painter, at: egui::Pos2, width: f32) -> f32 {
     h
 }
 
-/// "Palm Point - Night, VRChat Home ×3, Test pattern": titles once each, counted.
+/// "Palm Bay - Night, VRChat Home ×3, Test pattern": titles once each, counted.
 fn names(titles: &[&str]) -> String {
     let mut counted: Vec<(&str, usize)> = Vec::new();
     for t in titles {
@@ -600,10 +599,12 @@ pub fn view_only(p: &Painter, rect: Rect, cleaning: bool) {
     p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::surface_soft());
     let (glyph, text) = if cleaning { (icons::BROOM, tr("Deleting its capture files…")) } else { (icons::CUBE_FOCUS, tr("3D view only: capture files deleted")) };
     let t = Txt::new(text, 13.0).weight(weight::MEDIUM).color(theme::fg_3());
-    let tw = p.layout_job(t.job(f32::INFINITY)).size().x;
+    // In a language whose words are longer than the line, cut short inside it.
+    let room = (rect.width() - 23.0 - 24.0).max(20.0);
+    let tw = p.layout_job(t.job(f32::INFINITY)).size().x.min(room);
     let x = rect.center().x - (tw + 15.0 + 8.0) * 0.5;
     widgets::icon(p, pos2(x + 7.5, rect.center().y), glyph, 15.0, theme::fg_3());
-    widgets::text(p, pos2(x + 23.0, rect.center().y), Align2::LEFT_CENTER, &t);
+    widgets::text_truncated(p, pos2(x + 23.0, rect.center().y), Align2::LEFT_CENTER, &t, room);
 }
 
 #[cfg(test)]
@@ -634,7 +635,7 @@ mod tests {
     fn the_library_is_sorted_as_the_clean_up_frees_it() {
         let list = vec![
             session("Silent Dawn", 900, 760, true),
-            session("Palm Point", 400, 300, true),
+            session("Palm Bay", 400, 300, true),
             session("Home", 100, 0, true),
             session("Home", 50, 40, false),
             session("Home", 70, 60, false),
@@ -654,7 +655,7 @@ mod tests {
         assert_eq!(o.unviewed_bytes, 120);
         assert_eq!(o.busy_bytes, 200 + 500);
         assert_eq!(o.trim_bytes + o.unviewed_bytes + o.view_bytes + o.busy_bytes, o.total, "every byte is somewhere");
-        assert_eq!(names(&["Palm Point", "Home", "Home", "Test", "Home"]), "Palm Point, Home ×3, Test");
+        assert_eq!(names(&["Palm Bay", "Home", "Home", "Test", "Home"]), "Palm Bay, Home ×3, Test");
     }
 
     #[test]

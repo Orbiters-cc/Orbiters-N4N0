@@ -134,6 +134,9 @@
   "How much faster than VRChat's own walking.": "比 VRChat 自身的行走快多少。",
   "How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat.": "刚性内容跟随手部的柔和度：在 VRChat 菜单前打开的内容始终如此，磁贴在与之匹配时也是。约 35 毫秒可与 VRChat 对齐。",
   "How they follow your hand in VR": "它们在 VR 中如何跟随你的手",
+  "Smoother pages on the hand": "手上的页面更流畅",
+  "The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.": "覆盖在 VRChat 快捷菜单上的页面会以头显自身的刷新率移动；它可能会相对 VRChat 的菜单略微滑动。",
+  "smooth smoother page quick menu controller hand headset rate judder": "流畅 页面 快捷菜单 手柄 手 头显 刷新率 卡顿",
   "Idle": "空闲",
   "If they sit too near or too far from VRChat's menu in your headset.": "如果它们在头显中离 VRChat 菜单太近或太远。",
   "In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer.": "在 VR 中，每分钟一份摘要：世界、你的 FPS、你的虚拟形象、在场人数及他们虚拟形象的名称（绝不记录是谁），外加你的显卡、处理器和头显。用于在地图探索器上显示哪些世界运行流畅。",
@@ -575,5 +578,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "“Nano，帮我穿上卫衣。”“Nano，安排周六的电影之夜。”“Nano，保存这个视频。”",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "“{avatar}”没有 N4N0：请从 My Avatar 的图库中添加",
   "…or after it turns this much.": "…或旋转达到这个角度后。",
-  "…or after this long, whatever happens.": "…或超过这么久后，无论发生什么。"
+  "…or after this long, whatever happens.": "…或超过这么久后，无论发生什么。",
+  "QR codes in view": "视野中的二维码",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "使用头显时，你看到的二维码会在原处标出，并显示它会打开的网站。指向其中一个并扣动扳机即可打开网页；不会自动打开任何内容。",
+  "qr code scan always on poster link world highlight": "二维码 扫描 常开 海报 链接 世界 高亮"
 }

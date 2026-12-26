@@ -76,17 +76,19 @@ pub(super) struct Flow {
     pub progress: Option<setup::Progress>,
     /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
     pub since: Instant,
+    /// Unity's own Orbiters server and window, as the request meets them.
+    pub unity: super::add_n4n0::Unity,
 }
 impl Flow {
-    /// An Update & upload that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
-    pub(super) fn stopped(project: Project, avatar: Avatar, update: super::gallery_card::ItemUpdate, why: String) -> Self {
-        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new() };
-        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update: Some(update), sent: None, progress: None, since: Instant::now() }
+    /// An Update & upload, or N4N0 being added, that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
+    pub(super) fn stopped(project: Project, avatar: Avatar, update: Option<super::gallery_card::ItemUpdate>, why: String) -> Self {
+        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new(), reason: None, unity_server: None };
+        Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update, sent: None, progress: None, since: Instant::now(), unity: Default::default() }
     }
 
     /// Unity is still being followed for it, or it has not been asked yet: not ended (ST11).
     pub(super) fn in_flight(&self) -> bool {
-        self.result.is_none() && !matches!(self.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone))
+        self.request.is_some() && self.result.is_none() && !matches!(self.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone))
     }
 }
 
@@ -379,6 +381,10 @@ pub struct State {
     pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
     /// Its project and avatar, so that a failure before the flow exists still has one to say it (ST12).
     pub(super) pending_update_for: Option<(Project, Avatar)>,
+    /// N4N0 (or My Avatar) being put in, before its flow exists: said, and gone on with, if it stops there.
+    pub(super) pending_add: Option<super::waiting::Work>,
+    /// Package work pressed while something ran, and what could not be done (`waiting`).
+    pub(super) line: super::waiting::Line,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
     /// The repositories last downloaded again for the update check (once a window, then every half hour).
     pub(super) repos_checked: Option<Instant>,
@@ -587,6 +593,8 @@ impl Default for State {
             n4n0_checked: None,
             pending_update: None,
             pending_update_for: None,
+            pending_add: None,
+            line: Default::default(),
             updates_job: Job::default(),
             repos_checked: None,
             view_quiet: false,
@@ -699,12 +707,16 @@ impl State {
             .collect()
     }
 
-    /// Updates all projects in `targets` sequentially through `updates::apply_all`, respecting project locks and
-    /// reporting live per-project progress without allowing concurrent re-triggering.
+    /// Update all in each project of `targets`: now, or in its turn when something else runs (`waiting`).
     pub(super) fn start_update_all(&mut self, ctx: &egui::Context, targets: Vec<(PathBuf, String)>) {
-        if targets.is_empty() || self.running() {
-            return;
+        if !targets.is_empty() {
+            self.ask_work(ctx, super::waiting::Work::Updates(targets));
         }
+    }
+
+    /// Updates all projects in `targets` sequentially through `updates::apply_all`, respecting project locks and
+    /// reporting live per-project progress. Each project's plan is made there, on its packages as they are then.
+    pub(super) fn run_update_all(&mut self, ctx: &egui::Context, targets: Vec<(PathBuf, String)>) {
         self.error = None;
         self.plan_open = false;
         self.batch_running = Some(BatchRunning {
@@ -734,7 +746,8 @@ impl State {
                     Err(e) => updates::BatchSummary {
                         updated: 0,
                         skipped: 0,
-                        failed: vec![(tr("Unity projects").to_string(), format!("{e:#}"))],
+                        failed: targets.iter().map(|(path, name)| updates::Failed { path: path.clone(), name: name.clone(), why: format!("{e:#}") }).collect(),
+                        left: vec![],
                     },
                 };
                 let _ = tx.send(BatchEvent::Done(summary));
@@ -764,7 +777,7 @@ impl State {
         if let Some(summary) = done {
             self.batch_rx = None;
             self.batch_running = None;
-            self.refresh_updates.invalidate();
+            self.updates_old();
             self.load_view(ctx, false);
             self.refresh(ctx, false);
             if summary.updated > 0 {
@@ -773,13 +786,13 @@ impl State {
                     orbiters_ui::toast::Kind::Success,
                     tr_n("Updated packages in {count} project", "Updated packages in {count} projects", summary.updated as u64),
                 );
-            } else if summary.failed.is_empty() {
+            } else if summary.failed.is_empty() && summary.left.is_empty() {
                 cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, tr("Projects are already up to date"));
             }
-            if !summary.failed.is_empty() {
-                let details: Vec<String> = summary.failed.iter().map(|(name, why)| format!("{name}: {why}")).collect();
-                self.error = Some(tr!("Could not update some projects: {details}", details = details.join(" · ")));
+            if let Some(f) = summary.failed.first() {
+                cx.toasts.push(ctx, orbiters_ui::toast::Kind::Error, tr!("{name}: not everything was updated", name = f.name));
             }
+            self.updates_ended(&summary);
         }
     }
     /// The open dialog's id.
@@ -1147,12 +1160,14 @@ impl State {
             let change = self.last_change.take();
             // Whatever it ended in, the update being prepared is no longer (ST11: never a project left waiting on it).
             let update_for = self.pending_update_for.take();
+            let add = self.pending_add.take();
             if result.is_ok() {
                 self.missing = None;
             }
             match result {
                 Ok(Outcome::Changed(message)) => {
                     cx.toasts.push(ctx, orbiters_ui::toast::Kind::Success, message);
+                    self.work_done(change.is_some());
                     self.load_view(ctx, false);
                     self.refresh(ctx, false);
                 }
@@ -1176,14 +1191,20 @@ impl State {
                     self.refresh(ctx, false);
                 }
                 Ok(Outcome::Said(message)) => cx.toasts.push(ctx, orbiters_ui::toast::Kind::Success, message),
+                // The updates waiting for this project bring what it needs along: Mixer goes in after them.
+                Ok(Outcome::Conflict(path, _)) if self.after_the_updates(&path) => {}
                 Ok(Outcome::Conflict(path, plan)) => {
-                    self.conflict = Some(super::conflict::View { path, plan, solving: Job::default() });
+                    self.line.now = None;
+                    self.pending = None;
+                    self.conflict = Some(super::conflict::View { path, plan, solving: Job::default(), then: add });
                     let origin = self.anchor("conflict-origin");
                     self.open_modal(ctx, Modal::Conflict, origin);
                 }
                 Ok(Outcome::Setup(flow)) => {
-                    // Update & upload opens the project itself: My Avatar runs the update there, then the SDK panel opens.
-                    let open = flow.update.is_some() && !flow.unity_open;
+                    self.line.now = None;
+                    self.updates_old();
+                    // The project is opened for it: Unity asks there, My Avatar does it, then the SDK panel opens.
+                    let open = flow.request.is_some() && !flow.unity_open;
                     let project = flow.project.clone();
                     self.flow = Some(flow);
                     self.pending = None;
@@ -1207,14 +1228,23 @@ impl State {
                     // Packages no repository lists: the card still offers to add the repositories that have them.
                     self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| Some((project.path.clone(), vpm::Change::Resolve))));
                     self.pending = None;
-                    self.flow = Some(Flow::stopped(project, avatar, item, e));
+                    self.flow = Some(Flow::stopped(project, avatar, Some(item), e));
                     self.load_view(ctx, false);
                     self.refresh(ctx, false);
                 }
                 Err(e) => {
                     // Packages no repository lists: the card offers to add the repositories that have them.
                     self.missing = super::missing_card::Card::from_error(&e, change.or_else(|| self.selected.clone().map(|p| (p, vpm::Change::Resolve))));
-                    self.error = Some(e);
+                    if let Some(super::waiting::Work::Add { project, avatar, nano, .. }) = add {
+                        // N4N0 not added yet, and why: the dialog says it, with Try again (batch 1236: it went on saying "Installing").
+                        self.line.now = None;
+                        self.flow = Some(Flow { packages_only: !nano, ..Flow::stopped(project, avatar, None, e) });
+                    } else if self.missing.is_some() || !self.work_failed(&e) {
+                        self.line.now = None;
+                        self.error = Some(e);
+                    } else {
+                        cx.toasts.push(ctx, orbiters_ui::toast::Kind::Error, tr("Mixer was not added"));
+                    }
                     self.pending = None;
                     self.load_view(ctx, false);
                     self.refresh(ctx, false);
@@ -1312,8 +1342,8 @@ impl State {
         // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
         // the avatar by any route (the person's own Update press in Unity included).
         let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
-        // An asset update is also followed with its dialog closed (batch 1213): its project card shows how it goes.
-        if !self.fixture && (matches!(self.modal, Some(Modal::Setup)) || self.flow.as_ref().is_some_and(|f| f.update.is_some())) && self.flow.as_ref().is_some_and(followed) {
+        // Followed with its dialog closed too: the project's card, or the avatar's row, shows how it goes.
+        if !self.fixture && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
@@ -1342,6 +1372,9 @@ impl State {
                             setup::Progress::Answered(result) => f.result = Some(result),
                             now => f.progress = Some(now),
                         }
+                        self.n4n0_checked = None;
+                        self.note_refusal();
+                        self.setup_moved(ctx, cx);
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -1350,7 +1383,10 @@ impl State {
         if let Some(Err(e)) = self.ack_job.take() {
             self.error = Some(tr!("Setup result was shown but could not be removed: {error}", error = e));
         }
+        self.poll_setup(ctx);
         self.poll_panel(ctx, cx);
+        // Last: whatever ended above, and what followed from it, comes first.
+        self.go_on(ctx);
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
         let (images, same, errors, requested_versions, authors) = batch;
@@ -1825,14 +1861,16 @@ impl State {
                 .collect()
         });
     }
-    /// Adds Mixer to `project` from the Orbiters repository (added to the repositories first if needed).
+    /// Adds Mixer to `project`: now, or in its turn when something else runs (`waiting`).
     pub(super) fn add_mixer(&mut self, ctx: &egui::Context, project: &Project) {
+        self.ask_work(ctx, super::waiting::Work::Mixer(project.clone()));
+    }
+    /// Adds Mixer to `project` from the Orbiters repository (added to the repositories first if needed).
+    pub(super) fn start_mixer(&mut self, ctx: &egui::Context, project: &Project) {
         let path = project.path.clone();
         self.busy_package = Some(MIXER.into());
-        self.task(ctx, tr("Adding Mixer…"), move || {
-            orbiters_projects::runtime()?.block_on(vpm::install_orbiters(&orbiters_projects::vcc_dir(), &path, &[MIXER]))?;
-            Ok(Outcome::Changed(tr("Mixer is in the project: open it in Unity to try it").into()))
-        });
+        self.last_change = Some((path.clone(), vpm::Change::Install { names: vec![(MIXER.into(), None)], prerelease: false }));
+        self.task(ctx, tr("Adding Mixer…"), move || super::waiting::mixer(path));
     }
     pub(super) fn acknowledge_result(&mut self, ctx: &egui::Context) {
         if self.fixture {
@@ -1857,24 +1895,21 @@ impl State {
         self.pending_update = None;
         self.pending_update_for = None;
         self.pending = Some((project.name.clone(), avatar.name.clone(), nano));
+        self.pending_add = Some(super::waiting::Work::Add { project: project.clone(), avatar: avatar.clone(), nano, server });
         self.task(ctx, if nano { tr("Installing My Avatar and preparing N4N0…") } else { tr("Installing My Avatar…") }, move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
             let leave = orbiters_projects::unity6::authority::upload(&orbiters_projects::data_dir(), &project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
-            orbiters_projects::runtime()?.block_on(vpm::install_my_avatar(&orbiters_projects::vcc_dir(), &project.path))?;
-            // Asked again now that its packages changed (a request asks it itself, when it is written).
-            if !nano {
-                leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
+            // Other tools of the project may have to change with it: shown first, and N4N0 goes on once they did.
+            if let Err(e) = orbiters_projects::runtime()?.block_on(vpm::install_my_avatar(&orbiters_projects::vcc_dir(), &project.path)) {
+                return Ok(Outcome::Conflict(project.path.clone(), e.downcast::<orbiters_projects::coherent::Conflicted>()?.plan));
             }
-            let sent = if nano {
-                let r = setup::request(avatar.clone(), server.n4n0_gallery_asset_id().unwrap(), server.api(), env!("ORBITERS_VERSION"))?;
-                setup::write(&project.path, &r, &leave)?;
-                Some(r)
-            } else {
-                None
-            };
+            if nano {
+                return Ok(Outcome::Setup(super::add_n4n0::ask(project, avatar, None, server, leave, false)?));
+            }
+            // Asked again now that its packages changed (a request asks it itself, when it is written).
+            leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
             let unity_open = orbiters_projects::unity_open(&project.path);
-            let request = sent.as_ref().map(|r| r.id.clone());
-            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
+            Ok(Outcome::Setup(Flow { project, avatar, request: None, unity_open, result: None, packages_only: true, acknowledged: false, warning: leave.warning, update: None, sent: None, progress: None, since: Instant::now(), unity: Default::default() }))
         });
     }
     /// The camera's "Add N4N0 to my avatar" (batch 1209, [`crate::backend::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
@@ -1913,7 +1948,7 @@ impl State {
         self.fixture = true;
         self.started = true;
         self.scan_rx = None;
-        let names = ["MasculineCanine", "Rexouium", "Nova", "Ultinova", "Kitsune", "Protogen"]; // i18n: not shown (sample data of the screenshot scenes)
+        let names = ["MoonlitCanine", "Rexouium", "Nova", "Ultinova", "Kitsune", "Protogen"]; // i18n: not shown (sample data of the screenshot scenes)
         let projects = [
             ("My avatars", 4, discovery::Kind::Avatars, 0.2), // i18n: not shown (sample data of the screenshot scenes)
             ("Weekend avatar", 1, discovery::Kind::Avatars, 26.0), // i18n: not shown (sample data of the screenshot scenes)
@@ -2117,7 +2152,7 @@ impl State {
                 status,
                 message: message.into(),
                 finished_utc: "2026-10-29T10:00:00Z".into(),
-                installed: vec![],
+                installed: vec![], reason: None, unity_server: None,
             }),
             packages_only,
             warning: None,
@@ -2126,6 +2161,7 @@ impl State {
             sent: None,
             progress: None,
             since: Instant::now(),
+            unity: Default::default(),
         };
         let now = discovery::now();
         let commit = |short: &str, author: &str, ago: u64, subject: &str, body: &str| git::Commit {
@@ -2146,14 +2182,14 @@ impl State {
             commits: vec![
                 commit(
                     "8e21f0a",
-                    "Enzo", // i18n: not shown (sample data of the screenshot scenes)
+                    "Juno", // i18n: not shown (sample data of the screenshot scenes)
                     2 * 3600,
-                    "Save MasculineCanine's outfit with the new hoodie and its expression menu", // i18n: not shown (sample data of the screenshot scenes)
+                    "Save MoonlitCanine's outfit with the new hoodie and its expression menu", // i18n: not shown (sample data of the screenshot scenes)
                     "The hoodie's materials moved to Poiyomi 9.2, its toggles to the expression menu.\nChecked in Build & Test.", // i18n: not shown (sample data of the screenshot scenes)
                 ),
-                commit("620df02", "Enzo", 26 * 3600, "Add the expression menu", ""), // i18n: not shown (sample data of the screenshot scenes)
+                commit("620df02", "Juno", 26 * 3600, "Add the expression menu", ""), // i18n: not shown (sample data of the screenshot scenes)
                 commit("1b9c4d3", "Nova", 3 * 86400, "Texture pass on the hoodie", "Albedo and normal maps redone at 2K."), // i18n: not shown (sample data of the screenshot scenes)
-                commit("77aa310", "Enzo", 9 * 86400, "Import the base avatar", ""), // i18n: not shown (sample data of the screenshot scenes)
+                commit("77aa310", "Juno", 9 * 86400, "Import the base avatar", ""), // i18n: not shown (sample data of the screenshot scenes)
             ],
             web: Some("https://github.com/Orbiters-cc/my-avatars".into()),
             host: Some("github.com".into()),
@@ -2277,7 +2313,7 @@ impl State {
                         status,
                         message: message.into(),
                         finished_utc: "2026-12-11T10:00:00Z".into(),
-                        installed: vec![],
+                        installed: vec![], reason: None, unity_server: None,
                     }),
                     packages_only: false,
                     acknowledged: false,
@@ -2286,6 +2322,7 @@ impl State {
                     sent: None,
                     progress,
                     since: Instant::now(),
+                    unity: Default::default(),
                 };
                 self.flow = match name {
                     "projects-card-updating" => Some(flow(Some(setup::Progress::Working { step: None, asks: None }), None)),
@@ -2328,7 +2365,7 @@ impl State {
                         "projects-asset-updating-reached" => (Some(setup::Progress::Reached { version: "1.0.25".into() }), Instant::now()),
                         _ => (None, Instant::now()),
                     };
-                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since });
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since, unity: Default::default() });
                     self.modal = Some(Modal::Setup);
                 }
             }
@@ -2390,7 +2427,7 @@ impl State {
                 *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
-                    file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                    file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
                     ..Default::default()
                 };
@@ -2519,7 +2556,7 @@ impl State {
                 *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
-                    file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                    file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
                     ..Default::default()
                 };
@@ -2573,7 +2610,7 @@ impl State {
             }
             "projects-setup-done" => {
                 self.modal = Some(Modal::Setup);
-                self.flow = Some(flow(true, Some((setup::Status::Done, "N4N0 was added to MasculineCanine and the scene was saved.")), false)); // i18n: not shown (sample data of the screenshot scenes)
+                self.flow = Some(flow(true, Some((setup::Status::Done, "N4N0 was added to MoonlitCanine and the scene was saved.")), false)); // i18n: not shown (sample data of the screenshot scenes)
             }
             "projects-setup-declined" => {
                 self.modal = Some(Modal::Setup);
@@ -2583,7 +2620,7 @@ impl State {
                 self.modal = Some(Modal::Setup);
                 self.flow = Some(flow(
                     true,
-                    Some((setup::Status::Failed, "The avatar's descriptor could not be found in Assets/MasculineCanine/Avatar.unity.")), // i18n: not shown (sample data of the screenshot scenes)
+                    Some((setup::Status::Failed, "The avatar's descriptor could not be found in Assets/MoonlitCanine/Avatar.unity.")), // i18n: not shown (sample data of the screenshot scenes)
                     false,
                 ));
             }
@@ -2638,16 +2675,16 @@ impl State {
             match project {
                 "My avatars" => vec![ // i18n: not shown (sample data of the screenshot scenes)
                     blender::Link::new(
-                        at("Assets/MCB/blenderProjects/MasculineCanine_a4d47dec0b66/blend~/MasculineCanine.blend"),
+                        at("Assets/MCB/blenderProjects/MoonlitCanine_a4d47dec0b66/blend~/MoonlitCanine.blend"),
                         blender::Tool::Mcb,
-                        Some("Assets/MasculineCanine/Avatar.unity".into()),
-                        Some("MasculineCanine".into()),
+                        Some("Assets/MoonlitCanine/Avatar.unity".into()),
+                        Some("MoonlitCanine".into()),
                         now - 3 * 3600,
                     ),
                     blender::Link::new(
                         PathBuf::from(if cfg!(target_os = "macos") { "/Volumes/Archive/Blender/Hoodie outfit.blend" } else { "H:/Blender/Hoodie outfit.blend" }),
                         blender::Tool::Mixer,
-                        Some("Assets/MasculineCanine/Avatar.unity".into()),
+                        Some("Assets/MoonlitCanine/Avatar.unity".into()),
                         None,
                         now - 2 * 86400,
                     ),
@@ -2737,7 +2774,7 @@ impl State {
                     *self.copy_progress.locked() = templates::Progress {
                         copied: 1840,
                         total: 4310,
-                        file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                        file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                         phase: String::from(mark("Copying project")),
                     ..Default::default()
                     };
@@ -2836,7 +2873,7 @@ pub(super) enum Look {
 
 /// Where screenshots' stand-in projects say they are.
 const SAMPLE_PROJECT: &str = "My avatars"; // i18n: not shown (the sample project of the screenshot scenes)
-pub(super) const STAND_IN_PROJECTS: &str = if cfg!(target_os = "macos") { "/Users/enzo/Unity projects" } else { "H:/Unity projects" }; // i18n: not shown (sample data of the screenshot scenes)
+pub(super) const STAND_IN_PROJECTS: &str = if cfg!(target_os = "macos") { "/Users/juno/Unity projects" } else { "H:/Unity projects" }; // i18n: not shown (sample data of the screenshot scenes)
 
 pub(super) fn stand_in_icon(ctx: &egui::Context, name: &str, look: Look) -> PackageIcon {
     let n = 96usize;

@@ -45,6 +45,12 @@ impl Queue {
 static LOOKING: AtomicBool = AtomicBool::new(false);
 /// A look asked while one ran: it looks again when done, for the account on show then (Astra #6).
 static LOOK_AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// For the screenshots: as if a look were under way for good.
+pub(crate) fn never_looks() {
+    LOOKING.store(true, Ordering::Release);
+}
+
 /// How often a card's count moves while importing.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
@@ -123,6 +129,7 @@ impl Controller {
                     loop {
                         LOOK_AGAIN.store(false, Ordering::Release);
                         let (cards, resume) = look(&account);
+                        let called = cards.iter().any(|c| c.tool == Tool::Vrcx).then(orbiters_core::vrchat_accounts::vrcx_called);
                         // Published only for the account still on show; another one is looked at instead.
                         if ctl.account_on_show().as_deref() == Some(account.as_str()) {
                             ctl.update(|s| {
@@ -131,7 +138,8 @@ impl Controller {
                                 let mut cards: Vec<Card> = cards.into_iter().filter(|c| !busy.iter().any(|b| b.tool == c.tool)).collect();
                                 cards.extend(busy);
                                 cards.sort_by_key(|c| order(c.tool));
-                                s.db_import = Status { looked: true, cards };
+                                let called = called.unwrap_or_else(|| std::mem::take(&mut s.db_import.called));
+                                s.db_import = Status { looked: true, cards, called };
                             });
                         }
                         // A stopped import goes on for the account it was of, never for whoever is on show now.
@@ -247,13 +255,14 @@ impl Controller {
     }
 }
 
-/// VRCX-0 first (it continues VRCX's history), then VRCX, then VRCNext.
+/// VRCX-0 first (it continues VRCX's history), then its fork, VRCX and VRCNext.
 fn order(tool: Tool) -> u8 {
     match tool {
         Tool::Vrcx0 => 0,
-        Tool::Vrcx => 1,
-        Tool::Vrcnext => 2,
-        Tool::N4n0 => 3,
+        Tool::Vrcx0Nanashi => 1,
+        Tool::Vrcx => 2,
+        Tool::Vrcnext => 3,
+        Tool::N4n0 => 4,
     }
 }
 

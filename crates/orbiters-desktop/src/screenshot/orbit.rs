@@ -1385,7 +1385,7 @@ fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: 
 /// The tiles around VRChat's camera, found by the tracker on Enzo's own picture of it, twice as large as a real window would show it: where they land, in pixels. The tracker reads the picture; nothing here is placed by hand.
 fn camera_scene(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     use crate::overlay::orbit::camera_track;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera");
     for (name, shown) in [("camera-headset-1.png", "orbit-camera-tiles-headset-1"), ("camera-headset-2.png", "orbit-camera-tiles-headset-2"), ("camera-panel-752x417.jpg", "orbit-camera-tiles")] {
         let picture = image::open(folder.join(name))?.to_rgba8();
         let (w, h) = (picture.width(), picture.height());
@@ -1482,7 +1482,11 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-point-timer", Facts { pointed: Some(Action::PictureTimer), timer: 10, ..idle.clone() }, false),
         ("orbit-camera-countdown-10-right", Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..camera(&|c| c.on_the_right = true) }, true),
         ("orbit-camera-hold-still", Facts { picture_flying: true, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
-        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
+        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, true, None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
+        // Batch 1235: nothing tells where VRChat's camera is, said before the press; a picture that ended with nothing in it.
+        ("orbit-camera-place-unknown", camera(&|c| c.place_unknown = true), false),
+        ("orbit-camera-place-unknown-right", camera(&|c| (c.place_unknown, c.on_the_right) = (true, true)), true),
+        ("orbit-camera-nothing-saved", Facts { note: Some(crate::overlay::orbit::flight_words(None, false, Some(crate::state::NoStrip::MaskOff), None)), ..idle.clone() }, false),
         ("orbit-camera-no-kit", no_kit(Some(DemoSwitch::Offered)), false),
         ("orbit-camera-no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..no_kit(Some(DemoSwitch::Offered)).camera }, ..no_kit(Some(DemoSwitch::Offered)) }, true),
         ("orbit-camera-no-kit-signed-out", no_kit(None), false),
@@ -1522,6 +1526,7 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-links-none", camera(&|c| c.links = panels::CameraLinks::NoLink(0)), false),
         ("orbit-camera-links-no-kit", Facts { pointed: Some(Action::CameraLinks), ..no_kit(Some(DemoSwitch::Offered)) }, false),
     ];
+    let states: Vec<_> = states.into_iter().chain(picture_scan_states(&no_kit(Some(DemoSwitch::Offered))).into_iter().map(|(name, facts)| (name, facts, false))).collect();
     let only_translate = std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some();
     for (name, facts, right) in &states {
         if only_translate && !name.contains("translate") && *name != "orbit-camera-idle" {
@@ -1723,6 +1728,80 @@ fn sample_links() -> Vec<orbiters_n4n0_core::links::ReadLink> {
     orbiters_n4n0_core::links::links_in(&["Join our Discord: discord.gg/", "orbiters-club", "Website orbiters.cc/w/silent-dawn", "Group vrc.group/ORBT.1234"])
 }
 
+/// The QR code read from a picture on an avatar without N4N0 (batch 1237): before the press, waiting for a picture, one without a code, and the code's
+/// site with where its picture goes.
+fn picture_scan_states(no_kit: &Facts) -> Vec<(&'static str, Facts)> {
+    use crate::controller::camera_tools::{ByPicture, Fate, ScannedPicture};
+    use panels::{Action, CameraLinks, CameraNow, CameraQr};
+    let with = |change: &dyn Fn(&mut CameraNow)| {
+        let mut facts = no_kit.clone();
+        facts.camera.qr_by_pictures = true;
+        change(&mut facts.camera);
+        facts
+    };
+    let code = |fate| with(&|c| {
+        c.links = CameraLinks::Found(vec![orbiters_n4n0_core::links::ReadLink { url: "https://orbiters.cc/w/silent-dawn".into(), read: "orbiters.cc".into() }]);
+        c.picture = Some(ScannedPicture { id: 1, fate });
+    });
+    vec![
+        ("orbit-camera-pictures-point", Facts { pointed: Some(Action::CameraQr), ..with(&|_| {}) }),
+        ("orbit-camera-pictures-take", with(&|c| c.qr = CameraQr::Pictures(ByPicture::Take))),
+        ("orbit-camera-pictures-no-code", with(&|c| c.qr = CameraQr::Pictures(ByPicture::NoCode))),
+        ("orbit-camera-pictures-code", Facts { pointed: Some(Action::CameraPictureKeep), ..code(Fate::Going) }),
+        ("orbit-camera-pictures-bin", code(Fate::InTheBin)),
+    ]
+}
+
+/// `--only b1237-qr`: codes marked in the headset's view, near and far, one pointed at; and the QR code read from pictures, beside the camera in a headset
+/// and on the desktop, in every language.
+pub(super) fn b1237_qr_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::codes::marks;
+    use crate::overlay::floating::space;
+    let ground = image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40]));
+    let code = qrcode::QrCode::new(b"https://orbiters.cc/w/silent-dawn")?;
+    let (n, colors) = (code.width(), code.to_colors());
+    // A poster: the code and its quiet border.
+    let side = (n + 8) as u32 * 8;
+    let poster: Vec<u8> = (0..side * side).flat_map(|i| {
+        let (x, y) = (((i % side) / 8) as usize, ((i / side) / 8) as usize);
+        let dark = (4..n + 4).contains(&x) && (4..n + 4).contains(&y) && colors[(y - 4) * n + x - 4] == qrcode::Color::Dark;
+        if dark { [20, 20, 20, 255] } else { [236, 236, 232, 255] }
+    }).collect();
+    let mut eye = Eye::seeing([1600, 1200], &ground, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+    let places = [([-0.75, 1.55, -1.6], 0.35_f32, "orbiters.cc", false), ([0.35, 1.6, -1.6], 0.35, "discord.gg", true), ([-0.4, 3.4, -6.0], 0.6, "a-very-long-name-of-a-place.example.org", false)];
+    for (at, wide, host, pointed) in places {
+        let pose = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], at);
+        let paper = wide * (n + 8) as f32 / n as f32;
+        eye.quad(&Quad { transform: pose, width: paper, height: paper }, &poster, [side, side], 1.0);
+        let tall = marks::tall(wide, space::length(space::sub(at, [0.0, 1.6, 0.0])));
+        let mut canvas = Canvas::new(marks::PX[0], marks::PX[1]);
+        let mut layout = marks::layout(tall, 4.0);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                layout = marks::layout(tall, marks::long(p, host));
+                marks::paint(p, &layout, host, pointed);
+            });
+        }
+        let (pose, width) = layout.overlay(&pose, wide);
+        eye.quad(&Quad { transform: pose, width, height: width * marks::PX[1] as f32 / marks::PX[0] as f32 }, canvas.pixels(), marks::PX, 1.0);
+    }
+    eye.save(out, "b1237-codes-in-view")?;
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(lang);
+        let dir = out.join(lang.tag());
+        std::fs::create_dir_all(&dir)?;
+        let no_kit = Facts { recent: recent(), n4n0: true, no_kit: true, vr_close: true, camera: panels::CameraNow { kit: Some(false), demo: Some(panels::DemoSwitch::Offered), ..Default::default() }, ..Default::default() };
+        for (name, facts) in picture_scan_states(&no_kit) {
+            camera_state(name, &dir, &facts, false)?;
+        }
+        let no_kit = Facts { desktop: true, vr_close: false, ..no_kit };
+        let states = picture_scan_states(&no_kit).into_iter().map(|(name, facts)| (name.trim_start_matches("orbit-camera-"), facts)).collect();
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, states)])?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1215-link` (batch 1215): the camera's Links button pointed, reading, getting the reader, its links listed and none
 /// read, in a headset (`orbit-camera-links-*`) and beside the desktop camera (`orbit-desk-camera-*`), in `en`, `fr` and `ja`.
 pub(super) fn b1215_link_shots(out: &Path) -> anyhow::Result<()> {
@@ -1754,6 +1833,7 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Action, CameraNow, CameraQr, DemoSwitch};
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
     let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() };
+    let place_unknown = Facts { camera: CameraNow { place_unknown: true, ..idle.camera.clone() }, ..idle.clone() };
     let states: Vec<(&str, Facts)> = vec![
         ("idle", idle.clone()),
         ("point-people", Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..idle.clone() }),
@@ -1780,18 +1860,22 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("links-found", Facts { pointed: Some(Action::CameraLinkOpen(0)), camera: CameraNow { links: panels::CameraLinks::Found(sample_links()), ..idle.camera.clone() }, ..idle.clone() }),
         ("links-none", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(3), ..idle.camera.clone() }, ..idle.clone() }),
         ("links-downloading", Facts { camera: CameraNow { links: panels::CameraLinks::Downloading(0.42), ..idle.camera.clone() }, ..idle.clone() }),
+        ("place-unknown", place_unknown.clone()),
+        ("nothing-saved", Facts { note: Some(crate::overlay::orbit::flight_words(None, false, Some(crate::state::NoStrip::MaskOff), None)), ..idle.clone() }),
         ("links-no-kit", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(0), ..no_kit.camera.clone() }, ..no_kit.clone() }),
         ("links-no-picture", Facts { camera: CameraNow { links: panels::CameraLinks::NoPicture(orbiters_i18n::tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into()), ..idle.camera.clone() }, ..idle.clone() }),
     ];
+    // Batch 1237: the QR code read from a picture, on an avatar without N4N0.
+    let states: Vec<_> = states.into_iter().chain(picture_scan_states(&no_kit).into_iter().map(|(name, facts)| (name.trim_start_matches("orbit-camera-"), facts))).collect();
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
-        vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];
+        vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone()), ("1080-place-unknown", place_unknown.clone())])];
     desk_camera_states(out, shots)
 }
 
 /// The desktop's camera parts round VRChat's camera panel found on recorded frames, in each state: `orbit-desk-camera-<state>.png`.
 fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)>) -> anyhow::Result<()> {
     use crate::overlay::orbit::detect;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
@@ -2140,7 +2224,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
         let dir = PathBuf::from(dir);
         let frames = live_frames(&dir, &[(-150.0, 20.0)])?;
         let title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // "Palm Point - Night 2026-10-21 15-48-59": its name, without when.
+        // "Palm Bay - Night 2026-10-21 15-48-59": its name, without when.
         let name = title.rsplitn(3, ' ').nth(2).unwrap_or(&title).to_string();
         let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, count: 1, ..Default::default() };
         let others = [("Sky Dream", "Sun 08:21 \u{b7} 3D picture"), ("After The Rain", "Fri 23:03 \u{b7} 3D picture")];
@@ -2192,6 +2276,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    let _closing = if sheet == panels::Sheet::Closing { super::b1235_effects::pictures(&canvas, &mut facts) } else { Vec::new() };
     if let Some((_, size)) = facts.problem.shot.as_mut() {
         facts.problem.picture = Some(textures[1].id());
         *size = textures[1].size();
@@ -2241,6 +2326,10 @@ fn tile_scenes(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     page("orbit-pictures-tile-make", &recording, Some(Action::Tile(0, TileAct::Make(panels::Make::Now))))?;
     page("orbit-pictures-tile-making", &Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::AfterVr))))?;
     page("orbit-pictures-tile-make-later", &Facts { recent_making: vec![(0, None)], recent_later: vec![0], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::Stop))))?;
+    // Another of the person's computers can make it, and makes it (batch 1236).
+    let elsewhere = Facts { make_away: Some((9, "Studio PC".into())), ..recording.clone() };
+    page("orbit-pictures-tile-elsewhere", &elsewhere, Some(Action::Tile(0, TileAct::Make(panels::Make::Away(9)))))?;
+    page("orbit-pictures-tile-made-elsewhere", &Facts { recent_making: vec![(0, Some(0.42))], recent_away: vec![0], ..elsewhere }, None)?;
     let showing = Facts { view_dir: Some(PathBuf::from("Sky Dream")), view_small: true, view_showing: true, ..facts.clone() };
     page("orbit-pictures-tile-showing", &showing, None)?;
     page("orbit-pictures-tile-showing-pointed", &Facts { gallery_pointed: Some(0), ..showing.clone() }, Some(Action::Tile(0, TileAct::Hide)))?;
@@ -2792,9 +2881,15 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
     let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
     let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false, off_until_ms: 0 };
-    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None };
+    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None, costs: false };
     // Its 3D under the share buttons (batch 1235).
-    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
+    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later, away: None }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
+    // Another computer first (batch 1236).
+    let there = orbiters_i18n::tr!("On {computer} · {percent}", computer = "Studio PC", percent = orbiters_ui::format::percent(0.42, 1.0));
+    let elsewhere = |making, computer: &str, words: Option<String>| ShareView {
+        make: Some(panels::MakeView { making, later: false, away: Some(panels::MakeAway { key: 9, computer: computer.into(), making: words.map(Some) }) }),
+        ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None)
+    };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
     let rows = |chosen: &[usize], here: &[usize]| {
@@ -2813,6 +2908,10 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         ("make-not-asked", its_3d(None, false), None),
         ("make-now", its_3d(Some(Some(0.42)), false), Some(Action::ShareMake(7, panels::Make::AfterVr))),
         ("make-after-vr", its_3d(Some(None), true), Some(Action::ShareMake(7, panels::Make::Now))),
+        ("make-elsewhere", elsewhere(None, "Studio PC", None), Some(Action::ShareMake(7, panels::Make::Away(9)))),
+        ("make-elsewhere-long", elsewhere(None, "Living room comput…", None), None),
+        ("make-there", elsewhere(Some(Some(0.42)), "Studio PC", Some(orbiters_ui::format::percent(0.42, 1.0))), None),
+        ("costs", ShareView { costs: true, ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) }, None),
         ("idle-half", share(offer(Some(0.5), Step::Idle, Step::Idle), false, None), Some(Action::SharePublic(7))),
         ("idle-full", share(offer(Some(0.0), Step::Idle, Step::Idle), false, None), None),
         ("confirm", share(offer(Some(1.0), Step::Idle, Step::Idle), true, None), Some(Action::ShareConfirm(7))),
@@ -2842,16 +2941,17 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     // The tiles on the camera's right: the row follows them.
     let facts = Facts { camera: CameraNow { share: Some(states[0].1.clone()), on_the_right: true, ..idle.camera.clone() }, ..idle.clone() };
     camera_state(&format!("explorer-vr-idle-right-{lang}"), out, &facts, true)?;
-    // Desktop mode, over a real frame with the panel found as the desktop finds it.
+    // Desktop mode, over a real frame with the panel found as the desktop finds it. Without the "make-" states: on a screen the row has
+    // nothing of where or when its 3D view is made (`CameraShare::view` gives that in a headset only; the window beside it asks).
     {
         use crate::overlay::orbit::detect;
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
         let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
         let desk = Facts { desktop: true, vr_close: false, ..idle.clone() };
-        for (state, view, pointed) in states.iter().filter(|(s, _, _)| !s.starts_with("chooser")) {
+        for (state, view, pointed) in states.iter().filter(|(s, _, _)| !s.starts_with("chooser") && !s.starts_with("make-")) {
             let facts = Facts { camera: CameraNow { share: Some(view.clone()), ..desk.camera.clone() }, pointed: *pointed, ..desk.clone() };
             let mut image = frame.as_raw().clone();
             for placed in zones::camera_on_screen(panel, vec2(w as f32, h as f32)) {
@@ -2891,7 +2991,8 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         use crate::controller::explorer::OfferStage;
         use crate::overlay::offer_card::{OfferCard, Part};
         let fresh = |public: Step, people: Step, stage: OfferStage| Offer { stage, fresh: true, ..offer(Some(1.0), public, people) };
-        let card = |offer: Offer, asks_first: bool, confirming: bool| OfferCard { offer, asks_first, confirming };
+        let card = |offer: Offer, asks_first: bool, confirming: bool| OfferCard { offer, asks_first, confirming, make: None, away: None, costs: false };
+        let make = |computer: &str, vr: bool| Some(crate::overlay::offer_card::Making { device: "studio".into(), computer: computer.into(), vr, held: false });
         let waiting = Step::Busy { making: true, sent: None };
         let cases = [
             ("saved", card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false), None),
@@ -2900,6 +3001,12 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
             ("waiting", card(fresh(waiting.clone(), Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Public)),
             ("sending", card(fresh(Step::Busy { making: false, sent: Some(0.6) }, Step::Idle, OfferStage::Ready), false, false), None),
             ("shared", card(fresh(done(Some(1.0), None, None, None), Step::Idle, OfferStage::Ready), false, false), Some(Part::Close)),
+            ("where", OfferCard { make: make("Studio PC", true), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)), true, false) }, None),
+            ("where-held", OfferCard { make: make("Studio PC", true).map(|m| crate::overlay::offer_card::Making { held: true, ..m }), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false) }, None),
+            ("where-pointed", OfferCard { make: make("Living room comput…", true), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false) }, Some(Part::There)),
+            ("where-screen", OfferCard { make: make("Studio PC", false), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.12))), true, false) }, Some(Part::Shares)),
+            ("costs", OfferCard { costs: true, ..card(fresh(Step::Idle, Step::Idle, OfferStage::Ready), true, false) }, None),
+            ("there", OfferCard { away: Some(there.clone()), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.42))), true, false) }, None),
             ("off-pointed", card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Off)),
             ("off-said", card(Offer { off_until_ms: u64::MAX, ..fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)) }, false, false), None),
         ];
@@ -4185,7 +4292,7 @@ pub(super) fn b1210_video_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Action, CameraNow};
 
     // 1. Desktop over a real captured frame of VRChat's camera panel.
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
     let (w, h) = frame.dimensions();
     let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -4899,7 +5006,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
 
     // Item 5: desktop camera column ("Manual 3D pic") in every language.
     {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5103,7 +5210,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
     use crate::state::VideoRecState;
     use orbiters_i18n::tr;
     use panels::{Action, CameraNow};
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
     let (w, h) = frame.dimensions();
     let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5391,7 +5498,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
             println!("{}", path.display());
         }
         // [13]: the desktop corner, with VRChat's camera open (the column as the desktop lays it) and over the Quick Menu.
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -6139,7 +6246,7 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
 fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Result<()> {
     use crate::controller::explorer::{Offer, OfferStage, Step};
     use panels::{Action, CameraNow, OpenedView, RecentKind, ShareView, Sheet};
-    let ground = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
+    let ground = image::open(crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
     let client = vec2(1440.0, 900.0);
     let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, count: 1, ..Default::default() };
     let straight = || Some(OpenedView { picture: None, plate: Vec::new(), failed: None, sharpening: false, straight: true });
@@ -6147,7 +6254,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         sheet: Some(Sheet::Pictures),
         sheet_title: orbiters_i18n::tr("Pictures").into(),
         beside_wing: true,
-        recent: [tile("Palm Point - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
+        recent: [tile("Palm Bay - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
         opened: Some(0),
         ..idle.clone()
     };
@@ -6196,7 +6303,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         })?;
     }
     let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false, off_until_ms: 0 };
-    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None, make: None }), ..camera.camera.clone() }, ..camera.clone() };
+    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None, make: None, costs: false }), ..camera.camera.clone() }, ..camera.clone() };
     desk_camera_states(
         out,
         vec![(

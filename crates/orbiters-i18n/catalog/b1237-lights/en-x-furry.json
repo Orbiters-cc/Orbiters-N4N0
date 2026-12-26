@@ -1,0 +1,19 @@
+{
+  "Lamp": "Glowbug",
+  "Lamp {n}": "Glowbug {n}",
+  "Lights the place itself": "Lights up the den itself",
+  "8 lamps are the most": "8 glowbugs are the most",
+  "A light in the 3D capture: what is near it brightens, and what stands in its way casts a shadow.": "A light in the 3D capture: what is near it brightens, and whoever stands in its way casts a shadow, tail and all.",
+  "{strength}, reaches {distance}": "{strength}, reaches {distance}",
+  "Remove this lamp": "Shoo this glowbug",
+  "Drag its ring over the view to move it. Hold Shift and drag up for farther, down for nearer.": "Drag its ring over the scene with a paw to move it. Hold Shift and drag up for farther, down for nearer.",
+  "Lamps cannot light this capture: {error}": "Glowbugs cannot light this capture: {error}",
+  "Reading the shapes in the capture…": "Sniffing out the shapes in the capture…",
+  "The capture's own light": "The capture's own light",
+  "Reach": "Reach",
+  "Distance from you": "Distance from your snout",
+  "Casts shadows": "Casts shadows",
+  "Lens flare": "Lens flare",
+  "The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.": "The flare hides when something stands before the glowbug. In the headset and in exported files, it is a wider glow around it.",
+  "The lamps could not be saved: {error}": "The glowbugs could not be saved: {error}"
+}

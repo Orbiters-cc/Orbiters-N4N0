@@ -88,6 +88,8 @@ pub use camera::{camera_marks_withdrawn, grips_verified, marks_confirmed, Measur
 pub(super) use camera::CameraSearch;
 use camera::*;
 mod present;
+mod riding;
+use riding::Riding;
 pub use present::{compose_sheet, page_row, SheetPicture};
 pub(super) use present::{compose_part, compose_part_cut, compose_part_cut_parallel, part_shows};
 use present::*;
@@ -110,6 +112,8 @@ pub struct Cx<'a, 'o> {
     pub in_game: bool,
     /// How long a frame of the headset's is, in seconds.
     pub frame: f32,
+    /// How long VRChat's own frames are now, in seconds, when that is known.
+    pub game_frame: Option<f32>,
     /// What the panel on the sheet shows of the 3D view, which lives with the overlay's own 3D worlds.
     pub(in crate::overlay) world_status: super::super::worlds::panel::Status,
     pub prediction: f32,
@@ -190,6 +194,22 @@ pub struct OrbitVr {
     cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
+    /// The picture of a menu that closed, going (batch 1235); the parts whose overlays stay up until it is there, and all it is of.
+    closing: crate::overlay::closing::Closing,
+    leaving: Vec<Zone>,
+    left: Vec<Zone>,
+    /// The menu open at the closing effect's last turn.
+    effect_open: Open,
+    /// The parts that ride a hand, while an effect is chosen: kept for them to go on riding it as they close; and those closing now.
+    riding: Riding,
+    going: Riding,
+    /// The controller those are told on this turn, and the pose of it their places go with; none: in the room.
+    going_on: Option<(u32, Matrix34)>,
+    /// Whether the open menu is told on its hand's controller, and whether what closes is: the tiles left open may lie in the room while their page
+    /// goes with an effect on the controller. And from the headset's vsync to its light, asked once.
+    menu_way: riding::OnController,
+    effect_way: riding::OnController,
+    photons: Option<f32>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
     camera_flights: HashMap<Zone, Flight>,
@@ -212,6 +232,8 @@ pub struct OrbitVr {
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
     standalone_ask: Option<super::standalone::Ask>,
+    /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
+    web_stand: bool,
     stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
@@ -328,6 +350,8 @@ pub struct OrbitVr {
     camera_clock2: bool,
     /// The controller carrying the held camera's tools, and its pose at this turn's display ([`held_twin::Carry::Device`]).
     camera_carrier: Option<(u32, Matrix34)>,
+    /// The controller holding the standalone menu this turn, and the pose the menu was laid on it with.
+    standalone_carrier: Option<(u32, Matrix34)>,
     /// The way over between our turn's prediction and VRChat's frame's hands, and when it last stepped (batch 1227 frame-clock2).
     camera_ease: held_twin::Ease,
     camera_ease_at: Option<Instant>,
@@ -444,6 +468,20 @@ impl Drop for OrbitVr {
     }
 }
 
+/// Controller `device` and its pose `lead` seconds from now, while it is tracked.
+fn device_ahead(steamvr: &vr::Client, lead: f32, device: u32) -> Option<(u32, Matrix34)> {
+    let mut poses = [Pose::default(); MAX_DEVICES];
+    steamvr.predicted_poses(Universe::Standing, lead, &mut poses);
+    poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| (device, p.device_to_absolute))
+}
+
+/// From the hand as it was asked for until now to the hand as it is from this turn on, when a menu on `device` goes to the controller or back to the room:
+/// what follows it is carried by that, or the menu would leap as far as the hand goes between the two moments.
+fn led_otherwise(steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Option<Matrix34> {
+    let ((_, then), (_, now)) = device_ahead(steamvr, leads.was?, device).zip(device_ahead(steamvr, leads.law, device))?;
+    Some(space::compose(&now, &space::inverse(&then)))
+}
+
 impl OrbitVr {
     pub fn new(overlay: &vr::Overlay, key: &str, backend: Ctl) -> anyhow::Result<Self> {
         let now = Instant::now();
@@ -471,6 +509,16 @@ impl OrbitVr {
             cluster_held: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
+            closing: crate::overlay::closing::Closing::new(&format!("{key}.orbit"), SORT_ORDER + 2),
+            leaving: Vec::new(),
+            left: Vec::new(),
+            effect_open: Open::Closed,
+            riding: Riding::default(),
+            going: Riding::default(),
+            going_on: None,
+            menu_way: Default::default(),
+            effect_way: Default::default(),
+            photons: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
             smooth: None,
@@ -486,6 +534,7 @@ impl OrbitVr {
             grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
+            web_stand: false,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -563,6 +612,7 @@ impl OrbitVr {
             camera_twin_logged: Default::default(),
             camera_clock2: false,
             camera_carrier: None,
+            standalone_carrier: None,
             camera_ease: Default::default(),
             camera_ease_at: None,
             camera_hand_speed: [0.0; 2],
@@ -648,6 +698,7 @@ impl OrbitVr {
         // The worlds' pictures stay (12 MB at most): a menu opened again shows them in its first frame (batch 1233).
         self.panels.evict_idle_caches(true);
         self.give_back_hidden(cx.overlay, cx.presenter);
+        self.closing.rest(cx.overlay, cx.presenter);
         #[cfg(windows)]
         if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
             gpu.clear_all_textures();
@@ -658,6 +709,7 @@ impl OrbitVr {
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.space_card.destroy(overlay);
+        self.closing.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
         }
@@ -737,6 +789,34 @@ impl OrbitVr {
         self.standalone_ask = Some(ask);
     }
 
+    /// A code marked in the view was pressed: its page opens, over VRChat's camera while that is up, else before the person.
+    pub(in crate::overlay) fn open_page_from_view(&mut self, url: &str) {
+        self.panels.open_from_view(url);
+    }
+
+    /// Each turn: whether a laser is on such a mark ([`Panels::page_ahead`]).
+    pub(in crate::overlay) fn page_ahead(&mut self, pointed: bool, snap: &Snapshot) {
+        self.panels.page_ahead(pointed, snap);
+    }
+
+    /// Whether the page of a code pressed in the view stands by itself this turn, `camera`: VRChat's camera shows for it to lie over. The menu asked for
+    /// meanwhile takes its place, as does the camera; whatever took the stand away (the headset off, the dashboard) took the page with it.
+    fn web_stands(&mut self, camera: bool) -> bool {
+        let page = self.panels.page_from_view();
+        if self.web_stand {
+            let taken = !self.standalone.is_open() || self.standalone_ask.is_some();
+            if taken && page {
+                self.panels.close_page_from_view();
+            }
+            if taken || !page || camera {
+                self.standalone.close();
+                self.web_stand = false;
+            }
+            return self.web_stand;
+        }
+        page && !camera && self.standalone_ask.is_none() && !self.standalone.is_open()
+    }
+
     /// The standalone menu is up.
     pub fn standalone_open(&self) -> bool {
         self.standalone.is_open()
@@ -746,7 +826,7 @@ impl OrbitVr {
     pub fn animating(&self) -> bool {
         // The held camera's tools are placed once each refresh just after its vsync (batch 1227 B): each turn's placing is for the very
         // next display, the moment their carrier's offset is reckoned for.
-        self.panels.animating() || self.camera_carried()
+        self.panels.animating() || self.camera_carried() || self.closing.playing()
     }
 
     /// The held camera's tools are being placed beside VRChat's panel: one turn each refresh just after its vsync, also in Optimized
@@ -839,7 +919,8 @@ impl OrbitVr {
         self.buttons = MenuButtons::default();
     }
 
-    pub fn update(&mut self, cx: Cx<'_, '_>) -> Turn {
+    pub fn update(&mut self, mut cx: Cx<'_, '_>) -> Turn {
+        self.closing_turn(&mut cx);
         let camera_opened=cx.snap.camera_open_said==Some(true) && self.camera_was!=Some(true);
         let held=cx.world_status.small_taken;
         let social = |vr: &Self| vr.last_shown && vr.panels.facts.sheet == Some(super::panels::Sheet::Social);
@@ -992,7 +1073,7 @@ impl OrbitVr {
             self.standalone_ask = None;
             // Free at once, whatever is held.
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
-                self.close(&mut cx);
+                self.close(&mut cx, false);
             }
             self.camera_search = CameraSearch::default();
             self.camera_pause(&mut cx);
@@ -1356,11 +1437,19 @@ impl OrbitVr {
         }
         // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
-        if self.standalone_ask.is_some() || self.standalone.is_open() {
+        let page_stands = self.web_stands(camera_plane.is_some());
+        self.standalone_carrier = None;
+        if self.standalone_ask.is_some() || self.standalone.is_open() || page_stands {
             let mut eyes = [Pose::default(); MAX_DEVICES];
             cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut eyes);
             if eyes[0].pose_is_valid {
                 let head = eyes[0].device_to_absolute;
+                if page_stands && !self.web_stand {
+                    self.web_stand = self.standalone.ask(super::standalone::Ask::Open, &head);
+                    // Not the menu: no page of its own to open first.
+                    self.standalone.homed = true;
+                    super::super::vr_log::line("codes in view: a page opens on its own stand"); // i18n: not shown (a log's line)
+                }
                 if let Some(ask) = self.standalone_ask.take() {
                     let prior = self.standalone.is_open();
                     let opened = self.standalone.ask(ask, &head);
@@ -1372,8 +1461,11 @@ impl OrbitVr {
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
                 // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
-                let pose = |role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| eyes[d as usize].device_to_absolute);
-                self.standalone.carry([pose(ControllerRole::LeftHand), pose(ControllerRole::RightHand)], &head);
+                let on = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| (d, eyes[d as usize].device_to_absolute)));
+                if self.standalone.carry(on.map(|c| c.map(|(_, pose)| pose)), &head) {
+                    // Told on that controller: SteamVR moves it with the hand at the headset's own rate, where a place in the room is seen a third as often (batch 1237).
+                    self.standalone_carrier = self.standalone.held().and_then(|hand| on[hand]);
+                }
                 if self.standalone.follow(&head) {
                     super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
                 }
@@ -1382,13 +1474,14 @@ impl OrbitVr {
         let standalone = self.standalone.is_open();
         // The ring comes with VRChat's wheel, at the hold VRChat itself times, with no wait for the eye's picture (batch 1228: on a headset
         // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
-        let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+        // A code's page by itself shows as it does over the camera, with nothing else of the camera's or of a menu's.
+        let menu = if self.web_stand { Some(Around::Camera) } else { menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none()) };
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         self.play_space_card(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
         let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();
-        let camera_on = menu == Some(Around::Camera) || camera_too;
+        let camera_on = (menu == Some(Around::Camera) && !self.web_stand) || camera_too;
         if camera_plane.is_some() && !camera_on {
             self.camera_verdicts.hidden(format!("{open:?} is up")); // i18n: not shown (diagnostics)
         }
@@ -1413,7 +1506,7 @@ impl OrbitVr {
         }
         if menu.is_none() && self.panels.is_empty() {
             if self.last_shown {
-                self.close(&mut cx);
+                self.close(&mut cx, true);
             }
             self.stuck.beat(false);
             self.maybe_evict_idle(&mut cx, now);
@@ -1435,7 +1528,7 @@ impl OrbitVr {
         let devices = [device(ControllerRole::LeftHand), device(ControllerRole::RightHand)];
         let Some(head) = head else {
             // Lost the headset's pose: nothing to place by, nothing shown.
-            self.close(&mut cx);
+            self.close(&mut cx, false);
             self.stuck.beat(false);
             return Turn::default();
         };
@@ -1466,6 +1559,7 @@ impl OrbitVr {
         // The Quick Menu's side tiles (wing or strip) are laid here whether or not a page is up: OWNER DECISION, they stay with a page open (Enzo, repeatedly, latest
         // 2026-11-13; AGENTS.md, "Owner decisions"). Do not filter them out for a sheet here or in `Panels::set_open`.
         let mut places: Vec<Placed> = match (menu, open) {
+            _ if self.web_stand => page_places().to_vec(),
             // As around the right hand's Quick Menu: the wing on its right.
             _ if standalone => quick_menu_places(1),
             (Some(Around::QuickMenu), Open::QuickMenu(_)) if settings.layout == orbiters_core::settings::OrbitLayout::Strip => strip_places(),
@@ -1615,18 +1709,13 @@ impl OrbitVr {
         self.panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_open(menu, places, cx.snap);
-        // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
-        if standalone {
-            if !self.standalone.homed {
-                self.panels.open_all_tools(cx.snap);
-                self.standalone.homed = true;
-            } else if !self.panels.sheet_open() {
-                self.standalone.close();
-                super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
-            }
+        // The standalone menu opens on All tools, and its page closed closes it, after the presses below.
+        if standalone && !self.standalone.homed {
+            self.panels.open_all_tools(cx.snap);
+            self.standalone.homed = true;
         }
         if self.panels.is_empty() {
-            self.close(&mut cx);
+            self.close(&mut cx, true);
             self.stuck.beat(false);
             // A capture held in a hand with every menu down is a moment of its own.
             let held = if cx.world_status.small_taken { "no-menu small-taken" } else { "no-menu" };
@@ -1689,6 +1778,8 @@ impl OrbitVr {
         // sheet and add one (REL-2).
         let turn_zones: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
 
+        let aligning = self.aligning.is_some();
+        let from_wheel = self.takeover_plane.is_some();
         // How the parts on the hand follow it (Enzo: "both options"). The pose asked for lies ahead of now by what placing an overlay in the room takes to show, so that with no smoothing nothing
         // trails, and every move of the slider is then that much softer, with no jitter: what is told to SteamVR is where it lies, and it goes there at the next frame.
         // Nothing of the standalone menu rides a hand: it lies where it was placed.
@@ -1704,8 +1795,18 @@ impl OrbitVr {
         // once it lies.
         let camera_springy = springy && self.tools_drag.grabbed().is_none() && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
         let seconds = now.duration_since(self.born).as_secs_f32();
+        // With a page of ours over VRChat's menu the whole menu is ours, and goes with the hand as evenly as SteamVR can move it. The tiles alone lie beside VRChat's own
+        // menu, which goes in VRChat's frames: they are seen in the same steps as it. Beside a page they go the way it goes, on the controller or in the room.
+        let page_rides = settings.vr_pages_on_controller && sheet_up && !from_wheel && !aligning && matches!(open, Open::QuickMenu(_));
+        let photons = self.photons(cx.steamvr);
+        let leads = self.menu_way.turn(page_rides, cx.frame, cx.game_frame, photons, cx.prediction, now);
         let mut ahead = [Pose::default(); MAX_DEVICES];
-        cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
+        cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
+        if let Some(by) = hand_now.and_then(|(_, device)| led_otherwise(cx.steamvr, &leads, device)) {
+            self.smooth.iter_mut().for_each(|(_, s)| s.carry(&by));
+            self.jelly.values_mut().for_each(|j| j.carry(&by));
+        }
+        let hand_carries = leads.hand.zip(hand_now).and_then(|(lead, (_, device))| device_ahead(cx.steamvr, lead, device));
         // The hand holding the menu, where it is shown from.
         let hand_shown = hand_now.map(|(hand, device)| {
             let pose = ahead[device as usize].device_to_absolute;
@@ -1725,8 +1826,6 @@ impl OrbitVr {
         let aside = self.tools_drag.aside(drag_on);
         let over_panel = tools_on.hand().is_none() && !aside;
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
-        let aligning = self.aligning.is_some();
-        let from_wheel = self.takeover_plane.is_some();
         let mut placing: Vec<Placing> = self
             .panels
             .all()
@@ -1755,6 +1854,36 @@ impl OrbitVr {
                 Placing::At(space::compose(&smooth, &on_hand))
             })
             .collect();
+        // What rides the hand rides it on as it closes with an effect.
+        if crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+            if let (Some((_, device)), Some((_, smooth)), Some((frame, unit))) = (hand_now, self.smooth.as_ref(), on_this_hand) {
+                let ms = if menu == Some(Around::Wheel) { settings.vr_smoothing_wheel_ms } else { settings.vr_smoothing_quick_menu_ms };
+                self.riding.turn(device, *smooth, ms.max(0.0) / 1000.0, now);
+                for ((p, place), (lies, back)) in self.panels.all().zip(&placing).zip(&lies) {
+                    let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
+                    let Placing::At(at) = place else { continue };
+                    if aligning || (sheet && from_wheel) || Zone::CAMERA.contains(&p.zone) {
+                        continue;
+                    }
+                    let on_hand = Plane { frame, unit }.quad(lies, *back, near(p.zone, sheet_up)).transform;
+                    let c = p.placed.rect.center();
+                    let spring = self.jelly.get(&p.zone).filter(|_| springy && !sheet).map(|j| (*j, (c.x.hypot(c.y) * unit / 0.25).min(1.0)));
+                    self.riding.part(p.zone, on_hand, spring, *at, now);
+                }
+            } else if let (Some((device, frame)), true) = (self.standalone.held().and_then(|hand| devices[hand]).zip(self.standalone.frame()), standalone && !aligning) {
+                // The standalone menu, held: its parts lie on its frame, which goes with the hand.
+                self.riding.turn_held(device, self.standalone, &frame, now);
+                let back_to = space::inverse(&frame);
+                for ((p, place), (quad, _)) in self.panels.all().zip(&placing).zip(&quads) {
+                    if matches!(place, Placing::Room) && !Zone::CAMERA.contains(&p.zone) {
+                        self.riding.part(p.zone, space::compose(&back_to, &quad.transform), None, quad.transform, now);
+                    }
+                }
+            } else {
+                // Those that are up lie in the room now; those that are not may be closing in this very turn.
+                self.riding.off(self.panels.all().map(|p| p.zone));
+            }
+        }
         // A hand's own button disappears on arrival. It still finishes its clock
         // even when there was no destination panel to call camera_placing for it.
         self.camera_flights.retain(|_, flight| seconds - flight.start < FLIGHT_S);
@@ -1785,8 +1914,12 @@ impl OrbitVr {
         let on_hand_plane = hand_plane.is_some();
         // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
+        let menu_on = self.standalone_carrier.filter(|_| standalone);
+        let (leaving, going_on) = (&self.leaving, self.going_on);
         self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
+            None if leaving.contains(&zone) => going_on,
+            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries),
             None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
         });
         if camera_now.is_none() { self.camera_flights.clear(); }
@@ -1909,7 +2042,7 @@ impl OrbitVr {
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
         let on = hits.map(|h| h.is_some());
         let near_camera: [bool; 2] = std::array::from_fn(|h| {
-            hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) || cluster_was[h].is_some() || waiting_for_squeeze[h]
+            (hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) && !self.web_stand) || cluster_was[h].is_some() || waiting_for_squeeze[h]
         });
         // Read once, and only if the camera's routing runs this turn (as before: SteamVR's live setting only on a trigger's edge).
         let overrides_read = std::cell::OnceCell::new();
@@ -2175,6 +2308,14 @@ impl OrbitVr {
         };
         if self.hole_logged.due(Duration::from_secs(1)) && cx.world_status.small {
             super::super::vr_log::line(&format!("panel: {} small place {:?} world panel status small {} docked {} shown {} stage {:?}", self.panels.hole_report(), turn.small_place.map(|(at, r)| ([at.m[0][3], at.m[1][3], at.m[2][3]], r)), cx.world_status.small, cx.world_status.small_docked, cx.world_status.shown, cx.world_status.stage)); // i18n: not shown (a log's line)
+        }
+        // The standalone menu's page closed closes it (its close, Back from All tools), in the turn it is pressed.
+        // A code's page on its own stand goes with that stand ([`Self::web_stands`]).
+        if standalone && !self.web_stand && !self.panels.sheet_open() {
+            self.standalone.close();
+            super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
+            let after = menu_to_show(open, false, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+            leaves_with_its_page(&mut self.panels, after, cx.snap);
         }
         // Pictures, then each overlay where it goes.
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);
@@ -2590,6 +2731,14 @@ impl OrbitVr {
             };
             Some((panel.zone, wanted))
         });
+        let parts: Vec<_> = parts.collect();
+        // "None" asks for none of it.
+        if self.closing.playing() || crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+            let showing: Vec<Zone> = parts.iter().filter(|(_, w)| matches!(w, Wanted::Shown { .. })).map(|(z, _)| *z).collect();
+            self.leave_with_effect(cx, &showing);
+        }
+        let going = self.leaving_as_they_are();
+        let parts = parts.into_iter().filter(|(z, _)| !going.iter().any(|(g, _)| g == z)).chain(going.iter().copied());
         for zone in tell_parts(cx.overlay, &mut self.sent, &self.handles, parts) {
             if matches!(zone, Zone::CameraPeople | Zone::CameraWorld | Zone::CameraQr) {
                 super::super::vr_log::line(&format!("camera first shown: ns={}, zone={:?}, provisional={}", orbiters_core::clock::now_ns(), zone, self.camera_looks < CAMERA_LOOKS_TO_SHOW || self.camera_follow.awaiting_confirmation() || !self.camera_follow.settled() || !self.camera_scale_measured())); // i18n: not shown (diagnostics)
@@ -2611,6 +2760,132 @@ impl OrbitVr {
         cx.actions.set_block([false; 2]);
     }
 
+    /// The menu's parts that show and are not `up` any more go with the effect chosen, if one is and they are a menu closed. Also gets ready
+    /// for that while a menu is up, and lets the effect go where its menu is back.
+    fn leave_with_effect(&mut self, cx: &mut Cx<'_, '_>, up: &[Zone]) {
+        if self.closing.playing() && (self.left.iter().any(|z| up.contains(z)) || a_menu_comes(&self.sent, up)) {
+            self.closing.end(cx.overlay, cx.presenter);
+            // Those not up again are hidden with the rest of this turn.
+            self.leaving.clear();
+            self.left.clear();
+        }
+        let Some(look) = crate::overlay::closing::Look::of(&cx.snap.settings) else { return };
+        let mut gone: Vec<Zone> = leaving(&self.sent, up).into_iter().filter(|z| !self.leaving.contains(z)).collect();
+        // Each with where SteamVR shows it.
+        let part = |z: &Zone| {
+            let told = self.sent.0.get(z)?;
+            let on = self.riding.device().filter(|_| self.riding.rides(*z));
+            Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on })
+        };
+        gone.retain(|z| part(z).is_some());
+        let parts: Vec<_> = gone.iter().filter_map(part).collect();
+        if gone.is_empty() {
+            if up.iter().any(|z| !Zone::CAMERA.contains(z)) {
+                self.closing.prepare(cx.overlay, cx.presenter);
+            }
+            return;
+        }
+        // What another closing left up goes now.
+        for zone in std::mem::take(&mut self.leaving) {
+            self.hide_part(cx.overlay, zone);
+        }
+        let unit = self.plane.map_or(super::standalone::UNIT_M, |p| p.unit);
+        if self.closing.begin(cx.overlay, cx.presenter, &parts, unit, look, Instant::now()) {
+            self.left.clone_from(&gone);
+            self.going = self.riding.of(&gone);
+            // From the way the menu goes; from here on its own.
+            self.effect_way = self.menu_way;
+            self.leaving = gone;
+            // It moves in this turn too, as it would have open.
+            self.ride_on(cx);
+        } else {
+            self.left.clear();
+        }
+    }
+
+    /// The closed parts whose overlays stay up until their picture is in their place, as SteamVR shows them, and still on their hand.
+    fn leaving_as_they_are(&self) -> Vec<(Zone, Wanted)> {
+        self.leaving
+            .iter()
+            .filter_map(|z| {
+                let told = self.sent.0.get(z)?;
+                Some((*z, Wanted::Shown { width: told.width.0?, transform: self.going.at(*z).or(told.transform.0)?, alpha: told.alpha.0? }))
+            })
+            .collect()
+    }
+
+    /// What closed goes on with the hand it was on, by the way the open menu goes there: its pictures, and its own overlays until those are there.
+    fn ride_on(&mut self, cx: &mut Cx<'_, '_>) {
+        let Some(device) = self.going.device() else { return };
+        let now = Instant::now();
+        let mut ahead = [Pose::default(); MAX_DEVICES];
+        // No menu of VRChat's is beside it any more: on the controller whichever part it was, unless the room is as even.
+        let photons = self.photons(cx.steamvr);
+        let leads = self.effect_way.turn(true, cx.frame, cx.game_frame, photons, cx.prediction, now);
+        let hand = if let Some(menu) = self.going.held() {
+            // As it is carried while open ([`Standalone::carry`]).
+            self.going_on = device_ahead(cx.steamvr, cx.prediction, device);
+            cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut ahead);
+            let pose = |d: u32| ahead.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+            let hands = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).and_then(pose));
+            pose(0).filter(|head| menu.carry(hands, head)).and_then(|_| menu.frame())
+        } else {
+            if let Some(by) = led_otherwise(cx.steamvr, &leads, device) {
+                self.going.carry(&by);
+            }
+            self.going_on = leads.hand.and_then(|lead| device_ahead(cx.steamvr, lead, device));
+            cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
+            ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
+        };
+        self.going.step(hand.as_ref(), now.duration_since(self.born).as_secs_f32(), now);
+        for (zone, wanted) in self.leaving_as_they_are() {
+            if let Some(told) = self.sent.0.get_mut(&zone) {
+                told.carrier = self.going_on;
+            }
+            if let Some(handle) = self.handles.get(&zone) {
+                tell_part(cx.overlay, &mut self.sent, zone, *handle, wanted);
+            }
+        }
+        let (left, going) = (&self.left, &self.going);
+        self.closing.follow(cx.overlay, now, self.going_on, |n| going.at(*left.get(n)?));
+    }
+
+    fn hide_part(&mut self, overlay: &vr::Overlay, zone: Zone) {
+        if let Some(handle) = self.handles.get(&zone) {
+            tell_part(overlay, &mut self.sent, zone, *handle, Wanted::Hidden);
+        }
+    }
+
+    /// The closing effect's turn: its next picture, and the closed parts' overlays down once its first is there.
+    fn closing_turn(&mut self, cx: &mut Cx<'_, '_>) {
+        let open = self.buttons.open();
+        // Also where our parts are hidden on the menu that opens, and nothing of ours says so (seen in VR: the wheel with its ring hidden).
+        if vrchat_menu_opens(std::mem::replace(&mut self.effect_open, open), open) && self.closing.playing() {
+            self.closing.end(cx.overlay, cx.presenter);
+            for zone in std::mem::take(&mut self.leaving) {
+                self.hide_part(cx.overlay, zone);
+            }
+        }
+        if self.closing.playing() {
+            self.ride_on(cx);
+        }
+        if self.closing.step(cx.overlay, cx.presenter, Instant::now()) == crate::overlay::closing::Now::HideParts {
+            for zone in std::mem::take(&mut self.leaving) {
+                self.hide_part(cx.overlay, zone);
+            }
+        }
+        if !self.closing.playing() {
+            self.left.clear();
+            self.going.clear();
+            self.going_on = None;
+        }
+    }
+
+    /// From the headset's vsync to its light.
+    fn photons(&mut self, steamvr: &vr::Client) -> f32 {
+        *self.photons.get_or_insert_with(|| steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0))
+    }
+
     /// Everything down and the trigger free, at once.
     /// "Grab to drag" ends: the tools stay where they are, for the avatar worn.
     fn let_go_of_the_tools(&mut self) {
@@ -2620,7 +2895,16 @@ impl OrbitVr {
         }
     }
 
-    fn close(&mut self, cx: &mut Cx<'_, '_>) {
+    /// `with_effect`: closed by the person, not gone with the headset, the dashboard or a loading world: its picture may burn, all the rest is
+    /// as at once as without.
+    fn close(&mut self, cx: &mut Cx<'_, '_>, with_effect: bool) {
+        if with_effect {
+            self.leave_with_effect(cx, &[]);
+        } else {
+            self.closing.end(cx.overlay, cx.presenter);
+            self.leaving.clear();
+            self.left.clear();
+        }
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, false);
         self.sheet.leave();
@@ -2637,7 +2921,8 @@ impl OrbitVr {
         self.grip_was = [false; 2];
         self.panels.set_open(None, Vec::new(), cx.snap);
         self.panels.menu_turn(cx.snap);
-        tell_parts(cx.overlay, &mut self.sent, &self.handles, std::iter::empty());
+        let going = self.leaving_as_they_are();
+        tell_parts(cx.overlay, &mut self.sent, &self.handles, going.into_iter());
         self.give_back_camera_parts(cx, &[]);
         self.camera_jelly.clear();
         for hand in 0..2 {

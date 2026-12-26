@@ -101,10 +101,14 @@ pub trait Backend: Send + Sync {
     /// "Record 1st person video": starts one if none records (batch 1214); its stop is [`Backend::stop_video`].
     fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
+    /// The QR code button pressed again while its scan reads pictures too: VRChat's camera takes one.
+    fn camera_picture_take(&self) {}
     /// The camera's Links button (`active`: read what the camera sees once; not: put the links shown away).
     fn camera_links(&self, _active: bool) {}
     /// One of the links the camera read, picked: opened as a QR code's link.
     fn camera_link_open(&self, _url: String) {}
+    /// "Keep the picture" a QR code was read in.
+    fn camera_picture_keep(&self, _id: u64) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
     /// as the demo avatar's switch makes it ([`controller::Controller::wear_avatar`]).
@@ -178,8 +182,10 @@ pub trait Backend: Send + Sync {
     fn reconstruct(&self, dir: PathBuf);
     /// Makes a session's 3D now, or once the person leaves VR (only the panels ask it: the stand-ins of tests need not answer).
     fn reconstruct_when(&self, _dir: PathBuf, _when: crate::state::MakeWhen) {}
+    /// Makes a session's 3D on another of the person's computers (its id), or here.
+    fn reconstruct_on(&self, _dir: PathBuf, _device: Option<String>) {}
     fn stop_reconstruction(&self);
-    /// Takes a waiting session off the reconstruction list.
+    /// Takes a session off the reconstruction list, or off the other computer that makes it.
     fn unqueue_reconstruction(&self, dir: PathBuf);
     /// Sends a session's splats to the Unity editor running Mixer.
     fn send_to_mixer(&self, dir: PathBuf, title: String);
@@ -235,6 +241,7 @@ pub trait Backend: Send + Sync {
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     fn automations(&self, _command: controller::automations::Command) {}
+    fn osc_routes(&self, _command: controller::osc_routes::Command) {}
     /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
     fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
@@ -351,8 +358,10 @@ impl Backend for Remote {
         self.0.shown.epoch()
     }
     fn camera_qr(&self, active: bool) { self.0.send(&ToService::CameraQr { active }); }
+    fn camera_picture_take(&self) { self.0.send(&ToService::CameraPictureTake); }
     fn camera_links(&self, active: bool) { self.0.send(&ToService::CameraLinks { active }); }
     fn camera_link_open(&self, url: String) { self.0.send(&ToService::CameraLinkOpen { url }); }
+    fn camera_picture_keep(&self, id: u64) { self.0.send(&ToService::CameraPictureKeep { id }); }
     fn window_rest(&self, offer: Option<crate::state::RestOffer>) { self.0.send(&ToService::WindowRest { offer }); }
     fn window_rest_shown(&self, id: Option<u64>) { self.0.send(&ToService::WindowRestShown { id }); }
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
@@ -492,6 +501,10 @@ impl Backend for Remote {
 
     fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
         self.0.send(&ToService::ReconstructWhen { dir, when });
+    }
+
+    fn reconstruct_on(&self, dir: PathBuf, device: Option<String>) {
+        self.0.send(&ToService::ReconstructOn { dir, device });
     }
 
     fn stop_reconstruction(&self) {
@@ -652,6 +665,9 @@ impl Backend for Remote {
     fn automations(&self, command: controller::automations::Command) {
         self.0.send(&ToService::Automations { command });
     }
+    fn osc_routes(&self, command: controller::osc_routes::Command) {
+        self.0.send(&ToService::OscRoutes { command });
+    }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.0.send(&ToService::SocialNotice { command });
     }
@@ -780,7 +796,9 @@ impl Backend for Local {
         }
     }
     fn camera_qr(&self, active: bool) { self.ctl.camera_qr(active); }
+    fn camera_picture_take(&self) { self.ctl.camera_picture_take(); }
     fn camera_links(&self, active: bool) { self.ctl.camera_links(active); }
+    fn camera_picture_keep(&self, id: u64) { self.ctl.camera_picture_keep(id); }
     fn camera_link_open(&self, url: String) {
         self.ctl.camera_link_open(&url);
     }
@@ -886,6 +904,10 @@ impl Backend for Local {
 
     fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
         self.report(self.ctl.reconstruct_when(dir, when));
+    }
+
+    fn reconstruct_on(&self, dir: PathBuf, device: Option<String>) {
+        self.report(self.ctl.reconstruct_on(dir, device));
     }
 
     fn stop_reconstruction(&self) {
@@ -1061,6 +1083,9 @@ impl Backend for Local {
     }
     fn automations(&self, command: controller::automations::Command) {
         self.ctl.automations_command(command);
+    }
+    fn osc_routes(&self, command: controller::osc_routes::Command) {
+        self.ctl.osc_routes_command(command);
     }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.ctl.social_notice_command(command);

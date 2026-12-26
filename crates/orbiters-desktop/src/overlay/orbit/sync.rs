@@ -63,22 +63,16 @@ impl Panels {
                 } else if self.web.as_ref().is_some_and(|web| web.asked == *url && !web.failed()) {
                     // The same code read again while its page is open: that page stays as it is.
                     crate::overlay::vr_log::line(&format!("camera page: {} read again, its page kept", panels::web_host(url))); // i18n: not shown (a log's line)
+                    self.web_from_view = false;
                 } else {
-                    self.close_web();
-                    let remembered = self.web_remembered.iter().find(|(link, _, at)| link == url && at.elapsed() < camera_web::REMEMBERED_FOR).map(|(_, picture, _)| picture.clone());
-                    let spare = self.web_spare.take();
-                    // Used, not failed: the next scan may start another at once.
-                    if spare.is_some() {
-                        self.web_spare_at = None;
-                    }
-                    self.web = Some(camera_web::CameraWeb::open_with(url, spare, remembered));
+                    self.open_web(url);
                 }
                 self.backend.camera_qr(false);
                 self.camera_dirty();
             }
         }
-        // VRChat's camera closed: its page goes with it.
-        if self.web.is_some() && snap.camera_open_said == Some(false) {
+        // VRChat's camera closed: its page goes with it (one opened from the view has nothing to do with the camera).
+        if self.web.is_some() && !self.web_from_view && snap.camera_open_said == Some(false) {
             self.close_web();
             self.camera_dirty();
         }
@@ -196,6 +190,7 @@ impl Panels {
                 }
             }
         }
+        self.turn_closing_page(snap);
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
         let mut recents_came = false;
@@ -602,7 +597,8 @@ impl Panels {
 
     pub(super) fn facts_of(&mut self, snap: &Snapshot) -> Facts {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let progress = |dir: &PathBuf| snap.reconstruction.as_ref().filter(|j| j.session_dir == *dir).map(|j| j.progress.clamp(0.0, 1.0));
+        let progress = |dir: &PathBuf| snap.reconstruction.as_ref().filter(|j| j.session_dir == *dir).map(|j| j.progress.clamp(0.0, 1.0)).or_else(|| snap.away(dir).map(|a| a.fraction));
+        let elsewhere = snap.made_away();
         let recording = matches!(snap.capture.state, CaptureState::Recording | CaptureState::Paused) && !snap.capture.photo_3d;
         let menu = &self.stage.host.menu;
         let visited = if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
@@ -670,8 +666,9 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
-            recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty()) {
-                let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter());
+            closing: panels::ClosingFacts { still: self.facts.sheet == Some(Sheet::Closing) && snap.settings.reduce_motion, ..Default::default() },
+            recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty() || !elsewhere.is_empty()) {
+                let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter()).chain(&elsewhere);
                 let tiles = named.filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && !r.has_view && r.key == *dir)?.at);
                 let mut tiles: Vec<usize> = tiles.collect();
                 tiles.sort_unstable();
@@ -687,6 +684,18 @@ impl Panels {
             } else {
                 Vec::new()
             },
+            recent_away: if self.facts.sheet == Some(Sheet::Pictures) {
+                elsewhere.iter().filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && r.key == *dir)?.at).collect()
+            } else {
+                Vec::new()
+            },
+            make_away: if self.facts.sheet == Some(Sheet::Pictures) {
+                let nowhere = std::path::Path::new("");
+                let making = elsewhere.first().and_then(|dir| snap.away(dir)).map(|a| a.device).filter(|id| !id.is_empty());
+                making.or_else(|| snap.helpers(nowhere).into_iter().next().map(|(id, _)| id)).map(|id| (crate::made_on::key(&id), snap.computer_name(&id)))
+            } else {
+                None
+            },
             clip: self.clip.as_ref().map(|c| c.info.clone()),
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),
@@ -700,7 +709,7 @@ impl Panels {
                     crate::appearance::orbit(&snap.settings)
                 };
                 if self.hue_held.is_some() {
-                    (orbit.accent, orbit.retro_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color);
+                    (orbit.accent, orbit.retro_color, orbit.closing_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color, self.facts.orbit.closing_color);
                 }
                 orbit
             },
@@ -726,6 +735,7 @@ impl Panels {
                 let minute = now / 60;
                 let shown_len = self.recents.shown.len();
                 let hit = snap.reconstruction.is_none()
+                    && elsewhere.is_empty()
                     && self.recent_words_cache.as_ref().is_some_and(|c| {
                         c.0 == first && c.1 == last && c.2 == count && c.3 == minute && c.4 == shown_len && c.5 == lang
                     });
@@ -740,7 +750,7 @@ impl Panels {
                             .filter_map(|n| self.recents.tile(n).map(|r| (n, recent_state(r, snap, now), progress(&r.key))))
                             .collect(),
                     );
-                    if snap.reconstruction.is_none() {
+                    if snap.reconstruction.is_none() && elsewhere.is_empty() {
                         self.recent_words_cache = Some((first, last, count, minute, shown_len, lang, built.clone()));
                     } else {
                         self.recent_words_cache = None;
@@ -761,7 +771,7 @@ impl Panels {
             hero_captures: Vec::new(),
             hero_capture_names: Vec::new(),
             hero_picture: None,
-            reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)),
+            reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)).or_else(|| elsewhere.first().and_then(|dir| snap.away(dir)).map(|a| a.fraction)),
             waiting: snap.reconstruct_queue.len(),
             desktop: snap.n4n0.desktop_mode || !snap.steamvr.running,
             // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value

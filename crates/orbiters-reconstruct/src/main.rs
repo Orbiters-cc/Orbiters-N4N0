@@ -8,6 +8,9 @@
 //!     [--nested-forward | --flat-forward] [--gpu-profile] [--seed N] [--resume] [--pause-at step,…] [--pause-in loading|seeding|finish|saving]
 //! ```
 //!
+//! `--improve` (more steps for a finished result, while nobody uses the computer): the result is replaced only when the new
+//! one measures better on the keyframes neither trained on; `--times F` is the factor of the steps.
+//!
 //! Prints one [`Event`] per line on stdout for the app and writes the session's `reconstruction/` folder: the splats
 //! (PLY), the report, a preview and a render of every held-out keyframe. The folder is replaced only once everything
 //! is written, and never left half deleted ([`replace`]).
@@ -22,7 +25,7 @@ use orbiters_contracts::qoi;
 use orbiters_core::reconstruction::{self as rec, Event, Report, Stage};
 use orbiters_i18n::tr;
 use orbiters_reconstruct::checkpoint::{self, Extras, Interrupted, Lab, LabStage, Pause};
-use orbiters_reconstruct::{gpu, init, ply, prepare, sky, timing, train};
+use orbiters_reconstruct::{gpu, init, metrics, ply, prepare, sky, timing, train};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,7 +64,14 @@ struct Args {
     no_first: bool,
     /// The recorded depth is checked against the photos.
     photos: bool,
+    /// So many times the session's own number of steps.
+    times: Option<f32>,
+    /// `--improve`: more steps for a finished result, which it replaces only when it measures better.
+    improve: bool,
 }
+
+/// How many times the usual steps a run with `--improve` takes.
+const IMPROVE_TIMES: f32 = 2.0;
 
 fn args() -> anyhow::Result<Args> {
     let mut it = std::env::args().skip(1);
@@ -73,6 +83,7 @@ fn args() -> anyhow::Result<Args> {
     let mut portrait_boxes = None;
     let mut wearer = orbiters_reconstruct::prepare::WearerOut::Auto;
     let mut photos = true;
+    let (mut times, mut improve) = (None, false);
     let mut resume = false;
     let mut lab = Lab::default();
     let mut first_at = None;
@@ -163,9 +174,17 @@ fn args() -> anyhow::Result<Args> {
             // back after each step, which waits for it: the run is slower, the shares are what to read.
             "--gpu-profile" => device.profile = true,
             "--nested-forward" => settings.nested_forward = true,
+            // Lab: the Gaussians' order in memory (train::Settings::memory_order): 0, `once`, or the steps between two.
+            "--memory-order" => {
+                let v = it.next().context("--memory-order needs a value")?;
+                settings.memory_order = if v == "once" { train::ORDER_ONCE } else { v.parse().context("--memory-order takes 0, once or a number of steps")? };
+            }
             "--flat-forward" => settings.nested_forward = false,
             // Lab: the recorded depth as it came, not checked against the photos (orbiters_reconstruct::photodepth).
             "--no-photo-depth" => photos = false,
+            // More steps than the session's own number, as a factor.
+            "--times" => times = Some(it.next().context("--times needs a value")?.parse().context("--times takes a number")?),
+            "--improve" => (improve, no_first) = (true, true),
             "--resume" => resume = true,
             "--first-at" => first_at = Some(it.next().context("--first-at needs steps")?.split(',').map(str::parse).collect::<Result<_, _>>().context("--first-at takes numbers")?),
             "--no-first" => no_first = true,
@@ -177,7 +196,13 @@ fn args() -> anyhow::Result<Args> {
             _ => session = Some(PathBuf::from(a)),
         }
     }
-    Ok(Args { photos, resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
+    if improve {
+        // The noise on the means runs as long as relocation does: over twice the steps it scattered what the views hold only
+        // weakly (VRChat Home, the whole dark floor gone soft: SSIM 0.967 to 0.959; without it 0.968 and +0.3 dB).
+        settings.noise = 0.0;
+    }
+    let times = times.or(improve.then_some(IMPROVE_TIMES));
+    Ok(Args { photos, times, improve, resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
 }
 
 fn rgb8(img: &[[f32; 4]]) -> Vec<u8> {
@@ -187,6 +212,7 @@ fn rgb8(img: &[[f32; 4]]) -> Vec<u8> {
 /// How a run ended without failing.
 enum Ended {
     Done(Report),
+    Kept(rec::Improved),
     Paused,
 }
 
@@ -203,7 +229,11 @@ fn leave_early(session: &Path) -> ! {
 fn settings_key(args: &Args) -> String {
     // (The seed is in it, with every other setting.)
     let wearer_leaves = args.wearer.goes(&args.session);
-    format!("{:?} width {} budget {:?} boxes {:?} wearer leaves {wearer_leaves}", args.settings, args.width, args.budget, args.portrait_boxes)
+    let mut times = args.times.map_or(String::new(), |t| format!(" steps times {t}"));
+    if args.improve {
+        times += checkpoint::IMPROVES;
+    }
+    format!("{:?} width {} budget {:?} boxes {:?} wearer leaves {wearer_leaves}{times}", args.settings, args.width, args.budget, args.portrait_boxes)
 }
 
 /// Pauses: the device goes first, which frees the graphics memory, then what the run keeps is written. At the disk's
@@ -239,6 +269,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     let run_start = std::time::Instant::now();
     let dir = &args.session;
     // Above normal while VRChat is closed, out of its way while it runs (orbiters_reconstruct::priority).
+    if args.improve {
+        orbiters_reconstruct::priority::unhurried();
+    }
     orbiters_reconstruct::priority::govern();
     // A swap an earlier run stopped in the middle of: its previous result is back in place first.
     recover(dir);
@@ -303,6 +336,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     let mut gpu = device.join().map_err(|_| anyhow::anyhow!("{}", tr("the GPU device's thread panicked")))??;
     let dev = gpu.device.clone();
     let mut settings = args.settings.clone();
+    if let Some(times) = args.times {
+        settings.iterations = (train::base_iterations(data, &settings) as f32 * times.max(0.1)).round() as u32;
+    }
     settings.wearer = prepared.wearer.as_ref().map(|(volume, _)| std::sync::Arc::new(volume.clone())).filter(|v| !v.is_empty());
     // A picture of the world has no faces to spend steps on (orbiters_core::picture), resumed or not.
     if !orbiters_core::picture::Picture::trains_faces(dir) {
@@ -536,17 +572,20 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         std::fs::remove_dir_all(&partial).with_context(|| tr!("clearing {path}", path = partial.display()))?;
     }
     std::fs::create_dir_all(partial.join(rec::HELD_OUT_DIR))?;
+    let partial = &partial;
     // PLY does not read the sky map or the held-out renders. Join before publishing or leaving a checkpoint.
     let scored = std::thread::scope(|scope| -> anyhow::Result<_> {
         let writing = scope.spawn(|| timing::section("5 ply", None, || ply::write(&partial.join(rec::PLY_FILE), &outcome.gaussians)));
         let sky_start = std::time::Instant::now();
+        let mut writing_sky = None;
         if let Some((width, rgb, known)) = trained_sky.clone() {
             // What neither seeding nor training saw takes the sky's colour at its elevation, carried smoothly on from what
             // they saw (sky::SkyMap::fill): the map as viewers draw it, and as the held-out keyframes are scored.
             let mut map = sky::SkyMap { width, rgb };
-            map.fill(&known);
+            orbiters_reconstruct::priority::on_loading_threads(|| map.fill(&known));
             gpu.set_sky(Some((map.width, &map.rgb)))?;
-            map.write(&partial.join(rec::SKY_FILE))?;
+            // Its file is written while the held-out keyframes are drawn over it.
+            writing_sky = Some(scope.spawn(move || timing::section("5 sky file", None, || map.write(&partial.join(rec::SKY_FILE)))));
         }
         timing::add("5 sky fill", sky_start.elapsed());
         // One render of each held-out keyframe: its preview and its score (the device holds the result).
@@ -559,6 +598,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             train::score_held_out(&mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background, write)
         });
         writing.join().map_err(|_| anyhow::anyhow!("PLY writer panicked"))??; // i18n: not shown (worker log)
+        if let Some(writing) = writing_sky {
+            writing.join().map_err(|_| anyhow::anyhow!("the sky map's writer panicked"))??; // i18n: not shown (worker log)
+        }
         Ok(scored)
     })?;
     let psnr_held_out = match scored {
@@ -573,13 +615,39 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     // first seconds turn every way: on 2026-11-06 it showed a bare wall and an eye of what floated in front of it.
     let preview = train::render(&mut gpu, &data.views[0].camera, settings.background)?;
     std::fs::write(partial.join(rec::PREVIEW_FILE), qoi::encode(&rgb8(&preview), data.width, data.height, 3))?;
+    // Against the result there is, by the same measure on the keyframes neither trained on.
+    let improved = if args.improve {
+        match measure_against(dir, &mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background) {
+            Ok(measured) if measured.better() => Some(measured),
+            Ok(measured) => {
+                eprintln!("more training: {:.2} dB, SSIM {:.4}, softer in {:.3} of a view; {:.2} dB, SSIM {:.4} before: the result stays as it was", measured.after, measured.ssim_after, measured.softer, measured.before, measured.ssim_before);
+                let _ = std::fs::remove_dir_all(&partial);
+                orbiters_core::write_atomic(&rec::dir(dir).join(rec::TRIED_FILE), &serde_json::to_vec_pretty(&measured)?)?;
+                checkpoint::discard(dir);
+                return Ok(Ended::Kept(measured));
+            }
+            Err(e) if e.is::<Interrupted>() => {
+                eprintln!("pausing while measuring");
+                let state = paused_after_steps(outcome, &mut extras, None);
+                return leave(dir, &key, state, &extras, gpu, dev, &pause);
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
     let report = Report {
+        improved,
+        // (The computer that asked for it writes these.)
+        computer: None,
+        made_on: None,
         gaussians: outcome.gaussians.len(),
         iterations: outcome.iterations,
         seconds: outcome.seconds,
         psnr_held_out,
         psnr_train: outcome.psnr_train,
         held_out_keyframes: outcome.held_out.iter().map(|&i| data.views[i].keyframe).collect(),
+        preview_keyframe: Some(data.views[0].keyframe),
         width: data.width,
         height: data.height,
         adapter: gpu.adapter.clone(),
@@ -613,6 +681,46 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         eprintln!("gpu_profile {}", serde_json::json!({"steps": steps, "span_ms": span, "sections": sections, "gaussians": report.gaussians, "iterations": report.iterations, "seconds": report.seconds}));
     }
     Ok(Ended::Done(report))
+}
+
+/// The new result's scores and those of the one there is, on the keyframes both held out. The device is left with the latter.
+fn measure_against(dir: &Path, gpu: &mut gpu::Gpu, data: &orbiters_reconstruct::dataset::Dataset, undo: Option<&orbiters_reconstruct::aberration::Undo>, held_out: &[usize], background: [f32; 3]) -> anyhow::Result<rec::Improved> {
+    // (Hidden or deleted splats since it started: they name splats of the result there is.)
+    anyhow::ensure!(rec::may_improve(dir), "the result there is is no longer one to replace"); // i18n: not shown (worker log)
+    let standing = rec::dir(dir);
+    let report = rec::read_report(dir).context("no result to measure against")?; // i18n: not shown (worker log)
+    let both: Vec<usize> = held_out.iter().copied().filter(|&i| report.held_out_keyframes.contains(&data.views[i].keyframe)).collect();
+    anyhow::ensure!(both.len() * 2 >= held_out.len().max(1), "the result there is was scored on other keyframes"); // i18n: not shown (worker log)
+    // (SSIM without the aberration, against the realigned keyframe: the same for both.)
+    let score = |gpu: &mut gpu::Gpu| -> anyhow::Result<Option<(f32, f32, Vec<(f32, Vec<f32>, Vec<f32>)>)>> {
+        let (w, h) = (data.width as usize, data.height as usize);
+        let found = std::sync::Mutex::new(vec![(0.0f32, Vec::new(), Vec::new()); data.views.len()]);
+        let psnr = train::score_held_out(gpu, data, undo, &both, background, |i, img| {
+            let truth = &data.views[i].image;
+            let scene = orbiters_reconstruct::wearer::scene(&data.mask, truth);
+            let (_, _, s) = metrics::metrics(img, truth, &scene, w, h);
+            let photo = metrics::detail(|k| [0, 8, 16].map(|c| ((truth[k] >> c) & 255) as f32 / 255.0), &scene, w, h);
+            let render = metrics::detail(|k| [img[k][0], img[k][1], img[k][2]], &scene, w, h);
+            found.lock().unwrap_or_else(|e| e.into_inner())[i] = (s as f32, photo, render);
+            Ok(())
+        })?;
+        let found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+        let ssim = both.iter().map(|&i| found[i].0).sum::<f32>() / both.len().max(1) as f32;
+        Ok(psnr.map(|p| (p, ssim, found)))
+    };
+    let after = score(gpu)?;
+    gpu.upload(&ply::read(&standing.join(rec::PLY_FILE))?);
+    let sky = standing.join(rec::SKY_FILE);
+    if sky.is_file() {
+        let map = sky::SkyMap::read(&sky)?;
+        gpu.set_sky(Some((map.width, &map.rgb)))?;
+    } else {
+        gpu.set_sky(None)?;
+    }
+    let before = score(gpu)?;
+    let (Some((before, ssim_before, old)), Some((after, ssim_after, new))) = (before, after) else { bail!("no keyframe to measure on") }; // i18n: not shown (worker log)
+    let softer = both.iter().map(|&i| metrics::softer(&new[i].1, &old[i].2, &new[i].2)).fold(0.0, f32::max);
+    Ok(rec::Improved { before, after, ssim_before, ssim_after, softer })
 }
 
 /// Makes the first picture of `snapshot` (what [`run`]'s result does to the final set, less what needs the GPU: what the
@@ -773,6 +881,7 @@ fn replace_files(out: &Path, partial: &Path) -> anyhow::Result<()> {
         Err(e) => return Err(e).with_context(|| tr!("writing {path}", path = marker.display())),
     };
     let mut gone = vec![rec::EDIT_FILE.to_string()];
+    gone.extend([rec::PREVIEW_LIGHTS_FILE, rec::CARD_FILE].into_iter().filter(|f| out.join(f).exists()).map(str::to_string));
     for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if rec::is_trained_preview_file(&name) {
@@ -810,6 +919,10 @@ fn replace_files(out: &Path, partial: &Path) -> anyhow::Result<()> {
         if rec::is_trained_preview_file(&e.file_name().to_string_lossy()) {
             let _ = retry(|| std::fs::remove_file(e.path()));
         }
+    }
+    // (The new picture is as the worker drew it: the app draws it again in the capture's lamps.)
+    for f in [rec::PREVIEW_LIGHTS_FILE, rec::CARD_FILE].into_iter().filter(|f| out.join(f).exists()) {
+        let _ = retry(|| std::fs::remove_file(out.join(f)));
     }
     // The sky map goes with the splats it was trained with: a result without one leaves none behind.
     let sky = out.join(rec::SKY_FILE);
@@ -953,6 +1066,7 @@ fn main() {
     let session = args.session.clone();
     match run(args) {
         Ok(Ended::Done(report)) => emit(&Event::Done { report }),
+        Ok(Ended::Kept(measured)) => emit(&Event::Kept { measured }),
         // It said so as it left.
         Ok(Ended::Paused) => {}
         Err(e) => {
@@ -1125,6 +1239,8 @@ mod tests {
             result(&dir, rec::DIR, "old", "r0");
             std::fs::write(rec::dir(&dir).join(rec::EDIT_FILE), "edits of old").unwrap();
             std::fs::write(rec::dir(&dir).join(&trained), "old's own picture").unwrap();
+            std::fs::write(rec::dir(&dir).join(rec::PREVIEW_LIGHTS_FILE), "-l0").unwrap();
+            std::fs::write(rec::dir(&dir).join(rec::CARD_FILE), "old's card").unwrap();
             result(&dir, rec::PARTIAL_DIR, "new", "r1");
             let held = held_open.then(|| std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(rec::dir(&dir).join(rec::PREVIEW_FILE)).unwrap());
             replace(&dir, &dir.join(rec::PARTIAL_DIR)).expect("replaced");
@@ -1132,6 +1248,7 @@ mod tests {
             assert_eq!(read(&dir, rec::PLY_FILE), "new");
             assert!(!rec::dir(&dir).join(rec::EDIT_FILE).exists(), "held open: {held_open}");
             assert!(!rec::dir(&dir).join(&trained).exists(), "held open: {held_open}");
+            assert!(!rec::dir(&dir).join(rec::PREVIEW_LIGHTS_FILE).exists() && !rec::dir(&dir).join(rec::CARD_FILE).exists(), "held open: {held_open}");
             recover(&dir);
         }
         std::fs::remove_dir_all(&dir).unwrap();

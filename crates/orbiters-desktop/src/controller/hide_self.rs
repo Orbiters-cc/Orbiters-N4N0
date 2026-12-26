@@ -18,7 +18,7 @@
 //! OSC port or a frozen app all end the same way, with the avatar shown, and loading an avatar anew starts it shown.
 //!
 //! **Hiding is proved, not assumed.** Enzo's seven recordings of 2026-11-04 from 22:14 had Local User off: the app turned it on
-//! as it should, and his avatar stayed in all seven. That upload, The 1MB Ultirex, was built on 2026-11-02 with Toolkit 0.4.11,
+//! as it should, and his avatar stayed in all seven. That upload, The Tiny Astrorex, was built on 2026-11-02 with Toolkit 0.4.11,
 //! which has no such layer (0.4.18 added it), and VRChat's tree, its stored list of the avatar's parameters
 //! (`OSC/usr_.../Avatars/avtr_....json`, 272 parameters, written 2026-11-03) and all 172 N4N0 parameters in those recordings lack
 //! `N4N0/Capture/HideSelf`. The only word about it was one toast on the computer, during a flight in a headset. So now: VRChat
@@ -71,6 +71,8 @@ const SETTLE: Duration = Duration::from_millis(350);
 /// How long VRChat gets to echo a flip. Only a value that changes comes back, so the first flip may say nothing: this is past
 /// the second and the third.
 const PROOF_WAIT: Duration = Duration::from_millis(650);
+/// How long the beat's flip is waited for at most.
+const FLIP_WAIT: Duration = Duration::from_secs(2);
 /// How long VRChat gets to show it took the mask.
 const CONFIRM: Duration = Duration::from_millis(1200);
 /// A person turning the mask off again is answered this often at most.
@@ -187,6 +189,8 @@ pub struct HideRuntime {
     mask_turn: u64,
     /// A beat is running.
     hiding: bool,
+    /// What this beat sent so far: the animator hears a flip with the second.
+    beats: u32,
     /// The app turned Local User on, and turns it off again at the end.
     turned_on: bool,
     /// The app turned Remote User off, and turns it on again at the end.
@@ -326,9 +330,12 @@ impl super::Controller {
         let address = parameter(HIDE_SELF_PARAMETER);
         let echoed = |c: &Shared| c.osc_values.locked().latest.get(&address).is_some_and(|(_, at)| *at >= began_ns);
         let mut proved = false;
-        while began.elapsed() < PROOF_WAIT {
+        // (By the count, not the clock alone: on a busy computer the beat's second word can come later than any time given here,
+        // and what follows, the mask, must not go before it.)
+        let flipped = |c: &Shared| c.hide.locked().beats >= 2;
+        while began.elapsed() < PROOF_WAIT || (began.elapsed() < FLIP_WAIT && self.hiding_self() && !flipped(self)) {
             proved = echoed(self);
-            if proved && began.elapsed() >= SETTLE {
+            if proved && began.elapsed() >= SETTLE && flipped(self) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -528,6 +535,7 @@ impl super::Controller {
                 return;
             }
             hide.hiding = true;
+            hide.beats = 0;
             hide.generation += 1;
             hide.generation
         };
@@ -544,6 +552,12 @@ impl super::Controller {
         let mut value = false;
         while self.hide.locked().generation == generation {
             let _ = self.with_osc(|o| o.send(&address, vec![rosc::OscType::Bool(value)]));
+            {
+                let mut hide = self.hide.locked();
+                if hide.generation == generation {
+                    hide.beats = hide.beats.saturating_add(1);
+                }
+            }
             value = !value;
             std::thread::sleep(BEAT);
         }
@@ -777,20 +791,20 @@ mod tests {
         assert_eq!(avatar_support(&[("/usercamera/Mode".into(), OscValue::Int(2))]), (None, false), "no avatar in the tree: VRChat does not say");
     }
 
-    /// Enzo's avatar as its manifest said on 2026-11-04, and what a later upload or a stale list would say.
+    /// An avatar as its manifest said, and what a later upload or a stale list would say.
     #[test]
     fn the_message_says_why_and_what_to_do() {
-        let his = cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.11"));
+        let his = cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.11"));
         assert!(
             his.contains("comes out of the 3D view")
-                && his.contains("The 1MB Ultirex")
+                && his.contains("The Tiny Astrorex")
                 && his.contains("Toolkit 0.4.11")
                 && his.contains("0.4.18 or later")
                 && his.contains("cleaner result")
                 && !his.contains("IS in this capture"),
             "{his}"
         );
-        let stale = cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.18"));
+        let stale = cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.18"));
         assert!(stale.contains("comes out of the 3D view") && stale.contains("Reset Config") && !stale.contains("An upload"), "{stale}");
         let later = cannot_hide_text(None, Some("Orbiters Toolkit 0.5.0-dev.3"));
         assert!(later.contains("Reset Config") && later.contains("This avatar"), "{later}");

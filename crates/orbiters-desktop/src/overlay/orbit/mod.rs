@@ -22,7 +22,8 @@ pub mod vrchat_grip;
 pub mod detect;
 pub mod faces;
 pub mod ground;
-#[cfg(any(windows, target_os = "macos"))]
+// (Everywhere: the picture set and the menus' tests draw its panels too. Nothing shows them over VRChat on Linux yet.)
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
 pub(crate) mod dcomp;
@@ -59,6 +60,7 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+mod closing_page;
 #[cfg(target_os = "macos")]
 pub mod live_layer;
 mod clip;
@@ -312,6 +314,8 @@ pub struct Panels {
     /// A capture to open on the gallery as soon as the list has it, and since when ([`Panels::show_capture`]).
     to_show: Option<(PathBuf, Instant)>,
     view_texture: Option<TextureHandle>,
+    /// The closing effects' page, while it is open.
+    closing_page: Option<closing_page::ClosingPage>,
     view_plate: Vec<[f32; 2]>,
     turning: Option<Pos2>,
     /// A colour being chosen along the bar: seen at once, saved when let go, and when it last showed.
@@ -588,6 +592,10 @@ pub struct Panels {
     share_thumb: Option<(String, Option<std::sync::Arc<ColorImage>>)>,
     share_thumb_coming: Option<mpsc::Receiver<(String, Option<ColorImage>)>>,
     web_for: Option<u64>,
+    /// That page was opened from a code's mark in the headset's view, not by the camera's scan; and when a laser was last on such a mark, until its
+    /// page's engine is no longer kept ready ([`Panels::page_ahead`]).
+    web_from_view: bool,
+    web_ahead: Option<Instant>,
     /// An engine started ahead while the camera looks for a code, and when one was last started (Request 18: a code's page opens without the engine's
     /// start, which took 9 to 30 s in Enzo's headset session).
     web_spare: Option<camera_web::Spare>,
@@ -776,6 +784,7 @@ impl Panels {
             view_frame: None,
             view_state: None,
             view_texture: None,
+            closing_page: None,
             view_plate: Vec::new(),
             turning: None,
             hue_held: None,
@@ -898,6 +907,8 @@ impl Panels {
             share_thumb: None,
             share_thumb_coming: None,
             web_for: None,
+            web_from_view: false,
+            web_ahead: None,
             web_spare: None,
             web_spare_at: None,
             web_remembered: Vec::new(),
@@ -1511,6 +1522,7 @@ impl Panels {
             // Here, not at the next `follow`: no turn follows with no menu up, and a menu closed over a 3D picture kept its GPU device,
             // its splats and its threads (280 MB of graphics memory) until the next menu opened (batch 1233).
             self.stop_sheet_view();
+            self.closing_page = None;
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {
@@ -1864,6 +1876,15 @@ impl Panels {
     /// `colour` from the bar, as the colour of the look chosen, for now.
     fn show_hue(&mut self, colour: [u8; 3]) {
         let mut orbit = self.facts.orbit;
+        if self.facts.sheet == Some(Sheet::Closing) {
+            // The fire's: this page alone shows it.
+            self.facts.orbit.closing_color = colour;
+            self.hue_held = Some((colour, Instant::now()));
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
+            return;
+        }
         if orbit.theme == MenuLook::Retro {
             orbit.retro_color = colour;
         } else {
@@ -2126,10 +2147,12 @@ fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orb
     note.clone().or_else(|| snap.n4n0.photo_wait.map(|wait| panels::wait_words(wait, mode, tr("R, then 6, calls it off")))).or_else(|| snap.n4n0.panel.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
-/// What the end of a flight says: with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
-pub(crate) fn flight_words(error: Option<&str>, moved: Option<pose_timer::Moved>) -> (String, String) {
+/// What the end of a flight says: what stopped it, or, once `saved`, what is wrong with it; nothing saved, why, as far as is known; else with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
+pub(crate) fn flight_words(error: Option<&str>, saved: bool, no_strip: Option<crate::state::NoStrip>, moved: Option<pose_timer::Moved>) -> (String, String) {
     match (error, moved.filter(pose_timer::Moved::said)) {
+        (Some(error), _) if saved => (tr("3D picture saved").into(), error.to_string()),
         (Some(error), _) => (tr("The 3D picture stopped").into(), error.to_string()),
+        (None, _) if !saved => (tr("The 3D picture stopped").into(), no_strip.map(|why| why.note().to_string()).unwrap_or_default()),
         (None, Some(moved)) => (
             if moved.most_m >= pose_timer::MOVED_SAID_M { tr!("3D picture saved, but you moved {cm} cm", cm = moved.cm()) } else { tr("3D picture saved, but you moved").into() },
             tr("You may look blurred in it. To take it again, press 3D of people again.").into(),

@@ -110,7 +110,7 @@ pub fn sizes() -> Option<((u32, u32), (u32, u32))> {
 }
 
 /// Whether the Mac draws from its power adapter now.
-fn on_power() -> bool {
+pub(crate) fn on_power() -> bool {
     // SAFETY: IOKit's snapshot, released once; the source type is borrowed from it and copied out while it lives.
     unsafe {
         let snapshot = IOPSCopyPowerSourcesInfo();

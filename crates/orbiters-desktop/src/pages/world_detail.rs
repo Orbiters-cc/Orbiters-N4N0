@@ -790,7 +790,6 @@ impl State {
     }
 
     fn draw_feedback_card(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, wf: &WorldFeedback, signed_in_orbiters: bool) {
-        let lang = orbiters_i18n::language().tag();
         card(ui, width, |ui| {
             section_heading(ui, icons::TAG, tr("Labels and comments"));
             ui.add_space(10.0);
@@ -804,7 +803,7 @@ impl State {
                         let existing = wf.label(&def.id);
                         let mine = existing.is_some_and(|l| l.mine);
                         let count = existing.map_or(0, |l| l.count);
-                        let name = def.name(lang);
+                        let name = orbiters_n4n0_core::menu::strings::world_label(&def.id);
                         let text = if count > 0 { format!("{name} · {count}") } else { name.to_string() };
                         if choice_pill(ui, &text, mine) {
                             if !signed_in_orbiters {
@@ -846,7 +845,7 @@ impl State {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for l in active_labels {
-                        let name = contract::label(&l.id).map_or(l.id.as_str(), |def| def.name(lang));
+                        let name = orbiters_n4n0_core::menu::strings::world_label(&l.id);
                         let text = format!("{name} · {}", l.count);
                         if choice_pill(ui, &text, l.mine) {
                             self.labels_open = true;
@@ -990,7 +989,7 @@ fn create_access_name(a: CreateAccess) -> &'static str {
         CreateAccess::FriendsPlus => tr("Friends+"),
         CreateAccess::Friends => tr("Friends"),
         CreateAccess::InvitePlus => tr("Invite+"),
-        CreateAccess::Invite => tr("Invite"),
+        CreateAccess::Invite => orbiters_i18n::tr_ctx("instance", "Invite"),
     }
 }
 

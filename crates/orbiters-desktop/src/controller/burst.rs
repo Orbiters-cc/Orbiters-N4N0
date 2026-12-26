@@ -23,13 +23,15 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
-use super::{around, NoticeKind, Shared};
+use super::{around, world_map, NoticeKind, Shared};
 use watch::Watch;
 use crate::state::CaptureState;
 use orbiters_contracts::rig;
 use orbiters_core::osc::{OscValue, PARAMETERS_PREFIX};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use orbiters_i18n::tr;
+use orbiters_world_map::recording::{self, LiveDepth};
+use orbiters_world_map::Limits;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -234,6 +236,28 @@ pub fn zoom_for_flight(p11: f32) -> Option<(f32, f32)> {
 
 /// The P11 of the first colour frame recorded in `session` (its strip's projection), waiting at most `wait` for it.
 fn first_p11(session: &std::path::Path, wait: Duration) -> Option<f32> {
+    first_colour(session, wait).map(|r| r.projection[1])
+}
+
+/// VRChat's camera pose (`/usercamera/Pose`: the place, then Unity's Euler angles in degrees) of a frame's camera-to-world matrix.
+/// A strip's equalled the pose the app knew to a millimetre and a hundredth of a degree in two pictures of 2026-12-24.
+pub(super) fn pose_of(m: &[f32; 12]) -> Option<[f32; 6]> {
+    let (right, up, forward) = ([m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]);
+    let unit = |v: [f32; 3]| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 0.05;
+    if m.iter().any(|v| !v.is_finite()) || !unit(right) || !unit(up) || !unit(forward) {
+        return None;
+    }
+    let pitch = (-forward[1]).clamp(-1.0, 1.0).asin();
+    // Straight up or down, heading and roll are one turn: all of it is the heading's.
+    let (yaw, roll) = if forward[1].abs() > 0.99999 { ((-right[2]).atan2(right[0]), 0.0) } else { (forward[0].atan2(forward[2]), right[1].atan2(up[1])) };
+    Some([m[3], m[7], m[11], pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()])
+}
+
+/// How long a recording's first frame is waited for when only it can tell where the camera is.
+pub(super) const POSE_WAIT: Duration = Duration::from_secs(3);
+
+/// The first colour frame of VRChat's own camera recorded in `session`, waiting at most `wait` for it.
+fn first_colour(session: &std::path::Path, wait: Duration) -> Option<orbiters_contracts::frame_record::FrameRecord> {
     use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
     use orbiters_contracts::strip::flags;
     let begin = Instant::now();
@@ -242,8 +266,8 @@ fn first_p11(session: &std::path::Path, wait: Duration) -> Option<f32> {
             let first = bytes.chunks_exact(RECORD_SIZE).filter_map(|c| FrameRecord::from_bytes(c).ok()).find(|r| {
                 r.has(record_flags::STRIP_OK) && flags::kind(r.strip_flags) == flags::KIND_COLOUR && flags::face(r.strip_flags) == 0
             });
-            if let Some(r) = first {
-                return Some(r.projection[1]);
+            if first.is_some() {
+                return first;
             }
         }
         if begin.elapsed() >= wait {
@@ -312,7 +336,8 @@ pub(super) fn floats(values: &[OscValue]) -> Vec<f32> {
 
 /// VRChat's camera (and its wearer's eye height) as a 3D picture found it.
 pub(super) struct CameraBefore {
-    pub(super) pose: [f32; 6],
+    /// `None`: VRChat has not said, the recording's first frame tells ([`super::Controller::pose_of_recording`]).
+    pub(super) pose: Option<[f32; 6]>,
     pub(super) focus: f32,
     pub(super) smooth: Option<bool>,
     pub(super) eye_height: Option<f32>,
@@ -375,10 +400,7 @@ impl super::Controller {
         // (VRChat's `/usercamera/Mode` changes nothing while the camera is closed, measured again 2026-11-06: it only stores what
         // the tree then says, no camera shows and a recording gets no frame; there is no endpoint to open it).
         anyhow::ensure!(self.camera_open() != Some(false), super::camera_loan::CameraNotOpen(orbiters_n4n0::platform::CAMERA_CLOSED));
-        let Some(pose) = pose else {
-            anyhow::bail!("{}", tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
-        };
-        let pose: [f32; 6] = pose.try_into().expect("six values");
+        let pose = self.pose_to_begin(pose)?;
         // N4N0's menu and link card stand in front of their owner: while the capture kit records (N4N0/Capture/Record),
         // the avatar hides them on its owner's client, out of the picture, and shows them again after it.
         // What it is, set under the start gate the moment the start is accepted, and the number of the recording that
@@ -397,6 +419,32 @@ impl super::Controller {
         Ok(owner)
     }
 
+    /// The camera's place a picture or a scan begins with: `known`, or none when its own first frame will tell it (the capture kit is
+    /// worn). VRChat sends its camera's pose only as it changes, and an app restarted after a flight had put the camera back where it
+    /// was got none, nor from VRChat's tree (2026-12-24): the person was asked to move a camera that was in every frame.
+    pub(super) fn pose_to_begin(&self, known: Option<Vec<f32>>) -> anyhow::Result<Option<[f32; 6]>> {
+        let known = known.and_then(|v| <[f32; 6]>::try_from(v).ok());
+        anyhow::ensure!(known.is_some() || self.snapshot.locked().worn_kit == Some(true), "{}", tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
+        Ok(known)
+    }
+
+    /// Where VRChat's camera stands, from the first frame of the recording `owner` in `session`; kept as known from now on. A pose VRChat
+    /// sent meanwhile is newer and goes before it.
+    pub(super) fn pose_of_recording(&self, owner: u64, session: Option<&std::path::Path>, wait: Duration) -> Option<[f32; 6]> {
+        let (asked, begin) = (orbiters_core::clock::now_ns(), Instant::now());
+        let first = loop {
+            let first = session.and_then(|dir| first_colour(dir, Duration::from_millis(50)));
+            if first.is_some() || begin.elapsed() >= wait || !self.owns_recording(owner) {
+                break first;
+            }
+        };
+        let read = first.and_then(|r| pose_of(&r.camera_to_world)).map(|p| p.map(OscValue::Float).to_vec());
+        if !self.take_camera_pose(read, asked, "the recording's first frame") { // i18n: not shown (a log's line)
+            return None;
+        }
+        self.osc_values.locked().latest.get(POSE).and_then(|(v, _)| floats(v).try_into().ok())
+    }
+
     /// The flight of the picture `owner` is recording, on a thread of its own: it waits for the recording, flies, puts the
     /// camera back as it was `before` and stops the recording.
     pub(super) fn fly_3d_picture(self: &Shared, owner: u64, length: Photo3dLength, mode: PictureMode, before: CameraBefore) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -413,6 +461,11 @@ impl super::Controller {
             }
             // Its frames are read for faces from the first one on, while the camera already looks around: the people wait less.
             let session = ctl.snapshot.locked().capture.session_dir.clone();
+            let Some(pose) = pose.or_else(|| ctl.pose_of_recording(owner, session.as_deref(), POSE_WAIT)) else {
+                ctl.say_move_the_camera(owner);
+                ctl.give_up_picture_start(owner);
+                return;
+            };
             let picture = matches!(length, Photo3dLength::Standard | Photo3dLength::Full);
             // Nobody to go around in a picture of the world: its first frame says nothing the flight needs.
             let mut watch = session.as_deref().filter(|_| picture && mode == PictureMode::People).and_then(Watch::start);
@@ -483,10 +536,22 @@ impl super::Controller {
                     seen.left_out = ctl.hips_now().zip(eye_height).map(|(hips, eye_height)| around::LeftOut { hips, eye_height });
                 }
                 if let Some(dir) = &session {
-                    let mut live = around::LiveDepth::new(dir);
+                    let mut live = LiveDepth::new(dir);
+                    // A picture of the world flies by a map of all of them.
+                    let mut depth = Vec::new();
+                    let mut read = |live: &mut LiveDepth, seen: &mut around::Seen| {
+                        live.each(|record, layout, codes| {
+                            if let Some(frame) = around::SeenFrame::new(&record.camera_to_world, &record.projection, layout, codes) {
+                                seen.add(frame);
+                            }
+                            if mode == PictureMode::World {
+                                depth.extend(recording::depth_frame(record, layout, codes));
+                            }
+                        });
+                    };
                     // Up to what the capture's threads still hold of the turn.
                     std::thread::sleep(DEPTH_LATENCY);
-                    live.poll(&mut seen);
+                    read(&mut live, &mut seen);
                     // No depth with Remote User off is the one thing no recording shows the answer to: it may be what took
                     // the kit away. The blind flight goes through walls, so it comes back on, and the camera looks again.
                     let mut looks = 1;
@@ -499,7 +564,7 @@ impl super::Controller {
                         flying = flying && fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
-                        live.poll(&mut seen);
+                        read(&mut live, &mut seen);
                     }
                     // A slow stream gives a turn few depth frames: the camera turns again, a little longer to wait for a flight that
                     // knows where it goes.
@@ -507,7 +572,7 @@ impl super::Controller {
                         flying = fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
-                        live.poll(&mut seen);
+                        read(&mut live, &mut seen);
                     }
                     let hips = frame.as_ref().and_then(|f| f.hips).or_else(|| ctl.hips_now());
                     let framing = frame.as_ref().map_or_else(Default::default, |f| around::Framing { width: f.width, height: f.height, p00: f.projection[0], p11: f.projection[1] });
@@ -531,7 +596,27 @@ impl super::Controller {
                     let people = look(&mut crowd, &seen);
                     let choice = around::choose(mode, seen.frames.len(), people.len());
                     told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people after them ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
-                    if choice != around::Choice::Blind {
+                    let by_the_map = (mode == PictureMode::World && world_map::BY_THE_MAP).then(|| {
+                        let seconds = around::seconds_after_looks(length, looks);
+                        // The wearer is the one place sure to be inside, seen or hidden.
+                        world_map::explorer(pose, hips, eye_height, Limits::picture(seconds), RATE_HZ, &depth)
+                    });
+                    // A world without depth has no map: it is flown as before there was one.
+                    if by_the_map.as_ref().is_some_and(|explorer| explorer.without_depth()) {
+                        told.push("no depth in this world, whichever way: not by the map".into()); // i18n: not shown
+                    }
+                    if let Some(mut explorer) = by_the_map.filter(|explorer| !explorer.without_depth()) {
+                        around = true;
+                        let rigged = room_rig && ctl.for_recording(owner, || {
+                            ctl.place_rig(None, &pose);
+                            ctl.hold_rig(true);
+                        });
+                        if flying {
+                            world_map::run(&mut explorer, live, RATE_HZ, |poses| fly(poses, rigged));
+                        }
+                        told.push(format!("by the map: {} depth frames in it, {:.1} s flown", explorer.map.frames, explorer.flown())); // i18n: not shown
+                        told.append(&mut explorer.log);
+                    } else if choice != around::Choice::Blind {
                         around = true;
                         seen.blind = choice == around::Choice::AroundBlind;
                         // The frames' own zoom, unless the flight set it back to the usual one.
@@ -561,7 +646,7 @@ impl super::Controller {
                                 }
                             }
                             flying = fly(&piece.poses, piece.rig);
-                            live.poll(&mut seen);
+                            seen.read(&mut live);
                         }
                         told.extend(flight.log.iter().cloned());
                         let (found, gone) = flight.count();
@@ -656,6 +741,13 @@ impl super::Controller {
         self.give_up_start_of(owner, || self.burst.locked().recording = false);
     }
 
+    /// No frame told where the camera is: said, unless the recording was stopped meanwhile.
+    pub(super) fn say_move_the_camera(self: &Shared, owner: u64) {
+        if self.owns_recording(owner) {
+            self.notify(NoticeKind::Warning, tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
+        }
+    }
+
     /// Hands the flight to VRChat's camera dolly as four paths and plays them (`/dolly/Import`, `/dolly/Play`): false
     /// when that could not be done (the flight then moves the camera alone).
     fn start_dolly(&self, owner: u64, flight: &[[f32; 6]], zoom: f32, focus: f32) -> bool {
@@ -719,7 +811,11 @@ impl super::Controller {
         if let Err(e) = picture.save(&dir) {
             self.notify(NoticeKind::Warning, tr!("Could not note what this 3D picture is of: {error}", error = e));
         }
-        match self.queue_reconstruction(dir) {
+        let made = self.make_fastest(dir, false);
+        if let Ok(super::make_where::Goes::Away(computer)) = &made {
+            return self.notify(NoticeKind::Success, super::make_where::taken(computer.as_deref()));
+        }
+        match made.map(|goes| goes == super::make_where::Goes::Waits) {
             Ok(waits) if people > 1 => self.notify(NoticeKind::Success, people_taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
             Ok(false) => self.notify(NoticeKind::Success, tr("3D picture taken: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("3D picture taken: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),
@@ -866,6 +962,59 @@ mod tests {
         ctl.give_up_picture_start(old);
         assert_eq!(stops(&ctl), 0);
         assert!(ctl.burst.lock().unwrap().recording, "the new picture's flag stays");
+    }
+
+    /// Unity's Euler order (roll, then pitch, then heading), built here from the three turns: a camera held aslant comes back as it was.
+    #[test]
+    fn a_frames_matrix_gives_back_the_pose_osc_takes() {
+        let matrix = |p: [f32; 6]| -> [f32; 12] {
+            let [x, y, z] = [p[3], p[4], p[5]].map(f32::to_radians);
+            // R = Ry * Rx * Rz.
+            let ry = [[y.cos(), 0.0, y.sin()], [0.0, 1.0, 0.0], [-y.sin(), 0.0, y.cos()]];
+            let rx = [[1.0, 0.0, 0.0], [0.0, x.cos(), -x.sin()], [0.0, x.sin(), x.cos()]];
+            let rz = [[z.cos(), -z.sin(), 0.0], [z.sin(), z.cos(), 0.0], [0.0, 0.0, 1.0]];
+            let times = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] { std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum())) };
+            let r = times(times(ry, rx), rz);
+            [r[0][0], r[0][1], r[0][2], p[0], r[1][0], r[1][1], r[1][2], p[1], r[2][0], r[2][1], r[2][2], p[2]]
+        };
+        for p in [[43.4, 10.6, 15.4, 59.9, 75.5, 0.0], [-3.0, 1.6, 0.2, -35.0, -160.0, 22.0], [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 12.0, 179.0, -95.0]] {
+            let back = pose_of(&matrix(p)).unwrap();
+            assert!(p.iter().zip(back).all(|(a, b)| (a - b).abs() < 0.01), "{p:?} came back as {back:?}");
+        }
+        // Looking straight down: another way to say it, the same view.
+        let down = matrix([0.0, 5.0, 0.0, 90.0, 30.0, 0.0]);
+        assert!(down.iter().zip(matrix(pose_of(&down).unwrap())).all(|(a, b)| (a - b).abs() < 1e-3));
+        assert_eq!(pose_of(&[0.0; 12]), None, "no camera at all");
+    }
+
+    /// 2026-12-24: the app restarted with VRChat's camera open and still knew no place for it. With the kit worn a picture begins and its first
+    /// frame tells; without, the person is still asked to move the camera.
+    #[test]
+    fn a_camera_vrchat_says_nothing_of_is_placed_by_the_first_frame() {
+        let ctl = recording_controller();
+        ctl.update(|s| s.worn_kit = None);
+        assert!(ctl.pose_to_begin(None).is_err(), "nothing would tell");
+        ctl.update(|s| s.worn_kit = Some(true));
+        assert_eq!(ctl.pose_to_begin(None).unwrap(), None);
+        assert_eq!(ctl.pose_to_begin(Some(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])).unwrap(), Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
+        ctl.update(|s| s.capture.state = CaptureState::Recording);
+        let owner = ctl.recording_number();
+        let dir = std::env::temp_dir().join(format!("orbiters-first-pose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(ctl.pose_of_recording(owner, Some(&dir), Duration::ZERO), None, "nothing recorded yet");
+        // Level, looking along +X.
+        let record = orbiters_contracts::frame_record::FrameRecord {
+            flags: orbiters_contracts::frame_record::record_flags::STRIP_OK,
+            strip_flags: orbiters_contracts::strip::flags::KIND_COLOUR,
+            camera_to_world: [0.0, 0.0, 1.0, 7.0, 0.0, 1.0, 0.0, 1.6, -1.0, 0.0, 0.0, -2.0],
+            ..Default::default()
+        };
+        std::fs::write(dir.join(orbiters_contracts::manifest::FRAMES_FILE), record.to_bytes()).unwrap();
+        let told = ctl.pose_of_recording(owner, Some(&dir), Duration::ZERO).expect("the frame tells");
+        assert!(told.iter().zip([7.0, 1.6, -2.0, 0.0, 90.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3), "{told:?}");
+        assert!(ctl.osc_values.locked().latest.get(super::POSE).is_some(), "known from now on");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A camera zoomed in flies at VRChat's default zoom and gets its own back; one at (or near) the default, or wider, is left alone.

@@ -160,3 +160,202 @@ fn an_address_arriving_after_the_first_miss_needs_no_more_server_turns() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// Orbiters answers slowly and the account's thread waits for it: a press about a 3D view still reaches the other computer, and what became
+/// of it still shows. The thread stands still here: nobody pumps it.
+#[test]
+fn a_3d_view_is_sent_and_stopped_while_the_server_keeps_the_actor_waiting() {
+    use orbiters_device_reconstruct::{Command as Remote, Target};
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "a sees b as a computer that can", |a, _| a.status().reconstruction.is_some_and(|r| !r.computers.is_empty()));
+    let root = std::env::temp_dir().join(format!("orbiters-past-the-server-{}", uuid::Uuid::new_v4()));
+    let dir = root.join("Palm Bay");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    a.ctl.update(|s| s.settings.sessions_dir = root.clone());
+    // What this thread was told before stands in its line; nothing takes it out from here on.
+    let press = |action| a.ctl.devices_command(crate::devices::Command { generation: a.ctl.view().devices.generation, action: Action::Reconstruct(action) });
+    let rows = || a.ctl.view().devices.reconstruction.as_ref().map_or(0, |r| r.jobs.iter().filter(|j| j.dir == dir).count());
+    let quickly = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: a press waits no longer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    press(Remote::Make { dir: dir.clone(), target: Target::Device(b.actor.engine.id().to_string()), wait: true });
+    quickly("it has a row", &|| rows() == 1);
+    // Not a capture that can go: over at once, and put away as fast.
+    quickly("and what became of it", &|| {
+        a.ctl.view().devices.reconstruction.as_ref().is_some_and(|r| r.jobs.iter().any(|j| matches!(j.state, orbiters_device_reconstruct::State::Failed(_) | orbiters_device_reconstruct::State::Stopped)))
+    });
+    press(Remote::Dismiss(dir.clone()));
+    quickly("it is gone", &|| rows() == 0);
+    // Switched off or signed out, nothing of the link writes into the view any more.
+    let generation = a.ctl.view().devices.generation;
+    a.ctl.stop_devices();
+    a.ctl.devices_command(crate::devices::Command { generation, action: Action::Reconstruct(Remote::Make { dir: dir.clone(), target: Target::Here, wait: false }) });
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(rows(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The whole way by hand, with the real worker: two of this app's controllers on loopback, each with its own captures. `ORBITERS_REAL_CAPTURE`
+/// names a capture without a 3D view (it is copied, never written), and `orbiters-reconstruct` lies beside this program. Made there and back
+/// whole; the line cut on its way there and while it trains; stopped here; stopped there; the same one pressed twice.
+#[test]
+#[ignore = "needs a graphics card, the reconstruction worker and a capture"]
+fn a_real_capture_is_made_on_the_other_computer() {
+    use orbiters_core::reconstruction as rec;
+    use orbiters_device_reconstruct::{Reason, State};
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let to = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to)
+            } else {
+                std::fs::copy(e.path(), to).unwrap();
+            }
+        }
+    }
+    let source = std::path::PathBuf::from(std::env::var_os("ORBITERS_REAL_CAPTURE").expect("ORBITERS_REAL_CAPTURE"));
+    let root = std::env::temp_dir().join(format!("orbiters-real-3d-{}", uuid::Uuid::new_v4()));
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    for (d, name) in [(&a, "asks"), (&b, "helps")] {
+        let captures = root.join(name);
+        std::fs::create_dir_all(&captures).unwrap();
+        d.ctl.update(|s| {
+            s.settings.sessions_dir = captures.clone();
+        });
+        link_on(d);
+    }
+    until(&mut a, &mut b, "a sees b as a computer that can", |a, _| a.status().reconstruction.is_some_and(|r| r.computers.iter().any(|c| c.refusal.is_none())));
+    let there = b.actor.engine.id().to_string();
+    let lent_to = b.ctl.clone();
+    let lent = move || lent_to.view().devices.reconstruction.as_ref().and_then(|r| r.jobs.iter().find(|j| j.incoming).map(|j| j.dir.clone()));
+    // Every step of the asking computer's row, with when; `at` may act once as it goes by.
+    let follow = |a: &mut Dev, b: &mut Dev, dir: &std::path::Path, at: &mut dyn FnMut(&Dev, &Dev, &orbiters_device_reconstruct::Job), done: &dyn Fn(&Dev) -> bool| {
+        let (start, mut last, mut pumped) = (Instant::now(), None, Instant::now());
+        while !done(a) {
+            assert!(start.elapsed() < Duration::from_secs(420), "stands still at {last:?}");
+            let job = a.ctl.view().devices.reconstruction.as_ref().and_then(|r| r.jobs.iter().find(|j| j.dir == dir).cloned());
+            if let Some(job) = job {
+                let now = (job.state, job.first, job.progress / 200);
+                if last != Some(now) {
+                    println!("{:7.2} s  {:?}, {} permille, {} MB there, {} MB back, first view {}", start.elapsed().as_secs_f32(), job.state, job.progress, job.sent >> 20, job.received >> 20, job.first);
+                    last = Some(now);
+                }
+                at(a, b, &job);
+            }
+            if pumped.elapsed() > Duration::from_secs(1) {
+                a.pump();
+                b.pump();
+                pumped = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        start.elapsed()
+    };
+    let asks = |name: &str| {
+        let dir = root.join("asks").join(name);
+        copy(&source, &dir);
+        dir
+    };
+    let put_away = |lent_dir: &std::path::Path| {
+        let since = Instant::now();
+        while lent_dir.exists() {
+            assert!(since.elapsed() < Duration::from_secs(15), "what the helping computer had of it stays");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let whole = |ctl: &Shared, dir: &std::path::Path| {
+        let report = rec::read_report(dir).expect("a finished view");
+        assert_eq!(report.made_on.as_deref(), Some(there.as_str()));
+        assert!(rec::dir(dir).join(rec::PLY_FILE).is_file() && rec::read_preview(dir).is_some());
+        // The first view goes right after the finished one is in its place.
+        let since = Instant::now();
+        while rec::first_dir(dir).exists() {
+            assert!(since.elapsed() < Duration::from_secs(10), "the first view stays beside the finished one");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_dir(rec::dir(dir).join(rec::HELD_OUT_DIR)).unwrap().count(), report.held_out_keyframes.len());
+        assert!(ctl.view().reconstruction.is_none() && ctl.view().reconstruct_queue.is_empty(), "nothing of it was made here");
+        println!("  {} splats, {:?} dB held out, {} steps", report.gaussians, report.psnr_held_out, report.iterations);
+        // More training while nobody is here takes it as one of its own.
+        assert_eq!(rec::may_improve(dir), report.held_out_keyframes.len() >= rec::LEAST_TO_IMPROVE);
+    };
+
+    println!("whole, pressed twice");
+    let dir = asks("Whole");
+    a.ctl.reconstruct_on(dir.clone(), Some(there.clone())).unwrap();
+    a.ctl.reconstruct_on(dir.clone(), Some(there.clone())).unwrap();
+    let mut folder = None;
+    let took = follow(&mut a, &mut b, &dir, &mut |_, _, _| folder = folder.take().or_else(&lent), &|_| rec::read_report(&dir).is_some());
+    println!("  {:.1} s", took.as_secs_f32());
+    whole(&a.ctl, &dir);
+    put_away(&folder.unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (name, when) in [("cut on its way there", State::Sending), ("cut while it trains", State::Running)] {
+        println!("{name}");
+        let dir = asks(name);
+        a.ctl.reconstruct_on(dir.clone(), Some(there.clone())).unwrap();
+        let mut cut = false;
+        follow(
+            &mut a,
+            &mut b,
+            &dir,
+            &mut |a, b, job| {
+                if !cut && job.state == when && (when == State::Sending && job.sent > job.total / 3 || job.progress > 300) {
+                    cut = true;
+                    let (ida, idb) = (link_id(a), link_id(b));
+                    a.actor.direct.as_ref().unwrap().running().block_on(|l| async move { l.disconnect(idb) });
+                    b.actor.direct.as_ref().unwrap().running().block_on(|l| async move { l.disconnect(ida) });
+                    println!("  cut");
+                }
+            },
+            &|_| rec::read_report(&dir).is_some(),
+        );
+        assert!(cut);
+        whole(&a.ctl, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    println!("stopped here while it trains");
+    let dir = asks("Stopped here");
+    a.ctl.reconstruct_on(dir.clone(), Some(there.clone())).unwrap();
+    let mut folder = None;
+    follow(&mut a, &mut b, &dir, &mut |_, _, _| folder = folder.take().or_else(&lent), &|a| a.ctl.view().away(&dir).is_some_and(|j| j.state == State::Running && j.fraction > 0.35));
+    a.ctl.unqueue_reconstruction(&dir);
+    let since = Instant::now();
+    while a.ctl.view().away(&dir).is_some() || b.ctl.running_reconstruction().is_some() {
+        assert!(since.elapsed() < Duration::from_secs(10), "it still trains there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("  over in {:.2} s", since.elapsed().as_secs_f32());
+    put_away(&folder.unwrap());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(a.ctl.view().reconstruct_queue.is_empty() && a.ctl.running_reconstruction().is_none() && !rec::dir(&dir).exists() && !rec::first_dir(&dir).exists(), "stopped is stopped");
+
+    println!("stopped there while it trains");
+    let dir = asks("Stopped there");
+    a.ctl.reconstruct_on(dir.clone(), Some(there.clone())).unwrap();
+    follow(&mut a, &mut b, &dir, &mut |_, _, _| (), &|a| a.ctl.view().away(&dir).is_some_and(|j| j.state == State::Running && j.fraction > 0.35));
+    b.ctl.unqueue_reconstruction(&lent().unwrap());
+    // It is made here instead, and says why (the training starts a moment before the row has its words).
+    let says_why = |a: &Dev| a.ctl.view().devices.reconstruction.as_ref().is_some_and(|r| r.jobs.iter().any(|j| j.dir == dir && j.state == State::Local(Some(Reason::Stopped))));
+    follow(&mut a, &mut b, &dir, &mut |_, _, _| (), &|a| a.ctl.running_reconstruction().as_deref() == Some(dir.as_path()) && says_why(a));
+    println!("  {}", a.ctl.view().came_home(&dir).unwrap());
+    a.ctl.stop_reconstruction();
+    let since = Instant::now();
+    while a.ctl.running_reconstruction().is_some() || b.ctl.running_reconstruction().is_some() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

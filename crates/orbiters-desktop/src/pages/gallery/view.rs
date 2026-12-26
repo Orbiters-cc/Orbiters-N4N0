@@ -101,7 +101,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 continue;
             }
             if let Some(e) = entries.iter_mut().find(|e| controller::matches_item(e, item)) {
-                e.remote = Some(item.clone());
+                e.remote = Some(Box::new(item.clone()));
                 // Orbiters' name when it has one; else the one this computer gave it (never the raw id Orbiters falls back to).
                 if let Some(name) = controller::item_world_name(&item.world) {
                     e.world_name = name.to_string();
@@ -804,7 +804,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
             }
             if let Some(item) = entry.remote {
                 if let Some(i) = state.feed.items.iter_mut().find(|i| i.key() == item.key()) {
-                    *i = item;
+                    *i = *item;
                 }
             }
             d.changed = false;
@@ -868,6 +868,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture: None,
                 size: (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]),
                 layers: Vec::new(),

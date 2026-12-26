@@ -1,0 +1,103 @@
+//! What a closing menu's effects look like (batch 1235): the shader, what draws it, and the small pictures of them in the settings of the window and
+//! of the menus. How a menu closes with one in a headset is `overlay::closing`.
+
+#[cfg(windows)]
+mod dxbc;
+pub mod layout;
+pub mod moves;
+#[cfg(windows)]
+pub mod preview;
+#[cfg(windows)]
+pub mod render;
+
+use orbiters_core::settings::{ClosingEffect, MenuLook, OrbitSettings};
+use orbiters_i18n::{mark, tr, tr_ctx};
+
+/// Whether this system draws them: with Direct3D, which Windows has.
+pub const DRAWN_HERE: bool = cfg!(windows);
+
+pub const TITLE: &str = mark("Closing effect");
+pub const WHY: &str = mark("What a menu does as it closes. It is closed at once, whatever you choose.");
+/// Under VRChat's tab row, on the headset's page.
+pub const HOW: &str = mark("Point at an effect to see it play.");
+/// Instead of it with Reduce motion.
+pub const STILL: &str = mark("Reduce motion is on: menus close without an effect.");
+pub const COLOUR: &str = mark("The fire's colour");
+
+/// How long each takes, in seconds. The menu is closed all the while.
+pub const fn length(effect: ClosingEffect) -> f32 {
+    match effect {
+        ClosingEffect::None => 0.0,
+        ClosingEffect::Fire | ClosingEffect::Dust => 0.8,
+        ClosingEffect::Cells => 0.65,
+    }
+}
+
+/// The light of the effect chosen: the fire's own colour, and the menus' for the cells.
+pub fn color_of(orbit: &OrbitSettings) -> [u8; 3] {
+    match orbit.closing {
+        ClosingEffect::Fire => orbit.closing_color,
+        _ => menus_color(orbit),
+    }
+}
+
+/// The menus' own colour.
+pub fn menus_color(orbit: &OrbitSettings) -> [u8; 3] {
+    if orbit.theme == MenuLook::Retro { orbit.retro_color } else { orbit.accent }
+}
+
+pub fn name(effect: ClosingEffect) -> &'static str {
+    match effect {
+        ClosingEffect::None => tr_ctx("closing effect", "None"),
+        ClosingEffect::Fire => tr("Fire"),
+        ClosingEffect::Dust => tr("Dust"),
+        ClosingEffect::Cells => tr("Dissolve"),
+    }
+}
+
+pub fn says(effect: ClosingEffect) -> &'static str {
+    match effect {
+        ClosingEffect::None => tr("The menu disappears at once"),
+        ClosingEffect::Fire => tr("It burns away, in the colour you like"),
+        ClosingEffect::Dust => tr("It breaks into dust the wind takes"),
+        ClosingEffect::Cells => tr("It comes apart in cells, in your menus' colour"),
+    }
+}
+
+/// Where there are none to see: the names stand alone.
+#[cfg(not(windows))]
+pub mod preview {
+    use orbiters_core::settings::ClosingEffect;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    pub const SIZE: [f32; 2] = [352.0, 216.0];
+    pub const HELD_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Colours {
+        pub fire: [u8; 3],
+        pub accent: [u8; 3],
+    }
+
+    #[derive(Default)]
+    pub struct Previews;
+
+    impl Previews {
+        pub fn turn(&mut self, _: Instant, _: Option<ClosingEffect>, _: ClosingEffect, _: Colours, _: f32, _: bool) -> bool {
+            false
+        }
+        pub fn picture(&self, _: ClosingEffect) -> Option<&Arc<egui::ColorImage>> {
+            None
+        }
+        pub fn moving(&self) -> bool {
+            false
+        }
+        pub fn holding(&self) -> bool {
+            false
+        }
+        pub fn settled(&self) -> bool {
+            true
+        }
+    }
+}

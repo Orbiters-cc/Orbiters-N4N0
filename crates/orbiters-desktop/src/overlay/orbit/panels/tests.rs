@@ -621,7 +621,7 @@ fn one_tab_row_on_every_page() {
     use orbiters_i18n::{in_language, Language};
     let pages: Vec<(Sheet, &str)> = vec![
         (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Media"),
-        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"), (Sheet::Closing, "Closing effect"),
         (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
     ];
     let size = Zone::SheetBack.units().size();
@@ -1322,7 +1322,7 @@ fn only_the_camera_starts_a_recording_and_every_menu_can_stop_one() {
     let idle = facts();
     let recording = Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..facts() };
     let stopping = Facts { rec_stopping: true, capture_busy: true, ..facts() };
-    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
+    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Closing, Sheet::Translate];
     let every = |facts: &Facts| -> Vec<(String, Action)> {
         let mut out = Vec::new();
         let zones = Zone::WHEEL.iter().chain(&Zone::QUICK_MENU).chain(&Zone::CAMERA).chain(&[Zone::QmStrip, Zone::WheelHide]);
@@ -1482,6 +1482,24 @@ fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
 
 /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing. Batch
 /// 1209: the two kit tiles show then alone, beside them (the demo avatar, Add N4N0 to my avatar), and the line names both ways.
+/// Why a 3D picture ended with nothing in it is whole on the camera note's two lines, in every language: the page's own sentence is cut there
+/// before it says what to do (seen on the pictures of 2026-12-24).
+#[test]
+fn what_stopped_a_3d_picture_is_whole_on_the_camera_s_note() {
+    use crate::state::NoStrip;
+    let font = look::font(12.0, weight::MEDIUM);
+    let room = crate::overlay::orbit::zones::Zone::CameraCaption.units().width() - 24.0;
+    let lines = |words: &str| (measure_wrapped(words, &font, room) / measure_wrapped("Ag", &font, room)).round();
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::in_language(lang, || {
+            for why in [NoStrip::MaskOff, NoStrip::NoKit, NoStrip::NotDrawn, NoStrip::Unknown] {
+                assert!(lines(why.note()) <= 2.0, "{lang:?} {why:?}: {}", why.note());
+            }
+            assert!(lines(NoStrip::MaskOff.message()) > 2.0, "{lang:?}: the page's sentence is the one that does not fit");
+        });
+    }
+}
+
 #[test]
 fn the_camera_says_when_the_avatar_has_no_kit_and_offers_its_two_ways() {
     use crate::overlay::orbit::zones::Zone;
@@ -1615,7 +1633,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
     // Every sheet, with a name it opens with.
     const EVERY_SHEET: &[(Sheet, &str)] = &[
         (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
-        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
+        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"), (Sheet::Closing, "Closing effect"),
         (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
         (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
     ];
@@ -1711,6 +1729,33 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
 /// Enzo, 2026-11-11 (F2, IMG1): in French the head's title began under its Back, Hide 3D ran out of its pill into Around you, Search YouTube out of both ends of its
 /// pill. In every language and both looks, on a headset and a screen, what each control says is painted inside it, whole (no ellipsis on a control: it is made as
 /// wide as its words, or they are said shorter); text of no control lies inside the part and on none. Letters, not rectangles: what is measured is what is painted.
+/// The Media page's "Show" and the line before it: the line ran through the word in Russian, French and German (batch 1236).
+#[test]
+fn the_gallery_filter_s_word_is_clear_of_its_line_and_of_the_buttons() {
+    use orbiters_core::settings::MenuLook;
+    use orbiters_i18n::Language;
+    let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let facts = Facts { sheet: Some(Sheet::Pictures), ..facts() };
+    let buttons = sheet_items(Sheet::Pictures, &facts).iter().filter(|i| matches!(i.look, Look::Picture(_) | Look::Record)).map(|i| i.rect.right()).fold(0.0, f32::max);
+    assert!(buttons > 0.0);
+    for look in [MenuLook::Modern, MenuLook::Retro] {
+        set_style(&OrbitSettings { theme: look, ..Default::default() });
+        for language in Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut line = 0.0;
+                let texts = painted_texts(vec2(1024.0, 576.0), |p| {
+                    line = filter_marks(p).1;
+                    paint_sheet(p, Sheet::Pictures, &facts, None, None);
+                });
+                let (word, rect) = texts.iter().find(|(s, _)| s.to_lowercase() == filter_word().0.to_lowercase()).unwrap_or_else(|| panic!("{look:?} {language:?}: the word is not painted"));
+                assert!(rect.left() >= line + 8.0, "{look:?} {language:?} {word}: from {} with the line at {line}", rect.left());
+                assert!(line >= buttons + 8.0, "{look:?} {language:?} {word}: the line at {line}, the buttons end at {buttons}");
+            });
+        }
+    }
+    set_style(&OrbitSettings::default());
+}
+
 #[test]
 fn what_each_control_says_is_painted_inside_it_in_every_language() {
     use orbiters_core::settings::MenuLook;
@@ -2019,7 +2064,7 @@ fn the_talk_line_is_one_whole_sentence_in_every_language() {
 /// shows how far that is, with nothing to turn or to share yet; and a headset, where captures stand around the person, has none of it.
 #[test]
 fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
-    let tile = |kind| Recent { title: "Palm Point".into(), kind, ..Default::default() };
+    let tile = |kind| Recent { title: "Palm Bay".into(), kind, ..Default::default() };
     let facts = |kind, desktop| Facts { desktop, recent: [tile(kind), tile(RecentKind::Capture)].into_iter().collect(), sheet: Some(Sheet::Pictures), opened: Some(0), ..Facts::default() };
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     let made = facts(RecentKind::Capture, true);
@@ -2056,7 +2101,7 @@ fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
 /// The page leaves the 3D view's place clear when that is drawn straight to the screen, and only then: what is painted there would hide it.
 #[test]
 fn the_page_is_clear_over_a_view_drawn_straight_to_the_screen() {
-    let recent = [Recent { title: "Palm Point".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
+    let recent = [Recent { title: "Palm Bay".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
     let view = OpenedView { straight: true, ..Default::default() };
     let facts = Facts { desktop: true, recent, sheet: Some(Sheet::Pictures), opened: Some(0), opened_view: Some(view.clone()), ..Facts::default() };
     let alpha = |facts: &Facts, at: Pos2| {

@@ -1,0 +1,15 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} tossed you a 3D snap of {world}. Find it in Photos & captures, under Shared with me ^-^",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} tossed you a snap of {world}. Find it in Photos & captures, under Shared with me.",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name} shared a 3D snap with you. Find it in Photos & captures, under Shared with me.",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name} shared a snap with you. Find it in Photos & captures, under Shared with me.",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "{count} treat frens shared with you is waiting in Photos & captures, under Shared with me >w<",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "{count} treats frens shared with you are waiting in Photos & captures, under Shared with me.",
+  "Shared with you and not opened yet": "Shared with you and not peeked at yet",
+  "Sending: {names}. They will see it once it is uploaded.": "Sending: {names}. They'll see it once the upload finishes.",
+  "Delivered, not opened yet: {names}": "Delivered, not peeked at yet: {names}",
+  "Opened: {names}": "Checked out: {names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "This Orbiters account is linked to a different VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.",
+  "Sent, not delivered yet: {names}": "Zipped, waiting to land: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "They'll see it in Photos & captures once their VRChat account is linked to their Orbiters account."
+}

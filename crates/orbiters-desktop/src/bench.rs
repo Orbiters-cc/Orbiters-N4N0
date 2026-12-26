@@ -78,7 +78,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut size = [1280.0f32, 820.0];
     let mut background = false;
     let mut position: Option<[f32; 2]> = None;
-    let mut session = "New Generation".to_string();
+    let mut session = String::new(); // The library's first, when none is named.
     let (mut rounds, mut rest, mut budget) = (2usize, 20.0f64, None::<f32>);
     let mut appearance = orbiters_core::appearance::AppearanceSettings::default();
     let mut optimized = false;

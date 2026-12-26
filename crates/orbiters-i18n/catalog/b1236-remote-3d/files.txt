@@ -1,0 +1,4 @@
+# Where a 3D view is made, here or on another of the person's computers (docs/devices-sync.md); the files it adds.
+crates/orbiters-desktop/src/made_on.rs
+crates/orbiters-desktop/src/controller/make_where.rs
+crates/orbiters-desktop/src/pages/settings_device_captures.rs

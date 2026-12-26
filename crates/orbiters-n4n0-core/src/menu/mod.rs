@@ -3270,7 +3270,7 @@ impl Menu {
                 if let Some(i) = crate::feedback::label_index(&id) {
                     self.popped = Some((Target::LabelChip(i), Instant::now()));
                 }
-                self.notice = Some(latin(|| tr!("{label} given, with your reason", label = label.name(orbiters_i18n::language().tag()))));
+                self.notice = Some(latin(|| tr!("{label} given, with your reason", label = strings::world_label(&label.id))));
                 vec![Effect::Feedback(FeedbackAsk::Label { world, label: id, on: true, text: Some(text) })]
             }
             Err(refusal) => {
@@ -4156,7 +4156,7 @@ mod tests {
     }
 
     fn instance(i: u64) -> InstanceRow {
-        InstanceRow { location: format!("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f:{i}~region(eu)"), world: format!("World {i}"), at: 1000 + i }
+        InstanceRow { location: format!("wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008:{i}~region(eu)"), world: format!("World {i}"), at: 1000 + i }
     }
 
     #[test]
@@ -4459,18 +4459,18 @@ mod tests {
         assert_eq!(text(&menu, Content::HistoryTitle), "Not shared: Sign in to Orbiters first");
         assert!(text(&menu, Content::CaptureMeta(1)).ends_with("· Not shared"));
         // A friend whose VRChat name is decorated is found by its plain letters, an exact match first.
-        let decorated = ["Neon Fox", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}", "\u{0274}\u{1D07}\u{1D0F}\u{0274}\u{026A}x \u{2727}"];
+        let decorated = ["Neon Fox", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}", "\u{0274}\u{1D07}\u{1D0F}\u{0274}\u{026A}\u{1D0B} \u{2727}"];
         menu.set_friends(Friends::ready(decorated.iter().enumerate().map(|(i, n)| f(&format!("usr_d{i}"), n)).collect()));
         let found = |menu: &Menu| {
             let mut ids: Vec<String> = menu.found_friends().iter().map(|f| f.id.clone()).collect();
             ids.sort();
             ids
         };
-        menu.find = "neonix".into();
+        menu.find = "neonik".into();
         assert_eq!(found(&menu), ["usr_d1", "usr_d2"]);
         menu.find = "neon".into();
         assert_eq!(found(&menu), ["usr_d0", "usr_d1", "usr_d2"]);
-        menu.find = "neo nix".into();
+        menu.find = "neo nik".into();
         assert_eq!(found(&menu), ["usr_d1", "usr_d2"], "typed with a space, found the same");
         menu.find = "Neon Fox".into();
         assert_eq!(found(&menu), ["usr_d0"]);
@@ -4603,7 +4603,7 @@ mod tests {
         use crate::feedback::{FeedbackView, LabelCount, Subject, Why, WorldFeedback};
         use layout::{target_state, ScreenPage};
         let w = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
-        let other = "wrld_9936b6ff-e523-4066-9e40-a333320ff5d3";
+        let other = "wrld_5a3b0005-1a2b-4c3d-8e4f-0a1b2c3d0005";
         let mut menu = Menu { pages: Pages::Feedback, ..Default::default() };
         menu.open();
         menu.set_feedback(FeedbackView {
@@ -4878,7 +4878,7 @@ mod tests {
         let contact = |id: &str| Contact { id: id.into(), name: id.into() };
         let state = |id: &str| StateRow { id: id.into(), name: id.into(), ..Default::default() };
         let comment = |id: u64| CommentRow { id, by: "me".into(), text: "hi".into(), at: 1, mine: true };
-        let world = "wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f";
+        let world = "wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008";
         let feedback = |ids: &[u64]| FeedbackView {
             signed_in: true,
             subjects: vec![Subject { world: world.into(), ..Default::default() }],
@@ -5009,7 +5009,7 @@ mod tests {
         let ids = |menu: &Menu| -> Vec<String> { menu.found_friends().iter().map(|f| f.id.clone()).collect() };
         let mut menu = Menu { pages: Pages::Mirror, ..Default::default() };
         menu.open();
-        menu.set_friends(Friends::ready(vec![f("usr_a", "Neon Fox"), f("usr_b", "Bob"), f("usr_c", "neonix")]));
+        menu.set_friends(Friends::ready(vec![f("usr_a", "Neon Fox"), f("usr_b", "Bob"), f("usr_c", "neonik")]));
         let cached = menu.found.clone().expect("ranked when the list came");
         assert_eq!(ids(&menu), fresh(&menu));
         assert_eq!(menu.found, Some(cached), "asking again ranks nothing again");

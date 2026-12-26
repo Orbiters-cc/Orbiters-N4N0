@@ -1,0 +1,7 @@
+{
+  "1 person found, going around them": "Найден 1 человек, облетаем",
+  "3D picture of {count} people taken: it is being reconstructed.": "3D-фото снято, людей: {count}. Идёт реконструкция.",
+  "3D picture of {count} people taken: its reconstruction starts {when}.": "3D-фото снято, людей: {count}. Реконструкция начнётся {when}.",
+  "{count} people found, all done": "Найдено людей: {count}, все готовы",
+  "{count} people found, {gone} done so far": "Найдено людей: {count}, готово: {gone}"
+}

@@ -49,6 +49,8 @@ pub struct Progress {
     cancel: AtomicBool,
     /// The person chose to go on without waiting for SteamVR and VRChat to close (an uninstall).
     go_on: AtomicBool,
+    /// The app is never asked to quit: an update started at the person's Quit only waits for that app to have gone.
+    asks_nobody: AtomicBool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -135,6 +137,12 @@ impl Progress {
         self.go_on.store(true, Ordering::Relaxed);
     }
 
+    /// Waits for the app without asking it to quit (an update at the person's Quit: the app quits already, and one started
+    /// again since is not closed in front of the person).
+    pub fn ask_nobody(&self) {
+        self.asks_nobody.store(true, Ordering::Relaxed);
+    }
+
     pub(crate) fn going_on(&self) -> bool {
         self.go_on.load(Ordering::Relaxed)
     }
@@ -167,7 +175,7 @@ pub(crate) fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, s
         return Ok(());
     }
     progress.label(tr("Closing Orbiters - N4N0…"));
-    if system::app_runs_from(dir) {
+    if !progress.asks_nobody.load(Ordering::Relaxed) && system::app_runs_from(dir) {
         system::ask_app_to_quit();
     }
     let stop = || progress.forced() || progress.cancelled();
@@ -729,6 +737,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("kept-projects.json", Kind::File),
     ("kept-projects-done.json", Kind::File),
     ("unity-cache-folders.json", Kind::File),
+    // When Unity's Orbiters server was turned from here: an open Unity has not seen it.
+    ("unity-server-turned.json", Kind::File),
     // Batch 1235: the projects kept up to date by themselves, and what each one's last round did.
     ("kept-projects.json", Kind::File),
     ("kept-projects-done.json", Kind::File),

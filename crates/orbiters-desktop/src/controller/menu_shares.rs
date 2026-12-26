@@ -55,6 +55,8 @@ pub(super) struct MenuShares {
     /// last look.
     made: HashSet<String>,
     running: Option<PathBuf>,
+    /// Those another computer was making then.
+    away: Vec<PathBuf>,
     /// What N4N0 was handed last.
     sent: Option<CapturesView>,
 }
@@ -135,6 +137,8 @@ impl MenuShares {
                 row.phase = if job.paused { CapturePhase::Paused { percent } } else { CapturePhase::Making { percent } };
             } else if snap.reconstruct_queue.iter().any(|d| is(d)) {
                 row.phase = CapturePhase::Waiting;
+            } else if let Some(away) = snap.away(Path::new(&row.key)) {
+                row.phase = CapturePhase::Making { percent: (away.fraction * 100.0).clamp(0.0, 99.0) as u8 };
             } else if self.made.contains(&name) {
                 row.phase = CapturePhase::Ready;
             }
@@ -228,6 +232,14 @@ impl super::Controller {
             }
             m.running = running;
         }
+        let away = snap.made_away();
+        if m.away != away {
+            for done in std::mem::replace(&mut m.away, away) {
+                if !m.away.contains(&done) && orbiters_core::reconstruction::read_report(&done).is_some() {
+                    m.made.insert(folder(&done));
+                }
+            }
+        }
         // Shares waiting for a 3D view: they go once it is made, and give up when nothing makes it.
         let mut go = Vec::new();
         // Another member signed in since: what the one before asked is not shared as them.
@@ -236,8 +248,7 @@ impl super::Controller {
         for (name, asked) in m.asked.iter_mut() {
             let Asked::Waiting { entry, ask, since, .. } = asked else { continue };
             let made = m.made.contains(name) || entry.local.as_ref().is_some_and(|l| orbiters_core::reconstruction::read_report(l.path()).is_some());
-            let busy =
-                snap.reconstruction.as_ref().is_some_and(|j| folder(&j.session_dir) == *name) || snap.reconstruct_queue.iter().any(|d| folder(d) == *name);
+            let busy = snap.making(Path::new(name)) || entry.local.as_ref().is_some_and(|l| self.moves.locked().contains_key(l.path()));
             if made {
                 let mut entry = (**entry).clone();
                 entry.ready = true;
@@ -312,9 +323,9 @@ impl super::Controller {
             self.menu_share_job(entry, ask, settings.development, epoch)
         } else {
             let dir = entry.local.as_ref().map(|l| l.path().to_path_buf()).unwrap_or_default();
-            let busy = snap.reconstruction.as_ref().is_some_and(|j| folder(&j.session_dir) == name) || snap.reconstruct_queue.iter().any(|d| folder(d) == name);
+            let busy = snap.making(&dir) || self.moves.locked().contains_key(&dir);
             if !busy {
-                self.queue_reconstruction(dir).map_err(|e| fill(tr_latin("Its 3D view cannot be made: {error}"), &[("error", &on_screen(&e.to_string()))]))?;
+                self.make_fastest(dir, false).map_err(|e| fill(tr_latin("Its 3D view cannot be made: {error}"), &[("error", &on_screen(&e.to_string()))]))?;
             }
             Asked::Waiting { entry: Box::new(entry), ask, since: Instant::now(), epoch }
         };
@@ -443,6 +454,7 @@ mod tests {
             no_depth: false,
             trimmed: false,
             result: None,
+            improved: false,
             picture: None,
             size: None,
             layers: Vec::new(),

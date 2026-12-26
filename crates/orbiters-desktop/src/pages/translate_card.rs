@@ -79,7 +79,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         let facts_of = |t: &orbiters_core::settings::TranslateSettings| TranslateFacts {
             enabled: t.on_here(),
             provider: t.provider,
-            target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
+            target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().plain().tag().to_string()),
             keep_english: t.keep_english,
             agreed: if HERE.eye_picture { t.orbiters_agreed } else { t.orbiters_agreed_window },
             show: t.show,
@@ -109,7 +109,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         }
         widgets::field(ui, tr("Into"), Some(tr("The language translations are written in.")), 260.0, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(260.0, 30.0), Sense::hover());
-            let app = orbiters_i18n::language().tag().to_string();
+            let app = orbiters_i18n::language().plain().tag().to_string();
             let app_name = format!("{} ({})", target_name(&app), tr("the app's language"));
             let mut names: Vec<String> = vec![app_name];
             names.extend(TARGETS.iter().map(|(_, n)| n.to_string()));

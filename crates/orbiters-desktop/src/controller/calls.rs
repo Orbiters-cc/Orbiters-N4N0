@@ -16,13 +16,16 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::notify_sounds::Quiet;
 use super::rest::{sooner, until, Part};
 use super::{NoticeKind, Shared};
 use crate::state::{CallContact, CallLink, CallPhase, CallView};
 use orbiters_core::account::{Api, ApiError};
-use orbiters_core::call::{self, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
+use orbiters_core::call::{self, AgainCommand, AgainEvent, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
 use orbiters_core::vrchat_accounts::{self, LocalVrchat};
+use orbiters_core::settings::N4n0Settings;
 use orbiters_i18n::{fill, tr, tr_latin};
+use orbiters_sound::{Ring, Ringing};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -59,6 +62,8 @@ const STREAM_RETRY: Duration = Duration::from_secs(2);
 const STREAM_RETRY_MOST: Duration = Duration::from_secs(60);
 /// The longest line of the event stream (a description is a few kB).
 const EVENT_MOST: usize = 256 * 1024;
+/// A new connection offered for a call under way is given this long before another is.
+const AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// This side's candidates that come within this of each other go in one request.
 const BATCH: Duration = Duration::from_millis(100);
 /// Requests about a call give up after this; the relay servers' too (a caller waits on them).
@@ -165,6 +170,16 @@ struct Call {
     connected_at: Option<u64>,
     muted: bool,
     levels: (f32, f32),
+    /// How often the call was connected again (contracts, "A change of network"): the connection under way or made last.
+    round: u32,
+    /// It needs another connection, and has not got it yet.
+    lost: bool,
+    /// When this side last set about offering one.
+    offered_at: Option<Instant>,
+    /// The ring its phase asks for ([`Call::rings`]), as last looked at, and its sound: in the call itself, so whatever
+    /// ends the call ends it too.
+    ring: Option<Ring>,
+    ringing: Option<Ringing>,
 }
 
 impl Call {
@@ -185,7 +200,30 @@ impl Call {
             connected_at: None,
             muted: false,
             levels: (0.0, 0.0),
+            round: 0,
+            lost: false,
+            offered_at: None,
+            ring: None,
+            ringing: None,
         }
+    }
+
+    /// What rings on this computer now: our call until it is answered, or a friend's.
+    fn rings(&self) -> Option<Ring> {
+        match self.phase {
+            CallPhase::Calling if !self.incoming => Some(Ring::Calling),
+            CallPhase::Ringing if self.incoming => Some(Ring::Called),
+            _ => None,
+        }
+    }
+
+    /// This side, the caller, offers another connection now (its relay servers come next), unless it just did.
+    fn offers_again(&mut self, now: Instant) -> Option<u64> {
+        if self.incoming || self.phase != CallPhase::Connected || self.offered_at.is_some_and(|t| now.saturating_duration_since(t) < AGAIN_AFTER) {
+            return None;
+        }
+        self.offered_at = Some(now);
+        Some(self.number)
     }
 
     fn ringing_in(&self) -> bool {
@@ -271,9 +309,20 @@ enum Signal {
     /// `POST /n4n0/calls/:id/answer`: the call is over when it fails.
     Answer { number: u64, id: String, sdp: String },
     /// `POST /n4n0/calls/:id/candidates`, with those that follow within [`BATCH`].
-    Candidates { id: String, candidates: Vec<IceCandidate> },
+    /// `round`: the connection they are for.
+    Candidates { id: String, round: u32, candidates: Vec<IceCandidate> },
+    /// `POST /n4n0/calls/:id/again`: a step of connecting the call again. The worker asks again while it did not come to
+    /// anything, so a failure is only logged.
+    Again { id: String, body: Value },
     /// `POST /n4n0/calls/:id/decline` or `/end` (the call is over here: a failure is only logged).
     Close { id: String, decline: bool },
+}
+
+/// How loud `ring` plays (`None`: it does not). A friend's call stays silent when notifications do (`quiet`); our own is
+/// the answer to the person's press, and rings whatever they told the others.
+fn ring_volume(ring: Ring, settings: &N4n0Settings, quiet: Quiet) -> Option<f32> {
+    let held = ring == Ring::Called && (quiet.windows || quiet.vrchat_busy);
+    (settings.call_ring && settings.call_ring_volume > 0.0 && !held).then_some(settings.call_ring_volume.min(1.0))
 }
 
 /// What a change of the calls asks for.
@@ -283,6 +332,8 @@ struct Acts {
     worker: Vec<CallCommand>,
     /// Requests to Orbiters, in order.
     signals: Vec<Signal>,
+    /// This call of ours is offered another connection, once its relay servers came.
+    again: Option<u64>,
     /// What the panel says.
     say: Option<String>,
     notice: Option<(NoticeKind, String)>,
@@ -448,6 +499,71 @@ impl CallsRuntime {
         acts
     }
 
+    /// Call `number` needs another connection (its worker says so, every few seconds). The network may be another one:
+    /// nothing that was open to Orbiters is trusted any more. The caller offers; the friend's side asks it to.
+    fn lost(&mut self, number: u64, now: Instant) -> Acts {
+        let Some(c) = self.call.as_mut().filter(|c| c.number == number && c.phase == CallPhase::Connected) else { return Acts::default() };
+        let first = !std::mem::replace(&mut c.lost, true);
+        let mut acts = Acts { publish: first, ..Default::default() };
+        if !c.incoming {
+            acts.again = c.offers_again(now);
+        } else if let Some(id) = c.id.clone() {
+            acts.signals.push(Signal::Again { id, body: json!({ "round": c.round + 1, "ask": true }) });
+        }
+        self.client = None;
+        self.stream_failures = 0;
+        self.stream_retry_at = None;
+        if first {
+            // Opened again at once; the one that was ends at its next line.
+            self.streaming = None;
+        }
+        acts
+    }
+
+    /// Our call `number`, once the relay servers for its next connection were asked for.
+    fn offer_again(&mut self, number: u64, relays: Relays) -> Acts {
+        let direct = self.direct;
+        let Some(c) = self.current(number).filter(|c| !c.incoming && c.phase == CallPhase::Connected) else { return Acts::default() };
+        let ice_servers = match relays {
+            Relays::Got(servers) => servers,
+            // Calls were closed for this account: that ended it.
+            Relays::Denied => return Acts::default(),
+            Relays::Failed(e) => {
+                log_warn!("calls ice-servers: {e}", e = e);
+                if !direct {
+                    c.offered_at = None;
+                    return Acts::default();
+                }
+                Vec::new()
+            }
+        };
+        c.round += 1;
+        Acts { worker: vec![CallCommand::Again { call: number, round: c.round, step: AgainCommand::Offer { ice_servers } }], ..Default::default() }
+    }
+
+    /// The server's `again`: the other side's part of connecting this call again. What belongs to an earlier round does
+    /// nothing.
+    fn again_event(&mut self, v: &Value, now: Instant) -> Acts {
+        let Some(c) = self.call.as_mut().filter(|c| c.phase == CallPhase::Connected) else { return Acts::default() };
+        let round = round_of(v);
+        let step = if c.incoming {
+            match v["offer"].as_str() {
+                Some(offer) if round > c.round => {
+                    c.round = round;
+                    AgainCommand::Answer { offer: offer.to_string(), ice_servers: call::ice_servers(&v["ice_servers"]) }
+                }
+                _ => return Acts::default(),
+            }
+        } else if let Some(sdp) = v["answer"].as_str().filter(|_| round == c.round) {
+            AgainCommand::RemoteAnswer { sdp: sdp.to_string() }
+        } else if v["ask"] == true {
+            return Acts { again: c.offers_again(now), ..Default::default() };
+        } else {
+            return Acts::default();
+        };
+        Acts { worker: vec![CallCommand::Again { call: c.number, round, step }], ..Default::default() }
+    }
+
     /// This side declines the ringing call, or hangs up.
     fn hang_up(&mut self) -> Acts {
         let Some(c) = &self.call else { return Acts::default() };
@@ -492,6 +608,9 @@ impl CallsRuntime {
             return self.incoming(id, v, now);
         }
         let Some(c) = self.call.as_mut().filter(|c| c.id.as_deref() == Some(id)) else { return Acts::default() };
+        if event == "again" {
+            return self.again_event(v, now);
+        }
         let ending = match event {
             "answered" if !c.incoming && c.phase == CallPhase::Calling => {
                 c.phase = CallPhase::Connecting;
@@ -501,7 +620,7 @@ impl CallsRuntime {
                 acts.worker.push(CallCommand::RemoteAnswer { call: c.number, sdp: v["answer"].as_str().unwrap_or_default().to_string() });
                 // Our candidates waited for this: the friend took the call.
                 if !c.outbox.is_empty() {
-                    acts.signals.push(Signal::Candidates { id: id.to_string(), candidates: std::mem::take(&mut c.outbox) });
+                    acts.signals.push(Signal::Candidates { id: id.to_string(), round: 0, candidates: std::mem::take(&mut c.outbox) });
                 }
                 return acts;
             }
@@ -509,6 +628,11 @@ impl CallsRuntime {
                 let list: Vec<IceCandidate> = v["candidates"].as_array().map(|a| a.iter().filter_map(IceCandidate::from_value).collect()).unwrap_or_default();
                 if list.is_empty() {
                     return Acts::default();
+                }
+                let round = round_of(v);
+                if round > 0 {
+                    let step = AgainCommand::Candidates { candidates: list };
+                    return Acts { worker: vec![CallCommand::Again { call: c.number, round, step }], ..Default::default() };
                 }
                 if c.worker.is_some() && !c.ringing_in() {
                     return Acts { worker: vec![CallCommand::Candidates { call: c.number, candidates: list }], ..Default::default() };
@@ -580,14 +704,14 @@ impl CallsRuntime {
                 let mut acts = Acts::default();
                 acts.signals.push(Signal::Answer { number: call, id: id.clone(), sdp });
                 if !c.outbox.is_empty() {
-                    acts.signals.push(Signal::Candidates { id, candidates: std::mem::take(&mut c.outbox) });
+                    acts.signals.push(Signal::Candidates { id, round: 0, candidates: std::mem::take(&mut c.outbox) });
                 }
                 acts
             }
             CallEvent::Candidate { call, candidate } => {
                 let Some(c) = self.current(call) else { return Acts::default() };
                 match (&c.id, c.open) {
-                    (Some(id), true) => Acts { signals: vec![Signal::Candidates { id: id.clone(), candidates: vec![candidate] }], ..Default::default() },
+                    (Some(id), true) => Acts { signals: vec![Signal::Candidates { id: id.clone(), round: 0, candidates: vec![candidate] }], ..Default::default() },
                     _ => {
                         if c.outbox.len() < KEPT_MOST {
                             c.outbox.push(candidate);
@@ -602,6 +726,21 @@ impl CallsRuntime {
                 c.connected_at = Some(now_ms());
                 c.since = now;
                 Acts { say: Some(fill(tr_latin("On a call with {name}."), &[("name", &c.name)])), publish: true, ..Default::default() }
+            }
+            CallEvent::Lost { call } => self.lost(call, now),
+            CallEvent::Again { call, round, step } => {
+                let Some(c) = self.current(call).filter(|c| c.round == round) else { return Acts::default() };
+                let Some(id) = c.id.clone() else { return Acts::default() };
+                let signal = match step {
+                    AgainEvent::Offer { sdp } => Signal::Again { id, body: json!({ "round": round, "offer": sdp }) },
+                    AgainEvent::Answer { sdp } => Signal::Again { id, body: json!({ "round": round, "answer": sdp }) },
+                    AgainEvent::Candidate { candidate } => Signal::Candidates { id, round, candidates: vec![candidate] },
+                    AgainEvent::Connected => {
+                        (c.lost, c.offered_at) = (false, None);
+                        return Acts { publish: true, ..Default::default() };
+                    }
+                };
+                Acts { signals: vec![signal], ..Default::default() }
             }
             CallEvent::Levels { call, mic, remote } => {
                 let Some(c) = self.current(call) else { return Acts::default() };
@@ -671,6 +810,11 @@ impl CallsRuntime {
         };
         self.finish(ending, true)
     }
+}
+
+/// Which connection of a call an event of the server is about (none: the first).
+fn round_of(v: &Value) -> u32 {
+    v["round"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
 }
 
 fn now_ms() -> u64 {
@@ -1345,6 +1489,7 @@ impl super::Controller {
         let mut said = Vec::new();
         let mut notices = Vec::new();
         let mut publish = false;
+        let again = acts.again.take();
         loop {
             let mut next = None;
             for command in std::mem::take(&mut acts.worker) {
@@ -1370,6 +1515,15 @@ impl super::Controller {
         }
         drop(rt);
         drop(gone);
+        if let Some(number) = again {
+            let ctl = self.clone();
+            orbiters_core::threads::start("call-again", move || {
+                let relays = ctl.relays();
+                let mut rt = ctl.calls.locked();
+                let acts = rt.offer_again(number, relays);
+                ctl.calls_act(rt, acts);
+            });
+        }
         // A call that began elsewhere (a command, an event) has its phases' times to look at.
         if super::scheduler::current_task() != Some("calls") && std::thread::current().name() != Some("calls") {
             self.rests.wake("calls");
@@ -1471,11 +1625,13 @@ impl super::Controller {
             }
             let Some((api, token)) = self.calls_api().filter(|(api, token)| api.url("") == stamp.0 && *token == stamp.1) else { continue };
             match signal {
-                Signal::Candidates { id, mut candidates } => {
+                Signal::Candidates { id, round, mut candidates } => {
                     let until = Instant::now() + BATCH;
                     loop {
                         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                            Ok((more_stamp, Signal::Candidates { id: more_id, candidates: more })) if more_id == id && more_stamp == stamp => candidates.extend(more),
+                            Ok((more_stamp, Signal::Candidates { id: more_id, round: more_round, candidates: more })) if more_id == id && more_round == round && more_stamp == stamp => {
+                                candidates.extend(more)
+                            }
                             Ok(other) => {
                                 carried = Some(other);
                                 break;
@@ -1483,7 +1639,11 @@ impl super::Controller {
                             Err(_) => break,
                         }
                     }
-                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/candidates"), &json!({ "candidates": candidates })) {
+                    let mut body = json!({ "candidates": candidates });
+                    if round > 0 {
+                        body["round"] = json!(round);
+                    }
+                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/candidates"), &body) {
                         log_warn!("calls candidates: {e:#}", e = e);
                         if super::calls_access::not_enabled(&e) {
                             self.calls_access_denied(&token);
@@ -1523,6 +1683,14 @@ impl super::Controller {
                         let mut rt = self.calls.locked();
                         let acts = rt.signal_failed(number);
                         self.calls_act(rt, acts);
+                    }
+                }
+                Signal::Again { id, body } => {
+                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/again"), &body) {
+                        log_warn!("calls again: {e:#}", e = e);
+                        if super::calls_access::not_enabled(&e) {
+                            self.calls_access_denied(&token);
+                        }
                     }
                 }
                 Signal::Close { id, decline } => {
@@ -1762,6 +1930,7 @@ impl super::Controller {
                     number: c.number,
                     name: c.name.clone(),
                     phase: c.phase,
+                    connecting_again: c.lost,
                     incoming: c.incoming,
                     connected_at_ms: c.connected_at,
                     muted: c.muted,
@@ -1773,12 +1942,76 @@ impl super::Controller {
             }
         };
         self.update_if(|s| s.n4n0.calls.set(status));
+        self.calls_ring();
+    }
+
+    /// The ring follows the call's phase: it starts when the phase asks for one and stops as soon as it does not.
+    fn calls_ring(&self) {
+        let (number, ring) = {
+            let mut rt = self.calls.locked();
+            let Some(c) = rt.call.as_mut() else { return };
+            let ring = c.rings();
+            if c.ring == ring {
+                return;
+            }
+            c.ring = ring;
+            c.ringing = None;
+            let Some(ring) = ring else { return };
+            (c.number, ring)
+        };
+        let snap = self.view();
+        let quiet = Quiet {
+            windows: ring == Ring::Called && super::notify_sounds::windows_quiet(),
+            vrchat_busy: snap.launcher.me.as_ref().is_some_and(|me| me.status == orbiters_core::launcher::Status::Busy),
+        };
+        let volume = ring_volume(ring, &snap.settings.n4n0, quiet);
+        drop(snap);
+        let Some(volume) = volume.filter(|_| !cfg!(test)) else { return };
+        // Answered or over meanwhile: nothing rings.
+        if let Some(c) = self.calls.locked().current(number).filter(|c| c.ring == Some(ring)) {
+            c.ringing = Some(Ringing::start(ring, volume, None));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server of these tests, chosen for good. Until something chooses, it is Unity's switch on this computer; a test that
+    /// draws the app beside these chooses production, and an account looked at before then was another server's.
+    fn one_server() -> orbiters_core::account::Server {
+        crate::controller::follow_environment(false);
+        orbiters_core::account::Server::current()
+    }
+
+    /// Batch 1237: our call rings until it is answered, a friend's until it is taken, and nothing rings after.
+    #[test]
+    fn a_call_rings_only_while_it_waits_for_an_answer() {
+        let now = Instant::now();
+        let mut ours = Call::new(1, "c_1".into(), "Nova".into(), false, now);
+        let mut theirs = Call::new(2, "c_1".into(), "Nova".into(), true, now);
+        assert_eq!((ours.rings(), theirs.rings()), (Some(Ring::Calling), Some(Ring::Called)));
+        for phase in [CallPhase::Connecting, CallPhase::Connected] {
+            (ours.phase, theirs.phase) = (phase, phase);
+            assert_eq!((ours.rings(), theirs.rings()), (None, None), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn rings_follow_their_setting_and_do_not_disturb() {
+        let on = N4n0Settings::default();
+        assert!(on.call_ring);
+        for quiet in [Quiet { windows: true, vrchat_busy: false }, Quiet { windows: false, vrchat_busy: true }] {
+            assert_eq!(ring_volume(Ring::Called, &on, quiet), None);
+            assert_eq!(ring_volume(Ring::Calling, &on, quiet), Some(on.call_ring_volume), "the person's own call");
+        }
+        assert_eq!(ring_volume(Ring::Called, &on, Quiet::default()), Some(on.call_ring_volume));
+        for off in [N4n0Settings { call_ring: false, ..on.clone() }, N4n0Settings { call_ring_volume: 0.0, ..on.clone() }] {
+            assert_eq!(ring_volume(Ring::Called, &off, Quiet::default()), None);
+            assert_eq!(ring_volume(Ring::Calling, &off, Quiet::default()), None);
+        }
+    }
 
     #[test]
     fn presence_change_wakes_cannot_skip_retry_after_and_the_latest_value_wins() {
@@ -1842,7 +2075,7 @@ mod tests {
             Some(orbiters_core::account::Account { token: "orbit-test".into(), user: Some("42".into()), username: Some("Nova".into()), avatar_url: None, features: None });
         ctl.update(|s| s.account.state = crate::state::AccountState::SignedIn { username: "Nova".into() });
         let features = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), allowed)]);
-        ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", Some(&features));
+        ctl.calls_access_checked(one_server(), Some("42"), "orbit-test", Some(&features));
         ctl
     }
 
@@ -1958,7 +2191,7 @@ mod tests {
     /// (account switch while it was on its way), it never opens nor closes the new account's calls.
     #[test]
     fn answers_for_the_account_before_a_switch_never_touch_the_next_one() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let yes = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), true)]);
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         let sign_in = |user: &str, token: &str| {
@@ -2012,7 +2245,7 @@ mod tests {
     /// the account before, friends, and N4N0's call menu go), and the new account's own data is taken.
     #[test]
     fn an_account_switch_drops_what_was_on_its_way_for_the_account_before() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let base = Api::new(server).url("");
         let a: Stamp = (base.clone(), "orbit-test".into());
         let b: Stamp = (base, "orbit-b".into());
@@ -2070,7 +2303,7 @@ mod tests {
     /// menu), and B's first look starts from nothing.
     #[test]
     fn a_sign_out_then_a_sign_in_as_b_keeps_nothing_of_a() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let ctl = signed_in_controller(true);
         ctl.account_runtime.lock().unwrap().read = Some((server, None));
         let a: Stamp = (Api::new(server).url(""), "orbit-test".into());
@@ -2110,7 +2343,7 @@ mod tests {
     /// nothing of it and has nothing of it to hang up.
     #[test]
     fn a_connected_call_ends_here_at_sign_out_and_nothing_of_it_reaches_b() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let ctl = signed_in_controller(true);
         ctl.account_runtime.lock().unwrap().read = Some((server, None));
         let (tx, rx) = mpsc::channel();
@@ -2328,7 +2561,7 @@ mod tests {
     #[test]
     fn a_callers_name_on_a_toast_goes_when_the_account_leaves() {
         let ctl = signed_in_controller(true);
-        ctl.account_runtime.lock().unwrap().read = Some((orbiters_core::account::Server::current(), None));
+        ctl.account_runtime.lock().unwrap().read = Some((one_server(), None));
         ctl.calls.lock().unwrap().identity = Some(("http://127.0.0.1:1/".into(), "orbit-test".into()));
         ring(&ctl, "k_1");
         let calling = |ctl: &crate::controller::Shared| {
@@ -2417,7 +2650,7 @@ mod tests {
         assert!(!ctl.calls_open());
         // A session check from an older server says nothing of features: what was known stays.
         let ctl = signed_in_controller(true);
-        ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", None);
+        ctl.calls_access_checked(one_server(), Some("42"), "orbit-test", None);
         assert!(ctl.calls_open());
     }
 
@@ -2554,12 +2787,12 @@ mod tests {
         assert!(rt.worker_event(CallEvent::Candidate { call: n, candidate: candidate(3) }, now).signals.is_empty());
         let acts = rt.server_event("answered", &json!({ "call": "k_1", "answer": "v=0 answer" }), now);
         assert_eq!(acts.worker, vec![CallCommand::RemoteAnswer { call: n, sdp: "v=0 answer".into() }]);
-        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), candidates: vec![candidate(1), candidate(2), candidate(3)] }]);
+        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), round: 0, candidates: vec![candidate(1), candidate(2), candidate(3)] }]);
         assert_eq!(rt.call.as_ref().unwrap().phase, CallPhase::Connecting);
         // From now on they go as they come, and the friend's go to the worker.
         assert_eq!(
             rt.worker_event(CallEvent::Candidate { call: n, candidate: candidate(4) }, now).signals,
-            vec![Signal::Candidates { id: "k_1".into(), candidates: vec![candidate(4)] }]
+            vec![Signal::Candidates { id: "k_1".into(), round: 0, candidates: vec![candidate(4)] }]
         );
         let acts = rt.server_event("candidates", &json!({ "call": "k_1", "candidates": ["candidate:5 1 udp 1 198.51.100.5 9 typ relay"] }), now);
         assert!(matches!(&acts.worker[..], [CallCommand::Candidates { call, candidates }] if *call == n && candidates.len() == 1));
@@ -2600,7 +2833,7 @@ mod tests {
             acts.signals,
             vec![
                 Signal::Answer { number, id: "k_7".into(), sdp: "v=0 answer".into() },
-                Signal::Candidates { id: "k_7".into(), candidates: vec![candidate(2)] }
+                Signal::Candidates { id: "k_7".into(), round: 0, candidates: vec![candidate(2)] }
             ]
         );
     }
@@ -2660,6 +2893,95 @@ mod tests {
         let acts = rt.deadlines(now + CONNECTING_FOR + Duration::from_secs(1));
         assert_eq!(acts.say.as_deref(), Some("The call with Rexouium Fan could not connect."));
         assert!(rt.call.is_none());
+    }
+
+    /// Our call with "Friend" (or a friend's, `incoming_one`), connected.
+    fn connected(incoming_one: bool, now: Instant) -> (CallsRuntime, u64) {
+        let mut rt = CallsRuntime { identity: Some(("https://orbiters.example/api/".into(), "a".into())), ..Default::default() };
+        let n = if incoming_one {
+            incoming(&mut rt, "k_1", now);
+            rt.answer(None, now);
+            rt.call.as_ref().unwrap().number
+        } else {
+            let n = calling(&mut rt, now);
+            rt.created(n, Ok("k_1".into()));
+            rt.server_event("answered", &json!({ "call": "k_1", "answer": "v=0" }), now);
+            n
+        };
+        rt.current(n).unwrap().worker = Some(1);
+        rt.worker_event(CallEvent::Connected { call: n }, now);
+        (rt, n)
+    }
+
+    /// A change of network: the caller offers another connection, once for both sides' asking, and the call stays connected
+    /// all along, with its connection, whatever becomes of the new one.
+    #[test]
+    fn the_caller_offers_a_lost_call_another_connection() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (mut rt, n) = connected(false, start);
+        rt.streaming = Some((1, "a".into()));
+        rt.stream_failures = 5;
+        let acts = rt.worker_event(CallEvent::Lost { call: n }, at(1));
+        assert_eq!((acts.again, acts.publish, acts.signals.len()), (Some(n), true, 0));
+        assert!(rt.streaming.is_none() && rt.stream_failures == 0 && rt.call.as_ref().unwrap().lost, "the event stream is opened again");
+        // The friend's side noticed too: the offer on its way is for both.
+        let ask = json!({ "call": "k_1", "round": 1, "ask": true });
+        assert_eq!(rt.server_event("again", &ask, at(2)).again, None);
+        // Its relay servers did not come: the next time it is said again. The stream opened meanwhile stays.
+        assert!(rt.offer_again(n, Relays::Failed("no".into())).worker.is_empty());
+        rt.streaming = Some((2, "a".into()));
+        assert_eq!(rt.worker_event(CallEvent::Lost { call: n }, at(3)).again, Some(n));
+        assert!(rt.streaming.is_some());
+        let step = AgainCommand::Offer { ice_servers: vec![] };
+        assert_eq!(rt.offer_again(n, Relays::Got(vec![])).worker, vec![CallCommand::Again { call: n, round: 1, step }]);
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Offer { sdp: "v=1".into() } }, at(3));
+        assert_eq!(acts.signals, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 1, "offer": "v=1" }) }]);
+        let c = candidate(1);
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Candidate { candidate: c.clone() } }, at(3));
+        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), round: 1, candidates: vec![c.clone()] }]);
+        // Nobody answers (it never came): offered anew when it is still needed. An answer to the earlier one is late.
+        assert_eq!(rt.server_event("again", &ask, at(8)).again, Some(n));
+        rt.offer_again(n, Relays::Got(vec![]));
+        assert_eq!(rt.call.as_ref().map(|c| (c.phase, c.round)), Some((CallPhase::Connected, 2)));
+        assert!(rt.server_event("again", &json!({ "call": "k_1", "round": 1, "answer": "late" }), at(8)).worker.is_empty());
+        let step = AgainCommand::RemoteAnswer { sdp: "v=2".into() };
+        let acts = rt.server_event("again", &json!({ "call": "k_1", "round": 2, "answer": "v=2" }), at(9));
+        assert_eq!(acts.worker, vec![CallCommand::Again { call: n, round: 2, step }]);
+        let step = AgainCommand::Candidates { candidates: vec![c.clone()] };
+        let acts = rt.server_event("candidates", &json!({ "call": "k_1", "round": 2, "candidates": [c] }), at(9));
+        assert_eq!(acts.worker, vec![CallCommand::Again { call: n, round: 2, step }]);
+        assert!(rt.deadlines(at(1000)).say.is_none(), "it is connected: no phase runs out");
+        // Of an earlier round: nothing. Of this one: the call goes over it.
+        rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Connected }, at(10));
+        assert!(rt.call.as_ref().unwrap().lost);
+        assert!(rt.worker_event(CallEvent::Again { call: n, round: 2, step: AgainEvent::Connected }, at(10)).publish);
+        assert!(!rt.call.as_ref().unwrap().lost);
+        // The caller answers no offer.
+        assert!(rt.server_event("again", &json!({ "call": "k_1", "round": 3, "offer": "v=0" }), at(20)).worker.is_empty());
+    }
+
+    /// The friend's side asks for the offer, every time it is still needed, and answers the latest one.
+    #[test]
+    fn the_friend_asks_for_another_connection_and_answers() {
+        let now = Instant::now();
+        let (mut rt, n) = connected(true, now);
+        for _ in 0..2 {
+            let acts = rt.worker_event(CallEvent::Lost { call: n }, now);
+            assert_eq!((acts.again, acts.signals), (None, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 1, "ask": true }) }]));
+        }
+        let offer = |round: u32| json!({ "call": "k_1", "round": round, "offer": "v=1", "ice_servers": [{ "urls": ["turn:b"], "username": "u", "credential": "p" }] });
+        let acts = rt.server_event("again", &offer(2), now);
+        let Some(CallCommand::Again { call, round: 2, step: AgainCommand::Answer { offer: sdp, ice_servers } }) = acts.worker.first() else { panic!("{:?}", acts.worker) };
+        assert_eq!((*call, sdp.as_str(), ice_servers.len()), (n, "v=1", 1));
+        assert!(rt.server_event("again", &offer(1), now).worker.is_empty() && rt.server_event("again", &offer(2), now).worker.is_empty(), "late, or twice");
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 2, step: AgainEvent::Answer { sdp: "v=2".into() } }, now);
+        assert_eq!(acts.signals, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 2, "answer": "v=2" }) }]);
+        // Another call's, or one that only rings: nothing.
+        assert!(rt.server_event("again", &json!({ "call": "k_2", "round": 9, "offer": "v=1" }), now).worker.is_empty());
+        rt.hang_up();
+        incoming(&mut rt, "k_3", now);
+        assert!(rt.server_event("again", &json!({ "call": "k_3", "round": 1, "offer": "v=1" }), now).worker.is_empty());
     }
 
     #[test]

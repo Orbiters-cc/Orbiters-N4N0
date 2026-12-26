@@ -332,10 +332,14 @@ pub enum ToService {
     /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
+    /// A picture taken with VRChat's camera for the QR code scan under way.
+    CameraPictureTake,
     /// The camera's Links button: one read of what the camera sees (`active`), or the links shown put away.
     CameraLinks { active: bool },
     /// One of the links the camera read, picked: opened as a QR code's link.
     CameraLinkOpen { url: String },
+    /// "Keep the picture": the one a QR code was read in does not go to the Recycle Bin.
+    CameraPictureKeep { id: u64 },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
     WindowRest { offer: Option<crate::state::RestOffer> },
     /// The offer the VR band shows now (`None`: none: hidden by SteamVR's dashboard, replaced by "Talk with N4N0?").
@@ -447,6 +451,11 @@ pub enum ToService {
         dir: PathBuf,
         when: crate::state::MakeWhen,
     },
+    /// Makes a session's 3D on another of the person's computers, or here.
+    ReconstructOn {
+        dir: PathBuf,
+        device: Option<String>,
+    },
     /// Takes a session off the reconstruction waiting list.
     Unqueue {
         dir: PathBuf,
@@ -545,6 +554,10 @@ pub enum ToService {
     /// The Automation tab, a friend's Auto-Accept requests (batch 1215).
     Automations {
         command: crate::automations_view::Command,
+    },
+    /// The Automation page's OSC tab (batch 1237).
+    OscRoutes {
+        command: crate::osc_routes_view::Command,
     },
     /// Group photo announcements & "Want to play with you" notifications (batch 1211).
     SocialNotice {
@@ -1849,6 +1862,7 @@ pub(crate) mod tests {
         s.world_favorites.read = true;
         s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2, previous: None, undo_of: None, account: None });
         s.camera_open_said = Some(false);
+        s.camera_place_unknown = true;
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];
         s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
@@ -1881,6 +1895,7 @@ pub(crate) mod tests {
         o.test_afk = true;
         o.bot = Some(false);
         o.bot_keeps_menu = true;
+        o.without_drone = true;
         o.player = true;
         o.player_open = true;
         o.player_manual_open = 2;
@@ -1932,8 +1947,8 @@ pub(crate) mod tests {
         // The avatar gun: worn, loaded, its picker asked for once.
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
-        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
-        s.automations = crate::automations_view::Status { account: Some("usr_me".into()), problem: Some("Kept nowhere".into()), ..Default::default() };
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1, flow: false, ask: None, yes: String::new() });
+        s.automations = crate::automations_view::Status { account: Some("usr_me".into()), problem: Some("Kept nowhere".into()), away: vec![crate::automations_view::Device { name: "Pads".into(), held: true }], ..Default::default() };
         s.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
             id: 1,
             from_id: "usr_x".into(),
@@ -1953,9 +1968,11 @@ pub(crate) mod tests {
         s.db_import = crate::parts::db_import::Status {
             looked: true,
             cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
+            called: "VRCXF".into(),
         };
         s.other_tools = crate::parts::other_tools::Status {
             rows: vec![crate::parts::other_tools::Row { tool: crate::parts::other_tools::Tool::Vrcnext, standing: crate::parts::other_tools::Standing::Open, last: Some((5, 6)), first: Some(7), newest: None, copies: 8, restored: None }],
+            called: "VRCXF".into(),
         };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
@@ -1981,6 +1998,19 @@ pub(crate) mod tests {
             picture_hidden: true,
             view_restored_until_s: 15,
         };
+        // The OSC routes (batch 1237): one that runs, one kept for a newer build, and a value passing.
+        {
+            use crate::osc_routes_view::{Devices, Saved, Shown, State, Status};
+            use orbiters_n4n0_core::routes::{engine::{Live, Value}, midi, From, How, Place, Reach, Route, Wire};
+            let route = Route { id: 3, on: true, ..Route::new(From::Port { port: 9020, others: false, only: None }, Place::Avatar) };
+            let mut pads = Route::new(From::Midi { name: "Pads".into() }, Place::Lights { how: How::Sacn, universe: 2, to: Reach::Device(std::net::Ipv4Addr::new(192, 168, 1, 9)) });
+            pads.to.push(orbiters_n4n0_core::routes::To { place: Place::Wire(Wire { to: None, port: 3032, slip: true, others: true }), path: "=%2".into() });
+            let pads = Shown { route: Route { id: 5, on: true, ..pads }, state: State::Device { name: "Pads".into(), held: true } };
+            let moved = midi::Moved { channel: 1, what: midi::What::Control(7), value: 3 };
+            let devices = Some(Devices { here: true, ins: vec!["Pads".into()], outs: vec!["Synth".into()], moved: Some(("Pads".into(), moved, 4)) });
+            s.osc_routes = Status { routes: vec![Shown { route, state: State::Runs { beside: Some("Mixer.exe".into()) } }, pads], devices, newer: vec![(4, "Pads".into())], saved: Some(Saved { token: 1, id: 3 }), ..Default::default() };
+            s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
+        }
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

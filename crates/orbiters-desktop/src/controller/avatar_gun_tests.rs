@@ -10,7 +10,7 @@ const AVATAR: &str = "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
 /// The credential the hits come to.
 const THEIRS: &str = "theirs";
 const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
-const FRIEND: &str = "usr_1339e525-d75d-4832-9104-98dd89287681";
+const FRIEND: &str = "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f";
 
 #[test]
 fn confirmation_uses_only_new_echoes_and_stops_before_a_second_route() {

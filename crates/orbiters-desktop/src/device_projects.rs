@@ -5,6 +5,7 @@ use orbiters_project_sync::{Check, Host, Local};
 use orbiters_projects::{discovery, gallery, hidden, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
     let links = data.parent().and_then(Path::parent).map(Path::to_owned);
@@ -115,10 +116,13 @@ fn decode_cover(path: &Path) -> Option<String> {
     (jpeg.len() <= 12288).then(|| STANDARD.encode(jpeg))
 }
 
-pub fn recover() {
-    discovery::low_priority();
+/// What an interrupted move left is put right. The start waits for this `within` that long: only what is left after it gives way to
+/// other programs (it used to from its first instruction, and a computer busy starting held the app's start for the whole second:
+/// production 59082).
+pub fn recover(within: Duration) {
+    let started = Instant::now();
     if orbiters_booster::vrchat::pids().is_empty() {
-        recover_when_idle();
+        recover_in(&orbiters_core::paths::local_data_root().join("link"), started, within);
     } else {
         // Startup joins this call. Wait separately so recovery still runs
         // after the game closes, even with no active device account.
@@ -127,19 +131,47 @@ pub fn recover() {
             while !orbiters_booster::vrchat::pids().is_empty() {
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
-            recover_when_idle();
+            recover_in(&orbiters_core::paths::local_data_root().join("link"), Instant::now(), Duration::ZERO);
         });
     }
 }
-fn recover_when_idle() {
-    let root = orbiters_core::paths::local_data_root().join("link");
+fn recover_in(root: &Path, started: Instant, within: Duration) {
     let Ok(folders) = std::fs::read_dir(root) else { return };
+    let mut waited_for = true;
     for entry in folders.flatten() {
+        if waited_for && started.elapsed() >= within {
+            waited_for = false;
+            discovery::low_priority();
+        }
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             if let Err(cause) = orbiters_project_sync::recover_at_start(&entry.path().join("projects")) {
                 orbiters_core::log_warn!("devices: project recovery pending ({cause})", cause = cause);
                 // i18n: not shown (diagnostic)
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Production 59082: the start waited a second for work that gave way to every other program while Windows was starting.
+    #[test]
+    fn recovery_gives_way_only_once_the_start_no_longer_waits() {
+        let root = std::env::temp_dir().join(format!("orbiters-recovery-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("one")).unwrap();
+        let priority = |within: Duration| {
+            let root = root.clone();
+            let run = move || {
+                recover_in(&root, Instant::now(), within);
+                // SAFETY: reads this thread's own priority.
+                unsafe { windows::Win32::System::Threading::GetThreadPriority(windows::Win32::System::Threading::GetCurrentThread()) }
+            };
+            std::thread::spawn(run).join().unwrap()
+        };
+        assert_eq!(priority(Duration::from_secs(60)), 0, "the start waits: as any other thread");
+        assert!(priority(Duration::ZERO) < 0, "nobody waits: below the others");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -505,13 +505,13 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// A log as profile 1's VRChat writes it (its first lines as on 2026-11-15, 04:58:40).
+    /// A log as profile 1's VRChat writes it (its first lines; the day is made up).
     fn write_log(path: &Path, world: &str) {
         let mut f = std::fs::File::create(path).unwrap();
-        writeln!(f, "2026.11.15 04:58:40 Debug      -  Launching with args: 3").unwrap();
-        writeln!(f, "2026.11.15 04:58:40 Debug      -  Arg: vrchat://launch?ref=orbiters.cc&id={world}:84156~private(usr_dfc96b2c-1aec-4775-9557-eef94a7f02c3)~region(eu)").unwrap();
-        writeln!(f, "2026.11.15 04:58:40 Debug      -  Arg: --profile=1").unwrap();
-        writeln!(f, "2026.11.15 04:58:40 Debug      -  Arg: --osc=9010:127.0.0.1:9011").unwrap();
+        writeln!(f, "2026.10.19 04:58:40 Debug      -  Launching with args: 3").unwrap();
+        writeln!(f, "2026.10.19 04:58:40 Debug      -  Arg: vrchat://launch?ref=orbiters.cc&id={world}:84156~private(usr_dfc96b2c-1aec-4775-9557-eef94a7f02c3)~region(eu)").unwrap();
+        writeln!(f, "2026.10.19 04:58:40 Debug      -  Arg: --profile=1").unwrap();
+        writeln!(f, "2026.10.19 04:58:40 Debug      -  Arg: --osc=9010:127.0.0.1:9011").unwrap();
     }
 
     #[test]
@@ -519,25 +519,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-own-log-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         // The session's last VRChat, in the last world: made a while ago, written to until it quit, a moment before the launch.
-        let old = dir.join("output_log_2026-11-15_04-57-20.txt");
-        write_log(&old, "wrld_41efe3b1-9931-40ab-a15d-6946d22481b5");
+        let old = dir.join("output_log_2026-10-19_04-57-20.txt");
+        write_log(&old, "wrld_5a3b0009-1a2b-4c3d-8e4f-0a1b2c3d0009");
         std::thread::sleep(Duration::from_millis(600));
-        std::fs::OpenOptions::new().append(true).open(&old).unwrap().write_all(b"2026.11.15 04:58:30 Debug      -  uSpeak: Stop Microphone\n").unwrap();
+        std::fs::OpenOptions::new().append(true).open(&old).unwrap().write_all(b"2026.10.19 04:58:30 Debug      -  uSpeak: Stop Microphone\n").unwrap();
         let since = SystemTime::now();
         // The first look after the launch: the new VRChat has no log yet. The old one, written to 0 s ago, is not this start's.
         assert_eq!(own_log(&dir, since, 1, (9010, 9011), &[]), None, "the log its previous VRChat just left is not this start's");
         // Then the new VRChat makes its own: that one, at once.
         std::thread::sleep(Duration::from_millis(50));
-        let new = dir.join("output_log_2026-11-15_04-58-38.txt");
-        write_log(&new, "wrld_ae001ea3-ed05-42f0-adf2-3d47efd10a77");
+        let new = dir.join("output_log_2026-10-19_04-58-38.txt");
+        write_log(&new, "wrld_5a3b000a-1a2b-4c3d-8e4f-0a1b2c3d000a");
         assert_eq!(own_log(&dir, since, 1, (9010, 9011), &[]), Some(new.clone()));
         // A log this session followed before is never taken again, whatever its dates.
         assert_eq!(own_log(&dir, since, 1, (9010, 9011), std::slice::from_ref(&new)), None);
         // Another session's log (other ports) is not this one's.
         assert_eq!(own_log(&dir, since, 1, (9020, 9021), &[]), None);
         // The person's own VRChat (no profile, no ports of a session) is never a session's log.
-        let person = dir.join("output_log_2026-11-15_04-58-39.txt");
-        std::fs::write(&person, "2026.11.15 04:58:40 Debug      -  Launching with args: 1\n2026.11.15 04:58:40 Debug      -  Arg: --no-vr\n").unwrap();
+        let person = dir.join("output_log_2026-10-19_04-58-39.txt");
+        std::fs::write(&person, "2026.10.19 04:58:40 Debug      -  Launching with args: 1\n2026.10.19 04:58:40 Debug      -  Arg: --no-vr\n").unwrap();
         assert_eq!(own_log(&dir, since, 1, (9010, 9011), std::slice::from_ref(&new)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

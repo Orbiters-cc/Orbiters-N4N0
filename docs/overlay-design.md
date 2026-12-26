@@ -185,6 +185,13 @@ With Reduce motion everything above is a cut.
 **Budget.** Every animation is over within 22 frames at 72 Hz (300 ms). At rest no part is painted or handed to SteamVR: the springs
 report settled and the loop does nothing (tests `calm_turns`; the bench's "at rest" steps hand over nothing).
 
+**A closing effect** (batch 1235, off by default: Closing effect in the headset's Settings and under Overlay & VR) is the one thing that shows past
+that budget (0.65 to 0.8 s), because nothing waits for it: the menu is closed at once (presses, lasers, state), and what plays is a picture of it on
+overlays of its own that nothing points at, gone the moment a menu opens. It goes by time, never by frame. It is drawn on the GPU from the textures
+SteamVR was showing (`overlay/closing.rs`, `closing_look/`); a first picture not there within 70 ms, or a later one that takes 150 ms, and the menu
+just disappears. None with Reduce motion, as SteamVR's dashboard opens, or when the headset comes off. The shader is `closing_look/effect.hlsl`,
+compiled ahead into `dxbc.rs`; both settings pages show it with the same renderer (`closing_look/preview.rs`).
+
 What is decided against: fading a page into the next (a headset's sheet is one overlay, head and page: fading the page alone means
 blending two megapixel pictures on the CPU and handing the sheet over at each step), and scaling a desktop part (a new bitmap a step).
 

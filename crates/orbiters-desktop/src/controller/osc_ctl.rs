@@ -314,6 +314,7 @@ impl Controller {
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
 pub(super) fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
+    s.camera_place_unknown = false;
     s.vrchat_camera_pose_ns = now;
     s.vrchat_camera_smooth = smooth;
     s.vrchat_camera_level = level;
@@ -367,6 +368,8 @@ impl Controller {
         }
         if self.held_for_vrchat() {
             crate::upload_prep::pause();
+        } else {
+            crate::upload_prep::pause_if(self.preparing_waits());
         }
         self.follow_while_playing();
     }
@@ -570,6 +573,7 @@ impl Controller {
                         self.n4n0.on_parameter(&name, &value);
                         self.avatar_gun_parameter(&name, &value);
                     }
+                    self.flows_parameter(&name, &value);
                     if name == record_parameter {
                         self.record_toggled(value.truthy());
                     }
@@ -588,6 +592,7 @@ impl Controller {
                     // N4N0 reads the parameters the last avatar held before they go (`on_osc`).
                     self.n4n0.on_avatar(id.clone());
                     self.avatar_gun_avatar(&id);
+                    self.flows_avatar_loads();
                     messages.push((AVATAR_CHANGE.to_string(), vec![OscValue::Text(id)]));
                 }
                 OscEvent::Values { address, values } => {
@@ -644,6 +649,7 @@ impl Controller {
         if !locomotion.is_empty() {
             self.post_locomotion(locomotion);
         }
+        self.osc_routes_hear(&messages);
         self.on_osc_after(messages, at_ns, invalidated);
         if went_off {
             let _ = self.osc_action(|c| c.local_user_went_off());

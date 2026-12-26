@@ -640,6 +640,8 @@ impl Panels {
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
             panels::Pick::Rendering(rendering) => serde_json::json!({ "orbit": { "rendering": rendering } }),
+            panels::Pick::Closing(effect) => serde_json::json!({ "orbit": { "closing": effect } }),
+            panels::Pick::FireSwatch(i) => serde_json::json!({ "orbit": { "closing_color": orbiters_core::settings::OrbitSettings::FIRES[i] } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
             panels::Pick::Swatch(i) => colour(panels::SWATCHES[i]),
             // Pressed and dragged: see `press`, `hover` and `release`.
@@ -754,6 +756,7 @@ impl Panels {
             Sheet::Footprint => Action::Footprint,
             Sheet::FreeSpace => Action::FreeSpace,
             Sheet::Problem => Action::Problem,
+            Sheet::Closing => Action::Closing,
         })
     }
 
@@ -1289,7 +1292,11 @@ impl Panels {
             }
             // The camera's own scan: around the camera, no page (Enzo, F17).
             Action::CameraQr => {
-                self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                if self.facts.camera.qr_takes_a_picture() {
+                    self.backend.camera_picture_take();
+                } else {
+                    self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                }
                 self.camera_dirty();
             }
             // The camera's Links button (batch 1215): one read on a press; pressed again while it reads or its links show, they go.
@@ -1300,6 +1307,12 @@ impl Panels {
             }
             Action::CameraLinksClose => {
                 self.backend.camera_links(false);
+                self.camera_dirty();
+            }
+            Action::CameraPictureKeep => {
+                if let Some(picture) = self.facts.camera.picture {
+                    self.backend.camera_picture_keep(picture.id);
+                }
                 self.camera_dirty();
             }
             // A link picked: the service opens it as a QR code's link (`Qr::Found`, which [`Panels::follow`] opens over the camera or in the browser).
@@ -2130,6 +2143,7 @@ impl Panels {
                 self.booster_asking = false;
                 self.open_sheet(Sheet::Booster, mark("FPS booster"), snap);
             }
+            Action::Closing => self.open_sheet(Sheet::Closing, crate::closing_look::TITLE, snap),
             Action::Settings => {
                 self.open_sheet(Sheet::Settings, orbiters_i18n::tr("Settings"), snap);
                 // The sound devices there are, read off this thread: it is COM, and may take a moment.
@@ -2393,7 +2407,7 @@ impl Panels {
                 self.show_hue(colour);
                 self.hue_held = None;
             }
-            let patch = if self.facts.orbit.theme == MenuLook::Retro { serde_json::json!({ "retro_color": colour }) } else { serde_json::json!({ "accent": colour, "accent_own": true }) };
+            let patch = if self.facts.sheet == Some(Sheet::Closing) { serde_json::json!({ "closing_color": colour }) } else if self.facts.orbit.theme == MenuLook::Retro { serde_json::json!({ "retro_color": colour }) } else { serde_json::json!({ "accent": colour, "accent_own": true }) };
             self.backend.patch_settings(serde_json::json!({ "orbit": patch }));
         }
         if self.turning.take().is_some() {

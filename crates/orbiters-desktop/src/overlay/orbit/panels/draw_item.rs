@@ -653,13 +653,15 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraLinks => draw_links_tile(p, rect, &facts.camera.links, hovered, pressed),
-        Look::LinksCard => links_picker::draw_card(p, rect),
+        Look::LinksCard => links_picker::draw_card(p, rect, facts),
+        Look::LinksPicture => links_picker::draw_picture(p, rect, facts),
+        Look::PictureKeep => links_picker::draw_keep(p, rect, hovered, pressed),
         Look::LinkRow(i) => links_picker::draw_row(p, rect, links_picker::links(facts).get(i), hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
             camera_tile_back(p, rect, hovered, pressed, looking.then_some(tint), false);
-            let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
+            let label = if facts.camera.qr_takes_a_picture() { tr("Take a picture") } else if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             camera_tile_face(p, rect, Some(icons::QR_CODE), "", label, if looking { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
         Look::CameraTranslate => {
@@ -1189,6 +1191,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(3.0, Color32::WHITE));
             }
         }
+        Look::ClosingChoice { effect, on } => closing_sheet::draw_choice(p, rect, effect, on, facts, hovered, pressed),
+        Look::FireSwatch(i) => closing_sheet::draw_swatch(p, rect, i, facts, hovered),
+        Look::ClosingOpen => closing_sheet::draw_open(p, rect, hovered, pressed),
         Look::HueBar => {
             COLOURS.with(|l| l.borrow_mut().push(rect.expand(3.0)));
             const STEPS: usize = 36;

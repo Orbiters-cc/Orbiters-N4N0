@@ -24,6 +24,9 @@ pub(super) struct Reconstruction {
     pub(super) last_progress: Instant,
     /// Stopped by the person: what it could have gone on from goes with it.
     pub(super) stopped: bool,
+    /// More training for a finished result while nobody is here (super::improve_ctl): nobody asked for it, so it never waits
+    /// in line and says nothing of itself.
+    pub(super) improve: bool,
 }
 
 /// How long a worker asked to pause may stay on the GPU. A step and the read back of the set take under half a second on
@@ -64,6 +67,11 @@ pub(super) const QUIT_PAUSE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const HEADSET_BREAK: Duration = Duration::from_secs(60);
 
 
+/// Its finished view was made on another of the person's computers (batch 1236).
+fn made_there(dir: &Path) -> bool {
+    orbiters_core::reconstruction::read_report(dir).is_some_and(|r| r.made_on.is_some())
+}
+
 impl Controller {
     /// Sends a session's splats to the Unity editor that runs Mixer (the most recently loaded one when several do).
     pub fn send_to_mixer(&self, dir: PathBuf, title: String) -> anyhow::Result<()> {
@@ -91,7 +99,8 @@ impl Controller {
     pub fn reconstruct(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
         // Splat edits name splats of the result they were made on, so a finished run replaces them with it; every press
         // that can lose them asks first (pages::reconstruct_again).
-        if self.queue_reconstruction(dir)? {
+        // Where that is clearly faster, on another of the person's computers (batch 1236): its card says so.
+        if self.make_fastest(dir, true)? == make_where::Goes::Waits {
             self.notify(NoticeKind::Info, tr!("Waiting its turn: the reconstruction starts {when}.", when = tr(self.reconstruction_waits_for())));
         }
         Ok(())
@@ -161,9 +170,9 @@ impl Controller {
     /// VRChat started or closed. A run goes where the setting has it beside VRChat (pausing, and going on there) and those
     /// held for VRChat start once it closes.
     pub(crate) fn vrchat_changed(self: &Shared, running: bool) {
-        // Preparing uploads in the background goes on beside VRChat only while SteamVR's frame timing paces it.
-        if running && !self.snapshot.locked().steamvr.running {
-            crate::upload_prep::pause();
+        // At once: the watchers' next look would come seconds into the game.
+        if running {
+            crate::upload_prep::pause_if(self.preparing_waits());
         }
         if !running {
             self.vr_stall_held.store(false, Ordering::Relaxed);
@@ -178,6 +187,12 @@ impl Controller {
     /// so it never stays on a GPU that is not its to use. Held for VRChat, it pauses until VRChat closes or the next
     /// break, whenever it started; on the wrong GPU, it goes on on the right one (the worker's state fits both).
     pub(super) fn follow_while_playing(self: &Shared) {
+        if self.improving().is_some() {
+            if self.snapshot.locked().vrchat.running {
+                self.stop_improving();
+            }
+            return;
+        }
         let Some((integrated, dir)) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| (r.integrated, r.dir.clone())) else { return };
         let playing_there = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
         let after_vr = self.snapshot.locked().chosen_when(&dir) == Some(crate::state::MakeWhen::AfterVr);
@@ -194,7 +209,7 @@ impl Controller {
         };
         if let Some(says) = says {
             if self.pause_reconstruction() {
-                self.notify(NoticeKind::Info, says);
+                self.say_of(&dir, NoticeKind::Info, says);
             }
         }
     }
@@ -209,8 +224,10 @@ impl Controller {
     /// none of this: the worker is asked, and frees the GPU in about a third of a second on its own.
     pub(crate) fn capture_takes_the_gpu(&self) {
         crate::upload_prep::pause();
-        if self.pause_reconstruction() {
-            self.notify(NoticeKind::Info, tr("Reconstruction paused: a capture started. It continues from where it was when the capture ends."));
+        let dir = self.running_reconstruction();
+        let improving = self.improving().is_some();
+        if self.pause_reconstruction() && !improving {
+            self.say_of(&dir.unwrap_or_default(), NoticeKind::Info, tr("Reconstruction paused: a capture started. It continues from where it was when the capture ends."));
         }
     }
 
@@ -218,16 +235,22 @@ impl Controller {
     /// (orbiters_reconstruct::checkpoint), its job stays on show with its progress, and it is the first in line. Whether
     /// this paused one (not one already pausing, or one whose end was told).
     pub(crate) fn pause_reconstruction(&self) -> bool {
+        self.pause_matching(None)
+    }
+
+    pub(super) fn pause_matching(&self, only: Option<&Path>) -> bool {
         let dir = {
             let mut guard = self.reconstruction.locked();
-            let Some(r) = guard.as_mut().filter(|r| !r.told) else { return false };
+            let Some(r) = guard.as_mut().filter(|r| !r.told && only.is_none_or(|d| d == r.dir)) else { return false };
             r.told = true;
             r.pausing = Some(Instant::now());
             let dir = r.dir.clone();
-            self.change_queue(|q| {
-                q.retain(|d| *d != dir);
-                q.push_front(dir.clone());
-            });
+            if !r.improve {
+                self.change_queue(|q| {
+                    q.retain(|d| *d != dir);
+                    q.push_front(dir.clone());
+                });
+            }
             if let Err(e) = r.handle.pause() {
                 // It has gone or is going by itself: its exit keeps it first in line.
                 log_warn!("could not ask the reconstruction to pause: {e}", e = e);
@@ -298,7 +321,8 @@ impl Controller {
             if !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
                 orbiters_reconstruct::checkpoint::discard_first(&session.dir);
             }
-            if let Some(header) = orbiters_reconstruct::checkpoint::peek(&session.dir) {
+            // (More training goes on the next time nobody is here.)
+            if let Some(header) = orbiters_reconstruct::checkpoint::peek(&session.dir).filter(|h| !h.improves()) {
                 let modified = std::fs::metadata(orbiters_reconstruct::checkpoint::file(&session.dir)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 paused.push((modified, session.dir, header));
             }
@@ -333,8 +357,17 @@ impl Controller {
 
     /// Starts the reconstruction worker on a session (one at a time, never during a capture).
     fn start_reconstruction(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
+        self.start_run(dir, false)
+    }
+
+    /// More training of `dir`'s finished result (super::improve_ctl).
+    pub(super) fn start_improving(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
+        self.start_run(dir, true)
+    }
+
+    fn start_run(self: &Shared, dir: PathBuf, improve: bool) -> anyhow::Result<()> {
         let root = self.settings().sessions_dir;
-        if !inside(&root, &dir) || !dir.join("manifest.json").is_file() {
+        if (!inside(&root, &dir) && !self.borrowed(&dir)) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
         }
         if orbiters_core::bundle::read_manifest(&dir).is_ok_and(|m| m.stats.frames > 0 && m.stats.keyframes == 0) {
@@ -381,11 +414,12 @@ impl Controller {
             None => {
                 let mut job = ReconstructionJob::new(dir.clone(), integrated);
                 job.first = orbiters_core::reconstruction::read_first(&dir).is_some();
+                job.improve = improve;
                 s.reconstruction = Some(job);
             }
         });
         drop(admitted);
-        match ReconstructHandle::spawn(&dir, integrated, on_event, on_log, on_exit) {
+        match ReconstructHandle::spawn(&dir, integrated, improve, on_event, on_log, on_exit) {
             Ok(handle) => {
                 *guard = Some(Reconstruction {
                     handle,
@@ -399,6 +433,7 @@ impl Controller {
                     paused_at: None,
                     last_progress: Instant::now(),
                     stopped: false,
+                    improve,
                 });
                 Ok(())
             }
@@ -414,6 +449,21 @@ impl Controller {
         self.reconstruction.locked().as_ref().map(|r| r.dir.clone())
     }
 
+    /// Says how the run of `dir` goes, unless it is one made here for another computer: that one says it, and nothing pops up in a game here.
+    fn say_of(&self, dir: &Path, kind: NoticeKind, text: impl Into<String>) {
+        if !self.borrowed(dir) {
+            self.notify(kind, text);
+        }
+    }
+
+    /// Whether `dir` is a session whose frames are there to make a 3D view from.
+    pub(super) fn can_reconstruct(&self, dir: &Path) -> anyhow::Result<()> {
+        if !inside(&self.settings().sessions_dir, dir) || !dir.join("manifest.json").is_file() {
+            anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
+        }
+        self.ensure_frames_kept(dir, &cleanup::admission())
+    }
+
     /// Reconstructs `dir` after the sessions already waiting (now when nothing runs and nothing records). Whether it
     /// has to wait.
     pub fn queue_reconstruction(self: &Shared, dir: PathBuf) -> anyhow::Result<bool> {
@@ -424,19 +474,33 @@ impl Controller {
         // Checked and registered in the queue under the admission lock Quick clean takes too (review C11).
         let admitted = cleanup::admission();
         self.ensure_frames_kept(&dir, &admitted)?;
-        let running = self.running_reconstruction();
+        // More training gives way to what the person asks for, of the same capture too.
+        let improving = self.improving().is_some();
+        let running = self.running_reconstruction().filter(|_| !improving);
         self.change_queue(|q| {
             if !q.contains(&dir) && running.as_ref() != Some(&dir) {
                 q.push_back(dir.clone());
             }
         });
         drop(admitted);
+        if improving {
+            self.stop_improving();
+            return Ok(true);
+        }
         self.next_reconstruction();
         Ok(self.running_reconstruction().as_ref() != Some(&dir))
     }
 
-    /// Takes a session off the waiting list; what a pause kept of it goes too: it was asked not to go on.
+    /// Takes a session off the waiting list, or off the other computer that makes it; what a pause kept of it goes too: it was asked not to go on.
     pub fn unqueue_reconstruction(self: &Shared, dir: &Path) {
+        if self.stop_lent(dir) {
+            return;
+        }
+        self.call_back(dir);
+        self.leave_the_line(dir);
+    }
+
+    pub(super) fn leave_the_line(self: &Shared, dir: &Path) {
         self.change_queue(|q| q.retain(|d| d != dir));
         self.choose_when(dir, None);
         self.forget_paused(dir);
@@ -491,7 +555,7 @@ impl Controller {
                 Ok(()) => return,
                 Err(e) => {
                     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.notify(NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
+                    self.say_of(&dir, NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
                     self.choose_when(&dir, None);
                     self.forget_paused(&dir);
                 }
@@ -509,6 +573,9 @@ impl Controller {
                 r.stopped = true;
                 r.pausing = None;
                 let dir = r.dir.clone();
+                if self.borrowed(&dir) {
+                    *self.borrowed_stop.locked() = Some(dir.clone());
+                }
                 // Its exit deletes what it leaves, once nothing is writing it.
                 self.change_queue(|q| q.retain(|d| *d != dir));
                 r.handle.cancel();
@@ -546,7 +613,7 @@ impl Controller {
                     }
                 });
                 if over {
-                    self.notify(NoticeKind::Info, tr("The paused reconstruction could not continue from where it was (N4N0 was updated, or its file was damaged): it starts over."));
+                    self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Info, tr("The paused reconstruction could not continue from where it was (N4N0 was updated, or its file was damaged): it starts over."));
                 }
             }
             ReconstructEvent::Resumed { iteration, iterations, gaussians, psnr, seconds } => {
@@ -591,13 +658,13 @@ impl Controller {
                         }
                     });
                 }
-                if let Some(message) = message {
+                if let Some(message) = message.filter(|_| !self.running_reconstruction().is_some_and(|d| self.borrowed(&d))) {
                     let text = if kept {
                         tr!("The reconstruction's progress could not be kept ({message}). It continues from an earlier pause when it can.", message = message)
                     } else {
                         tr!("The reconstruction's progress could not be kept ({message}). It starts over when it can.", message = message)
                     };
-                    self.notify(NoticeKind::Warning, text);
+                    self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Warning, text);
                 }
             }
             // Its first picture is there: the capture opens in 3D while it sharpens (batch 1231).
@@ -629,27 +696,26 @@ impl Controller {
             }
             ReconstructEvent::Done { report } => {
                 self.mark_reconstruction_over();
-                // Its upload files, prepared once nothing else runs: sharing it is then at once (crate::upload_prep).
-                if let Some(dir) = self.running_reconstruction() {
-                    // What is shared is the result this one replaced: its window offers to update it.
-                    shares::reconstructed(&dir);
-                    crate::upload_prep::queue(dir);
+                let discrete = self.reconstruction.locked().as_ref().is_some_and(|r| !r.integrated);
+                if let Some(speed) = orbiters_device_reconstruct::measurement(&report).filter(|_| discrete && report.improved.is_none()) {
+                    *self.reconstruction_speed.locked() = Some(speed);
                 }
-                let seconds = self.snapshot.locked().reconstruction.as_ref().map_or(0.0, |j| j.seconds);
-                {
-                    use orbiters_core::diagnostics::Fact;
-                    let mut facts = vec![Fact::count("splats", report.gaussians as u64), Fact::seconds("took", seconds as f64)];
-                    facts.extend(report.psnr_held_out.map(|p| Fact::number("dB held out", p as f64))); // i18n: not shown (a diagnostics event)
-                    orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
-                } // i18n: not shown (a diagnostics event)
-                let splats = orbiters_ui::format::integer(report.gaussians as f64);
-                let text = match report.psnr_held_out {
-                    Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
-                    None => tr!("Reconstruction finished: {splats} splats.", splats = splats),
-                };
-                self.notify(NoticeKind::Success, text);
-                refresh_storage(self);
-                self.bump_library();
+                if let Some(dir) = self.running_reconstruction().filter(|d| !self.borrowed(d)) {
+                    self.finished_view(dir, &report);
+                }
+            }
+            // More training was not better: nothing of the capture changed, and nothing is said.
+            ReconstructEvent::Kept { measured } => {
+                self.mark_reconstruction_over();
+                log_info!("more training of a capture was not better: {:.2} dB, {:.2} dB before", measured.after, measured.before); // i18n: not shown (a log's line)
+            }
+            ReconstructEvent::Error { message } if self.improving().is_some() => {
+                let dir = self.improving();
+                self.mark_reconstruction_over();
+                log_warn!("more training of a capture failed: {message}", message = message);
+                if let Some(dir) = dir {
+                    self.not_improved(&dir);
+                }
             }
             ReconstructEvent::Error { message } => {
                 if let Some(session) = self.snapshot.locked().reconstruction.as_ref().map(|job| job.session_dir.clone()) {
@@ -658,31 +724,90 @@ impl Controller {
                 self.mark_reconstruction_over();
                 // A closed list of reasons: the worker's message itself may name folders, worlds and captures.
                 orbiters_core::diagnostics::event("reconstruction failed", &[orbiters_core::diagnostics::Fact::word("reason", orbiters_core::diagnostics::reconstruction_reason(&message))]); // i18n: not shown (a diagnostics event, masked)
-                self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
+                self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
             }
         }
     }
 
-    /// Prepares the next session waiting for its upload files in the background (crate::upload_prep), on the integrated
-    /// GPU while VRChat runs when reconstructions train there; its exit looks for the next work. Beside VRChat only while
-    /// SteamVR runs: its frame timing paces the steps (orbiters_reconstruct::governor). Without it, nothing does: the
+    pub(super) fn finished_view(self: &Shared, dir: PathBuf, report: &orbiters_core::reconstruction::Report) {
+        bundle::forget_sizes(&dir);
+        shares::reconstructed(&dir);
+        crate::upload_prep::queue(dir.clone());
+        let seconds = report.seconds;
+        {
+            use orbiters_core::diagnostics::Fact;
+            let mut facts = vec![Fact::count("splats", report.gaussians as u64), Fact::seconds("took", seconds as f64)];
+            facts.extend(report.psnr_held_out.map(|p| Fact::number("dB held out", p as f64))); // i18n: not shown (a diagnostics event)
+            orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
+        } // i18n: not shown (a diagnostics event)
+        let splats = orbiters_ui::format::integer(report.gaussians as f64);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = match report.psnr_held_out {
+            _ if report.improved.is_some() => {
+                let m = report.improved.unwrap_or_default();
+                tr!("{name} got better while you were away: {after} dB on views it never saw, {before} dB before.", name = name, after = format!("{:.1}", m.after), before = format!("{:.1}", m.before))
+            }
+            Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
+            None => tr!("Reconstruction finished: {splats} splats.", splats = splats),
+        };
+        self.notify(NoticeKind::Success, text);
+        refresh_storage(self);
+        self.bump_library();
+    }
+
+    /// Which finished views' background preparation of their upload files waits now: it runs on the graphics card. A view made here goes on
+    /// beside VRChat while SteamVR runs: its frame timing paces the steps (orbiters_reconstruct::governor). Without it, nothing does: the
     /// preparation of a 970k-splat capture made 17 % of a stand-in game's 90 Hz frames late at low queue priority as at
-    /// normal priority (docs/capture-detail-2026-10-29.md), so it waits for VRChat to close (a share prepares at once).
+    /// normal priority (docs/capture-detail-2026-10-29.md), so it waits for VRChat to close. A view made on another computer waits for the end
+    /// of the game and of VR ([`Self::made_there_waits`]).
+    pub(super) fn preparing_waits(&self) -> impl Fn(&Path) -> bool {
+        let there = self.made_there_waits();
+        let here = {
+            let s = self.snapshot.locked();
+            s.vrchat.runs_here() && !s.steamvr.running
+        };
+        move |dir| if made_there(dir) { there } else { here }
+    }
+
+    /// Whether `dir`'s upload files are not made ahead of its share now: made on another computer, beside a game here.
+    pub(super) fn not_ahead(&self, dir: &Path) -> bool {
+        self.made_there_waits() && made_there(dir)
+    }
+
+    /// The person is in VR or in a game here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
+    /// another computer. A minute without the headset is a break here too.
+    fn made_there_waits(&self) -> bool {
+        self.in_vr() || self.game_here() && !self.headset_on_break()
+    }
+
+    /// Whether what was made on another computer has to stop now (true) or may go on (false): once, when that changes.
+    pub(super) fn preparing_turn(&self) -> Option<bool> {
+        let waits = self.made_there_waits();
+        (self.preparing_waited.swap(waits, Ordering::Relaxed) != waits).then_some(waits)
+    }
+
+    /// The watchers' look: the preparation of a view made on another computer stops when a game or VR starts, and what waits goes on once it is over.
+    pub(super) fn follow_preparing(self: &Shared) {
+        match self.preparing_turn() {
+            Some(true) => crate::upload_prep::pause_if(self.preparing_waits()),
+            Some(false) => self.next_reconstruction(),
+            None => {}
+        }
+    }
+
+    /// Prepares the next session that does not wait ([`Self::preparing_waits`]) for its upload files in the background (crate::upload_prep),
+    /// on the integrated GPU while VRChat runs when reconstructions train there; its exit looks for the next work. A share asked for now
+    /// prepares at once.
     pub(super) fn next_upload_prep(self: &Shared) {
         if self.booster.holds_preparing() || self.quitting.load(Ordering::Relaxed) {
             return;
         }
-        let (vrchat, steamvr) = {
-            let s = self.snapshot.locked();
-            (s.vrchat.runs_here(), s.steamvr.running)
-        };
-        if vrchat && !steamvr {
-            return;
-        }
+        let vrchat = self.snapshot.locked().vrchat.runs_here();
         let integrated = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && vrchat;
         let log = self.clone();
         let next = self.clone();
         let started = crate::upload_prep::start_next(
+            self.preparing_waits(),
             integrated,
             move |line| {
                 let mut log = log.worker_log.locked();
@@ -719,16 +844,19 @@ impl Controller {
         let ended = self.reconstruction.locked().take();
         let mut keep_on_show = false;
         if let Some(r) = ended {
-            if !r.told {
+            if r.improve && (r.stopped || !r.told) {
+                log_warn!("more training of a capture was stopped (by hand: {}): it is not tried again for this result", r.stopped); // i18n: not shown (a log's line)
+                self.not_improved(&r.dir);
+            } else if !r.told {
                 orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[]); // i18n: not shown (a diagnostics event)
-                self.notify(NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
+                self.say_of(&r.dir, NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
             }
             // Stopped, or crashed (what it would go on from may be why): the next run starts over.
             if r.stopped || !r.told {
                 orbiters_reconstruct::checkpoint::discard(&r.dir);
                 self.choose_when(&r.dir, None);
             }
-            keep_on_show = r.pausing.is_some();
+            keep_on_show = r.pausing.is_some() && !r.improve;
             // Its first picture stays only while the run is paused (it goes on to the final one): a run that failed has no
             // picture to sharpen, and says so with its error (batch 1231).
             if !keep_on_show && orbiters_core::reconstruction::read_report(&r.dir).is_none() {
@@ -770,6 +898,11 @@ impl Controller {
         anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(&cleanup::admission(), dir), "{}", tr("This session is being cleaned up: try again once that is done."));
         // Waiting or paused, it no longer goes on.
         self.unqueue_reconstruction(dir);
+        // On its way to another computer, its files are being read: that ends first.
+        let since = Instant::now();
+        while self.view().away(dir).is_some() && since.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         move_to_bin(dir)?;
         refresh_storage(self);
         self.bump_library();

@@ -78,8 +78,9 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
   and nothing more is written; turned on, a new mark starts then, bound to the consent's id, and a mark or record of another id
   is never reported. **Its trail** is the service's lines of the local log after the marker line written when that consent and
   run began (`diagnostics: reports from here (consent <id>, run <run>)`, at every turn on and at each start while on), in the
-  order of the file whatever their times, up to the next run's first line (`diagnostics: run <run> starts`), the last 40; no
-  marker, no trail. A sign of life is taken every minute (last sign of life, private memory, installed app or a copy): the run
+  order of the file whatever their times, up to the first line of the run that reports it (`diagnostics: run <run> starts`), the
+  last 40; no marker, no trail. Another start in between (the person opened the app again, SteamVR started it) is a line of it.
+  A sign of life is taken every minute (last sign of life, private memory, installed app or a copy): the run
   and its consent first, then the memory sampled and the sign written beside the mark (`.alive`), then, under the run's lock, it
   becomes the mark only if that very consent and run still hold; else it is deleted (also at a turn off and at a start). No
   flush, and a quit's deadline starts before the mark is removed. The report says, by evidence only: an error the service stopped
@@ -87,7 +88,16 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
   filter with no call into the system, its page touched and locked in memory when armed (nothing is recorded if it cannot be;
   unlocked when disarmed, and a disarm during a write is finished by the next sign of life): the code, and the module only when it is one of a fixed list of the app's, Windows',
   the GPU drivers', SteamVR's and the codecs' file names, else "a module not of the app's list"), a panic of the main thread, or
-  that the cause is unknown; a panic of another thread is a fact beside it.
+  that the cause is unknown; a panic of another thread is a fact beside it. On Windows also: the exit code, when the capture worker
+  was there to see it (1: ended by another program, as Task Manager does); the crash Windows itself wrote in its Application log;
+  and from its System log (`around.rs`), around the last sign of life, a shutdown, a sign-out, sleep, a power cut, memory that ran
+  out (the totals, the app's part and VRChat's, no other program) and a restart of the graphics driver, by kind and time alone.
+  **Not reported**: a run last seen as Windows was shutting down or the person signing out, when nothing else is known of it (no
+  crash, panic or error of its own, no crash in Windows' log, no exit code but those of such an end); the log says so.
+- **Memory Windows refuses** (`ended::crash::Memory`, the allocator of every process of the app): asked for again every 50 ms for
+  5 s (asks of up to 256 MB) before it is a refusal, which ends the process as Rust does; the log counts the times it helped, and a
+  refusal's record says the bytes asked for and what Windows had left. A record of a refusal the run lived through is only a fact
+  when the run then ended with another code.
 - **Builds**: a release build reports from `n4n0-app/`. A debug build reports nothing unless asked: `ORBITERS_DIAGNOSTICS_DEBUG=1`
   (to the app's environment, from `n4n0-app/debug/`), `ORBITERS_DIAGNOSTICS_API=<base>` (to a server under test, from
   `n4n0-app/override/`, never a credential).

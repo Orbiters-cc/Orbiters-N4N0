@@ -29,7 +29,7 @@ const LIBRARIES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.d
 const FACE_MODEL: &str = "crates/orbiters-reconstruct/assets/faces-v1-int8.onnx";
 /// Tracking smoothing's SteamVR driver (`orbiters-smooth-driver`), which the app installs for SteamVR when it is
 /// switched on.
-const DRIVER: &str = "driver_orbiters_smooth.dll";
+pub(crate) const DRIVER: &str = "driver_orbiters_smooth.dll";
 /// What it may weigh, in bytes: three times what it does.
 const DRIVER_MOST: u64 = 1 << 20;
 /// The licences, from the repository's root.
@@ -87,16 +87,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
             println!("Taken from {} (a test build)", dir.display());
             dir.clone()
         }
-        None => {
-            let mut build = cargo();
-            build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target);
-            for program in PROGRAMS {
-                build.args(["-p", program]);
-            }
-            build.args(["-p", "orbiters-smooth-driver"]);
-            run(&mut build)?;
-            target.join("release")
-        }
+        None => build_programs(&target, options.profile)?,
     };
     clock.lap("programs");
     check_programs(&bin, &version)?;
@@ -139,6 +130,14 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     for file in &ours {
         check_resources(file, &version)?;
     }
+    // Nor does any name a folder of this computer. (A test build's programs may be any build's: nobody else gets them.)
+    let places = crate::private::Places::here(&target)?;
+    for entry in std::fs::read_dir(&stage)?.flatten() {
+        match crate::private::refuse(&entry.path(), &places) {
+            Err(e) if test => println!("WARNING: {e:#}"),
+            other => other?,
+        }
+    }
     clock.lap("uninstaller");
 
     // Everything a file needs is Windows' or shipped: a clean Windows runs it.
@@ -171,6 +170,15 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let missing = pe::missing(std::slice::from_ref(&setup), &[])?;
     anyhow::ensure!(missing.is_empty(), "the setup needs DLLs a clean Windows lacks: {missing:?}");
     let commit = options.source.built()?;
+    if !test {
+        // What a crash report's address is read with. A release without it is as good for whoever installs it.
+        let built: Vec<PathBuf> = PROGRAMS.iter().map(|p| bin.join(format!("{p}.exe"))).chain([bin.join(DRIVER), stub.clone()]).collect();
+        match crate::symbols::keep(&version, &commit, &built) {
+            Ok(bytes) => println!("Symbols kept: {:.1} MB", bytes as f64 / 1048576.0),
+            Err(e) => println!("WARNING: this build's symbols are NOT kept, its crash addresses cannot be read: {e:#}"),
+        }
+        clock.lap("symbols");
+    }
     if let Some(signer) = &signer {
         signer.sign(std::slice::from_ref(&setup))?;
     }
@@ -229,7 +237,68 @@ impl Clock {
     }
 }
 
-/// Builds the setup with the C runtime inside, with `payload` in it or none (the uninstaller); returns where it is.
+/// Builds the programs and the driver; returns the folder they are in. None names a folder of this computer ([`crate::private`]), and
+/// the linker lists each one's functions beside it ([`crate::symbols`]).
+/// CMake for the dependencies that are built with it, where the shell that releases has none: the folder of the newest one kept in the
+/// home's tools, first on the PATH. Those dependencies are compiled only now and then, so a release had gone without for months, and a
+/// target folder emptied for its space would have stopped the next. (The PATH is no part of what cargo names a dependency by.)
+fn with_cmake(build: &mut std::process::Command) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(path) = dirs::home_dir().and_then(|home| path_with_cmake(&path, &home.join(".local").join("tools"))) {
+        build.env("PATH", path);
+    }
+}
+
+/// `path` with the newest `cmake-<version>…/bin` of `tools` before it; `None` when `path` has a CMake already, or `tools` has none.
+fn path_with_cmake(path: &std::ffi::OsStr, tools: &Path) -> Option<std::ffi::OsString> {
+    let program = format!("cmake{}", std::env::consts::EXE_SUFFIX);
+    if std::env::split_paths(path).any(|folder| folder.join(&program).is_file()) {
+        return None;
+    }
+    let version = |name: &str| -> Option<Vec<u32>> { name.strip_prefix("cmake-")?.split('-').next()?.split('.').map(|n| n.parse().ok()).collect() };
+    let kept = std::fs::read_dir(tools).ok()?.flatten().filter_map(|e| Some((version(&e.file_name().to_string_lossy())?, e.path().join("bin"))));
+    let (_, newest) = kept.filter(|(_, bin)| bin.join(&program).is_file()).max()?;
+    std::env::join_paths(std::iter::once(newest).chain(std::env::split_paths(path))).ok()
+}
+
+fn build_programs(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
+    // (The flags said below replace this variable's.)
+    let own: Vec<String> = std::env::var("RUSTFLAGS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let mut build = cargo();
+    build
+        .args(["build", "--release", "--locked"])
+        .args(profile.cargo_args())
+        .env("CARGO_TARGET_DIR", target)
+        .envs(crate::private::flags(&crate::private::Places::here(target)?, &own))
+        .env(crate::symbols::ASKED, "1");
+    for program in PROGRAMS {
+        build.args(["-p", program]);
+    }
+    build.args(["-p", "orbiters-smooth-driver"]);
+    with_cmake(&mut build);
+    run(&mut build)?;
+    Ok(target.join("release"))
+}
+
+/// `cargo xtask dist --build-only`: compiles the programs and the setup exactly as [`dist`] does, into the same folders, and checks them,
+/// with no setup made and no release key read. What a change of the compilers' flags is tried with, and what has the next release find
+/// its dependencies compiled.
+pub fn build_only(config: &Config, profile: Profile) -> anyhow::Result<()> {
+    let mut clock = Clock::start();
+    let target = crate::target_dir();
+    let bin = build_programs(&target, profile)?;
+    clock.lap("programs");
+    let stub = build_setup(config.setup_target_dir.as_ref().unwrap_or(&target), profile)?;
+    clock.lap("setup program");
+    let places = crate::private::Places::here(&target)?;
+    let files = PROGRAMS.iter().map(|p| format!("{p}.exe")).chain(LIBRARIES.map(String::from)).chain([DRIVER.to_string()]).map(|name| bin.join(name)).chain([stub]);
+    let refused: Vec<String> = files.filter_map(|file| crate::private::refuse(&file, &places).err()).map(|e| format!("{e:#}")).collect();
+    clock.lap("check");
+    anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
+    println!("None of them names a folder of this computer.");
+    Ok(())
+}
+
 /// Builds the setup program: the uninstaller as it is, the setup once [`append_payload`] gave it the programs.
 fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
     let mut build = cargo();
@@ -237,11 +306,11 @@ fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
         .args(["build", "--release", "--locked", "-p", "orbiters-setup", "--target", SETUP_TRIPLE])
         .args(profile.cargo_args())
         .env("CARGO_TARGET_DIR", target)
-        // Taken before the target's own flags: they would drop `+crt-static`.
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         // Control Flow Guard, as Windows' own programs have it: the one program people download and run by hand.
-        .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-C target-feature=+crt-static -C control-flow-guard");
+        // (In the variable cargo takes before every other one: `+crt-static` is never dropped for another's flags.)
+        .envs(crate::private::flags(&crate::private::Places::here(target)?, &["-Ctarget-feature=+crt-static".into(), "-Ccontrol-flow-guard".into()]))
+        .env(crate::symbols::ASKED, "1");
+    with_cmake(&mut build);
     run(&mut build)?;
     Ok(target.join(SETUP_TRIPLE).join("release").join(SETUP_EXE))
 }
@@ -405,9 +474,12 @@ fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a program that was not built for `version`, from its bytes.
+/// Refuses a program that was not built for `version`, from its bytes. A literal that starts with a digit may be packed right
+/// after the version (the driver's `0.3.17` `2%`, 2026-12-24) and reads as a longer one: the program's version resource then
+/// decides, which stands alone and has to be this very version.
 pub(crate) fn ensure_says_version(path: &Path, bytes: &[u8], version: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(says_version(bytes, version), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
+    let packed = || bytes.windows(version.len().max(1)).any(|w| w == version.as_bytes()) && product_version(bytes).as_deref() == Some(version);
+    anyhow::ensure!(says_version(bytes, version) || packed(), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
     Ok(())
 }
 
@@ -417,6 +489,17 @@ fn longer_before(before: &[u8]) -> bool {
     match before[before.len() - digits..].first() {
         Some(first) => *first != b'0',
         None => before.last() == Some(&b'.'),
+    }
+}
+
+/// Whether what comes right after a version makes it a longer one: a digit, a dot, or a dash with a letter or a digit
+/// (`-dev.3`). A dash with anything else is the next literal, packed there: the Mac's call program reads
+/// `0.3.17-nightly.61--play`.
+fn longer_after(after: &[u8]) -> bool {
+    match after.first() {
+        Some(b'0'..=b'9' | b'.') => true,
+        Some(b'-') => after.get(1).is_some_and(u8::is_ascii_alphanumeric),
+        _ => false,
     }
 }
 
@@ -433,7 +516,7 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
     bytes.windows(needle.len()).enumerate().any(|(at, w)| {
         w == needle
             && !longer_before(&bytes[..at])
-            && !bytes.get(at + needle.len()).is_some_and(|a| matches!(a, b'0'..=b'9' | b'.' | b'-'))
+            && !longer_after(&bytes[at + needle.len()..])
     })
 }
 
@@ -524,6 +607,25 @@ mod tests {
         assert_eq!(resource_problems(b"no resource", "orbiters-call.exe", version).len(), 7);
     }
 
+    /// The driver of 0.3.17: `2%` is packed after its version. Its version resource says which it is; an older or longer one is refused.
+    #[test]
+    fn a_digit_packed_after_the_version_is_settled_by_the_version_resource() {
+        let program = |text: &[u8], resource: &str| -> Vec<u8> {
+            let mut bytes = text.to_vec();
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend(format!("{resource}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            bytes
+        };
+        let says = |text: &[u8], resource: &str| ensure_says_version(Path::new("driver.dll"), &program(text, resource), "0.3.17").is_ok();
+        assert!(says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17"));
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.172"), "a longer version");
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17-nightly.63"), "the nightly it was made from");
+        assert!(!says(b"IVRDriverLog_001\x000.3.162%\x02", "0.3.17"), "code of an older version beside a new resource");
+        assert!(ensure_says_version(Path::new("driver.dll"), b"\x000.3.172%\x02", "0.3.17").is_err(), "no resource to settle it");
+    }
+
     /// The reader on a real program's resource: Windows' own Notepad says who made it.
     #[test]
     fn a_real_version_resource_reads() {
@@ -560,6 +662,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The release's shell had no CMake: the newest kept one comes first, and one that is there already stays the one used.
+    #[test]
+    fn a_kept_cmake_is_put_on_a_path_without_one() {
+        let root = std::env::temp_dir().join(format!("orbiters-cmake-{}", std::process::id()));
+        let (tools, other) = (root.join("tools"), root.join("other"));
+        let program = format!("cmake{}", std::env::consts::EXE_SUFFIX);
+        let kept = |name: &str, whole: bool| {
+            let bin = tools.join(name).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            if whole {
+                std::fs::write(bin.join(&program), "").unwrap();
+            }
+            bin
+        };
+        std::fs::create_dir_all(&other).unwrap();
+        let path = std::env::join_paths([&other]).unwrap();
+        assert_eq!(path_with_cmake(&path, &tools), None, "no tools folder");
+        kept("cmake-3.9.2-windows-x86_64", true);
+        let newest = kept("cmake-3.31.6-windows-x86_64", true);
+        kept("cmake-4.1.0-windows-x86_64", false);
+        kept("ninja-1.12", true);
+        let made = path_with_cmake(&path, &tools).unwrap();
+        assert_eq!(std::env::split_paths(&made).collect::<Vec<_>>(), [newest, other.clone()]);
+        std::fs::write(other.join(&program), "").unwrap();
+        assert_eq!(path_with_cmake(&path, &tools), None, "the PATH's own");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// BUILD-16: a worker of another version is refused whatever its date, a version is never taken for a longer or
     /// shorter one, and the text the compiler packs beside it does not hide it.
     #[test]
@@ -568,6 +698,7 @@ mod tests {
         assert!(says_version(b"\x000.3.6-dev.16oneshot", "0.3.6-dev.16"), "a packed literal beside it");
         assert!(says_version(b"e0.3.6-dev.16\xc1", "0.3.6-dev.16"));
         assert!(says_version(b"IVRDriverLog_001\x000.3.11-dev.11+d\x02", "0.3.11-dev.11"), "a literal that starts with + packed after it (the driver's, 2026-11-25)");
+        assert!(says_version(b"\x000.3.17-nightly.61--play\x00", "0.3.17-nightly.61"), "a literal that starts with dashes packed after it (the Mac's call program, 2026-12-24)");
         assert!(!says_version(b"\x000.3.6-dev.15\x00", "0.3.6-dev.16"), "the version before");
         assert!(!says_version(b"\x000.3.6-dev.16\x00", "0.3.6-dev.1"), "a prefix of a longer one");
         assert!(!says_version(b"\x000.3.6-dev.1\x00", "0.3.6-dev.10"));

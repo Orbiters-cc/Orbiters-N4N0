@@ -1052,8 +1052,11 @@ impl Controller {
         }
     }
 
-    /// Whether VRChat told where its camera is: a 3D picture starts from there.
+    /// Whether a 3D picture can start from where VRChat's camera is: VRChat told it, or the capture kit worn will, in the first frame.
     pub(super) fn camera_pose_known(&self) -> bool {
+        if self.snapshot.locked().worn_kit == Some(true) {
+            return true;
+        }
         let osc = self.osc_values.locked();
         osc.latest.get(super::burst::POSE).is_some_and(|(values, _)| {
             let floats = super::burst::floats(values);

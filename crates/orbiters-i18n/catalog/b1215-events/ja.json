@@ -20,5 +20,6 @@
   "No event to join right now": "今参加できるイベントはありません",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "開催中のイベントに、すぐ参加できるインスタンスはありません。「今すぐ参加可」をオフにするとすべて表示されます。",
   "Sign in to VRChat to see what you can join": "参加できるものを見るには VRChat にサインイン",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "各イベントのグループのどのインスタンスに入れるかは VRChat が教えてくれます。ホームでサインインするか、「今すぐ参加可」をオフにしてすべてのイベントを表示してください。"
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "各イベントのグループのどのインスタンスに入れるかは VRChat が教えてくれます。ホームでサインインするか、「今すぐ参加可」をオフにしてすべてのイベントを表示してください。",
+  "event\u0004Length": "長さ"
 }

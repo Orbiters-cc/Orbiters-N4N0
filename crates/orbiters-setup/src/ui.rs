@@ -13,14 +13,14 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_i18n::tr;
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use orbiters_ui::background::{self, Backdrop, Motion, Stage};
-use orbiters_ui::{format, icons, n4n0_logo, own_look, paint};
+use orbiters_ui::{first_window, format, icons, n4n0_logo, own_look, paint};
 use orbiters_update::{payload::Index, InstallRecord, DISPLAY_NAME, RECORD_FILE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-const SIZE: [f32; 2] = [760.0, 640.0];
+const SIZE: [f32; 2] = first_window::SETUP_SIZE;
 /// The uninstaller's window: room for its choices and its summary.
 const UNINSTALL_SIZE: [f32; 2] = [880.0, 640.0];
 
@@ -33,6 +33,30 @@ fn size_for(mode: Mode) -> [f32; 2] {
     }
 }
 const TITLE_H: f32 = 40.0;
+/// How long the setup stays, in seconds, once the app it updated is started again, if its window does not come.
+const APP_WINDOW_WITHIN: f64 = 15.0;
+
+/// The app started again after an update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reopened {
+    Starting,
+    Started,
+    /// It could not be, or a test's sandbox starts none.
+    Not,
+}
+
+impl Reopened {
+    /// Whether the setup's window goes, `for_s` seconds after it began to start the app: once the app's window is on screen (`shown`),
+    /// or at once for an app that goes to the tray or was not started.
+    fn lets_go(self, hidden: bool, for_s: f64, shown: impl FnOnce() -> bool) -> bool {
+        match self {
+            _ if for_s >= APP_WINDOW_WITHIN => true,
+            Self::Not => true,
+            Self::Starting => false,
+            Self::Started => hidden || shown(),
+        }
+    }
+}
 
 /// The channel the setup's choice starts on: what the install there chose, else the default.
 pub(crate) fn initial_channel(existing: Option<&InstallRecord>) -> &'static str {
@@ -104,8 +128,18 @@ fn gpu_setup(from_env: Option<eframe::wgpu::Backends>) -> eframe::egui_wgpu::Wgp
     setup
 }
 
-/// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all.
-pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
+/// The word that an update is being installed, on screen from this program's first moments until its window is
+/// ([`Setup::draw`]): the programs it holds are read and the GPU starts meanwhile, seconds of nothing on a busy computer
+/// (batch 1236). In the window's place, at its size, in its colours.
+pub fn update_notice() -> Option<first_window::Notice> {
+    let look = orbiters_ui::look::Tokens::of(&own_look::LOOK);
+    let title = tr("Updating Orbiters - N4N0").to_string();
+    first_window::Notice::show(first_window::Said { text: title.clone(), title, size: SIZE, ground: look.ink_950, words: look.fg, accent: look.accent })
+}
+
+/// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all. `notice` goes
+/// once the window shows.
+pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_window::Notice>) -> anyhow::Result<i32> {
     let title = match args.mode {
         Mode::Install => tr("Orbiters - N4N0 setup"),
         Mode::Update => tr("Updating Orbiters - N4N0"),
@@ -126,6 +160,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
         // may install while VRChat plays on the graphics card.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: gpu_setup(eframe::wgpu::Backends::from_env()).into(),
+            on_stage: Some(Arc::new(crate::trace::stage)),
             ..Default::default()
         },
         centered: true,
@@ -133,7 +168,11 @@ pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
         system_font_fallback: false,
         ..Default::default()
     };
-    eframe::run_native(title, options, Box::new(move |cc| Ok(Box::new(Setup::new(cc, args, payload, out))))).map_err(|e| anyhow::anyhow!("{e}"))?;
+    eframe::run_native(title, options, Box::new(move |cc| {
+        let mut setup = Setup::new(cc, args, payload, out);
+        setup.notice = notice;
+        Ok(Box::new(setup))
+    })).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(code.load(Ordering::Relaxed))
 }
 
@@ -187,8 +226,12 @@ struct Setup {
     error: Option<String>,
     /// What Windows would not take of an install that is done.
     notes: Vec<String>,
-    /// When an update finished (the app starts again a moment later).
-    finished_at: Option<f64>,
+    /// The word shown until this window is on screen ([`update_notice`]).
+    notice: Option<first_window::Notice>,
+    /// The frames drawn so far, as far as the notice needs them.
+    frames: u8,
+    /// An update finished and the app is started again: this window stays until the app's is there, or this long at most.
+    opening_app: Option<(f64, Arc<Mutex<Reopened>>)>,
     code: Arc<AtomicI32>,
     /// The app's own background behind the window ([`own_look::backdrop`]), its veil, and how it moves ([`Stage`]: the app's rules).
     backdrop: Backdrop,
@@ -205,11 +248,15 @@ impl Setup {
         crate::speak();
         own_look::take();
         orbiters_ui::install(&cc.egui_ctx);
+        crate::trace::stage("fonts");
         if let Some(rs) = &cc.wgpu_render_state {
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
+        crate::trace::stage("pipelines");
         round_corners(cc);
-        Self::build(args, payload, code)
+        let setup = Self::build(args, payload, code);
+        crate::trace::stage("made");
+        setup
     }
 
     fn build(args: Args, payload: Option<&'static [u8]>, code: Arc<AtomicI32>) -> Self {
@@ -260,7 +307,9 @@ impl Setup {
             job: None,
             error: None,
             notes: Vec::new(),
-            finished_at: None,
+            notice: None,
+            frames: 0,
+            opening_app: None,
             code,
             backdrop: own_look::backdrop(),
             veil: own_look::under().0,
@@ -355,13 +404,13 @@ impl Setup {
                     self.code.store(if left { 3 } else { 0 }, Ordering::Relaxed);
                     let uninstalled = matches!(self.job, Some(Job::Uninstall(..)));
                     self.go(if uninstalled { Page::Uninstalled } else { Page::Done }, now);
-                    // While the last page shows (or the second before an update's restart), the app readies its GPU.
-                    #[cfg(windows)]
-                    if !uninstalled {
+                    let reopens = self.args.mode == Mode::Update && self.args.relaunch;
+                    // While the last page shows, the app readies its GPU. Not when it is started again at once: it does so itself.
+                    if !uninstalled && (!reopens || self.args.hidden) {
                         crate::prepare_gpu(&self.dir);
                     }
-                    if self.args.mode == Mode::Update {
-                        self.finished_at = Some(now);
+                    if reopens {
+                        self.open_app(ctx, now);
                     }
                 }
                 // The person cancelled the uninstall before anything was removed: back to its choices.
@@ -379,17 +428,31 @@ impl Setup {
                 }
             }
         }
-        // An update done: the app starts again, the window goes.
-        if let Some(at) = self.finished_at {
-            if now - at >= 1.1 {
-                self.finished_at = None;
-                if self.args.relaunch {
-                    crate::relaunch(&self.dir, self.args.hidden);
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+        // An update done and the app started again: this window goes once the app's is there.
+        if let Some((at, app)) = &self.opening_app {
+            let app = *app.lock().unwrap_or_else(|p| p.into_inner());
+            if app.lets_go(self.args.hidden, now - at, || first_window::is_shown(None, Some(DISPLAY_NAME))) {
+                self.opening_app = None;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
             } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(Duration::from_millis(30));
             }
+        }
+    }
+
+    /// Starts the app again, on a thread: Windows and the antivirus read the whole new program before it runs, and this window
+    /// goes on meanwhile.
+    fn open_app(&mut self, ctx: &egui::Context, now: f64) {
+        let app = Arc::new(Mutex::new(Reopened::Starting));
+        self.opening_app = Some((now, app.clone()));
+        let (dir, hidden, ctx) = (self.dir.clone(), self.args.hidden, ctx.clone());
+        let open = move || {
+            let started = crate::relaunch(&dir, hidden);
+            *app.lock().unwrap_or_else(|p| p.into_inner()) = if started { Reopened::Started } else { Reopened::Not };
+            ctx.request_repaint();
+        };
+        if std::thread::Builder::new().name("open-app".into()).spawn(open.clone()).is_err() {
+            open();
         }
     }
 
@@ -1205,6 +1268,14 @@ impl Setup {
         }
         anim::set_live(&ctx, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
         self.poll(&ctx, now);
+        // The window shows once its first frame is drawn: at the second, what stood in for it goes.
+        if self.notice.is_some() {
+            self.frames += 1;
+            if self.frames > 2 {
+                self.notice = None;
+            }
+            ctx.request_repaint();
+        }
 
         let full = ui.max_rect();
         // As the app's window: its glow until the background lies whole over it, then the page's ink under the background.
@@ -1587,7 +1658,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
             s.leftovers_only = true;
         })),
     ];
-    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
+    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, at_quit: false, channel: None };
     own_look::take();
     for (name, prepare) in shots {
         let ctx = egui::Context::default();
@@ -1698,10 +1769,10 @@ mod tests {
 
     #[test]
     fn long_folders_are_shortened_in_the_middle() {
-        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let default = r"C:\Users\Juno\AppData\Local\Programs\Orbiters - N4N0";
         assert_eq!(short_path(default, 64), default);
-        let deep = r"C:\Users\Enzo\AppData\Local\Temp\claude\H--metaverse-ORBITERS-OrbitersDesktop\c2740cea\scratchpad\e2e\Orbiters - N4N0";
-        assert_eq!(short_path(deep, 64), r"C:\Users\Enzo\…\e2e\Orbiters - N4N0");
+        let deep = r"C:\Users\Juno\AppData\Local\Temp\claude\H--metaverse-ORBITERS-OrbitersDesktop\c2740cea\scratchpad\e2e\Orbiters - N4N0";
+        assert_eq!(short_path(deep, 64), r"C:\Users\Juno\…\e2e\Orbiters - N4N0");
         let long_name = format!(r"D:\{}", "x".repeat(100));
         let short = short_path(&long_name, 64);
         assert_eq!(short.chars().count(), 63);
@@ -1710,12 +1781,26 @@ mod tests {
 
     #[test]
     fn a_folder_is_shortened_by_whole_folders_before_letters() {
-        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let default = r"C:\Users\Juno\AppData\Local\Programs\Orbiters - N4N0";
         let mut all = shortenings(default);
         assert_eq!(all.next().as_deref(), Some(default));
         let next: Vec<String> = all.take(3).collect();
-        assert_eq!(next, [r"C:\Users\Enzo\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Orbiters - N4N0"]);
+        assert_eq!(next, [r"C:\Users\Juno\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Juno\…\Programs\Orbiters - N4N0", r"C:\Users\Juno\…\Orbiters - N4N0"]);
         assert_eq!(shortenings(r"D:\Orbiters").nth(1), Some(r"D:\Orbiters".to_string()), "nothing to leave out: letters next");
+    }
+
+    /// Batch 1236: nothing was on screen between the setup's window and the app's.
+    #[test]
+    fn the_setup_stays_until_the_app_it_started_is_on_screen() {
+        use Reopened::*;
+        assert!(!Starting.lets_go(false, 1.0, || true), "a window seen before the app was started is another's");
+        assert!(!Started.lets_go(false, 1.0, || false));
+        assert!(Started.lets_go(false, 1.0, || true));
+        assert!(Started.lets_go(true, 0.1, || false), "an app started in the tray shows no window");
+        assert!(Not.lets_go(false, 0.1, || false), "nothing to wait for");
+        for app in [Starting, Started, Not] {
+            assert!(app.lets_go(false, APP_WINDOW_WITHIN, || false), "never longer than that");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::Path;
 
-const LANGUAGES: [&str; 7] = ["ja", "fr", "es", "pt-BR", "ko", "pl", "zh-Hans"];
+const LANGUAGES: [&str; 10] = ["ja", "fr", "es", "pt-BR", "ko", "pl", "zh-Hans", "ru", "de", "en-x-furry"];
 
 fn deflate(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());

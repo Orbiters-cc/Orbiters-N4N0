@@ -382,6 +382,7 @@ impl VideoViewer {
         let on_frame = Arc::new(move || repaint_ctx.request_repaint());
         match VideoPlayer::open(self.path.clone(), autoplay, sink, on_frame) {
             Ok(p) => {
+                crate::cleared_memory::after_a_new_device();
                 p.set_loop(self.looping);
                 self.state = p.state();
                 self.player = Some(p);
@@ -1646,6 +1647,7 @@ mod tests {
             no_depth: false,
             trimmed: false,
             result: None,
+            improved: false,
             picture: None,
             size: Some([1920, 1080]),
             layers: Vec::new(),

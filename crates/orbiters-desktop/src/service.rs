@@ -17,7 +17,6 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-#[cfg(not(windows))]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +70,12 @@ pub struct Service {
     /// Which link opened the Ask N4N0 page and has not closed it.
     ask: Mutex<TalkHolder>,
     quitting: AtomicBool,
+    /// Windows shuts down, restarts or signs the person out: no update is installed any more.
+    #[cfg(windows)]
+    windows_ends: AtomicBool,
+    /// The update being installed at the person's Quit ([`Service::install_at_quit`]).
+    #[cfg(windows)]
+    at_quit: AtQuit,
     /// This service is the app's own process ([`run`]): its Quit ends every program of the app (`crate::children`) and the
     /// process itself, however long what it waits for takes. A test's, `--link-smoke`'s or `--idle-service`'s is not.
     the_app: AtomicBool,
@@ -114,6 +119,10 @@ impl Service {
             talk: Mutex::new(TalkHolder::default()),
             ask: Mutex::new(TalkHolder::default()),
             quitting: AtomicBool::new(false),
+            #[cfg(windows)]
+            windows_ends: AtomicBool::new(false),
+            #[cfg(windows)]
+            at_quit: AtQuit::default(),
             the_app: AtomicBool::new(false),
             file_work: Mutex::new(0),
             file_work_done: std::sync::Condvar::new(),
@@ -273,7 +282,7 @@ impl Service {
                 return; // Still starting.
             }
         }
-        if let Some(child) = start_window(&self.exe, &self.endpoint, self.ctl.view().settings.window_gpu) {
+        if let Some(child) = start_window(&self.exe, &self.endpoint, &self.ctl.view().settings) {
             *window = Some((child, Instant::now()));
         }
     }
@@ -480,17 +489,74 @@ impl Service {
     /// the first moment, the tray's icon goes at once, what has not left once the service is done is ended, and a Quit
     /// that cannot finish within [`QUIT_LIMIT`] (something hangs) ends the app's programs and the process all the same.
     pub fn quit(&self) {
-        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit());
+        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit(), false);
+    }
+
+    /// The Quit of the tray's menu, the window's and Settings': [`Service::quit`], and an update that waits is installed once
+    /// everything of the app is over ([`controller::update::installs_at_quit`]), so that the next start has nothing to install.
+    pub fn quit_by_person(&self) {
+        // Looked at before the teardown, which ends what is under way.
+        let install = controller::update::installs_at_quit(true, self.ctl.view().busy_with(), self.windows_ends());
+        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit(), install);
+    }
+
+    #[cfg(windows)]
+    fn windows_ends(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        // SAFETY: a query.
+        self.windows_ends.load(Ordering::SeqCst) || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+    }
+
+    #[cfg(not(windows))]
+    fn windows_ends(&self) -> bool {
+        false
+    }
+
+    /// At the end of the person's Quit: the update that waits, if any, is left to its setup, which replaces the files once
+    /// this process has gone. It says it is at work before this process goes, so that an app started from then on waits for it.
+    #[cfg(windows)]
+    fn install_at_quit(&self) {
+        let Some((setup, dir)) = controller::update::setup_at_quit(|| self.at_quit.found(), || !self.windows_ends()) else { return };
+        match controller::update::start_setup_at_quit(&setup, &dir) {
+            Ok(mut child) => {
+                log_info!("quitting: the update that waited is being installed"); // i18n: not shown (the log)
+                let began = Instant::now();
+                while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(child.try_wait(), Ok(None)) && !orbiters_update::at_quit::at_work() {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                // Started again meanwhile: the setup says so on screen before this process's word goes.
+                if self.at_quit.asked() && orbiters_update::at_quit::ask(orbiters_update::at_quit::Open::Window) {
+                    allow_foreground(child.id());
+                    until_setup_shows(&mut child);
+                }
+            }
+            // Windows blocking it is noted: the next start says so (controller/update.rs).
+            Err(e) => {
+                let blocked = orbiters_core::app_log::Word(if controller::update::setup_refused(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
+                log_warn!("the update could not start at quit: {blocked}: {e}", blocked = blocked, e = e);
+            }
+        }
+    }
+
+    /// The app was started again while it runs: its window shows. While it quits to install an update, that is said on screen,
+    /// and the new version opens after it.
+    pub(crate) fn started_again(&self) {
+        #[cfg(windows)]
+        if self.quitting.load(Ordering::SeqCst) {
+            self.at_quit.started_again();
+            return;
+        }
+        self.show_window();
     }
 
     /// Bounded teardown used when Windows confirms session end (`WM_ENDSESSION` with `wParam != 0`), keeping waits
     /// well inside Windows' ~5 s shutdown window after the running mark and pending visits have been flushed.
     #[cfg(windows)]
     fn quit_for_session_end(&self) {
-        self.quit_with(Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(4));
+        self.quit_with(Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(4), false);
     }
 
-    fn quit_with(&self, file_work_wait: Duration, leave_within: Duration, limit: Duration) {
+    fn quit_with(&self, file_work_wait: Duration, leave_within: Duration, limit: Duration, install: bool) {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -535,7 +601,14 @@ impl Service {
             for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
+            // Nothing of the app runs any more but this.
+            #[cfg(windows)]
+            if install {
+                self.install_at_quit();
+            }
         }
+        #[cfg(not(windows))]
+        let _ = install;
         #[cfg(windows)]
         unsafe {
             use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -562,7 +635,7 @@ impl Service {
     fn restart_into(&self, setup: &std::path::Path, dir: &std::path::Path) {
         let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
         match controller::update::start_setup(setup, dir, !window_open) {
-            Ok(()) => self.quit(),
+            Ok(_) => self.quit(),
             Err(e) => {
                 let blocked = orbiters_core::app_log::Word(if controller::update::blocked_by_windows(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
                 log_warn!("the update could not start: {blocked}: {e}", blocked = blocked, e = e);
@@ -646,7 +719,9 @@ impl Service {
             ToService::StopVideo { session } => ctl.stop_video_session(session),
             ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
+            ToService::CameraPictureTake => ctl.camera_picture_take(),
             ToService::CameraLinks { active } => ctl.camera_links(active),
+            ToService::CameraPictureKeep { id } => ctl.camera_picture_keep(id),
             ToService::CameraLinkOpen { url } => {
                 ctl.camera_link_open(&url);
             }
@@ -699,6 +774,7 @@ impl Service {
             ToService::CleanUp { trim, delete, .. } => report(ctl.clean_up(trim, delete)),
             ToService::Reconstruct { dir } => report(ctl.reconstruct(dir)),
             ToService::ReconstructWhen { dir, when } => report(ctl.reconstruct_when(dir, when)),
+            ToService::ReconstructOn { dir, device } => report(ctl.reconstruct_on(dir, device)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
                 if let Some(hold) = *tests::FILE_WORK_TAKES.lock().unwrap() {
@@ -865,6 +941,7 @@ impl Service {
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::Automations { command } => ctl.automations_command(command),
+            ToService::OscRoutes { command } => ctl.osc_routes_command(command),
             ToService::SocialNotice { command } => ctl.social_notice_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
@@ -888,7 +965,7 @@ impl Service {
             ToService::Updates { action } => ctl.update_action(action),
             // Quickly, on this thread: Stop is the person taking control back.
             ToService::Bridge { command } => ctl.bridge_command(command),
-            ToService::Quit => self.quit(),
+            ToService::Quit => self.quit_by_person(),
             ToService::Restart { page } => self.restart(page),
             // Only a window's own link reopens it (`serve`): from anything else, nothing.
             ToService::ReopenWindow => {}
@@ -1012,7 +1089,7 @@ impl Service {
                     // Quitting waits for a recording to be saved: the link goes on reading (and gets its Close).
                     ToService::Quit => {
                         let svc = self.clone();
-                        orbiters_core::threads::start("link-task", move || svc.quit());
+                        orbiters_core::threads::start("link-task", move || svc.quit_by_person());
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
@@ -1217,6 +1294,7 @@ fn is_file_work(msg: &ToService) -> bool {
             | ToService::CleanUp { .. }
             | ToService::Reconstruct { .. }
             | ToService::ReconstructWhen { .. }
+            | ToService::ReconstructOn { .. }
             | ToService::StopReconstruction
             | ToService::Unqueue { .. }
             | ToService::UploadPictures { .. }
@@ -1433,6 +1511,15 @@ fn make_capture_folders(folders: &[(Word, &std::path::Path)]) -> Vec<String> {
     told
 }
 
+/// [`make_capture_folders`] on a thread: what could not be made, once the disk answered.
+fn made_beside(sessions: PathBuf, raw: PathBuf) -> mpsc::Receiver<Vec<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("capture-folders".into()).spawn(move || {
+        let _ = tx.send(make_capture_folders(&[(Word("the recordings folder"), &sessions), (Word("the raw captures folder"), &raw)])); // i18n: not shown (the log)
+    }).or_log("a thread could not be started");
+    rx
+}
+
 /// Lets a process we start or signal take the foreground (Windows keeps background processes from stealing it).
 fn allow_foreground(pid: u32) {
     #[cfg(windows)]
@@ -1443,15 +1530,16 @@ fn allow_foreground(pid: u32) {
     let _ = pid;
 }
 
-/// Starts the window process, linked to the service at `endpoint`, drawing on `gpu` (the settings' choice, said on its command
-/// line so that it starts its GPU while it links: batch 1230).
-fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::settings::WindowGpu) -> Option<Child> {
+/// Starts the window process, linked to the service at `endpoint`, drawing on the GPU `settings` choose (said on its command
+/// line so that it starts its GPU while it links: batch 1230), its ground in their colour from the moment it exists (batch 1236).
+fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings) -> Option<Child> {
     let mut cmd = Command::new(exe);
     cmd.arg("--window").args(endpoint.args()).stdin(Stdio::null());
-    cmd.arg("--gpu").arg(match gpu {
+    cmd.arg("--gpu").arg(match settings.window_gpu {
         orbiters_core::settings::WindowGpu::IntegratedGpu => "integrated",
         orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
     });
+    cmd.arg("--ground").arg(crate::window::ground_word(crate::appearance::plain_ground(&settings.appearance)));
     // A sandboxed service's window works over its folder, and does not take the foreground from the person.
     if let Some(root) = crate::children::sandboxed_service() {
         cmd.arg("--sandbox").arg(root).arg("--no-focus");
@@ -1471,6 +1559,141 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::
             log_warn!("could not start the window: {e}", e = e);
             None
         }
+    }
+}
+
+/// How long the window waits for the rest of the service's start before it is linked all the same.
+const LINK_WITHIN: Duration = Duration::from_millis(1500);
+/// How long the start waits for what an interrupted move of a shared project left ([`crate::device_projects::recover`]).
+const RECOVERY_WITHIN: Duration = Duration::from_secs(1);
+/// How long the start waits for the disk of the capture folders ([`made_beside`]).
+const FOLDERS_WITHIN: Duration = Duration::from_secs(1);
+/// How long the word that an update is being installed waits for its setup's window.
+#[cfg(windows)]
+const SETUP_WINDOW_WITHIN: Duration = Duration::from_secs(20);
+
+/// Lets the window (and every other client) link: once, by whoever comes first of the end of the start and [`LINK_WITHIN`]. A
+/// step of the start that waits for the disk, the antivirus or a lock then holds up what it does, never the window (2026-12-23).
+struct Door {
+    service: Arc<Service>,
+    listener: Mutex<Option<TcpListener>>,
+}
+
+impl Door {
+    fn open(&self) -> std::io::Result<()> {
+        let listener = self.listener.locked().take();
+        listener.map_or(Ok(()), |listener| self.service.accept(listener))
+    }
+
+    /// Opens it `within` that long unless what is returned is dropped before (the start is over, and opens it itself).
+    fn open_within(self: &Arc<Self>, within: Duration) -> mpsc::Sender<()> {
+        let (over, wait) = mpsc::channel::<()>();
+        let door = self.clone();
+        std::thread::Builder::new().name("link-door".into()).spawn(move || {
+            if wait.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let after = orbiters_core::app_log::Word(orbiters_core::start_trace::last().unwrap_or_default());
+                log_warn!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
+                door.open().or_log("the window could not be let in"); // i18n: not shown (the log)
+            }
+        }).or_log("a thread could not be started");
+        over
+    }
+}
+
+/// Runs `work` on a thread and waits for it `within` that long at most; whether it is over. Past it, it goes on by itself.
+fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (over, wait) = mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let started = Instant::now();
+        work();
+        if over.send(()).is_err() {
+            orbiters_core::log_info!("start: {name} was over after {ms} ms", name = orbiters_core::app_log::Word(name), ms = started.elapsed().as_millis()); // i18n: not shown (the log)
+        }
+    });
+    started.or_log("a thread could not be started");
+    let done = wait.recv_timeout(within).is_ok();
+    if !done {
+        log_warn!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
+    }
+    done
+}
+
+/// The word that an update is being installed, on screen from before its setup is checked until the setup's own window is there
+/// (batch 1236: a start used to show nothing meanwhile, 5 to 14 s on the owner's computer).
+#[cfg(windows)]
+fn update_notice() -> Option<orbiters_ui::first_window::Notice> {
+    let settings = Settings::load();
+    crate::language::follow(&settings);
+    let look = orbiters_ui::look::Tokens::of(&crate::appearance::look(&settings.appearance));
+    let title = tr("Updating Orbiters - N4N0").to_string();
+    orbiters_ui::first_window::Notice::show(orbiters_ui::first_window::Said {
+        text: title.clone(),
+        title,
+        size: orbiters_ui::first_window::SETUP_SIZE,
+        ground: look.ink_950,
+        words: look.fg,
+        accent: look.accent,
+    })
+}
+
+/// Whether a setup started at the last Quit is at work: it is then asked to open the app once done, as this one was started.
+#[cfg(windows)]
+fn left_to_the_setup(hidden: bool) -> bool {
+    use orbiters_update::at_quit::{ask, Open};
+    // Whoever shows a window next may take the foreground this start was given (`ASFW_ANY`).
+    if !hidden && orbiters_update::at_quit::at_work() {
+        allow_foreground(u32::MAX);
+    }
+    ask(if hidden { Open::Tray } else { Open::Window })
+}
+
+/// An update found waiting at the person's Quit, and the app started again before this process has gone.
+#[cfg(windows)]
+#[derive(Default)]
+struct AtQuit {
+    found: AtomicBool,
+    asked: AtomicBool,
+    /// Said on screen from then on, until the setup says it.
+    notice: Mutex<Option<orbiters_ui::first_window::Notice>>,
+}
+
+#[cfg(windows)]
+impl AtQuit {
+    /// There is an update to install: its setup's file is read next (a second or more on a busy computer).
+    fn found(&self) {
+        self.found.store(true, Ordering::SeqCst);
+        if self.asked() {
+            self.say();
+        }
+    }
+
+    fn started_again(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        if self.found.load(Ordering::SeqCst) {
+            // (the setup may be at work already, and this process past telling it)
+            orbiters_update::at_quit::ask(orbiters_update::at_quit::Open::Window);
+            self.say();
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    fn say(&self) {
+        let mut notice = self.notice.locked();
+        if notice.is_none() && !cfg!(test) {
+            *notice = update_notice();
+        }
+    }
+}
+
+/// Waits for the window of the setup just started, or its end.
+#[cfg(windows)]
+fn until_setup_shows(setup: &mut Child) {
+    let began = Instant::now();
+    while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(setup.try_wait(), Ok(None)) && !orbiters_ui::first_window::is_shown(Some(setup.id()), None) {
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -1511,7 +1734,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             return;
         };
         match request {
-            single::Request::Show => svc.show_window(),
+            single::Request::Show => svc.started_again(),
             single::Request::Quit => svc.quit(),
         }
     })? {
@@ -1519,6 +1742,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         single::Instance::Other => return Ok(()),
     };
     orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
+    // An update is being installed since the person quit: this process would hold its files. Its setup opens the app after it.
+    #[cfg(windows)]
+    if crate::children::sandboxed_service().is_none() && left_to_the_setup(hidden) {
+        return Ok(());
+    }
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
     // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
     crate::flight::start("service", String::new());
@@ -1526,10 +1754,24 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
 
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.
-    if let Some((setup, dir)) = controller::update::pending_setup() {
+    #[cfg(windows)]
+    let mut notice = None;
+    let found = || {
+        #[cfg(windows)]
+        if !hidden {
+            notice = update_notice();
+        }
+    };
+    if let Some((setup, dir)) = controller::update::pending_setup(found) {
         require_idle_host()?;
         match controller::update::start_setup(&setup, &dir, hidden) {
-            Ok(()) => return Ok(()),
+            #[cfg(windows)]
+            Ok(Some(mut child)) if notice.is_some() => {
+                allow_foreground(child.id());
+                until_setup_shows(&mut child);
+                return Ok(());
+            }
+            Ok(_) => return Ok(()),
             // Windows blocking it (production 12-13, os 4551) is noted: the app says so once it runs (controller/update.rs).
             Err(e) => {
                 let blocked = orbiters_core::app_log::Word(if controller::update::setup_refused(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
@@ -1537,6 +1779,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             }
         }
     }
+
+    #[cfg(windows)]
+    drop(notice);
 
     // (a sandbox's service never touches the person's own launch agent: it would name the test's program)
     #[cfg(target_os = "macos")]
@@ -1548,7 +1793,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
-    let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
+    // (beside the start: a disk that sleeps or a network drive that is gone answers after seconds)
+    let folders = made_beside(settings.sessions_dir.clone(), settings.raw_captures_dir.clone());
     // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
@@ -1558,19 +1804,36 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     let exe = std::env::current_exe()?;
-    let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
+    let early_window = if hidden { None } else { start_window(&exe, &endpoint, &settings).map(|child| (child, Instant::now())) };
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
     // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
     require_idle_host()?;
     if crate::children::sandboxed_service().is_none() {
-        std::thread::Builder::new().name("project-recovery".into()).spawn(crate::device_projects::recover)?
-            .join().map_err(|_| anyhow::anyhow!("project recovery"))?; // i18n: not shown (diagnostic)
+        // (its own lock keeps the account's worker off the same files if it goes on past its time)
+        at_most("project-recovery", RECOVERY_WITHIN, || crate::device_projects::recover(RECOVERY_WITHIN)); // i18n: not shown (a thread's name)
     }
+    let unmade = folders.recv_timeout(FOLDERS_WITHIN);
     orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::stage("controller");
-    for told in unmade {
-        ctl.notify(NoticeKind::Warning, told);
+    let service = Service::around(ctl.clone(), endpoint, exe);
+    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
+    if !hidden {
+        if let Some(page) = page {
+            *service.page_for_window.locked() = Some(format!("window:{page}"));
+        }
+    }
+    let door = Arc::new(Door { service: service.clone(), listener: Mutex::new(Some(listener)) });
+    let starting = door.open_within(LINK_WITHIN);
+    match unmade {
+        Ok(told) => told.into_iter().for_each(|told| ctl.notify(NoticeKind::Warning, told)),
+        Err(_) => {
+            log_warn!("start: the capture folders' disk has not answered yet: the start goes on"); // i18n: not shown (the log)
+            let ctl = ctl.clone();
+            std::thread::Builder::new().name("folders-told".into()).spawn(move || {
+                folders.recv().into_iter().flatten().for_each(|told| ctl.notify(NoticeKind::Warning, told));
+            }).or_log("a thread could not be started");
+        }
     }
     // What an earlier run of the FPS booster left comes back before anything else starts.
     if crate::children::sandboxed_service().is_none() {
@@ -1582,13 +1845,15 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             remove_stale_temporaries(&dir, Duration::from_secs(24 * 3600));
         }).or_log("a thread could not be started");
     }
+    if !orbiters_core::here::HERE.around() {
+        crate::device_pictures::ask_changes_of(crate::worlds::followed::changed);
+    }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
     ctl.start_bridge();
 
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
-    let service = Service::around(ctl, endpoint, exe);
     let window_started = early_window.is_some();
     if let Some((child, started)) = early_window {
         service.adopt_window(child, started);
@@ -1648,19 +1913,15 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             },
         );
     }
-    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
-    if !hidden {
-        if let Some(page) = page {
-            *service.page_for_window.locked() = Some(format!("window:{page}"));
-        }
-    }
-    service.accept(listener)?;
+    drop(starting);
+    door.open()?;
     orbiters_core::start_trace::stage("listening");
     // The window started above could not be: once more, as a second launch would.
     if !hidden && !window_started {
         service.show_window();
     }
     orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
+    service.ctl.start_updating();
 
     service.keep()?;
 
@@ -1946,6 +2207,8 @@ fn handle_windows_session_end(service: &Arc<Service>, reason: EndReason) {
             log_info!("Windows console control event ({event}), closing cleanly", event = event); // i18n: not shown (the log)
         }
     }
+    // (also a WM_CLOSE or a console's end: whoever sends it wants the app gone, not a setup started)
+    service.windows_ends.store(true, Ordering::SeqCst);
     orbiters_core::diagnostics::closing();
     service.ctl.checkpoint_places();
     orbiters_core::app_log::flush(Duration::from_millis(250));
@@ -2056,6 +2319,38 @@ pub(crate) mod tests {
         assert!(reopen_allowed(&mut last, now));
         assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
         assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+    }
+
+    /// Batch 1236: only the person's Quit may install the update that waits: the tray's, the window's and Settings'. A restart,
+    /// another program's `--quit` (the setup's, the uninstaller's), a Quit during the start and Windows ending never do.
+    #[test]
+    fn only_the_person_s_quit_installs_a_waiting_update() {
+        let read = |file: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file)).unwrap();
+        let service = read("service.rs");
+        let service = &service[..service.find("pub(crate) mod tests {").unwrap()];
+        let calls = |text: &str| text.lines().filter(|l| l.contains(".quit_by_person()")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+        let here = calls(service);
+        assert!(here.len() == 2 && here[0].starts_with("ToService::Quit =>") && here[1].contains("link-task"), "{here:?}");
+        assert_eq!(calls(&read("tray.rs")).len(), 1, "the tray's Quit");
+        assert!(service.contains("single::Request::Quit => svc.quit(),"));
+        for (name, end) in [("fn restart(&self", "\n    }"), ("fn restart_into(&self", "\n    }"), ("fn handle_windows_session_end(", "\n}"), ("fn quit_for_session_end(&self", "\n    }")] {
+            let at = service.find(name).unwrap();
+            let body = service[at..].replace("\r\n", "\n");
+            assert!(!body[..body.find(end).unwrap()].contains("quit_by_person"), "{name}");
+        }
+    }
+
+    /// Batch 1236: the app started again while it quits to install an update is kept for the setup, which opens it; the window
+    /// of the app that quits does not come back.
+    #[cfg(windows)]
+    #[test]
+    fn an_app_started_again_while_it_quits_is_kept_for_the_setup() {
+        let state = AtQuit::default();
+        assert!(!state.asked());
+        state.started_again();
+        assert!(state.asked(), "before the update was found too");
+        state.found();
+        assert!(state.asked() && state.found.load(Ordering::SeqCst));
     }
 
     /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
@@ -2301,6 +2596,49 @@ pub(crate) mod tests {
         let service = Service::around(Controller::new(Settings::default()), endpoint, PathBuf::new());
         service.accept(listener).unwrap();
         service
+    }
+
+    /// A service whose start is not over, and its door.
+    fn door_of_a_start() -> (Arc<Service>, Arc<Door>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = Endpoint { port: listener.local_addr().unwrap().port(), token: uuid::Uuid::new_v4().simple().to_string() };
+        let service = Service::around(Controller::new(Settings::default()), endpoint, PathBuf::new());
+        let door = Arc::new(Door { service: service.clone(), listener: Mutex::new(Some(listener)) });
+        (service, door)
+    }
+
+    /// 2026-12-23: a start stuck in one of its steps kept its window from linking for 4 min 42 s.
+    #[test]
+    fn a_start_that_is_stuck_links_its_window_all_the_same() {
+        let (service, door) = door_of_a_start();
+        let stuck = door.open_within(Duration::from_millis(50));
+        let _window = linked(&service, Role::Window);
+        // The start ends after all: the door is open already.
+        drop(stuck);
+        door.open().unwrap();
+    }
+
+    #[test]
+    fn a_start_that_ends_in_time_opens_the_door_itself() {
+        let (_service, door) = door_of_a_start();
+        drop(door.open_within(Duration::from_millis(50)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(door.listener.locked().is_some(), "nobody opened it before the start did");
+        door.open().unwrap();
+        assert!(door.listener.locked().is_none());
+    }
+
+    #[test]
+    fn a_step_past_its_time_goes_on_by_itself() {
+        let (let_go, held) = mpsc::channel::<()>();
+        let (over, done) = mpsc::channel::<()>();
+        assert!(!at_most("test-step", Duration::from_millis(50), move || {
+            let _ = held.recv();
+            let _ = over.send(());
+        }));
+        let_go.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(10)).expect("its work was done in the end");
+        assert!(at_most("test-step", Duration::from_secs(10), || {}));
     }
 
     /// A client of `role` linked to `service`.

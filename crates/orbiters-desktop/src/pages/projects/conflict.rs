@@ -19,6 +19,8 @@ pub(crate) struct View {
     pub path: PathBuf,
     pub plan: coherent::Plan,
     pub solving: Job<Result<coherent::Plan, String>>,
+    /// What this stood in the way of, gone on with once the plan is in.
+    pub then: Option<super::waiting::Work>,
 }
 
 /// The dialog's title, subtitle and width.
@@ -204,6 +206,7 @@ pub(super) fn footer(ui: &mut Ui, state: &mut State) {
     let b = Button::new(&label).icon(glyph::ARROW_UP).variant(Variant::Primary).enabled(solved && !state.running()).id_salt("conflict-apply");
     if widgets::activated(&b.show(ui)) {
         let (path, plan) = (v.path.clone(), v.plan.clone());
+        state.line.then = v.then.clone();
         let change = vpm::Change::Plan { install: plan.install.clone(), remove: plan.remove.clone(), prerelease: plan.prerelease };
         state.last_change = Some((path.clone(), change.clone()));
         state.close_modal(&ctx);

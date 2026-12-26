@@ -16,6 +16,8 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-translate" | "settings-translate-orbiters" => "translate.on",
         "settings-perf-report" => "vrchat.perf-report",
         "settings-walk" | "settings-walk-trackers" => "vr.walk",
+        // Batch 1237: how the OSC routes are found (b1237_automation.rs makes the scene).
+        "settings-osc-routes" => "capture.osc-routes",
         "settings-start" => "app.start-windows",
         "settings-watch" => "vr.watch",
         "settings-vr-audio" => "vr.audio-output",
@@ -24,6 +26,8 @@ fn older(name: &str) -> Option<&'static str> {
         n if n.starts_with("settings-vrchat-links") => "account.vrchat-links",
         // REQUEST21: the smoothing's Reset, the values moved off the measured ones (photos_capture.rs makes the scene).
         "settings-smoothing-reset" => "vr.smoothing-reset",
+        // Batch 1237: a page over the Quick Menu on the hand's controller (photos_capture.rs makes the scene).
+        "settings-pages-on-hand" => "vr.pages-on-hand",
         // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).
         "settings-wheel-hold" => "vr.wheel-hold",
         // Batch 2026-11-29 J round 2: the camera's lining up (photos_capture.rs makes the scene).
@@ -86,7 +90,9 @@ fn search_words() -> &'static str {
         orbiters_i18n::Language::Ko => "마이크",
         orbiters_i18n::Language::Pl => "mikro",
         orbiters_i18n::Language::ZhHans => "麦克风",
-        orbiters_i18n::Language::En => "micro",
+        orbiters_i18n::Language::Ru => "микро",
+        orbiters_i18n::Language::De => "mikro",
+        orbiters_i18n::Language::En | orbiters_i18n::Language::EnFurry => "micro",
     }
 }
 

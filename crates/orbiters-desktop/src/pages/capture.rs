@@ -211,7 +211,7 @@ pub fn why(snap: &crate::state::Snapshot, finished: bool, kit: bool) -> Option<W
     if snap.is_capturing() || c.state == CaptureState::Stopping {
         return Some(Why::Capturing);
     }
-    if snap.reconstruction.is_some() {
+    if snap.run_on_show().is_some() {
         return Some(Why::Reconstructing);
     }
     if c.error.is_some() {
@@ -403,7 +403,8 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
     let tile = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 20.0), vec2(40.0, 40.0));
     p.rect_filled(tile, theme::radius(13.0), theme::alpha(tint, 0.16));
     if reason == Some(Why::Reconstructing) {
-        let j = snap.reconstruction.as_ref();
+        let j = snap.run_on_show();
+        let j = j.as_ref();
         let f = j.map_or(0.0, super::sessions::overall_progress);
         orbiters_ui::paint::ring(&p, tile.center(), 11.0, 2.5, theme::alpha(tint, 0.3));
         orbiters_ui::paint::arc(&p, tile.center(), 11.0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * f.clamp(0.0, 1.0), 2.5, if j.is_some_and(|j| j.paused) { theme::fg_3() } else { tint });
@@ -510,9 +511,9 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
             (fill(&tr_n("{elapsed}   ·   {count} keyframe", "{elapsed}   ·   {count} keyframes", kept as u64), &[("elapsed", &elapsed)]), theme::fg_2())
         }
         Some(Why::Reconstructing) => {
-            let j = snap.reconstruction.as_ref().expect("a reconstruction");
+            let j = &snap.run_on_show().expect("a reconstruction");
             let (badge, color) = super::sessions::job_badge(j, snap);
-            let name = name_of(&j.session_dir).unwrap_or_else(|| format::folder_name(&j.session_dir));
+            let name = lent_words(snap, &j.session_dir).or_else(|| name_of(&j.session_dir)).unwrap_or_else(|| format::folder_name(&j.session_dir));
             (format!("{badge} · {name}"), color)
         }
         Some(Why::Error) => (c.error.clone().unwrap_or_default(), theme::DANGER),
@@ -598,17 +599,24 @@ fn world_id_row(ui: &mut Ui, id: &str) {
     widgets::note_control(ui.ctx(), label, r, true);
 }
 
+/// "For Studio PC": a run made here for another of the person's computers. Its folder is no capture of this one: nothing opens it.
+fn lent_words(snap: &crate::state::Snapshot, dir: &Path) -> Option<String> {
+    snap.lent(dir).map(|computer| orbiters_i18n::tr!("For {computer}", computer = computer))
+}
+
 /// A reconstruction under way: whose, its stage, how far, why it waits, and its Stop. Its card in the gallery says the
 /// same; this is the one in view at the top.
 fn reconstruction(ui: &mut Ui, cx: &mut Cx, name_of: &dyn Fn(&Path) -> Option<String>) -> Option<Out> {
     let snap = cx.snap;
-    let j = snap.reconstruction.as_ref()?;
+    let j = &snap.run_on_show()?;
+    let lent = lent_words(snap, &j.session_dir);
+    let away = snap.away(&j.session_dir);
     let w = ui.available_width();
     let waiting = snap.reconstruct_queue.len();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 104.0), Sense::hover());
     let p = ui.painter().clone();
     widgets::card(&p, rect, theme::CARD_RADIUS);
-    let name = name_of(&j.session_dir).unwrap_or_else(|| format::folder_name(&j.session_dir));
+    let name = lent.clone().or_else(|| name_of(&j.session_dir)).unwrap_or_else(|| format::folder_name(&j.session_dir));
     let x = rect.left() + 22.0;
     let f = super::sessions::overall_progress(j);
     widgets::text(&p, pos2(x, rect.top() + 24.0), Align2::LEFT_CENTER, &Txt::caps(tr("Reconstructing in 3D")));
@@ -618,9 +626,11 @@ fn reconstruction(ui: &mut Ui, cx: &mut Cx, name_of: &dyn Fn(&Path) -> Option<St
     let ow = open.desired_width(ui);
     let stop_r = Rect::from_min_size(pos2(rect.right() - 20.0 - sw, rect.top() + 18.0), vec2(sw, 32.0));
     let open_r = Rect::from_min_size(pos2(stop_r.left() - 8.0 - ow, rect.top() + 18.0), vec2(ow, 32.0));
-    let room = open_r.left() - x - 16.0;
+    let room = if lent.is_some() { stop_r } else { open_r }.left() - x - 16.0;
     widgets::text_truncated(&p, pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, &Txt::new(name, 17.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
-    let detail = if j.paused {
+    let detail = if let Some(away) = &away {
+        away.short()
+    } else if j.paused {
         tr(super::sessions::pause_why(snap)).to_string()
     } else {
         let mut d = format!("{} · {:.0}%", tr(super::sessions::stage_label(j.stage)), f * 100.0);
@@ -633,11 +643,18 @@ fn reconstruction(ui: &mut Ui, cx: &mut Cx, name_of: &dyn Fn(&Path) -> Option<St
     let track = Rect::from_min_size(pos2(x, rect.top() + 70.0), vec2((rect.width() * 0.5 - 22.0).max(80.0), 6.0));
     p.rect_filled(track, theme::radius(3.0), theme::white(0.07));
     p.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * f.clamp(0.0, 1.0)).max(6.0), 6.0)), theme::radius(3.0), super::sessions::job_bar(j));
-    if j.paused {
+    if j.paused && away.is_none() {
         widgets::text_truncated(&p, pos2(x, rect.top() + 88.0), Align2::LEFT_CENTER, &Txt::new(tr("Paused"), 12.0).color(theme::fg_3()), room);
     }
     if widgets::activated(&stop.show_at(ui, stop_r)) {
-        cx.ctl.stop_reconstruction();
+        if lent.is_some() || away.is_some() {
+            cx.ctl.unqueue_reconstruction(j.session_dir.clone());
+        } else {
+            cx.ctl.stop_reconstruction();
+        }
+    }
+    if lent.is_some() {
+        return None;
     }
     widgets::activated(&open.show_at(ui, open_r)).then(|| Out::Review(j.session_dir.clone()))
 }
@@ -1750,6 +1767,12 @@ pub(crate) mod tests {
 
     impl Backend for Recorder {
         fn n4n0(&self, command: crate::ipc::N4n0Command) {
+            self.push(format!("{command:?}"));
+        }
+        fn automations(&self, command: crate::controller::automations::Command) {
+            self.push(format!("{command:?}"));
+        }
+        fn osc_routes(&self, command: crate::controller::osc_routes::Command) {
             self.push(format!("{command:?}"));
         }
         fn view(&self) -> Arc<Snapshot> {

@@ -48,7 +48,7 @@ mod imp {
     }
 
     fn class_for(vrchat: bool) -> PROCESS_CREATION_FLAGS {
-        if vrchat {
+        if vrchat || super::is_unhurried() {
             NORMAL_PRIORITY_CLASS
         } else {
             ABOVE_NORMAL_PRIORITY_CLASS
@@ -99,7 +99,7 @@ mod imp {
 #[cfg(windows)]
 fn feeding_level() -> windows::Win32::System::Threading::THREAD_PRIORITY {
     use windows::Win32::System::Threading::{THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL};
-    if imp::vrchat() {
+    if imp::vrchat() || is_unhurried() {
         THREAD_PRIORITY_NORMAL
     } else {
         THREAD_PRIORITY_TIME_CRITICAL
@@ -118,6 +118,19 @@ pub fn govern() {
     imp::govern();
 }
 
+/// This run is one nobody waits for (`--improve`): on the processor it goes as beside VRChat, never above another program's work.
+/// Not below either: it would hold the graphics card for longer. Measured on Canine with other programs at 23–54 % of the
+/// processor, three runs each in turns: 33 s in the normal class, 49 s (33 to 66) below normal. Said before [`govern`].
+pub fn unhurried() {
+    UNHURRIED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static UNHURRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn is_unhurried() -> bool {
+    UNHURRIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether VRChat runs, as [`govern`] last looked (false before it ran, and on other systems).
 pub fn vrchat() -> bool {
     #[cfg(windows)]
@@ -126,14 +139,10 @@ pub fn vrchat() -> bool {
     false
 }
 
-/// Threads to decode keyframes on: every core (up to 16), but few while VRChat runs.
+/// Threads to decode keyframes on: every core (up to 16), but few while VRChat runs and in a run nobody waits for.
 pub fn loading_threads() -> usize {
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
-    #[cfg(windows)]
-    if imp::vrchat() {
-        return all.min(VRCHAT_LOADING_THREADS);
-    }
-    all
+    if vrchat() || is_unhurried() { all.min(VRCHAT_LOADING_THREADS) } else { all }
 }
 
 /// Runs `f`, and the parallel work it starts (rayon), on [`loading_threads`] threads rather than every core.

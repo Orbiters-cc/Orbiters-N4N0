@@ -14,15 +14,19 @@
 //! A depth blur is drawn on the splats themselves ([`lens`], orbiters_reconstruct::dof): each frame's projection blurs
 //! every splat by its own circle of confusion. Its auto focus asks the projection for the depth under the focus dot
 //! (the dot's place on the picture taken back through the crop to the view's pixels) and eases towards each answer.
+//!
+//! Lamps ([`super::lit`]) light the place itself: they are the capture's, not the picture's. They come with the edit, so undo has them, and are
+//! kept with the capture (`capture-lights.json`) each time a change to them is done; the 3D view, the headset and the files made of the
+//! capture show them from then on, and its picture once the mode is left ([`select::redraw_picture`]).
 
 use orbiters_core::locks::*;
-use super::super::editor::{files, Editor, LiveAsk};
+use super::super::editor::{files, Editor, LampsAt, LiveAsk};
 use super::*;
 use orbiters_i18n::tr;
 use orbiters_ui::photo::gpu::{self, Stack};
 use orbiters_ui::photo::render::{self as photo_render, Stage};
 use orbiters_reconstruct::dof;
-use orbiters_ui::photo::{Edit, Focus};
+use orbiters_ui::photo::{CaptureLights, Edit, Focus};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Default)]
@@ -55,7 +59,8 @@ impl State {
     pub(super) fn close(&mut self) {
         self.enter = false;
         self.pending = None;
-        if let Some(e) = self.editing.take() {
+        if let Some(mut e) = self.editing.take() {
+            e.keep_lights();
             self.kept = Some(e.editor.edit().clone());
         }
     }
@@ -71,6 +76,32 @@ struct Editing {
     /// The auto focus's distance as drawn (eased towards each probe's), and when it was last eased.
     focus: Option<f32>,
     focused_at: f64,
+    /// The capture, and its lights as its file has them (as they were when the mode opened, for a copy that has lights of its own: looking
+    /// at an old copy changes nothing of its capture).
+    session: PathBuf,
+    lights: CaptureLights,
+    /// They were read (not from a first picture still sharpening: once its final one is there).
+    lit: bool,
+}
+
+impl Editing {
+    /// Writes the lights into the capture's folder when they are others than there.
+    fn keep_lights(&mut self) {
+        let now = self.editor.edit().lights.clone();
+        if now != self.lights {
+            if let Err(e) = lit::of(&now).save(&self.session) {
+                self.editor.fail(tr!("The lamps could not be saved: {error}", error = format!("{e:#}")));
+            }
+            self.lights = now;
+        }
+    }
+}
+
+impl Drop for Editing {
+    /// The view may close with a lamp still held.
+    fn drop(&mut self) {
+        self.keep_lights();
+    }
 }
 
 /// What the paint callback and the interface share.
@@ -130,6 +161,15 @@ impl Viewer {
         self.edit3d.editing.as_mut().map(|e| &mut e.editor)
     }
 
+    /// Whether the view shows the lamps as they are, and whether with every shadow (screenshots time both). On the window's device they are in
+    /// the frame that asks for them.
+    pub fn lamps_shown(&self) -> (bool, bool) {
+        match self.loaded.as_ref().map(|l| &l.source) {
+            Some(Source::Integrated(worker)) => worker.lights_shown(),
+            _ => (true, true),
+        }
+    }
+
     /// Turns the camera about its pivot by `yaw` and `pitch` radians (screenshots shoot two angles).
     pub fn turn(&mut self, yaw: f32, pitch: f32) {
         if let Some(o) = self.orbit.as_mut() {
@@ -143,11 +183,22 @@ impl Viewer {
         let ppp = ctx.pixels_per_point();
         let (vw, vh) = ((rect.width() * ppp).max(16.0), (rect.height() * ppp).max(16.0));
         let k = (STILL_LONG / vw.max(vh)).max(1.0);
-        let doc = self.edit3d.kept.take().unwrap_or_default();
+        let mut doc = self.edit3d.kept.take().unwrap_or_default();
+        // The layers are this view's; the lamps are the capture's, as they are now.
+        doc.lights = CaptureLights::default();
         self.enter_with(ctx, ((vw * k).round() as u32, (vh * k).round() as u32), doc);
     }
 
-    fn enter_with(&mut self, ctx: &egui::Context, full: (u32, u32), doc: Edit) {
+    fn enter_with(&mut self, ctx: &egui::Context, full: (u32, u32), mut doc: Edit) {
+        let lit = self.lamps_allowed();
+        if lit {
+            if doc.lights.is_none() {
+                doc.set_lights(lit::load(&self.session));
+            }
+        } else {
+            doc.lights = CaptureLights::default();
+        }
+        let lights = doc.lights.clone();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (s, (device, queue), c) = (shared.clone(), self.window.clone(), ctx.clone());
         let made = std::thread::Builder::new().name("photo layers on the GPU".into()).spawn(move || { // i18n: not shown
@@ -161,7 +212,12 @@ impl Viewer {
         if let Err(e) = made {
             log_warn!("Edit in 3D: {e}", e = e);
         }
-        self.edit3d.editing = Some(Editing { editor: Editor::live(self.title.clone(), full, doc), full, shared, flashed: f64::NEG_INFINITY, focus: None, focused_at: 0.0 });
+        self.edit3d.editing = Some(Editing { editor: Editor::live(self.title.clone(), full, doc), full, shared, flashed: f64::NEG_INFINITY, focus: None, focused_at: 0.0, session: self.session.clone(), lights, lit });
+    }
+
+    /// Lamps can be put into it: a capture of this computer, not a downloaded one, nor a first picture still sharpening.
+    fn lamps_allowed(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| l.edits.as_ref().is_some_and(|e| e.problem.is_none()))
     }
 }
 
@@ -250,22 +306,64 @@ pub(super) fn probe_pixel(edit: &Edit, full: (u32, u32), input: (u32, u32), poin
     ((0.0..=1.0).contains(&s[0]) && (0.0..=1.0).contains(&s[1])).then(|| [s[0] * input.0 as f32 - 0.5, s[1] * input.1 as f32 - 0.5])
 }
 
+/// How long a lamp's light may take to show before its ring says that it is on its way.
+const LATE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Whether the lamps' light is missing in the view: the capture's surfaces are still being read, or the integrated GPU is at it.
+fn late(l: &Loaded) -> bool {
+    match &l.source {
+        _ if l.lights.error.is_some() => false,
+        _ if l.lights.place.is_none() => true,
+        Source::Integrated(worker) => worker.error().is_none() && worker.unlit_for() > LATE,
+        Source::Window(_) => false,
+    }
+}
+
 /// Edit in 3D over `rect` while it is open: Some(whether the view stays open), else None (the view draws itself).
 pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
     let ctx = ui.ctx().clone();
     resume(v, &ctx, rect);
+    let allowed = v.lamps_allowed();
     let ed = v.edit3d.editing.as_mut()?;
+    if let (Some(live), Some(orbit), Some(l)) = (ed.editor.live_mut(), v.orbit.as_ref(), v.loaded.as_ref()) {
+        live.camera = Some(orbit.camera(ed.full.0, ed.full.1));
+        live.lamps = allowed.then(|| LampsAt { ahead: (0.7 * orbit.distance).clamp(0.8, 4.0), ready: l.lights.place.is_some(), error: l.lights.error.clone(), late: late(l) });
+    }
     let open = ed.editor.show(ui, rect);
     let (slot, free, asked) = match ed.editor.live_mut() {
         Some(l) => (l.slot.take(), l.free.take(), l.asked.take()),
         None => (None, None, None),
     };
     if !open {
+        ed.keep_lights();
         v.edit3d.kept = Some(ed.editor.edit().clone());
         v.edit3d.editing = None;
+        // As its file has it: an old copy's lamps were its own.
+        if let Some(l) = v.loaded.as_mut().filter(|_| allowed) {
+            l.lights.set(&lit::load(&v.session));
+            if let Some(e) = l.edits.as_mut() {
+                e.lamps_kept();
+            }
+        }
         return Some(true);
     }
-    let horizon = v.loaded.as_ref().map_or(BACKGROUND, |l| l.horizon);
+    if allowed {
+        if !ed.lit {
+            ed.lit = true;
+            ed.lights = lit::load(&ed.session);
+            ed.editor.start_lights(&ed.lights);
+        }
+        if ed.editor.settled() {
+            ed.keep_lights();
+        }
+        if let Some(l) = v.loaded.as_mut() {
+            l.lights.set(&ed.editor.edit().lights);
+            if let Some(ply) = l.edits.as_ref().map(|e| e.edit.ply) {
+                l.lights.prepare(&ctx, &v.session, ply, &v.window.0);
+            }
+        }
+    }
+    let horizon = v.loaded.as_ref().map_or(BACKGROUND, |l| l.horizon());
     let (confidence, far) = shown_as(v.unsure, v.amount, v.far, v.far_distance, horizon);
     let (Some(l), Some(orbit)) = (v.loaded.as_mut(), v.orbit.as_mut()) else { return Some(true) };
     let ppp = ctx.pixels_per_point();
@@ -321,6 +419,7 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
         }
         // Without what Select splats hid or deleted.
         let marks = l.marks();
+        let lit = l.lights.lit(s.stage == Stage::Plain);
         let (inner, error) = match &mut l.source {
             Source::Window(renderer) => {
                 let (error, checking) = {
@@ -330,13 +429,17 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
                 if checking {
                     ctx.request_repaint();
                 }
-                (Inner::Window(SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: depth, probe, marks }, renderer.clone()), error)
+                (Inner::Window(SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: depth, probe, marks, lit }, renderer.clone()), error)
             }
             Source::Integrated(worker) => {
                 if let Some((version, m)) = marks {
                     worker.set_marks(version, m);
                 }
-                worker.ask(Request { camera, confidence, far, dof: depth, probe, marks: worker.marks() });
+                worker.set_lit(lit);
+                if !worker.unlit_for().is_zero() {
+                    ctx.request_repaint_after(LATE);
+                }
+                worker.ask(Request { camera, confidence, far, dof: depth, probe, marks: worker.marks(), lit: worker.lit() });
                 (Inner::Integrated(Box::new(worker.callback()), worker.shown()), worker.error())
             }
         };
@@ -347,6 +450,10 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
             widgets::text(&p, s.frame.center(), Align2::CENTER_CENTER, &Txt::new(tr!("This view could not be drawn: {e}", e = e), 13.0).color(theme::DANGER));
         } else if ed.shared.locked().stack.is_none() {
             orbiters_ui::feedback::spinner(&p, s.frame.center(), 12.0, 2.5, theme::accent());
+        }
+        // The lamps' rings, where this frame has them.
+        if s.stage == Stage::Full && allowed {
+            ed.editor.draw_lamps(&p, s.frame, &orbit.camera(ed.full.0, ed.full.1));
         }
         // The shutter.
         let flash = ((now - ed.flashed) / 0.35) as f32;
@@ -541,7 +648,6 @@ struct Show {
 
 impl Show {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
-        use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("edit in 3D"), source: wgpu::ShaderSource::Wgsl(SHOW.into()) }); // i18n: not shown
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -581,7 +687,7 @@ impl Show {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("edit in 3D"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }); // i18n: not shown
         let linear = if target.format.is_srgb() { 1.0f32 } else { 0.0 };
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("edit in 3D"), // i18n: not shown
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,

@@ -14,36 +14,47 @@ pub(crate) struct Entry {
     pub module: Module,
     /// The kind of fail-fast (7: `abort`, 2: a damaged stack, 10: a call to a place that is none), when event 1001 is there.
     pub kind: Option<u32>,
+    /// The module was unloaded before the crash: something of the app still called it.
+    pub unloaded: bool,
+}
+
+/// What was found in Windows' log, and whether it could be read (no entry in a log that was read: Windows recorded no crash).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Looked {
+    pub entry: Option<Entry>,
+    pub read: bool,
 }
 
 impl Entry {
     /// The entry as the crash record of run `before`.
     pub(crate) fn record(&self, before: &super::Running) -> Option<super::ended::Record> {
         let session = super::ended::session_bytes(&before.session)?;
-        Some(super::ended::Record { generation: super::ended::record_generation(before.generation), session, code: self.code, module: self.module })
+        Some(super::ended::Record { generation: super::ended::record_generation(before.generation), session, code: self.code, module: self.module, refused: None, caller: None })
     }
 
     /// What the report's facts say of it.
     pub(crate) fn said(&self) -> String {
+        let gone = if self.unloaded { ", in a library unloaded before" } else { "" }; // i18n: not shown (a report)
         match self.kind {
-            Some(kind) => format!("; as Windows recorded it (kind {kind})"), // i18n: not shown (a report)
-            None => "; as Windows recorded it".into(), // i18n: not shown (a report)
+            Some(kind) => format!("; as Windows recorded it (kind {kind}){gone}"), // i18n: not shown (a report)
+            None => format!("; as Windows recorded it{gone}"), // i18n: not shown (a report)
         }
     }
 }
 
 /// Windows' entry of the run `before`, seen at `now` (seconds since 1970).
 #[cfg(windows)]
-pub(crate) fn of(before: &super::Running, now: i64) -> Option<Entry> {
+pub(crate) fn of(before: &super::Running, now: i64) -> Looked {
     if before.pid == 0 {
-        return None;
+        return Looked::default();
     }
     let since = now - before.alive.max(before.started) + 120;
-    find(&recent(since), "orbiters-desktop.exe", before.pid)
+    let events = recent(since);
+    Looked { entry: events.as_deref().and_then(|e| find(e, "orbiters-desktop.exe", before.pid)), read: events.is_some() }
 }
 
 /// An event's id and its values in order (`<Data Name='…'>…</Data>`; older Windows give no names).
-fn values(xml: &str) -> Option<(u32, Vec<&str>)> {
+pub(super) fn values(xml: &str) -> Option<(u32, Vec<&str>)> {
     let id = xml.split_once("<EventID")?.1.split_once('>')?.1.split_once('<')?.0.trim().parse().ok()?;
     let mut out = Vec::new();
     let mut rest = xml;
@@ -73,7 +84,9 @@ pub(crate) fn find(events: &[String], exe: &str, pid: u32) -> Option<Entry> {
     })?;
     let v = &crash.1;
     let code = u32::try_from(hex(v.get(6)?)?).ok()?;
-    let module = match known_module(v.get(3)?) {
+    let name = *v.get(3)?;
+    let still = name.strip_suffix("_unloaded");
+    let module = match known_module(still.unwrap_or(name)) {
         Some(i) => Module::Known(i, hex(v.get(7)?)?),
         None => Module::External,
     };
@@ -81,12 +94,19 @@ pub(crate) fn find(events: &[String], exe: &str, pid: u32) -> Option<Entry> {
     let kind = events.iter().find(|(id, w)| *id == 1001 && report.is_some() && w.get(19) == report).and_then(|(_, w)| {
         (w.get(12).and_then(|c| hex(c)) == Some(code.into())).then(|| hex(w.get(13)?)).flatten()
     });
-    Some(Entry { code, module, kind: kind.and_then(|k| u32::try_from(k).ok()) })
+    Some(Entry { code, module, kind: kind.and_then(|k| u32::try_from(k).ok()), unloaded: still.is_some() })
 }
 
-/// The crash events of the last `seconds`, the newest first (none when the log cannot be read).
+/// The crash events of the last `seconds`, the newest first (`None` when the log cannot be read).
 #[cfg(windows)]
-pub(crate) fn recent(seconds: i64) -> Vec<String> {
+pub(crate) fn recent(seconds: i64) -> Option<Vec<String>> {
+    // Plenty: one computer's crashes since the app's last sign of life.
+    events("Application", "(Provider[@Name='Application Error'] or Provider[@Name='Windows Error Reporting']) and (EventID=1000 or EventID=1001)", seconds, 64) // i18n: not shown (a query)
+}
+
+/// The newest `most` events of `channel` that are `which` (an XPath of an event's System part) of the last `seconds`, as XML.
+#[cfg(windows)]
+pub(super) fn events(channel: &str, which: &str, seconds: i64, most: usize) -> Option<Vec<String>> {
     use std::ffi::c_void;
     type Handle = *mut c_void;
     type Query = unsafe extern "system" fn(Handle, *const u16, *const u16, u32) -> Handle;
@@ -102,11 +122,9 @@ pub(crate) fn recent(seconds: i64) -> Vec<String> {
     const CHANNEL: u32 = 0x1;
     const NEWEST_FIRST: u32 = 0x200;
     const AS_XML: u32 = 1;
-    /// Plenty: one computer's crashes since the app's last sign of life.
-    const MOST: usize = 64;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let query = format!(
-        "*[System[(Provider[@Name='Application Error'] or Provider[@Name='Windows Error Reporting']) and (EventID=1000 or EventID=1001) and TimeCreated[timediff(@SystemTime) <= {}]]]", // i18n: not shown (a query)
+        "*[System[{which} and TimeCreated[timediff(@SystemTime) <= {}]]]", // i18n: not shown (a query)
         seconds.clamp(60, 30 * 86_400) * 1000
     );
     let mut out = Vec::new();
@@ -115,19 +133,19 @@ pub(crate) fn recent(seconds: i64) -> Vec<String> {
     unsafe {
         let library = LoadLibraryExW(wide("wevtapi.dll").as_ptr(), std::ptr::null_mut(), SYSTEM32);
         if library.is_null() {
-            return out;
+            return None;
         }
         let at = |name: &std::ffi::CStr| Some(GetProcAddress(library, name.as_ptr().cast())).filter(|p| !p.is_null());
-        let (Some(open), Some(next), Some(render), Some(close)) = (at(c"EvtQuery"), at(c"EvtNext"), at(c"EvtRender"), at(c"EvtClose")) else { return out };
+        let (Some(open), Some(next), Some(render), Some(close)) = (at(c"EvtQuery"), at(c"EvtNext"), at(c"EvtRender"), at(c"EvtClose")) else { return None };
         let open = std::mem::transmute::<Handle, Query>(open);
         let next = std::mem::transmute::<Handle, Next>(next);
         let render = std::mem::transmute::<Handle, Render>(render);
         let close = std::mem::transmute::<Handle, Close>(close);
-        let found = open(std::ptr::null_mut(), wide("Application").as_ptr(), wide(&query).as_ptr(), CHANNEL | NEWEST_FIRST);
+        let found = open(std::ptr::null_mut(), wide(channel).as_ptr(), wide(&query).as_ptr(), CHANNEL | NEWEST_FIRST);
         if found.is_null() {
-            return out;
+            return None;
         }
-        while out.len() < MOST {
+        while out.len() < most {
             let (mut event, mut n) = (std::ptr::null_mut(), 0u32);
             if next(found, 1, &mut event, 2000, 0, &mut n) == 0 || n == 0 {
                 break;
@@ -141,7 +159,7 @@ pub(crate) fn recent(seconds: i64) -> Vec<String> {
         }
         close(found);
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -155,7 +173,7 @@ mod tests {
     fn windows_entry_of_a_fail_fast_is_read_for_that_process_only() {
         let events = [REPORT.to_string(), CRASH.to_string()];
         let ucrt = known_module("ucrtbase.dll").unwrap();
-        let entry = Entry { code: 0xC000_0409, module: Module::Known(ucrt, 0x7F6FE), kind: Some(7) };
+        let entry = Entry { code: 0xC000_0409, module: Module::Known(ucrt, 0x7F6FE), kind: Some(7), unloaded: false };
         assert_eq!(find(&events, "orbiters-desktop.exe", 0x4EF4), Some(entry));
         assert_eq!(find(&events[1..], "orbiters-desktop.exe", 0x4EF4), Some(Entry { kind: None, ..entry }), "event 1001 comes seconds later");
         assert_eq!(find(&events, "orbiters-desktop.exe", 1), None, "another process");
@@ -163,6 +181,11 @@ mod tests {
         let unnamed = CRASH.replace("UCRTBASE.dll", "A Person's.dll").replace("0x4ef4", "4ef4");
         assert_eq!(find(&[unnamed], "orbiters-desktop.exe", 0x4EF4).unwrap().module, Module::External, "a module of no list is not named");
         assert_eq!(find(&["<Event>".into(), String::new()], "orbiters-desktop.exe", 1), None);
+        // Production 58841: the app's own record says "no module"; Windows' names the library that was there.
+        let gone = CRASH.replace("UCRTBASE.dll", "vrclient_x64.dll_unloaded").replace("c0000409", "c0000005");
+        let gone = find(&[gone], "orbiters-desktop.exe", 0x4EF4).unwrap();
+        assert_eq!((gone.module, gone.unloaded), (Module::Known(known_module("vrclient_x64.dll").unwrap(), 0x7F6FE), true));
+        assert_eq!(gone.said(), "; as Windows recorded it, in a library unloaded before");
     }
 
     /// A process that aborts on purpose, as Windows writes it: `cargo test -p orbiters-core windows_writes -- --ignored`.
@@ -192,7 +215,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            let found = find(&recent(120), &exe, pid);
+            let found = find(&recent(120).unwrap(), &exe, pid);
             println!("{found:?}");
             if let Some(Entry { code, kind: Some(kind), .. }) = found {
                 assert_eq!((code, kind), (0xC000_0409, 7));

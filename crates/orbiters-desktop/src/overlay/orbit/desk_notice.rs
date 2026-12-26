@@ -232,6 +232,11 @@ impl Shown for crate::overlay::offer_card::OfferCard {
             Some(crate::overlay::offer_card::Press::Ask(on)) => crate::overlay::offer_card::desk_ask(on.then_some(self.offer.id)),
             // On a screen, the window's own share dialog on its friends, as "Share to …" beside the camera does there.
             Some(crate::overlay::offer_card::Press::Friends(key)) => backend.show_page(&format!("share-to:{key}")), // i18n: not shown (a page's name for the app)
+            Some(crate::overlay::offer_card::Press::Shares) => crate::overlay::offer_card::desk_share(self.offer.id),
+            Some(crate::overlay::offer_card::Press::Make(key, to)) => {
+                crate::overlay::offer_card::desk_share(self.offer.id);
+                crate::overlay::offer_card::make(backend, key, to);
+            }
             None => {}
         }
     }

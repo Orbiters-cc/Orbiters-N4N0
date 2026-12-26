@@ -258,7 +258,7 @@ impl LayerView {
         // The layer left keeps what its share did.
         if let (Some(old), Some(parent)) = (self.chosen, self.parent.as_mut()) {
             if let Some(l) = parent.layers.get_mut(old) {
-                l.shared = shown.remote.clone();
+                l.shared = shown.remote.as_deref().cloned();
             }
         }
         let parent = self.parent.take().unwrap_or_else(|| shown.clone());

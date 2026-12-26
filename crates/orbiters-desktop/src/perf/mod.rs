@@ -352,8 +352,8 @@ pub struct Raw {
     pub priority: i32,
 }
 
-/// Every Windows process now. Reuses a single scratch buffer to avoid
-/// allocating and zeroing 2 MB on every `NtQuerySystemInformation` call.
+/// Every Windows process now. The buffer Windows fills is made for the call and given back after it (batch 1237: kept, it was
+/// 1 MB of the service at rest): never zeroed, only what Windows writes of it is ever memory. Its size is kept, so that one call does.
 #[cfg(windows)]
 fn scan_raw() -> Vec<Raw> {
     use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
@@ -393,12 +393,13 @@ fn scan_raw() -> Vec<Raw> {
         read: i64,
         write: i64,
     }
-    static SCRATCH: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
-    let mut buffer = SCRATCH.get_or_init(|| Mutex::new(vec![0u64; 128 * 1024])).locked();
+    static WORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(128 * 1024);
     for _ in 0..4 {
         let mut needed = 0u32;
-        // SAFETY: the buffer is as large as said, and aligned for the system's own structures.
-        let status = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), (buffer.len() * 8) as u32, &mut needed) };
+        let words = WORDS.load(std::sync::atomic::Ordering::Relaxed);
+        let mut buffer = Vec::<u64>::with_capacity(words);
+        // SAFETY: the buffer has room for as much as said, and is aligned for the system's own structures.
+        let status = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), (words * 8) as u32, &mut needed) };
         if status.is_ok() {
             let mut out = Vec::with_capacity(512);
             let base = buffer.as_ptr().cast::<u8>();
@@ -431,8 +432,7 @@ fn scan_raw() -> Vec<Raw> {
                 at += info.next as usize;
             }
         }
-        let target = (needed as usize / 8).max(buffer.len()) + 16 * 1024;
-        buffer.resize(target, 0);
+        WORDS.store((needed as usize / 8).max(words) + 16 * 1024, std::sync::atomic::Ordering::Relaxed);
     }
     Vec::new()
 }

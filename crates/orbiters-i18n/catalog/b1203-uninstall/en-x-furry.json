@@ -1,0 +1,11 @@
+{
+  "Wait until it ends to lose nothing: N4N0 then restarts on the same page.": "Wait until it finishes so nothing is lost: N4N0 then restarts on the same page.",
+  "The uninstaller is not in the install folder any more.": "The uninstaller is no longer in the install folder.",
+  "Orbiters - N4N0 quits, then its login item, its settings and sign-ins, caches, speech models and logs are removed, with the VRChat bridge's entry in Claude Code and Codex.": "Orbiters - N4N0 quits, then its login item, its settings and sign-ins, caches, speech models and logs are removed, along with the VRChat bridge's entry in Claude Code and Codex.",
+  "The uninstaller opens and asks what to remove besides the program: settings and sign-ins, caches, speech models, and only if you say so twice, your captures. Orbiters - N4N0 closes when you confirm there.": "The uninstaller opens and asks what to remove besides the program: settings and sign-ins, caches, speech models, and only if you confirm twice, your captures. Orbiters - N4N0 closes when you confirm there.",
+  "It is not installed any more, and some of it is still on this Windows account.": "It is not installed anymore, and some of it is still on this Windows account.",
+  "Thumbnails, Unity project caches, logs: made again when needed.": "Thumbnails, Unity project caches, logs: rebuilt when needed.",
+  "Off: they stay where they are. They are never removed without a second yes.": "Off: they stay where they are. They are never removed without a second confirmation.",
+  "The whole app closes and opens again": "The whole app closes and pops back open",
+  "The uninstall waits until SteamVR and VRChat are closed before it takes Orbiters' SteamVR driver and overlay away. You can also tell it to go on.": "The uninstall waits until SteamVR and VRChat are closed before it removes Orbiters' SteamVR driver and overlay. You can also tell it to go on."
+}

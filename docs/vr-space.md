@@ -16,10 +16,19 @@ Whatever ends N4N0 ends all three: the driver passes poses on untouched once its
 ## Two ways to calibrate, one engine
 
 *Start calibrating*: a controller and a tracker in one hand, slow figure eights. *Shake each tracker*: each is taken in the hand
-with a controller and shaken for one to two seconds; every further one makes the result more exact. Both compare how the two
+with a controller and shaken for a few seconds; every further one makes the result more exact. Both compare how the two
 devices turned and moved, find how much later one is than the other, and solve for where the second system lies in the first.
-A shake is refused, with the reason, when the two moved on each other, when either was not seen, or when it was too little to
-tell. A line-up that is there already is replaced only by one that fits the new shake better.
+A line-up that is there already is replaced only by one that fits the new shake better.
+
+A streamed headset tells where a controller is some milliseconds early or late, predicted ahead and smoothed: at the speed of a
+shake that is centimetres. So `shake.rs` fits the delay as it wanders and what the prediction adds, lets every reading be late by
+an amount of its own, and measures how rough the readings are from the shake itself. How sure the room is decides when a shake is
+enough, never how far fast readings are off, and what was measured stays while the shake goes on: it is refused only when the two
+are not in one hand, are not seen, or hardly turn. `lineup/tests/streamed.rs` plays such headsets.
+
+Each shake leaves one line in the log, and the poses of the last five are kept in `vr-shakes.json` beside the line-up, without
+serials or dates; nothing sends that file. `ORBITERS_SHAKES=<file> cargo test -p orbiters-smooth played_again -- --nocapture`
+plays it again.
 
 *Quick calibration*, offered after a jump, is one such shake.
 
@@ -27,7 +36,9 @@ tell. A line-up that is there already is replaced only by one that fits the new 
 
 Watched for only with two tracking systems, with *Correct sudden jumps* on, with no other calibrator, and with nothing being
 measured. A jump is every device of one system going by the same rigid motion between two readings, faster than people move,
-while the other system's do not. A recentre that SteamVR itself takes into its play space is what the person asked for: the
+while the other system's do not. A streamed headset's hands may be told of it up to 0.2 s after the headset or before it, so its leap
+is kept that long for theirs; what fast motion may explain, a moment without readings included, does not count, and one that goes
+back is none. It is measured once the headset stays where it went: a pose foretold from the last step goes too far at first. A recentre that SteamVR itself takes into its play space is what the person asked for: the
 trackers are carried along with it, the play space is left where SteamVR put it. What happens while the headset is off cannot be measured: it is said,
 and quick calibration is offered.
 

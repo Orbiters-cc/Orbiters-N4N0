@@ -554,6 +554,43 @@ pub(super) fn count_handed(handed: &mut HashMap<Zone, u32>, zone: Zone, shown: b
     }
 }
 
+/// What stands for a whole menu: a page, the tiles around the Quick Menu (their All tools, or their strip), the ring around the wheel.
+const WHOLE: [Zone; 4] = [Zone::SheetBack, Zone::WingAll, Zone::QmStrip, Zone::WheelAll];
+
+/// Another whole menu shows from now on, with `up` the parts that do: nothing of one that closed plays over it.
+pub(super) fn a_menu_comes(sent: &Sent, up: &[Zone]) -> bool {
+    WHOLE.iter().any(|z| up.contains(z) && !sent.0.get(z).is_some_and(|t| t.handle != 0 && t.shown.0 == Some(true)))
+}
+
+/// One of VRChat's menus opens, or another in its place: nothing of one that closed plays over it, whether parts of ours show on it or not.
+pub(super) fn vrchat_menu_opens(was: super::buttons::Open, now: super::buttons::Open) -> bool {
+    now != super::buttons::Open::Closed && now != was
+}
+
+/// The parts that go now with the closing effect (`overlay::closing`), of those SteamVR shows, with `up` those that show from now on: a page
+/// closed, the menu closed or hidden. None where another menu takes its place, for a part that comes and goes alone (a bloom, a caption), nor
+/// for the camera's tools.
+pub(super) fn leaving(sent: &Sent, up: &[Zone]) -> Vec<Zone> {
+    let shown = |z: Zone| sent.0.get(&z).is_some_and(|t| t.handle != 0 && t.shown.0 == Some(true));
+    if a_menu_comes(sent, up) || !WHOLE.iter().any(|z| shown(*z) && !up.contains(z)) {
+        return Vec::new();
+    }
+    let mut gone: Vec<Zone> = sent.0.keys().copied().filter(|z| shown(*z) && !up.contains(z) && !Zone::CAMERA.contains(z)).collect();
+    // A page lies under what is on it.
+    gone.sort_by_key(|z| *z != Zone::SheetBack);
+    gone
+}
+
+/// The standalone menu closed by its page's closing: its tiles leave in the turn the page does, as one with it (a turn later, their closing took
+/// the place of the page's, which was gone after two pictures). Only the camera's tools stay, and all of it where another menu of ours shows
+/// from the next turn on (`after`).
+pub(super) fn leaves_with_its_page(panels: &mut Panels, after: Option<Around>, snap: &Snapshot) {
+    let tools = panels.all().map(|p| p.placed).filter(|p| Zone::CAMERA.contains(&p.zone)).collect();
+    if !matches!(after, Some(Around::QuickMenu | Around::Wheel)) {
+        panels.set_open(Some(Around::QuickMenu), tools, snap);
+    }
+}
+
 /// Whether an overlay of ours is up: one SteamVR took the show of, and was not told to hide since. VRChat's own menu, or a part whose show it
 /// refused, is not (R7: what the records called "menu panels up" was the list of what a capture must not cover, VRChat's menu with it).
 pub(super) fn ours_up(sent: &Sent) -> bool {
@@ -908,4 +945,77 @@ pub fn compose_sheet(back: &[u8], back_px: [u32; 2], page: &[u8], page_px: [u32;
     if back_px[0] != page_px[0] || top + page_px[1] > back_px[1] { return pixels; }
     compose_part(&mut pixels, back, back_px, page, page_px, top, [0, 0, back_px[0], back_px[1]]);
     pixels
+}
+
+#[cfg(test)]
+mod leaving_tests {
+    use super::*;
+
+    /// The standalone menu closed by its page's X, or by Back: page and tiles go together, in one closing, and nothing is left for a second one;
+    /// the camera's tools stay. Where VRChat's own Quick Menu is up under it, the tiles stay for that.
+    #[test]
+    fn a_page_that_closes_its_menu_leaves_with_the_tiles() {
+        let _alone = super::super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        for (after, stays) in [(None, false), (Some(Around::Camera), false), (Some(Around::QuickMenu), true)] {
+            let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, true);
+            let page = 1.0;
+            panels.takeover_place = Some(sheet_place_at(Zone::Takeover, page));
+            panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
+            let turn = |panels: &mut Panels| panels.set_open(Some(Around::QuickMenu), quick_menu_places(1), &snap);
+            turn(&mut panels);
+            panels.open_all_tools(&snap);
+            turn(&mut panels);
+            let zones = |panels: &Panels| panels.all().map(|p| p.zone).collect::<Vec<_>>();
+            let whole = zones(&panels);
+            assert!(whole.contains(&Zone::SheetBack) && whole.contains(&Zone::WingAll), "{whole:?}");
+            let sent = up(&whole);
+            // As in a turn: the press, this, and then what shows is told.
+            panels.close_sheet();
+            leaves_with_its_page(&mut panels, after, &snap);
+            let left = zones(&panels);
+            let gone = leaving(&sent, &left);
+            assert!(gone.contains(&Zone::SheetBack), "{after:?}: {gone:?}");
+            assert_eq!(!gone.contains(&Zone::WingAll), stays, "{after:?}: {gone:?}, still up {left:?}");
+            assert_eq!(!panels.is_empty(), stays, "{after:?}: still up {left:?}");
+        }
+    }
+
+    fn up(zones: &[Zone]) -> Sent {
+        let mut sent = Sent::default();
+        for (n, zone) in zones.iter().enumerate() {
+            sent.to(*zone, n as vr::OverlayHandle + 1).shown.0 = Some(true);
+        }
+        sent
+    }
+
+    /// A whole menu that goes takes its parts with it, its page first; a page that gives way to another, a part that goes alone and the camera's
+    /// tools go without an effect.
+    #[test]
+    fn a_whole_menu_leaves_and_nothing_less() {
+        let around = [Zone::WingAll, Zone::QmQuit, Zone::SheetBack];
+        assert_eq!(leaving(&up(&around), &[]).first(), Some(&Zone::SheetBack));
+        assert_eq!(leaving(&up(&around), &[]).len(), 3);
+        // The page alone closes over the tiles that stay.
+        assert_eq!(leaving(&up(&around), &[Zone::WingAll, Zone::QmQuit]), [Zone::SheetBack]);
+        // The wheel comes as the tiles go: no effect over it.
+        assert_eq!(leaving(&up(&[Zone::WingAll, Zone::QmQuit]), &[Zone::WheelAll]), []);
+        // A lone part, and a menu that stays.
+        assert_eq!(leaving(&up(&[Zone::WingAll, Zone::QmQuit]), &[Zone::WingAll]), []);
+        assert_eq!(leaving(&up(&around), &around), []);
+        // Not shown (hidden before): nothing to burn.
+        let mut hidden = up(&around);
+        hidden.0.values_mut().for_each(|told| told.shown.0 = Some(false));
+        assert_eq!(leaving(&hidden, &[]), []);
+        // Opened while what closed still plays: any whole menu ends it, a part of its own or the camera's tools do not.
+        assert!(a_menu_comes(&up(&[]), &[Zone::WheelAll]) && a_menu_comes(&hidden, &[Zone::SheetBack]));
+        assert!(!a_menu_comes(&up(&around), &around) && !a_menu_comes(&up(&[]), &[Zone::QmQuit, Zone::CAMERA[0]]));
+        // VRChat's own menu ends it with nothing of ours on it; a menu that closes or stays does not.
+        use super::super::buttons::Open;
+        assert!(vrchat_menu_opens(Open::Closed, Open::Wheel(0)) && vrchat_menu_opens(Open::QuickMenu(0), Open::Wheel(0)));
+        assert!(!vrchat_menu_opens(Open::QuickMenu(0), Open::Closed) && !vrchat_menu_opens(Open::Wheel(1), Open::Wheel(1)));
+        let camera = Zone::CAMERA[0];
+        assert!(!leaving(&up(&[Zone::WingAll, camera]), &[]).contains(&camera));
+        assert_eq!(leaving(&up(&[camera]), &[]), []);
+    }
 }

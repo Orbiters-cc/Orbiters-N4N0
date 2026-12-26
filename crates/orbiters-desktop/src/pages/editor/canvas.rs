@@ -4,7 +4,7 @@
 //! or band, texts (a press on one chooses it) and a depth blur's focus dot are dragged on the picture.
 
 use orbiters_i18n::tr;
-use super::{find_mut, Editor, Selected};
+use super::{find_mut, lamps, Editor, Selected};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Ui};
 use orbiters_ui::photo::render::{self, Stage};
 use orbiters_ui::photo::{self, BlurKind, Effect, Focus, Mask};
@@ -17,6 +17,8 @@ enum Drag {
     /// A centre (a vignette's, an aberration's, a mask's, a text's): where it was grabbed from it.
     Center { mask: bool, offset: [f32; 2] },
     MaskRadius,
+    /// A lamp in the capture: where it was grabbed from its middle, and the pointer's height last (Shift moves it farther and nearer).
+    Lamp { id: u32, offset: [f32; 2], y: f32 },
 }
 
 #[derive(Default)]
@@ -128,7 +130,7 @@ fn hand_over(ed: &mut Editor, resp: &egui::Response) {
 }
 
 /// A share of `frame` on screen and back.
-fn screen(frame: Rect, q: [f32; 2]) -> Pos2 {
+pub(super) fn screen(frame: Rect, q: [f32; 2]) -> Pos2 {
     pos2(frame.left() + q[0] * frame.width(), frame.top() + q[1] * frame.height())
 }
 
@@ -165,12 +167,17 @@ pub(crate) fn focus_reticle(p: &egui::Painter, at: Pos2, held: bool, distance: O
     p.circle_filled(at, 4.5, theme::black(0.35));
     p.circle_filled(at, 3.0, theme::accent());
     if let Some(d) = distance {
-        let t = Txt::new(super::controls::distance_text(d), 11.5).color(theme::fg());
-        let w = p.layout_job(t.job(f32::INFINITY)).size().x + 16.0;
-        let pill = Rect::from_min_size(pos2(at.x + r + 8.0, at.y - 11.0), vec2(w, 22.0));
-        p.rect_filled(pill, theme::radius(11.0), theme::black(0.6));
-        widgets::text(p, pill.center(), Align2::CENTER_CENTER, &t);
+        pill(p, pos2(at.x + r + 8.0, at.y), &super::controls::distance_text(d));
     }
+}
+
+/// A few words beside a handle, from `left` on.
+pub(super) fn pill(p: &egui::Painter, left: Pos2, text: &str) {
+    let t = Txt::new(text, 11.5).color(theme::fg());
+    let w = p.layout_job(t.job(f32::INFINITY)).size().x + 16.0;
+    let pill = Rect::from_min_size(pos2(left.x, left.y - 11.0), vec2(w, 22.0));
+    p.rect_filled(pill, theme::radius(11.0), theme::black(0.6));
+    widgets::text(p, pill.center(), Align2::CENTER_CENTER, &t);
 }
 
 /// What the chosen layer moves on the canvas, and texts chosen by a press on them.
@@ -253,6 +260,9 @@ fn handles(ed: &mut Editor, ui: &mut Ui, frame: Rect, size: (u32, u32)) {
             } else if let Some((stack, lid, c)) = text_under(ed, q, size) {
                 ed.selected = Selected::Layer(stack, lid);
                 Some(Drag::Center { mask: false, offset: [c[0] - q[0], c[1] - q[1]] })
+            } else if let Some((id, c)) = lamps::under_pointer(ed, frame, s) {
+                ed.selected = Selected::Lamp(id);
+                Some(Drag::Lamp { id, offset: [c[0] - q[0], c[1] - q[1]], y: s.y })
             } else {
                 None
             };
@@ -261,8 +271,22 @@ fn handles(ed: &mut Editor, ui: &mut Ui, frame: Rect, size: (u32, u32)) {
     if let (Some(drag), Some(s)) = (ed.canvas.drag, pointer) {
         if resp.dragged() || resp.is_pointer_button_down_on() {
             let q = share(frame, s);
-            if let Some(l) = find_mut(&mut ed.doc, ed.selected) {
+            if let Drag::Lamp { id, offset, y } = drag {
+                if s.y != y || resp.dragged() {
+                    let now = if ui.input(|i| i.modifiers.shift) {
+                        // Farther or nearer, where it is on the picture; let go of Shift, it goes on from there.
+                        let c = lamps::shows_at(ed, id).unwrap_or(q);
+                        lamps::drag(ed, id, c, ((y - s.y) / 160.0).exp());
+                        [c[0] - q[0], c[1] - q[1]]
+                    } else {
+                        lamps::drag(ed, id, [q[0] + offset[0], q[1] + offset[1]], 1.0);
+                        offset
+                    };
+                    ed.canvas.drag = Some(Drag::Lamp { id, offset: now, y: s.y });
+                }
+            } else if let Some(l) = find_mut(&mut ed.doc, ed.selected) {
                 match drag {
+                    Drag::Lamp { .. } => {}
                     Drag::Center { mask: true, offset } => l.mask.set_center([(q[0] + offset[0]).clamp(0.0, 1.0), (q[1] + offset[1]).clamp(0.0, 1.0)]),
                     Drag::Center { mask: false, offset } => {
                         let c = [(q[0] + offset[0]).clamp(0.0, 1.0), (q[1] + offset[1]).clamp(0.0, 1.0)];
@@ -288,7 +312,7 @@ fn handles(ed: &mut Editor, ui: &mut Ui, frame: Rect, size: (u32, u32)) {
         ed.canvas.drag = None;
     }
     if resp.hovered() {
-        let over_text = pointer.or(resp.hover_pos()).is_some_and(|s| text_under(ed, share(frame, s), size).is_some());
+        let over_text = pointer.or(resp.hover_pos()).is_some_and(|s| text_under(ed, share(frame, s), size).is_some() || lamps::under_pointer(ed, frame, s).is_some());
         if ed.canvas.drag.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else if over_text {

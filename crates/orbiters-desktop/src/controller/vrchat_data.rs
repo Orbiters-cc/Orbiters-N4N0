@@ -81,7 +81,7 @@ pub fn friends_here(s: &Snapshot) -> Vec<&orbiters_core::launcher::Friend> {
         return Vec::new();
     }
     let mut friends: Vec<_> = s.launcher.friends.iter().collect();
-    friends.sort_by_cached_key(|f| f.name.to_lowercase());
+    friends.sort_by_cached_key(|f| orbiters_i18n::sort_key(&f.name));
     friends
 }
 
@@ -1649,11 +1649,11 @@ mod tests {
         serde_json::json!({"worldId":world,"instanceId":MADE_ID,"accessType":"friendsPlus","ownerId":"usr_test","region":"eu",
             "n_users":0,"capacity":80,"full":false,"active":false,"users":[]})
     }
-    const MADE_ID: &str = "46657~hidden(usr_test)~region(eu)";
+    const MADE_ID: &str = "40001~hidden(usr_test)~region(eu)";
     // Worlds of their own (permits are per controller since BUILD-7; kept apart all the same).
-    const MADE_WORLD: &str = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-    const KEEP_WORLD: &str = "wrld_266523e8-9161-40da-acd0-6bd82e075834";
-    const DIRECT_WORLDS: [&str; 3] = ["wrld_266523e8-9161-40da-acd0-6bd82e075835", "wrld_266523e8-9161-40da-acd0-6bd82e075836", "wrld_266523e8-9161-40da-acd0-6bd82e075837"];
+    const MADE_WORLD: &str = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+    const KEEP_WORLD: &str = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4834";
+    const DIRECT_WORLDS: [&str; 3] = ["wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4835", "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4836", "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4837"];
     /// The VRChats of `fake`, signed in with the test client's account by their own logs.
     struct Own(Vec<u32>, Option<&'static str>);
     impl crate::controller::launcher::Machine for Own {
@@ -1730,7 +1730,7 @@ mod tests {
     #[test]
     fn go_there_hands_a_private_place_to_no_other_account() {
         use crate::controller::travel::{tests::Fake, Detour, Went};
-        for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)")] {
+        for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "40001~region(eu)")] {
             for (running, account) in [(vec![10], None), (vec![10], Some("usr_other"))] {
                 let ctl = Controller::new(orbiters_core::settings::Settings::default());
                 ctl.update_settings(|s| drop(s.launch.profiles.insert(1, "Sample Alt".into())));
@@ -1759,7 +1759,7 @@ mod tests {
     fn go_there_s_start_carries_its_place_on_any_profile() {
         use crate::controller::travel::{tests::Fake, Went};
         for several in [false, true] {
-            for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)")] {
+            for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "40001~region(eu)")] {
                 let ctl = Controller::new(orbiters_core::settings::Settings::default());
                 let mut made = made_answer(MADE_WORLD);
                 made["instanceId"] = id.into();
@@ -1870,11 +1870,11 @@ mod tests {
         use crate::controller::travel::{tests::Fake, Detour, Went};
         for (running, account, several, access, id) in [
             (vec![10], Some("usr_test"), false, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
-            (vec![10], Some("usr_test"), true, orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)"),
+            (vec![10], Some("usr_test"), true, orbiters_core::vrchat_api::CreateAccess::Public, "40001~region(eu)"),
             (vec![10], None, true, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
             (vec![10], Some("usr_other"), true, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
             (vec![], None, false, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
-            (vec![], None, true, orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)"),
+            (vec![], None, true, orbiters_core::vrchat_api::CreateAccess::Public, "40001~region(eu)"),
         ] {
             let what = format!("running {running:?} as {account:?}, several: {several}, {id}");
             let ctl = Controller::new(orbiters_core::settings::Settings::default());

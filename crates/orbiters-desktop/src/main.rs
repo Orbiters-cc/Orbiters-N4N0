@@ -21,8 +21,10 @@ mod states_view;
 mod wallpaper_picture;
 mod wallpaper_video;
 mod chat_bar;
+mod closing_look;
 mod children;
 mod audio_devices;
+mod away;
 mod backend;
 mod background_bench;
 mod booster;
@@ -33,6 +35,7 @@ mod automations_view;
 mod eye_mirror;
 mod panels_wanted;
 mod capture_picture;
+mod computer_screen;
 mod controller;
 mod coverage_window;
 mod desktop_notify;
@@ -73,6 +76,7 @@ mod mac_display;
 #[cfg(target_os = "macos")]
 mod mac_update;
 mod mailbox;
+mod made_on;
 mod media;
 mod member;
 mod menu_host;
@@ -84,6 +88,7 @@ mod overlay_soak;
 #[cfg(windows)]
 mod vr_idle_bench;
 mod osc_off;
+mod osc_routes_view;
 mod overlay;
 mod overlay_bell;
 mod perf;
@@ -111,6 +116,7 @@ mod vr_tool_uninstall;
 mod state;
 mod streams;
 mod threads;
+mod cleared_memory;
 mod tracking;
 mod system_notice;
 mod tray;
@@ -228,6 +234,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(res) = orbiters_web::maybe_run_guard(&args) {
         return res;
     }
+    harness::start_allowed(&args)?;
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();
@@ -255,6 +262,10 @@ fn main() -> anyhow::Result<()> {
     orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
     orbiters_core::diagnostics::bridge_logs();
     orbiters_core::start_trace::stage("log");
+    #[cfg(all(windows, feature = "ram-study", not(test)))]
+    if role == "service" {
+        ram_alloc::dump_every("service", String::new);
+    }
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in
@@ -354,5 +365,14 @@ mod main_stack {
         assert_eq!(u16::from_le_bytes(exe[optional..optional + 2].try_into().unwrap()), 0x20B, "a PE32+ (64-bit) header");
         let reserve = u64::from_le_bytes(exe[optional + 72..optional + 80].try_into().unwrap());
         assert!(reserve >= 8 << 20, "the main thread's stack is {reserve} bytes; the overlay needs 8 MB in a debug build");
+    }
+
+    /// Batch 1237: the manifest asks for Windows' newer heap (`build.rs`, `SEGMENT_HEAP`). Without it the app holds some 5 MB more at rest, 11 after a video.
+    #[test]
+    fn the_newer_heap_is_asked_for() {
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        // Put together here, so that the program's own text is not what is found.
+        let asked = ["SegmentHeap", "</heapType>"].concat();
+        assert!(exe.windows(asked.len()).any(|at| at == asked.as_bytes()), "the manifest names no heap");
     }
 }

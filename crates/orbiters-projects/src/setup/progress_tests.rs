@@ -5,11 +5,11 @@ use super::*;
 fn request(version: Option<&str>) -> Request {
     Request {
         schema: 1,
-        id: "3b1f83d0-478a-4421-b5fa-07cd659d29dc".into(),
+        id: "3b1f0000-0000-4000-8000-000000000001".into(),
         created_utc: "2026-12-02T21:25:40.9446853Z".into(),
         from: "Orbiters - N4N0 0.3.13-dev.51".into(),
         server: "http://127.0.0.1:4100/".into(),
-        avatar: Avatar { id: "avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf".into(), name: "The 1MB Ultirex".into(), scene: "Assets/ultifallbacktest.unity".into(), ..Avatar::default() },
+        avatar: Avatar { id: "avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf".into(), name: "The Tiny Astrorex".into(), scene: "Assets/astrofallbacktest.unity".into(), ..Avatar::default() },
         items: vec![Item { kind: "gallery".into(), asset_id: 30, version: version.map(str::to_owned), name: "N4N0".into() }],
         then: vec!["save-scene".into(), "open-build-panel".into()],
     }
@@ -21,11 +21,11 @@ fn put(project: &Path, rel: &str, text: &str) {
     std::fs::write(at, text).unwrap();
 }
 
-/// My Avatar's record of one installation, as 0.10.3 wrote it on the owner's project (2026-12-02).
+/// My Avatar's record of one installation, as 0.10.3 writes it (names and ids made up).
 fn job(stage: &str, version: &str, status: &str, updated: &str, extra: &str) -> String {
     let t = ticks(updated).unwrap();
     format!(
-        r#"{{"id":"b2c44974e13b4d6ba873cdc907859cf8","avatar":"GlobalObjectId_V1-2-8b1a176eab3672c42bc8bd35ce7b024a-5483375914159793373-0","scenePath":"Assets/ultifallbacktest.unity","avatarName":"The 1MB Ultirex","assetId":30,"assetName":"N4N0","version":"{version}","stage":"{stage}","status":"{status}","context":"http://127.0.0.1:4100/|1","updatedAt":{t}{extra}}}"#
+        r#"{{"id":"0123456789ab4cde8f0123456789abcd","avatar":"GlobalObjectId_V1-2-00112233445566778899aabbccddeeff-1234567890123456789-0","scenePath":"Assets/astrofallbacktest.unity","avatarName":"The Tiny Astrorex","assetId":30,"assetName":"N4N0","version":"{version}","stage":"{stage}","status":"{status}","context":"http://127.0.0.1:4100/|1","updatedAt":{t}{extra}}}"#
     )
 }
 
@@ -80,8 +80,8 @@ fn another_avatars_or_servers_installation_is_not_this_requests() {
     put(p, &format!("UserSettings/Orbiters/SetupRequests/{}.json", r.id), &serde_json::to_string(&r).unwrap());
     let at = "2026-12-02T21:29:34Z";
     for other in [
-        job("complete", "1.0.26", "", at, "").replace("The 1MB Ultirex", "Another avatar"),
-        job("complete", "1.0.26", "", at, "").replace("ultifallbacktest", "other"),
+        job("complete", "1.0.26", "", at, "").replace("The Tiny Astrorex", "Another avatar"),
+        job("complete", "1.0.26", "", at, "").replace("astrofallbacktest", "other"),
         job("complete", "1.0.26", "", at, "").replace("127.0.0.1:4100", "api.orbiters.cc"),
         job("complete", "1.0.25", "", at, ""),
     ] {

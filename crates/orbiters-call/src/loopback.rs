@@ -5,6 +5,7 @@
 use crate::call::{Call, PeerEvent};
 use crate::opus::{FRAME, RATE};
 use std::fmt;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinHandle;
@@ -61,11 +62,13 @@ pub struct Report {
     pub listened: Duration,
     /// What the callee heard of the caller (440 Hz), then the other way (660 Hz).
     pub heard: [Heard; 2],
+    /// How often each side was told what the other lost (about once a second).
+    pub reports: [u32; 2],
 }
 
 impl Report {
     pub fn passed(&self) -> bool {
-        self.heard.iter().all(|h| h.passed(self.listened))
+        self.heard.iter().all(|h| h.passed(self.listened)) && self.reports.iter().all(|&n| n > 0)
     }
 }
 
@@ -84,13 +87,14 @@ impl fmt::Display for Report {
                 h.purity * 100.0
             )?;
         }
+        writeln!(f, "reports of losses: {:?}", self.reports)?; // i18n: not shown (the loopback test tool prints for developers)
         write!(f, "{}", if self.passed() { "PASS" } else { "FAIL" })
     }
 }
 
 /// A tone into `call`'s microphone, 20 ms at a time, in real time.
 fn play_tone(call: &Call, hz: f32) -> JoinHandle<()> {
-    let mic = call.mic.clone();
+    let mic = call.ends.mic.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(20));
         let mut n = 0usize;
@@ -105,7 +109,7 @@ fn play_tone(call: &Call, hz: f32) -> JoinHandle<()> {
 
 pub async fn run(listen: Duration) -> anyhow::Result<Report> {
     let (events, mut event_rx) = unbounded_channel();
-    let mut calls = [Call::new(1, vec![], false, "127.0.0.1:0", events.clone()).await?, Call::new(2, vec![], false, "127.0.0.1:0", events).await?];
+    let mut calls = [Call::new((1, 0), Default::default(), false, "127.0.0.1:0", Default::default(), events.clone()).await?, Call::new((2, 0), Default::default(), false, "127.0.0.1:0", Default::default(), events).await?];
     let started = Instant::now();
     let offer = calls[0].offer().await?;
     let answer = calls[1].answer(offer).await?;
@@ -124,7 +128,7 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
             break Ok(());
         }
         tokio::select! {
-            Some((id, event)) = event_rx.recv() => {
+            Some(((id, _), event)) = event_rx.recv() => {
                 let (me, other) = if id == 1 { (0, 1) } else { (1, 0) };
                 match event {
                     PeerEvent::Candidate(candidate) => calls[other].add_candidates(vec![candidate]).await,
@@ -147,9 +151,9 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
                 // Each side's speaker: what the other sent.
                 for (call, sound) in calls.iter().zip(heard.iter_mut()) {
                     if listening.is_some() {
-                        sound.extend(call.speaker.lock().unwrap().drain(..));
+                        sound.extend(call.ends.speaker.lock().unwrap().drain(..));
                     } else {
-                        call.speaker.lock().unwrap().clear();
+                        call.ends.speaker.lock().unwrap().clear();
                     }
                 }
             }
@@ -158,12 +162,13 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
     for tone in tones {
         tone.abort();
     }
+    let reports = calls.each_ref().map(|c| c.reports.came.load(Ordering::Relaxed));
     for call in calls {
         call.close().await;
     }
     result?;
     let [caller_heard, callee_heard] = heard;
-    Ok(Report { connect_ms, listened: listen, heard: [Heard::measure(TONES[0], &callee_heard), Heard::measure(TONES[1], &caller_heard)] })
+    Ok(Report { connect_ms, listened: listen, heard: [Heard::measure(TONES[0], &callee_heard), Heard::measure(TONES[1], &caller_heard)], reports })
 }
 
 #[cfg(test)]

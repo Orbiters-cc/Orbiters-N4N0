@@ -102,7 +102,9 @@ pub struct Entry {
     pub source_key: Option<String>,
     pub people: Vec<String>,
     pub local: Option<Local>,
-    pub remote: Option<Item>,
+    /// What Orbiters knows of it, on its own: most of a library was never shared, and it is far the largest part (batch 1237: 2 KB for each of
+    /// a person's pictures).
+    pub remote: Option<Box<Item>>,
     pub content: Content,
     pub ready: bool,
     /// A recording whose frames never had the capture strip: no keyframes, nothing to make a 3D view from.
@@ -120,6 +122,9 @@ pub struct Entry {
     /// When its reconstruction was made, none without one: another value is a new result.
     #[serde(default)]
     pub result: Option<String>,
+    /// More training made it better while nobody used the computer (crate::controller's improve_ctl).
+    #[serde(default)]
+    pub improved: bool,
     #[serde(skip)]
     pub picture: Option<Picture>,
     /// The picture's size in pixels when the listing knows it (a screenshot's header, a capture's frame, what Orbiters
@@ -290,7 +295,7 @@ fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Resul
         Operation::Answer { id, approve, acknowledge_explicit } => {
             Ok(Outcome::Answered(whose.api.answer_capture_request(&whose.token, id, approve, acknowledge_explicit)?.request))
         }
-        Operation::Download => download(whose, request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?).map(Outcome::Downloaded),
+        Operation::Download => download(whose, *request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?).map(Outcome::Downloaded),
         Operation::Update => update(whose, request.entry, report).map(|(item, edits)| Outcome::Updated { item, edits }),
     }
 }
@@ -431,8 +436,12 @@ impl super::Controller {
     }
 
     /// Share to … opened on `session`: a reconstructed 3D capture this account has not uploaded gets its upload files
-    /// made while friends are chosen (maps::web_preview, whose cache the share then reads at once). Nothing is sent.
+    /// made while friends are chosen (maps::web_preview, whose cache the share then reads at once). Nothing is sent. One made
+    /// on another computer to spare the game its FPS waits for the press that shares while the person plays.
     pub fn prepare_share(&self, session: PathBuf) {
+        if self.not_ahead(&session) {
+            return;
+        }
         static AHEAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
         let server = if self.settings().development { Server::Development } else { Server::Production };
         let uploaded = records_path(server).ok().is_some_and(|p| read_records(&p).iter().any(|r| r.path == session));
@@ -517,6 +526,7 @@ impl Entry {
         self.no_keyframes = s.no_keyframes;
         self.picture_mode = s.picture_mode;
         self.no_depth = s.no_depth;
+        self.improved = s.improved;
         self.trimmed = s.trimmed;
         self.result = s.result;
         self.edits = s.edits;
@@ -538,7 +548,7 @@ impl Entry {
             key: layer.path.to_string_lossy().into(),
             source_key: if own { self.source_key.clone() } else { None },
             local: Some(Local::Picture(layer.path.clone())),
-            remote: layer.shared.clone(),
+            remote: layer.shared.clone().map(Box::new),
             picture: Some(layer.picture(crate::worlds::THUMB_WIDTH)),
             size: Some([layer.width, layer.height]),
             layers: Vec::new(),
@@ -617,6 +627,7 @@ impl LocalRevision {
                 let read = [
                     dir.join(orbiters_core::explicit::FILE),
                     dir.join(orbiters_core::picture::FILE),
+                    dir.join(orbiters_reconstruct::lights::FILE),
                     result.join(orbiters_core::reconstruction::REPORT_FILE),
                     result.join(orbiters_core::reconstruction::EDIT_FILE),
                 ]
@@ -670,6 +681,8 @@ fn local_entries_of(root: &Path, server: Server, folders: &[PathBuf], videos_dir
         entries.extend(video_entries(videos_dir, &history));
     }
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
+    // Kept for as long as the window lives: without the room left over from its growing (3 MB for 5,000 pictures).
+    entries.shrink_to_fit();
     entries
 }
 
@@ -710,6 +723,7 @@ pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture,
                 size: (v.width > 0 && v.height > 0).then_some([v.width, v.height]),
                 layers: Vec::new(),
@@ -738,7 +752,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
             let taken = unix(&s.manifest.created_utc);
             let local = Local::Session(s.dir.clone());
             let record = records.iter().find(|r| r.path == s.dir);
-            let remote = record.and_then(|r| r.item.clone());
+            let remote = record.and_then(|r| r.item.clone()).map(Box::new);
             // What its outputs leave out now, against what its upload was made with (its window offers to update it).
             let edits = s
                 .reconstruction
@@ -762,6 +776,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: s.manifest.stats.depth_frames == 0,
                 trimmed: s.trimmed,
                 result: s.reconstruction.as_ref().map(|r| r.created_utc.clone()),
+                improved: s.reconstruction.as_ref().is_some_and(|r| r.improved.is_some()),
                 picture: Some(Picture::Session(s.dir.clone())),
                 size: session_picture_size(s.manifest.capture.width, s.manifest.capture.height),
                 layers: Vec::new(),
@@ -797,7 +812,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 source_key: shot.sha256.clone(),
                 people: Vec::new(),
                 local: Some(Local::Picture(shot.path.clone())),
-                remote,
+                remote: remote.map(Box::new),
                 content,
                 ready: true,
                 no_keyframes: false,
@@ -805,6 +820,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture: Some(picture),
                 size: (shot.info.width > 0 && shot.info.height > 0).then_some([shot.info.width, shot.info.height]),
                 layers,
@@ -835,7 +851,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         source_key: dir.file_name().map(|s| s.to_string_lossy().into_owned()),
         people: Vec::new(),
         local: Some(Local::Session(dir.to_path_buf())),
-        remote: record.and_then(|r| r.item.clone()),
+        remote: record.and_then(|r| r.item.clone()).map(Box::new),
         content: Content::read(dir),
         ready: reconstructed,
         no_keyframes: manifest.stats.frames > 0 && manifest.stats.keyframes == 0,
@@ -843,6 +859,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         result: None,
+        improved: false,
         picture: Some(Picture::Session(dir.to_path_buf())),
         size: session_picture_size(manifest.capture.width, manifest.capture.height),
         layers: Vec::new(),
@@ -897,12 +914,13 @@ pub fn remote_entry(item: Item) -> Entry {
         no_depth: false,
         trimmed: false,
         result: None,
+        improved: false,
         picture,
         size: item.picture.as_ref().filter(|p| p.width > 0 && p.height > 0).map(|p| [p.width, p.height]),
         layers: Vec::new(),
         edits: None,
         uploaded_edits: None,
-        remote: Some(item),
+        remote: Some(Box::new(item)),
     }
 }
 
@@ -1034,6 +1052,7 @@ pub struct SessionState {
     pub no_depth: bool,
     pub trimmed: bool,
     pub result: Option<String>,
+    pub improved: bool,
     pub edits: Option<Result<String, String>>,
     pub uploaded_edits: Option<String>,
 }
@@ -1052,6 +1071,7 @@ pub fn session_state(dir: &Path, server: Server) -> Option<SessionState> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         edits: report.as_ref().map(|_| orbiters_reconstruct::edit::generation(&orbiters_core::reconstruction::result_dir(dir)).map_err(|e| e.to_string())),
+        improved: report.as_ref().is_some_and(|r| r.improved.is_some()),
         result: report.map(|r| r.created_utc),
         uploaded_edits: record.map(|r| r.edits.clone().unwrap_or_else(|| orbiters_reconstruct::edit::UNEDITED.into())),
     })
@@ -2130,7 +2150,7 @@ pub(crate) mod tests {
         let (dir, session, _, mut entry) = uploaded_session("record", None);
         entry.edits = Some(Ok(delete_splat(&session, 2)));
         // Known from the gallery (its item), since the record cannot be read either.
-        entry.remote = Some(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() });
+        entry.remote = Some(Box::new(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() }));
         let (api, _) = stand_in(vec![("GET /captures/capture/3", 200, capture_at(3, 1)), ("PUT /captures/capture/3/files", 200, capture_at(3, 2))]);
         let records = Err(anyhow::anyhow!("the records folder is not writable (fixture)"));
         let mut steps = Vec::new();
@@ -2314,7 +2334,7 @@ pub(crate) mod tests {
         e.uploaded_edits = Some("aa-bb".into());
         assert!(!e.edited_since_upload(), "uploaded with these edits");
         e.uploaded_edits = None;
-        e.remote = Some(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() });
+        e.remote = Some(Box::new(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() }));
         assert!(e.edited_since_upload(), "known to Orbiters only: uploaded as trained");
         e.edits = Some(Ok(unedited));
         assert!(!e.edited_since_upload());
@@ -2419,7 +2439,7 @@ pub(crate) mod tests {
         let mut entry = remote_entry(Item::default());
         entry.remote = None;
         entry.world_id = env("ORBITERS_TEST_WORLD");
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.local = Some(Local::Session(session.clone()));
         entry.source_key = session.file_name().map(|n| n.to_string_lossy().into_owned());
         let stored = || -> std::collections::BTreeSet<String> {
@@ -2756,7 +2776,7 @@ pub(crate) mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(60));
             flight.lock().unwrap().0 -= 1;
-            Ok(shares::Shared::Item { explorer: None, item: e.remote.unwrap() })
+            Ok(shares::Shared::Item { explorer: None, item: *e.remote.unwrap() })
         };
         let first = share_all(entries.clone(), &|s| stages.lock().unwrap().push(s), one).unwrap();
         assert!(matches!(first, shares::Shared::Item { ref item, .. } if item.id == 0), "the first item's answer");
@@ -2770,7 +2790,7 @@ pub(crate) mod tests {
             if e.remote.as_ref().unwrap().id == 1 {
                 anyhow::bail!("Orbiters could not be reached")
             }
-            Ok(shares::Shared::Item { explorer: None, item: e.remote.unwrap() })
+            Ok(shares::Shared::Item { explorer: None, item: *e.remote.unwrap() })
         };
         let error = share_all(entries, &|_| {}, failing).unwrap_err();
         assert_eq!(error.to_string(), "Orbiters could not be reached");
@@ -2973,10 +2993,10 @@ pub(crate) mod tests {
     /// A reconstructed session in its own sessions folder, with the picture a share sends (its thumbnail).
     fn pictured_session(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("orbiters-parity-{name}-{}", uuid::Uuid::new_v4()));
-        let session = root.join("Freddy's Custom Pizzeria 2.0 2026-11-15 13-24-21");
+        let session = root.join("Robin's Little Pizzeria 2.0 2026-11-15 13-24-21");
         std::fs::create_dir_all(orbiters_core::reconstruction::dir(&session)).unwrap();
         let mut m = orbiters_contracts::manifest::SessionManifest::new("Freddy".into(), "2026-11-15T12:24:21Z".into(), "test");
-        m.world = Some(orbiters_contracts::manifest::WorldInfo { id: Some("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into()), name: Some("Freddy's Custom Pizzeria 2.0".into()), ..Default::default() });
+        m.world = Some(orbiters_contracts::manifest::WorldInfo { id: Some("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into()), name: Some("Robin's Little Pizzeria 2.0".into()), ..Default::default() });
         std::fs::write(session.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         let pixels: Vec<u8> = (0..32 * 18).flat_map(|i| [(i % 255) as u8, 80, 160, 255]).collect();
         std::fs::write(session.join(orbiters_core::bundle::PICTURE_THUMBNAIL_FILE), orbiters_contracts::qoi::encode(&pixels, 32, 18, 4)).unwrap();

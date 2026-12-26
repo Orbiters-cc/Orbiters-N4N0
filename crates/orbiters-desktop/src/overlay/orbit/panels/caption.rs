@@ -162,7 +162,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 tr("Off: the guide is only a preview and videos keep the full frame.").into()
             },
         ),
+        Action::CameraQr if facts.camera.qr_takes_a_picture() => (tr("Take a picture of the code").into(), tr("Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.").into()),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
+        Action::CameraQr if facts.camera.qr_by_pictures => (tr("QR code").into(), tr("Point the camera at a code, or take a picture of it: that one goes to the Recycle Bin after.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
@@ -173,6 +175,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             Some(link) => (link.shown().to_string(), tr!("Opens {address} above the camera.", address = link.url.as_str())),
             None => return None,
         },
+        Action::CameraPictureKeep => (tr(links_picker::KEEP).into(), tr("It stays where VRChat saved it.").into()),
         Action::CameraLinksClose => (tr("Close").into(), tr("Puts the links away.").into()),
         Action::DemoAvatar if facts.camera.demo.is_none() => (tr(WEAR_THE_DEMO_AVATAR).into(), tr(DEMO_NOT_NOW).into()),
         Action::DemoAvatar => (tr(WEAR_THE_DEMO_AVATAR).into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
@@ -205,7 +208,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),
         Action::Page(_) => return None,
-        Action::Set(_) | Action::Booster | Action::Translate => return None,
+        Action::Set(_) | Action::Booster | Action::Closing | Action::Translate => return None,
         Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { format!("{} {}", tr(words), tr("Press to turn it off.")) } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
         Action::PlayPause => match &facts.music {
             Some((title, playing)) => (title.clone(), if *playing { tr("Playing on your computer. Press to pause.").into() } else { tr("Paused on your computer. Press to play.").to_string() }),
@@ -255,7 +258,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 TileAct::Hide => tr("The 3D picture showing goes."),
                 TileAct::Make(make) => return Some((format!("{} · {}", tr(share_sheet::make_words(make)), title), tr(share_sheet::make_why(make)).into())),
             };
-            (format!("{} · {}", tile_act_words(act), title), says.into())
+            (format!("{} · {}", tile_act_words(act, facts), title), says.into())
         }
         Action::SmallView(true) => (tr_ctx("view", "Small").into(), tr("Before you: grip it to take it, its hand's stick zooms.").into()),
         Action::SmallView(false) => (tr("Around you").into(), tr("Stand in it again.").into()),

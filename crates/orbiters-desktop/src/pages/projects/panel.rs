@@ -600,6 +600,19 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                             widgets::text(p, pos2(pr.left() + 24.0, pr.center().y), Align2::LEFT_CENTER, &t);
                         }
                     }
+                } else if state.half_added(&project.path, &a.id).is_some() {
+                    // Begun and not done: what is there, and the press that goes on.
+                    let more = Button::new(tr("Continue")).icon(icons::N4N0_MARK).size(Size::Sm).id_salt(("continue-n4n0", &a.id, &a.scene, i));
+                    let mr = Rect::from_min_size(pos2(x, row_top), vec2(more.desired_width(ui), 32.0));
+                    state.anchors.insert(format!("continue-n4n0-{i}"), mr);
+                    if widgets::activated(&more.show_at(ui, mr).on_hover_text(tr("Shows where adding N4N0 stands, and goes on with it"))) {
+                        state.modal_fill = theme::control();
+                        state.open_modal(&ctx, super::state::Modal::Setup, mr);
+                    }
+                    let t = Rect::from_min_max(pos2(mr.right() + 10.0, mr.top()), pos2(r.right(), mr.bottom()));
+                    let g = ui.painter().layout_job(Txt::new(tr("N4N0 is not on this avatar yet."), 11.5).color(theme::fg_2()).job(t.width()));
+                    let at = pos2(t.left(), t.center().y - g.size().y * 0.5);
+                    ui.painter().galley(at, g, theme::fg_2());
                 } else {
                     let nano = Button::new(tr("Add N4N0")).icon(icons::N4N0_MARK).size(Size::Sm).enabled(enabled).id_salt(("add-n4n0", &a.id, &a.scene, i));
                     let nw = nano.desired_width(ui);
@@ -695,8 +708,10 @@ fn mixer(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
             let g = ui.painter().layout_job(text.job(ui.available_width()));
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
             ui.painter().galley(r.min, g, theme::fg_3());
-            let label = if adding { tr("Adding Mixer…") } else { tr("Add Mixer") };
-            let b = Button::new(label).icon(icons::PLUS).size(Size::Sm).enabled(project.registered && !busy).id_salt(("add-mixer", &project.path));
+            // Pressed while something runs, it waits its turn, says for what, and a second press takes it back.
+            let waits = state.mixer_waits(&project.path);
+            let label = if adding { tr("Adding Mixer…") } else if waits { tr("Don't add Mixer") } else { tr("Add Mixer") };
+            let b = Button::new(label).icon(if waits { icons::X } else { icons::PLUS }).variant(if waits { Variant::Secondary } else { Variant::Primary }).size(Size::Sm).enabled(project.registered && !adding).id_salt(("add-mixer", &project.path));
             let bw = b.desired_width(ui);
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
             let br = Rect::from_min_size(row.min, vec2(bw, 32.0));
@@ -707,6 +722,9 @@ fn mixer(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
             }
             if adding {
                 feedback::spinner(ui.painter(), pos2(br.right() + 18.0, br.center().y), 7.0, 2.0, theme::accent());
+            }
+            if waits {
+                super::waiting::waits_line(ui, state, tr("Mixer goes in once this ends: {what}."));
             }
             mixer_info(ui, cx, info_id, info_open);
         },
@@ -911,7 +929,11 @@ fn available(ui: &mut Ui, state: &mut State, project: &Project) {
 }
 
 pub(super) fn package_action(state: &mut State, ctx: &egui::Context, p: &Project, change: vpm::Change, label: &str, name: &str) {
-    let path = p.path.clone();
+    change_action(state, ctx, p.path.clone(), change, label, name);
+}
+
+/// [`package_action`] in the project at `path`.
+pub(super) fn change_action(state: &mut State, ctx: &egui::Context, path: std::path::PathBuf, change: vpm::Change, label: &str, name: &str) {
     state.busy_package = (!name.is_empty()).then(|| name.to_string());
     state.last_change = Some((path.clone(), change.clone()));
     state.plan_open = false;

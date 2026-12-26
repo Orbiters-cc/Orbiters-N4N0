@@ -1,7 +1,7 @@
 //! Project cards and the panel share the same offers. Package-only updates lead to
 //! Packages. Avatar assets go through My Avatar, leaving the SDK upload to the user.
 use super::art;
-use super::state::{server, Flow, Modal, Outcome, State};
+use super::state::{server, Modal, Outcome, State};
 use crate::pages::{Cx, Job};
 use egui::{pos2, vec2, Rect, Sense, Ui};
 use orbiters_i18n::tr;
@@ -141,7 +141,7 @@ impl State {
         self.pending_update = Some(item.clone());
         let avatar = Avatar { id: c.avatar_id.clone(), name: c.avatar_name.clone(), scene: c.scene.clone(), ..Avatar::default() };
         self.pending_update_for = Some((project.clone(), avatar.clone()));
-        let (project, asset_id) = (project.clone(), c.asset_id);
+        let project = project.clone();
         self.task(ctx, tr("Updating My Avatar and Toolkit…"), move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
             let leave = orbiters_projects::unity6::authority::upload(&orbiters_projects::data_dir(), &project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
@@ -156,11 +156,7 @@ impl State {
                     version = gallery_updates::MY_AVATAR_UPDATES_IN_PLACE
                 )
             );
-            let wanted = setup::Item { kind: "gallery".into(), asset_id, version: Some(item.to.clone()), name: item.name.clone() };
-            let request = setup::request_item(avatar.clone(), wanted, server.api(), env!("ORBITERS_VERSION"))?;
-            setup::write(&project.path, &request, &leave)?;
-            let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id.clone()), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item), sent: Some(request), progress: None, since: Instant::now() }))
+            Ok(Outcome::Setup(super::add_n4n0::ask(project, avatar, Some(item), server, leave, false)?))
         });
     }
 }
@@ -169,7 +165,12 @@ impl State {
     /// Cancel in the set-up dialog: the request taken back while Unity has not answered it (it is then never asked), and the
     /// dialog closed. Answered already, Toolkit and My Avatar finish it in Unity: said, and the dialog goes on following it.
     pub(super) fn cancel_setup(&mut self, ctx: &egui::Context, cx: &mut Cx) {
-        let Some((path, id)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone()))) else {
+        let asked = self.flow.as_ref().filter(|f| f.other_server().is_none()).and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone())));
+        let Some((path, id)) = asked else {
+            // Nothing Unity will still ask (it is on the other server): nothing to take back, and nothing goes on once Unity closed.
+            if let Some(f) = self.flow.as_mut() {
+                f.unity.give_up();
+            }
             self.close_modal(ctx);
             return;
         };
@@ -323,6 +324,8 @@ pub(super) enum CardUpdate {
     /// Newer releases on the gallery: the first, how many, and whether My Avatar can update them from here.
     Offer { first: Update, count: usize, can: bool },
     Packages,
+    /// Its Update all waits for what runs now.
+    Queued,
     /// Update & upload of this project under way: what it is at, in words.
     Working(String),
     /// Sequential batch package update currently running on this project (no modal dialog).
@@ -339,12 +342,15 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
     if state.batch_running.as_ref().is_some_and(|b| b.current == project.path) {
         return Some(CardUpdate::BatchWorking(tr("Updating packages…").to_string()));
     }
+    if state.updates_wait(Some(&project.path)) {
+        return Some(CardUpdate::Queued);
+    }
     #[cfg(target_os = "macos")]
     if !project.missing && state.opening.rosetta_for(&project.path).is_some() {
         return Some(CardUpdate::Rosetta);
     }
     let packages = state.updates_of(&project.path).filter(|_| state.selected.as_ref() == Some(&project.path))
-        .map_or_else(|| state.refresh_updates.packages(&project.path), |u| !u.updates.is_empty());
+        .map_or_else(|| state.refresh_updates.packages(&project.path), |u| !u.updates.is_empty() || !u.all.targets.is_empty());
     let before_flow = state.pending_update.is_some() && state.pending.as_ref().is_some_and(|p| p.0 == project.name);
     if let Some(u) = state.flow.as_ref().filter(|f| f.project.path == project.path).and_then(|f| f.update.as_ref().map(|u| (f, u))).filter(|_| !before_flow) {
         let (f, item) = u;
@@ -363,7 +369,8 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
                 return Some(CardUpdate::Failed(why.unwrap_or_else(|| tr("The update did not finish").to_string())));
             }
             Stage::Gone => return Some(CardUpdate::Failed(tr("The request was taken back").to_string())),
-            Stage::Lost => tr("Unity's question was not answered").to_string(),
+            Stage::Lost => tr("Unity waits for your answer").to_string(),
+            Stage::OtherServer => tr("Unity is on another Orbiters server").to_string(),
             // Short enough for the card beside its Details (the dialog says who does it, and where).
             Stage::Working => tr!("Updating {package} to {version}…", package = item.name, version = item.to),
             Stage::Confirm => tr("Confirm in Unity").to_string(),
@@ -395,6 +402,7 @@ pub(super) fn card_button_width(ui: &Ui, status: &CardUpdate) -> f32 {
 /// The card button's words, icon and look for `status` (none once the update is done).
 fn card_button_of(status: &CardUpdate) -> Option<(String, Option<&'static str>, Variant)> {
     Some(match status {
+        CardUpdate::Queued => (tr("Waiting…").to_string(), Some(icons::CLOCK), Variant::Secondary),
         CardUpdate::Packages | CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Offer { count, .. } => (orbiters_i18n::tr_n("{count} update", "{count} updates", *count as u64), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Working(_) => (tr("Details").to_string(), None, Variant::Secondary),
@@ -438,10 +446,10 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
     let busy = state.running();
     let elsewhere = state.update_elsewhere(&project.path);
     let batch_busy = state.batch_running.is_some();
+    let doing = matches!(status, CardUpdate::Queued).then(|| state.doing());
     let can_batch = state.has_batch_update(&project.path);
     let b = b.enabled(match status {
         CardUpdate::Offer { can, count: 1, .. } => *can && !busy && !elsewhere && project.registered,
-        CardUpdate::Packages => !busy && !batch_busy,
         CardUpdate::Working(_) if batch_busy => false,
         CardUpdate::Failed(_) => !busy && !elsewhere,
         _ => true,
@@ -463,6 +471,7 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
             }
             resp.on_hover_text(tip)
         }
+        CardUpdate::Queued => resp.on_hover_text(tr!("Starts once this ends: {what}. Press to take it back.", what = doing.unwrap_or_default())),
         CardUpdate::Packages if can_batch => resp.on_hover_text(tr("Updates all ready packages in this project")),
         CardUpdate::Packages | CardUpdate::Offer { .. } => resp.on_hover_text(tr("Opens the project's panel, where each update has its own button")),
         _ => resp,
@@ -474,6 +483,7 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
         #[cfg(target_os = "macos")]
         CardUpdate::Rosetta => unreachable!(),
         CardUpdate::Offer { first, count: 1, .. } => state.update_item(&ctx, project, first, server(cx), at),
+        CardUpdate::Queued => state.updates_back(Some(&project.path)),
         CardUpdate::Packages => {
             state.open(&ctx, project.path.clone());
             state.scroll_to_packages = true;
@@ -512,14 +522,15 @@ pub(super) fn check_row(ui: &mut Ui, state: &mut State) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui::{Event, PointerButton, RawInput, UiBuilder};
     use std::sync::Arc;
 
-    struct Harness {
-        ctx: egui::Context,
-        state: State,
+    /// The page run frame after frame on a screenshot scene, with no window and nothing of the person's.
+    pub(in super::super) struct Harness {
+        pub ctx: egui::Context,
+        pub state: State,
         toasts: orbiters_ui::toast::Toasts,
         ctl: crate::backend::Ctl,
         snap: crate::state::Snapshot,
@@ -527,7 +538,7 @@ mod tests {
     }
 
     impl Harness {
-        fn new(scene: &str) -> Self {
+        pub fn new(scene: &str) -> Self {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             let mut state = State::default();
@@ -537,7 +548,7 @@ mod tests {
             h.frames(40);
             h
         }
-        fn run(&mut self, events: Vec<Event>) {
+        pub fn run(&mut self, events: Vec<Event>) {
             self.frame += 1;
             let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0));
             let input = RawInput { screen_rect: Some(view), time: Some(self.frame as f64 / 60.0), events, ..Default::default() };
@@ -549,12 +560,12 @@ mod tests {
             });
             output.textures_delta.clear();
         }
-        fn frames(&mut self, n: u32) {
+        pub fn frames(&mut self, n: u32) {
             for _ in 0..n {
                 self.run(vec![]);
             }
         }
-        fn press(&mut self, anchor: &str) {
+        pub fn press(&mut self, anchor: &str) {
             let at = self.state.anchors.get(anchor).copied().unwrap_or_else(|| panic!("no {anchor}")).center();
             self.run(vec![Event::PointerMoved(at)]);
             for pressed in [true, false] {
@@ -563,7 +574,7 @@ mod tests {
             self.frames(2);
         }
         /// Scrolls the panel until `anchor` is in sight.
-        fn bring(&mut self, anchor: &str) -> Rect {
+        pub fn bring(&mut self, anchor: &str) -> Rect {
             let view = Rect::from_min_max(pos2(230.0, 60.0), pos2(1260.0, 800.0));
             for _ in 0..30 {
                 if let Some(r) = self.state.anchors.get(anchor).copied().filter(|r| view.contains_rect(*r)) {

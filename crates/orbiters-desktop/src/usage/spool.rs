@@ -192,7 +192,7 @@ impl Spool {
         }
         let mut inner = self.lock();
         load(&mut inner);
-        let lang = orbiters_i18n::language().tag().to_string();
+        let lang = orbiters_i18n::language().plain().tag().to_string();
         let inner_agent = inner.agent;
         let who = inner.who.clone().unwrap_or_default();
         let Some(session) = inner.sessions.get_mut(&link) else { return };
@@ -249,7 +249,7 @@ impl Spool {
             surface: session.surface.into(),
             build: env!("ORBITERS_VERSION").into(),
             os: std::env::consts::OS.into(),
-            lang: orbiters_i18n::language().tag().into(),
+            lang: orbiters_i18n::language().plain().tag().into(),
             at: now_ms(),
             kind: "end".into(),
             screen: session.last,
@@ -316,7 +316,7 @@ impl Spool {
         }
         load(&mut inner);
         let mut ends = Vec::new();
-        let lang = orbiters_i18n::language().tag().to_string();
+        let lang = orbiters_i18n::language().plain().tag().to_string();
         let agent = inner.agent;
         for session in inner.sessions.values_mut() {
             if session.started {

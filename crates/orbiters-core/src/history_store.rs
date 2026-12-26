@@ -11,6 +11,11 @@
 //! What changed from `presence-<hash>.sqlite3`: the watched time is one row per stretch for the whole list, not one per
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
 //! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
+//!
+//! A save of the live list writes what changed, never a row per friend online (b1241: with 100 online that was 4.6 MB a
+//! minute). Who is online now is in `open_now`, with one row for how far they were all seen; [`Reader`] puts the two
+//! together, and what a crash leaves open ends there too. `sessions` alone is right again when a session ends, and never
+//! more than [`CARRY_EVERY_SECS`] behind: that is what another computer and an earlier version read.
 
 use crate::foreign::choice::{Choice, FIRST, PLACES};
 use crate::locks::*;
@@ -118,8 +123,10 @@ pub const OPEN: i64 = i64::MAX;
 /// 6 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D;
 /// 7 (b1215/auto): the account's automations and what they did ([`crate::automation_store`]);
 /// 8 (b1235/databases): `friend_events`, what N4N0 itself saw VRChat say of the friends ([`crate::friend_journal`]);
-/// 9 (b1237/automation): `flows` and `flow_log`, the Automation page's flows ([`crate::automation_store`]).
-pub(crate) const VERSION: i64 = 9;
+/// 9 (b1237/automation): `flows` and `flow_log`, the Automation page's flows ([`crate::automation_store`]);
+/// 10 (b1241/presence-writes): `open_now`, who is online now ([`apply_live`]). An earlier version opens such a store and
+/// leaves the table alone.
+pub(crate) const VERSION: i64 = 10;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)
@@ -337,6 +344,8 @@ pub struct LiveBatch {
     /// The first look of a stretch: everyone on the list (a membership left open by an earlier stretch for anyone else
     /// ends where that stretch ended).
     pub run_roster: Option<Vec<String>>,
+    /// How many came online or went offline since the look before.
+    pub moved: usize,
 }
 
 impl LiveBatch {
@@ -413,13 +422,16 @@ impl LiveRecorder {
         }
         let in_game: HashSet<&str> = friends.iter().filter(|(id, on)| *on && present.contains(id)).map(|(id, _)| id.as_str()).collect();
         let owner_ok = owner_observable && vrchat_accounts::is_user_id(account);
+        let before = self.online.len();
         self.online.retain(|id, _| in_game.contains(id.as_str()) || (owner_ok && owner_online && id == account));
+        let stayed = self.online.len();
         for id in &in_game {
             self.online.entry((*id).to_string()).or_insert(now);
         }
         if owner_ok && owner_online {
             self.online.entry(account.to_string()).or_insert(now);
         }
+        batch.moved = (before - stayed) + (self.online.len() - stayed);
         self.owner_known_start = if owner_ok { Some(self.owner_known_start.unwrap_or(now)) } else { None };
         self.watched_start = Some(self.watched_start.unwrap_or(now));
         self.roster = present;
@@ -461,8 +473,22 @@ impl LiveRecorder {
 pub struct Pending {
     watched: HashMap<i64, i64>,
     owner_known: HashMap<i64, i64>,
-    online: HashMap<(String, i64), i64>,
+    online: HashMap<(String, i64), Seen>,
     changes: Vec<Change>,
+    /// The number of the newest look, and when it was. Every look names everyone online, so who is not in the newest one
+    /// is no longer.
+    look: u64,
+    at: i64,
+    moved: usize,
+    /// The list is no longer watched ([`Pending::end_run`]).
+    ended: bool,
+}
+
+/// How far somebody was seen online, and in which look last.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    end: i64,
+    look: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -481,53 +507,78 @@ impl Pending {
         if let Some(roster) = b.run_roster {
             self.changes.push(Change::Roster(roster, b.watched.map_or(0, |w| w.0)));
         }
+        self.look += 1;
+        self.moved += b.moved;
         if let Some(w) = b.watched {
+            self.at = w.1;
             keep(&mut self.watched, w);
         }
         if let Some(o) = b.owner_known {
             keep(&mut self.owner_known, o);
         }
         for (id, s, e) in b.online {
-            let v = self.online.entry((id, s)).or_insert(e);
-            *v = (*v).max(e);
+            let v = self.online.entry((id, s)).or_insert(Seen { end: e, look: 0 });
+            *v = Seen { end: v.end.max(e), look: self.look };
         }
         self.changes.extend(b.left.into_iter().map(|(id, at)| Change::Left(id, at)));
         self.changes.extend(b.joined.into_iter().map(|(id, at)| Change::Joined(id, at)));
     }
 
+    /// The list is no longer watched (the recorder ended: sign-out, another account, a sleep, a quit): everyone online ends
+    /// where they were last seen.
+    pub fn end_run(&mut self) {
+        self.look += 1;
+        self.ended = true;
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.watched.is_empty() && self.owner_known.is_empty() && self.online.is_empty() && self.changes.is_empty()
+        self.watched.is_empty() && self.owner_known.is_empty() && self.online.is_empty() && self.changes.is_empty() && !self.ended
     }
 
-    /// Rows this flush will write (the writer flushes early past a number of them).
+    /// What changed since the last flush (the writer flushes early past a number of them). Who only stays online is no
+    /// change: with 64 of them every look was written at once.
     pub fn len(&self) -> usize {
-        self.watched.len() + self.owner_known.len() + self.online.len() + self.changes.len()
+        self.watched.len() + self.owner_known.len() + self.moved + self.changes.len()
     }
+}
 
-    /// Prepends an older un-flushed batch into `self`, preserving chronological order and extending intervals.
-    pub fn merge(&mut self, older: Pending) {
-        for (s, e) in older.watched {
-            let v = self.watched.entry(s).or_insert(e);
-            *v = (*v).max(e);
-        }
-        for (s, e) in older.owner_known {
-            let v = self.owner_known.entry(s).or_insert(e);
-            *v = (*v).max(e);
-        }
-        for (k, e) in older.online {
-            let v = self.online.entry(k).or_insert(e);
-            *v = (*v).max(e);
-        }
-        if !older.changes.is_empty() {
-            let newer = std::mem::take(&mut self.changes);
-            self.changes = older.changes;
-            self.changes.extend(newer);
-        }
+/// How old what `sessions` says of an open session may get. A session's own row is written when it begins and when it ends;
+/// between, at the first save of each such part of the clock's hour, so that two computers that record the same session
+/// write it as often, and device sync, which goes by how often, keeps the longer one as it does today.
+pub const CARRY_EVERY_SECS: i64 = 300;
+
+/// The end of `sessions m`: of N4N0's own that are open, as far as they were all seen.
+const END: &str = "max(m.end_at, coalesce((SELECT t.seen_at FROM open_now o JOIN open_now t ON t.user_idx = 0 AND t.start_at = 0 WHERE m.source = 0 AND o.user_idx = m.user_idx AND o.start_at = m.start_at), 0))"; // i18n: not shown (SQL)
+
+/// Whether the store has `open_now` (one that only an earlier version opened has not). Asked of the file, not of what this
+/// connection remembers of it.
+fn has_open_now(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'open_now')", [], |r| r.get(0)) // i18n: not shown (SQL)
+}
+
+/// Ends in `sessions` itself all that is open in this store: for a copy of it, which is then what every version reads.
+pub(crate) fn end_open(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_open_now(conn)? || !conn.query_row("SELECT EXISTS(SELECT 1 FROM open_now)", [], |r| r.get::<_, bool>(0))? { // i18n: not shown (SQL)
+        return Ok(());
     }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "INSERT INTO sessions (user_idx, source, start_at, end_at) -- i18n: not shown (SQL)
+            SELECT o.user_idx, 0, o.start_at, max(o.start_at, t.seen_at) FROM open_now o JOIN open_now t ON t.user_idx = 0 AND t.start_at = 0 WHERE o.user_idx > 0
+            ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = max(end_at, excluded.end_at);
+        UPDATE users SET last_online_at = max(last_online_at, coalesce((SELECT seen_at FROM open_now WHERE user_idx = 0 AND start_at = 0), 0))
+            WHERE id IN (SELECT user_idx FROM open_now WHERE user_idx > 0);
+        DELETE FROM open_now;",
+    )?;
+    tx.commit()
 }
 
 /// Writes what the live list showed, in one transaction: stretches first (by their start: a later end extends them),
 /// then who came onto or went off the list, in order.
+///
+/// Of who is online only what differs from the file is written: who came on (their session, and that it is open), who went
+/// off (their session's end), and the one row that says how far all the open ones were seen. The file is asked what it holds
+/// open each time, so whatever an earlier write, crash or refusal left there comes out right with the next one.
 pub fn apply_live(conn: &mut Connection, pending: Pending) -> rusqlite::Result<usize> {
     apply_live_ref(conn, &pending)
 }
@@ -552,18 +603,64 @@ fn apply_live_ref(conn: &mut Connection, pending: &Pending) -> rusqlite::Result<
         let mut ses = tx.prepare_cached(
             "INSERT INTO sessions (user_idx, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = max(end_at, excluded.end_at)", // i18n: not shown (SQL)
         )?;
-        let mut on_users: HashMap<&str, i64> = HashMap::new();
-        for ((id, s), e) in &pending.online {
+        let mut last_online = tx.prepare_cached("UPDATE users SET last_online_at = max(last_online_at, ?2) WHERE id = ?1")?; // i18n: not shown (SQL)
+        // Open in the file, by the row number of who it is; and how far they were seen.
+        let mut open: HashSet<(i64, i64)> = HashSet::new();
+        let mut on_users: HashMap<String, i64> = HashMap::new();
+        for row in tx.prepare_cached("SELECT o.user_idx, o.start_at, u.vrc_id FROM open_now o JOIN users u ON u.id = o.user_idx")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? { // i18n: not shown (SQL)
+            let (u, s, id): (i64, i64, String) = row?;
+            open.insert((u, s));
+            on_users.insert(id, u);
+        }
+        let seen_at: Option<i64> = tx.query_row("SELECT seen_at FROM open_now WHERE user_idx = 0 AND start_at = 0", [], |r| r.get(0)).optional()?; // i18n: not shown (SQL)
+        let carry = seen_at.is_some_and(|t| t.div_euclid(CARRY_EVERY_SECS) != pending.at.div_euclid(CARRY_EVERY_SECS));
+        // The clock was set back, and the one row with it: what it said goes to whoever it said it of.
+        let back = seen_at.is_some_and(|t| t > pending.at);
+        let mut begin = tx.prepare_cached("INSERT INTO open_now (user_idx, start_at) VALUES (?1, ?2)")?; // i18n: not shown (SQL)
+        let mut finish = tx.prepare_cached("DELETE FROM open_now WHERE user_idx = ?1 AND start_at = ?2")?; // i18n: not shown (SQL)
+        let mut anyone = false;
+        for ((id, s), seen) in &pending.online {
             let u = match on_users.get(id.as_str()) {
                 Some(u) => *u,
                 None => {
                     let u = user_idx(&tx, id)?;
-                    on_users.insert(id, u);
+                    on_users.insert(id.clone(), u);
                     u
                 }
             };
-            rows += ses.execute(params![u, src, s, e])?;
-            tx.prepare_cached("UPDATE users SET last_online_at = max(last_online_at, ?2) WHERE id = ?1")?.execute(params![u, e])?; // i18n: not shown (SQL)
+            let was = open.remove(&(u, *s));
+            let is = seen.look == pending.look;
+            anyone |= is;
+            let end = seen_at.filter(|_| was).map_or(seen.end, |t| t.max(seen.end));
+            if was && is {
+                if carry || back {
+                    rows += ses.execute(params![u, src, s, end])?;
+                }
+                if back {
+                    last_online.execute(params![u, end])?;
+                }
+                continue;
+            }
+            rows += ses.execute(params![u, src, s, end])?;
+            last_online.execute(params![u, end])?;
+            if is {
+                rows += begin.execute(params![u, s])?;
+            } else if was {
+                rows += finish.execute(params![u, s])?;
+            }
+        }
+        // Open in the file and in none of these looks: they ended where the last save saw them.
+        for (u, s) in open {
+            if let Some(end) = seen_at {
+                rows += ses.execute(params![u, src, s, end.max(s)])?;
+                last_online.execute(params![u, end])?;
+            }
+            rows += finish.execute(params![u, s])?;
+        }
+        if anyone {
+            rows += tx.execute("INSERT INTO open_now (user_idx, start_at, seen_at) VALUES (0, 0, ?1) ON CONFLICT (user_idx, start_at) DO UPDATE SET seen_at = excluded.seen_at", [pending.at])?; // i18n: not shown (SQL)
+        } else if seen_at.is_some() {
+            rows += finish.execute(params![0, 0])?;
         }
         for change in &pending.changes {
             match change {
@@ -624,6 +721,11 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// The list is no longer watched: the next [`Writer::flush`] ends everyone's session where they were last seen.
+    pub fn end_run(&mut self) {
+        self.pending.end_run();
+    }
+
     /// Writes what waits (the file opened, and the legacy store taken in, the first time).
     /// Transient `SQLite: DatabaseBusy` / `DatabaseLocked` contention keeps `self.pending` queued
     /// for the next flush instead of dropping live presence and roster rows.
@@ -1103,13 +1205,15 @@ pub struct Reader {
     conn: Connection,
     account: String,
     data_version: Option<i64>,
+    /// [`has_open_now`], as of the last look at the file.
+    open_now: bool,
     shared: Shared,
 }
 
 impl Reader {
     /// A reader of `account`'s history at `path` (none while there is no file).
     pub fn open(path: &Path, account: &str) -> Option<Reader> {
-        Some(Reader { conn: open_reader(path)?, account: account.to_string(), data_version: None, shared: Shared::default() })
+        Some(Reader { conn: open_reader(path)?, account: account.to_string(), data_version: None, open_now: false, shared: Shared::default() })
     }
 
     pub fn account(&self) -> &str {
@@ -1120,12 +1224,18 @@ impl Reader {
         &self.conn
     }
 
+    /// Where a session of `sessions m` ends.
+    fn end(&self) -> &'static str {
+        if self.open_now { END } else { "m.end_at" } // i18n: not shown (SQL)
+    }
+
     /// Whether the store changed since the last read (another connection committed).
     pub fn refresh(&mut self) -> rusqlite::Result<bool> {
         let v: i64 = self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?; // i18n: not shown (SQL)
         if self.data_version == Some(v) {
             return Ok(false);
         }
+        self.open_now = has_open_now(&self.conn)?;
         let mut shared = Shared::default();
         let mut known: HashMap<Source, Vec<Interval>> = HashMap::new();
         {
@@ -1149,7 +1259,7 @@ impl Reader {
         let of = |(src, ivs): (Source, Vec<Interval>)| if src.keeps_friends() { ivs } else { shared.choice.online(src, own(ivs)) };
         shared.owner_observed = ph::merge_intervals(known.into_iter().flat_map(of).collect(), 0);
         if let Some(owner) = find_user(&self.conn, &self.account) {
-            let mut q = self.conn.prepare_cached("SELECT source, start_at, end_at FROM sessions WHERE user_idx = ?1")?; // i18n: not shown (SQL)
+            let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, {} FROM sessions m WHERE user_idx = ?1", self.end()))?; // i18n: not shown (SQL)
             let mut by: HashMap<Source, Vec<Interval>> = HashMap::new();
             for (src, iv) in q.query_map([owner], |r| Ok((r.get::<_, i64>(0)?, Interval::new(r.get(1)?, r.get(2)?))))?.flatten() {
                 if let Some(src) = Source::from_i64(src) {
@@ -1175,7 +1285,7 @@ impl Reader {
         let mut sessions: HashMap<Source, Vec<(Interval, Option<String>)>> = HashMap::new();
         {
             // Of an imported tool also where they were with the account then.
-            let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, end_at, CASE WHEN source >= {FIRST} THEN {PLACES} ELSE '' END FROM sessions m WHERE user_idx = ?1"))?; // i18n: not shown (SQL)
+            let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, {}, CASE WHEN source >= {FIRST} THEN {PLACES} ELSE '' END FROM sessions m WHERE user_idx = ?1", self.end()))?; // i18n: not shown (SQL)
             for row in q.query_map([u], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?.flatten() {
                 if let Some(src) = Source::from_i64(row.0) {
                     sessions.entry(src).or_default().push((Interval::new(row.1, row.2.min(now)), Some(row.3)));
@@ -1301,3 +1411,6 @@ pub fn synthetic(conn: &mut Connection, account: &str, friends: usize, days: i64
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod live_tests;

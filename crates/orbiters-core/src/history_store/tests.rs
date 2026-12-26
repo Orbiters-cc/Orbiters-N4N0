@@ -420,15 +420,12 @@ fn writer_flush_retains_pending_live_entries_on_database_busy_and_retries() {
         busy_flushes: 0,
     };
     let friend = "usr_00000000-0000-4000-8000-000000000002";
-    writer.pending.watched.insert(1000, 1060);
-    writer.pending.owner_known.insert(1000, 1060);
-    writer.pending.online.insert((friend.into(), 1005), 1055);
-    writer.pending.changes.push(Change::Joined(friend.into(), 1005));
+    writer.pending.add(LiveRecorder::default().observe(ME, 1000, &[(friend.into(), true)], true, false));
 
     // Flush while the second connection holds an IMMEDIATE write lock -> DatabaseBusy.
     writer.flush();
     assert!(!writer.pending.is_empty(), "DatabaseBusy must preserve pending entries for retry");
-    assert_eq!(writer.pending.len(), 4);
+    assert_eq!(writer.pending.len(), 5, "both windows, who came online, and the list as it was found and joined");
     assert_eq!(writer.busy_flushes, 1);
     assert!(writer.conn.is_some(), "transient busy keeps the connection open");
 

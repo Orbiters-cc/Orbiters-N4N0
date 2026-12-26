@@ -1161,36 +1161,48 @@ fn jitter(max: Duration, seed: &[u8]) -> Duration {
     Duration::from_millis(n % max_ms)
 }
 
-/// Follows a connection's paths into [`LinkStatus`]: direct when the selected path is an IP one.
+/// The path a connection uses: direct when it is an IP one, `None` when it has none (or has ended). iroh selects one path for
+/// a device, not for a connection: a new connection to a device that came back at another port has none selected while the old
+/// one is held, and works all the same over the path it has.
+fn path_used(inner: &Inner, conn: &Connection) -> Option<PeerPath> {
+    if conn.close_reason().is_some() {
+        return None;
+    }
+    let peer = conn.remote_id();
+    let list = conn.paths();
+    let p = list.iter().find(|p| p.is_selected()).or_else(|| list.iter().min_by_key(|p| (!p.is_ip(), p.rtt())))?;
+    let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
+    if !p.is_ip() {
+        return Some(PeerPath::Relayed { rtt_ms });
+    }
+    let lan = match p.remote_addr() {
+        TransportAddr::Ip(a) => {
+            let found = inner.on_lan.lock().unwrap_or_else(|e| e.into_inner()).get(&peer).is_some_and(|t| t.elapsed() < LAN_SEEN_FOR);
+            path_is_lan(a.ip(), &own_addresses(Some(inner)), found)
+        }
+        _ => false,
+    };
+    Some(PeerPath::Direct { rtt_ms, lan })
+}
+
+/// Follows a connection's paths into [`LinkStatus`]. A connection without a path does not make its device offline while another
+/// one to it has one: a device that came back is used over its new connection long before its old ones are found dead.
 async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
     let peer = conn.remote_id();
-    let mut paths = conn.paths_stream();
-    while let Some(list) = paths.next().await {
-        let path = list.iter().find(|p| p.is_selected()).map_or(PeerPath::Offline, |p| {
-            let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
-            if p.is_ip() {
-                let lan = match p.remote_addr() {
-                    TransportAddr::Ip(a) => {
-                        let i = inner.upgrade();
-                        let found = i.as_ref().is_some_and(|i| i.on_lan.lock().unwrap_or_else(|e| e.into_inner()).get(&peer).is_some_and(|t| t.elapsed() < LAN_SEEN_FOR));
-                        path_is_lan(a.ip(), &own_addresses(i.as_deref()), found)
-                    }
-                    _ => false,
-                };
-                PeerPath::Direct { rtt_ms, lan }
-            } else {
-                PeerPath::Relayed { rtt_ms }
-            }
+    let say = |i: &Inner| {
+        let path = path_used(i, &conn).or_else(|| {
+            let others: Vec<Connection> = locked(&i.conns).get(&peer).map(|l| l.iter().map(|c| c.conn.clone()).collect()).unwrap_or_default();
+            others.iter().find_map(|c| path_used(i, c))
         });
+        i.set_path(peer, path.unwrap_or(PeerPath::Offline));
+    };
+    let mut paths = conn.paths_stream();
+    while paths.next().await.is_some() {
         let Some(i) = inner.upgrade() else { return };
-        i.set_path(peer, path);
+        say(&i);
     }
     if let Some(i) = inner.upgrade() {
-        // Another connection to that peer may still be up; it reports its own paths.
-        let other = locked(&i.conns).get(&peer).is_some_and(|l| l.iter().any(|c| c.conn.close_reason().is_none()));
-        if !other {
-            i.set_path(peer, PeerPath::Offline);
-        }
+        say(&i);
     }
 }
 

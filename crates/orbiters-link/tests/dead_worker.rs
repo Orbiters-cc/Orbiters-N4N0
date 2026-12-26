@@ -2,7 +2,7 @@
 //! own timeout never ends. Found, said, and let go of (batch 1239).
 
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs};
-use orbiters_link::{device_id_of, wire, Background, Bind, Config, Handlers, LinkError, Reply};
+use orbiters_link::{device_id_of, wire, Background, Bind, Config, FetchReason, Handlers, LinkError, PeerPath, Reply};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,47 @@ fn a_device_whose_link_died_is_let_in_again_at_once() {
     let began = Instant::now();
     while !matches!(back.block_on(|l| l.call(ids, wire::PING, &[])), Ok(Reply::Ok(_))) {
         assert!(began.elapsed() < Duration::from_secs(8), "refused for the connection that died");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A device has a connection for requests and one for files. When it died and came back, the old one for files is noticed dead
+/// later than the new one for requests is up: what it says then is not the device's state (a phone showed "you are away from it"
+/// of a computer it was connected to, for as long as the connection held).
+#[test]
+fn a_device_that_came_back_stays_connected_while_its_old_connections_end() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let board = MemoryBoard::new();
+    let peer = device_id_of(&[4; 32]);
+    let phone = with(dir.path(), 3, &board, &[4]);
+    let computer = with(dir.path(), 4, &board, &[3]);
+    let up = |phone: &Background| matches!(phone.block_on(|l| l.call(peer, wire::PING, &[])), Ok(Reply::Ok(_)));
+    let began = Instant::now();
+    while !up(&phone) {
+        assert!(began.elapsed() < Duration::from_secs(20));
+    }
+    assert!(phone.block_on(|l| l.fetch_blob(peer, [9; 32], FetchReason::Asked)).is_err(), "it has no files");
+    assert_eq!(phone.block_on(|l| async { l.connections(peer) }), 2, "one for requests, one for files");
+    std::thread::sleep(Duration::from_millis(3500));
+    computer.spawn(async {
+        loop {
+            std::thread::park();
+        }
+    });
+    drop(computer);
+    let back = with(dir.path(), 4, &board, &[3]);
+    let began = Instant::now();
+    while !matches!(back.block_on(|l| l.call(device_id_of(&[3; 32]), wire::PING, &[])), Ok(Reply::Ok(_))) {
+        assert!(began.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Longer than a dead connection is held (30 s idle).
+    let (began, mut status) = (Instant::now(), phone.status());
+    std::thread::sleep(Duration::from_secs(1));
+    while began.elapsed() < Duration::from_secs(35) {
+        let path = status.borrow_and_update().peers.get(&peer).copied();
+        assert!(matches!(path, Some(PeerPath::Direct { .. })), "{path:?} after {:?}, and a request gets through: {}", began.elapsed(), up(&phone));
         std::thread::sleep(Duration::from_millis(100));
     }
 }

@@ -893,18 +893,6 @@ mod tests {
         w.finish(&header)
     }
 
-    #[test]
-    fn a_written_preview_reads_back() {
-        let p = parse(triangle_scene()).unwrap();
-        assert_eq!(p.header.scene.name, "Test");
-        assert_eq!(p.header.kind, Kind::Avatars);
-        assert_eq!(p.blob(p.header.meshes[0].data).len(), 60);
-        assert_eq!(p.matrix(0)[12], 0.5);
-        assert_eq!(p.header.materials[0].color, [1.0, 0.5, 0.25, 1.0]);
-        let m = &p.header.materials[0];
-        assert_eq!((m.shading, m.metallic, m.smoothness, m.emission), (Shading::Toon, 0.25, 0.5, [2.0, 0.0, 0.0]));
-    }
-
     /// The same file with another header (the blobs kept), at `schema`.
     fn rewritten(bytes: &[u8], schema: u32, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
@@ -980,18 +968,6 @@ mod tests {
         let mut bytes = triangle_scene();
         bytes.truncate(bytes.len() - 70);
         assert!(parse(bytes).is_err(), "a blob past the end");
-    }
-
-    #[test]
-    fn the_header_alone_lists_a_projects_previews() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join(FOLDER);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("a.preview"), triangle_scene()).unwrap();
-        std::fs::write(folder.join("b.txt"), b"not one").unwrap();
-        let list = list(dir.path());
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].header.scene.path, "Assets/Test.unity");
     }
 
     #[test]

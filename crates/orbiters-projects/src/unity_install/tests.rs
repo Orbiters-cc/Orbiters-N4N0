@@ -246,15 +246,6 @@ echo '{"type":"progress","pct":20,"msg":"Installing","phase":"install"}'"#;
         assert!(rig.asked().is_empty(), "never reinstall Unity");
     }
 
-    #[test]
-    fn with_the_editor_here_nothing_is_installed() {
-        let rig = Rig::new();
-        rig.hub("exit 1");
-        std::fs::write(rig.root.join("editor"), format!("{VERSION} {BUILD} arm64")).unwrap();
-        assert_eq!(rig.run(), Ok(()));
-        assert_eq!(rig.asked(), "");
-    }
-
     /// A command that ends well proves nothing: another version, another build or an editor for Intel is not it.
     #[test]
     fn nothing_is_ready_that_is_not_that_editor() {

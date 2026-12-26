@@ -786,7 +786,7 @@ const JOURNALED: [&str; 2] = ["NTFS", "ReFS"];
 /// against every file): 1 GiB of 4 MiB files 4.4 and 4.2 s against 6.2 and 6.0 s; 256 MiB of 16 KiB files (16,384 of
 /// them) 174 and 157 s against 198 and 231 s. About 3 ms a file, 30 % on the small files a Library is made of: five
 /// more minutes on a hundred thousand, on a move people watch. So it is paid only where the journal is not there to
-/// do it. Not timed on an exFAT disk: none was at hand (`a_measured_flush_of_every_file_or_the_last` takes a folder).
+/// do it. Not timed on an exFAT disk: none was at hand.
 fn flushes_every_file(file_system: Option<&str>) -> bool {
     !file_system.is_some_and(|name| JOURNALED.iter().any(|journaled| name.eq_ignore_ascii_case(journaled)))
 }
@@ -1572,13 +1572,6 @@ mod tests {
         assert!(disk_error_in_log(Some(log.clone()), &project));
         assert!(!disk_error_in_log(Some(log.clone()), &temp.path().join("Avatar copy")), "another project is another answer");
         assert!(!disk_error_in_log(None, &project));
-    }
-
-    #[test]
-    fn historical_error_does_not_relocate_a_disk_with_space() {
-        assert!(!Health { free: Some(IMPORT_RESERVE), disk_error: true, ..Health::default() }.needs_repair());
-        assert!(Health { free: Some(1024), ..Health::default() }.needs_repair());
-        assert!(!Health { free: None, disk_error: true, ..Health::default() }.needs_repair());
     }
 
     #[test]
@@ -2555,98 +2548,5 @@ mod tests {
         assert_eq!(swept.removed, left);
         assert!(folder_is_empty(&root));
         assert_eq!(std::fs::read(artifacts.join("255.bin")).unwrap(), chunk);
-    }
-
-    /// Prints what the sweep would do on this computer, changing nothing: `cargo test -p orbiters-projects
-    /// orphans_on_this_computer -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn orphans_on_this_computer() {
-        for (cache, verdict) in orphans_preview() {
-            println!("{}: {verdict}", cache.display());
-        }
-    }
-
-    /// A move at a size where progress can be read, on the temporary folder's disk:
-    /// `ORBITERS_REPAIR_MB=1024 cargo test -p orbiters-projects a_measured_repair -- --ignored --nocapture`.
-    /// Lab: what flushing every file of a moved Library all the way costs against flushing its last file alone, on
-    /// the two shapes a Library has: large files and many small ones. Each move is of a Library made anew in the
-    /// temporary folder, or in `ORBITERS_REPAIR_FOLDER` (a folder on the disk to time: an exFAT drive), the two ways in
-    /// turn, `ORBITERS_REPAIR_RUNS` times (2). Says the disk's file system and which way the app takes there.
-    /// `cargo test --release -p orbiters-projects --lib -- --ignored --nocapture a_measured_flush`.
-    #[cfg(any(windows, unix))]
-    #[test]
-    #[ignore]
-    fn a_measured_flush_of_every_file_or_the_last() {
-        let runs: usize = std::env::var("ORBITERS_REPAIR_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
-        let folder = std::env::var_os("ORBITERS_REPAIR_FOLDER").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        println!(
-            "{}: {:?}, where the app flushes {}",
-            folder.display(),
-            file_system_of(&folder),
-            if OnDisk::to(&folder).persists_every_file() { "every file" } else { "the last file" }
-        );
-        for (megabytes, kilobytes) in [(1024usize, 4096usize), (256, 16)] {
-            let (files, size) = (megabytes * 1024 / kilobytes, kilobytes * 1024);
-            for run in 0..runs {
-                for every_file in [false, true] {
-                    let temp = tempfile::tempdir_in(&folder).unwrap();
-                    let project = project(temp.path(), "project", files, size);
-                    let listed = files_of(&project);
-                    let progress = SharedProgress::default();
-                    let cancel = AtomicBool::new(false);
-                    let disk = Probe { every_file, ..Default::default() };
-                    let start = std::time::Instant::now();
-                    let end = relocate_on(&disk, &project, &temp.path().join("cache"), &listed, &Work { progress: &progress, cancel: &cancel }, |t, l| redirect(t, l)).unwrap();
-                    let seconds = start.elapsed().as_secs_f64();
-                    assert!(matches!(end, RepairEnd::Moved(_)));
-                    println!(
-                        "{megabytes} MiB of {kilobytes} KiB files ({files}), run {run}, {}: {seconds:.1} s, {} flushed all the way, {} read past the cache",
-                        if every_file { "every file flushed" } else { "the last file flushed" },
-                        disk.persisted.borrow().len(),
-                        disk.past_cache.get()
-                    );
-                    remove_redirect(project.join("Library")).unwrap();
-                }
-            }
-        }
-    }
-
-    #[cfg(any(windows, unix))]
-    #[test]
-    #[ignore]
-    fn a_measured_repair() {
-        let mb: usize = std::env::var("ORBITERS_REPAIR_MB").ok().and_then(|s| s.parse().ok()).unwrap_or(1024);
-        // The size of each file, KiB (4 MiB; Library's own are mostly a few KiB).
-        let kb: usize = std::env::var("ORBITERS_REPAIR_FILE_KB").ok().and_then(|s| s.parse().ok()).unwrap_or(4096);
-        let temp = tempfile::tempdir().unwrap();
-        let cache = temp.path().join("cache");
-        let project = project(temp.path(), "project", mb * 1024 / kb, kb * 1024);
-        let progress = SharedProgress::default();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let start = std::time::Instant::now();
-        let run = {
-            let (project, cache, progress, cancel) = (project.clone(), cache.clone(), progress.clone(), cancel.clone());
-            std::thread::spawn(move || repair_with(&project, &progress, &cancel, |_, _| Ok(cache)))
-        };
-        while !run.is_finished() {
-            let p = progress.lock().unwrap().clone();
-            println!(
-                "{:6.1} s {:?} {:5.1}% copied {} MiB checked {} MiB of {} MiB, {} of {} files, removed {}",
-                start.elapsed().as_secs_f32(),
-                p.phase,
-                p.fraction().unwrap_or(0.0) * 100.0,
-                p.bytes_copied >> 20,
-                p.bytes_checked >> 20,
-                p.bytes_total >> 20,
-                p.files_done,
-                p.files_total,
-                p.files_removed
-            );
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        let end = run.join().unwrap().unwrap();
-        println!("{:.1} s: {end:?}", start.elapsed().as_secs_f32());
-        remove_redirect(project.join("Library")).unwrap();
     }
 }

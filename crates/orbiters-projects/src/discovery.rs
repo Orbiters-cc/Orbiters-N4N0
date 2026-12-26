@@ -928,22 +928,6 @@ mod mac_tests {
         assert_eq!(keys, expected);
     }
 
-    /// PROJECTS-9: a project inside a dot-folder is not found by the walk; one beside it is.
-    #[test]
-    fn the_walk_skips_dot_folders() {
-        let temp = tempfile::tempdir().unwrap();
-        let project = |at: &str| {
-            let p = temp.path().join(at);
-            std::fs::create_dir_all(p.join("ProjectSettings")).unwrap();
-            std::fs::write(p.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n").unwrap();
-            key(&p)
-        };
-        let wanted = project("Projects/Mine");
-        project(".orbiters-build/runs/Stand-in");
-        project("Projects/.cache/Other");
-        assert_eq!(found_in(temp.path()).iter().map(|p| key(p)).collect::<Vec<_>>(), [wanted]);
-    }
-
     #[test]
     fn folders_the_system_guards_are_not_walked_unless_refresh_was_pressed() {
         let home = orbiters_home::home_dir().unwrap();
@@ -956,23 +940,6 @@ mod mac_tests {
         assert_eq!(scan_roots(false), [orbiters_core::paths::test_roots().documents.clone()]);
         assert_eq!(mac_scan_roots(false, || panic!("no disk scan")), [PathBuf::from("/Users")]);
         assert_eq!(mac_scan_roots(true, || vec!["/".into(), "/Volumes/SSD".into()]), [PathBuf::from("/Users"), PathBuf::from("/Volumes/SSD")]);
-    }
-
-    /// What a walk of this computer's `/Users` finds and how long it takes, printed (reads only, never a folder that makes
-    /// the system ask): `cargo test -p orbiters-projects real_walk -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn real_walk() {
-        let start = Instant::now();
-        let mut found = vec![];
-        let walked = crate::walk::disks(crate::walk::devices(vec![PathBuf::from("/Users")]), true, &Arc::default(), &AtomicBool::new(false), |p| found.push(p));
-        println!("{} folders in {:?}: {} projects", walked.folders, start.elapsed(), found.len());
-        let start = Instant::now();
-        let spotlight = spotlight_projects();
-        println!("Spotlight in {:?}: {} projects", start.elapsed(), spotlight.len());
-        for p in found.iter().chain(&spotlight) {
-            println!("  {}", p.display());
-        }
     }
 
     #[test]

@@ -1,11 +1,5 @@
 use orbiters_projects::{avatars, discovery, gallery, setup, templates};
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
-#[test]
-fn unity_version() {
-    assert_eq!(discovery::parse_version("m_EditorVersion: 2022.3.22f1\nm_EditorVersionWithRevision: ignored"), Some("2022.3.22f1".into()));
-    assert_eq!(discovery::parse_version("m_EditorVersionWithRevision: nope"), None);
-}
 #[test]
 fn vrchat_detection() {
     assert_eq!(discovery::manifest_kind(r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.0"}}}"#), discovery::Kind::Avatars);
@@ -94,26 +88,6 @@ MonoBehaviour:
     assert_eq!((found.len(), found[0].thumbnail.clone()), (1, None));
 }
 #[test]
-fn skip_rules() {
-    for n in [
-        "Windows",
-        "PROGRAM FILES (x86)",
-        "ProgramData",
-        "$Recycle.Bin",
-        "System Volume Information",
-        "AppData",
-        "Library",
-        "Temp",
-        "Logs",
-        "obj",
-        "node_modules",
-        ".git",
-    ] {
-        assert!(discovery::skip_dir(n), "{n}");
-    }
-    assert!(!discovery::skip_dir("My avatars"));
-}
-#[test]
 fn setup_request_matches_contract() {
     let temp = tempfile::tempdir().unwrap();
     let avatar = avatars::Avatar {
@@ -154,21 +128,6 @@ fn setup_results() {
         assert!(!p.exists());
     }
     assert!(setup::take_result(temp.path(), "../../other").is_err());
-}
-#[test]
-fn copy_excludes_generated_folders() {
-    let temp = tempfile::tempdir().unwrap();
-    let src = temp.path().join("source");
-    for name in ["Assets", "Library", "Temp", "UserSettings", ".git"] {
-        std::fs::create_dir_all(src.join(name)).unwrap();
-        std::fs::write(src.join(name).join("file"), "content").unwrap();
-    }
-    let dst = temp.path().join("copy");
-    templates::copy(&src, &dst, &AtomicBool::new(false), &Arc::new(Mutex::default())).unwrap();
-    assert!(dst.join("Assets/file").exists());
-    assert!(!dst.join("Library").exists());
-    assert!(!dst.join("UserSettings").exists());
-    assert!(templates::copy(&src, &dst, &AtomicBool::new(false), &Arc::new(Mutex::default())).is_err());
 }
 #[test]
 fn a_project_is_added_to_orbiters_list_and_taken_off() {

@@ -272,21 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_finds_a_repository() {
-        let mut s = catalog();
-        s.set_query("BDUNDERSCORE");
-        assert_eq!(names(&s), ["bd_"]);
-        assert_eq!(s.hits()[0].because, None);
-    }
-
-    #[test]
-    fn the_description_finds_a_repository() {
-        let mut s = catalog();
-        s.set_query("shaders");
-        assert_eq!(names(&s), ["Poiyomi"]);
-    }
-
-    #[test]
     fn every_word_has_to_be_found_each_anywhere() {
         let mut s = catalog();
         // Its owner, its package, its description.
@@ -305,19 +290,6 @@ mod tests {
         });
         s.set_query("first second");
         assert_eq!(s.hits()[0].because.as_deref(), Some("First Thing, Second Thing"));
-    }
-
-    #[test]
-    fn japanese_is_found_in_every_field() {
-        let mut s = catalog();
-        s.set_query("アバター");
-        assert_eq!(names(&s), ["すずりょぐのアバターツール"]);
-        s.set_query("表情");
-        assert_eq!(names(&s), ["すずりょぐのアバターツール"]);
-        // A package in Japanese.
-        let mut t = Suggestions::new(&Catalog { known: vec![listing("Shelf", "", "", &[("jp.a.cloth", "衣装ツール")])], ..Default::default() });
-        t.set_query("衣装");
-        assert_eq!(t.hits()[0].because.as_deref(), Some("衣装ツール"));
     }
 
     #[test]

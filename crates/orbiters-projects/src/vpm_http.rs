@@ -257,20 +257,6 @@ mod tests {
         });
     }
 
-    /// The same with the times the app has: an archive of 95 s.
-    #[test]
-    #[ignore = "takes 95 seconds"]
-    fn an_archive_may_take_longer_than_ninety_seconds() {
-        let temp = tempfile::tempdir().unwrap();
-        crate::runtime().unwrap().block_on(async {
-            let io = vrc_get_vpm::io::DefaultEnvironmentIo::new(temp.path().into());
-            let settings = vrc_get_vpm::environment::Settings::load(&io).await.unwrap();
-            let client = Client::new(reqwest::Client::new(), &settings).unwrap();
-            let (slow, _) = server(|s| parts(s, 95, 95, Duration::from_secs(1)));
-            assert_eq!(download(&client, &slow).await.unwrap(), 950);
-        });
-    }
-
     /// A change of many packages downloads a few at a time.
     #[test]
     fn a_few_archives_come_at_once() {

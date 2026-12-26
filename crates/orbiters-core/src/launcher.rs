@@ -212,6 +212,9 @@ pub struct Profile {
     /// ISO 639-3 codes from VRChat's `language_` tags (`eng`, `jpn`).
     pub languages: Vec<String>,
     pub badges: Vec<Badge>,
+    /// They are 18 or older, as VRChat checked and as they chose to show it.
+    #[serde(default)]
+    pub adult: bool,
     /// Large profile picture (override or avatar picture).
     pub picture: String,
     /// `YYYY-MM-DD`.
@@ -937,6 +940,7 @@ pub fn sample() -> LauncherState {
         links: vec!["https://example.com/nova".into()],
         languages: vec!["eng".into(), "fra".into()],
         badges: vec![Badge { id: "bdg_sample".into(), name: "Sample badge".into(), description: "A made-up badge".into(), picture: String::new() }],
+        adult: false,
         picture: String::new(),
         date_joined: "2021-04-01".into(),
         friends_since: Some(NOW - 400 * 86_400),

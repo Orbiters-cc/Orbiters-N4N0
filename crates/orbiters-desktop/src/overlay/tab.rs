@@ -335,6 +335,7 @@ impl Tab {
             Go::Automation => crate::controller::assistant::AUTOMATION.to_string(),
             // Only the window's Events and History offer them: the tab shows Home.
             Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => return,
+            Go::Conversation(user) => format!("social-user:{user}"),
         };
         ctl.show_page(&page);
         self.toasts.push(ctx, toast::Kind::Info, tr(OPENED_ON_DESKTOP));

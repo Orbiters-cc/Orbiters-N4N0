@@ -192,7 +192,8 @@ pub fn look(v: &Value) -> Look {
     let tags = tags(v);
     let banner = picture(v, "bannerUrl");
     Look {
-        banner_colour: if banner.is_empty() { colour(&text(v, "bannerColor")) } else { None },
+        // (VRChat keeps the colour of before for someone whose banner is their avatar's picture now.)
+        banner_colour: if banner.is_empty() && matches!(text(v, "bannerType").as_str(), "" | "color") { colour(&text(v, "bannerColor")) } else { None },
         banner,
         nameplate: String::new(),
         icon_frame: String::new(),
@@ -646,6 +647,7 @@ pub fn profile(base: Friend, profile: &Value, user: &Value, mutuals: Option<(u32
         links,
         languages,
         badges,
+        adult: both("ageVerificationStatus") == "18+",
         picture: if large.is_empty() { friend.look.icon.clone() } else { large },
         date_joined: both("date_joined").chars().take(10).collect(),
         friends_since: None,

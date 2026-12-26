@@ -1366,6 +1366,8 @@ fn read_one(picture: &Picture, asker: &pool::Asker) {
             Some(world_picture(asker.backend.as_ref(), scope, world_id, url))
         } else if let Picture::Avatar { scope, avatar_id, url } = picture {
             Some(avatar_picture(asker.backend.as_ref(), scope, avatar_id, url))
+        } else if let Picture::Wide { scope, url } = picture {
+            Some(wide_picture(asker.backend.as_ref(), scope, url))
         } else {
             // The environment of the moment, for each picture (one chosen since the loader started is the one asked; CORE2-13).
             let (api, keep) = public_api();
@@ -1619,6 +1621,7 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
         // (Read with a session, by the loader itself.)
         Picture::World { world_id, url, .. } => kept_world(world_id, url),
         Picture::Avatar { avatar_id, url, .. } => kept_avatar(avatar_id, url),
+        Picture::Wide { .. } => None,
         Picture::RemoteKept { world_id, url } => {
             let file = cache_dir().join("worlds").join(remote_file_name(world_id, url, false));
             let (w, h, rgba) = decode_image(&std::fs::read(&file).ok()?)?;
@@ -1630,6 +1633,22 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
 fn kept_world(world_id: &str, url: &str) -> Option<ColorImage> {
     let (w, h, rgba) = decode_image(&std::fs::read(cache_dir().join("worlds").join(remote_file_name(world_id, url, false))).ok()?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
+}
+
+/// [`Picture::Wide`], on a loader thread: kept for this account, or asked of VRChat through the service and kept.
+fn wide_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controller::vrchat_data::Scope, url: &str) -> Option<ColorImage> {
+    use profile_pictures::{Kept, Profiles, Size};
+    let account = scope.account();
+    let profiles = Profiles::of(account.as_ref());
+    if let Kept::Exact(image) = profiles.now(url, None, Size::Wide) {
+        return Some(image);
+    }
+    let bytes = profile_fetch(backend.filter(|_| scope.signed_in())?, scope)(url).ok()?;
+    let image = profile_pictures::smaller(&bytes, Size::Wide)?;
+    if account.is_some() {
+        profiles.keep_sent(url, Size::Wide, &image, &bytes);
+    }
+    Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
 }
 
 /// [`Picture::World`], on a loader thread: kept, or asked once of VRChat through the service (without a session, as any

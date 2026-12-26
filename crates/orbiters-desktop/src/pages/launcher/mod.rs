@@ -14,6 +14,7 @@ pub mod list;
 pub mod mine;
 mod modal;
 pub(crate) mod options;
+mod person_card;
 pub mod points;
 pub mod previous;
 mod row;
@@ -841,6 +842,26 @@ impl State {
         None
     }
 
+    /// A profile's large picture at `url` ([`crate::worlds::Picture::Wide`]), and until it is here the small one of the lists
+    /// when that is on hand (nothing is asked for it).
+    fn wide_picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
+        if url.is_empty() || self.stale() {
+            return None;
+        }
+        if let Some(found) = self.pictures.get(url) {
+            return Some(found.clone());
+        }
+        if !url.starts_with("https://") {
+            return self.picture(url);
+        }
+        let user = self.owner_of(url);
+        let (loader, scope, ctx) = (self.loader.as_mut()?, self.scope.clone()?, self.ctx.as_ref()?);
+        loader.get(ctx, &crate::worlds::Picture::Wide { scope: scope.clone(), url: url.to_string() }).or_else(|| match loader.look(&crate::worlds::Picture::Profile { scope, url: url.to_string(), user }) {
+            crate::worlds::Look::Ready(t) => Some(t),
+            _ => None,
+        })
+    }
+
     /// A picture on this computer (one chosen to send with a message, the copy of one sent), at most `width` wide, once read
     /// on the loader's threads; screenshots hand theirs in by its path ([`State::provide_picture`]).
     pub(in crate::pages) fn local_picture(&mut self, path: &std::path::Path, width: u32) -> Option<egui::TextureHandle> {
@@ -1043,6 +1064,11 @@ pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::Text
     let r = (rect.width() * 0.15).clamp(4.0, 9.0);
     let c = rect.right_bottom() - vec2(r * 0.95, r * 0.95);
     p.circle_filled(c, r + 2.5, ring);
+    presence_dot(p, c, r, friend);
+}
+
+/// Someone's status as a dot: full in the game, a ring on the website or offline.
+pub(in crate::pages) fn presence_dot(p: &egui::Painter, c: Pos2, r: f32, friend: &Friend) {
     let color = status_color(friend.status);
     match friend.presence {
         Presence::Website => {

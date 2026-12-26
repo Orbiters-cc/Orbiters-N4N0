@@ -120,6 +120,7 @@ pub fn name(picture: &Picture) -> Option<String> {
         Picture::Profile { scope, url, .. } => face_name(scope, url),
         Picture::World { world_id, url, .. } | Picture::Remote { world_id, url, large: false } | Picture::RemoteKept { world_id, url } => format!("r {}", super::remote_file_name(world_id, url, false)),
         Picture::Avatar { avatar_id, url, .. } => format!("a {}", super::remote_file_name(avatar_id, url, false)),
+        Picture::Wide { scope, url } => wide_name(&scope.account()?, url),
         // Orbiters' pictures kept at the size shown, by what they are and whose (batch 1230).
         p => format!("o {}", super::kept_shown::of(p)?.0),
     })
@@ -127,6 +128,10 @@ pub fn name(picture: &Picture) -> Option<String> {
 
 fn face_name(scope: &crate::controller::vrchat_data::Scope, url: &str) -> String {
     format!("f {:?} {}", scope.account(), super::profile_pictures::picture_key(url))
+}
+
+fn wide_name(account: &super::profile_pictures::Account, url: &str) -> String {
+    format!("w {account:?} {}", super::profile_pictures::picture_key(url))
 }
 
 /// The texture of that name, when it is here.
@@ -191,6 +196,10 @@ pub fn kept(picture: &Picture, now: f64) -> Option<(ColorImage, bool)> {
         Picture::World { world_id, url, .. } | Picture::RemoteKept { world_id, url } => read(now, true, || super::kept_world(world_id, url))?.map(|i| (i, true)),
         Picture::Remote { world_id, url, large: false } => read(now, true, || super::public_api().1.then(|| super::kept_world(world_id, url)).flatten())?.map(|i| (i, true)),
         Picture::Avatar { avatar_id, url, .. } => read(now, true, || super::kept_avatar(avatar_id, url))?.map(|i| (i, true)),
+        Picture::Wide { scope, url } => match read(now, false, || Profiles::of(scope.account().as_ref()).now(url, None, Size::Wide))? {
+            Kept::Exact(image) => Some((image, true)),
+            _ => None,
+        },
         // Exact, or shown until it is read again in this run (an event's cover, a shared capture).
         p if super::kept_shown::of(p).is_some() && super::public_api().1 => read(now, true, || super::kept_shown::read(p))?,
         _ => None,
@@ -209,7 +218,7 @@ pub enum Wide {
 pub fn wide(ctx: &egui::Context, scope: &crate::controller::vrchat_data::Scope, url: &str) -> Wide {
     let Some(account) = scope.account() else { return Wide::No };
     let of = PaintTextures::of(ctx);
-    let name = format!("w {account:?} {}", super::profile_pictures::picture_key(url));
+    let name = wide_name(&account, url);
     if let Some(t) = texture(&of, &name) {
         return Wide::Ready(t);
     }

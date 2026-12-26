@@ -221,7 +221,7 @@ fn the_profile_gathers_its_three_answers() {
     let public = json!({"id": A, "displayName": "Nova Sample", "bio": "hello", "bioLinks": ["https://example.com", "javascript:x"], "pronouns": "they/them",
         "languages": ["eng"], "badges": [{"badgeId": "bdg_1", "badgeName": "Early", "badgeDescription": "d", "badgeImageUrl": "https://assets.vrchat.com/b.png", "hidden": false},
         {"badgeId": "bdg_2", "badgeName": "Hidden", "hidden": true}], "bannerUrl": "https://api.vrchat.cloud/banner", "tags": ["system_trust_veteran"]});
-    let user = json!({"id": A, "note": "met at a meetup", "date_joined": "2021-04-01", "last_login": "2026-11-18T10:00:00Z", "profilePicOverride": "https://api.vrchat.cloud/big"});
+    let user = json!({"id": A, "note": "met at a meetup", "date_joined": "2021-04-01", "last_login": "2026-11-18T10:00:00Z", "ageVerificationStatus": "18+", "profilePicOverride": "https://api.vrchat.cloud/big"});
     let p = profile(base, &public, &user, Some((12, 3)));
     assert_eq!((p.bio.as_str(), p.pronouns.as_str(), p.date_joined.as_str(), p.friend.note.as_str()), ("hello", "they/them", "2021-04-01", "met at a meetup"));
     assert_eq!(p.links, ["https://example.com"]);
@@ -230,6 +230,11 @@ fn the_profile_gathers_its_three_answers() {
     assert_eq!(p.friend.look.banner, "https://api.vrchat.cloud/banner");
     assert_eq!(p.picture, "https://api.vrchat.cloud/big");
     assert_eq!(p.languages, ["eng"]);
+    assert!(p.adult);
+    let verified = profile(friend(&online_friend(), true).unwrap(), &Value::Null, &json!({"id": A, "ageVerificationStatus": "verified"}), None);
+    assert!(!verified.adult, "verified, and not shown as 18+: not said");
+    let avatar_banner = json!({"id": A, "bannerUrl": "", "bannerColor": "#2040A0", "bannerType": "avatarBanner"});
+    assert_eq!(look(&avatar_banner).banner_colour, None, "the colour of before is not their banner");
     let empty = profile(friend(&online_friend(), true).unwrap(), &Value::Null, &Value::Null, None);
     assert!(empty.languages.is_empty() && empty.bio.is_empty(), "nothing made up when the answers are missing");
 }

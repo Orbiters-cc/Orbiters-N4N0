@@ -841,6 +841,8 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
 }
 
 /// A picture asked for while the person's own choice is Stream mode, and none comes: Photo mode is only for that picture, and their stream is as it was.
+/// (Windows: on a Mac no scan takes a picture, `pictures_are_read_only_for_an_avatar_without_n4n0`, so the stream is never left for one.)
+#[cfg(windows)]
 #[test]
 fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     use picture_scan::tests::Place;

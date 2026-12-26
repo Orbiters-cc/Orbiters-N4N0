@@ -5,7 +5,8 @@
 //! interface must check it first.
 //!
 //! This reads the workspace's sources: an address that means "every interface" (`0.0.0.0`, `[::]`, `UNSPECIFIED`, or a
-//! constant holding one) must appear only in a function that asks `no_network_listening()` before it, or on a line that
+//! constant holding one) must appear only in a function that asks `no_network_listening()` before it, on an earlier line
+//! or earlier on the same one (`if others && !no_network_listening() { UNSPECIFIED }`), or on a line that
 //! says why it is no socket (`// network: not a socket (...)`).
 
 use std::path::{Path, PathBuf};
@@ -30,6 +31,26 @@ fn starts_a_function(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
     let at = words.iter().position(|w| *w == "fn");
     at.is_some_and(|i| words[..i].iter().all(|w| w.starts_with("pub") || matches!(*w, "async" | "unsafe" | "const" | "extern" | "\"C\"")))
+}
+
+/// Where in `code` the first address that means every interface is, or the first constant that holds one.
+fn first(code: &str, every: &[&str], names: &[String]) -> Option<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let named = names.iter().filter_map(|n| {
+        code.match_indices(n.as_str()).map(|(at, _)| at).find(|at| !code[..*at].ends_with(word) && !code[at + n.len()..].starts_with(word))
+    });
+    every.iter().filter_map(|a| code.find(a)).chain(named).min()
+}
+
+#[test]
+fn a_check_counts_only_before_the_address() {
+    let every = ["UNSPECIFIED"];
+    let names = ["ANY".to_string()];
+    assert_eq!(first("bind(ANY_ADDR, MANY)", &every, &names), None);
+    for (code, checked) in [("if !no_network_listening() { UNSPECIFIED }", true), ("bind(UNSPECIFIED); no_network_listening()", false), ("bind(ANY); no_network_listening()", false)] {
+        let at = first(code, &every, &names).unwrap();
+        assert_eq!(code[..at].contains("no_network_listening()"), checked, "{code}");
+    }
 }
 
 #[test]
@@ -60,8 +81,8 @@ fn nothing_listens_beyond_loopback_unless_the_run_allows_it() {
         for (i, line) in lines.iter().enumerate() {
             let code = line.split("//").next().unwrap_or_default();
             let is_const = names.iter().any(|n| code.contains(&format!("const {n}:")));
-            let hit = every.iter().any(|a| code.contains(a)) || names.iter().any(|n| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == n));
-            if !hit || is_const || line.contains("network: not a socket") {
+            let Some(hit) = first(code, &every, &names) else { continue };
+            if is_const || line.contains("network: not a socket") || code[..hit].contains("no_network_listening()") {
                 continue;
             }
             let start = (0..=i).rev().find(|&j| starts_a_function(lines[j])).unwrap_or(0);

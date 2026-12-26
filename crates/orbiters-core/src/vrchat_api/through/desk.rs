@@ -689,16 +689,13 @@ mod tests {
             fn refuses(&self) -> Option<Why> {
                 self.1.load(Ordering::SeqCst).then_some(Why::Off)
             }
-            fn acts(&self) -> bool {
-                false
-            }
             fn signed_out(&self, _: &str) -> bool {
                 false
             }
             fn fetch(&self, _: &Photo) -> Option<Vec<u8>> {
                 None
             }
-            fn held_picture(&self, _: &str) -> Option<Vec<u8>> {
+            fn held_picture(&self, _: &str, _: &str) -> Option<Vec<u8>> {
                 None
             }
             fn home(&self, _: &str) -> Option<Vec<u8>> {

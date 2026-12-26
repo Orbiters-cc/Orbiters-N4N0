@@ -79,6 +79,10 @@ async fn what_is_sent_while_the_spare_paths_close_arrives() {
             let (from, to) = if i % 2 == 0 { (a.clone(), b.id()) } else { (b.clone(), a.id()) };
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(u64::from(i) * 8)).await;
+                // One side dials: of two connections made at once one is given up, and what a kind like this one asked on it is an error.
+                while i % 2 == 1 && from.link.connections(to) == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 let start = std::time::Instant::now();
                 let reply = from.link.call(to, wire::RECONSTRUCT, &[i]).await;
                 assert_eq!(reply.unwrap(), Reply::Ok(Bytes::from(vec![i; 20_000])));
@@ -100,6 +104,22 @@ async fn what_is_sent_while_the_spare_paths_close_arrives() {
     println!("the longest call of each pair: {longest:?}");
     assert!(longest.iter().all(|l| *l < Duration::from_secs(15)), "{longest:?}");
     assert_eq!(CARRIED_OUT.load(Ordering::SeqCst), 12 * 60);
+}
+
+/// An older app answers a request it does not know at its head and reads no more, while this device still sends the rest: the answer is
+/// what counts. (With a long body always so, with a short one now and then: the older device was "offline" then, not "older".)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_given_before_the_whole_request_was_read_is_heard() {
+    let board = MemoryBoard::new();
+    let a = device(1, &board, &[2], echo(), Setup::default()).await;
+    let b = device(2, &board, &[1], echo(), Setup::default()).await;
+    published(&board, b.id()).await;
+    let newer = Kind { id: 0x7777, name: "from a newer app", max_request: 32 << 20, max_reply: 100, owner: "future", idempotent: false, direct_only: false };
+    for bytes in [32 << 20, 1] {
+        assert_eq!(a.link.call(b.id(), newer, &vec![7; bytes]).await.unwrap(), Reply::Ignored);
+    }
+    a.link.shutdown().await;
+    b.link.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

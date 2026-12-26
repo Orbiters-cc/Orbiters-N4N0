@@ -764,9 +764,13 @@ mod tests {
         assert_eq!((ledger.begin("pc", &first, boop(), 1), ledger.ask("pc", &first, 1)), (Turn::Before(Outcome::Unknown), Outcome::Unknown));
         assert_eq!(ledger.ask("mac", &theirs, 1), Outcome::Running, "the other computer's own");
         // Asked about without end: written down so many times at most, and its next action still goes.
-        let asked = (0..500).filter(|_| ledger.ask("pc", &deed_id(ledger.next("pc").unwrap()).unwrap(), 2) == Outcome::Never).count();
+        let asked = (0..500).filter(|_| {
+            let id = deed_id(ledger.next("pc").unwrap()).unwrap();
+            ledger.ask("pc", &id, 2) == Outcome::Never
+        }).count();
         assert!(asked <= ASKED_A_MINUTE as usize, "{asked}");
-        assert_eq!(ledger.begin("pc", &deed_id(ledger.next("pc").unwrap()).unwrap(), boop(), 3), Turn::Go);
+        let id = deed_id(ledger.next("pc").unwrap()).unwrap();
+        assert_eq!(ledger.begin("pc", &id, boop(), 3), Turn::Go);
         assert_eq!(ledger.begin("pc", &deed_id((u64::MAX, &ledger.mark)).unwrap(), boop(), 3), Turn::Refused, "a number nobody gave");
     }
 

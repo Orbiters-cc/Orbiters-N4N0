@@ -188,6 +188,13 @@ impl Share {
         self.look_through();
     }
 
+    /// `from` says what it lets this one use has changed: what it said before is forgotten.
+    pub(super) fn looks_again_at(&self, from: &orbiters_link::DeviceId) {
+        if let Some(device) = self.known(from) {
+            self.looks.locked().over.remove(&device);
+        }
+    }
+
     /// Whether `device` uses this computer's VRChat now: it asked for something, or renewed its events, within their life.
     pub(in crate::controller) fn uses_this(&self, device: &DeviceId) -> bool {
         self.serves(device) && self.used_by.locked().get(device).is_some_and(|at| at.elapsed() < FOLLOW_LIFE)

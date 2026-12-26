@@ -60,6 +60,19 @@ struct Held {
     me: String,
     at: Instant,
     body: Arc<Vec<u8>>,
+    /// The session it was looked through for ([`mark`]): once for each, not for every part.
+    clear_of: [u8; 32],
+}
+
+/// Which session `values` are, without them.
+fn mark(values: &[String]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for value in values {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    }
+    hash.finalize().into()
 }
 
 /// A reply before it leaves ([`Desk::leaves`]).
@@ -101,7 +114,8 @@ impl Desk {
     pub fn answer(self: &Arc<Self>, device: &str, message: &[u8], client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Vec<u8> {
         let before = client.locked_as("through_check").session_values();
         let (me, out) = self.reply(device, message, client, room);
-        // Removed or switched off while it was made: it is not given.
+        let now = client.locked_as("through_check").session_values();
+        // Removed or switched off while it was made, or while the client was waited for: it is not given. Asked last.
         let out = match room.refuses() {
             // Its use ends with these words over there ([`Why::ends`]): not for a moment's gap here.
             None if matches!(&out, Out::Say(Said::Not { why: Why::SignedOut })) && !room.signed_out(&me) => not(Why::Unavailable),
@@ -111,16 +125,24 @@ impl Desk {
                 not(why)
             }
         };
-        let now = client.locked_as("through_check").session_values();
-        self.leaves(device, &me, out, &[&before[..], &now[..]])
+        self.leaves(device, &me, out, &[&now[..], &before[..]])
     }
 
-    /// The one way out to another computer: nothing passes that carries a session (`sessions`: this computer's own, as it was
-    /// when the question came and as it is now), whatever was asked and wherever the answer is from.
-    fn leaves(&self, device: &str, me: &str, out: Out, sessions: &[&[String]]) -> Vec<u8> {
-        let carries = |bytes: &[u8]| sessions.iter().any(|values| carries_a_session(bytes, values));
+    /// The one way out to another computer: nothing passes that carries a session (`sessions`: this computer's own, as it is
+    /// now and as it was when the question came), whatever was asked and wherever the answer is from.
+    fn leaves(&self, device: &str, me: &str, out: Out, sessions: &[&[String]; 2]) -> Vec<u8> {
+        let [now, before] = sessions.map(mark);
+        let but = |bytes: &[u8], clear_of: Option<[u8; 32]>| (clear_of != Some(now) && carries_a_session(bytes, sessions[0])) || (before != now && clear_of != Some(before) && carries_a_session(bytes, sessions[1]));
+        let carries = |bytes: &[u8]| but(bytes, None);
         let refused = match &out {
-            Out::Answer(_, body) | Out::Rest { body, .. } => carries(body),
+            Out::Answer(_, body) => carries(body),
+            Out::Rest { token, body, .. } => {
+                let refused = but(body, self.held.locked().get(token).map(|h| h.clear_of));
+                if let Some(held) = self.held.locked().get_mut(token) {
+                    held.clear_of = now;
+                }
+                refused
+            }
             Out::Say(Said::Became { outcome: Outcome::Done { body, .. } }) => carries(body.as_bytes()),
             Out::Say(Said::Not { why: Why::Refused(_, words) }) => carries(words.as_bytes()),
             Out::Say(_) => false,
@@ -134,7 +156,7 @@ impl Desk {
         }
         match out {
             Out::Say(said) => frame(&said, &[]),
-            Out::Answer(status, body) => self.said(device, me, status, body),
+            Out::Answer(status, body) => self.said(device, me, status, body, now),
             Out::Rest { token, from, body } => {
                 let to = body.len().min(from.saturating_add(PART));
                 frame(&Said::Answer { status: 200, size: body.len() as u64, token }, &body[from..to])
@@ -191,7 +213,7 @@ impl Desk {
     }
 
     /// An answer as a reply, its rest held for its parts. Only of [`Desk::leaves`].
-    fn said(&self, device: &str, me: &str, status: u16, body: Arc<Vec<u8>>) -> Vec<u8> {
+    fn said(&self, device: &str, me: &str, status: u16, body: Arc<Vec<u8>>, clear_of: [u8; 32]) -> Vec<u8> {
         let size = body.len() as u64;
         if body.len() <= PART {
             return frame(&Said::Answer { status, size, token: String::new() }, &body);
@@ -204,7 +226,7 @@ impl Desk {
             let Some(oldest) = held.iter().min_by_key(|(_, h)| h.at).map(|(k, _)| k.clone()) else { break };
             held.remove(&oldest);
         }
-        held.insert(token, Held { device: device.into(), me: me.into(), at: Instant::now(), body });
+        held.insert(token, Held { device: device.into(), me: me.into(), at: Instant::now(), body, clear_of });
         reply
     }
 
@@ -643,6 +665,46 @@ mod tests {
         assert!(!seen.locked().iter().any(|s| s.contains("auth") && !s.contains("file_to-auth")), "not even asked: {:?}", seen.locked());
         let (said, bytes) = told(&desk, "mac", ME, &client, get(&format!("/users/{YOU}")));
         assert!(matches!(said, Said::Not { .. }) && bytes.is_empty(), "an answer that holds it, wherever it came from: {said:?}");
+    }
+
+    /// Removed while the desk waits for the client, its answer made already: it is not given.
+    #[test]
+    fn a_computer_removed_at_the_last_moment_is_given_nothing() {
+        struct Leaving(Arc<ClientLock>, Arc<AtomicBool>);
+        impl Room for Leaving {
+            fn refuses(&self) -> Option<Why> {
+                self.1.load(Ordering::SeqCst).then_some(Why::Off)
+            }
+            fn acts(&self) -> bool {
+                false
+            }
+            fn signed_out(&self, _: &str) -> bool {
+                false
+            }
+            fn fetch(&self, _: &Photo) -> Option<Vec<u8>> {
+                None
+            }
+            fn held_picture(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn home(&self, _: &str) -> Option<Vec<u8>> {
+                let (client, off, (tx, rx)) = (self.0.clone(), self.1.clone(), std::sync::mpsc::channel());
+                std::thread::spawn(move || {
+                    let _busy = client.locked();
+                    tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    off.store(true, Ordering::SeqCst);
+                });
+                rx.recv().unwrap();
+                Some(b"[]".to_vec())
+            }
+            fn did(&self, _: &'static Rule, _: &Outcome) {}
+        }
+        let (client, _) = signed_in(|_| panic!("nothing is asked of VRChat"));
+        let room: Arc<dyn Room> = Arc::new(Leaving(client.clone(), Arc::default()));
+        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Home }).unwrap();
+        let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
+        assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Off });
     }
 
     #[test]

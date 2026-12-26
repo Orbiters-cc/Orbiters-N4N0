@@ -972,6 +972,7 @@ impl Share {
                 let share = nudge.clone();
                 async move {
                     if share.on().is_some() && share.known(&from).is_some() {
+                        share.looks_again_at(&from);
                         share.nudged();
                     }
                 }
@@ -1618,10 +1619,13 @@ impl Share {
                 }
                 if through {
                     share.keep_fresh(FOLLOW_LIFE);
-                    // It has no session, and none of this one's goes with an event either.
-                    if let Some((client, _)) = share.ctl().and_then(|c| c.vrchat_granted()) {
-                        events.m.retain(|m| !orbiters_core::vrchat_api::through::holds_the_session(&client, m));
-                    }
+                    // By the rules of an answer: nothing private of the account and nothing of the session goes with an event
+                    // either. Without a client to know the session by, none goes: the same batch again shortly.
+                    let Some((client, _)) = share.ctl().and_then(|c| c.vrchat_granted()) else {
+                        missed = true;
+                        continue;
+                    };
+                    events.m = orbiters_core::vrchat_api::through::events_for_another(&client, &queue.user, std::mem::take(&mut events.m));
                 }
                 let Ok(body) = serde_json::to_vec(&events) else { continue };
                 let ack = match share.call(&device, wire::HOST_EVENTS, &body, Duration::from_secs(5)) {
@@ -2274,10 +2278,14 @@ impl Share {
             ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep this answer, so nothing was given: the device asks again."));
             return;
         }
-        if consent == Consent::No {
-            return;
+        if consent != Consent::No {
+            self.nudge(&question.device);
         }
-        if let Ok(id) = question.device.parse::<DeviceId>() {
+    }
+
+    /// Tells `device` to look again what it may use here.
+    fn nudge(self: &Arc<Self>, device: &str) {
+        if let Ok(id) = device.parse::<DeviceId>() {
             let share = self.clone();
             orbiters_core::threads::start("vrchat-nudge", move || {
                 if let (Some(to), Some(link)) = (link_id(&id), share.link.locked().upgrade()) {
@@ -2287,7 +2295,24 @@ impl Share {
         }
     }
 
-    /// "Always" taken back for a device (every account): in the machine's lock (after any hand-off in progress), authoritative
+    /// A device refused before may use this one's VRChat again: written, and it is told to look.
+    pub(super) fn allow(self: &Arc<Self>, scope: &Scope, device: &str) {
+        let Some(ctl) = self.ctl() else { return };
+        let kept = {
+            let mut machine = self.machine.locked();
+            if !still_current(&ctl, scope) {
+                return;
+            }
+            machine.allow(device)
+        };
+        if kept {
+            self.nudge(device);
+        } else {
+            ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep that change: no device gets your VRChat sign-in until it can."));
+        }
+    }
+
+    /// A device stopped, whatever it was let before (every account): in the machine's lock (after any hand-off in progress), authoritative
     /// at once, marked, written; retried in the background until it reads back.
     pub(super) fn revoke(self: &Arc<Self>, scope: &Scope, device: &str) {
         let kept = {
@@ -2327,6 +2352,11 @@ impl Share {
         if spawned.is_err() {
             self.keeping.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// For the view: the devices refused, until the person lets them again.
+    pub(super) fn refused(&self) -> BTreeSet<String> {
+        self.machine.locked().refused()
     }
 
     /// For the view: the questions up, the devices allowed always, and why nothing is held (plain words).

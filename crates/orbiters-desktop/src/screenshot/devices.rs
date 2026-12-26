@@ -23,7 +23,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, hand_over: None, vrchat_always: false, vrchat_through: false, code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: false, conflict: false }
+    Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, hand_over: None, vrchat_always: false, vrchat_through: false, vrchat_refused: false, code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: false, conflict: false }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -61,7 +61,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
     // The direct link (experimental) on: one quiet line a device, this one only calling out.
-    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), hand_over: None, vrchat_always: false, vrchat_through: false, code: "4HZ8-PV31-C3TB-0QF6".into(), look_alike: false, conflict: false };
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), hand_over: None, vrchat_always: false, vrchat_through: false, vrchat_refused: false, code: "4HZ8-PV31-C3TB-0QF6".into(), look_alike: false, conflict: false };
     let devices = vec![
         linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
         Shown { history: Some(orbiters_records::HistoryState::Space), ..linked("studio", "Studio PC", "windows", LinkLine::Internet) },
@@ -79,8 +79,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let ask = crate::devices::VrchatAsk { question: "q1".into(), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: true, account: "Sample Me".into(), conflict: false, borrowed: false };
     let devices = vec![
         Shown { look_alike: true, ..laptop() },
-        Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: false, vrchat_through: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
-        Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: true, vrchat_through: true, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
+        Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: false, vrchat_through: false, vrchat_refused: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
+        Shown { history: Some(orbiters_records::HistoryState::Synced(1_797_930_000_000)), id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), hand_over: None, vrchat_always: true, vrchat_through: true, vrchat_refused: false, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
     ];
     scenarios.push(scene("devices-vrchat-ask", true, Status { devices: devices.clone(), vrchat_asks: vec![ask.clone()], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     // Round 3: two devices showing one code (a conflict: no approval offered), and a store that cannot be read (Reset).
@@ -88,6 +88,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("devices-vrchat-conflict", true, Status { devices: conflicting, vrchat_asks: vec![crate::devices::VrchatAsk { conflict: true, ..ask }], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     let trouble = Some(orbiters_i18n::tr("N4N0 can't read or keep what your devices may use of your VRChat sign-in, so nothing is given or taken. It tries again by itself; Reset starts it again.").to_string());
     scenarios.push(scene("devices-vrchat-trouble", true, Status { devices, vrchat_trouble: trouble, vrchat_blocked: true, this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
+    // Batch 1239: a device that only uses VRChat through this one (Stop sharing VRChat), and one stopped (Share VRChat again).
+    let devices = vec![Shown { vrchat_through: true, ..linked("studio", "Studio PC", "windows", LinkLine::Lan) }, Shown { vrchat_refused: true, ..linked("cabin", "Cabin PC", "windows", LinkLine::Lan) }];
+    scenarios.push(scene("devices-through", true, Status { devices, ..status(State::Member) }));
     // Batch 1239: a sign-in handed over and not taken, said on both: refused here (Try again), a second step asked here, a
     // passing fault here, and refused on the other device.
     use crate::devices::{HandOver, NotTaken};

@@ -2072,7 +2072,7 @@ fn marked_picture(n: u8) -> String {
 fn marked(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
     let account = vrchat(who);
     Arc::new(move |s: &Sent| {
-        let friend = json!({ "id": MARKED_FRIEND, "displayName": "Nova 5ea1ed00", "location": "offline", "status": "active", "currentAvatarThumbnailImageUrl": marked_picture(1) });
+        let friend = json!({ "id": MARKED_FRIEND, "displayName": "Nova 5ea1ed00", "location": format!("{MARKED_WORLD}:123~region(us)"), "platform": "standalonewindows", "status": "active", "currentAvatarThumbnailImageUrl": marked_picture(1) });
         let avatar = json!({ "id": MARKED_AVATAR, "name": "Avatar 5ea1ed00", "authorId": MARKED_FRIEND, "authorName": "Nova 5ea1ed00", "releaseStatus": "public", "imageUrl": marked_picture(2), "thumbnailImageUrl": marked_picture(2) });
         let world = json!({ "id": MARKED_WORLD, "name": "World 5ea1ed00", "authorId": MARKED_FRIEND, "releaseStatus": "public", "imageUrl": marked_picture(3), "thumbnailImageUrl": marked_picture(3) });
         let group = json!({ "id": MARKED_GROUP, "groupId": MARKED_GROUP, "name": "Group 5ea1ed00", "ownerId": VRCHAT, "myMember": { "permissions": ["*"] }, "roles": [] });
@@ -2083,7 +2083,7 @@ fn marked(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed 
                 image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 80, 160, 255]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
                 Routed::Bytes(200, bytes.into_inner())
             }
-            "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([friend]) } else { json!([]) }),
+            "/auth/user/friends" => Routed::Answer(200, if path.contains("offline=true") { json!([]) } else { json!([friend]) }),
             p if p.ends_with(MARKED_FRIEND) => Routed::Answer(200, friend),
             "/avatars" | "/avatars/favorites" => Routed::Answer(200, json!([avatar])),
             p if p.ends_with(MARKED_AVATAR) => Routed::Answer(200, avatar),
@@ -2097,9 +2097,7 @@ fn marked(who: Arc<Mutex<Option<&'static str>>>) -> Arc<dyn Fn(&Sent) -> Routed 
     })
 }
 
-/// The files under `dir` named by or holding anything of [`marked`], but for the one that is the person's own history on this
-/// computer (`orbiters_core::history_store`: when friends were seen in game, kept past a sign-out by its own rule; the Social page
-/// says that Orbiters notes it). It is written some seconds later, by a thread of its own.
+/// The files under `dir` named by or holding anything of [`marked`].
 fn files_marked(dir: &std::path::Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut folders = vec![dir.to_path_buf()];
@@ -2113,7 +2111,6 @@ fn files_marked(dir: &std::path::Path) -> Vec<String> {
             }
         }
     }
-    found.retain(|f| !f.replace('\\', "/").starts_with("config/social/history-"));
     found.sort();
     found
 }
@@ -2124,7 +2121,7 @@ fn read_everything(d: &Dev) {
     use crate::controller::vrchat_data::{Request, Response, Scope};
     use crate::worlds::{profile_pictures::Profiles, Picture};
     d.ctl.launcher_tick();
-    assert!(d.ctl.view().launcher.friend(MARKED_FRIEND).is_some());
+    assert!(matches!(d.ctl.view().launcher.friend(MARKED_FRIEND).unwrap().whereabouts, orbiters_core::launcher::Whereabouts::World(_)), "in a world: where it is seen");
     let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(d.ctl.clone()));
     let scope = || Scope::of(&d.ctl.view());
     let asked = |r: Request| ctl.vrchat_data(scope(), r).unwrap();
@@ -2140,6 +2137,8 @@ fn read_everything(d: &Dev) {
     let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Open { group: MARKED_GROUP.into() });
     let _ = d.ctl.groups(LOCAL_LINK, scope(), Groups::Explore);
     d.ctl.kept_save(true);
+    d.ctl.social_observe(&d.ctl.view());
+    d.ctl.social_written_for_tests(VRCHAT);
     let of = scope();
     assert!(crate::worlds::read_for_tests(&ctl, &Picture::World { scope: of.clone(), world_id: MARKED_WORLD.into(), url: marked_picture(3) }).is_some());
     assert!(crate::worlds::read_for_tests(&ctl, &Picture::Avatar { scope: of.clone(), avatar_id: MARKED_AVATAR.into(), url: marked_picture(2) }).is_some());
@@ -2158,6 +2157,8 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     let (mut a, mut b) = linked(&srv);
     b.ctl.devices.locked().through = true;
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    // a notes where it saw the account's friends, in the same folder here.
+    a.ctl.social.locked().quiet = true;
     a.ctl.test_vrchat_for_member(Some(VRCHAT), marked(who.clone()));
     a.ctl.launcher_tick();
     signed_out(&b, VRCHAT, &who);
@@ -2172,12 +2173,14 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     assert_eq!(files_marked(&root), Vec::<String>::new(), "left here by VRChat through another computer");
     // Signed in here, the same is kept, as ever.
     a.ctl.kept_at_for_tests(store::root());
+    a.ctl.social.locked().quiet = false;
     read_everything(&a);
     let kept = files_marked(&root);
     println!("kept when signed in here: {kept:#?}");
-    for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3"] {
+    for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3", "/social/history-"] {
         assert!(kept.iter().any(|f| f.replace('\\', "/").contains(place)), "{place} in {kept:?}");
     }
+    assert!(kept.iter().any(|f| f.contains("social") && f.ends_with(".json")), "where friends were, in {kept:?}");
     store::forget(&store::root(), Some(VRCHAT));
     for f in files_marked(&root) {
         let _ = std::fs::remove_file(root.join(f));
@@ -2242,7 +2245,7 @@ fn a_sign_in_that_ends_or_a_device_removed_ends_what_went_through_it() {
     assert!(nova_of(&b).is_none(), "nor on its pages");
 }
 
-/// "Stop sharing" on a, or a signed out there, and b hears of it by a's answer alone: over at once on b, with what it showed.
+/// "Stop sharing" on a, for a device never let anything before, or a signed out there, and b hears of it by a's answer alone: over at once on b, with what it showed.
 #[test]
 fn an_answer_that_says_it_is_over_ends_it_at_once() {
     for stopped in [true, false] {
@@ -2268,7 +2271,6 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};
             assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });
-            share.machine.locked().member_grant(&b_id.to_string(), VRCHAT);
             a.press(Action::VrchatStop(b_id.to_string()));
         } else {
             a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
@@ -2288,6 +2290,15 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
         }
         if stopped {
             never(&mut a, &mut b, Duration::from_secs(3), "through a again", |_, b| through(b).is_some());
+            // After a start of a's app, and after b was removed and linked again, as ever.
+            let id = b_id.to_string();
+            let mut started = crate::controller::vrchat_devices::Machine::start(share.machine.locked().scope.clone());
+            started.departed(&[id.clone()]);
+            assert!(!started.lets(&id) && started.member_grant(&id, VRCHAT) == crate::controller::vrchat_devices::Decision::Refuse);
+            assert!(a.status().devices.iter().any(|d| d.id == id && d.vrchat_refused && !d.vrchat_through));
+            // The way back is a press there.
+            a.press(Action::VrchatAllow(id));
+            until(&mut a, &mut b, "b uses VRChat through a again", |_, b| through(b) == Some(true));
         }
         assert!(a_sent.lock().unwrap().iter().all(|s| s.method == "GET" || s.url.ends_with("/logout")));
     }

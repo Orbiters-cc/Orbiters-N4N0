@@ -1,7 +1,9 @@
 {
   "Answer it on the computer that is signed in to VRChat.": "Odpowiedz na komputerze zalogowanym do VRChat.",
   "Change your profile on the computer that is signed in to VRChat.": "Zmień swój profil na komputerze zalogowanym do VRChat.",
+  "Share VRChat again": "Udostępnij VRChat ponownie",
   "Signed in on another of your computers": "Zalogowano na innym z twoich komputerów",
+  "Stop sharing VRChat": "Przestań udostępniać VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "Tamten komputer nie mógł jeszcze użyć twojego logowania VRChat. Spróbuje ponownie.",
   "This can only be done on the computer that is signed in to VRChat.": "Można to zrobić tylko na komputerze zalogowanym do VRChat.",
   "This computer can show your VRChat through that one. To send or change something, you use that one.": "Ten komputer może pokazywać twój VRChat przez tamten. Aby coś wysłać lub zmienić, używasz tamtego.",
@@ -17,6 +19,7 @@
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat nie przyjął tutaj logowania z tamtego komputera. Zaloguj się do VRChat na tym komputerze.",
   "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat nie przyjął twojego logowania na tamtym komputerze. Zaloguj się tam do VRChat.",
   "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "Aktualizacje na żywo z VRChat zostały przerwane. N4N0 łączy się ponownie, a do tego czasu co minutę odczytuje całą listę.",
+  "Your VRChat is not shared with it": "Twój VRChat nie jest mu udostępniany",
   "{device} can't be reached right now.": "{device} jest teraz nieosiągalny.",
   "{username}, through {device}": "{username}, przez {device}"
 }

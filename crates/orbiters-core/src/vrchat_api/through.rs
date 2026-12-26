@@ -215,31 +215,68 @@ impl Asked {
     }
 }
 
-/// What the account read holds that no other computer needs: taken out before it leaves the signed-in one.
-///
-/// Told by what it holds, not by its path: VRChat answers a change of the status or of the avatar with the account too. `me` is
-/// that account.
+/// What another computer is given of the account itself: what this app shows or reads of it. Whatever else VRChat says of the
+/// account (its e-mail, its other accounts, its log-in name, keys, dates) stays at the signed-in one. A page that needs another
+/// field of the person's own account adds it here.
+const OF_THE_ACCOUNT: &[&str] = &[
+    "id", "displayName", "pronouns", "bio", "bioLinks", "tags", "languages", "badges", "note", "date_joined", "hasVrcPlus",
+    "status", "statusDescription", "statusHistory", "state", "location", "platform", "last_platform", "last_activity", "last_login",
+    "iconUrl", "userIcon", "profilePicOverride", "profilePicOverrideThumbnail", "currentAvatar", "currentAvatarImageUrl", "currentAvatarThumbnailImageUrl", "imageUrl",
+    "bannerUrl", "bannerType", "bannerColor", "bannerCustomUrl", "iconFrame", "nameplateEffect",
+    "friends", "onlineFriends", "activeFriends", "offlineFriends",
+];
+
+/// `body` with no more of the account `me` than [`OF_THE_ACCOUNT`], wherever it stands: alone, in a list, in a member's `user`, in
+/// an event's content. Not JSON: as it is (a picture).
 pub fn without_private(body: &[u8], me: &str) -> Vec<u8> {
-    const ITS_OWN: [&str; 5] = ["obfuscatedEmail", "hasEmail", "emailVerified", "twoFactorAuthEnabled", "hasPassword"];
-    // Cheap first: most answers (and every picture) name none of these.
-    if !ITS_OWN.iter().copied().chain([me]).filter(|own| !own.is_empty()).any(|own| body.windows(own.len()).any(|w| w == own.as_bytes())) {
+    let Ok(mut v) = serde_json::from_slice::<Value>(body) else { return body.to_vec() };
+    if !take_private(&mut v, me, false) {
         return body.to_vec();
     }
-    let Ok(Value::Object(mut user)) = serde_json::from_slice::<Value>(body) else { return body.to_vec() };
-    if !ITS_OWN.iter().any(|own| user.contains_key(*own)) && user.get("id").and_then(Value::as_str) != Some(me) {
-        return body.to_vec();
-    }
-    user.retain(|name, _| {
-        let name = name.to_ascii_lowercase();
-        !["email", "password", "token", "auth", "steam", "oculus", "pico", "vive", "google", "username"].iter().any(|private| name.contains(private))
-    });
-    serde_json::to_vec(&user).unwrap_or_else(|_| b"{}".to_vec())
+    serde_json::to_vec(&v).unwrap_or_else(|_| b"{}".to_vec())
 }
 
-/// Whether `text`, about to go to another computer beside the desk's answers (an event of VRChat's), holds this one's session.
-pub fn holds_the_session(client: &crate::vrchat_api::ClientLock, text: &str) -> bool {
+/// Whether something was taken out of `v`. `own`: it is known to be the account.
+fn take_private(v: &mut Value, me: &str, own: bool) -> bool {
+    match v {
+        Value::Object(o) => {
+            // Told by what it holds as well: only the account's own record has these.
+            const ITS_OWN: [&str; 8] = ["obfuscatedEmail", "hasEmail", "emailVerified", "twoFactorAuthEnabled", "hasPassword", "steamDetails", "discordDetails", "googleDetails"];
+            let is = |name: &str| o.get(name).and_then(Value::as_str).is_some_and(|id| !id.is_empty() && id == me);
+            let (own, of_it) = (own || is("id") || ITS_OWN.iter().any(|name| o.contains_key(*name)), is("userId"));
+            let before = o.len();
+            if own {
+                o.retain(|name, _| OF_THE_ACCOUNT.contains(&name.as_str()));
+            }
+            let mut taken = o.len() != before;
+            for (name, v) in o.iter_mut() {
+                taken |= take_private(v, me, of_it && name == "user");
+            }
+            taken
+        }
+        Value::Array(a) => a.iter_mut().fold(false, |taken, v| take_private(v, me, false) || taken),
+        Value::String(s) => {
+            let Some(mut held) = wall::inner(s) else { return false };
+            let taken = take_private(&mut held, me, false);
+            if taken {
+                *s = held.to_string();
+            }
+            taken
+        }
+        _ => false,
+    }
+}
+
+/// VRChat's events as another computer may have them, by the rules of an answer: without what is private of the account `me`,
+/// and none that carries this one's session or cannot be read to see that it does not.
+pub fn events_for_another(client: &crate::vrchat_api::ClientLock, me: &str, events: Vec<String>) -> Vec<String> {
     let values = client.locked_as("through_check").session_values();
-    wall::carries_a_session(text.as_bytes(), &values)
+    let clean = |event: String| {
+        serde_json::from_str::<serde::de::IgnoredAny>(&event).ok()?;
+        let event = String::from_utf8(without_private(event.as_bytes(), me)).ok()?;
+        (!wall::carries_a_session(event.as_bytes(), &values)).then_some(event)
+    };
+    events.into_iter().filter_map(clean).collect()
 }
 
 // ---- Once ---------------------------------------------------------------------------------------------------------------------
@@ -420,8 +457,29 @@ mod tests {
         for (method, path) in [("PUT", "/logout"), ("POST", "/auth/user"), ("DELETE", "/auth/user/friends/x"), ("PUT", "/avatars/avtr_a"), ("DELETE", "/avatars/avtr_a"), ("POST", "/avatars"), ("POST", "/file"), ("POST", "/file/image"), ("PUT", "/users/usr_x/delete"), ("POST", "/groups")] {
             assert_eq!(press(1, method, path, "{}").rule(ME).err(), Some(No::NotAllowed), "{method} {path}");
         }
-        let kept = without_private(br#"{"id":"usr_a","displayName":"Pebble","obfuscatedEmail":"p***@x","hasPassword":true,"steamDetails":{},"twoFactorAuthEnabled":true,"friends":[]}"#, ME);
-        assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap(), serde_json::json!({ "id": "usr_a", "displayName": "Pebble", "friends": [] }));
+    }
+
+    /// Whatever VRChat adds to the account's record stays at the signed-in computer, wherever the record stands.
+    #[test]
+    fn of_the_account_itself_only_what_the_app_shows_leaves() {
+        let own = serde_json::json!({ "id": ME, "displayName": "Pebble", "status": "active", "currentAvatar": "avtr_a", "onlineFriends": [YOU],
+            "username": "private", "obfuscatedEmail": "private", "steamId": "private", "discordId": "private", "discordDetails": { "id": "private" }, "friendKey": "private", "somethingNew": "private" });
+        let mut no_id = own.clone();
+        no_id.as_object_mut().unwrap().remove("id");
+        let other = serde_json::json!({ "id": YOU, "displayName": "Moss", "friendKey": "", "somethingNew": "theirs" });
+        for (body, shows) in [
+            (own.clone(), "/currentAvatar"),
+            (serde_json::json!([other, own]), "/1/onlineFriends"),
+            (serde_json::json!({ "id": "gmem_a", "userId": ME, "groupId": "grp_a", "user": { "displayName": "Pebble", "steamId": "private" } }), "/groupId"),
+            (serde_json::json!({ "type": "user-update", "content": serde_json::json!({ "userId": ME, "user": no_id }).to_string() }), "/content"),
+        ] {
+            let kept = without_private(body.to_string().as_bytes(), ME);
+            let text = String::from_utf8(kept.clone()).unwrap();
+            assert!(text.contains("Pebble") && !text.contains("private"), "{text}");
+            assert!(serde_json::from_slice::<Value>(&kept).unwrap().pointer(shows).is_some(), "{text}");
+        }
+        let theirs = format!(" {other}");
+        assert_eq!(without_private(theirs.as_bytes(), ME), theirs.as_bytes(), "another person's is passed on as it came");
     }
 
     #[test]

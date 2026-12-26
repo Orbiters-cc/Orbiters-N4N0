@@ -961,7 +961,7 @@ impl Actor {
         };
         if let Some(f) = said {
             if self.current() {
-                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Error, fail_text(&f))));
+                self.ctl.devices_says(self.epoch, NoticeKind::Error, fail_text(&f));
             }
         }
     }
@@ -1159,7 +1159,7 @@ impl Actor {
                     .or_else(|| self.engine.st.pairings.iter().find(|p| p.new_device == *id).map(|p| p.name.clone()))
                     .unwrap_or_else(|| id.to_string()[..6].to_string());
                 let text = fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]);
-                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Info, text)));
+                self.ctl.devices_says(self.epoch, NoticeKind::Info, text);
             }
         }
         self.tell(was);
@@ -1502,7 +1502,7 @@ impl Actor {
             }
             orbiters_core::log_warn!("devices: {action}: {f}", action = orbiters_core::app_log::Word(label(&action)), f = Cause::of(&f)); // i18n: not shown (the log)
             if self.current() {
-                self.ctl.devices_says(self.epoch, || Some((NoticeKind::Error, fail_text(&f))));
+                self.ctl.devices_says(self.epoch, NoticeKind::Error, fail_text(&f));
             }
         }
         self.turn();
@@ -1514,7 +1514,7 @@ impl Actor {
         let refused = |actor: &Self, what: String| {
             orbiters_core::log_warn!("devices: {what}; nothing was reset", what = what); // i18n: not shown (the log)
             if actor.current() {
-                actor.ctl.devices_says(actor.epoch, || Some((NoticeKind::Error, fail_text(&Fail::Stopped))));
+                actor.ctl.devices_says(actor.epoch, NoticeKind::Error, fail_text(&Fail::Stopped));
             }
         };
         // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
@@ -1558,12 +1558,13 @@ impl Actor {
         if !self.current() {
             return;
         }
-        let mut said: Vec<(String, NoticeKind, String, String)> = Vec::new();
+        // Each with what the system says of it, which names nothing ([`Controller::devices_tells_system`]).
+        let mut said: Vec<(String, String, &'static str, &'static str)> = Vec::new();
         if let Some(p) = &self.engine.st.pending_reset {
             let own = self.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&self.engine.ctx) == p.genesis);
             if !own {
                 let text = fill(&tr("{name} asked to reset your devices. If that was not you, press This was not me in Settings, My devices, and change your Orbiters password."), &[("name", &if p.name.is_empty() { p.by.to_string()[..6].to_string() } else { p.name.clone() })]);
-                said.push((format!("reset:{}", b64(&p.genesis)), NoticeKind::Warning, tr("Someone asked to reset your devices").to_string(), text));
+                said.push((format!("reset:{}", b64(&p.genesis)), text, tr("Someone asked to reset your devices"), tr("If that was not you, open N4N0 and press This was not me in Settings, My devices.")));
             }
         }
         let now = self.engine.st.status;
@@ -1575,10 +1576,10 @@ impl Actor {
                 _ => None,
             };
             if let Some(text) = text {
-                said.push((format!("state:{now:?}:{}", self.now()), NoticeKind::Warning, tr("My devices").to_string(), text.to_string()));
+                said.push((format!("state:{now:?}:{}", self.now()), text.to_string(), tr("My devices"), text));
             }
         }
-        for (key, kind, title, text) in said {
+        for (key, text, title, plain) in said {
             {
                 let mut rt = self.ctl.devices.locked();
                 if rt.told.contains(&key) {
@@ -1586,10 +1587,8 @@ impl Actor {
                 }
                 rt.told.push(key);
             }
-            self.ctl.devices_says(self.epoch, || {
-                let shown = crate::system_notice::told("devices", &title, &text);
-                (!shown || kind == NoticeKind::Warning).then_some((kind, text))
-            });
+            self.ctl.devices_says(self.epoch, NoticeKind::Warning, text);
+            self.ctl.devices_tells_system(self.epoch, "devices", title, plain);
         }
     }
 
@@ -1909,19 +1908,40 @@ impl Controller {
         Some((epoch, key, ctx, orbiters_core::account::Api::new(server), account.token))
     }
 
-    /// Says something of the devices of the identity `epoch`: `what` shows it to the system and gives what the window says; not
-    /// at all to another one. What was said goes with the identity ([`Self::devices_unshown`]).
-    pub(super) fn devices_says(&self, epoch: u64, what: impl FnOnce() -> Option<(NoticeKind, String)>) {
-        // Held to the end: the identity does not change between the look and the words.
+    /// The window says something of the devices of the identity `epoch`; not at all to another one. What was said goes with the
+    /// identity ([`Self::devices_unshown`]), and is kept in no log: the next member at this computer reads that one too. Whether
+    /// it was said.
+    pub(super) fn devices_says(&self, epoch: u64, kind: NoticeKind, text: String) -> bool {
+        // Held over these few steps alone, and an account change waits for no more than them: either it comes before the look, or
+        // it finds the words here to take back.
         let mut said = self.devices_said.locked();
+        #[cfg(test)]
+        self.devices_test_point();
         if self.identity_epoch() != epoch {
-            return;
+            return false;
         }
-        if let Some((kind, text)) = what() {
-            self.notify(kind, text.clone());
-            said.push(text);
-            let excess = said.len().saturating_sub(16);
-            said.drain(..excess);
+        self.notify_unkept(kind, text.clone());
+        said.push(text);
+        let excess = said.len().saturating_sub(16);
+        said.drain(..excess);
+        true
+    }
+
+    /// The system's own notification of the same, for whoever is not at the window. The system may take seconds over it, and what
+    /// it shows is not taken back: called with nothing locked, and `title` and `text` name nothing of the member's (no device,
+    /// person or group), whoever is signed in by the time it is up. The names are in the window ([`Self::devices_says`]).
+    pub(super) fn devices_tells_system(&self, epoch: u64, who: &'static str, title: &str, text: &str) {
+        if self.identity_epoch() == epoch {
+            crate::system_notice::told(who, title, text);
+        }
+    }
+
+    /// Tests: what `devices_between` does, once, between the lock of what was said and the look at the identity.
+    #[cfg(test)]
+    fn devices_test_point(&self) {
+        let hook = self.devices_between.locked().take();
+        if let Some(hook) = hook {
+            hook();
         }
     }
 
@@ -2305,7 +2325,7 @@ impl Controller {
             Err(f) => {
                 orbiters_core::log_warn!("devices: a change could not be kept ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 self.devices.locked().unkept.push((account, op, note));
-                self.notify(NoticeKind::Error, fail_text(&f));
+                self.devices_says(stamp.epoch, NoticeKind::Error, fail_text(&f));
                 false
             }
         }

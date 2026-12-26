@@ -16,6 +16,9 @@ use orbiters_core::vrchat_api::through::Outcome;
 use std::path::PathBuf;
 
 const ENTROPY: &[u8] = b"orbiters-vrchat-deeds/1";
+/// What a process of the app locks to do anything for the other computers, in the folder of these lists: one lock for this list
+/// and for the ledger of the actions ([`orbiters_core::vrchat_api::through::alone`]), or two processes could have one each.
+pub(in crate::controller) const LOCK: &str = "acts.lock"; // i18n: not shown (a file name)
 /// Lines kept at most: of what was done in groups, and of the rest. Neither pushes the other out.
 const KEPT: usize = 500;
 
@@ -32,6 +35,8 @@ pub(in crate::controller) struct Deeds {
     list: Vec<ThroughDeed>,
     /// What the file holds is in `list`; before that nothing is written over it.
     read: bool,
+    /// Read with the lock held ([`LOCK`]): no other process writes to it any more. Before that it is only shown.
+    alone: bool,
 }
 
 impl Deeds {
@@ -43,7 +48,7 @@ impl Deeds {
         if let Some(deeds) = file.as_ref().and_then(|f| open.get(f)).and_then(Weak::upgrade) {
             return deeds;
         }
-        let mut deeds = Deeds { file: file.clone(), list: Vec::new(), read: false };
+        let mut deeds = Deeds { file: file.clone(), list: Vec::new(), read: false, alone: file.is_none() };
         deeds.look();
         let deeds = Arc::new(Mutex::new(deeds));
         if let Some(file) = file {
@@ -68,6 +73,15 @@ impl Deeds {
         }
     }
 
+    /// This process alone writes to the list: read again the first time, for what another one wrote since it was shown.
+    fn mine(&mut self) -> bool {
+        if !self.alone && self.file.as_ref().is_some_and(|f| orbiters_core::vrchat_api::through::alone(&f.with_file_name(LOCK))) {
+            (self.alone, self.read) = (true, false);
+            self.list.clear();
+        }
+        self.alone
+    }
+
     pub(in crate::controller) fn list(&self) -> &[ThroughDeed] {
         &self.list
     }
@@ -82,6 +96,9 @@ impl Deeds {
     /// `deed` is about to go, or came to `outcome` ([`orbiters_core::vrchat_api::through::desk::Room::did`]). One about
     /// to go that is not written down is no line, and does not go: why it is not.
     pub(super) fn told(&mut self, deed: ThroughDeed, outcome: &Outcome) -> Result<(), Why> {
+        if !self.mine() {
+            return Err(Why::Unwritten);
+        }
         self.look();
         if !self.read {
             return Err(Why::Unread);
@@ -203,5 +220,31 @@ mod tests {
         assert_eq!(kept.iter().map(|d| d.line.clone()).collect::<Vec<_>>(), lines);
         assert_eq!(kept.iter().filter(|d| d.sure).count(), 1, "what was not settled is not known");
         assert!(gone && !bytes.windows(6).any(|w| w == b"Studio"), "sealed, and gone once the person left");
+    }
+
+    /// Another process of the app has the lists: its lines are shown here, and nothing is done, nor written over them. Once it
+    /// is over they are read again, with what it wrote since. (A lock is its handle's: one of its own is as another process.)
+    #[test]
+    fn the_list_of_another_process_is_shown_and_not_written_to() {
+        let dir = std::env::temp_dir().join(format!("orbiters-deeds-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("deeds.bin");
+        let deed = |line: &str| ThroughDeed { line: line.into(), device: "Studio".into(), kind: DeedKind::Boop, ..Default::default() };
+        let theirs = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).unwrap();
+        theirs.try_lock().unwrap();
+        orbiters_core::sealed::write(&file, &vec![deed("first")], ENTROPY).unwrap();
+        let ours = Deeds::of(Some(file.clone()));
+        let lines = || ours.locked().list().iter().map(|d| d.line.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(), ["first"], "to be read");
+        orbiters_core::sealed::write(&file, &vec![deed("second"), deed("first")], ENTROPY).unwrap();
+        let written = std::fs::read(&file).unwrap();
+        assert_eq!(ours.locked().told(deed("ours"), &Outcome::Running), Err(Why::Unwritten));
+        assert_eq!((std::fs::read(&file).unwrap() == written, lines()), (true, vec!["first".to_string()]));
+        drop(theirs);
+        ours.locked().told(deed("ours"), &Outcome::Running).unwrap();
+        assert_eq!(lines(), ["ours", "second", "first"]);
+        drop(ours);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

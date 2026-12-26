@@ -13,6 +13,7 @@ pub mod desk;
 mod rules;
 mod wall;
 
+use crate::locks::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -316,6 +317,33 @@ impl Minute {
     }
 }
 
+/// Whether this process, and no other, writes down what is done for the other computers: `lock` is locked by it from the first
+/// time on until it ends (the system frees it then, however it ends). Two starts of the app in one instant can both come to run;
+/// each with a list of its own in memory would do the same action once more, and write over the other's. Asked before a list
+/// of what was done is read to go by; without it nothing is done, and what only reads goes on. The other one may have ended by
+/// the next time it is asked.
+pub fn alone(lock: &std::path::Path) -> bool {
+    static HELD: std::sync::Mutex<BTreeMap<PathBuf, std::fs::File>> = std::sync::Mutex::new(BTreeMap::new());
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let mut held = HELD.locked();
+    if held.contains_key(lock) {
+        return true;
+    }
+    let locked = lock.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock)).and_then(|file| file.try_lock().map(|()| file).map_err(std::io::Error::from));
+    match locked {
+        Ok(file) => {
+            held.insert(lock.to_path_buf(), file);
+            true
+        }
+        Err(e) => {
+            if !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::log_warn!("VRChat: nothing is done for your other devices here for now: another N4N0 of this computer has their list ({e})", e = e); // i18n: not shown (the log)
+            }
+            false
+        }
+    }
+}
+
 /// The actions done for the other computers, each once: kept sealed on disk, so that a restart in the middle never does one
 /// twice. An id is written down BEFORE its action is sent; with no answer written after it, it is unknown for good.
 ///
@@ -323,9 +351,16 @@ impl Minute {
 /// begins with a number this computer gave ([`Ledger::next`]), and up to the highest one forgotten the answer is "unknown".
 /// The same goes for the whole file: an id bears the mark made with it, and one of another mark is of a file that was lost.
 ///
-/// One for a file in the process ([`desk::Desk::of`]): a second would write over what this one wrote down.
+/// One for a file in the process ([`desk::Desk::of`]), and one process ([`alone`]): a second would write over what this one
+/// wrote down.
 pub struct Ledger {
     file: Option<PathBuf>,
+    /// What this process locks before it reads the file ([`alone`]).
+    lock: Option<PathBuf>,
+    /// The file was read, with the lock held. Before that nothing is known, and nothing done.
+    loaded: bool,
+    /// The file still says what is no longer so: the last write failed.
+    behind: bool,
     /// Random, made with the file; an id is good for this file alone.
     mark: String,
     books: BTreeMap<String, Book>,
@@ -354,41 +389,71 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const BODY_MOST: usize = 8 * 1024;
 
 impl Ledger {
-    /// Of a file (`None`: in memory, tests).
+    /// Of a file, with the lock beside it (`None`: in memory, tests).
     pub fn open(file: Option<PathBuf>) -> Ledger {
+        let lock = file.as_ref().map(|f| f.with_extension("lock")); // i18n: not shown (a file name)
+        Self::with(file, lock)
+    }
+
+    /// Of `file`, once `lock` is this process's ([`alone`]).
+    pub fn with(file: Option<PathBuf>, lock: Option<PathBuf>) -> Ledger {
         let mark = carry::random_id().map(|id| id[..16].to_string());
-        let mut ledger = Ledger { file, unreadable: mark.is_none(), mark: mark.unwrap_or_default(), books: BTreeMap::new(), asked: Minute::default(), begun: Minute::default() };
-        let Some(file) = &ledger.file else { return ledger };
-        match super::read_at_most(file, LEDGER_MAX) {
-            Ok(sealed) => match crate::dpapi::crypt(&sealed, LEDGER_ENTROPY, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok()) {
-                Some((mark, books)) => (ledger.mark, ledger.books) = (mark, books),
-                None => ledger.unreadable = true,
-            },
-            Err(e) => ledger.unreadable |= e.kind() != std::io::ErrorKind::NotFound,
-        }
-        // Whatever ran when the last run ended: nobody can say.
-        ledger.books.values_mut().flat_map(|b| b.entries.values_mut()).filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
+        let mut ledger = Ledger { loaded: file.is_none(), behind: false, file, lock, unreadable: mark.is_none(), mark: mark.unwrap_or_default(), books: BTreeMap::new(), asked: Minute::default(), begun: Minute::default() };
         // (An action may be a long time away: what is past its time does not wait for it.)
         ledger.fade(crate::diagnostics::now_ms() as i64);
         ledger
     }
 
-    /// Nothing answers with an answer's body past its time, and the file does not hold it.
+    /// The file is read, now if it was not, and no other process has it.
+    fn ready(&mut self) -> bool {
+        if self.loaded {
+            return true;
+        }
+        let Some(file) = self.file.as_ref().filter(|_| self.lock.as_deref().is_none_or(alone)) else { return false };
+        self.loaded = true;
+        match super::read_at_most(file, LEDGER_MAX) {
+            Ok(sealed) => match crate::dpapi::crypt(&sealed, LEDGER_ENTROPY, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok()) {
+                Some((mark, books)) => (self.mark, self.books) = (mark, books),
+                None => self.unreadable = true,
+            },
+            Err(e) => self.unreadable |= e.kind() != std::io::ErrorKind::NotFound,
+        }
+        // Whatever ran when the last run ended: nobody can say.
+        self.books.values_mut().flat_map(|b| b.entries.values_mut()).filter(|e| e.outcome == Outcome::Running).for_each(|e| e.outcome = Outcome::Unknown);
+        true
+    }
+
+    /// Nothing answers with an answer's body past its time, and the file does not hold it: one that could not be written is
+    /// tried again each time this is asked, until it is.
     pub(crate) fn fade(&mut self, now: i64) {
-        if self.books.values_mut().fold(false, |faded, b| b.fades(now) || faded) {
+        if !self.ready() {
+            return;
+        }
+        if self.books.values_mut().fold(false, |faded, b| b.fades(now) || faded) || self.behind {
             let _ = self.keep();
         }
     }
 
+    /// Whether the file holds more than it should ([`Ledger::fade`]).
+    pub(crate) fn behind(&self) -> bool {
+        self.behind
+    }
+
     /// The number `device`'s next action begins with, above every one it used, whatever either computer forgot or restarted;
-    /// and this ledger's mark.
-    pub fn next(&self, device: &str) -> (u64, &str) {
-        (self.books.get(device).map_or(0, Book::highest).saturating_add(1), &self.mark)
+    /// and this ledger's mark. None while another process has the file: a number given now would be of no ledger.
+    pub fn next(&mut self, device: &str) -> Option<(u64, &str)> {
+        if !self.ready() {
+            return None;
+        }
+        Some((self.books.get(device).map_or(0, Book::highest).saturating_add(1), &self.mark))
     }
 
     /// What `digest` says whole ([`deed::Deed::digest`]) is about to be done for `device`, by the id it gave it.
     pub fn begin(&mut self, device: &str, id: &str, digest: String, now: i64) -> Turn {
         let Some((number, mark)) = parts_of(id) else { return Turn::Refused };
+        if !self.ready() {
+            return Turn::Unwritten;
+        }
         if self.unreadable {
             return Turn::Unread;
         }
@@ -459,6 +524,10 @@ impl Ledger {
     /// What became of `id`, asked after its answer was lost. One that never came is closed: late on its way, it is not done.
     /// "Never" is said only of one that is written down as that, or whose number is above every one forgotten.
     pub fn ask(&mut self, device: &str, id: &str, now: i64) -> Outcome {
+        // Another process has the list: it may have done it.
+        if !self.ready() {
+            return Outcome::Unknown;
+        }
         // One of another ledger's: that one is lost, and with it what became of it.
         let Some(number) = parts_of(id).filter(|(_, mark)| !self.unreadable && *mark == self.mark).map(|(number, _)| number) else { return Outcome::Unknown };
         self.fade(now);
@@ -484,14 +553,24 @@ impl Ledger {
     /// Everything of a computer that was removed, but for the number it had come to and its day: linked again, what it asked for
     /// before is still not new.
     pub fn forget(&mut self, device: &str) {
+        if !self.ready() {
+            return;
+        }
         let Some(book) = self.books.get_mut(device) else { return };
         *book = Book { floor: book.highest(), entries: BTreeMap::new(), day: book.day };
         let _ = self.keep();
     }
 
-    fn keep(&self) -> bool {
+    fn keep(&mut self) -> bool {
+        // (What cannot be read is never written over: nothing of it waits to be.)
+        let kept = self.writes();
+        self.behind = !kept && !self.unreadable;
+        kept
+    }
+
+    fn writes(&self) -> bool {
         let Some(file) = &self.file else { return true };
-        if self.unreadable {
+        if self.unreadable || !self.loaded {
             return false;
         }
         let Ok(plain) = serde_json::to_vec(&(&self.mark, &self.books)) else { return false };
@@ -577,8 +656,89 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let mut ledger = Ledger::open(Some(file));
         assert_eq!((ledger.ask("mac", &one, start), ledger.begin("mac", &one, boop(), start)), (Outcome::Unknown, Turn::Before(Outcome::Unknown)));
-        let next = deed_id(ledger.next("mac")).unwrap();
+        let next = deed_id(ledger.next("mac").unwrap()).unwrap();
         assert_eq!(ledger.begin("mac", &next, boop(), start), Turn::Go);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two starts of the app in one instant: the one that has no lock does nothing, takes nothing of the other's away, and
+    /// goes on with what that one wrote once it is over, however it ended. (The other one is a process of its own: this test,
+    /// run again.)
+    #[test]
+    fn nothing_is_done_while_another_process_has_the_list() {
+        use std::io::{BufRead, Read};
+        const THEIRS: &str = "ORBITERS_TEST_HAS_THE_LIST";
+        let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
+        let start = crate::diagnostics::now_ms() as i64;
+        if let Some(dir) = std::env::var_os(THEIRS).map(PathBuf::from) {
+            let mut ledger = Ledger::with(Some(dir.join("acts.bin")), Some(dir.join("acts.lock")));
+            let id = deed_id(ledger.next("pc").unwrap()).unwrap();
+            assert_eq!(ledger.begin("pc", &id, boop(), start), Turn::Go);
+            ledger.finish("pc", &id, Some((200, b"{}")));
+            println!("\ndone {id}");
+            let _ = std::io::stdin().read(&mut [0]);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-through-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "vrchat_api::through::tests::nothing_is_done_while_another_process_has_the_list", "--nocapture"])
+            .env(THEIRS, &dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = std::io::BufReader::new(other.stdout.take().unwrap()).lines().map_while(|l| l.ok()).find_map(|l| l.strip_prefix("done ").map(str::to_string));
+        let (file, lock) = (dir.join("acts.bin"), dir.join("acts.lock"));
+        let mut ledger = Ledger::with(Some(file.clone()), Some(lock.clone()));
+        let written = std::fs::read(&file).ok();
+        let id = said.unwrap_or_default();
+        let refused = (ledger.next("pc").is_none(), ledger.begin("pc", &id, boop(), start), ledger.ask("pc", &id, start));
+        ledger.forget("pc");
+        ledger.fade(start + 3 * DAY_MS as i64);
+        let untouched = std::fs::read(&file).ok() == written;
+        // Not asked to end: ended.
+        let _ = other.kill();
+        let _ = other.wait();
+        let since = Instant::now();
+        while ledger.next("pc").is_none() && since.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(written.is_some() && untouched);
+        assert_eq!(refused, (true, Turn::Unwritten, Outcome::Unknown));
+        assert_eq!(ledger.begin("pc", &id, boop(), start), Turn::Before(Outcome::Done { status: 200, body: "{}".into() }), "what the other one did");
+        let next = deed_id(ledger.next("pc").unwrap()).unwrap();
+        assert_eq!(ledger.begin("pc", &next, boop(), start), Turn::Go);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An answer's body past its time that could not be taken off the disk at first is, once the disk takes it, though nothing
+    /// else changed since.
+    #[test]
+    fn an_old_answer_leaves_the_file_even_if_the_first_write_failed() {
+        let dir = std::env::temp_dir().join(format!("orbiters-through-behind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (folder, away) = (dir.join("list"), dir.join("away"));
+        let (file, lock) = (folder.join("acts.bin"), dir.join("acts.lock"));
+        let now = crate::diagnostics::now_ms() as i64;
+        let mut ledger = Ledger::with(Some(file.clone()), Some(lock.clone()));
+        let id = deed_id(ledger.next("pc").unwrap()).unwrap();
+        assert_eq!(ledger.begin("pc", &id, deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None), now), Turn::Go);
+        ledger.finish("pc", &id, Some((200, b"private words")));
+        let on_disk = || Ledger::with(Some(file.clone()), Some(lock.clone())).ask("pc", &id, now);
+        let whole = Outcome::Done { status: 200, body: "private words".into() };
+        assert_eq!((on_disk(), ledger.behind()), (whole.clone(), false));
+        // The folder cannot be written to: a file stands in its place.
+        std::fs::rename(&folder, &away).unwrap();
+        std::fs::write(&folder, b"").unwrap();
+        ledger.fade(now + 2 * DAY_MS as i64);
+        assert!(ledger.behind());
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(&away, &folder).unwrap();
+        assert_eq!(on_disk(), whole, "still there");
+        ledger.fade(now + 2 * DAY_MS as i64);
+        assert_eq!((on_disk(), ledger.behind()), (Outcome::Done { status: 200, body: String::new() }, false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -588,15 +748,15 @@ mod tests {
     fn what_was_forgotten_is_never_new_and_each_computer_has_its_own_room() {
         let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
         let mut ledger = Ledger::open(None);
-        let first = deed_id(ledger.next("pc")).unwrap();
+        let first = deed_id(ledger.next("pc").unwrap()).unwrap();
         assert_eq!(ledger.begin("pc", &first, boop(), 0), Turn::Go);
         ledger.finish("pc", &first, Some((200, b"{}")));
-        let theirs = deed_id(ledger.next("mac")).unwrap();
+        let theirs = deed_id(ledger.next("mac").unwrap()).unwrap();
         assert_eq!(ledger.begin("mac", &theirs, boop(), 0), Turn::Go);
         for i in 0..KEPT_MOST as i64 {
             // The clock leaps to and fro.
             let now = if i % 2 == 0 { i64::MAX / 2 } else { -1 };
-            let id = deed_id(ledger.next("pc")).unwrap();
+            let id = deed_id(ledger.next("pc").unwrap()).unwrap();
             ledger.begun = Minute::default();
             assert_eq!(ledger.begin("pc", &id, boop(), now), Turn::Go, "{i}");
             ledger.finish("pc", &id, None);
@@ -604,9 +764,9 @@ mod tests {
         assert_eq!((ledger.begin("pc", &first, boop(), 1), ledger.ask("pc", &first, 1)), (Turn::Before(Outcome::Unknown), Outcome::Unknown));
         assert_eq!(ledger.ask("mac", &theirs, 1), Outcome::Running, "the other computer's own");
         // Asked about without end: written down so many times at most, and its next action still goes.
-        let asked = (0..500).filter(|_| ledger.ask("pc", &deed_id(ledger.next("pc")).unwrap(), 2) == Outcome::Never).count();
+        let asked = (0..500).filter(|_| ledger.ask("pc", &deed_id(ledger.next("pc").unwrap()).unwrap(), 2) == Outcome::Never).count();
         assert!(asked <= ASKED_A_MINUTE as usize, "{asked}");
-        assert_eq!(ledger.begin("pc", &deed_id(ledger.next("pc")).unwrap(), boop(), 3), Turn::Go);
+        assert_eq!(ledger.begin("pc", &deed_id(ledger.next("pc").unwrap()).unwrap(), boop(), 3), Turn::Go);
         assert_eq!(ledger.begin("pc", &deed_id((u64::MAX, &ledger.mark)).unwrap(), boop(), 3), Turn::Refused, "a number nobody gave");
     }
 
@@ -618,7 +778,7 @@ mod tests {
             if minute_over {
                 ledger.begun = Minute::default();
             }
-            let id = deed_id(ledger.next(device)).unwrap();
+            let id = deed_id(ledger.next(device).unwrap()).unwrap();
             let turn = ledger.begin(device, &id, deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None), 1);
             ledger.finish(device, &id, None);
             ledger.forget(device);

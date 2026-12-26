@@ -877,7 +877,7 @@ impl Share {
         // Each action another device asks for is done once, a restart of this app in between included.
         // (Not "through.bin", which 0.3.18-nightly.17 wrote in another form.)
         use orbiters_core::vrchat_api::through::{desk::Desk, Ledger};
-        let desk = if cfg!(test) { Desk::new(Ledger::open(None)) } else { Desk::of(mark_dirs(&key)[0].join("acts.bin")) };
+        let desk = if cfg!(test) { Desk::new(Ledger::open(None)) } else { Desk::of(mark_dirs(&key)[0].join("acts.bin"), orbiters_core::paths::local_data_root().join("vrchat-devices").join(deeds::LOCK)) };
         let share = Arc::new(Share {
             ctl: Arc::downgrade(ctl),
             generation,
@@ -1811,7 +1811,7 @@ impl Share {
         // The roster and its verification change in the section: a give checks one state or the next, never half of each.
         // The roster and its verification change in the machine's lock: a give checks one state or the next, never half of
         // each. A removal learned: a new generation, and its states become tombstones.
-        {
+        let gone = {
             let mut machine = self.machine.locked();
             let mut roster = self.roster.locked();
             let departed: Vec<String> = roster.keys().filter(|d| !t.roster.contains_key(d)).map(|d| d.to_string()).collect();
@@ -1821,10 +1821,7 @@ impl Share {
             if !departed.is_empty() {
                 self.share_generation.store(next_generation(), Ordering::SeqCst);
                 machine.departed(&departed);
-                departed.iter().for_each(|d| {
-                    self.desk.forget(d);
-                    self.permits_anew(Some(d));
-                });
+                departed.iter().for_each(|d| self.permits_anew(Some(d)));
                 let member = |d: &DeviceId| t.roster.contains_key(d);
                 self.used_by.locked().retain(|d, _| member(d));
             }
@@ -1841,8 +1838,12 @@ impl Share {
                 drop(machine);
                 self.keep_in_background();
             }
-        }
+            departed
+        };
         self.verified_cv.notify_all();
+        // Outside the machine's lock: these write to the disk, and a question of another device waits for that lock.
+        gone.iter().for_each(|d| self.desk.forget(d));
+        self.desk.sweep();
         self.desk.let_go(|d| d.parse().is_ok_and(|d| self.serves(&d)));
         let user = ctl.vrchat_signed_in_now();
         let on = switched(&ctl);
@@ -2407,10 +2408,8 @@ impl Share {
             let name = device.map(|d| self.name_of(&d)).unwrap_or_default();
             let title = fill(&tr("Let {device} ({code}) use your VRChat sign-in?"), &[("device", &name), ("code", &q.code)]);
             let text = tr("Answer in N4N0, Settings, My devices: Always, This time or No.");
-            ctl.devices_says(self.epoch, || {
-                crate::system_notice::told("VRChat", &title, text);
-                Some((NoticeKind::Info, format!("{title} {text}")))
-            });
+            ctl.devices_says(self.epoch, NoticeKind::Info, format!("{title} {text}"));
+            ctl.devices_tells_system(self.epoch, "VRChat", tr("Let another of your devices use your VRChat sign-in?"), text);
         }
     }
 

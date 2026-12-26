@@ -181,10 +181,13 @@ impl Room for AtDesk {
         // Others feel what is done in a group: said at once, and where the person is not in front of N4N0 too.
         if let (true, Some(ctl)) = (deed.kind.of_a_group(), &ctl) {
             let text = fill(&tr("Your computer {device} did this in a VRChat group: {what}"), &[("device", &deed.by()), ("what", &deed.what())]);
-            ctl.devices_says(self.epoch, || {
-                crate::system_notice::told("VRChat", tr("VRChat through this computer"), &text);
-                Some((NoticeKind::Info, text))
-            });
+            if ctl.devices_says(self.epoch, NoticeKind::Info, text) {
+                // The other computer waits for its answer, and the system may take seconds.
+                let (ctl, epoch) = (ctl.clone(), self.epoch);
+                orbiters_core::threads::start("vrchat-deed-told", move || {
+                    ctl.devices_tells_system(epoch, "VRChat", tr("VRChat through this computer"), tr("Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices."));
+                });
+            }
         }
         wakes();
         written
@@ -581,13 +584,7 @@ impl Share {
         if acts == Acts::Unknown {
             return self.missed_one();
         }
-        let Some(stamp) = ctl.vrchat_now() else { return };
-        ctl.publish_login(&stamp, |_, rt| {
-            if let Some(held) = rt.through.as_mut().filter(|h| h.shown.device == device) {
-                held.shown.acts = acts;
-            }
-        });
-        ctl.launcher_there_says(acts);
+        ctl.vrchat_through_does(&client, acts);
     }
 
     /// From now on VRChat through `device`, once it answered who is signed in there.
@@ -615,8 +612,9 @@ impl Share {
         if self.on().is_none() || !ctl.vrchat_through_starts(stamp, held) {
             return;
         }
-        // The list on show may be of a sign-in here, or of what was read through a computer that did more, or less.
-        ctl.launcher_there_says(acts);
+        // The list on show may be of a sign-in here, or of what was read through a computer that did more, or less: held to this
+        // one already, and read again from it.
+        ctl.launcher_reads_again();
         self.looks.locked().misses = 0;
         orbiters_core::log_info!("VRChat: used through another of your devices, which is signed in"); // i18n: not shown (the log)
         ctl.rests.wake("launcher");
@@ -691,6 +689,25 @@ impl Controller {
         self.vrchat_login.locked().through.as_ref().map(|h| h.shown.acts)
     }
 
+    /// The computer asked through `client` says whether it does what is pressed here. Its word is for that very way alone: come
+    /// after a sign-in here, or after another computer took its place, it changes nothing. Whether it was taken.
+    pub(in crate::controller) fn vrchat_through_does(&self, client: &Arc<ClientLock>, acts: Acts) -> bool {
+        let Some(stamp) = self.vrchat_now() else { return false };
+        let mut taken = false;
+        self.publish_login(&stamp, |_, rt| {
+            if rt.is_way(client, true) {
+                if let Some(held) = rt.through.as_mut() {
+                    held.shown.acts = acts;
+                    taken = true;
+                }
+            }
+        });
+        if taken {
+            self.launcher_reads_again();
+        }
+        taken
+    }
+
     fn vrchat_through_starts(&self, stamp: &Stamp, held: Held) -> bool {
         let device = held.shown.device.clone();
         let mut held = Some(held);
@@ -714,7 +731,7 @@ impl Controller {
             }
         });
         if !live {
-            self.launcher_there_says(Acts::Unknown);
+            self.launcher_reads_again();
         }
     }
 

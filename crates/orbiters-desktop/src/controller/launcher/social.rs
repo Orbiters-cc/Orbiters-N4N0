@@ -442,11 +442,12 @@ impl Controller {
         saved
     }
 
-    /// Whether `account` is the one signed in right now (the session, not the list on show). Never waits for what VRChat is being
-    /// asked: it is looked at while a start is held.
+    /// Whether `account` is the one VRChat is used as right now (the session here or on the computer VRChat is used through, not
+    /// the list on show). Never waits for what VRChat is being asked: it is looked at while a start is held. It says whose press
+    /// may still go on, not that anything can be sent: that is [`Self::launcher_sender`]'s to say.
     pub(super) fn launcher_live(&self, account: Option<&str>) -> bool {
         let Some(account) = account else { return false };
-        match self.vrchat_signed_in_now() {
+        match self.vrchat_used_as_now() {
             Some(now) => now == account,
             // Stream V round 2: no session here, and the list on show is VRCX's / VRCNext's copy of that account, followed now.
             None => self.launcher_copy_of(account),
@@ -711,6 +712,15 @@ impl Controller {
             }
         });
         drop(rt);
+    }
+
+    /// Tests: the starts made so far, and the places on the way, are over.
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_starts_are_over_for_tests(&self) {
+        *self.launcher_started.locked() = None;
+        let mut rt = self.launcher.locked();
+        rt.starting.clear();
+        (rt.pending, rt.arriving, rt.kept) = (None, None, None);
     }
 
     #[cfg(test)]

@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 /// A question is answered within this, if only with "under way" (the link gives one up after 20 s).
 const ANSWER_IN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+/// How often the ledger's old answers go ([`Desk::sweep`]), and how soon again where that could not be written.
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+const SWEEP_AGAIN: Duration = Duration::from_secs(60);
 /// Questions of the other computers answered at once at most, all together and of one: the others' keep their places.
 const SEATS: usize = 12;
 const SEATS_OF_ONE: usize = 4;
@@ -168,15 +171,15 @@ impl Desk {
     }
 
     /// The desk whose ledger is `file`: the same one for as long as anybody has it, an action still under way included. Whoever
-    /// takes over from another writes no older list over the newer, and shares its limits.
-    pub fn of(file: std::path::PathBuf) -> Arc<Desk> {
+    /// takes over from another writes no older list over the newer, and shares its limits. `lock`: [`super::alone`]'s.
+    pub fn of(file: std::path::PathBuf, lock: std::path::PathBuf) -> Arc<Desk> {
         static DESKS: Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Weak<Desk>>> = Mutex::new(std::collections::BTreeMap::new());
         let mut desks = DESKS.locked();
         desks.retain(|_, d| d.strong_count() > 0);
         if let Some(desk) = desks.get(&file).and_then(std::sync::Weak::upgrade) {
             return desk;
         }
-        let desk = Desk::new(Ledger::open(Some(file.clone())));
+        let desk = Desk::new(Ledger::with(Some(file.clone()), Some(lock)));
         desks.insert(file, Arc::downgrade(&desk));
         desk
     }
@@ -204,20 +207,23 @@ impl Desk {
         self.ledger.locked().forget(device);
     }
 
-    /// The answers held for their parts go: every one past its time, and those of a computer that is not `served` any more.
-    /// Once an hour the ledger's old ones too.
-    pub fn let_go(&self, served: impl Fn(&str) -> bool) {
-        let sweeps = {
-            let mut swept = self.swept.locked();
-            let due = swept.elapsed() >= Duration::from_secs(3600);
-            if due {
-                *swept = Instant::now();
-            }
-            due
-        };
-        if sweeps {
-            self.ledger.locked().fade(crate::diagnostics::now_ms() as i64);
+    /// The ledger's old answers go, once an hour; sooner again where the disk did not take it. It may write to the disk: called
+    /// with nothing else locked.
+    pub fn sweep(&self) {
+        let since = self.swept.locked().elapsed();
+        if since < SWEEP_AGAIN {
+            return;
         }
+        let mut ledger = self.ledger.locked();
+        if since >= SWEEP_EVERY || ledger.behind() {
+            *self.swept.locked() = Instant::now();
+            ledger.fade(crate::diagnostics::now_ms() as i64);
+        }
+    }
+
+    /// The answers held for their parts go: every one past its time, and those of a computer that is not `served` any more.
+    /// Nothing is written.
+    pub fn let_go(&self, served: impl Fn(&str) -> bool) {
         self.held.locked().retain(|_, h| h.at.elapsed() < HELD_FOR && served(&h.device));
     }
 
@@ -301,9 +307,11 @@ impl Desk {
         let acts = matches!(want, Want::Act { .. });
         let out = match want {
             Want::Acts => {
-                let ledger = self.ledger.locked();
-                let (next, mark) = ledger.next(device);
-                Out::Answer(200, Arc::new(serde_json::to_vec(&Next { next, mark: mark.into(), since: self.word(device, since) }).unwrap_or_default()))
+                let mut ledger = self.ledger.locked();
+                match ledger.next(device) {
+                    Some((next, mark)) => Out::Answer(200, Arc::new(serde_json::to_vec(&Next { next, mark: mark.into(), since: self.word(device, since) }).unwrap_or_default())),
+                    None => not(Why::Unwritten),
+                }
             }
             // An action's outcome is said whoever is signed in by now: it was done, or not.
             Want::Became { id } => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
@@ -804,6 +812,10 @@ mod tests {
         /// What the person does over there while a picture is on its way.
         meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
         crossed: Mutex<Vec<Vec<u8>>>,
+        /// Who asked what became of an action, each time.
+        recovers: Mutex<Vec<String>>,
+        /// From its first such question on, the asking computer is another device.
+        renamed_as_it_asks: AtomicBool,
     }
     struct There(Arc<Between>);
     impl Room for There {
@@ -861,6 +873,12 @@ mod tests {
             }
             let device = self.between.device.locked().clone();
             let want = |word: &str| String::from_utf8_lossy(message).contains(&format!("\"w\":\"{word}\""));
+            if want("became") {
+                self.between.recovers.locked().push(device.clone());
+                if self.between.renamed_as_it_asks.load(Ordering::SeqCst) {
+                    *self.between.device.locked() = "started again".into();
+                }
+            }
             if want("act") && self.between.busy.load(Ordering::SeqCst) {
                 self.between.turned_away.fetch_add(1, Ordering::SeqCst);
                 return Carried::Answer(frame(&Said::Not { why: Why::Busy }, &[]));
@@ -958,7 +976,7 @@ mod tests {
     }
 
     fn id(desk: &Desk, number: u64) -> String {
-        deed_id((number, desk.ledger.locked().next("mac").1)).unwrap()
+        deed_id((number, desk.ledger.locked().next("mac").unwrap().1)).unwrap()
     }
 
     fn get(path: &str) -> Want {
@@ -1506,18 +1524,44 @@ mod tests {
         assert_eq!((asks(), seen.locked().len()), (Ok(()), 1));
     }
 
-    /// Started again as another device while the answer was lost: that one knows of nothing there, and "never" is not said.
+    /// Started again as another device while the answer was lost: that one knows of nothing there, and "never" is not said. It
+    /// is asked for by the one that pressed, for as long as this computer is that one.
     #[test]
     fn a_lost_answer_is_asked_for_by_the_device_that_pressed() {
-        let to: Arc<Mutex<Option<Arc<Between>>>> = Arc::default();
-        let at_vrchat = to.clone();
-        let (mut here, between, _, seen) = two(move |_| {
-            *at_vrchat.locked().as_ref().unwrap().device.locked() = "started again".into();
-            json(serde_json::json!({}))
+        // (When it becomes another device: never; while VRChat has the press; while it asks what became of it.)
+        for (when, lost, said, asked) in [("never", 2, Ok(()), 2), ("at VRChat", 1, Err(Error::OutcomeUnknown), 0), ("as it asks", 2, Err(Error::OutcomeUnknown), 1)] {
+            let to: Arc<Mutex<Option<Arc<Between>>>> = Arc::default();
+            let at_vrchat = to.clone();
+            let (mut here, between, _, seen) = two(move |_| {
+                if let Some(between) = at_vrchat.locked().as_ref() {
+                    *between.device.locked() = "started again".into();
+                }
+                json(serde_json::json!({}))
+            });
+            *between.device.locked() = "pressed".into();
+            *to.locked() = (when == "at VRChat").then(|| between.clone());
+            between.renamed_as_it_asks.store(when == "as it asks", Ordering::SeqCst);
+            between.lose.store(lost, Ordering::SeqCst);
+            assert_eq!((pressed(|| here.boop(YOU, None)), seen.locked().len()), (said, 1), "{when}");
+            assert_eq!(*between.recovers.locked(), vec!["pressed".to_string(); asked], "{when}");
+        }
+    }
+
+    /// The hour's sweep, which writes to the disk, is a call of its own: letting an answer go never waits for the ledger.
+    #[test]
+    fn letting_go_of_answers_does_not_touch_the_ledger() {
+        let desk = Desk::new(Ledger::open(None));
+        *desk.swept.locked() = Instant::now().checked_sub(SWEEP_EVERY).unwrap_or_else(Instant::now);
+        let ledger = desk.ledger.locked();
+        let (theirs, (done, over)) = (desk.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            theirs.let_go(|_| true);
+            let _ = done.send(());
         });
-        *to.locked() = Some(between.clone());
-        between.lose.store(1, Ordering::SeqCst);
-        assert_eq!((pressed(|| here.boop(YOU, None)), seen.locked().len()), (Err(Error::OutcomeUnknown), 1));
+        over.recv_timeout(Duration::from_secs(20)).expect("it waited for the ledger");
+        drop(ledger);
+        desk.sweep();
+        assert!(desk.swept.locked().elapsed() < SWEEP_EVERY);
     }
 
     /// Whoever keeps the desk is replaced while an action of the old one is under way (the account's data opened anew): both
@@ -1533,13 +1577,14 @@ mod tests {
             }
             json(serde_json::json!({}))
         });
-        let old = Desk::of(file.clone());
+        let lock = file.with_file_name("acts.lock");
+        let old = Desk::of(file.clone(), lock.clone());
         let since = old.word("mac", now(&client));
         let boop = |id: &str| Want::Act { id: id.into(), since: since.clone(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
         let (first, second) = (id(&old, 1), id(&old, 2));
         assert_eq!(told(&old, "mac", ME, &client, boop(&first)).0, Said::Became { outcome: Outcome::Running });
         drop(old);
-        let new = Desk::of(file.clone());
+        let new = Desk::of(file.clone(), lock.clone());
         assert_eq!(told(&new, "mac", ME, &client, boop(&second)).0, Said::Became { outcome: Outcome::Running });
         assert_eq!(told(&new, "mac", ME, &client, boop(&id(&new, 3))).0, Said::Not { why: Why::Busy }, "and its limits are theirs together");
         hold.store(false, Ordering::SeqCst);
@@ -1581,7 +1626,7 @@ mod tests {
         for (deed, may) in tries {
             let before = seen.locked().iter().filter(|s| !s.starts_with("GET")).count();
             let what = format!("{deed:?}");
-            let id = deed_id(desk.ledger.locked().next("mac")).unwrap();
+            let id = deed_id(desk.ledger.locked().next("mac").unwrap()).unwrap();
             let (said, _) = told(&desk, "mac", ME, &client, Want::Act { id, since: desk.word("mac", now(&client)), deed, photo: None });
             let sent = seen.locked().iter().filter(|s| !s.starts_with("GET")).count() - before;
             assert_eq!((sent, matches!(said, Said::Answer { .. })), (usize::from(may), may), "{what}: {said:?}");

@@ -740,6 +740,14 @@ impl Link {
     }
 
     #[doc(hidden)]
+    /// The direct path a question to `peer` takes now, and every one of the connection.
+    pub fn direct_paths_for_tests(&self, peer: DeviceId) -> Option<(noq::PathId, Vec<noq::PathId>)> {
+        let conn = self.inner.open_connection(&(peer, wire::ALPN_RPC))?;
+        let all = conn.paths().iter().filter(|p| p.is_ip()).map(|p| p.id()).collect();
+        Some((blobs::direct_path(&conn)?, all))
+    }
+
+    #[doc(hidden)]
     pub fn endpoint_for_tests(&self) -> &Endpoint {
         &self.inner.endpoint
     }

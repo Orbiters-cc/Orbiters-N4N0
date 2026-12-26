@@ -737,6 +737,19 @@ impl State {
         }
     }
 
+    /// Tests: a button of Home pressed on the list of `snap`, as this window shows it. Whether anything was sent.
+    #[cfg(test)]
+    pub(crate) fn press_for_tests(snap: &crate::state::Snapshot, action: Action, send: impl FnOnce(Action) -> bool) -> bool {
+        let login = &snap.vrchat_login;
+        let mut home = State { data: snap.launcher.arc(), login: Some(login.user.as_ref().map(|u| u.id.clone())), held: held(&snap.launcher, login), ..Default::default() };
+        let mut sent = false;
+        home.press(0.0, action, |a| {
+            sent = send(a);
+            sent
+        });
+        sent
+    }
+
     /// The action bound to the VRChat account whose list is on show: the service sends nothing with another one.
     fn as_shown(&self, action: Action) -> Action {
         match &self.data.source {

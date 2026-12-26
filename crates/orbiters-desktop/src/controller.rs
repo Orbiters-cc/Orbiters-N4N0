@@ -60,7 +60,8 @@ pub enum Notice {
 ///   takes it with `account_runtime` or `snapshot` held.
 /// - `account_runtime` is let go before the account is published; its generation is read under `snapshot` through
 ///   `account_generation` (C-7).
-/// - `devices_said` -> `notices` (`devices_says`); never with `account_runtime` held.
+/// - `devices_said` -> `notices` (`devices_says`); never with `account_runtime` held, and nothing slow under it: an account
+///   change waits for it.
 pub struct Controller {
     snapshot: StartsOver<Snapshot>,
     /// What the interface reads: the snapshot as it was last handed out, swapped on every change. A copy shares every
@@ -172,6 +173,10 @@ pub struct Controller {
     identity_epoch: AtomicU64,
     /// What was said of the devices of the identity signed in (controller/devices.rs): taken back with it.
     devices_said: Mutex<Vec<String>>,
+    #[cfg(test)]
+    notice_logs_for_tests: Mutex<Option<std::path::PathBuf>>,
+    #[cfg(test)]
+    devices_between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     vrchat_login: StartsOver<vrchat_login::Runtime>,
     /// Home's launcher: friends, invites, boops, Play (controller/launcher.rs).
     launcher: Mutex<launcher::Runtime>,
@@ -591,6 +596,10 @@ impl Controller {
             account_generation: AtomicU64::new(0),
             identity_epoch: AtomicU64::new(orbiters_n4n0::FIRST_EPOCH),
             devices_said: Mutex::default(),
+            #[cfg(test)]
+            notice_logs_for_tests: Mutex::default(),
+            #[cfg(test)]
+            devices_between: Mutex::default(),
             vrchat_login: StartsOver::new("the VRChat sign-in", vrchat_login::Runtime::default(), vrchat_login::Runtime::start_over), // i18n: not shown (the log)
             launcher: Mutex::new(launcher::Runtime::default()),
             launcher_machine: Mutex::new(launcher::real_machine()),
@@ -863,15 +872,32 @@ impl Controller {
 
     fn push_notice(&self, notice: Notice) {
         // Kept for Settings, Log: a toast is gone in seconds.
-        if let (Notice::Toast { kind, message }, false) = (&notice, cfg!(test)) {
+        if let (Notice::Toast { kind, message }, Some(logs)) = (&notice, self.notice_logs()) {
             let kind = match kind {
                 NoticeKind::Info => "info",
                 NoticeKind::Success => "success",
                 NoticeKind::Warning => "warning",
                 NoticeKind::Error => "error",
             };
-            orbiters_core::notice_log::append(&orbiters_core::paths::logs_dir(), kind, message, time::OffsetDateTime::now_utc().unix_timestamp());
+            orbiters_core::notice_log::append(&logs, kind, message, time::OffsetDateTime::now_utc().unix_timestamp());
         }
+        self.show_notice(notice);
+    }
+
+    /// Where notices are kept. (Tests: only where one says.)
+    fn notice_logs(&self) -> Option<std::path::PathBuf> {
+        #[cfg(test)]
+        return self.notice_logs_for_tests.locked().clone();
+        #[cfg(not(test))]
+        Some(orbiters_core::paths::logs_dir())
+    }
+
+    /// Shown and kept nowhere: the log is this computer's, read by whoever is signed in to Orbiters next.
+    pub(crate) fn notify_unkept(&self, kind: NoticeKind, message: String) {
+        self.show_notice(Notice::Toast { kind, message });
+    }
+
+    fn show_notice(&self, notice: Notice) {
         // The tray takes no notice: one that only it got waits for the next window.
         if !self.broadcast(|| ToClient::Notice { notice: notice.clone() }) {
             let mut pending = self.notices.locked();

@@ -446,8 +446,8 @@ impl Controller {
                     (l.possible, l.elsewhere, l.checking) = (list.possible, list.elsewhere, list.checking);
                 }
             });
-            if let Some(now) = self.vrchat_through_acts().filter(|now| through && Some(*now) != acts) {
-                self.launcher_there_says(now);
+            if self.vrchat_through_acts().is_some_and(|now| through && Some(now) != acts) {
+                self.launcher_reads_again();
             }
         }
         if due {
@@ -755,6 +755,10 @@ impl Controller {
         if !self.launcher_client().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
             return;
         }
+        // The same account another way by now (a sign-in here, another computer): that way's own read says it.
+        if !self.vrchat_login.locked().is_way(client, through) {
+            return self.launcher_reads_again();
+        }
         let account = Some(by.user.clone());
         match read {
             Ok((mut state, groups, worn)) => {
@@ -786,10 +790,10 @@ impl Controller {
                     fill_worlds(&mut state, &rt.worlds);
                     rt.pipeline.is_none()
                 };
-                self.launcher_commit_read(by, state);
-                // It said so, or could not be reached any more, while this was read.
-                if through && says() != acts {
-                    self.launcher_there_says(says());
+                let written = self.launcher_commit_read_of(by, Some((client, through)), state);
+                // It said so, or could not be reached any more, while this was read; or VRChat is used another way since.
+                if !written || (through && says() != acts) {
+                    self.launcher_reads_again();
                 }
                 if pipeline {
                     self.launcher_pipeline(client.clone(), by.clone());
@@ -829,11 +833,18 @@ impl Controller {
         }
     }
 
-    /// A full read's list into the state: published only when it differs from what is on show.
-    pub(in crate::controller) fn launcher_commit_read(self: &Shared, by: &By, mut state: LauncherState) {
+    /// Tests: a full read's list, however it was read.
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_commit_read(self: &Shared, by: &By, state: LauncherState) {
+        self.launcher_commit_read_of(by, None, state);
+    }
+
+    /// A full read's list into the state: published only when it differs from what is on show, and only while VRChat is used
+    /// the way it was read (`way`). Whether it was that account's and that way's.
+    pub(in crate::controller) fn launcher_commit_read_of(self: &Shared, by: &By, way: Option<(&Arc<ClientLock>, bool)>, mut state: LauncherState) -> bool {
         #[cfg(test)]
         self.test_point("commit");
-        self.publish_launcher(by, |shown| {
+        self.publish_launcher_of(by, way, |shown| {
             // The own profile, card lists and all, stays for the same account (it is read on its own, `launcher_mine`): a
             // scheduled read never erases them.
             let same_account = shown.source == state.source;
@@ -849,7 +860,7 @@ impl Controller {
             state.notice = shown.notice.clone();
             state.loading = false;
             *shown = state;
-        });
+        })
     }
 
     /// The list as it is here now, for another of the member's computers with no sign-in (batch 1239): of the account `user`,
@@ -1010,16 +1021,9 @@ impl Controller {
         rt.failures
     }
 
-    /// Whether the computer VRChat is used through does what is pressed here has changed: what it would send is offered, once the
-    /// list is read again from there, only when it does.
-    pub(in crate::controller) fn launcher_there_says(&self, acts: Acts) {
-        if acts != Acts::Does {
-            self.update_if(|s| {
-                let was = (s.launcher.elsewhere, s.launcher.checking, s.launcher.possible);
-                s.launcher.only_shows(acts == Acts::Unknown);
-                was != (s.launcher.elsewhere, s.launcher.checking, s.launcher.possible)
-            });
-        }
+    /// How VRChat is used has changed, or what the computer it is used through does: the list is read again. What that one does
+    /// not do left the list already (`vrchat_login::Runtime::hold_to_way`); what it does now is offered once read.
+    pub(in crate::controller) fn launcher_reads_again(&self) {
         self.launcher.locked().resync.store(true, Ordering::Release);
         self.rests.wake("launcher"); // i18n: not shown (a worker's name)
     }

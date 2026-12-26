@@ -4191,29 +4191,10 @@ mod tests {
             least = least.min(panel.vr_scroll);
         }
         assert!(least < -5.0 && panel.vr_scroll == 0.0 && !panel.gliding(), "{least} then {}", panel.vr_scroll);
-        // Verification of b1208, W2: one event of six notches from five rows away, up and then down past the other end: all the way there, gliding, and only
-        // then a little past it and back. Its give thrown at once stopped it short (294 units of 950).
+        // (Many notches at once, past an end: `list_scroll`'s many_notches_at_once_glide_to_the_end_then_give.)
         let most = panel.vr_most.get();
         let mut t = 620usize;
-        for (from, notches, end) in [(5.0 * row, 6.0, 0.0), (most - 5.0 * row, -6.0, most)] {
-            panel.list_at(from);
-            panel.step_list(at(t as f64 * turn));
-            panel.wheel(notches);
-            let (mut past, mut there) = (0.0f32, None);
-            for n in 1..300usize {
-                panel.step_list(at((t + n) as f64 * turn));
-                past = past.max(-panel.vr_scroll).max(panel.vr_scroll - most);
-                if there.is_none() && (panel.vr_scroll - end).abs() < 0.5 {
-                    there = Some(n);
-                    assert_eq!(past, 0.0, "from {from}: past its end before it got there");
-                }
-            }
-            t += 300;
-            assert!(there.is_some_and(|n| n < 72), "from {from}: at {end} within a second ({there:?}, at {})", panel.vr_scroll);
-            assert!(past > 5.0 && past < 40.0, "from {from}: a little past ({past})");
-            assert!(panel.vr_scroll == end && !panel.gliding(), "from {from}: back at rest at {end}, at {}", panel.vr_scroll);
-        }
-        // Verification of b1208, W2 again: a wheel during a throw, against it, either way. The throw went on and took the wheel's place as its own (six notches up
+        // Verification of b1208, W2: a wheel during a throw, against it, either way. The throw went on and took the wheel's place as its own (six notches up
         // from 950 asked for 0; the next frame had it at 960.9, and there it went). Now the throw gives way, and the wheel's place is from where the list is.
         for (from, throw, notches, end) in [(5.0 * row, 2000.0, 6.0, 0.0), (most - 5.0 * row, -2000.0, -6.0, most)] {
             panel.list_at(from);

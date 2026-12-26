@@ -1691,9 +1691,6 @@ pub struct Resync {
     pub unlearnt: u32,
     /// The last of them: why, how far it would have moved the copy (m), and at how many places apart the copy was.
     pub unlearnt_last: Option<(&'static str, f32, usize)>,
-    /// Replays: the teleport rule off (to measure what it does).
-    #[cfg(test)]
-    pub no_jump: bool,
     /// Replays: what was done, when (s from `log_from`), and how far.
     #[cfg(test)]
     pub log: Vec<(f64, &'static str, f32)>,
@@ -2417,8 +2414,6 @@ impl Resync {
                 // Neither hand moved between the two poses (VRChat sends none while still, so they may be far apart): nothing of the person's moved it.
                 let _ = then_at;
                 let still = (0..2).all(|h| match (hands_then[h], turn.hands[h]) { (Some(a), Some(b)) => { let d = sub(column(&a, 3), column(&b, 3)); dot(d, d).sqrt() < 0.01 } _ => true });
-                #[cfg(test)]
-                let still = still && !self.no_jump;
                 // While VRChat says its player moves, a centimetre's jump is the world moving (a mover, a fall): not only a teleport's metres.
                 let jump = if self.said_moving_until.is_some_and(|u| when <= u) { 0.01 } else { TELEPORT_M };
                 if still && dot(jumped, jumped).sqrt() > jump && dot(copied, copied).sqrt() < 0.01 {
@@ -3956,39 +3951,9 @@ mod tests {
         assert!(turned(&reckon.where_now([None, None]).unwrap(), &rolled) < 0.01);
     }
 
-    /// One measure of the copy against VRChat's panel: when (s), at its middle and its worst corner (m), its turn (degrees).
-    #[derive(Clone, Copy, Debug)]
-    struct Off {
-        t: f32,
-        centre: f32,
-        corner: f32,
-        deg: f32,
-    }
-
-    fn off(t: f32, copy: &Matrix34, truth: &Matrix34) -> Off {
-        let corner = [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].iter().map(|(sx, sy)| {
-            let local = [sx * GRAB_BOX[1], sy * GRAB_BOX[3], 0.0];
-            let d = sub(add(column(copy, 3), turn(copy, local)), add(column(truth, 3), turn(truth, local)));
-            dot(d, d).sqrt()
-        }).fold(0.0f32, f32::max);
-        Off { t, centre: apart(copy, truth), corner, deg: turned(copy, truth) }
-    }
-
     /// Replays a run recorded in the sandbox (2026-12-01 and 12-02: the hands as SteamVR gave them, VRChat's grips' pulls, VRChat's own pose of
-    /// its panel as it came) through the copy, before and after batch 1201 G, and measures it against VRChat's panel: at each rest, and at each
-    /// pose VRChat sent while moving (its frame matched to ours within [`MATCH_SPREAD`], as the re-sync does, and at a fixed [`OSC_POSE_LATE`]).
-    fn replay(path: &std::path::Path, after: bool) -> (Vec<Off>, Vec<Off>, Vec<Off>) {
-        replay_with(path, after, false, false).0
-    }
-
-    /// [`replay`], with the teleport rule off when asked; and what the re-sync did. `live`: as in a person's session (round 5), VRChat's world
-    /// not given but learnt, and VRChat's Smooth Movement and Auto Level not known (it says them only when they change).
-    /// `known`: with `live`, VRChat's switches known as it had them (read from its OSCQuery tree, round 5) rather than not known.
-    fn replay_with(path: &std::path::Path, after: bool, no_jump: bool, live: bool) -> ((Vec<Off>, Vec<Off>, Vec<Off>), Vec<(f64, &'static str, f32)>) {
-        replay_live(path, after, no_jump, live, false)
-    }
-
-    fn replay_live(path: &std::path::Path, after: bool, no_jump: bool, live: bool, known: bool) -> ((Vec<Off>, Vec<Off>, Vec<Off>), Vec<(f64, &'static str, f32)>) {
+    /// its panel as it came) through the copy, before and after batch 1201 G: how far its middle is from VRChat's panel at each rest (mm).
+    fn replay(path: &std::path::Path, after: bool) -> Vec<f32> {
         use super::super::vrchat_grip::{Click, Grips};
         let data: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let w = &data["world"];
@@ -4007,9 +3972,7 @@ mod tests {
             reckon.put(Some(h as usize), start, hands_of(&frames[0])[h as usize]);
         }
         reckon.step_at(at(0.0), hands_of(&frames[0]), first, [false; 2]);
-        let mut resync = if live { Resync::default() } else { Resync::with_world(world) };
-        resync.no_jump = no_jump;
-        resync.log_from = Some(clock);
+        let mut resync = Resync::with_world(world);
         let osc = data["osc"].as_array().unwrap();
         let mut next = 0;
         let said_moved: Vec<f64> = data["moved"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
@@ -4036,7 +3999,7 @@ mod tests {
                 while next < osc.len() && osc[next]["t"].as_f64().unwrap() <= t {
                     let o = &osc[next];
                     let pose: [f32; 6] = std::array::from_fn(|i| o["v"][i].as_f64().unwrap() as f32);
-                    let options = if live && !known { PoseOptions { smooth: None, level: None } } else { PoseOptions { smooth: Some(o["s"].as_bool().unwrap()), level: Some(false) } };
+                    let options = PoseOptions { smooth: Some(o["s"].as_bool().unwrap()), level: Some(false) };
                     let r = resync.heard(at(o["t"].as_f64().unwrap()), pose, options, &mut reckon);
                     moved |= matches!(r, Some(Resynced::Put { .. } | Resynced::Settled { .. }));
                     moved |= learnt(&mut reckon, &mut resync, r);
@@ -4064,32 +4027,7 @@ mod tests {
             }
             Some(p)
         };
-        let rests: Vec<Off> = data["rests"].as_array().unwrap().iter().filter_map(|r| {
-            let t = r["t"].as_f64().unwrap();
-            Some(off(t as f32, &shown_at(t)?, &m(&r["panel"])))
-        }).collect();
-        // While moving: every pose VRChat sent while its pose changed by over 2 mm since the last (Smooth Movement off).
-        let (mut matched, mut fixed) = (Vec::new(), Vec::new());
-        let late = OSC_POSE_LATE.as_secs_f64();
-        let mut last: Option<Matrix34> = None;
-        for o in osc {
-            let pose: [f32; 6] = std::array::from_fn(|i| o["v"][i].as_f64().unwrap() as f32);
-            let truth = world.to_room(&unity_pose(pose));
-            let moving = last.is_some_and(|l| apart(&l, &truth) > 0.002);
-            last = Some(truth);
-            if !moving || o["s"].as_bool().unwrap() {
-                continue;
-            }
-            let t = o["t"].as_f64().unwrap();
-            if let Some(copy) = shown_at(t - late) {
-                fixed.push(off(t as f32, &copy, &truth));
-            }
-            let spread = MATCH_SPREAD.as_secs_f64();
-            if let Some(best) = (0..=16).filter_map(|k| { let tt = t - late - spread + k as f64 * spread / 8.0; shown_at(tt).map(|c| off(t as f32, &c, &truth)) }).min_by(|a, b| a.centre.total_cmp(&b.centre)) {
-                matched.push(best);
-            }
-        }
-        ((rests, matched, fixed), resync.log)
+        data["rests"].as_array().unwrap().iter().filter_map(|r| Some(apart(&shown_at(r["t"].as_f64().unwrap())?, &m(&r["panel"])) * 1000.0)).collect()
     }
 
     /// What the overlay does when VRChat's world was learnt: the copy moves by its own offset.
@@ -4103,44 +4041,6 @@ mod tests {
         true
     }
 
-    fn quantiles(v: &mut [f32]) -> (f32, f32, f32) {
-        v.sort_by(f32::total_cmp);
-        let q = |p: f32| v.get(((v.len() as f32 - 1.0) * p).round() as usize).copied().unwrap_or(f32::NAN);
-        (q(0.5), q(0.95), q(1.0))
-    }
-
-    fn summary(offs: &[Off]) -> String {
-        let (c, k, d) = (quantiles(&mut offs.iter().map(|o| o.centre * 1000.0).collect::<Vec<_>>()), quantiles(&mut offs.iter().map(|o| o.corner * 1000.0).collect::<Vec<_>>()), quantiles(&mut offs.iter().map(|o| o.deg).collect::<Vec<_>>()));
-        let window = |a: f32, b: f32| { let w: Vec<f32> = offs.iter().filter(|e| e.t >= a && e.t < b).map(|e| e.centre * 1000.0).collect(); if w.is_empty() { "--".to_string() } else { format!("{:.1}", w.iter().sum::<f32>() / w.len() as f32) } };
-        format!("centre mm {:.1}/{:.1}/{:.1}, corner mm {:.1}/{:.1}/{:.1}, deg {:.2}/{:.2}/{:.2} (median/p95/worst; n {}); centre at 0-5 s {}, 25-35 s {}, 110-120 s {}", c.0, c.1, c.2, k.0, k.1, k.2, d.0, d.1, d.2, offs.len(), window(0.0, 5.0), window(25.0, 35.0), window(110.0, 120.1))
-    }
-
-    fn report(path: &std::path::Path) -> String {
-        let (rb, mb, fb) = replay(path, false);
-        let ((ra, ma, fa), log) = replay_with(path, true, false, false);
-        let ((rj, mj, _), _) = replay_with(path, true, true, false);
-        let ((rl, ml, _), live_log) = replay_with(path, true, false, true);
-        let learnt_at = live_log.iter().find(|l| l.1 == "learnt").map_or("never".to_string(), |l| format!("{:.1} s ({:.1} mm)", l.0, l.2 * 1000.0));
-        let ((rk, mk, _), known_log) = replay_live(path, true, false, true, true);
-        let known_at = known_log.iter().find(|l| l.1 == "learnt").map_or("never".to_string(), |l| format!("{:.1} s ({:.1} mm)", l.0, l.2 * 1000.0));
-        let mut kinds: std::collections::BTreeMap<&str, (usize, f32)> = Default::default();
-        for (_, what, by) in &log {
-            let e = kinds.entry(what).or_default();
-            e.0 += 1;
-            e.1 = e.1.max(*by);
-        }
-        let first: Vec<String> = log.iter().filter(|l| l.1 != "settled").take(12).map(|l| format!("{:.1}s {} {:.0}mm", l.0, l.1, l.2 * 1000.0)).collect();
-        format!("{}
-  re-sync did: {kinds:?}; first: {}
-  no teleport rule: at rest {}
-                    moving {}
-  live (world learnt, switches unknown): learnt {learnt_at}; at rest {}
-                    moving {}
-  live (world learnt, switches known): learnt {known_at}; at rest {}
-                    moving {}
-", path.display(), first.join(", "), summary(&rj), summary(&mj), summary(&rl), summary(&ml), summary(&rk), summary(&mk)) + &format!("{}\n  at rest   before: {}\n            after:  {}\n  moving    before: {}\n  (matched) after:  {}\n  moving    before: {}\n  (30 ms)   after:  {}", path.display(), summary(&rb), summary(&ra), summary(&mb), summary(&ma), summary(&fb), summary(&fa))
-    }
-
     /// The owner's complaints, replayed (40 s of each run in the repository): fast takes and let-gos while the hand sweeps, and the two hands
     /// pressing in turn and at once. Before: the copy ends tens of centimetres from VRChat's panel and stays there; after: on it, at rest within
     /// 2 mm at its middle for most rests.
@@ -4148,12 +4048,14 @@ mod tests {
     fn fast_grabs_and_two_hands_stay_on_vrchat_s_panel() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/sandbox-2026-12-01");
         for run in ["sweeps-40s.json", "conflicts-40s.json"] {
-            println!("{}", report(&dir.join(run)));
-            let (before, _, _) = replay(&dir.join(run), false);
-            let (after, _, _) = replay(&dir.join(run), true);
-            let median = |e: &[Off]| quantiles(&mut e.iter().map(|o| o.centre * 1000.0).collect::<Vec<_>>()).0;
-            assert!(median(&before) > 20.0, "{run}: the defect is in the recording");
-            assert!(median(&after) < 3.0, "{run}: {}", summary(&after));
+            let median = |after: bool| {
+                let mut off = replay(&dir.join(run), after);
+                off.sort_by(f32::total_cmp);
+                (off[((off.len() as f32 - 1.0) * 0.5).round() as usize], off)
+            };
+            assert!(median(false).0 > 20.0, "{run}: the defect is in the recording");
+            let (after, all) = median(true);
+            assert!(after < 3.0, "{run}: {after} mm of {all:?}");
         }
     }
 

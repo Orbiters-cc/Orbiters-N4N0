@@ -363,7 +363,8 @@ mod desktop_typing_audit_tests {
     }
 
     /// Regression for batch 1210: `Sheet::VideoHistory` cleared `stage.host.dirty` nowhere, so once
-    /// `stage.host.dirty` was set (on opening the sheet), every turn at rest repainted the full page.
+    /// `stage.host.dirty` was set (on opening the sheet), every turn at rest repainted the full page. And scrolling a sheet
+    /// must only dirty `Zone::Takeover`, never `Zone::SheetBack` or the side wing panels in `self.list`.
     #[test]
     fn video_history_at_rest_does_not_repaint_continuously() {
         let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
@@ -373,7 +374,7 @@ mod desktop_typing_audit_tests {
         p.takeover_place = zones::place(Zone::Takeover, client);
         p.back_place = zones::place(Zone::SheetBack, client);
         p.set_open(Some(Around::QuickMenu), zones::layout(Around::QuickMenu, client), &snap);
-        p.history.stand_in(panels::history_sheet::sample(20, 1_800_000_000));
+        p.history.stand_in(panels::history_sheet::sample(60, 1_800_000_000));
         p.open_sheet(Sheet::VideoHistory, panels::history_sheet::TITLE, &snap);
         // Settle the initial two paints (first paint + font atlas settle).
         for _ in 0..4 {
@@ -394,39 +395,13 @@ mod desktop_typing_audit_tests {
         }
         assert_eq!(takeover_paints, 0, "VideoHistory must not repaint at rest");
         assert!(!p.stage.host.dirty, "stage.host.dirty cleared once VideoHistory painted");
-    }
-
-    /// Regression for batch 1210: scrolling a gallery-scroll sheet (`VideoHistory`, `Social`, `Pictures`)
-    /// must only dirty `Zone::Takeover`, never `Zone::SheetBack` or the side wing panels in `self.list`.
-    #[test]
-    fn scrolling_a_sheet_does_not_dirty_sheet_back_or_wings() {
-        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
-        let backend: Ctl = std::sync::Arc::new(crate::screenshot::Still);
-        let mut p = Panels::new(backend, 1.0, true);
-        let client = egui::vec2(1280.0, 720.0);
-        p.takeover_place = zones::place(Zone::Takeover, client);
-        p.back_place = zones::place(Zone::SheetBack, client);
-        p.set_open(Some(Around::QuickMenu), zones::layout(Around::QuickMenu, client), &snap);
-        p.history.stand_in(panels::history_sheet::sample(60, 1_800_000_000));
-        p.open_sheet(Sheet::VideoHistory, panels::history_sheet::TITLE, &snap);
-        for _ in 0..4 {
-            p.follow(&snap, 0);
-            p.step_springs(0.05);
-            p.paint(&snap, |_, _| {});
-        }
+        // Scrolled: the page alone paints.
         let mut list_paints = 0usize;
-        let mut takeover_paints = 0usize;
         for _ in 0..10 {
             p.wheel(-1.0);
             p.step_springs(0.016);
             p.follow(&snap, 0);
-            p.paint(&snap, |panel, _| {
-                if panel.zone == Zone::Takeover {
-                    takeover_paints += 1;
-                } else {
-                    list_paints += 1;
-                }
-            });
+            p.paint(&snap, |panel, _| if panel.zone == Zone::Takeover { takeover_paints += 1 } else { list_paints += 1 });
         }
         assert!(takeover_paints >= 5, "Takeover must repaint while scrolling (got {takeover_paints})");
         assert_eq!(list_paints, 0, "SheetBack and wing panels must stay clean while scrolling Takeover");
@@ -478,11 +453,13 @@ mod b1213_media_tests {
             assert!(began.elapsed() < Duration::from_secs(20), "the first list never came");
             std::thread::sleep(Duration::from_millis(10));
         }
-        // Whatever the first scan's own news, settled.
-        std::thread::sleep(Duration::from_millis(600));
-        for _ in 0..50 {
+        // The first walk of the folders over, and its own news taken.
+        let mut quiet = 0;
+        while quiet < 10 {
             panels.follow(&snap, 0);
-            std::thread::sleep(Duration::from_millis(10));
+            quiet = if crate::worlds::picture_scan_running() || panels.recents.rx.is_some() { 0 } else { quiet + 1 };
+            assert!(began.elapsed() < Duration::from_secs(60), "the first walk never ended");
+            std::thread::sleep(Duration::from_millis(5));
         }
         let month = vrchat.join("2099-01");
         std::fs::create_dir_all(&month).unwrap();
@@ -574,10 +551,11 @@ mod b1213_media_tests {
     /// at once (the version alone did not change), and a listing of the old ones still on its way is not taken.
     #[test]
     fn other_folders_are_listed_at_once_and_the_old_listing_is_dropped() {
+        static LET_GO: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
         fn by_folder(_: &std::path::Path, folders: &[PathBuf]) -> Vec<LoadedRecent> {
             let name = folders.first().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
             if name == "slow" {
-                std::thread::sleep(Duration::from_millis(300));
+                drop(LET_GO.1.wait_while(LET_GO.0.lock().unwrap(), |let_go| !*let_go));
             }
             vec![video(&format!("{name}.mp4"), &name, 1)]
         }
@@ -598,8 +576,12 @@ mod b1213_media_tests {
         // A slow listing of a folder left at once for another: only the last one's list is taken.
         recents.follow((0, 0), std::path::Path::new(""), &[PathBuf::from("slow")], None);
         until(&mut recents, "third");
-        std::thread::sleep(Duration::from_millis(500));
-        recents.follow((0, 0), std::path::Path::new(""), &[PathBuf::from("third")], None);
-        assert_eq!(keys(&recents), [PathBuf::from("third.mp4")]);
+        *LET_GO.0.lock().unwrap() = true;
+        LET_GO.1.notify_all();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(3));
+            recents.follow((0, 0), std::path::Path::new(""), &[PathBuf::from("third")], None);
+            assert_eq!(keys(&recents), [PathBuf::from("third.mp4")]);
+        }
     }
 }

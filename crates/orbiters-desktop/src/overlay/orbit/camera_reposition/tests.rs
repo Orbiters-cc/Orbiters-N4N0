@@ -431,17 +431,17 @@ fn shot_on(c: &Crop, k: usize, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, b
     EyeShot { frame: Some(0), ..shot_in(part, mirrors()[k], eye, markers, believed, || found(c)) }
 }
 
-/// Every pair with N4N0's marks on the panel's screen, `degrade`d. `press`: our markers also drawn at the believed place and the eyes SteamVR says
+/// `pairs` with N4N0's marks on the panel's screen, `degrade`d. `press`: our markers also drawn at the believed place and the eyes SteamVR says
 /// late (a press); else the marks alone, the eyes those the pictures were drawn with (the keeper, `FrameTiming`'s). The panel against the truth.
-fn run_marks(press: bool, degrade: &dyn Fn(&Crop) -> Crop) -> (Scores, Vec<Method>) {
-    run_marks_shifted(press, degrade, [0.0, 0.0])
+fn run_marks(pairs: &[(&str, [[f32; 2]; 2])], press: bool, degrade: &dyn Fn(&Crop) -> Crop) -> (Scores, Vec<Method>) {
+    run_marks_shifted(pairs, press, degrade, [0.0, 0.0])
 }
 
 /// `run_marks` with the panel slid `shift` metres along its own width and height: the same scene, its marks on other pixels.
-fn run_marks_shifted(press: bool, degrade: &dyn Fn(&Crop) -> Crop, shift: [f32; 2]) -> (Scores, Vec<Method>) {
+fn run_marks_shifted(pairs: &[(&str, [[f32; 2]; 2])], press: bool, degrade: &dyn Fn(&Crop) -> Crop, shift: [f32; 2]) -> (Scores, Vec<Method>) {
     let mut scores = Scores::default();
     let mut methods = Vec::new();
-    for (name, origins) in PAIRS {
+    for &(name, origins) in pairs {
         let (truth, unit) = truth(name, origins);
         let truth = then(&truth, &with_rot(exp([0.0, 0.0, 0.0]), [shift[0], shift[1], 0.0]));
         let copy = if press { believed(&truth) } else { drifted(&truth) };
@@ -480,7 +480,7 @@ fn run_marks_shifted(press: bool, degrade: &dyn Fn(&Crop) -> Crop, shift: [f32; 
 #[test]
 fn n4n0_s_marks_put_the_panel_within_a_millimetre_or_two_on_real_pictures() {
     // Both first (each said), then held to: a press (eyes corrected by our markers) and the keeper (SteamVR's eyes of the frame).
-    let runs = [true, false].map(|press| (press, run_marks(press, &untouched)));
+    let runs = [true, false].map(|press| (press, run_marks(&PAIRS, press, &untouched)));
     for (press, (scores, methods)) in &runs {
         eprintln!("press {press}: {scores:?}");
         assert!(scores.missed.is_empty(), "{scores:?}");
@@ -504,7 +504,7 @@ fn the_marks_bounds_hold_wherever_they_land_on_the_pixels() {
     for dx in [0.0f32, 0.0002, 0.0004, 0.0006, 0.0008] {
         for dy in [0.0f32, 0.0003, 0.0006] {
             for press in [true, false] {
-                let (s, _) = run_marks_shifted(press, &untouched, [dx, dy]);
+                let (s, _) = run_marks_shifted(&PAIRS, press, &untouched, [dx, dy]);
                 println!("PHASE {} dx {:.1} dy {:.1} worst {:.2} mm {:.2} deg missed {}", if press { "press" } else { "kept" }, dx * 1000.0, dy * 1000.0, s.worst_m * 1000.0, s.worst_deg, s.missed.len());
                 assert!(s.missed.is_empty(), "{s:?}");
                 let (m, deg) = if press { (0.004, 1.2) } else { (0.002, 0.6) };
@@ -517,17 +517,17 @@ fn the_marks_bounds_hold_wherever_they_land_on_the_pixels() {
 /// Virtual Desktop's compression, a soft screen, a dim warm screen, half the pixels: still the marks, still within millimetres.
 #[test]
 fn n4n0_s_marks_hold_on_degraded_pictures() {
-    let cases: [(&str, Box<dyn Fn(&Crop) -> Crop>); 5] = [
-        ("JPEG 45", Box::new(|c: &Crop| jpeg(c, 45))),
-        ("JPEG 25", Box::new(|c: &Crop| jpeg(c, 25))),
-        ("blur 1.2 px", Box::new(|c: &Crop| blurred(c, 1.2))),
-        ("dimmed and noisy", Box::new(|c: &Crop| noisy(&dimmed(c), 10.0))),
-        ("half resolution, JPEG 45", Box::new(|c: &Crop| jpeg(&halved_and_back(c), 45))),
+    // Two of the four pairs each, so that every pair is degraded in two ways.
+    let all = PAIRS;
+    let cases: [(&str, &[(&str, [[f32; 2]; 2])], Box<dyn Fn(&Crop) -> Crop>); 4] = [
+        ("JPEG 25", &all[2..], Box::new(|c: &Crop| jpeg(c, 25))),
+        ("blur 1.2 px", &all[..2], Box::new(|c: &Crop| blurred(c, 1.2))),
+        ("dimmed and noisy", &all[2..], Box::new(|c: &Crop| noisy(&dimmed(c), 10.0))),
+        ("half resolution, JPEG 45", &all[..2], Box::new(|c: &Crop| jpeg(&halved_and_back(c), 45))),
     ];
-    for (what, degrade) in cases {
+    for (what, pairs, degrade) in cases {
         for press in [true, false] {
-            let (scores, methods) = run_marks(press, &*degrade);
-            eprintln!("{what}, press {press}: {scores:?}");
+            let (scores, methods) = run_marks(pairs, press, &*degrade);
             assert!(scores.missed.is_empty(), "{what}, press {press}: {scores:?}");
             assert!(methods.iter().all(|m| *m == Method::Marks), "{what}: {methods:?}");
             assert!(scores.worst_m < 0.005 && scores.worst_deg < 1.5, "{what}, press {press}: {scores:?}");

@@ -1671,29 +1671,20 @@ mod tests {
         assert!((share.logical() - Zone::CameraShareDesk.units().size()).length() < 2.5);
     }
 
-    /// Batch 1212 item 3: the "Show Orbiters" pill never clips or overlaps any VRChat Quick Menu surface
-    /// (main panel, header/FPS row, left wing, right wing, bottom icons) in every wing combination,
-    /// every language's pill width, in VR and across all desktop window sizes and aspects.
+    /// VRChat's Quick Menu: its main panel, header/FPS row, bottom icons and both wings (one wing or none is fewer of them).
+    const VRCHAT_QM: [Rect; 5] = [VRCHAT_QM_MAIN, VRCHAT_QM_HEADER, VRCHAT_QM_BOTTOM, VRCHAT_QM_LEFT_WING, VRCHAT_QM_RIGHT_WING];
+
+    /// [`VRCHAT_QM`] on a desktop window of `client`'s size.
+    fn vrchat_qm_on_screen(client: Vec2) -> [Rect; 5] {
+        let (center, unit) = quick_menu(client);
+        VRCHAT_QM.map(|u| Rect::from_min_max(center + u.min.to_vec2() * unit, center + u.max.to_vec2() * unit))
+    }
+
+    /// Batch 1212 item 3: the "Show Orbiters" pill never clips or overlaps any VRChat Quick Menu surface,
+    /// at every language's pill width, in VR and across all desktop window sizes and aspects.
     #[test]
     fn show_pill_never_overlaps_vrchat_quick_menu_or_wings() {
         use orbiters_i18n::{in_language, Language};
-        let wing_cases: [(&str, bool, bool); 4] = [
-            ("no wing", false, false),
-            ("left wing", true, false),
-            ("right wing", false, true),
-            ("both wings", true, true),
-        ];
-        let vrchat_rects = |left_wing: bool, right_wing: bool| -> Vec<Rect> {
-            let mut v = vec![VRCHAT_QM_MAIN, VRCHAT_QM_HEADER, VRCHAT_QM_BOTTOM];
-            if left_wing {
-                v.push(VRCHAT_QM_LEFT_WING);
-            }
-            if right_wing {
-                v.push(VRCHAT_QM_RIGHT_WING);
-            }
-            v
-        };
-        let all_sizes: Vec<(f32, f32)> = SIZES.into_iter().chain([(2560.0, 1440.0), (640.0, 480.0)]).collect();
         for lang in Language::ALL {
             in_language(lang, || {
                 for desktop in [false, true] {
@@ -1702,96 +1693,82 @@ mod tests {
                     let units = show_pill_units(pill_size.x, pill_size.y);
                     // In Quick Menu units (VR & desktop base): above the header with gap, clear of all VRChat surfaces.
                     assert!(units.bottom() <= VRCHAT_QM_HEADER.top() - SHOW_PILL_GAP + 0.01, "{lang:?} desktop={desktop}: {units:?}");
-                    for (name, lw, rw) in wing_cases {
-                        for vrc in vrchat_rects(lw, rw) {
-                            assert!(!units.intersects(vrc), "{lang:?} desktop={desktop} {name}: pill {units:?} overlaps VRChat {vrc:?}");
-                        }
+                    for vrc in VRCHAT_QM {
+                        assert!(!units.intersects(vrc), "{lang:?} desktop={desktop}: pill {units:?} overlaps VRChat {vrc:?}");
                     }
-                    // On desktop across every supported window size and aspect ratio.
-                    if desktop {
-                        for (w, h) in &all_sizes {
-                            let client = vec2(*w, *h);
-                            let placed = show_pill_on_screen(client, pill_size.x, pill_size.y)
-                                .unwrap_or_else(|| panic!("{lang:?} {w}x{h}: pill did not fit"));
-                            assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(placed.rect), "{lang:?} {w}x{h}: {:?}", placed.rect);
-                            let (center, unit) = quick_menu(client);
-                            let to_screen = |u: Rect| Rect::from_min_max(center + u.min.to_vec2() * unit, center + u.max.to_vec2() * unit);
-                            for (name, lw, rw) in wing_cases {
-                                for vrc in vrchat_rects(lw, rw) {
-                                    let vrc_px = to_screen(vrc);
-                                    assert!(!placed.rect.intersects(vrc_px), "{lang:?} {w}x{h} {name}: pill {:?} overlaps VRChat {vrc_px:?}", placed.rect);
-                                }
-                            }
-                        }
+                    if !desktop {
+                        continue;
                     }
-                    // Floating Free space chip (in Zone::SheetCorner above the sheet's top-right, left of status chip)
-                    // also never overlaps any VRChat Quick Menu surface, wings, status chip, or Hide controls.
-                    if orbiters_core::osc::VRCHAT_RUNS_HERE {
-                        for bytes in [0u64, 10_800_000_000] {
-                            let page_facts = super::super::panels::Facts {
-                                desktop,
-                                sheet: Some(super::super::panels::Sheet::Pictures),
-                                sheet_title: "Media".into(),
-                                free_space_bytes: bytes,
-                                corner: super::super::panels::Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
-                                ..Default::default()
-                            };
-                            let back_units = in_units(Zone::SheetBack);
-                            let corner_u = super::super::corner_placed(&page_facts, back_units).expect("corner floats");
-                            let items_u = super::super::panels::corner_float_items(&page_facts, corner_u.logical().x, corner_u.logical().y);
-                            let fs_item = items_u.iter().find(|i| i.action == super::super::panels::Action::FreeSpace).expect("Free space chip present");
-                            let fs_units = fs_item.rect.translate(corner_u.rect.min.to_vec2());
-                            // Clear of every sibling chip in SheetCorner.
-                            for other in items_u.iter().filter(|i| i.action != super::super::panels::Action::FreeSpace) {
-                                assert!(!fs_item.rect.intersects(other.rect), "{lang:?} desktop={desktop} bytes={bytes}: Free space overlaps {:?}", other.look);
-                            }
-                            // Clear of every VRChat surface and Hide controls in Quick Menu units (VR & desktop base).
-                            for (name, lw, rw) in wing_cases {
-                                for vrc in vrchat_rects(lw, rw) {
-                                    assert!(!fs_units.intersects(vrc), "{lang:?} desktop={desktop} bytes={bytes} {name}: Free space chip {fs_units:?} overlaps VRChat {vrc:?}");
-                                }
-                            }
-                            assert!(!fs_units.intersects(Zone::WingName.units()) && !fs_units.intersects(Zone::QmStrip.units()) && !fs_units.intersects(back_units.rect));
-                            // Clear of every VRChat surface in VR after `clear_of_sheet_at` and inside every desktop window size.
-                            if !desktop {
-                                let vr_corner = super::super::vr::clear_of_sheet_at(corner_u, true, 1.0);
-                                let vr_fs = fs_item.rect.translate(vr_corner.rect.min.to_vec2());
-                                for (name, lw, rw) in wing_cases {
-                                    for vrc in vrchat_rects(lw, rw) {
-                                        assert!(!vr_fs.intersects(vrc), "{lang:?} VR bytes={bytes} {name}: Free space chip {vr_fs:?} overlaps VRChat {vrc:?}");
-                                    }
-                                }
-                            } else {
-                                for (w, h) in &all_sizes {
-                                    let client = vec2(*w, *h);
-                                    let Some(back_px) = place(Zone::SheetBack, client) else { continue };
-                                    let corner_px = super::super::corner_placed(&page_facts, back_px).expect("desktop corner floats");
-                                    let fs_px = Rect::from_min_size(
-                                        corner_px.rect.min + fs_item.rect.min.to_vec2() * corner_px.unit,
-                                        fs_item.rect.size() * corner_px.unit,
-                                    );
-                                    assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(fs_px), "{lang:?} {w}x{h}: Free space chip {fs_px:?} outside window");
-                                    let (center, unit) = quick_menu(client);
-                                    let to_screen = |u: Rect| Rect::from_min_max(center + u.min.to_vec2() * unit, center + u.max.to_vec2() * unit);
-                                    for (name, lw, rw) in wing_cases {
-                                        for vrc in vrchat_rects(lw, rw) {
-                                            let vrc_px = to_screen(vrc);
-                                            assert!(!fs_px.intersects(vrc_px), "{lang:?} {w}x{h} {name}: Free space chip {fs_px:?} overlaps VRChat {vrc_px:?}");
-                                        }
-                                    }
-                                }
-                            }
+                    for (w, h) in SIZES.into_iter().chain([(2560.0, 1440.0), (640.0, 480.0)]) {
+                        let client = vec2(w, h);
+                        let placed = show_pill_on_screen(client, pill_size.x, pill_size.y).unwrap_or_else(|| panic!("{lang:?} {w}x{h}: pill did not fit"));
+                        assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(placed.rect), "{lang:?} {w}x{h}: {:?}", placed.rect);
+                        for vrc in vrchat_qm_on_screen(client) {
+                            assert!(!placed.rect.intersects(vrc), "{lang:?} {w}x{h}: pill {:?} overlaps VRChat {vrc:?}", placed.rect);
                         }
                     }
                 }
             });
         }
-        // Hide controls when menus are shown (WingName, QmStrip, WheelHide) also stay off every VRChat Quick Menu surface.
-        for (name, lw, rw) in wing_cases {
-            for vrc in vrchat_rects(lw, rw) {
-                assert!(!Zone::WingName.units().intersects(vrc), "{name}: WingName overlaps {vrc:?}");
-                assert!(!Zone::QmStrip.units().intersects(vrc), "{name}: QmStrip overlaps {vrc:?}");
-            }
+        // Nor do the Hide controls while the menus are shown.
+        for vrc in VRCHAT_QM {
+            assert!(!Zone::WingName.units().intersects(vrc) && !Zone::QmStrip.units().intersects(vrc), "{vrc:?}");
+        }
+    }
+
+    /// The floating Free space chip (in Zone::SheetCorner above the sheet's top-right, left of the status chip) never overlaps any
+    /// VRChat Quick Menu surface, the status chip or the Hide controls either.
+    #[test]
+    fn free_space_chip_never_overlaps_vrchat_quick_menu_or_its_neighbours() {
+        use super::super::panels::{corner_float_items, Action, Corner, Facts, Sheet};
+        use orbiters_i18n::{in_language, Language};
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            return;
+        }
+        for (lang, desktop, bytes) in Language::ALL.into_iter().flat_map(|l| [(l, false, 0u64), (l, false, 10_800_000_000), (l, true, 0), (l, true, 10_800_000_000)]) {
+            in_language(lang, || {
+                let page_facts = Facts {
+                    desktop,
+                    sheet: Some(Sheet::Pictures),
+                    sheet_title: "Media".into(),
+                    free_space_bytes: bytes,
+                    corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
+                    ..Default::default()
+                };
+                let back_units = in_units(Zone::SheetBack);
+                let corner_u = super::super::corner_placed(&page_facts, back_units).expect("corner floats");
+                let items_u = corner_float_items(&page_facts, corner_u.logical().x, corner_u.logical().y);
+                let fs_item = items_u.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip present");
+                let fs_units = fs_item.rect.translate(corner_u.rect.min.to_vec2());
+                // Clear of every sibling chip in SheetCorner.
+                for other in items_u.iter().filter(|i| i.action != Action::FreeSpace) {
+                    assert!(!fs_item.rect.intersects(other.rect), "{lang:?} desktop={desktop} bytes={bytes}: Free space overlaps {:?}", other.look);
+                }
+                // Clear of every VRChat surface and Hide controls in Quick Menu units (VR & desktop base).
+                for vrc in VRCHAT_QM {
+                    assert!(!fs_units.intersects(vrc), "{lang:?} desktop={desktop} bytes={bytes}: Free space chip {fs_units:?} overlaps VRChat {vrc:?}");
+                }
+                assert!(!fs_units.intersects(Zone::WingName.units()) && !fs_units.intersects(Zone::QmStrip.units()) && !fs_units.intersects(back_units.rect));
+                // Clear of every VRChat surface in VR after `clear_of_sheet_at` and inside every desktop window size.
+                if !desktop {
+                    let vr_corner = super::super::vr::clear_of_sheet_at(corner_u, true, 1.0);
+                    let vr_fs = fs_item.rect.translate(vr_corner.rect.min.to_vec2());
+                    for vrc in VRCHAT_QM {
+                        assert!(!vr_fs.intersects(vrc), "{lang:?} VR bytes={bytes}: Free space chip {vr_fs:?} overlaps VRChat {vrc:?}");
+                    }
+                    return;
+                }
+                for (w, h) in SIZES.into_iter().chain([(2560.0, 1440.0), (640.0, 480.0)]) {
+                    let client = vec2(w, h);
+                    let Some(back_px) = place(Zone::SheetBack, client) else { continue };
+                    let corner_px = super::super::corner_placed(&page_facts, back_px).expect("desktop corner floats");
+                    let fs_px = Rect::from_min_size(corner_px.rect.min + fs_item.rect.min.to_vec2() * corner_px.unit, fs_item.rect.size() * corner_px.unit);
+                    assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(fs_px), "{lang:?} {w}x{h}: Free space chip {fs_px:?} outside window");
+                    for vrc in vrchat_qm_on_screen(client) {
+                        assert!(!fs_px.intersects(vrc), "{lang:?} {w}x{h}: Free space chip {fs_px:?} overlaps VRChat {vrc:?}");
+                    }
+                }
+            });
         }
     }
 

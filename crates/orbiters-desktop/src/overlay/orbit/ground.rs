@@ -1577,7 +1577,7 @@ mod tests {
         assert!(!moving.settled, "a frame of the scene moving is no still");
         // At about 30 a second once it has come in, not at the opening's 60.
         let (from, at) = (asked(), Instant::now());
-        std::thread::sleep(Duration::from_millis(600));
+        eventually("twelve frames more", || asked() >= from + 12);
         let rate = (asked() - from) as f64 / at.elapsed().as_secs_f64();
         assert!((5.0..=40.0).contains(&rate), "{rate:.1} frames a second");
         g.menu_up(false);
@@ -1586,7 +1586,7 @@ mod tests {
         eventually("the helper let go", || g.state.locked().player.is_none());
         assert!(closed.elapsed() < linger + Duration::from_secs(2), "let go {:?} after the close", closed.elapsed());
         let after = asked();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(80));
         assert_eq!(asked(), after, "no frame asked with no menu up");
         // Opened again: it comes in and moves again, on a new helper.
         g.menu_up(true);

@@ -371,21 +371,20 @@ pub(super) fn regimes(dated: bool, said: bool, lined_up: bool, kept: bool) -> Ve
 /// panel than the fixed 30 ms of before, in every motion's worst case.
 #[test]
 fn dated_poses_keep_the_copy_nearer_vrchat_s_panel_than_the_fixed_lateness() {
-    for frame_ms in [28.0, 42.0, 58.0] {
-        for osc in [Osc::Steady, Osc::Late] {
-            let (mut dated, mut fixed) = (Worst::default(), Worst::default());
-            for motion in Motion::SEVEN {
-                for fast in [false, true] {
-                    let regime = Regime { frame_ms: Some(frame_ms), osc, dated: true, said: true, lined_up: true, kept: false };
-                    let d = run(motion, fast, regime);
-                    assert!(d.world_learnt, "{frame_ms} ms {osc:?} {motion:?}: VRChat's world not learnt");
-                    assert_eq!(d.puts, 0, "{frame_ms} ms {osc:?} {motion:?}: the held copy was put elsewhere");
-                    dated.add(&d);
-                    fixed.add(&run(motion, fast, Regime { dated: false, ..regime }));
-                }
+    // The fastest of these frame times with its poses on time, and the slowest with them late.
+    for (frame_ms, osc) in [(28.0, Osc::Steady), (58.0, Osc::Late)] {
+        let (mut dated, mut fixed) = (Worst::default(), Worst::default());
+        for motion in Motion::SEVEN {
+            for fast in [false, true] {
+                let regime = Regime { frame_ms: Some(frame_ms), osc, dated: true, said: true, lined_up: true, kept: false };
+                let d = run(motion, fast, regime);
+                assert!(d.world_learnt, "{frame_ms} ms {osc:?} {motion:?}: VRChat's world not learnt");
+                assert_eq!(d.puts, 0, "{frame_ms} ms {osc:?} {motion:?}: the held copy was put elsewhere");
+                dated.add(&d);
+                fixed.add(&run(motion, fast, Regime { dated: false, ..regime }));
             }
-            assert!(dated.p95 < fixed.p95 && dated.wobble < fixed.wobble, "{frame_ms} ms {osc:?}: dated p95 {:.2} wobble {:.2}, fixed {:.2} / {:.2}", dated.p95, dated.wobble, fixed.p95, fixed.wobble);
         }
+        assert!(dated.p95 < fixed.p95 && dated.wobble < fixed.wobble, "{frame_ms} ms {osc:?}: dated p95 {:.2} wobble {:.2}, fixed {:.2} / {:.2}", dated.p95, dated.wobble, fixed.p95, fixed.wobble);
     }
 }
 

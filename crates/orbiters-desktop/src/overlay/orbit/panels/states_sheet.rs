@@ -30,7 +30,7 @@ pub fn delete_index(hit: usize) -> Option<usize> {
 /// Sentinel hit index for the "Keep my pose" card (the whole card is its switch).
 pub const KEEP_POSE_HIT: usize = usize::MAX - 40;
 
-/// Top bar pagination controls (matching `flows::the_saved_looks_page_opens_and_answers_every_row_in_both_looks`).
+/// Top bar pagination controls (matching `flows::saved_looks_with_real_looks_answers`).
 const PREV_RECT: Rect = Rect { min: Pos2 { x: 808.0, y: 24.0 }, max: Pos2 { x: 864.0, y: 80.0 } };
 const NEXT_RECT: Rect = Rect { min: Pos2 { x: 936.0, y: 24.0 }, max: Pos2 { x: 992.0, y: 80.0 } };
 

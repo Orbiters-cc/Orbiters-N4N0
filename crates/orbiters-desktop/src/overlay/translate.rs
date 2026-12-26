@@ -2968,18 +2968,20 @@ mod tests {
     use super::*;
     use orbiters_translate::geometry::{rotation, IDENTITY};
 
-    /// A reading thread "in a look" that holds the shared state for `hold` (below normal priority with every processor busy, as
+    /// A reading thread "in a look" that holds the shared state until it is let go (below normal priority with every processor busy, as
     /// on Enzo's computer at 12:15 on 2026-12-04: 99-100 % from agents' builds), then ends.
-    fn starved_reader(host: &mut TranslateHost, hold: Duration) -> std::sync::mpsc::Receiver<()> {
+    fn starved_reader(host: &mut TranslateHost) -> std::sync::mpsc::Sender<()> {
         let shared = host.shared.clone();
         let (held, is_held) = std::sync::mpsc::channel();
+        let (let_go, wait) = std::sync::mpsc::channel::<()>();
         host.thread = Some(std::thread::spawn(move || {
             let s = shared.lock().unwrap();
             held.send(()).unwrap();
-            std::thread::sleep(hold);
+            let _ = wait.recv();
             drop(s);
         }));
-        is_held
+        is_held.recv().unwrap();
+        let_go
     }
 
     /// Batch 1205, Enzo: "turning off the translation made Orbiters N4N0 crash and restart". Off was pressed on the Translate page,
@@ -2990,8 +2992,7 @@ mod tests {
     #[test]
     fn turning_off_never_waits_on_a_reading_thread_that_holds_the_state() {
         let mut host = TranslateHost::default();
-        let held = starved_reader(&mut host, Duration::from_secs(3));
-        held.recv().unwrap();
+        let let_go = starved_reader(&mut host);
         let old = host.shared.clone();
         let began = Instant::now();
         let status = host.turn_off();
@@ -3006,6 +3007,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(100));
         assert_eq!(status.state, TranslateState::Off);
         assert!(old.try_lock().is_err(), "the old reader still holds its own state: Off never needed it");
+        drop(let_go);
         host.retired.join_all();
     }
 
@@ -3015,13 +3017,13 @@ mod tests {
     fn a_new_reader_gets_the_frame_load_without_asking_the_last_one() {
         let mut host = TranslateHost::default();
         host.load = FrameLoad { frames: 60, cpu_bound: 0.5, ..Default::default() };
-        let held = starved_reader(&mut host, Duration::from_secs(2));
-        held.recv().unwrap();
+        let let_go = starved_reader(&mut host);
         let began = Instant::now();
         host.turn_off();
         let fresh = fresh_shared(host.load);
         assert!(began.elapsed() < Duration::from_millis(100));
         assert_eq!(fresh.load.frames, 60);
+        drop(let_go);
         host.retired.join_all();
     }
 

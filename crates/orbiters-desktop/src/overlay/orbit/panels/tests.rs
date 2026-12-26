@@ -267,8 +267,6 @@ fn a_look_chosen_on_another_thread_leaves_this_ones() {
     assert!(heard.recv().unwrap(), "retro over there");
     assert!(!look::retro() && look::accent() == egui::Color32::from_rgb(0x00, 0xda, 0x6d) && look::picture_look().is_none(), "the modern look here");
     assert!(captured_finish_style().is_none());
-    the_wheels_caption_is_clear_outside_its_pill();
-    one_tab_row_on_every_page();
     release.send(()).unwrap();
     retro.join().unwrap();
 }
@@ -1534,13 +1532,29 @@ fn painted_inks(size: Vec2, draw: impl FnOnce(&Painter)) -> Vec<(String, Rect)> 
     painted_texts_by(size, draw, true)
 }
 
-fn painted_texts_by(size: Vec2, draw: impl FnOnce(&Painter), by_ink: bool) -> Vec<(String, Rect)> {
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), ..Default::default() };
-    ctx.run_ui(input(), |_| {}).textures_delta.clear();
+/// An interface with its fonts in, in the language and the look now. A thread keeps the last one made and makes another only for another language: its fonts are
+/// most of what a small picture costs.
+pub(super) fn interface() -> egui::Context {
+    thread_local! {
+        static KEPT: std::cell::RefCell<Option<(orbiters_i18n::Language, egui::Context)>> = const { std::cell::RefCell::new(None) };
+    }
+    let language = orbiters_i18n::language();
+    let kept = KEPT.with(|k| k.borrow().as_ref().filter(|(of, _)| *of == language).map(|(_, ctx)| ctx.clone()));
+    let ctx = kept.unwrap_or_else(|| {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        KEPT.with(|k| *k.borrow_mut() = Some((language, ctx.clone())));
+        ctx
+    });
     orbiters_ui::follow(&ctx);
-    ctx.run_ui(input(), |_| {}).textures_delta.clear();
+    ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+    ctx
+}
+
+fn painted_texts_by(size: Vec2, draw: impl FnOnce(&Painter), by_ink: bool) -> Vec<(String, Rect)> {
+    let ctx = interface();
+    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), ..Default::default() };
     let mut draw = Some(draw);
     let mut full = ctx.run_ui(input(), |ui| {
         if let Some(draw) = draw.take() {

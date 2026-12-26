@@ -1045,9 +1045,23 @@ mod tests {
             let language = strings.language().to_string();
             let shrunk = orbiters_ui::fonts::in_preferred_language(&language, || {
                 let skin = Skin::standard(strings);
+                let ctx = egui::Context::default();
+                orbiters_ui::install(&ctx);
+                let whole = egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(WIDTH as f32, HEIGHT as f32));
                 menu_ui::watch_shrinking();
-                for retro in [false, true] {
-                    page_pictures(retro, &skin);
+                // What [`page_pictures`] draws, laid out only: the sizes are told as the texts are, no pixel is needed. Twice, as there:
+                // fonts load on the first.
+                for _ in 0..2 {
+                    ctx.run_ui(egui::RawInput { screen_rect: Some(whole), ..Default::default() }, |ui| {
+                        let p = ui.painter();
+                        menu_ui::draw_back(p, whole.min, &skin);
+                        menu_retro::draw_back(p, whole.min, &skin);
+                        for page in ScreenPage::ALL {
+                            let l = layout::layout(page);
+                            menu_ui::draw_chrome(p, whole.min, &l, &skin);
+                            menu_retro::draw_chrome(p, whole.min, &l, &skin);
+                        }
+                    }).textures_delta.clear();
                 }
                 menu_ui::shrunk()
             });

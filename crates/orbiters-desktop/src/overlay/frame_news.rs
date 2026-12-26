@@ -96,36 +96,39 @@ fn run(shared: &Shared, index: impl Fn() -> Option<u32>, tell: impl Fn(u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU32;
-    use std::sync::Mutex;
+    use std::sync::{mpsc, Mutex};
 
-    /// Every frame is told once, soon after it was drawn, only while wanted, and the thread ends.
+    /// Every frame is told once, only while wanted, and the thread ends. The thread's readings are handed to it one by one, so nothing here depends on
+    /// how soon it runs.
     #[test]
     fn each_frame_is_told_once_while_the_menu_shows() {
+        const HANG: Duration = Duration::from_secs(60);
         let shared = Arc::new(Shared::default());
         shared.wanted.store(true, Ordering::Release);
-        let (frame, told) = (Arc::new(AtomicU32::new(7)), Arc::new(Mutex::new(Vec::new())));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (asks, asked) = mpsc::channel::<()>();
+        let (give, readings) = mpsc::channel::<u32>();
         let thread = std::thread::spawn({
-            let (shared, frame, told) = (shared.clone(), frame.clone(), told.clone());
-            move || run(&shared, || Some(frame.load(Ordering::Acquire)), move |i| told.lock().unwrap().push(i))
+            let (shared, told) = (shared.clone(), told.clone());
+            let index = move || {
+                let _ = asks.send(());
+                readings.recv().ok()
+            };
+            move || run(&shared, index, move |i| told.lock().unwrap().push(i))
         });
-        let until = |n: usize| {
-            let end = Instant::now() + Duration::from_secs(20);
-            while told.lock().unwrap().len() < n && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(1));
+        // The first one read only starts the count; each other one is told once, though read twice.
+        for i in 7..=12 {
+            for _ in 0..2 {
+                asked.recv_timeout(HANG).expect("the thread looks for a frame");
+                give.send(i).unwrap();
             }
-        };
-        std::thread::sleep(Duration::from_millis(50));
-        for i in 8..=12 {
-            frame.store(i, Ordering::Release);
-            until(i as usize - 7);
         }
+        // It asks again once done with the last one.
+        asked.recv_timeout(HANG).expect("the thread looks for a frame");
         assert_eq!(*told.lock().unwrap(), vec![8, 9, 10, 11, 12]);
         shared.wanted.store(false, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(60));
-        frame.store(20, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(told.lock().unwrap().len(), 5, "nothing while the menu is closed");
+        give.send(12).unwrap();
+        assert!(asked.recv_timeout(LOOK * 10).is_err(), "no look while the menu is closed");
         shared.end.store(true, Ordering::Release);
         thread.thread().unpark();
         thread.join().unwrap();

@@ -3783,7 +3783,7 @@ mod carousel_tests {
         assert!(!worlds.flip_stick(0.1));
         assert!(worlds.flip_stick(-0.9));
         assert_eq!(worlds.panel.selected, Some(3));
-        std::thread::sleep(FLIP_REPEAT_FIRST + Duration::from_millis(30));
+        worlds.flip_latch.as_mut().unwrap().1 -= FLIP_REPEAT_FIRST;
         assert!(worlds.flip_stick(-0.9), "held: on by itself");
         assert_eq!(worlds.panel.selected, Some(2));
         assert!(!worlds.flip_stick(-0.9));

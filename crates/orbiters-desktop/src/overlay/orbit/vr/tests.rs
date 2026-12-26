@@ -251,63 +251,17 @@ fn a_sheet_opened_by_a_press_this_turn_is_not_indexed_past_the_snapshot() {
     assert_eq!(small_place_in(&now, &quads, &placing, hole).unwrap().0.m[1][3], 2.0, "where the page is placed");
 }
 
-/// LIGHT-VR-5: a part's width and alpha are told to SteamVR when they change, and only then; an overlay made anew
-/// (even under a handle SteamVR used before) and a call SteamVR refused are told again.
+/// LIGHT-VR-5: a part's width and alpha are told to SteamVR at their smallest change, compared bit for bit, each on its own
+/// (told once, an overlay made anew, a refused call: `resting_parts_tell_steamvr_nothing`).
 #[test]
 fn unchanged_overlay_properties_are_not_told_again() {
     use super::{Sent, Zone};
     let mut sent = Sent::default();
-    let mut calls = Vec::new();
-    let turn = |sent: &mut Sent, zone: Zone, handle: u64, width: f32, alpha: f32, calls: &mut Vec<&'static str>| {
-        let told = sent.to(zone, handle);
-        told.width.send(width, |_| {
-            calls.push("width");
-            Ok::<(), i32>(())
-        });
-        told.alpha.send(alpha, |_| {
-            calls.push("alpha");
-            Ok::<(), i32>(())
-        });
+    let mut told = |alpha: f32| {
+        let part = sent.to(Zone::WingWorlds, 7);
+        (part.width.send(0.2, |_| Ok::<(), i32>(())), part.alpha.send(alpha, |_| Ok::<(), i32>(())))
     };
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"], "a new overlay is told everything");
-    calls.clear();
-    for _ in 0..10 {
-        turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.0, &mut calls);
-    }
-    assert!(calls.is_empty(), "nothing changed, nothing told: {calls:?}");
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.000_001, &mut calls);
-    assert_eq!(calls, ["alpha"], "the smallest change is told");
-    calls.clear();
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, -0.0, &mut calls);
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["alpha", "alpha"], "compared bit for bit");
-    calls.clear();
-    // Given back and made again under the same handle value: told everything again.
-    sent.forget(7);
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    calls.clear();
-    // Another handle for the part: told everything.
-    turn(&mut sent, Zone::WingWorlds, 8, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    calls.clear();
-    // Another part keeps its own.
-    turn(&mut sent, Zone::SheetBack, 9, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    // A refused call is told again next turn.
-    let mut tries = 0;
-    let told = sent.to(Zone::SheetBack, 9);
-    assert!(told.alpha.send(0.5, |_| {
-        tries += 1;
-        Err(1)
-    }));
-    assert!(told.alpha.send(0.5, |_| {
-        tries += 1;
-        Ok::<(), i32>(())
-    }));
-    assert!(!told.alpha.send(0.5, |_| Ok::<(), i32>(())));
-    assert_eq!(tries, 2);
+    assert_eq!([1.0, 1.0, 1.000_001, -0.0, 0.0, 0.0].map(&mut told), [(true, true), (false, false), (false, true), (false, true), (false, true), (false, false)]);
 }
 
 /// DOV-27: at rest SteamVR is told nothing of the parts: not whether they show (it was asked back for every part and every
@@ -3120,11 +3074,10 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     game.set(Some(1.0 / 89.0));
     turn(&mut orbit);
     all_on(Some(2));
-    let since = Instant::now();
-    while since.elapsed() < Duration::from_millis(2600) {
-        turn(&mut orbit);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // It asked for the room 2.6 seconds ago.
+    *orbit.menu_way.other_since.as_mut().expect("the other way is asked for") -= Duration::from_millis(2600);
+    turn(&mut orbit);
+    turn(&mut orbit);
     all_on(None);
     game.set(Some(1.0 / 36.0));
     orbit.panels.close_sheet();

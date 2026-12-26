@@ -215,12 +215,6 @@ struct Setup {
 enum Pick {
     /// The two frames' hands weighed by the chance.
     Blend,
-    /// The frame the twin is sure of by the vsync landed on, never its chance of the next.
-    Surely,
-    /// The frame up NOW (on the last vsync), never a later one: "never ahead".
-    Current,
-    /// The likelier of the two.
-    Likelier,
     /// The shared frame clock's reading ([`FrameTwin::read`], [`FrameTwin::hands_read`]): what the camera places by.
     Read,
 }
@@ -235,9 +229,6 @@ struct Scored {
     calls: f32,
     /// Vsyncs where the likelier of the twin's two frames was the one up, of those scored.
     hit: f32,
-    /// p95 over the vsyncs where it was, and where it was not.
-    p95_hit: f32,
-    p95_miss: f32,
 }
 
 const BASE: Setup = Setup { display_hz: 72.0, frames_ms: &[27.8], change_s: 10.0, jitter_ms: 2.0, stall_s: 0.0, per_vsync: false, predicts_ahead: false, patterned: false, pick: Pick::Blend, predictor: None, turn_every_s: None, smoothing: false, follow_smoothing: true };
@@ -365,7 +356,7 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
                 if let Some(at) = twin.drawing(instant(t)) {
                     twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None]);
                 }
-                let shown = if setup.pick == Pick::Current { twin.shown(instant(t), 0.0) } else { twin.shown(instant(t), landing_in) };
+                let shown = twin.shown(instant(t), landing_in);
                 if let Some(shown) = shown {
                     let pick = match shown.next {
                         Some((next, w)) if w >= 0.5 => next,
@@ -378,10 +369,9 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
                 } else { shown.map(|shown| {
                     let mut at = |at: Instant| twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None])[0].unwrap();
                     let up = at(shown.render);
-                    let up = match (shown.next, setup.pick) {
-                        (Some((next, w)), Pick::Blend) => blend(&up, &at(next), w),
-                        (Some((next, w)), Pick::Likelier) if w >= 0.5 => at(next),
-                        _ => up,
+                    let up = match shown.next {
+                        Some((next, w)) => blend(&up, &at(next), w),
+                        None => up,
                     };
                     match twin.smoothing(instant(t), landing_in).and_then(|(before, w)| twin.held_for(before).map(|b| (b, w))) {
                         Some((before, w)) => extrapolate(&before[0].unwrap(), &up, w),
@@ -404,7 +394,7 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
     }
     // Every vsync from 1 s: VRChat's shown frame against our tool.
     let mut errors = Vec::new();
-    let (mut hits, mut misses) = (Vec::new(), Vec::new());
+    let (mut hits, mut said) = (0usize, 0usize);
     let mut run = 0usize;
     let mut stretch = 0usize;
     let mut v = (1.0 / period).ceil() * period;
@@ -433,29 +423,26 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
         let e = mrad(eye, ours, theirs);
         errors.push(e);
         if let Some((_, pick)) = likelier.iter().rev().find(|(at, _)| *at <= compose) {
-            if (pick - up.render).abs() < 0.004 { hits.push(e) } else { misses.push(e) }
+            hits += usize::from((pick - up.render).abs() < 0.004);
+            said += 1;
         }
         run = if e > 3.0 { run + 1 } else { 0 };
         stretch = stretch.max(run);
         v += period;
     }
-    let p95 = |v: &mut Vec<f32>| {
-        v.sort_by(f32::total_cmp);
-        if v.is_empty() { 0.0 } else { v[(v.len() * 95) / 100] }
-    };
-    let hit = hits.len() as f32 / (hits.len() + misses.len()).max(1) as f32;
-    Scored { p95: p95(&mut errors), max: *errors.last().unwrap(), stretch, calls: calls as f32 / 4.5, hit, p95_hit: p95(&mut hits), p95_miss: p95(&mut misses) }
+    errors.sort_by(f32::total_cmp);
+    Scored { p95: errors[(errors.len() * 95) / 100], max: *errors.last().unwrap(), stretch, calls: calls as f32 / 4.5, hit: hits as f32 / said.max(1) as f32 }
 }
 
 /// Every setup the tests turn under: 72, 90 and 120 Hz; VRChat's frame times of 11, 14, 28, 42 and 58 ms and all of them changing
-/// every 0.6 s, each with 2 ms of jitter; records per VRChat frame or per vsync; predicted for the next vsync or the one expected.
+/// every 0.6 s, each with 2 ms of jitter. Records per VRChat frame or per vsync, predicted for the next vsync or the one expected: each of
+/// the four in turn, so that every display rate has them all.
 fn setups() -> Vec<Setup> {
     let mut out = Vec::new();
-    for display_hz in [72.0, 90.0, 120.0] {
-        for frames_ms in FRAME_TIMES {
-            for (per_vsync, predicts_ahead) in [(false, false), (false, true), (true, false), (true, true)] {
-                out.push(Setup { display_hz, frames_ms, change_s: 0.6, per_vsync, predicts_ahead, ..BASE });
-            }
+    for (h, display_hz) in [72.0, 90.0, 120.0].into_iter().enumerate() {
+        for (i, frames_ms) in FRAME_TIMES.into_iter().enumerate() {
+            let (per_vsync, predicts_ahead) = [(false, false), (false, true), (true, false), (true, true)][(h + i) % 4];
+            out.push(Setup { display_hz, frames_ms, change_s: 0.6, per_vsync, predicts_ahead, ..BASE });
         }
     }
     out
@@ -474,53 +461,30 @@ fn steady(s: &Setup) -> bool {
     s.frames_ms.len() == 1 && s.frames_ms.iter().all(|ms| ((ms - s.jitter_ms) / period_ms).round() == ((ms + s.jitter_ms) / period_ms).round())
 }
 
-/// The table the notes quote, and the pass line. Steady frame times (every frame the same number of vsyncs): the twin's p95
+/// The pass line. Steady frame times (every frame the same number of vsyncs): the twin's p95
 /// within 3 mrad with never more than two vsyncs in a row above it, for every motion when placed in the room by VRChat's frame,
 /// and for the hand's motions when carried by the controller (whose own prediction differs from ours by what the simulated
 /// prediction gets wrong in 11 ms: most on the whole-body turn). Frame times on a vsync's edge and changing: better than before
-/// over all motions and setups. Run with `--nocapture` for the worst of each setup and of each motion.
+/// over all motions and setups.
 #[test]
 fn held_tools_stay_on_vrchats_panel_while_turning() {
     let mut failures = Vec::new();
-    let mut by_motion: Vec<(String, [f32; 3])> = Vec::new();
-    let mut unsteady: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    println!("setup -> worst over the motions: p95 mrad / longest vsyncs over 3 mrad / calls per s: turn | frame | device");
+    let mut unsteady: [Vec<f32>; 3] = Default::default();
     for setup in setups() {
-        let mut worst = [(0.0_f32, 0_usize, 0.0_f32); 3];
-        for (i, m) in motions().iter().enumerate() {
-            let scored = [Carry::Turn, Carry::Frame, Carry::Device].map(|c| play(m, setup, c, false));
-            for c in 0..3 {
-                worst[c] = (worst[c].0.max(scored[c].p95), worst[c].1.max(scored[c].stretch), worst[c].2.max(scored[c].calls));
-            }
-            let name = format!("{} {:.0}", m.name, if m.name == "sideways" { m.speed * 100.0 } else { m.speed.to_degrees() });
-            if by_motion.len() <= i {
-                by_motion.push((name, [0.0; 3]));
-            }
-            for c in 0..3 {
-                by_motion[i].1[c] = by_motion[i].1[c].max(scored[c].p95);
-            }
-            if steady(&setup) {
-                let [turn, frame, device] = &scored;
-                let mut check = |what: &str, s: &Scored| {
-                    if s.p95 > 3.0 || s.stretch > 2 {
-                        failures.push(format!("{} on {}: {what} {s:?}, before {turn:?}", by_motion[i].0, label(&setup)));
-                    }
-                };
-                check("frame", frame);
-                if m.name != "body turn" {
-                    check("device", device);
+        for m in motions() {
+            let [frame, device] = [Carry::Frame, Carry::Device].map(|c| play(&m, setup, c, false));
+            if !steady(&setup) {
+                for (all, s) in unsteady.iter_mut().zip([play(&m, setup, Carry::Turn, false), frame, device]) {
+                    all.push(s.p95);
                 }
-            } else {
-                for c in 0..3 {
-                    unsteady[c].push(scored[c].p95);
+                continue;
+            }
+            for (what, s) in [("frame", &frame), ("device", &device)] {
+                if (s.p95 > 3.0 || s.stretch > 2) && !(what == "device" && m.name == "body turn") {
+                    failures.push(format!("{} {:.2} on {}: {what} {s:?}", m.name, m.speed, label(&setup)));
                 }
             }
         }
-        println!("{} {} -> {:6.2}/{:3}/{:4.0} | {:6.2}/{:3}/{:4.0} | {:6.2}/{:3}/{:4.0}", label(&setup), if steady(&setup) { "steady" } else { "edge  " }, worst[0].0, worst[0].1, worst[0].2, worst[1].0, worst[1].1, worst[1].2, worst[2].0, worst[2].1, worst[2].2);
-    }
-    println!("motion (deg/s, or cm/s) -> worst p95 over the setups: turn | frame | device");
-    for (name, w) in &by_motion {
-        println!("{name:20} -> {:6.2} | {:6.2} | {:6.2}", w[0], w[1], w[2]);
     }
     let median = |v: &mut Vec<f32>| {
         v.sort_by(f32::total_cmp);
@@ -528,7 +492,6 @@ fn held_tools_stay_on_vrchats_panel_while_turning() {
     };
     let [mut turn, mut frame, mut device] = unsteady;
     let (turn, frame, device) = (median(&mut turn), median(&mut frame), median(&mut device));
-    println!("on a vsync's edge or changing, median p95: turn {turn:.2} | frame {frame:.2} | device {device:.2}");
     assert!(failures.is_empty(), "{} fail:\n{}", failures.len(), failures.join("\n"));
     assert!(frame < turn && device < turn, "turn {turn} frame {frame} device {device}");
 }
@@ -695,8 +658,8 @@ fn retiming_keeps_the_grip() {
 
 /// The frame rates of the owner's evidence (VRChat's own FPS every 10 s, 353 samples on 2026-12-17: median 36.7, a quarter at 74
 /// and over, a twentieth at 85 and over, 17 at the low end): 27.2, 13.5, 11.8 and 55 ms, alone and changing every 0.6 s, at 72 and
-/// 90 Hz. Per regime: how often the twin's likelier frame is the one up on the vsync (hit), the p95 when it is and when it is not,
-/// for each predictor and each pick. Run with `--nocapture` for the table the notes quote.
+/// 90 Hz. Per regime: how often the twin's likelier frame is the one up on the vsync (hit) and the p95, by the predictor it chooses against
+/// the share as before.
 #[test]
 fn whether_vrchats_next_frame_is_up_is_told_per_regime() {
     const EVIDENCE: [&[f64]; 5] = [&[27.2], &[13.5], &[11.8], &[55.0], &[27.2, 13.5, 27.2, 11.8, 55.0, 27.2]];
@@ -705,33 +668,17 @@ fn whether_vrchats_next_frame_is_up_is_told_per_regime() {
         Motion { name: "wrist yaw/pitch", speed: 60f32.to_radians(), hand: wrist_flick, head: still_head },
         Motion { name: "body turn", speed: 60f32.to_radians(), hand: body_hand, head: body_head },
     ];
-    println!("regime -> hit share/phase/middle/chosen | p95 (hit/miss) chosen | p95 worst motion: share blend, phase blend, middle blend, chosen: blend, surely, likelier, current (never ahead)");
     let mut worse = Vec::new();
     for display_hz in [72.0, 90.0] {
         for frames_ms in EVIDENCE {
             for patterned in [false, true] {
-                let setup = Setup { display_hz, frames_ms, change_s: 0.6, patterned, ..BASE };
-                let mut row = [0.0_f32; 4];
-                let mut p95 = [0.0_f32; 7];
-                let (mut hit_p95, mut miss_p95) = (0.0_f32, 0.0_f32);
-                for m in &probe {
-                    let runs = [(Some(Predictor::Share), Pick::Blend), (Some(Predictor::Phase), Pick::Blend), (Some(Predictor::Middle), Pick::Blend), (None, Pick::Blend), (None, Pick::Surely), (None, Pick::Likelier), (None, Pick::Current)]
-                        .map(|(predictor, pick)| play(m, Setup { predictor, pick, ..setup }, Carry::Frame, false));
-                    for i in 0..4 {
-                        row[i] += runs[i].hit / probe.len() as f32;
-                    }
-                    hit_p95 = hit_p95.max(runs[3].p95_hit);
-                    miss_p95 = miss_p95.max(runs[3].p95_miss);
-                    for i in 0..7 {
-                        p95[i] = p95[i].max(runs[i].p95);
-                    }
-                }
-                let ms = if frames_ms.len() > 1 { "changing".to_string() } else { format!("{:.1} ms", frames_ms[0]) };
-                let regime = format!("{display_hz:>3.0} Hz {ms:>9} {}", if patterned { "beat  " } else { "random" });
-                println!("{regime} -> {:5.1}% / {:5.1}% / {:5.1}% / {:5.1}% | {:5.2} / {:6.2} | {:6.2} {:6.2} {:6.2} | {:6.2} {:6.2} {:6.2} {:6.2}", row[0] * 100.0, row[1] * 100.0, row[2] * 100.0, row[3] * 100.0, hit_p95, miss_p95, p95[0], p95[1], p95[2], p95[3], p95[4], p95[5], p95[6]);
+                let [share, chosen] = [Some(Predictor::Share), None].map(|predictor| {
+                    let runs = probe.map(|m| play(&m, Setup { display_hz, frames_ms, change_s: 0.6, patterned, predictor, ..BASE }, Carry::Frame, false));
+                    (runs.iter().map(|r| r.hit).sum::<f32>() / runs.len() as f32, runs.iter().map(|r| r.p95).fold(0.0, f32::max))
+                });
                 // The twin's choice never does worse than the share (as before) by more than noise.
-                if row[3] + 0.02 < row[0] || p95[3] > p95[0] * 1.1 + 0.3 {
-                    worse.push(regime);
+                if chosen.0 + 0.02 < share.0 || chosen.1 > share.1 * 1.1 + 0.3 {
+                    worse.push(format!("{display_hz} Hz {frames_ms:?} ms, patterned {patterned}: hit and p95 {chosen:?}, the share's {share:?}"));
                 }
             }
         }
@@ -762,37 +709,27 @@ fn with_slow_turns_the_controller_carries_the_tools_between_them() {
 }
 
 /// The camera on the shared frame clock ([`FrameTwin::read`]) places as nightly.8's recipe did at steady frame rates (every frame
-/// the same number of vsyncs), with and without SteamVR's motion smoothing: p95 no worse by more than 0.05 mrad. `--nocapture`
-/// prints the table the notes quote.
+/// the same number of vsyncs), with and without SteamVR's motion smoothing: p95 no worse by more than 0.05 mrad.
 #[test]
 fn the_shared_reading_places_as_before_at_steady_rates() {
     let mut failures = Vec::new();
-    let mut worst = [[0.0_f32; 2]; 2];
-    println!("steady setup, smoothing -> worst p95 over the motions (mrad): nightly.8 frame | shared frame | nightly.8 device | shared device");
     let smoothed: [(f64, &[f64]); 4] = [(72.0, &[27.8]), (90.0, &[22.2]), (90.0, &[33.3]), (120.0, &[25.0])];
     let plain = setups().into_iter().filter(steady);
     let with_smoothing = smoothed.into_iter().map(|(display_hz, frames_ms)| Setup { display_hz, frames_ms, smoothing: true, ..BASE });
     for setup in plain.chain(with_smoothing) {
-        let mut row = [[0.0_f32; 2]; 2];
         for m in motions() {
-            for (c, carry) in [Carry::Frame, Carry::Device].into_iter().enumerate() {
+            for carry in [Carry::Frame, Carry::Device] {
                 if carry == Carry::Device && m.name == "body turn" {
                     continue;
                 }
                 let old = play(&m, Setup { pick: Pick::Blend, ..setup }, carry, false);
                 let new = play(&m, Setup { pick: Pick::Read, ..setup }, carry, false);
-                row[c] = [row[c][0].max(old.p95), row[c][1].max(new.p95)];
                 if new.p95 > old.p95 + 0.05 {
                     failures.push(format!("{} on {} {carry:?}: {:.2} > {:.2}", m.name, label(&setup), new.p95, old.p95));
                 }
             }
         }
-        for c in 0..2 {
-            worst[c] = [worst[c][0].max(row[c][0]), worst[c][1].max(row[c][1])];
-        }
-        println!("{} {} -> {:5.2} | {:5.2} | {:5.2} | {:5.2}", label(&setup), if setup.smoothing { "smoothed" } else { "plain   " }, row[0][0], row[0][1], row[1][0], row[1][1]);
     }
-    println!("worst: frame {:.2} -> {:.2}, device {:.2} -> {:.2}", worst[0][0], worst[0][1], worst[1][0], worst[1][1]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

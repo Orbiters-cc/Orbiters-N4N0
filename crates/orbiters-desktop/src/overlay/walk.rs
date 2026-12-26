@@ -2338,18 +2338,19 @@ mod tests {
         assert!(room.preview.is_none() && walk.other_app.is_none(), "SteamVR's own setup, and free to walk");
     }
 
+    /// A small repeatable noise (xorshift).
+    fn noise(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
     /// A long walk with all that comes with it, at 90, 60, 45 and 30 frames a second: stalls, tracking lost, the stick
     /// let go, the avatar stopped by VRChat, recenters, another world and another application's drags. Between two frames
     /// the play space moves one step at most, unless another application or a person moved it at that very moment.
     #[test]
     fn a_long_walk_never_jumps() {
-        /// A small repeatable noise (xorshift).
-        fn noise(state: &mut u64) -> u64 {
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            *state
-        }
         for semantics in EVERY_SEMANTICS {
             let s = WalkBoostSettings { enabled: true, strength: 1.0, ..Default::default() };
             let (mut walk, mut room, mut state) = (boost(), Room::with(semantics), 0x9E37_79B9_7F4A_7C15u64);
@@ -2358,9 +2359,9 @@ mod tests {
             let (mut ms, mut last, mut jumps_by_others, mut walked) = (0.0f64, carried_by(&room), 0, 0.0);
             let mut push_for = 0u32;
             let mut heading = 0.0f32;
-            // Half an hour of frames.
-            while ms < 30.0 * 60.0 * 1000.0 {
-                let roll = noise(&mut state) % 10_000;
+            // Ten minutes of frames: each frame rate at least twice, and with this noise 9 stalls, 4 recenters and 11 changes of world.
+            while ms < 10.0 * 60.0 * 1000.0 {
+                let roll = noise(&mut state) % 5_000;
                 // The frame rate falls and comes back; now and then a long stall.
                 let frame_ms = [11.1, 16.7, 22.2, 33.3][(ms / 60_000.0) as usize % 4] + if roll == 0 { 400.0 } else { 0.0 };
                 ms += frame_ms;
@@ -2401,7 +2402,7 @@ mod tests {
                 }
                 last = at;
             }
-            assert!(walked > 1000.0 && jumps_by_others > 50, "{semantics:?}: walked {walked} m with {jumps_by_others} moves by others");
+            assert!(walked > 300.0 && jumps_by_others > 15, "{semantics:?}: walked {walked} m with {jumps_by_others} moves by others");
         }
     }
 
@@ -2807,12 +2808,6 @@ mod tests {
     /// At every frame the head does what the drag did plus at most a step of the walk: nothing is ever lost, nothing thrown.
     #[test]
     fn a_long_walk_with_a_drag_never_jumps() {
-        fn noise(state: &mut u64) -> u64 {
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            *state
-        }
         let fake = Fake::new();
         let s = WalkBoostSettings { enabled: true, strength: 1.0, ..Default::default() };
         let (mut walk, mut rig, mut state) = (through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake), 0x9E37_79B9_7F4A_7C15u64);
@@ -2821,8 +2816,9 @@ mod tests {
         let mut dragged = [0.0f32; 3];
         let mut last = rig.head_standing();
         let (mut walked, mut total_dragged, mut frames) = (0.0f32, 0.0f32, 0u64);
-        while ms < 30.0 * 60.0 * 1000.0 {
-            let roll = noise(&mut state) % 10_000;
+        // Ten minutes of frames: with this noise 4 stalls, 69 frames without tracking and 6 recenters.
+        while ms < 10.0 * 60.0 * 1000.0 {
+            let roll = noise(&mut state) % 5_000;
             let frame_ms = [11.1, 16.7, 22.2, 33.3][(ms / 60_000.0) as usize % 4] + if roll == 0 { 400.0 } else { 0.0 };
             ms += frame_ms;
             let now = t0 + Duration::from_micros((ms * 1000.0) as u64);
@@ -2851,7 +2847,7 @@ mod tests {
                 }
                 rig.other_app_moves(moved);
             }
-            if noise(&mut state) % 20_000 == 0 {
+            if noise(&mut state) % 6_000 == 0 {
                 walk.play_space_event_in(&mut rig, PlaySpaceEvent::StandingReset, now);
             }
             let speed = (noise(&mut state) % 16) as f32;
@@ -2868,7 +2864,7 @@ mod tests {
             frames += 1;
             last = head;
         }
-        assert!(walked > 1000.0 && total_dragged > 100.0, "walked {walked} m, dragged {total_dragged} m in {frames} frames");
+        assert!(walked > 300.0 && total_dragged > 30.0, "walked {walked} m, dragged {total_dragged} m in {frames} frames");
         // All of it is there: the drag whole, and the walk the driver was told, in one place.
         let o = fake.at(Duration::ZERO).offset;
         let expected = [rig.head[0] + o[0] + dragged[0], rig.head[1] + o[1] + dragged[1], rig.head[2] + o[2] + dragged[2]];

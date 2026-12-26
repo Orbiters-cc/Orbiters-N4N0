@@ -12,7 +12,7 @@
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
 //! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
 
-use crate::foreign::choice;
+use crate::foreign::choice::Choice;
 use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
 use crate::vrchat_accounts;
@@ -1094,6 +1094,8 @@ struct Shared {
     watched: HashMap<Source, Vec<Interval>>,
     owner_sessions: Vec<Interval>,
     owner_observed: Vec<Interval>,
+    /// Which of the imported visits count, where there are any.
+    choice: Choice,
 }
 
 /// A reader of one account's history, kept open: a heatmap is a few indexed reads and an aggregation.
@@ -1125,6 +1127,7 @@ impl Reader {
             return Ok(false);
         }
         let mut shared = Shared::default();
+        let mut known: HashMap<Source, Vec<Interval>> = HashMap::new();
         {
             let mut q = self.conn.prepare_cached("SELECT source, kind, start_at, end_at FROM observed")?; // i18n: not shown (SQL)
             for row in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?.flatten() {
@@ -1133,14 +1136,20 @@ impl Reader {
                 if kind == WATCHED {
                     shared.watched.entry(src).or_default().push(Interval::new(s, e));
                 } else if kind == OWNER_KNOWN {
-                    shared.owner_observed.push(Interval::new(s, e));
+                    known.entry(src).or_default().push(Interval::new(s, e));
                 }
             }
         }
         for v in shared.watched.values_mut() {
             *v = ph::merge_intervals(std::mem::take(v), 0);
         }
-        shared.owner_observed = ph::merge_intervals(std::mem::take(&mut shared.owner_observed), 0);
+        // A tool that brought visits brought these with them: without one there are none to choose from.
+        if known.keys().any(|src| src.import_only()) {
+            shared.choice = Choice::of(&self.conn);
+        }
+        // Of the friends' tools it is when they ran: all of it.
+        let of = |(src, ivs): (Source, Vec<Interval>)| if src.keeps_friends() { ivs } else { shared.choice.online(src, ivs) };
+        shared.owner_observed = ph::merge_intervals(known.into_iter().flat_map(of).collect(), 0);
         if let Some(owner) = find_user(&self.conn, &self.account) {
             let mut q = self.conn.prepare_cached("SELECT source, start_at, end_at FROM sessions WHERE user_idx = ?1")?; // i18n: not shown (SQL)
             let mut by: HashMap<Source, Vec<Interval>> = HashMap::new();
@@ -1149,7 +1158,7 @@ impl Reader {
                     by.entry(src).or_default().push(iv);
                 }
             }
-            shared.owner_sessions = ph::merge_intervals(by.into_iter().flat_map(|(src, ivs)| choice::online(src, ivs)).collect(), 0);
+            shared.owner_sessions = ph::merge_intervals(by.into_iter().flat_map(|(src, ivs)| shared.choice.online(src, ivs)).collect(), 0);
         }
         self.shared = shared;
         self.data_version = Some(v);
@@ -1180,7 +1189,7 @@ impl Reader {
         let mut observed: Vec<Interval> = Vec::new();
         let mut earliest: Option<i64> = None;
         for src in Source::ALL {
-            let on = ph::merge_intervals(choice::online(src, sessions.remove(&src).unwrap_or_default()), 0);
+            let on = ph::merge_intervals(self.shared.choice.online(src, sessions.remove(&src).unwrap_or_default()), 0);
             let mut obs = match (members.remove(&src), self.shared.watched.get(&src)) {
                 (Some(m), Some(w)) => {
                     let m = ph::merge_intervals(m, 0);

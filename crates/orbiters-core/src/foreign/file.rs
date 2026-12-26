@@ -181,11 +181,13 @@ pub(super) fn written(at: &str) -> Option<(i64, bool)> {
     }
     let z = zone.as_bytes();
     let two = |k: usize| -> Option<i64> { z.get(k..k + 2)?.iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + i64::from(c - b'0'))) };
-    let minutes = match z.len() {
-        6 if z[3] == b':' => two(1)? * 60 + two(4)?,
-        5 => two(1)? * 60 + two(3)?,
+    let (hours, minutes) = match z.len() {
+        6 if z[3] == b':' => (two(1)?, two(4)?),
+        5 => (two(1)?, two(3)?),
         _ => return None,
     };
+    // No clock is further from UTC than 14 hours.
+    let minutes = Some(hours * 60 + minutes).filter(|m| minutes < 60 && *m <= 14 * 60)?;
     let minutes = match z[0] {
         b'+' => minutes,
         b'-' => -minutes,
@@ -289,6 +291,8 @@ pub(super) struct Raw {
     pub world: String,
     pub people: Vec<RawPerson>,
     pub videos: Vec<RawVideo>,
+    /// Ids of people in it whose row has no time: no more is known of them than that they were there.
+    pub sometime: Vec<String>,
 }
 
 impl Default for Time {

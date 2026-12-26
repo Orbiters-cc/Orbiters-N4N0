@@ -68,20 +68,29 @@ struct Asked {
     account: String,
     picked: bool,
     held: foreign::Held,
+    /// They said that it is theirs: it waits for the importer, whatever comes on show or is picked meanwhile.
+    yes: bool,
 }
 
 static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
 
 /// Keeps `new` for the answer, in the place of the one asked about there before.
 fn keep_asking(new: Asked) {
-    ASKED.locked().retain(|a| !(a.account == new.account && a.picked == new.picked && (a.picked || a.held.tool == new.held.tool)));
+    ASKED.locked().retain(|a| a.yes || !(a.account == new.account && a.picked == new.picked && (a.picked || a.held.tool == new.held.tool)));
     ASKED.locked().push(new);
 }
 
-/// Takes the one with this content: whether to import it, or, with a no, to throw it away.
-fn answered(account: &str, tool: Tool, id: &str, picked: bool) -> Option<foreign::Held> {
+/// Notes the yes about the one with this content; whether it is there.
+fn said_yes(account: &str, tool: Tool, id: &str, picked: bool) -> bool {
     let mut asked = ASKED.locked();
-    let i = asked.iter().position(|a| a.account == account && a.picked == picked && a.held.tool == tool && a.held.id == id)?;
+    let one = asked.iter_mut().find(|a| a.account == account && a.picked == picked && a.held.tool == tool && a.held.id == id);
+    one.map(|a| a.yes = true).is_some()
+}
+
+/// Takes the one with this content that was answered with `yes`: to import it, or to throw it away.
+fn answered(account: &str, tool: Tool, id: &str, picked: bool, yes: bool) -> Option<foreign::Held> {
+    let mut asked = ASKED.locked();
+    let i = asked.iter().position(|a| a.yes == yes && a.account == account && a.picked == picked && a.held.tool == tool && a.held.id == id)?;
     Some(asked.remove(i).held)
 }
 
@@ -273,7 +282,7 @@ impl Controller {
                         // Published only for the account still on show; another one is looked at instead.
                         if ctl.account_on_show().as_deref() == Some(account.as_str()) {
                             // What another account was asked is asked again when its file is chosen again.
-                            ASKED.locked().retain(|a| a.account == account);
+                            ASKED.locked().retain(|a| a.yes || a.account == account);
                             ctl.update(|s| {
                                 let mut was = std::mem::take(&mut s.db_import);
                                 let called = called.unwrap_or_else(|| std::mem::take(&mut was.called));
@@ -310,7 +319,6 @@ impl Controller {
                     spawned.map(drop).or_log("a thread could not be started");
                 }
             }
-            Ask::Import(tool) => self.enqueue(&account, What::Tool(tool)),
             // Another account came on show since it was asked for: whose history the file belongs into is asked again.
             Ask::File { account: asked, .. } | Ask::Mine { account: asked, .. } if asked != account => self.update(|s| {
                 if s.db_import.whose != account {
@@ -318,15 +326,23 @@ impl Controller {
                 }
                 s.db_import.file = Some(FileState::Failed { why: Why::OtherShown });
             }),
-            Ask::Remove { account: asked, .. } if asked != account => {}
+            // A press on what was shown of another account: the look for this one says what there is.
+            Ask::Import { account: asked, .. } | Ask::Close { account: asked, .. } | Ask::Remove { account: asked, .. } if asked != account => {}
+            Ask::Import { tool, .. } => self.enqueue(&account, What::Tool(tool)),
             Ask::File { path, .. } => self.enqueue(&account, What::File(path)),
-            Ask::Mine { tool, id, picked, yes: true, .. } => self.enqueue(&account, What::Mine { tool, id, picked }),
+            Ask::Mine { tool, id, picked, yes: true, .. } => {
+                if said_yes(&account, tool, &id, picked) {
+                    self.enqueue(&account, What::Mine { tool, id, picked });
+                } else {
+                    self.asks_no_more(&account, tool, picked);
+                }
+            }
             Ask::Mine { tool, id, picked, yes: false, .. } => {
-                drop(answered(&account, tool, &id, picked));
+                drop(answered(&account, tool, &id, picked, false));
                 self.asks_no_more(&account, tool, picked);
             }
             Ask::Remove { tool, .. } => self.enqueue(&account, What::Remove(tool)),
-            Ask::Close(tool) => {
+            Ask::Close { tool, .. } => {
                 if let Ok(conn) = hs::open_account(&account) {
                     close(&conn, tool, "1");
                 }
@@ -343,16 +359,17 @@ impl Controller {
     /// A card's new state, shown only while its import's account is the one on show (Astra #6).
     fn show_card(&self, account: &str, tool: Tool, state: Option<CardState>) {
         if self.account_on_show().as_deref() == Some(account) {
-            self.update(|s| set_card(&mut s.db_import, tool, state));
+            self.update(|s| {
+                s.db_import.now_of(account);
+                set_card(&mut s.db_import, tool, state);
+            });
         }
     }
 
     fn show_file(&self, account: &str, file: Option<FileState>) {
         if self.account_on_show().as_deref() == Some(account) {
             self.update(|s| {
-                if s.db_import.whose.is_empty() {
-                    s.db_import.whose = account.into();
-                }
+                s.db_import.now_of(account);
                 s.db_import.file = file;
             });
         }
@@ -364,6 +381,7 @@ impl Controller {
             return;
         }
         self.update(|s| {
+            s.db_import.now_of(account);
             let once = &mut s.db_import.once;
             let i = once.iter().position(|o| o.tool == tool).unwrap_or_else(|| {
                 once.push(Once::of(tool));
@@ -468,7 +486,7 @@ impl Controller {
                     Err(no) => Err(no.into()),
                 }
             }
-            What::Mine { tool, id, picked } => match answered(account, *tool, id, *picked) {
+            What::Mine { tool, id, picked } => match answered(account, *tool, id, *picked, true) {
                 Some(held) => {
                     if !picked {
                         self.asks_no_more(account, *tool, false);
@@ -530,7 +548,7 @@ impl Controller {
         orbiters_core::log_info!("history: a database says nothing of whose it is: asked"); // i18n: not shown (the log)
         let (of, id, picked) = (held.tool, held.id.clone(), tool.is_none());
         if self.account_on_show().as_deref() == Some(account) {
-            keep_asking(Asked { account: account.into(), picked, held });
+            keep_asking(Asked { account: account.into(), picked, held, yes: false });
             if picked {
                 self.show_file(account, Some(FileState::Whose { tool: of, id, account: account.into() }));
             } else {

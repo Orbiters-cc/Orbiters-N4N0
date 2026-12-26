@@ -1806,7 +1806,7 @@ fn the_smaller_tools_are_imported_when_asked() {
     h.settle_a_little();
     assert!(button(&h, "Choose a file").unwrap().1);
     assert_eq!(*h.recorder.db_import.lock().unwrap(), [Ask::Look], "once for each account and visit");
-    assert_eq!(press(&mut h, "Import again"), Some(Ask::Import(Tool::Timeline)));
+    assert_eq!(press(&mut h, "Import again"), Some(Ask::Import { tool: Tool::Timeline, account: "usr_me".into() }));
     // Another account came on show and its look is not done: the rows are still the first one's, and none can be pressed for this one.
     h.snap.db_import.whose = "usr_before".into();
     h.settle_a_little();

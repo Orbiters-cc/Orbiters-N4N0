@@ -334,7 +334,7 @@ pub fn read_history(conn: &rusqlite::Connection) -> (HashMap<String, i64>, Vec<V
             let mut by: HashMap<(i64, String), Vec<(i64, i64)>> = HashMap::new();
             rows.flatten().for_each(|(key, time)| by.entry(key).or_default().push(time));
             for ((src, who), times) in by {
-                let s: i64 = times.iter().zip(choice.times(src, &times)).filter(|(_, counts)| *counts).map(|(t, _)| t.1).sum();
+                let s: i64 = choice.times(src, &times).into_iter().flatten().sum();
                 let e = together.entry(who).or_default();
                 *e = (*e).max(s);
             }

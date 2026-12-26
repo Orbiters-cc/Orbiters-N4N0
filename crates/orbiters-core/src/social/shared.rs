@@ -119,9 +119,10 @@ fn imported(db: &hs::Store, user: i64, choice: &Choice) -> rusqlite::Result<Vec<
     let mut out = Vec::new();
     for of in met.chunk_by(|a, b| a.0 == b.0) {
         let times: Vec<(i64, i64)> = of.iter().map(|m| (m.1, m.2)).collect();
-        for ((source, at, with), _) in of.iter().zip(choice.times(of[0].0, &times)).filter(|(_, counts)| *counts) {
+        for ((source, at, _), with) in of.iter().zip(choice.times(of[0].0, &times)) {
+            let Some(with) = with else { continue };
             let rows = visits.query_map([source, at], |r| {
-                Ok((r.get::<_, String>(0)?, Together { location: format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?), name: r.get(2)?, start: r.get(3)?, seconds: r.get(4)?, at: *at, with: *with, source: *source }))
+                Ok((r.get::<_, String>(0)?, Together { location: format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?), name: r.get(2)?, start: r.get(3)?, seconds: r.get(4)?, at: *at, with, source: *source }))
             })?;
             let in_it: Vec<Together> = rows.flatten().filter(|(world, t)| choice.visit(*source, world, t.start)).map(|(_, t)| t).collect();
             // Two worlds at one moment: only a place could tell which.

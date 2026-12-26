@@ -1237,19 +1237,43 @@ impl ExternalAll {
 }
 
 /// Every person's evidence of one recorder, with the recorder's uptime: what [`finish_external`] does for one person.
-fn finish_all(mut res: ExternalAll, rows_at: Vec<i64>, measured_all: Vec<Interval>, people: Vec<(String, PersonEvidence)>, now: i64) -> ExternalAll {
+fn finish_all(res: ExternalAll, rows_at: Vec<i64>, measured_all: Vec<Interval>, people: Vec<(String, PersonEvidence)>, now: i64) -> ExternalAll {
+    finish_while(res, rows_at, measured_all, people, now, &mut |_| true).unwrap_or_default()
+}
+
+/// When a person was online and whether anything was seen of them, as [`person_view`] says it, without going through all of the uptime for each.
+fn person_times(ev: &PersonEvidence, uptime: &[Interval], now: i64) -> (Vec<Interval>, bool) {
+    let mut online = ev.measured.clone();
+    for c in merge_intervals(ev.candidates.clone(), 0) {
+        let ran = &uptime[uptime.partition_point(|u| u.end <= c.start)..];
+        online.extend(ran.iter().take_while(|u| u.start < c.end).map(|u| Interval::new(u.start.max(c.start), u.end.min(c.end))));
+    }
+    let mut online = merge_intervals(online, 0);
+    online.retain(|iv| iv.len() >= MIN_SESSION_SECS);
+    let Some(first) = ev.first_seen else { return (online, false) };
+    let known = subtract_intervals(&clip_intervals(&[Interval::new(first, now)], first, now), &merge_intervals(ev.unknown.clone(), 0));
+    let ran = |k: &Interval| uptime.get(uptime.partition_point(|u| u.end <= k.start)).is_some_and(|u| u.start < k.end);
+    let seen = !online.is_empty() || known.iter().any(ran);
+    (online, seen)
+}
+
+/// [`finish_all`], as long as `goes_on`, which is told how many stretches were made of each person.
+fn finish_while(mut res: ExternalAll, rows_at: Vec<i64>, measured_all: Vec<Interval>, people: Vec<(String, PersonEvidence)>, now: i64, goes_on: &mut dyn FnMut(usize) -> bool) -> Option<ExternalAll> {
     let mut up = uptime_from_rows(rows_at, RECORDER_GAP_SECS);
     up.extend(measured_all);
     let uptime = merge_intervals(clip_intervals(&merge_intervals(up, 0), 0, now), 0);
     for (user_id, ev) in people {
-        let (online, observed) = person_view(&ev, &uptime, now);
-        if observed.is_empty() && online.is_empty() {
+        let (online, seen) = person_times(&ev, &uptime, now);
+        if !goes_on(online.len()) {
+            return None;
+        }
+        if !seen && online.is_empty() {
             continue;
         }
         res.people.push(PersonDerived {
             user_id,
             online,
-            first_seen: ev.first_seen.filter(|_| !observed.is_empty()),
+            first_seen: ev.first_seen.filter(|_| seen),
             unknown: merge_intervals(ev.unknown, 0),
         });
     }
@@ -1261,7 +1285,7 @@ fn finish_all(mut res: ExternalAll, rows_at: Vec<i64>, measured_all: Vec<Interva
         res.owner_observed = merge_intervals(o_obs, 0);
     }
     res.uptime = uptime;
-    res
+    Some(res)
 }
 
 /// [`read_vrcx_presence`] for every friend of the account at once: VRCX's feeds are read once, not once per person.
@@ -1370,12 +1394,16 @@ pub fn derive_vrcx_all(db: &Connection, account: Option<&str>, prefix: &str, now
 }
 
 /// The same of a tool that keeps the friends' feed in a form of its own ([`crate::foreign`]): when it wrote a row, their comings and goings, its last row
-/// about each, the time it measured with somebody and that the account was in VRChat.
-pub(crate) fn derive_feed(rows_at: Vec<i64>, events: HashMap<String, Vec<PresenceEvent>>, last_seen: &HashMap<String, i64>, met: Vec<(String, Interval)>, own: Vec<Interval>, now: i64) -> ExternalAll {
+/// about each, the time it measured with somebody and that the account was in VRChat. None: `goes_on` said to end.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn derive_feed(rows_at: Vec<i64>, events: HashMap<String, Vec<PresenceEvent>>, last_seen: &HashMap<String, i64>, met: Vec<(String, Interval)>, own: Vec<Interval>, now: i64, goes_on: &mut dyn FnMut(usize) -> bool) -> Option<ExternalAll> {
     let sound = |i: Interval| (i.len() >= MIN_SESSION_SECS).then_some(Interval::new(i.start, i.end.min(i.start + MAX_PAIRED_SESSION_SECS)));
     let mut people: HashMap<String, PersonEvidence> = HashMap::new();
     let mut measured = Vec::new();
     for (who, mut events) in events {
+        if !goes_on(0) {
+            return None;
+        }
         let ev = person_evidence(&mut events, now, last_seen.get(&who).copied(), false);
         measured.extend(ev.measured.iter().copied());
         people.insert(who, ev);
@@ -1388,7 +1416,7 @@ pub(crate) fn derive_feed(rows_at: Vec<i64>, events: HashMap<String, Vec<Presenc
         ev.measured.push(i);
     }
     let res = ExternalAll { owner_sessions: own.into_iter().filter_map(sound).collect(), had_any_table: true, ..ExternalAll::default() };
-    finish_all(res, rows_at, measured, people.into_iter().collect(), now)
+    finish_while(res, rows_at, measured, people.into_iter().collect(), now, goes_on)
 }
 
 /// [`read_vrcnext_presence`] for every friend at once (one VRCNext database is one account's).

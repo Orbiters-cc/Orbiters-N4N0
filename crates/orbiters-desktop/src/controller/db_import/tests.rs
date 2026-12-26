@@ -164,6 +164,10 @@ fn a_picked_file_comes_into_the_history_of_the_account_on_show_and_goes_again() 
     signed_in(&ctl, &other);
     // A press for the account that was on show takes nothing out of this one's, nor of its own.
     ctl.db_import(Ask::Remove { tool: Tool::PhotoN, account: me.clone() });
+    // Nor does a card that was still the first one's import into this one's history, or close one of its cards.
+    ctl.db_import(Ask::Import { tool: Tool::PhotoN, account: me.clone() });
+    ctl.db_import(Ask::Close { tool: Tool::PhotoN, account: me.clone() });
+    assert!(!QUEUE.locked().busy && closed(&hs::open_account(&other).unwrap(), Tool::PhotoN).is_none());
     ctl.db_import(Ask::Look);
     until(&ctl, "the other's look", |s| s.whose == other);
     assert!(ctl.view().db_import.once.is_empty() && ctl.view().db_import.file.is_none());
@@ -316,4 +320,23 @@ fn a_file_that_does_not_say_whose_it_is_is_asked_about() {
     until(&ctl, "the import", |s| matches!(&s.file, Some(FileState::Done { tool: Tool::ActivityTools, imported }) if imported.visits == 1));
     let world: String = hs::open_account(&me).unwrap().query_row("SELECT world FROM stays WHERE source = 7", [], |r| r.get(0)).unwrap();
     assert!(world.ends_with('1'), "what was asked about, not what lies there now: {world}");
+
+    // They say yes, and another account comes on show while it waits for the importer: it still comes in.
+    std::fs::remove_file(&file).unwrap();
+    activity_file(&dir.0, &file, 3);
+    ctl.db_import(picked(&file, &me));
+    let third = asked();
+    while QUEUE.locked().busy {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    QUEUE.locked().busy = true;
+    answer(&third, true);
+    let other = somebody();
+    signed_in(&ctl, &other);
+    ctl.db_import(Ask::Look);
+    until(&ctl, "the other's look", |s| s.whose == other);
+    let (account, what) = QUEUE.locked().next().unwrap();
+    ctl.do_one(&account, &what);
+    assert_eq!(QUEUE.locked().next(), None);
+    assert_eq!((stays(&me), stays(&other)), (2, 0));
 }

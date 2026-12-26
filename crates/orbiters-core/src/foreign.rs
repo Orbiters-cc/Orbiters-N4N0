@@ -342,9 +342,10 @@ fn import_at(conn: &Connection, account: &str, held: &Held, picked: bool, mine: 
     // One of the same tool that was cut short comes first: it was asked for first, and the last one counts.
     if run_of(conn, held.tool).is_some_and(|r| !r.gone && r.id != held.id) {
         match resume_at(conn, account, held.tool, now, stop, offset, &mut |_, _| {}) {
-            Err(Failed::Stopped) => return Err(Failed::Stopped),
-            Err(Failed::Store) => return Err(Failed::Store),
-            _ => {}
+            // That one can still go on: its copy and what says so stay, and this one waits until it is through.
+            Err(e @ (Failed::Stopped | Failed::Store | Failed::NoRoom(_))) => return Err(e),
+            // It is in, or its copy is gone or no good and nothing will ever go on with it.
+            Ok(_) | Err(Failed::Refused(_) | Failed::Unreadable(_)) => {}
         }
     }
     let before = run_of(conn, held.tool);
@@ -412,10 +413,15 @@ fn go(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Private,
     Ok(imported)
 }
 
+#[cfg(not(test))]
+use crate::disk::free_space as room;
+#[cfg(test)]
+use tests::room;
+
 #[allow(clippy::too_many_arguments)]
 fn written(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Private, now: i64, stop: &AtomicBool, offset: &dyn Fn(i64) -> i32, progress: &mut dyn FnMut(u64, u64)) -> Result<(), Failed> {
     let needed = hi::needed(std::fs::metadata(copy.path()).map_or(0, |m| m.len()));
-    if crate::disk::free_space(&copy::folder(&history_of(conn))).is_some_and(|free| free < needed) {
+    if room(&copy::folder(&history_of(conn))).is_some_and(|free| free < needed) {
         return Err(Failed::NoRoom(needed));
     }
     let mut store = false;
@@ -431,19 +437,27 @@ fn written(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Pri
             }
             Ok(())
         })?;
-        let mut keep = keep::Keep::new(conn, tool, account, brings);
+        // What the history does ends with the read too.
+        watch.over(conn);
+        let mut keep = keep::Keep::new(conn, watch, tool, account, brings);
         let mut n = 0;
-        let mut kept = |r: rusqlite::Result<()>| {
-            r.map_err(|e| {
-                crate::log_warn!("history: an import could not be written ({e})", e = e); // i18n: not shown (the log)
-                store = true;
-                No::Unreadable
+        let mut kept = |r: Result<(), keep::Halt>| {
+            r.map_err(|halt| match halt {
+                keep::Halt::Ended(no) => no,
+                keep::Halt::Store(e) => {
+                    // Broken off by us, it is no fault.
+                    if watch.goes_on().is_ok() {
+                        crate::log_warn!("history: an import could not be written ({e})", e = e); // i18n: not shown (the log)
+                    }
+                    store = true;
+                    No::Unreadable
+                }
             })
         };
         progress(0, total);
         let (_, friends) = tools::read(&db, tool, of, watch, &mut |sure, piece| {
             if sure || run.mine {
-                kept(keep.piece(&piece))?;
+                kept(keep.piece(piece))?;
                 n += 1;
                 if n % 256 == 0 {
                     progress(n, total);
@@ -454,10 +468,10 @@ fn written(conn: &Connection, account: &str, tool: Source, run: &Run, copy: &Pri
         })?;
         // What is not kept yet of an import that is to end is written the next time.
         watch.goes_on()?;
+        kept(keep.flush())?;
         if let Some(p) = friends.filter(|_| run.mine || tool == Source::Vrcm) {
             kept(keep.presence(&p))?;
         }
-        kept(keep.done())?;
         progress(total, total);
         Ok(())
     });

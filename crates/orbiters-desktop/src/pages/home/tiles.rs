@@ -91,7 +91,7 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     // On a Mac too, where the settings list the same tools (batch 1236).
     const TOOLS_HERE: bool = crate::controller::vrchat_cache::HERE;
     let mut drawn = 0;
-    if TOOLS_HERE && !cx.snap.db_import.cards.is_empty() {
+    if TOOLS_HERE && !super::super::db_import_card::of(cx.snap).is_empty() {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
     }
     if TOOLS_HERE {

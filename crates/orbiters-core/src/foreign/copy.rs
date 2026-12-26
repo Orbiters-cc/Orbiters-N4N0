@@ -263,14 +263,16 @@ fn head(path: &Path) -> Result<Vec<u8>, No> {
     Ok(head)
 }
 
-/// SQLite's own backup: as of one moment, whatever its tool writes meanwhile.
+/// SQLite's own backup: as of one moment, whatever its tool writes meanwhile. The file is open for the copying only: it is closed when that is through,
+/// fails or is to end.
 fn backed_up(from: &Path, to: &Path, logs: bool, watch: &Watch) -> Result<(), No> {
     let src = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     watch.over(&src);
     // Nothing of its log is moved into it when we close it: that is its tool's to do.
     src.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     if logs {
-        // One moment for the whole copy: it would begin again whenever its tool writes. With a log, a reader keeps nobody waiting.
+        // One moment for the whole copy: it would begin again whenever its tool writes. As any reader of SQLite's it marks its place beside the log
+        // (`-shm`), and its tool goes on writing; only the log is not made shorter until this is closed.
         src.execute_batch("BEGIN")?; // i18n: not shown (SQL)
         src.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))?; // i18n: not shown (SQL)
     }
@@ -292,6 +294,7 @@ fn backed_up(from: &Path, to: &Path, logs: bool, watch: &Watch) -> Result<(), No
             }
         }
     }
+    drop(src);
     one_file(&dst)
 }
 

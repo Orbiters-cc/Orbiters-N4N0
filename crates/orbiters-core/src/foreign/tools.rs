@@ -16,7 +16,8 @@ use std::collections::HashMap;
 const MOST_ROWS: u64 = 3_000_000;
 const MOST_TEXT: u64 = 256 << 20;
 /// How many comings one visit may have: they are held at once.
-const MOST_PEOPLE: usize = 50_000;
+/// They are written at once too, while others who write into the history wait. The same goes for its videos.
+const MOST_PEOPLE: usize = 20_000;
 /// What a clock that was wrong may be ahead of this one.
 const AHEAD: i64 = 5 * 60_000;
 /// VRChat's first day (2014-01-16), before which nothing was recorded.
@@ -148,7 +149,18 @@ pub(super) fn read(db: &Db, tool: Source, of: For, watch: &Watch, take: &mut Tak
     let has = tool.keeps_friends() && !(rows_at.is_empty() && met.is_empty() && own.is_empty());
     // As of a second after its last row: the same file gives the same whenever it is read, and who was online then is known to have no end in it.
     let until = rows_at.iter().copied().chain(met.iter().map(|(_, i)| i.end)).chain(own.iter().map(|i| i.end)).max().map_or(0, |last| last + 1).min(of.now);
-    Ok((tally, has.then(|| ph::derive_feed(rows_at, events, &last_seen, met, own, until))))
+    if !has {
+        return Ok((tally, None));
+    }
+    // Many people over many times the tool ran make far more than the file has rows.
+    let (mut made, mut ended) = (0, Ok(()));
+    let friends = ph::derive_feed(rows_at, events, &last_seen, met, own, until, &mut |more| {
+        made += more as u64;
+        ended = if made > MOST_ROWS { Err(No::TooMuch) } else { watch.goes_on() };
+        ended.is_ok()
+    });
+    ended?;
+    Ok((tally, friends))
 }
 
 struct Read<'a, 'b> {
@@ -211,6 +223,23 @@ impl<'s, T> Belonging<'s, T> {
         let row = self.next.take();
         self.go_on()?;
         Ok(row.map(|r| r.1))
+    }
+}
+
+/// A row of somebody in a visit.
+enum Someone {
+    Came(RawPerson),
+    /// With an id, and no time that can be read: it still says whose visit it is, or is not.
+    Sometime(String),
+}
+
+impl Someone {
+    fn of(id: String, called: &str, at: Option<Time>, till: Option<Time>) -> Option<Someone> {
+        let who = known(id);
+        match at {
+            Some(at) => Some(Someone::Came(RawPerson { who, called: name(called), at, till })),
+            None => Some(who).filter(|who| !who.is_empty()).map(Someone::Sometime),
+        }
     }
 }
 
@@ -303,9 +332,11 @@ impl Read<'_, '_> {
         let came = placed.people.iter().map(|p| p.0).chain(placed.videos.iter().copied()).max();
         let till = placed.till.filter(|t| *t >= placed.at && came.is_none_or(|c| c <= *t));
         let own: Vec<(i64, Option<i64>)> = raw.people.iter().zip(&placed.people).filter(|(r, p)| r.who == self.account && self.time(p.0)).map(|(_, p)| *p).collect();
-        let known = raw.people.iter().any(|p| !p.who.is_empty());
+        let known = !raw.sometime.is_empty() || raw.people.iter().any(|p| !p.who.is_empty());
         if own.is_empty() && known {
-            self.tally.others += 1;
+            // Theirs, at a time that cannot be read: left out, and it does not make the file another's.
+            let here = raw.sometime.iter().chain(raw.people.iter().map(|p| &p.who)).any(|who| who == self.account);
+            self.tally.others += u64::from(!here);
             return Ok(());
         }
         self.tally.nameless += raw.people.iter().filter(|p| p.who.is_empty() && !p.called.is_empty()).count() as u64;
@@ -342,7 +373,7 @@ impl Read<'_, '_> {
     }
 
     /// Visits with a number, the people of each and the videos: three tables gone through side by side.
-    fn numbered(&mut self, visits: &str, people: &str, videos: Option<&str>, mut row: impl FnMut(&Row) -> Option<Raw>, person: fn(&Row) -> Option<RawPerson>) -> Result<(), No> {
+    fn numbered(&mut self, visits: &str, people: &str, videos: Option<&str>, mut row: impl FnMut(&Row) -> Option<Raw>, person: fn(&Row) -> Option<Someone>) -> Result<(), No> {
         let db = self.db;
         let ask = |sql: &str| db.db.prepare(sql).map_err(|_| No::Unknown);
         let (mut a, mut b, mut c) = (ask(visits)?, ask(people)?, ask(videos.unwrap_or("SELECT 0 WHERE 0"))?); // i18n: not shown (SQL)
@@ -368,15 +399,26 @@ impl Read<'_, '_> {
             self.counts(0)?;
             let (Some(id), Some(mut raw)) = (key(r, 0), row(r)) else { continue };
             while let Some(p) = people.of(Some(id))? {
-                self.counts(p.called.len())?;
-                raw.people.push(p);
-                if raw.people.len() > MOST_PEOPLE {
+                match p {
+                    Someone::Came(p) => {
+                        self.counts(p.called.len())?;
+                        raw.people.push(p);
+                    }
+                    Someone::Sometime(who) => {
+                        self.counts(who.len())?;
+                        raw.sometime.push(who);
+                    }
+                }
+                if raw.people.len() + raw.sometime.len() > MOST_PEOPLE {
                     return Err(No::TooMuch);
                 }
             }
             while let Some(v) = videos.of(Some(id))? {
                 self.counts(v.url.len() + v.title.len())?;
                 raw.videos.push(v);
+                if raw.videos.len() > MOST_PEOPLE {
+                    return Err(No::TooMuch);
+                }
             }
             self.visit(raw)?;
         }
@@ -581,7 +623,12 @@ impl Read<'_, '_> {
                     s.counts(url.len())?;
                     let video = Video { at: at.div_euclid(1000), url, title: String::new() };
                     match &mut there {
-                        Some(visit) if video.at >= visit.at => visit.videos.push(video),
+                        Some(visit) if video.at >= visit.at => {
+                            visit.videos.push(video);
+                            if visit.videos.len() > MOST_PEOPLE {
+                                return Err(No::TooMuch);
+                            }
+                        }
                         _ => (s.take)(false, Piece::Played(video))?,
                     }
                 }
@@ -608,7 +655,7 @@ impl Read<'_, '_> {
                 let location = Some(text(r, 3)).filter(|l| !l.is_empty()).unwrap_or_else(|| text(r, 1));
                 Some(Raw { at: Time::of(&text(r, 4))?, till: Time::of(&text(r, 5)), location, world: text(r, 2), ..Raw::default() })
             },
-            |r| Some(RawPerson { who: known(text(r, 1)), called: name(&text(r, 2)), at: Time::of(&text(r, 3))?, till: Time::of(&text(r, 4)) }),
+            |r| Someone::of(text(r, 1), &text(r, 2), Time::of(&text(r, 3)), Time::of(&text(r, 4))),
         )
     }
 
@@ -639,7 +686,7 @@ impl Read<'_, '_> {
                 let location = if instance.is_empty() { world } else { format!("{world}:{instance}") };
                 Some(Raw { at: secs(r, 3)?, till: secs(r, 4), location, world: called, ..Raw::default() })
             },
-            |r| Some(RawPerson { who: known(text(r, 1)), called: name(&text(r, 2)), at: secs(r, 3)?, till: secs(r, 4) }),
+            |r| Someone::of(text(r, 1), &text(r, 2), secs(r, 3), secs(r, 4)),
         )
     }
 
@@ -656,7 +703,12 @@ impl Read<'_, '_> {
             once("VRChatWorldJoinLogModels"), once("VRChatPlayerJoinLogModels"), once("VRChatPlayerLeaveLogModels"), // i18n: not shown (SQL)
         );
         self.each(&sql, &[], |s, r| {
-            let Some((at, _)) = written(&text(r, 0)) else { return Ok(()) };
+            let Some((at, _)) = written(&text(r, 0)) else {
+                // Somebody else was in one of the visits, and which is not known: none of them is asked about.
+                let who = known(text(r, 2));
+                s.tally.others += u64::from(number(r, 1) == Some(1) && !who.is_empty() && who != s.account);
+                return Ok(());
+            };
             let at = Time::Sure(at);
             let (kind, id, called) = (number(r, 1), text(r, 2), text(r, 4));
             s.counts(id.len() + called.len())?;

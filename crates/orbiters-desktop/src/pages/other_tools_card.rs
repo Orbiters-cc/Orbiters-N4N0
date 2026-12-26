@@ -290,7 +290,7 @@ fn once(ui: &mut Ui, cx: &Cx, state: &mut State, o: &Once, account: Option<&str>
             }
             (Press::Import(label), _) => {
                 if Button::new(tr(label)).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Sm).id_salt(("other-tools-import", o.tool.key())).confirm(ui) {
-                    cx.ctl.db_import(db_import::Ask::Import(o.tool));
+                    cx.ctl.db_import(db_import::Ask::Import { tool: o.tool, account: account.to_string() });
                 }
                 ui.add_space(8.0);
             }

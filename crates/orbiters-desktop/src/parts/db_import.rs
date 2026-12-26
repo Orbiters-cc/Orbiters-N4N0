@@ -103,6 +103,13 @@ pub struct Status {
 }
 
 impl Status {
+    /// Something of `account` is said before the first look is done.
+    pub fn now_of(&mut self, account: &str) {
+        if self.whose.is_empty() {
+            self.whose = account.into();
+        }
+    }
+
     /// Whether what is said here is of `account`: another one may have come on show since, whose look is not done yet.
     pub fn is_of(&self, account: Option<&str>) -> bool {
         self.whose.is_empty() || account.is_none_or(|a| a == self.whose)
@@ -114,14 +121,14 @@ impl Status {
 pub enum Ask {
     /// Look for the recorders (Home shows: once a window; the settings: once a visit).
     Look,
-    /// Import this one's history.
-    Import(Tool),
+    /// Import this one's history into that of `account`, on show when it was pressed.
+    Import { tool: Tool, account: String },
     /// Import this file, of whichever of the smaller tools it is, into the history of `account`, on show when it was asked for.
     File { path: std::path::PathBuf, account: String },
     /// The answer to whether the one with the content `id` is `account`'s. `picked`: it was a file, not the tool's own database.
     Mine { tool: Tool, id: String, account: String, picked: bool, yes: bool },
     /// Take out of `account`'s history all that came from this smaller tool.
     Remove { tool: Tool, account: String },
-    /// The finished card is closed: it does not come back until the database grows notably.
-    Close(Tool),
+    /// The finished card of `account` is closed: it does not come back until the database grows notably.
+    Close { tool: Tool, account: String },
 }

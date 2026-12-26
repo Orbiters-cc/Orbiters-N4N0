@@ -6,7 +6,7 @@
 
 use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
-use crate::parts::db_import::{Card, CardState, Imported, No, Tool, Why};
+use crate::parts::db_import::{Ask, Card, CardState, Imported, No, Tool, Why};
 use crate::parts::other_tools::name;
 use crate::presence_heatmap_ui::fmt_date;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
@@ -26,21 +26,30 @@ pub fn ensure_looked(ctx: &egui::Context, ctl: &crate::backend::Ctl, account: Op
     let asked = Id::unique("home-db-import-asked");
     if ctx.data(|d| d.get_temp::<String>(asked)).as_deref() != Some(account) {
         ctx.data_mut(|d| d.insert_temp(asked, account.to_string()));
-        ctl.db_import(crate::parts::db_import::Ask::Look);
+        ctl.db_import(Ask::Look);
     }
 }
 
 /// The cards, one list of rows 8 points apart (`index`: the first one's entrance step). Returns how many were drawn.
 pub fn cards(ui: &mut Ui, cx: &mut Cx, index: usize) -> usize {
-    ensure_looked(ui.ctx(), &cx.ctl, crate::controller::social::any_account_of(cx.snap));
+    let account = crate::controller::social::any_account_of(cx.snap);
+    ensure_looked(ui.ctx(), &cx.ctl, account);
     let shown = &cx.snap.db_import;
-    for (i, c) in shown.cards.iter().enumerate() {
+    let cards = of(cx.snap);
+    let Some(account) = account.filter(|_| !cards.is_empty()) else { return 0 };
+    for (i, c) in cards.iter().enumerate() {
         if i > 0 {
             ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
         }
-        card(ui, cx, index + i, name(&shown.called, c.tool), c);
+        card(ui, cx, index + i, name(&shown.called, c.tool), c, account);
     }
-    shown.cards.len()
+    cards.len()
+}
+
+/// The cards of the account on show. Another one's are not shown while the look for this one is under way.
+pub fn of(snap: &crate::controller::Snapshot) -> &[Card] {
+    let account = crate::controller::social::any_account_of(snap);
+    if account.is_some() && snap.db_import.is_of(account) { &snap.db_import.cards } else { &[] }
 }
 
 /// "From 3 Mar 2023 to 12 Dec 2026", or nothing when the dates are not known.
@@ -150,7 +159,7 @@ fn title(app: &str, state: &CardState) -> String {
     }
 }
 
-fn card(ui: &mut Ui, cx: &mut Cx, index: usize, app: &str, c: &Card) {
+fn card(ui: &mut Ui, cx: &mut Cx, index: usize, app: &str, c: &Card, account: &str) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, HEIGHT), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
@@ -167,10 +176,11 @@ fn card(ui: &mut Ui, cx: &mut Cx, index: usize, app: &str, c: &Card) {
     widgets::icon(&p, chip.center(), icon, 15.0, tint);
     // The button first: the words get what is left.
     let salt = ("home-db-import", c.tool.key());
+    let import = || Ask::Import { tool: c.tool, account: account.to_string() };
     let button = match &c.state {
-        CardState::Offer { room, .. } => Some((Button::new(tr("Import database")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).enabled(*room), crate::parts::db_import::Ask::Import(c.tool))),
-        CardState::Failed { .. } => Some((Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary), crate::parts::db_import::Ask::Import(c.tool))),
-        CardState::Done { .. } => Some((Button::new(tr("Close")).variant(Variant::Ghost), crate::parts::db_import::Ask::Close(c.tool))),
+        CardState::Offer { room, .. } => Some((Button::new(tr("Import database")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).enabled(*room), import())),
+        CardState::Failed { .. } => Some((Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary), import())),
+        CardState::Done { .. } => Some((Button::new(tr("Close")).variant(Variant::Ghost), Ask::Close { tool: c.tool, account: account.to_string() })),
         CardState::Importing { .. } => None,
     };
     let mut x = rect.right() - 12.0;

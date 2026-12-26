@@ -569,7 +569,7 @@ fn timeline_part(conn: &Connection, src: Source, since: i64, choice: &Choice) ->
     }
     if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Watched { at: r.get(0)?, url: text(r, 1)?, title: text(r, 2)?, world: text(r, 3)? })) {
-            part.watched.extend(rows.flatten().filter(|w| choice.at(b, w.at)));
+            part.watched.extend(rows.flatten().filter(|w| choice.video(b, w.at, &w.world)));
         }
     }
     part
@@ -616,7 +616,7 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
         part.met.sort_by(|a, b| (&a.user_id, a.start).cmp(&(&b.user_id, b.start)));
         part.met = part.met.chunk_by(|a, b| a.user_id == b.user_id).flat_map(|of| {
             let times: Vec<(i64, i64)> = of.iter().map(|m| (m.start, m.seconds)).collect();
-            of.iter().zip(choice.times(b, &times)).filter(|(_, counts)| *counts).map(|(m, _)| m.clone())
+            of.iter().zip(choice.times(b, &times)).filter_map(|(m, secs)| Some(mh::Met { seconds: secs?, ..m.clone() }))
         }).collect();
     }
     if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at") { // i18n: not shown (SQL)

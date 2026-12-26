@@ -18,6 +18,15 @@ const T: i64 = 1_798_027_200;
 const NOW: i64 = T + 86_400;
 const MIN: i64 = 60;
 
+thread_local! {
+    /// What the disk of the history has free, where a test says it.
+    static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn room(folder: &Path) -> Option<u64> {
+    FREE.get().or_else(|| crate::disk::free_space(folder))
+}
+
 const VRCM_EXPORT: &str = "CREATE TABLE vrcm_statistics (owner_user_id TEXT PRIMARY KEY, version INTEGER, payload TEXT);
 CREATE TABLE {u}_feed_gps (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, display_name TEXT, location TEXT, world_name TEXT, previous_location TEXT, time INTEGER, group_name TEXT);
 CREATE TABLE {u}_feed_status (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, display_name TEXT, status TEXT, status_description TEXT, previous_status TEXT, previous_status_description TEXT);
@@ -403,6 +412,10 @@ fn the_clock_on_the_wall() {
     }
     // What says its zone is not placed.
     assert_eq!(Time::of("2026-10-25 02:20:00.250 +02:00"), Some(Time::Sure(at("2026-10-25 00:20:00") + 250)));
+    assert_eq!(Time::of("2026-10-25 14:20:00 +1400"), Some(Time::Sure(at("2026-10-25 00:20:00"))));
+    for no in ["+01:90", "+99:99", "-1430", "+15:00"] {
+        assert_eq!(written(&format!("2026-10-25 02:20:00 {no}")), None, "{no}");
+    }
     assert_eq!(Time::of("2026-10-25T02:20:00Z"), Some(Time::Sure(at("2026-10-25 02:20:00"))));
 }
 
@@ -698,6 +711,17 @@ fn what_is_dated_ahead_of_now_stays_out() {
     let path = b.file("p", &[PHOTON, &format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', '');"), &row(1, NOW - 60), &row(2, NOW + 2 * MIN), &row(3, NOW + 10 * MIN), &row(4, NOW + 20 * 3600)]);
     b.import(&path).unwrap();
     assert_eq!(b.rows("SELECT instance FROM stays ORDER BY start_at"), ["1", "2"]);
+    // With somebody for a minute and more, twice, both still ahead: nothing of it yet, and all of it once its time has come.
+    let (one, two) = (NOW + 60, NOW + 180);
+    let ahead = format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', ''); INSERT INTO sessions VALUES (1, 'l', {one}, {one} + 60, 1, '1'), (2, 'l', {two}, {two} + 60, 1, '2'); INSERT INTO session_players (session_id, user_id, display_name, joined_at, left_at) SELECT s.id, p.column1, 'x', started_at, ended_at FROM sessions s, (VALUES ('{ME}'), ('{}')) p;", who(1));
+    let mut c = Bench::new();
+    let path = c.file("ahead", &[PHOTON, &ahead]);
+    c.import(&path).unwrap();
+    assert_eq!(c.sessions().len(), 4);
+    let mut reader = hs::Reader::open(&c.dir.join("own.sqlite3"), ME).unwrap();
+    let times = |raw: crate::presence_history::PersonPresenceRaw| (raw.friend_sessions.len(), raw.owner_sessions.len());
+    assert_eq!(times(reader.raw(&who(1), NOW).unwrap()), (0, 0));
+    assert_eq!(times(reader.raw(&who(1), NOW + 600).unwrap()), (2, 2));
     // A phone's clock on the wall, east of UTC, reads later than UTC does: that is no time ahead.
     let path = b.file("v", &[VRCAA, &format!("INSERT INTO feed (type, friendId, friendName, feedTimestamp) VALUES (0, '{0}', 'Ann', {1}), (1, '{0}', 'Ann', {2})", who(1), NOW + 9 * 3600 - 1200, NOW + 9 * 3600 - 600)]);
     b.mine = true;
@@ -767,6 +791,14 @@ fn what_does_not_say_whose_it_is_is_asked_about() {
     let path = b.file("some", &[TIMELINE, &timeline_rows(), &nobody]);
     assert_eq!(b.import(&path).unwrap().1.unsaid, 2);
     assert_eq!((b.rows("SELECT count(*) FROM stays WHERE name = 'Whose?'"), b.rows("SELECT count(*) FROM watched")), (vec!["0".into()], vec!["1".into()]));
+    // Somebody else was in a visit, at a time that cannot be read: it is no less theirs.
+    let odd = format!("UPDATE PlayerSessions SET UserId = '{ELSE}', JoinedAt = 'some day'; DELETE FROM VideoRecords;");
+    let mut b = Bench::new();
+    let path = b.file("odd", &[TIMELINE, &nobody, &odd]);
+    assert_eq!(b.refused(&path), No::OtherAccount);
+    let odd = format!("INSERT INTO VRChatWorldJoinLogModels (id, worldId, worldInstanceId, joinDateTime) VALUES ('a', '{W}', '1', '{} +00:00'); INSERT INTO VRChatPlayerJoinLogModels (id, playerId, playerName, joinDateTime) VALUES ('1', '{ELSE}', 'Else', 'some day')", clock(T));
+    let path = b.file("odd", &[ALBUMS, &odd]);
+    assert_eq!(b.refused(&path), No::OtherAccount);
     // Another account's visit in it: then that they say so does not do.
     let mut b = Bench::new();
     b.mine = true;
@@ -894,6 +926,12 @@ fn one_cut_short_comes_before_the_next() {
     let first = b.file("a.db", &[PHOTON, &photon_rows()]);
     b.cut_short(&first, true);
     let second = b.file("b.db", &[PHOTON, &photon_rows().replace("'Bar'", "'Later'"), "UPDATE sessions SET ended_at = ended_at - 600; UPDATE session_players SET left_at = min(left_at, 1798028400);"]);
+    // No room to go on with the first: it is said, and the first one keeps its place and its copy.
+    let kept = b.copies();
+    FREE.set(Some(0));
+    assert!(matches!(b.import(&second), Err(Failed::NoRoom(_))));
+    FREE.set(None);
+    assert_eq!((interrupted(&b.store), b.copies(), b.stays().len()), (vec![Source::PhotoN], kept, 0));
     b.import(&second).unwrap();
     assert_eq!(b.stays(), [format!("10 | 0 | 1200 | Later | W | {PLACE}")]);
     assert_eq!((interrupted(&b.store), b.copies().len()), (vec![], 0));
@@ -1122,6 +1160,59 @@ fn a_later_import_takes_the_place_of_an_earlier_one() {
     assert_eq!(b.stays().len(), 1);
 }
 
+/// A later file knows how long the visit was, and not when somebody left it: what is known of that stays, no longer than the visit.
+#[test]
+fn a_meeting_without_an_end_does_not_replace_a_known_one() {
+    let mut b = Bench::new();
+    let whole = b.file("1", &[PHOTON, &photon_rows()]);
+    b.import(&whole).unwrap();
+    let was = b.everything();
+    let unknown = format!("UPDATE session_players SET left_at = NULL WHERE user_id = '{}';", who(1));
+    let open = b.file("2", &[PHOTON, &photon_rows(), &unknown]);
+    for _ in 0..2 {
+        b.import(&open).unwrap();
+        assert_eq!(b.everything(), was);
+    }
+    let shorter = b.file("3", &[PHOTON, &photon_rows(), &unknown, &format!("UPDATE sessions SET ended_at = {0}; UPDATE session_players SET left_at = {0} WHERE user_id = '{ME}';", T + 600)]);
+    b.import(&shorter).unwrap();
+    assert_eq!((b.met(), b.places().len()), (vec!["10 | 01 | 300 | 300 | Ann".to_string()], 1));
+    assert_eq!(b.sessions(), ["10 | ff | 0 | 600", "10 | 01 | 300 | 600"]);
+    // One that does say when they left counts, shorter or longer.
+    b.import(&whole).unwrap();
+    assert_eq!(b.everything(), was);
+}
+
+/// Of two visits, one after the other, a later file has only the first: what belongs to the second stays, from the second it began; and a video in another
+/// world of the same name is that world's.
+#[test]
+fn what_belongs_to_the_next_visit_stays() {
+    let mut b = Bench::new();
+    let c = clock;
+    let first = format!(
+        "INSERT INTO WorldVisits VALUES (1, '{W}', 'Bar', '{W}:1', '{0}', '{1}', 0); INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (1, 'Me', '{ME}', '{0}', '{1}');",
+        c(T), c(T + 600)
+    );
+    let gone = format!(
+        "INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (1, 'Ben', '{}', '{}', 'END'); INSERT INTO VideoRecords (DetectedAt, Url, WorldVisitId) VALUES ('VIDEO', 'https://example.com/first', 1);",
+        who(2), c(T + 300)
+    ).replace("END", &c(T + 599)).replace("VIDEO", &c(T + 400));
+    let next = format!(
+        "INSERT INTO WorldVisits VALUES (2, '{W}', 'Bar', '{W}:1', '{0}', '{1}', 0), (3, '{V}', 'Bar', '{V}:1', '{2}', '{1}', 0);
+        INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (2, 'Me', '{ME}', '{0}', '{1}'), (2, 'Ann', '{ann}', '{0}', '{1}'), (3, 'Me', '{ME}', '{2}', '{1}');
+        INSERT INTO VideoRecords (DetectedAt, Url, WorldVisitId) VALUES ('{0}', 'https://example.com/next', 2), ('{2}', 'https://example.com/other', 3);",
+        c(T + 600), c(T + 1200), c(T + 500), ann = who(1)
+    );
+    let both = b.file("1", &[TIMELINE, &first, &gone, &next]);
+    b.import(&both).unwrap();
+    assert_eq!((b.met().len(), b.rows("SELECT url FROM watched").len()), (2, 3));
+    let one = b.file("2", &[TIMELINE, &first]);
+    b.import(&one).unwrap();
+    assert_eq!(b.stays().len(), 3);
+    assert_eq!((b.met(), b.places()), (vec!["8 | 01 | 600 | 600 | Ann".to_string()], vec!["8 | 01 | 600 | 1 | W:1 | Bar".to_string()]));
+    assert_eq!(b.sessions(), ["8 | ff | 0 | 600", "8 | ff | 500 | 1200", "8 | 01 | 600 | 1200", "8 | ff | 600 | 1200"]);
+    assert_eq!(b.rows("SELECT url FROM watched ORDER BY url"), ["https://example.com/next", "https://example.com/other"]);
+}
+
 /// Two visits to the same instance that lie in one another in the file itself both stay, and the same file again writes nothing.
 #[test]
 fn what_a_file_says_twice_stays_as_it_says() {
@@ -1231,9 +1322,27 @@ fn a_million_rows() {
         let source = b.take(&path).unwrap().tool;
         let read = began.elapsed();
         for turn in ["first", "again"] {
-            let began = Instant::now();
-            let got = b.import(&path).unwrap().1;
-            println!("{source:?}, {} MB: read in {} ms; {turn} imported in {} ms, {} visits, {} people, {} rows", got.bytes >> 20, read.as_millis(), began.elapsed().as_millis(), got.visits, got.people, got.rows);
+            // Another who writes meanwhile: how long it waits at most.
+            let (over, own) = (AtomicBool::new(false), b.dir.join("own.sqlite3"));
+            let (began, got, waited) = std::thread::scope(|s| {
+                let other = s.spawn(|| {
+                    let (db, mut most) = (hs::open(&own).unwrap(), Duration::ZERO);
+                    while !over.load(Ordering::Relaxed) {
+                        let since = Instant::now();
+                        hs::set_meta(&db, "other", &format!("{since:?}")).unwrap();
+                        most = most.max(since.elapsed());
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    most
+                });
+                let began = Instant::now();
+                let got = b.import(&path).unwrap().1;
+                let took = began.elapsed();
+                over.store(true, Ordering::Relaxed);
+                (took, got, other.join().unwrap())
+            });
+            println!("another writer waited {} ms at most", waited.as_millis());
+            println!("{source:?}, {} MB: read in {} ms; {turn} imported in {} ms, {} visits, {} people, {} rows", got.bytes >> 20, read.as_millis(), began.as_millis(), got.visits, got.people, got.rows);
         }
     }
 }

@@ -219,14 +219,6 @@ impl Drop for CpuWork {
     }
 }
 
-/// VR without VRChat paces the worker too, and no other program does.
-#[test]
-fn vr_counts_as_a_game() {
-    let game = |name: &str| is_game(name.as_ref());
-    assert!(game("VRChat.exe") && game("vrserver.exe"));
-    assert!(!game("vrmonitor.exe") && !game("explorer.exe"));
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

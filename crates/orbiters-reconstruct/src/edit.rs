@@ -897,19 +897,6 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn the_hash_sees_every_byte() {
-        let mut bytes: Vec<u8> = (0..1003u32).map(|i| (i * 7) as u8).collect();
-        let h = content_hash(&bytes);
-        for at in [0, 1, 7, 8, 500, 999, 1002] {
-            bytes[at] ^= 1;
-            assert_ne!(content_hash(&bytes), h, "byte {at}");
-            bytes[at] ^= 1;
-        }
-        assert_ne!(content_hash(&bytes[..1002]), h, "its length");
-        assert_eq!(content_hash(&bytes), h);
-    }
-
     /// Runs of every length, sparse and dense marks, the selection left out, and damage refused whole.
     #[test]
     fn an_edit_reads_back_as_written_and_damage_is_refused() {

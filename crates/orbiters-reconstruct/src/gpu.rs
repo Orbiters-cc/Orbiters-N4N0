@@ -7,8 +7,8 @@
 //! GPU errors come back as errors: every readback and step checks for one (a training device keeps the first, so a
 //! run stops at it), and a renderer on someone else's device catches its own in error scopes instead of reaching that
 //! device's handler. On Metal this covers what wgpu validates only: wgpu-hal 30 does not read a command buffer's status,
-//! so one the system stopped goes unheard. A single dispatch of 26 s ran to its end on an M3 (tests/bench.rs,
-//! `how_long_a_dispatch_may_run`), far past the longest pass here, and [`Gpu::free_memory`] keeps runs within Metal's
+//! so one the system stopped goes unheard. A single dispatch of 26 s ran to its end on an M3 (measured),
+//! far past the longest pass here, and [`Gpu::free_memory`] keeps runs within Metal's
 //! recommended working set.
 
 use crate::camera::Camera;

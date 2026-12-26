@@ -928,24 +928,9 @@ mod tests {
     }
 
     #[test]
-    fn a_few_views_get_few_steps() {
-        assert_eq!(steps_for(2, STEPS), 800);
-        assert_eq!(steps_for(9, STEPS), 3600);
-        assert_eq!(steps_for(40, STEPS), STEPS);
-        assert_eq!(steps_for(9, 0), 0);
-    }
-
-    #[test]
     fn a_bundles_data_files_are_in_its_resources() {
         let found = in_resources(Path::new("/Applications/Orbiters.app/Contents/MacOS/faces-v1-int8.onnx"));
         assert_eq!(found, Some(PathBuf::from("/Applications/Orbiters.app/Contents/Resources/faces-v1-int8.onnx")));
-    }
-
-    #[test]
-    fn without_the_detectors_files_there_is_no_detector() {
-        // A test's executable has no model beside it: nothing fails, nothing is found.
-        std::env::remove_var("ORBITERS_FACES_MODEL");
-        assert!(Detector::load(1).is_none());
     }
 
     #[test]

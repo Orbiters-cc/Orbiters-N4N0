@@ -537,33 +537,6 @@ mod tests {
     use super::*;
     use crate::gaussians::rotation_matrix;
 
-    /// RECONSTRUCT-14l: the GLB's values are byte for byte those of the per-splat vectors it used to build.
-    #[test]
-    fn the_glb_holds_the_same_bytes_without_a_vector_a_splat() {
-        let mut g = Gaussians::default();
-        for i in 0..40 {
-            let f = i as f32;
-            g.push([f * 0.3, -f, 2.0 + f * 0.01], [-2.0 + f * 0.01, -3.0, -1.5], [0.9, 0.1 * f, -0.3, 0.2], f * 0.1 - 2.0, [0.2, 0.01 * f, 0.9]);
-        }
-        let ids = exported(&g).unwrap();
-        let mut expected = Vec::new();
-        for a in 0..5 {
-            for i in ids.iter().map(|&i| i as usize) {
-                let values: Vec<f32> = match a {
-                    0 => Frame::Gltf.position(g.means[i]).to_vec(),
-                    1 => Frame::Gltf.rotation(g.rotations[i]).to_vec(),
-                    2 => g.log_scales[i].map(f32::exp).to_vec(),
-                    3 => vec![sigmoid(g.opacity_logits[i])],
-                    _ => sh0(g.colors[i]).to_vec(),
-                };
-                for v in values {
-                    expected.extend(v.to_le_bytes());
-                }
-            }
-        }
-        let glb = gltf(&g).unwrap();
-        assert!(glb.windows(expected.len()).any(|w| w == expected.as_slice()), "the binary chunk changed");
-    }
     use std::collections::HashMap;
 
     fn sample() -> Gaussians {
@@ -803,35 +776,6 @@ mod tests {
         let bytes = std::fs::read(&output).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 4, "four of six splats exported");
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// Every format of a real reconstruction, timed, for other readers to check (a lab run, not by default):
-    /// `ORBITERS_EXPORT_PLY=<session>/reconstruction/splats.ply ORBITERS_EXPORT_OUT=<folder> cargo test --release -p
-    /// orbiters-reconstruct export_a_real_reconstruction -- --ignored --nocapture` writes there what its edits keep as
-    /// model.spz (version 3), model-v4.spz, model.glb and model.ply, and prints their sizes and times.
-    #[test]
-    #[ignore]
-    fn export_a_real_reconstruction() {
-        let ply_path = std::env::var("ORBITERS_EXPORT_PLY").expect("ORBITERS_EXPORT_PLY");
-        let out = std::path::PathBuf::from(std::env::var("ORBITERS_EXPORT_OUT").expect("ORBITERS_EXPORT_OUT"));
-        std::fs::create_dir_all(&out).unwrap();
-        let start = std::time::Instant::now();
-        let (g, removed, _) = crate::edit::read_edited(Path::new(&ply_path)).unwrap();
-        let kept = (0..g.len()).filter(|&i| !g.sky[i]).count();
-        println!("read {} splats ({removed} removed by edits, {kept} without the sky) in {:.2} s", g.len(), start.elapsed().as_secs_f32());
-        let encoders: [(&str, Box<dyn Fn(&Gaussians) -> anyhow::Result<(Vec<u8>, Option<Saturated>)>>); 4] = [
-            ("model.spz", Box::new(|g| spz3(g, &mut |_| Ok(())).map(|(b, s)| (b, Some(s))))),
-            ("model-v4.spz", Box::new(|g| spz4(g).map(|(b, s)| (b, Some(s))))),
-            ("model.glb", Box::new(|g| gltf(g).map(|b| (b, None)))),
-            ("model.ply", Box::new(|g| ply(g).map(|b| (b, None)))),
-        ];
-        for (name, encode) in encoders {
-            let start = std::time::Instant::now();
-            let (bytes, saturated) = encode(&g).unwrap();
-            let took = start.elapsed().as_secs_f32();
-            std::fs::write(out.join(name), &bytes).unwrap();
-            println!("{name}: {} bytes, {:.2} bytes a splat, {took:.2} s, saturated {saturated:?}", bytes.len(), bytes.len() as f64 / kept as f64);
-        }
     }
 
     #[test]

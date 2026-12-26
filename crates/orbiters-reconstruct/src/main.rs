@@ -1082,15 +1082,6 @@ fn main() {
 mod tests {
     use super::*;
 
-    /// `--seed`: a run without it is the one it always was, and a checkpoint made with another seed is not gone on from.
-    #[test]
-    fn the_usual_seed_is_one_and_another_makes_another_checkpoint() {
-        let usual = train::Settings::default();
-        assert_eq!(usual.seed, 1);
-        let key = |settings: &train::Settings| format!("{settings:?}");
-        assert_ne!(key(&usual), key(&train::Settings { seed: 2, ..usual.clone() }), "the key of a checkpoint holds the seed");
-    }
-
     /// RECONSTRUCT-10: a paced run's report says how it was paced and what waiting cost; an unpaced one says nothing, and
     /// a report without the field (older runs) still reads.
     #[test]

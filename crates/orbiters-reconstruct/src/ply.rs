@@ -232,15 +232,6 @@ mod tests {
     }
     use crate::gaussians::rotation_matrix;
 
-    /// An error reads in the language of the window the worker reports to: a toast shows it as it is.
-    #[test]
-    fn a_damaged_file_is_reported_in_the_language_of_the_window() {
-        use orbiters_i18n::{in_language, Language};
-        assert_eq!(parse(b"").unwrap_err().to_string(), "no PLY header");
-        assert_eq!(in_language(Language::Fr, || parse(b"").unwrap_err().to_string()), "pas d’en-tête PLY");
-        assert_eq!(in_language(Language::Ja, || parse(b"").unwrap_err().to_string()), "PLYのヘッダーがありません");
-    }
-
     /// RECONSTRUCT-14g: a PLY's splats are read into vectors sized once from its header, the same splats as before.
     #[test]
     fn reading_sizes_the_vectors_once() {

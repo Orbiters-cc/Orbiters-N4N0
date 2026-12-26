@@ -548,6 +548,8 @@ impl State {
         if self.feed.items.is_empty() {
             return;
         }
+        // The made-up ones of an earlier staging are not this computer's: kept among the two, they would come twice.
+        self.locals.retain(|e| !self.fixture_extra.iter().any(|x| x.key == e.key));
         self.locals.truncate(if self.fixture_only_extra { 0 } else { 2 });
         for (n, e) in self.locals.iter_mut().enumerate() {
             e.world_id = self.feed.items[0].world.id.clone();

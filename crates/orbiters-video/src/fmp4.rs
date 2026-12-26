@@ -11,6 +11,7 @@
 //! a byte of media: the room comes from the composition time offsets Media Foundation writes for every sample, which
 //! are all zero for streams without reordered frames (its H.264 without B-frames, AAC) and so carry nothing.
 
+use orbiters_core::app_log::OrLog as _;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -94,8 +95,55 @@ pub struct Timing {
 /// ([`add_fragment_start_times`]); a fragment with no room for it (fewer than four samples, reordered frames, a start past
 /// 32 bits) used to be left so, and Media Foundation mis-timed it. Those are given one by writing the file again beside
 /// it, with the media offsets that move set right, checked, and only then put in the original's place; on any failure the
-/// original stays as it is and [`Timing::left`] says how many fragments are still without a start time.
+/// original stays as it is and [`Timing::left`] says how many fragments are still without a start time. Then its end is made
+/// readable ([`keep_the_end_readable`]); a file for which that fails is as good as it was.
 pub fn time_every_fragment(path: &Path) -> io::Result<Timing> {
+    let timing = give_start_times(path)?;
+    keep_the_end_readable(path).or_log("the end of a recording could not be made readable");
+    Ok(timing)
+}
+
+/// Media Foundation's reader takes a file in blocks of this size.
+const BLOCK: u64 = 256 << 10;
+
+/// Media Foundation's reader stops before a fragment whose moof begins in one block and ends in the file's last one, when that is not
+/// full: the last moments of a recording were not played, and it was not turned into an ordinary MP4 ("frame_count_mismatch"). An empty
+/// box of a block's size at the end, before the random access index, makes that block a full one. Whether the file needed it.
+fn keep_the_end_readable(path: &Path) -> io::Result<bool> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    let last = len.saturating_sub(1) / BLOCK * BLOCK;
+    let (mut at, mut across, mut index) = (0u64, false, None);
+    while at + 8 <= len {
+        let (kind, size) = box_head(&mut file, at, len)?;
+        if size < 8 || at + size > len {
+            return Ok(false); // cut short: what is after its last whole box is not to be read
+        }
+        across |= &kind == b"moof" && at < last && last < at + size;
+        if &kind == b"mfra" && at + size == len && size <= MAX_MOOF {
+            index = Some(read_at(&mut file, at, size)?);
+        }
+        at += size;
+    }
+    if !across || at != len {
+        return Ok(false);
+    }
+    let mut end = (BLOCK as u32).to_be_bytes().to_vec();
+    end.extend_from_slice(b"free");
+    end.resize(BLOCK as usize, 0);
+    let index = index.unwrap_or_default();
+    end.extend_from_slice(&index);
+    let from = len - index.len() as u64;
+    // The room first: a full disk says so before a byte of the file is another.
+    let done = file.set_len(len + BLOCK).and_then(|()| file.seek(SeekFrom::Start(from))).and_then(|_| file.write_all(&end)).and_then(|()| file.sync_all());
+    if let Err(e) = done {
+        let _ = file.seek(SeekFrom::Start(from)).and_then(|_| file.write_all(&index)).and_then(|()| file.set_len(len));
+        return Err(e);
+    }
+    Ok(true)
+}
+
+fn give_start_times(path: &Path) -> io::Result<Timing> {
     let in_place = add_fragment_start_times(path)?;
     let mut timing = Timing { in_place, inserted: 0, left: in_place.skipped };
     if in_place.skipped == 0 {
@@ -848,6 +896,46 @@ mod tests {
         }
         assert_eq!(time_every_fragment(&path).unwrap(), Timing { in_place: FragmentTimes { written: 0, present: 8, skipped: 0 }, inserted: 0, left: 0 });
         assert!(!path.with_extension("mp4.timing").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Media Foundation's reader left out the end of a recording with a moof across its last 256 KiB mark: such a file ends with an empty
+    /// box and its index, nothing else in it moves, and it is done once. One with the mark in its media is left as it is.
+    #[test]
+    fn a_fragment_across_the_last_block_is_kept_readable() {
+        let dir = std::env::temp_dir().join(format!("orbiters-fmp4-end-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        let start = file(&[vec![video(10, 0), audio(15)]]);
+        let fragment = file(&[vec![video(10, 5), audio(15)]])[children(&start, 0, start.len())[2].1..].to_vec();
+        for across in [true, false] {
+            // An empty box up to 100 bytes before the mark, or to after it.
+            let mut bytes = start.clone();
+            let to = BLOCK as usize * 2 - if across { 100 } else { 4000 };
+            let room = to - bytes.len();
+            bytes.extend(mp4_box(b"free", &vec![0; room - 8]));
+            bytes.extend(&fragment);
+            let bytes = with_real_offsets(bytes);
+            std::fs::write(&path, &bytes).unwrap();
+            add_fragment_start_times(&path).unwrap();
+            let timed = std::fs::read(&path).unwrap();
+            assert_eq!(keep_the_end_readable(&path).unwrap(), across);
+            let after = std::fs::read(&path).unwrap();
+            if !across {
+                assert!(after == timed);
+                continue;
+            }
+            let index = children(&timed, 0, timed.len()).last().unwrap().1;
+            assert!(after[..index] == timed[..index] && after.ends_with(&timed[index..]) && after.len() == timed.len() + BLOCK as usize);
+            let kinds = |b: &[u8]| children(b, 0, b.len()).iter().map(|c| c.0).collect::<Vec<_>>();
+            assert_eq!(kinds(&after), [kinds(&timed[..index]), vec![*b"free", *b"mfra"]].concat());
+            // The whole way does it too, and once.
+            std::fs::write(&path, &bytes).unwrap();
+            for _ in 0..2 {
+                time_every_fragment(&path).unwrap();
+                assert!(std::fs::read(&path).unwrap() == after);
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

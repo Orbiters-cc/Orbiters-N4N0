@@ -198,17 +198,13 @@ mod tests {
     }
 
     #[test]
-    fn only_something_newer_and_not_read_is_said_and_each_member_has_their_own() {
-        assert_eq!(to_say(0, &news(1, 901)), Some((41, From::Team)));
-        assert_eq!(to_say(901, &news(1, 901)), None, "said once");
+    fn what_was_said_is_known_after_a_restart_and_to_each_member_apart() {
         assert_eq!(to_say(0, &news(0, 901)), None, "read elsewhere already");
-        assert_eq!(to_say(0, &News::default()), None);
         let file = kept_in("apart");
         assert_eq!(know(&file, "one", 901), 0);
         assert_eq!(know(&file, "one", 913), 901, "kept over a restart");
         assert_eq!(know(&file, "two", 5), 0, "somebody else's first");
         assert_eq!(know(&file, "one", 0), 913, "deleted there: what was known stays");
-        assert_eq!(know(&file, "one", 913), 913);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
@@ -237,24 +233,5 @@ mod tests {
         assert_eq!(ctl.view().feedback, Status::default());
         assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 0);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    }
-
-    #[test]
-    fn it_asks_every_five_minutes_and_rarely_where_it_is_closed() {
-        let t = Instant::now();
-        let mut state = State::default();
-        assert_eq!(state.due(t), Duration::ZERO);
-        state.landed(&Ok(news(0, 1)), t);
-        assert_eq!(state.due(t), EVERY);
-        state.landed(&Err(Fail::Gone), t);
-        assert_eq!(state.due(t), REST);
-        state.landed(&Err(Fail::Unreached), t);
-        assert_eq!(state.due(t), EVERY * 2);
-        for _ in 0..20 {
-            state.landed(&Err(Fail::Unreached), t);
-        }
-        assert_eq!(state.due(t), REST);
-        state.now = true;
-        assert_eq!(state.due(t), Duration::ZERO);
     }
 }

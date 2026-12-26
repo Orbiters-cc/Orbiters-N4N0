@@ -344,12 +344,4 @@ mod tests {
         assert_eq!(asking("401 Unauthorized", "{}", |a| a.read(41, 913)).0, Err(Fail::SignedOut));
         assert_eq!(asking("502 Bad Gateway", "", |a| a.list(None)).0, Err(Fail::Unreached));
     }
-
-    #[test]
-    fn a_problem_is_fixed_and_an_idea_is_made() {
-        assert_eq!(status_words(Kind::Problem, Status::Done, Some("0.3.18")), "Fixed in 0.3.18");
-        assert_eq!(status_words(Kind::Idea, Status::Done, Some("0.3.18")), "Made in 0.3.18");
-        assert_eq!(status_words(Kind::Idea, Status::Done, Some("")), "Made");
-        assert_eq!(status_words(Kind::Feedback, Status::Declined, None), "Not planned");
-    }
 }

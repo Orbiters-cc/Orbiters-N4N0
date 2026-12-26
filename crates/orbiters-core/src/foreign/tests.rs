@@ -747,7 +747,7 @@ fn the_file_itself_is_read_and_nothing_is_made_beside_it() {
     let tool = Connection::open(&path).unwrap();
     tool.execute_batch(&timeline_rows()).unwrap();
     // Taken as somebody copies it: the database and its log.
-    let folder = b.dir.join("from a phone #1 100% ?");
+    let folder = b.dir.join(if cfg!(windows) { "from a phone #1 100%" } else { "from a phone #1 100% ?" });
     std::fs::create_dir_all(&folder).unwrap();
     for end in ["", "-wal"] {
         std::fs::copy(b.dir.join(format!("t.db{end}")), folder.join(format!("t.db{end}"))).unwrap();

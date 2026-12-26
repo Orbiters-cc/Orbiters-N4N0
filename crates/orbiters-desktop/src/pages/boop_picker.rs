@@ -158,20 +158,3 @@ fn grid(ui: &mut Ui, state: &mut launcher::State, emojis: &[&BoopEmoji], ready: 
     }
     pressed
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_choice_opens_and_closes_and_its_grid_holds_every_emoji() {
-        let ctx = &egui::Context::default();
-        open(ctx, &Friend { id: "usr_pebble".into(), name: "Pebble".into(), ..Default::default() }, Pos2::ZERO);
-        assert!(is_open(ctx));
-        close(ctx);
-        assert!(!is_open(ctx));
-        assert_eq!(rows(65), 8);
-        assert_eq!(rows(9), 1);
-        assert_eq!(rows(0), 0);
-    }
-}

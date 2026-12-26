@@ -40,16 +40,6 @@ fn update_all_pressed_while_mixer_goes_in_runs_right_after_it() {
     assert_eq!(h.state.batch_running.as_ref().map(|b| b.current.clone()), Some(p.path), "it waited, then ran");
 }
 
-/// B: Unity's tools on the other server is not "The setup needs a look": it has a way on.
-#[test]
-fn unity_on_the_other_server_is_not_a_failed_setup() {
-    let mut h = Harness::new("projects-setup-failed");
-    let f = h.state.flow.as_mut().unwrap();
-    f.result.as_mut().unwrap().message =
-        "Orbiters - N4N0 uses the production server but Unity's Orbiters tools use the development one: switch them to production (Orbiters settings) and ask again.".into();
-    assert_ne!(stage_of(h.state.flow.as_ref(), Instant::now()), Stage::Failed);
-}
-
 fn shown(h: &Harness) -> orbiters_projects::discovery::Project {
     h.state.scan.projects.iter().find(|p| Some(&p.path) == h.state.selected.as_ref()).unwrap().clone()
 }

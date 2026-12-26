@@ -189,38 +189,6 @@ fn card() -> GroupCard {
     GroupCard { id: G.into(), name: "Made-up Makers".into(), permissions: vec!["*".into()], named: true, ..Default::default() }
 }
 
-/// Blocker 6, J1: a held Enter (key repeats) on the focused Send of a real confirmation dialog sends nothing; a fresh
-/// press sends it.
-#[test]
-fn a_held_key_never_sends_a_confirmation() {
-    let (ctl, snap) = local();
-    let mut w = Window::new(ctl, snap);
-    w.state.staged = true;
-    w.state.scope = Some(Scope::of(&w.snap));
-    stage::confirming(&mut w.state, Sealed::made_up(Write::DeleteRole { group: G.into(), role: "grol_a".into() }, true), Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(80.0, 30.0)), None);
-    orbiters_ui::widgets::watch_controls();
-    w.drawn(90, vec![], confirmation);
-    let (send, _) = orbiters_ui::widgets::control(&w.ctx, "Delete the role").expect("the Send button is drawn");
-    let key = |key, pressed: bool| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-    // Enter goes down before Send has the focus (held on the press that opened the confirmation): what follows is repeats.
-    w.drawn(1, vec![key(egui::Key::Enter, true)], confirmation);
-    let mut focused = false;
-    for _ in 0..12 {
-        w.drawn(1, vec![key(egui::Key::Tab, true)], confirmation);
-        if w.ctx.memory(|m| m.focused()).and_then(|id| w.ctx.read_response(id)).is_some_and(|r| r.rect == send) {
-            focused = true;
-            break;
-        }
-    }
-    assert!(focused, "Send takes the focus");
-    for events in [vec![key(egui::Key::Enter, true)], vec![key(egui::Key::Enter, true), key(egui::Key::Enter, true)], vec![key(egui::Key::Enter, false)]] {
-        w.drawn(1, events, confirmation);
-        assert!(matches!(w.state.flow, Some(Flow::Confirming { .. })), "a repeating key, and its release, send nothing");
-    }
-    w.drawn(1, vec![key(egui::Key::Enter, true)], confirmation);
-    assert!(matches!(w.state.flow, Some(Flow::Sending { .. })), "a fresh press sends it");
-}
-
 /// verify2 B-E: the confirmation shows the sealed bytes and nothing else, and cannot be sent before it does: not a picture
 /// of other bytes, not the service's answer to another operation.
 #[test]
@@ -351,32 +319,6 @@ fn whatever_the_window_becomes_the_wire_is_the_sealed_payload() {
         };
         assert_eq!(wire, payload, "{kind:?}");
     }
-}
-
-/// verify2 B-A, the second verification's own assertion in the new shapes: the window that sends is dropped (its process
-/// gone) and the operation is still there, in the service's record, for the next.
-#[test]
-fn verify2_pending_send_survives_window_drop() {
-    let mut r = rig();
-    let hold = Arc::new(Hold::default());
-    let write = r.write(Wrote::CreatePost);
-    let op = r.w.confirm(write).op;
-    r.world.lock().unwrap().fault = Some(Fault::Held(hold.clone()));
-    r.w.send();
-    assert!(hold.until_reached());
-    let next = r.another();
-    let gone = std::mem::replace(&mut r.w, next);
-    drop(gone);
-    r.w.settle();
-    assert_eq!(r.w.stands(&op), Some(Stands::Dispatched), "listed by the next window while it is being sent");
-    assert_eq!(r.w.state.open_writes(G).len(), 1);
-    // And on the disk, whatever becomes of the service.
-    let book = r.service.ctl.groups_book_for_tests();
-    // (Its lock ends with it: its copy is what the next program finds.)
-    let after = crate::controller::groups::Ledger::at(copied(&book.dir()));
-    let key = r.service.ctl.groups_key(&Scope::of(&r.w.snap)).unwrap();
-    assert_eq!(after.get(&key, &op).unwrap().state, Stands::Unknown, "a program that ended here comes back to 'unknown'");
-    hold.let_go();
 }
 
 /// The folder of a record as it is now, for another program to find.

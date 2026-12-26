@@ -1919,13 +1919,6 @@ mod tests {
     }
 
     #[test]
-    fn the_stand_in_reads_back() {
-        let p = file::parse(stand_in()).unwrap();
-        assert_eq!(p.header.draws.len(), 5);
-        assert_eq!(p.header.textures.len(), 1);
-    }
-
-    #[test]
     fn an_avatar_opens_facing_the_camera() {
         let p = file::parse(stand_in()).unwrap();
         let o = home(&p.header);

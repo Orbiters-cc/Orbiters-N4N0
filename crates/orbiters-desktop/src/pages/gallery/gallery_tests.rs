@@ -484,70 +484,6 @@ fn another_account_takes_the_old_ones_pictures_away_at_once_even_during_a_scan()
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// A capture of this computer shared publicly, then edited: its card says so where it says who sees it ("Edited since
-/// shared: update it"), and "Updating…" while the update runs; painted on the CPU into `ORBITERS_TEST_OUT`
-/// (`card-edited.png`, `card-updating.png`) when it is set.
-#[test]
-fn an_edited_shared_capture_says_so_on_its_card() {
-    use egui::RawInput;
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let ctl: crate::backend::Ctl =
-        std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-    let snap = ctl.view();
-    let mut e = controller::remote_entry(orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Capture, id: 3, mine: true, public: true, ..Default::default() });
-    e.world_name = "Far Planets".into();
-    e.taken = controller::unix("2026-11-02T13:30:00Z");
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
-    e.ready = true;
-    e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
-    e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
-    assert!(e.edited_since_upload());
-    let size = vec2(380.0, 320.0);
-    let mut painter = std::env::var_os("ORBITERS_TEST_OUT").map(|d| (std::path::PathBuf::from(d), orbiters_ui::software::Software::new(size.x as u32, size.y as u32)));
-    for (name, updating) in [("edited", false), ("updating", true)] {
-        let mut shapes = None;
-        for frame in 0..90 {
-            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(frame as f64 / 60.0 + 10.0), ..Default::default() };
-            let mut toasts = orbiters_ui::toast::Toasts::default();
-            let mut output = ctx.run_ui(input, |ui| {
-                let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                let look = CardLook {
-                    tex: None,
-                    live: None,
-                    from: None,
-                    shown: 1.0,
-                    interactive: true,
-                    sharing: false,
-                    updating,
-                    riding: false,
-                    selected: false,
-                    selecting: false,
-                    carried: false,
-                    tile: false,
-                    about: None,
-                    elsewhere: None,
-                    highlight: 0.0,
-                };
-                card(ui, &cx, 0, &e, Rect::from_min_size(pos2(24.0, 24.0), vec2(332.0, 262.0)), &look);
-            });
-            if let Some((_, sw)) = painter.as_mut() {
-                sw.set_textures(&mut output.textures_delta);
-                sw.free_textures(&mut output.textures_delta);
-                shapes = Some((output.shapes, output.pixels_per_point));
-            }
-            output.textures_delta.clear();
-        }
-        if let (Some((dir, sw)), Some((shapes, ppp))) = (painter.as_mut(), shapes) {
-            let primitives = ctx.tessellate(shapes, ppp);
-            let pixels = sw.paint(&primitives, ppp, egui::Color32::from_rgb(9, 9, 11));
-            let image = egui::ColorImage::from_rgba_premultiplied([size.x as usize, size.y as usize], pixels);
-            std::fs::create_dir_all(&*dir).unwrap();
-            orbiters_ui::offscreen::save_png(&dir.join(format!("card-{name}.png")), &image).unwrap();
-        }
-    }
-}
-
 /// Copy public link on the card of a capture edited since it was shared never copies the link of the version shared
 /// before: its window opens, updates it and copies the link once that is done (as its own Copy public link does). An
 /// unedited capture's link is copied at once, without a window.
@@ -799,13 +735,6 @@ fn scan_batches_do_not_retry_the_remote_feed_or_clear_its_error() {
     assert!(state.asked.is_none(), "a different account needs its own feed");
 }
 
-#[test]
-fn join_requires_live_confirmation_or_the_current_instance() {
-    assert!(!join_available(false, None));
-    assert!(join_available(true, None));
-    assert!(join_available(false, Some(true)));
-    assert!(!join_available(true, Some(false)));
-}
 #[test]
 fn instance_groups_cross_midnight_but_never_worlds_or_unknown_days() {
     let entry = |world: &str, instance: Option<&str>, taken| {

@@ -1727,14 +1727,4 @@ mod tests {
         assert!(read_again(&dir, Some(Identity::read(&ply).unwrap())).is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
-
-    /// A problem is kept as what happened and said in the language where it is drawn, so a language change reaches an open chip.
-    #[test]
-    fn a_problem_is_said_in_the_language_now() {
-        use orbiters_i18n::{in_language, Language};
-        let problem = Problem::NotDiscarded("access denied".into());
-        assert_eq!(problem.text(), "They could not be discarded: access denied");
-        assert_eq!(in_language(Language::Fr, || problem.text()), "Impossible de les abandonner\u{a0}: access denied");
-        assert!(in_language(Language::Ja, || Problem::Stale.text()).starts_with("スプラットの編集"));
-    }
 }

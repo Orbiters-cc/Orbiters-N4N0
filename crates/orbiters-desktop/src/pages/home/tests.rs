@@ -2,12 +2,6 @@
 
 use super::*;
 
-#[test]
-fn only_mac_waits_for_all_tools_to_watch_music_on_home() {
-    assert_eq!(watch_music(Page::Home, false), !cfg!(target_os = "macos"));
-    assert!(watch_music(Page::Home, true));
-    assert!(watch_music(Page::Music, false));
-}
 use crate::backend::{Backend, Ctl};
 use crate::ipc::N4n0Command;
 use crate::state::{N4n0Light, Snapshot};

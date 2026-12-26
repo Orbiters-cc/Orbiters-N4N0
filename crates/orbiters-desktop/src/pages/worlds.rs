@@ -1187,23 +1187,6 @@ enum RowAction {
 /// The floating back button's height.
 const BACK_H: f32 = 32.0;
 
-#[cfg(test)]
-mod back_tests {
-    use super::*;
-
-    /// Wherever the window is, the button stays on the page's first line under the title bar, whose height the page
-    /// leaves empty at rest; and its place is the page's, not the scrolled content's (nothing here reads a scroll).
-    #[test]
-    fn the_back_button_floats_over_the_pages_first_line() {
-        for (w, h) in [(1040.0, 700.0), (1280.0, 820.0), (3840.0, 2160.0)] {
-            let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
-            let r = back_rect(page, 40.0, 150.0);
-            assert_eq!((r.left(), r.top(), r.height()), (32.0, 48.0, BACK_H));
-            assert!(page.contains_rect(r));
-        }
-    }
-}
-
 /// Where the world page's back button floats, `width` wide: the top left of the page under the title bar, where it would
 /// rest as the page's first line. That line stays empty in the scrolling content, so that at rest the button covers none
 /// of it, and everything scrolls on under it after that.

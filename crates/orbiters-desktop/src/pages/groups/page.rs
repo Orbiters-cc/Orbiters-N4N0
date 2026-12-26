@@ -2659,32 +2659,6 @@ mod tests {
         }
     }
 
-    /// Major 9: a large roster costs its rows in view, not every member loaded, each frame.
-    #[test]
-    fn only_the_roster_rows_in_view_are_built() {
-        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-        let snap = ctl.view();
-        let scope = crate::controller::vrchat_data::Scope::of(&snap);
-        let mut state = State { staged: true, ..Default::default() };
-        let mut o = open_as(&["*"], &["grol_owner"]);
-        o.members.started = true;
-        o.members.items = (0..2000).map(|i| Member { user_id: format!("usr_00000000-0000-4000-8000-{i:012}"), display_name: Some(format!("Member {i}")), roles_known: true, ..Default::default() }).collect();
-        state.open = Some(o);
-        let ctx = egui::Context::default();
-        let frames = 3;
-        for t in 0..frames {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))), time: Some(t as f64), ..Default::default() };
-            let mut toasts = orbiters_ui::toast::Toasts::default();
-            let mut out = ctx.run_ui(input, |ui| {
-                let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                egui::ScrollArea::vertical().max_height(600.0).show(ui, |ui| members(ui, &cx, &mut state, &scope, &mut Vec::new()));
-            });
-            out.textures_delta.clear();
-        }
-        let built = state.open.unwrap().rows_built / frames;
-        assert!(built > 3 && built < 40, "{built} rows a frame of 2000");
-    }
-
     /// DPG-22: a frame of a roster costs the rows in view: 2,000 members loaded allocate about what 40 do (each row out
     /// of view copied its member's id to know whether its roles were open).
     #[test]

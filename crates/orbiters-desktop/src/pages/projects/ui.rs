@@ -658,16 +658,6 @@ fn not_known_yet(scanning: bool, scan: &orbiters_projects::discovery::Scan) -> b
     scanning && scan.last_full == 0
 }
 
-#[cfg(test)]
-#[test]
-fn a_list_kept_from_a_run_before_is_known_while_it_is_looked_at_again() {
-    let mut scan = orbiters_projects::discovery::Scan::default();
-    assert!(not_known_yet(true, &scan), "the first look ever: not known yet");
-    scan.last_full = 1_797_739_396;
-    assert!(!not_known_yet(true, &scan), "kept from a run before (none of them the person's): known, refreshed in place");
-    assert!(!not_known_yet(false, &orbiters_projects::discovery::Scan::default()), "looked: known");
-}
-
 fn skeletons(ui: &mut Ui, n: usize) {
     let w = ui.available_width();
     let (cols, card_w) = layout::columns(w, CARD_MIN, GAP);

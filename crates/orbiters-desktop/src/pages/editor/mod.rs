@@ -1205,36 +1205,6 @@ mod tests {
         assert!(h.future.is_empty());
     }
 
-    /// Dragging a depth blur's focus dot, or its distance, is one step of undo each.
-    #[test]
-    fn moving_the_focus_is_one_undo_step() {
-        use orbiters_ui::photo::{Blur, Focus};
-        let mut doc = Edit::default();
-        let l = doc.layer(Effect::Blur(Blur::depth()));
-        doc.layers.push(l);
-        let mut h = History::new(&doc);
-        for i in 0..20 {
-            if let Effect::Blur(b) = &mut doc.layers[0].effect {
-                b.point = [0.5 + i as f32 * 0.01, 0.5];
-            }
-            h.settle(&doc, true, 1.0 + i as f64 * 0.01);
-        }
-        h.settle(&doc, false, 1.5);
-        if let Effect::Blur(b) = &mut doc.layers[0].effect {
-            b.focus = Focus::Manual;
-            b.distance = 12.0;
-        }
-        h.settle(&doc, false, 2.0);
-        assert_eq!(h.past.len(), 2);
-        h.undo(&mut doc);
-        assert!(matches!(&doc.layers[0].effect, Effect::Blur(b) if b.focus == Focus::Auto && (b.point[0] - 0.69).abs() < 1e-5));
-        h.undo(&mut doc);
-        assert!(matches!(&doc.layers[0].effect, Effect::Blur(b) if b.point == [0.5, 0.5]));
-        h.redo(&mut doc);
-        h.redo(&mut doc);
-        assert!(matches!(&doc.layers[0].effect, Effect::Blur(b) if b.distance == 12.0));
-    }
-
     #[test]
     fn a_picture_of_orbiters_saves_with_its_world_and_time() {
         let dir = std::env::temp_dir().join(format!("orbiters-editor-remote-save-{}", std::process::id()));

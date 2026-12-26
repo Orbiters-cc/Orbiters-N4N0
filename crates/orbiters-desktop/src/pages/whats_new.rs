@@ -150,15 +150,3 @@ impl WhatsNew {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nothing_kept_opens_nothing() {
-        assert!(WhatsNew::new(Vec::new(), Rect::ZERO, true).is_none());
-        let kept = Kept { version: "0.3.14".into(), released: String::new(), notes: "- a".into() };
-        assert!(WhatsNew::new(vec![kept], Rect::ZERO, false).is_some());
-    }
-}

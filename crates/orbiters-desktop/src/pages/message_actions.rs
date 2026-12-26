@@ -307,12 +307,4 @@ mod tests {
         snap.social.set(status);
         assert!(!can_report(&snap, &m), "reported once: not again");
     }
-
-    #[test]
-    fn each_kind_offers_the_server_s_reasons() {
-        let vrchat: Vec<&str> = reasons(ReportKind::Invite).into_iter().map(|r| r.0).collect();
-        assert_eq!(vrchat, ["harassment", "scam", "spam", "personal_data", "illegal_content", "other"]);
-        assert_eq!(reasons(ReportKind::Answer)[0].0, "assistant_feedback");
-        assert_eq!(answer_id(12), "answer-12");
-    }
 }

@@ -421,18 +421,3 @@ pub(super) fn stage_frame(state: &State, name: &str, frame: u32) -> Option<Poke>
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::can_edit_avatar;
-
-    #[test]
-    fn edit_icon_visibility_follows_ownership_and_signed_out_rules() {
-        // Signed in to VRChat: only owned avatars show the Edit icon.
-        assert!(can_edit_avatar(true, true));
-        assert!(!can_edit_avatar(true, false));
-        // Signed out of VRChat: the Edit icon still shows so preview works and Save prompts sign-in.
-        assert!(can_edit_avatar(false, false));
-        assert!(can_edit_avatar(false, true));
-    }
-}

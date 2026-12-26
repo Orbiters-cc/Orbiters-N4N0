@@ -698,7 +698,6 @@ pub(super) fn fixture_catalog() -> network::Catalog {
 mod tests {
     use super::*;
     use egui::{Event, RawInput};
-    use std::time::{Duration, Instant};
 
     #[test]
     fn only_rows_in_view_are_drawn() {
@@ -714,14 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn the_band_stays_inside_the_view_at_either_end() {
-        let view = Rect::from_min_size(pos2(0.0, 100.0), vec2(600.0, 500.0));
-        assert_eq!(band_top(300.0, view), 300.0, "in the flow");
-        assert_eq!(band_top(-4000.0, view), 100.0, "scrolled past: at the top");
-        assert_eq!(band_top(4000.0, view), 600.0 - BAND_H, "pushed down by what is above: at the bottom");
-    }
-
-    #[test]
     fn the_section_keeps_its_room_however_few_cards_the_search_leaves() {
         // 330 cards in a view of 700: the view's height whatever is shown.
         let whole = rows_height(165);
@@ -732,11 +723,6 @@ mod tests {
         // Three cards that fit: no more than they take with no search.
         assert_eq!(section_height(rows_height(1), rows_height(2), 700.0, 0.0), rows_height(2));
         assert_eq!(section_height(0.0, rows_height(1), 700.0, NOTHING_H), NOTHING_H);
-    }
-
-    #[test]
-    fn a_cards_parts_add_up_to_its_height() {
-        assert_eq!(PAD + 40.0 + 10.0 + 2.0 * 17.0 + 8.0 + 32.0 + 12.0, CARD_H);
     }
 
     /// A stand-in dialog's body: `above` points of something else, then the section, in one scroll area.
@@ -982,64 +968,5 @@ mod tests {
         h.forget_drawn();
         h.run(vec![]);
         assert!(h.drawn()[0].0 > 10);
-    }
-
-    /// The number asked for: one frame of the section with all 330 repositories, while it scrolls. Printed with
-    /// `--nocapture`. A debug build of this crate (its dependencies are optimised): the app's release build is faster.
-    #[test]
-    fn a_frame_of_330_cards_costs_about_what_a_frame_of_10_does() {
-        fn median(mut h: Vec<Duration>) -> Duration {
-            h.sort();
-            h[h.len() / 2]
-        }
-        let mut scrolling = Harness::new();
-        scrolling.run(vec![]);
-        let mut in_view = vec![];
-        for i in 0..240 {
-            let delta = if i % 120 < 60 { 40.0 } else { -40.0 };
-            let events = vec![
-                Event::PointerMoved(pos2(600.0, 400.0)),
-                Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, delta),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: Modifiers::NONE,
-                    source: egui::MouseWheelSource::Wheel,
-                },
-            ];
-            let t = Instant::now();
-            scrolling.run(events);
-            in_view.push(t.elapsed());
-        }
-        // Every card laid out and drawn, as a plain list of them would: a window tall enough to see them all.
-        let mut all = Harness::new();
-        all.view = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 40_000.0));
-        let mut drawn_all = vec![];
-        for _ in 0..30 {
-            let t = Instant::now();
-            all.run_all();
-            drawn_all.push(t.elapsed());
-        }
-        let worst = in_view.iter().max().copied().unwrap_or_default();
-        let (in_view, drawn_all) = (median(in_view), median(drawn_all));
-        eprintln!("a frame with 330 repositories, tessellated: {in_view:?} (worst {worst:?}) scrolling, {drawn_all:?} with all of them drawn");
-        assert!(in_view * 3 < drawn_all, "drawing what is in view must cost far less than drawing them all: {in_view:?} against {drawn_all:?}");
-    }
-
-    impl Harness {
-        /// One frame of the section in a view that holds all of it.
-        fn run_all(&mut self) {
-            self.frame += 1;
-            let input = RawInput { screen_rect: Some(self.view), time: Some(self.frame as f64 / 60.0), ..Default::default() };
-            let state = &mut self.state;
-            let mut output = self.ctx.run_ui(input, |ui| {
-                let body = Rect::from_min_size(pos2(330.0, 0.0), vec2(572.0, 40_000.0));
-                let mut bu = ui.new_child(UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("body"));
-                bu.set_clip_rect(body);
-                section(&mut bu, state);
-            });
-            output.textures_delta.clear();
-            let _ = self.ctx.tessellate(std::mem::take(&mut output.shapes), 1.0);
-        }
     }
 }

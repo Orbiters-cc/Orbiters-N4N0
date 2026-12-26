@@ -50,3 +50,4 @@ crates/orbiters-desktop/src/pages/automation/osc_fields.rs
 crates/orbiters-desktop/src/pages/automation/play/mine.rs
 crates/orbiters-desktop/src/controller/flows_mine.rs
 crates/orbiters-n4n0-core/src/flows/mine.rs
+crates/orbiters-core/src/automations_shared.rs

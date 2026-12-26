@@ -103,7 +103,7 @@ impl Bench<'_> {
 }
 
 pub(super) fn run(draw: &Drawing, size: [f32; 2]) -> anyhow::Result<()> {
-    for (scene_name, large, name) in [("worn-still", 1, "still"), ("worn-1", 1, "moving"), ("worn-1", 3, "moving, large")] {
+    for (scene_name, large, name) in [("worn-still", 1, "still"), ("worn-1", 1, "moving"), ("worn-1", 3, "moving, large")] { // i18n: not shown (the bench)
         let mut settings = Settings::default();
         settings.appearance.background = Background::None;
         let ctl = Controller::new(settings.clone());

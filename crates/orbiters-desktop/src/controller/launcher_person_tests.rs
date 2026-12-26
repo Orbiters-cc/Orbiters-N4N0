@@ -74,7 +74,7 @@ fn own_window(world: World) -> (Shared, Arc<Mutex<World>>, Arc<Mutex<Vec<Sent>>>
     let sent = c.test_vrchat_for_member(Some(ME), route(world.clone()));
     c.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: ME.into(), name: String::new() };
-        s.launcher.me = Some(orbiters_core::launcher::Friend { id: ME.into(), name: "Pebble".into(), ..Default::default() });
+        s.launcher.me = Some(orbiters_core::launcher::Friend { id: ME.into(), name: "Pebble".into(), ..Default::default() }); // i18n: not shown (a test)
     });
     c.launcher_do(by_me(Action::OpenProfile { id: ME.into() }));
     c.launcher_do(by_me(Action::ProfileMore { id: ME.into() }));
@@ -220,7 +220,7 @@ fn a_group_is_left_through_a_computer_that_acts_alone() {
     let (c, _, sent) = own_window(World { groups: vec![(1, B, true)], ..Default::default() });
     let asked = sent.lock().unwrap().len();
     c.update(|s| s.vrchat_login.through = Some(Default::default()));
-    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why.contains("Update it there")));
+    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why == crate::controller::groups::older_there()));
     assert_eq!(sent.lock().unwrap().len(), asked);
     assert!(step(&c, 1).is_none());
     c.update(|s| s.vrchat_login.through.as_mut().unwrap().acts = true);

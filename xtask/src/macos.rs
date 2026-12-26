@@ -347,6 +347,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         .args(options.profile.cargo_args())
         .env("CARGO_TARGET_DIR", &target)
         .env("MACOSX_DEPLOYMENT_TARGET", MINIMUM_MACOS)
+        .env(crate::symbols::ASKED, "1")
         .envs(crate::private::flags(&places, &own));
     for program in PROGRAMS {
         build.args(["-p", program]);
@@ -407,6 +408,11 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
 
     // Nothing is signed unless the sources still are the commit's.
     let commit = options.source.built()?;
+    // What a crash report's address is read with. A release without it is as good for whoever installs it.
+    match crate::symbols::keep(&version, &commit, &PROGRAMS.map(|program| bin.join(program))) {
+        Ok(bytes) => println!("Symbols kept: {:.1} MB", bytes as f64 / 1048576.0),
+        Err(e) => println!("WARNING: this build's symbols are NOT kept, its crash addresses cannot be read: {e:#}"),
+    }
     println!("\n== Signing");
     let listed = output(Command::new("security").args(["find-identity", "-v", "-p", "codesigning"])).unwrap_or_default();
     let identity = answering(Identity::choose(config.macos_identity.as_deref(), &listed), config.macos_identity.is_some(), &dist)?;

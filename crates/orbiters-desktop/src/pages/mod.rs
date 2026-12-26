@@ -180,6 +180,8 @@ pub enum Go {
     ExplorerPoints,
     /// Settings on a setting (its registry id, `n4n0.calls`) or a sub-tab (`n4n0`): shown, brought into view, lit.
     Settings(&'static str),
+    /// Home's page that tells the Orbiters team, on this kind.
+    Feedback(orbiters_core::feedback::Kind),
     /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
     /// its title, `picture` the world's.
     Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
@@ -197,7 +199,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
+            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Feedback(_) | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
         }
     }
 }

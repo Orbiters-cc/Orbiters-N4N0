@@ -1,0 +1,15 @@
+{
+  "size\u0004{done} of {total}": "{done} / {total}",
+  "less than 5 s left": "还剩不到 5 秒",
+  "about {seconds} s left": "大约剩余 {seconds} 秒",
+  "about {hours} h left": "大约剩余 {hours} 小时",
+  "Waiting for the network…": "正在等待网络…",
+  "{size} so far": "已下载 {size}",
+  "Opening…": "正在打开…",
+  "Sending": "正在发送",
+  "The connection was lost. What already came is kept: Try again goes on from there.": "连接断开了。已下载的部分会保留：点“重试”会从那里继续。",
+  "The connection was lost. Check your network, then try again.": "连接断开了。请检查网络，然后重试。",
+  "Not enough space on this computer. Make some room, then try again.": "这台电脑空间不足。请腾出一些空间，然后重试。",
+  "The file could not be written: {e}": "无法写入文件：{e}",
+  "The picture is too large": "图片太大"
+}

@@ -1175,5 +1175,7 @@
   "An OSC message comes": "OSC 메시지가 옴",
   "An OSC value is…": "OSC 값이…",
   "Send an OSC message": "OSC 메시지 보내기",
-  "Another program gets it": "다른 프로그램이 받아요"
+  "Another program gets it": "다른 프로그램이 받아요",
+  "When I press a MIDI pad": "MIDI 패드를 누르면",
+  "When I let go of a MIDI pad": "MIDI 패드를 놓으면"
 }

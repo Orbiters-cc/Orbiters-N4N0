@@ -70,18 +70,16 @@ pub fn draw_bar(p: &Painter, status: &Status, name: Option<&str>, hover: Option<
                     e.clone()
                 } else if status.shown && status.stage.is_none() {
                     tr("Around you · its page").to_string()
-                } else if let Some(f) = status.download {
-                    tr!("Downloading {percent}%", percent = format!("{:.0}", f * 100.0))
+                } else if let Some(r) = &status.download {
+                    download_line(p, r, width, |s| orbit_look::txt(s, 14.0))
                 } else {
                     status.stage.clone().unwrap_or_else(|| tr("Getting ready").into())
                 };
                 let tint = if status.error.is_some() { theme::DANGER } else { theme::fg_3() };
                 text_cut(p, pos2(x, r.min.y + 35.0), width, orbit_look::txt(line, 14.0).color(tint));
                 widgets::icon(p, pos2(r.max.x - 20.0, r.center().y), icons::CARET_RIGHT, 18.0, theme::fg_3());
-                if let Some(f) = status.download {
-                    let track = Rect::from_min_size(pos2(x, r.max.y - 8.0), vec2(width, 3.0));
-                    p.tile_filled(track, CornerRadius::same(1), theme::white(0.1));
-                    p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 3.0)), CornerRadius::same(1), theme::accent());
+                if let Some(d) = status.download.filter(|_| status.error.is_none()) {
+                    draw_arriving(p, Rect::from_min_size(pos2(x, r.max.y - 8.0), vec2(width, 3.0)), &d, time, 1.0);
                 }
             }
             Target::SeeThrough => {
@@ -132,7 +130,7 @@ mod tests {
 
     #[test]
     fn the_bar_holds_every_control_and_recenter_waits_for_the_capture() {
-        let loading = Status { current: Some(1), download: Some(0.3), ..Default::default() };
+        let loading = Status { current: Some(1), download: Some(orbiters_core::transfer::Reading { done: 3_000_000, total: Some(10_000_000), shows: true, ..Default::default() }), ..Default::default() };
         let shown = Status { current: Some(1), shown: true, ..Default::default() };
         // Every control is there whether the capture loads or shows.
         let at = |t: Target| targets().into_iter().find(|(x, _)| *x == t).map(|(_, r)| r.center()).unwrap();

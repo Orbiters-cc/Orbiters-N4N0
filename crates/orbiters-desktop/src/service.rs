@@ -74,7 +74,7 @@ pub struct Service {
     #[cfg(windows)]
     windows_ends: AtomicBool,
     /// The update being installed at the person's Quit ([`Service::install_at_quit`]).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     at_quit: AtQuit,
     /// This service is the app's own process ([`run`]): its Quit ends every program of the app (`crate::children`) and the
     /// process itself, however long what it waits for takes. A test's, `--link-smoke`'s or `--idle-service`'s is not.
@@ -121,7 +121,7 @@ impl Service {
             quitting: AtomicBool::new(false),
             #[cfg(windows)]
             windows_ends: AtomicBool::new(false),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             at_quit: AtQuit::default(),
             the_app: AtomicBool::new(false),
             file_work: Mutex::new(0),
@@ -538,10 +538,30 @@ impl Service {
         }
     }
 
+    /// The Mac's: the application is swapped once this process has gone (`crate::mac_update`). It is at work before this process goes, so
+    /// that an app started from then on is left to it. (macOS ending the session quits another way, and installs nothing.)
+    #[cfg(target_os = "macos")]
+    fn install_at_quit(&self) {
+        let Some((setup, dir)) = controller::update::setup_at_quit(|| self.at_quit.found(), || true) else { return };
+        match controller::update::start_setup_at_quit(&setup, &dir) {
+            Ok(mut child) => {
+                log_info!("quitting: the update that waited is being installed"); // i18n: not shown (the log)
+                let began = Instant::now();
+                while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(child.try_wait(), Ok(None)) && !crate::mac_update::at_work() {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                if self.at_quit.asked() {
+                    crate::mac_update::left_to_the_update(false);
+                }
+            }
+            Err(e) => log_warn!("the update could not start at quit: {e}", e = e),
+        }
+    }
+
     /// The app was started again while it runs: its window shows. While it quits to install an update, that is said on screen,
     /// and the new version opens after it.
     pub(crate) fn started_again(&self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.quitting.load(Ordering::SeqCst) {
             self.at_quit.started_again();
             return;
@@ -605,7 +625,7 @@ impl Service {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
             // Nothing of the app runs any more but this.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if install {
                 self.install_at_quit();
             }
@@ -896,9 +916,12 @@ impl Service {
             ToService::UploadPictures { world_id, world_name, paths, epoch } => report(ctl.upload_pictures(world_id, world_name, paths, epoch)),
             ToService::UploadPreview { world_id, world_name, session, epoch } => report(ctl.upload_preview(world_id, world_name, session, epoch)),
             ToService::CaptureShare { request, epoch } => ctl.capture_share(*request, epoch),
+            ToService::StopCaptureShare { id } => controller::shares::stop(&id),
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
             ToService::Frames { chunk } => ctl.frames(chunk),
+            ToService::Pace { second } => ctl.pace(second),
+            ToService::Senses { ask } => ctl.senses_ask(ask),
             ToService::FrameDrawn { index } => ctl.frame_drawn(index),
             ToService::Headset { in_use } => ctl.set_headset(Some(in_use)),
             ToService::SteamVrDevices { kinds } => {
@@ -942,6 +965,7 @@ impl Service {
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
+            ToService::FeedbackRead => ctl.feedback_ask(),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::Automations { command } => ctl.automations_command(command),
             ToService::OscRoutes { command } => ctl.osc_routes_command(command),
@@ -1572,7 +1596,7 @@ const RECOVERY_WITHIN: Duration = Duration::from_secs(1);
 /// How long the start waits for the disk of the capture folders ([`made_beside`]).
 const FOLDERS_WITHIN: Duration = Duration::from_secs(1);
 /// How long the word that an update is being installed waits for its setup's window.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const SETUP_WINDOW_WITHIN: Duration = Duration::from_secs(20);
 
 /// Lets the window (and every other client) link: once, by whoever comes first of the end of the start and [`LINK_WITHIN`]. A
@@ -1650,6 +1674,30 @@ fn left_to_the_setup(hidden: bool) -> bool {
         allow_foreground(u32::MAX);
     }
     ask(if hidden { Open::Tray } else { Open::Window })
+}
+
+/// The Mac's: only whether the app was started again (its window opens with the new version, seconds later: nothing is said).
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct AtQuit {
+    asked: AtomicBool,
+}
+
+#[cfg(target_os = "macos")]
+impl AtQuit {
+    fn found(&self) {}
+
+    fn started_again(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        // (the update may be at work already, and this process past telling it)
+        if !cfg!(test) {
+            crate::mac_update::left_to_the_update(false);
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
 }
 
 /// An update found waiting at the person's Quit, and the app started again before this process has gone.
@@ -1750,6 +1798,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // An update is being installed since the person quit: this process would hold its files. Its setup opens the app after it.
     #[cfg(windows)]
     if crate::children::sandboxed_service().is_none() && left_to_the_setup(hidden) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if crate::children::sandboxed_service().is_none() && crate::mac_update::left_to_the_update(hidden) {
         return Ok(());
     }
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
@@ -2338,6 +2390,8 @@ pub(crate) mod tests {
         let here = calls(service);
         assert!(here.len() == 2 && here[0].starts_with("ToService::Quit =>") && here[1].contains("link-task"), "{here:?}");
         assert_eq!(calls(&read("tray.rs")).len(), 1, "the tray's Quit");
+        let mac = calls(&read("mac.rs"));
+        assert!(mac.len() == 1 && mac[0].contains("mac-quit-menu"), "the menu bar's Quit, never macOS ending the session: {mac:?}");
         assert!(service.contains("single::Request::Quit => svc.quit(),"));
         for (name, end) in [("fn restart(&self", "\n    }"), ("fn restart_into(&self", "\n    }"), ("fn handle_windows_session_end(", "\n}"), ("fn quit_for_session_end(&self", "\n    }")] {
             let at = service.find(name).unwrap();

@@ -1,0 +1,15 @@
+{
+  "size\u0004{done} of {total}": "{done} из {total}",
+  "less than 5 s left": "осталось меньше 5 с",
+  "about {seconds} s left": "осталось около {seconds} с",
+  "about {hours} h left": "осталось около {hours} ч",
+  "Waiting for the network…": "Ждём сеть…",
+  "{size} so far": "уже {size}",
+  "Opening…": "Открываем…",
+  "Sending": "Отправляем",
+  "The connection was lost. What already came is kept: Try again goes on from there.": "Связь прервалась. То, что уже пришло, сохранено: «Ещё раз» продолжит с этого места.",
+  "The connection was lost. Check your network, then try again.": "Связь прервалась. Проверь сеть и попробуй ещё раз.",
+  "Not enough space on this computer. Make some room, then try again.": "На этом компьютере не хватает места. Освободи немного и попробуй ещё раз.",
+  "The file could not be written: {e}": "Не удалось записать файл: {e}",
+  "The picture is too large": "Картинка слишком большая"
+}

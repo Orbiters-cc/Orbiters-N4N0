@@ -1,0 +1,15 @@
+{
+  "size\u0004{done} of {total}": "{done} / {total}",
+  "less than 5 s left": "残り5秒未満",
+  "about {seconds} s left": "残り約{seconds}秒",
+  "about {hours} h left": "残り約{hours}時間",
+  "Waiting for the network…": "ネットワーク待ち…",
+  "{size} so far": "ここまで {size}",
+  "Opening…": "開いています…",
+  "Sending": "送信中",
+  "The connection was lost. What already came is kept: Try again goes on from there.": "接続が切れました。届いた分は残っています。「もう一度試す」でその続きから始まります。",
+  "The connection was lost. Check your network, then try again.": "接続が切れました。ネットワークを確認して、もう一度試してください。",
+  "Not enough space on this computer. Make some room, then try again.": "このコンピューターの空き容量が足りません。空きを作って、もう一度試してください。",
+  "The file could not be written: {e}": "ファイルに書き込めませんでした：{e}",
+  "The picture is too large": "写真が大きすぎます"
+}

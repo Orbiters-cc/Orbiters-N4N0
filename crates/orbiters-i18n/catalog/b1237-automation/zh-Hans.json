@@ -1175,5 +1175,7 @@
   "An OSC message comes": "收到 OSC 消息",
   "An OSC value is…": "OSC 值为…",
   "Send an OSC message": "发送 OSC 消息",
-  "Another program gets it": "另一个程序会收到"
+  "Another program gets it": "另一个程序会收到",
+  "When I press a MIDI pad": "当我按下 MIDI 打击垫时",
+  "When I let go of a MIDI pad": "当我松开 MIDI 打击垫时"
 }

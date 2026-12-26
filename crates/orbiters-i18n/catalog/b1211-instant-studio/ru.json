@@ -3,8 +3,6 @@
   "From the avatar's last build": "Из последней сборки аватара",
   "Getting {avatar} ready…": "Готовим {avatar}…",
   "Downloading the studio (only the first time)…": "Скачиваем студию (только в первый раз)…",
-  "{done} of {total} MB · about {seconds} s left": "{done} из {total} МБ · осталось около {seconds} с",
-  "{done} of {total} MB": "{done} из {total} МБ",
   "Downloading {avatar} from VRChat…": "Скачиваем {avatar} из VRChat…",
   "The Windows version you uploaded, with your VRChat account. Nothing is uploaded.": "Загруженная тобой версия для Windows, через твой аккаунт VRChat. Ничего не выгружается.",
   "Waiting for Unity to open the project…": "Ждём, пока Unity откроет проект…",

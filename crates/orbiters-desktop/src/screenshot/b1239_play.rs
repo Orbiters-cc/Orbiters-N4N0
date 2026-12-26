@@ -3,7 +3,8 @@
 //! `--only b1239-film`: worked by a pointer, a frame at a time, a picture at each stop: a value's card, a block in the hand over a stack and
 //! what it became, the palette searched and folded, a block about to be removed. `--only b1239-pace`: how long a frame takes with twenty
 //! flows, at rest, while a stack is dragged and while the surface is. `--only b1239-live`: the page with the engine behind it and a store
-//! of its own: a flow made by the pointer, run, stopped, and the program closed in the middle of a repeat.
+//! of its own: a flow made by the pointer, run, stopped, and the program closed in the middle of a repeat. `--only b1239-pads`: the blocks
+//! of a MIDI pad and of closing VRChat, found in the palette and put together (in any `--language`).
 
 use super::*;
 use crate::automations_view::Running;
@@ -407,6 +408,40 @@ pub(super) fn live(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         drop(run);
         ctl.flows_live_closed();
     }
+    Ok(())
+}
+
+/// `--only b1239-pads`: see the top. The device is made up.
+pub(super) fn pads(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, size: Vec2, scenarios: &[Scenario]) -> anyhow::Result<()> {
+    let sc = scenarios.iter().find(|s| s.name == "b1239-play-empty").context("the playground's scene")?;
+    let ctl = Controller::new(settings.clone());
+    before(&ctl, sc);
+    ctl.midi_stand_in(&["Launch Pads"], &[]);
+    ctl.set_snapshot(sc.snapshot.clone());
+    let store = out.join("b1239-pads.sqlite3");
+    let _ = std::fs::remove_file(&store);
+    ctl.flows_live_stand_in(&sc.snapshot.automations.account.clone().unwrap_or_default(), &store).map_err(anyhow::Error::msg)?;
+    let mut run = Run::new(gpu, std::sync::Arc::new(Local::new(ctl.clone())), scale);
+    run.size = size;
+    super::launcher::stand_in(&run.ctx, &mut run.app, (*sc.snapshot.launcher).clone());
+    run.app.set_page(Page::Automation, 0.0);
+    let mut hand = Hand { run: &mut run, out, n: 0 };
+    hand.rest(90)?;
+    for (word, block, name) in [("MIDI", orbiters_i18n::tr("A MIDI pad or knob"), "midi"), ("VRChat", orbiters_i18n::tr("Close VRChat"), "close")] {
+        let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        hand.run.frame(vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers }], false)?;
+        hand.rest(20)?;
+        hand.run.frame(vec![Event::Text(word.into())], false)?;
+        hand.rest(40)?;
+        hand.picture(&format!("{name}-found"))?;
+        hand.click(hand.at(block)?.center())?;
+        hand.picture(&format!("{name}-put"))?;
+        hand.key(Key::Escape)?;
+        hand.rest(60)?;
+    }
+    hand.picture("pads-made")?;
+    drop(run);
+    ctl.flows_live_closed();
     Ok(())
 }
 

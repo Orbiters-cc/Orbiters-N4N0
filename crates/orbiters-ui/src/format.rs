@@ -66,6 +66,27 @@ pub fn sized(value: f64, digits: usize, power: usize) -> String {
     format!("{}{gap}{}", decimal(format!("{value:.digits$}")), units[power.min(units.len() - 1)])
 }
 
+/// What has come of what is to come, in the one unit of the whole, written once: ("21", "62 MB"), ("1.3", "3.4 GB").
+pub fn bytes_of(done: f64, total: f64) -> (String, String) {
+    let total = if total.is_finite() { total.max(0.0) } else { 0.0 };
+    let mut power = 0;
+    // As [`bytes`] does: 999.95 KB is written in MB.
+    while power < 4 && total / 1000f64.powi(power) >= 999.5 {
+        power += 1;
+    }
+    let (whole, part) = (total / 1000f64.powi(power), done.clamp(0.0, total) / 1000f64.powi(power));
+    let digits = if power > 0 && whole < 9.95 || power > 2 { 1 } else { 0 };
+    // Not all of it is never written as all of it.
+    let step = 10f64.powi(digits as i32);
+    let part = if done < total && (part * step).round() >= (whole * step).round() { ((whole * step).round() - 1.0).max(0.0) / step } else { part };
+    (decimal(format!("{part:.digits$}")), sized(whole, digits, power as usize))
+}
+
+/// "34%", in whole percents, as this language writes it.
+pub fn whole_percent(percent: u32) -> String {
+    with_percent(percent.to_string())
+}
+
 /// "1:05" or "1:02:03".
 pub fn duration(seconds: f64) -> String {
     if !seconds.is_finite() {

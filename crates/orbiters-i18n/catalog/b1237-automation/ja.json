@@ -1175,5 +1175,7 @@
   "An OSC message comes": "OSCメッセージが届く",
   "An OSC value is…": "OSCの値が…",
   "Send an OSC message": "OSCメッセージを送る",
-  "Another program gets it": "ほかのプログラムが受け取ります"
+  "Another program gets it": "ほかのプログラムが受け取ります",
+  "When I press a MIDI pad": "MIDIのパッドを押したら",
+  "When I let go of a MIDI pad": "MIDIのパッドを離したら"
 }

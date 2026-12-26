@@ -1175,5 +1175,7 @@
   "An OSC message comes": "Eine OSC-Nachricht kommt an",
   "An OSC value is…": "Ein OSC-Wert ist …",
   "Send an OSC message": "Eine OSC-Nachricht senden",
-  "Another program gets it": "Ein anderes Programm bekommt es"
+  "Another program gets it": "Ein anderes Programm bekommt es",
+  "When I press a MIDI pad": "Wenn ich ein MIDI-Pad drücke",
+  "When I let go of a MIDI pad": "Wenn ich ein MIDI-Pad loslasse"
 }

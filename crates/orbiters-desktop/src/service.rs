@@ -1924,6 +1924,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.ctl.start_updating();
 
     service.keep()?;
+    crate::perf::held::watch("service");
 
     #[cfg(windows)]
     {

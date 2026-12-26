@@ -9,6 +9,7 @@
 
 use super::rest::Part;
 use super::{NoticeKind, Shared};
+use orbiters_core::automations_shared;
 use orbiters_core::locks::*;
 use orbiters_core::shares::{Kind, SharedStatus};
 use orbiters_i18n::tr;
@@ -38,6 +39,16 @@ pub struct Status {
     /// The item of the newest grant: Photos & captures makes sure it is in its list once it is said to have arrived.
     #[serde(default)]
     pub latest_item: Option<(Kind, u64)>,
+    /// The automations shared with the member (batch 1239): the Automation page follows it.
+    #[serde(default)]
+    pub automations: Automations,
+}
+
+/// What friends shared of their automations: how many are not opened, and the newest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Automations {
+    pub unseen: u32,
+    pub latest: u64,
 }
 
 /// How soon an arrival whose item could not be read yet is looked at again.
@@ -53,6 +64,8 @@ pub(super) struct Inbox {
     identity: Option<String>,
     /// The newest grant known for this identity once read and said: only one newer than it is said to have arrived.
     baseline: Option<u64>,
+    /// The same of the automations.
+    automations: Option<u64>,
     read_at: Option<Instant>,
     failures: u32,
     /// The stream said something was shared: read at the next turn.
@@ -135,7 +148,7 @@ impl Inbox {
                 Reach::Failed | Reach::Unasked => {
                     self.item_pending = true;
                     let vrchat_user_ids = read.vrchat_user_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
-                    let status = Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids, latest_item: read.latest.as_ref().map(|l| (l.kind, l.id)) };
+                    let status = Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids, latest_item: read.latest.as_ref().map(|l| (l.kind, l.id)), ..Default::default() };
                     return (Some(status), None);
                 }
                 Reach::Gone => None,
@@ -156,7 +169,26 @@ impl Inbox {
         }
         let vrchat_user_ids = read.vrchat_user_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
         let latest_item = read.latest.as_ref().map(|l| (l.kind, l.id));
-        (Some(Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids, latest_item }), said)
+        (Some(Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids, latest_item, ..Default::default() }), said)
+    }
+
+    /// The same of the automations: what to show, and what to say of it.
+    fn automations_landed(&mut self, read: &automations_shared::Status) -> (Automations, Option<String>) {
+        let latest = read.latest.as_ref().map_or(0, |l| l.grant_id);
+        let said = match (self.automations, &read.latest) {
+            (Some(known), Some(new)) if new.grant_id > known => Some(automation_arrival(new)),
+            (None, _) if read.unseen > 0 => Some(orbiters_i18n::tr_n(
+                "{count} automation friends shared with you is waiting in Automation.",
+                "{count} automations friends shared with you are waiting in Automation.",
+                read.unseen as u64,
+            )),
+            _ => None,
+        };
+        self.automations = Some(self.automations.map_or(latest, |b| b.max(latest)));
+        self.said.extend(said.clone());
+        let excess = self.said.len().saturating_sub(SAID_MOST);
+        self.said.drain(..excess);
+        (Automations { unseen: read.unseen, latest }, said)
     }
 }
 
@@ -174,6 +206,14 @@ fn arrival(latest: &orbiters_core::shares::SharedLatest) -> String {
         (Kind::Picture, Some(world)) => tr!("{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.", name = name, world = world),
         (Kind::Capture, None) => tr!("{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.", name = name),
         (Kind::Picture, None) => tr!("{name} shared a picture with you. It's in Photos & captures, under Shared with me.", name = name),
+    }
+}
+
+fn automation_arrival(latest: &automations_shared::Latest) -> String {
+    let name = latest.from.as_ref().and_then(|f| f.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("Someone").to_string());
+    match latest.title.trim() {
+        "" => tr!("{name} shared an automation with you. It's in Automation.", name = name),
+        title => tr!("{name} shared the automation “{title}” with you. It's in Automation.", name = name, title = title),
     }
 }
 
@@ -261,7 +301,32 @@ impl super::Controller {
                 Err(_) => Reach::Failed,
             },
         };
-        self.shared_inbox_landed(epoch, identity, answer, reach)
+        // Of the automations it is asked once the first is answered: an Orbiters that is away is asked no second time.
+        let automations = answer.is_ok().then(|| api.automations_status(&token)).and_then(Result::ok);
+        let wait = self.shared_inbox_landed(epoch, identity.clone(), answer, reach);
+        if let Some(read) = automations {
+            self.shared_automations_landed(epoch, identity, &read);
+        }
+        wait
+    }
+
+    /// [`Controller::shared_inbox_landed`] for the automations.
+    fn shared_automations_landed(&self, epoch: u64, identity: Option<String>, read: &automations_shared::Status) {
+        let Some(_theirs) = self.n4n0.acting(epoch) else { return };
+        if self.shared_inbox_identity().0 != identity {
+            return;
+        }
+        let (shown, said) = {
+            let mut inbox = self.shared_inbox.locked();
+            if inbox.identity != identity {
+                return;
+            }
+            inbox.automations_landed(read)
+        };
+        self.update_if(|s| std::mem::replace(&mut s.shared_inbox.automations, shown.clone()) != shown);
+        if let Some(message) = said {
+            self.notify(NoticeKind::Info, message);
+        }
     }
 
     /// A read for the member of `epoch` (identity `identity`) came back. Shown and said only while that member is the one
@@ -280,8 +345,9 @@ impl super::Controller {
             }
             inbox.landed(answer, reach, Instant::now())
         };
-        if let Some(status) = status {
+        if let Some(mut status) = status {
             self.update_if(|s| {
+                status.automations = s.shared_inbox.automations.clone();
                 let changed = s.shared_inbox != status;
                 s.shared_inbox = status;
                 changed
@@ -339,7 +405,7 @@ mod tests {
         assert_eq!(inbox.due(t), Duration::ZERO, "read at once");
         // Nothing waits: nothing said, the newest is known.
         let (shown, said) = inbox.landed(Ok(status(Some((4, Kind::Capture)), 0)), Reach::Unasked, t);
-        assert_eq!(shown, Some(Status { linked: Some(true), unseen: 0, latest: 4, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((Kind::Capture, 12)) }));
+        assert_eq!(shown, Some(Status { linked: Some(true), unseen: 0, latest: 4, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((Kind::Capture, 12)), ..Default::default() }));
         assert_eq!(said, None);
         assert_eq!(inbox.due(t + Duration::from_secs(10)), EVERY - Duration::from_secs(10));
         // Read again with nothing new: nothing said, nothing to look at.
@@ -428,6 +494,31 @@ mod tests {
         assert_eq!(ctl.shared_inbox_tick(), None);
         assert_eq!(ctl.view().shared_inbox, Status::default());
         assert!(!ctl.shared_inbox.locked().asked);
+    }
+
+    /// What friends shared of their automations is said once, and shown beside the captures without either taking the other's place.
+    #[test]
+    fn a_shared_automation_is_said_and_shown_beside_the_captures() {
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        ctl.sign_in_for_test("a");
+        let (epoch, a) = (ctl.identity_epoch(), identity(&ctl));
+        ctl.shared_inbox.locked().follow(a.clone());
+        ctl.take_notices();
+        let read = |grant_id: u64, unseen: u32| automations_shared::Status {
+            latest: Some(automations_shared::Latest { grant_id, id: 3, from: Some(Sender { id: 1, name: Some("Robin".into()) }), title: "Karaoke night".into(), ..Default::default() }),
+            unseen,
+        };
+        ctl.shared_automations_landed(epoch, a.clone(), &read(4, 0));
+        assert!(ctl.take_notices().is_empty(), "nothing new");
+        ctl.shared_automations_landed(epoch, a.clone(), &read(5, 1));
+        ctl.shared_automations_landed(epoch, a.clone(), &read(5, 1));
+        let said = ctl.take_notices();
+        assert_eq!(said.len(), 1, "said once");
+        ctl.shared_inbox_landed(epoch, a.clone(), Ok(status(Some((7, Kind::Capture)), 3)), Reach::Unasked);
+        assert_eq!(ctl.view().shared_inbox.automations, Automations { unseen: 1, latest: 5 });
+        assert_eq!(ctl.view().shared_inbox.unseen, 3);
+        ctl.shared_automations_landed(epoch, Some("someone else".into()), &read(9, 4));
+        assert_eq!(ctl.view().shared_inbox.automations.latest, 5, "another member's");
     }
 
     /// Review H, B4: a read that comes back after another member signed in (or nobody) shows nothing and says nothing: no

@@ -128,6 +128,7 @@ pub(super) struct Read {
     pub(super) switches: Vec<String>,
     pub(super) hooks: Vec<flows::also::Hook>,
     pub(super) board: Option<String>,
+    pub(super) came: Vec<crate::automations_view::Came>,
 }
 
 impl Runtime {
@@ -224,7 +225,8 @@ impl Controller {
         let (known, newer) = flows::read(&rows);
         let ran = store::recent_flows(conn, HISTORY_SHOWN).unwrap_or_default().iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let switches = orbiters_core::history_store::meta(conn, SWITCHES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-        Read { flows: known, newer, ran, switches, hooks: hooks(conn), board: orbiters_core::history_store::meta(conn, BOARD) }
+        let came = super::flows_shared::came(conn, &known);
+        Read { flows: known, newer, ran, switches, hooks: hooks(conn), board: orbiters_core::history_store::meta(conn, BOARD), came }
     }
 
     /// The friends list, the invite requests or the account's place were published changed: what they start is queued.
@@ -1096,6 +1098,9 @@ impl Controller {
             return Err(Self::not_saved());
         }
         drop(one);
+        if let Some(old) = instead_of {
+            self.came_moves(old, id);
+        }
         match instead_of {
             Some(Old::Rule(id)) => drop(self.automations_do(super::automations::Command::Remove { id }, by)),
             Some(Old::Watch(id)) => self.friend_watch_command(super::friend_watch::Command::Remove { id }),

@@ -327,7 +327,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         }
         if name == "launcher-through-checking" {
             snapshot.vrchat_login.through.as_mut().unwrap().acts = crate::controller::vrchat_login::Acts::Unknown;
-            snapshot.launcher.only_shows(true);
         }
         scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }
@@ -962,6 +961,9 @@ fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snaps
 pub(super) fn data(name: &str) -> LauncherState {
     let mut s = sample();
     more_people(&mut s);
+    if name == "launcher-through-checking" {
+        s.only_shows(true);
+    }
     // REQUEST20 2: the invite's world is the sketch's "Chill House"; signed out of VRChat, Play alone and no list's places.
     if WHERE.contains(&name) || PREVIOUS.contains(&name) || STARS.contains(&name) {
         if let Some(place) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).and_then(|i| i.place.as_mut()) {

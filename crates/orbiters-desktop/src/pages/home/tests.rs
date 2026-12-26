@@ -2704,6 +2704,82 @@ fn signed_out_an_idea_keeps_its_words_and_offers_the_sign_in() {
     assert!(h.state.holds(), "the window does not close to the tray over it");
 }
 
+fn on_talk(answered: impl FnOnce(&mut orbiters_core::feedback::mine::Talk)) -> Harness {
+    let mut h = on_feedback(Some("production/1"), true);
+    let (list, mut talk) = crate::screenshot::sample_feedback();
+    answered(&mut talk);
+    h.state.feedback_mut().stage_mine(list, Some(talk));
+    h.settle();
+    h
+}
+
+fn down(h: &mut Harness) {
+    h.frame(vec![Event::PointerMoved(pos2(600.0, 400.0)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -4000.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }]);
+    h.settle();
+}
+
+/// What was sent shows under the page with its state, and one pressed opens whole; Escape and Back go to the list, not to Home.
+#[test]
+fn what_was_sent_is_listed_and_one_opens_with_its_conversation() {
+    let mut h = on_feedback(Some("production/1"), true);
+    let (list, talk) = crate::screenshot::sample_feedback();
+    h.state.feedback_mut().stage_mine(list, None);
+    down(&mut h);
+    let texts = h.texts();
+    assert!(texts.contains("What you sent") && texts.contains("New answer") && texts.contains("Fixed in 0.3.18") && texts.contains("A menu is wrong"), "{texts}");
+    let (list, _) = crate::screenshot::sample_feedback();
+    h.state.feedback_mut().stage_mine(list, Some(talk));
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Would twice the size be enough") && texts.contains("Orbiters team") && !texts.contains("Your idea"), "{texts}");
+    press_on(&mut h, "Back");
+    assert_eq!(h.page(), Page::Suggest);
+    let texts = h.texts();
+    assert!(texts.contains("What you sent") && !texts.contains("Would twice the size be enough"), "{texts}");
+    // Signed out, nothing of it stays.
+    h.state.feedback_mut().stage(None, false, &[]);
+    h.settle();
+    assert!(!h.texts().contains("What you sent"));
+}
+
+/// An answer not taken keeps its words, and the same words go again under the same number; taken, they are in the conversation.
+#[test]
+fn an_answer_is_kept_until_orbiters_has_it() {
+    use orbiters_core::feedback::mine::{Fail, From, Message, Status};
+    let mut h = on_talk(|_| {});
+    down(&mut h);
+    assert!(widgets::control(&h.ctx, "Send").is_some_and(|(_, enabled)| !enabled), "nothing written yet");
+    h.state.feedback_mut().mine.write(41, "Both arms, please.");
+    h.settle();
+    assert!(h.state.holds());
+    press_on(&mut h, "Send");
+    let first = h.state.feedback_mut().mine.number(41);
+    h.state.feedback_mut().mine.said(41, Err(Fail::Refused("Wait for the team's answer.".into())));
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Wait for the team's answer.") && texts.contains("What you wrote is still here."), "{texts}");
+    press_on(&mut h, "Send");
+    assert_eq!(h.state.feedback_mut().mine.number(41), first);
+    h.state.feedback_mut().mine.said(41, Ok(Message { id: 920, from: From::You, text: "Both arms, please.".into(), status: Status::New, done_version: None, created_at: 1_798_113_605 }));
+    h.settle();
+    assert!(h.texts().contains("Both arms, please.") && !h.state.holds());
+    assert_eq!(h.state.feedback_mut().mine.done, ["Say 41", "Say 41"]);
+}
+
+/// Deleting asks once more, and says what goes; an idea the team took out has no switch.
+#[test]
+fn deleting_asks_first_and_an_idea_taken_out_has_no_switch() {
+    let mut h = on_talk(|talk| (talk.item.withdrawn, talk.item.public, talk.item.public_url) = (true, false, None));
+    assert!(h.texts().contains("The team took it out of the Idea Box") && !there(&h, "Open in the Idea Box"));
+    down(&mut h);
+    press_on(&mut h, "Delete");
+    assert!(h.state.feedback_mut().mine.done.is_empty());
+    press_on(&mut h, "Keep it");
+    press_on(&mut h, "Delete");
+    press_on(&mut h, "Delete it?");
+    assert_eq!(h.state.feedback_mut().mine.done, ["Delete 41"]);
+}
+
 /// Orbiters has it: said so, and the next one starts empty with its switch on.
 #[test]
 fn once_sent_it_says_so_and_the_next_starts_anew() {

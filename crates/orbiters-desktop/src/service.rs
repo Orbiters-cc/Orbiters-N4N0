@@ -942,6 +942,7 @@ impl Service {
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
+            ToService::FeedbackRead => ctl.feedback_ask(),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::Automations { command } => ctl.automations_command(command),
             ToService::OscRoutes { command } => ctl.osc_routes_command(command),

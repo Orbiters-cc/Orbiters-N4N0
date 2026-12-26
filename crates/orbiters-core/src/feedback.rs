@@ -4,6 +4,8 @@
 //!
 //! Only an idea is ever public, and only when its author's switch says so ([`New::public`]).
 
+pub mod mine;
+
 use crate::account::{self, Api, ApiError, Server};
 use crate::diagnostics::prepared::Sealed;
 use crate::diagnostics::send::Problem;
@@ -188,7 +190,7 @@ mod tests {
     use std::io::{Read as _, Write as _};
 
     /// Takes one request, answers `status` and `answer`; the request's first line and its body.
-    fn orbiters(status: &'static str, answer: &'static str) -> (Api, std::thread::JoinHandle<(String, serde_json::Value)>) {
+    pub(super) fn orbiters(status: &'static str, answer: &'static str) -> (Api, std::thread::JoinHandle<(String, serde_json::Value)>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let api = Api::at(&format!("http://{}/", listener.local_addr().unwrap()));
         let server = std::thread::spawn(move || {

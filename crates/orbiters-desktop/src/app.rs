@@ -2110,6 +2110,11 @@ impl eframe::App for App {
                 self.set_page(Page::Social, anim::time(ctx));
                 self.social.pick(pages::social::Conv::Person(user_id.to_string()));
                 self.raise_to_front(ctx);
+            } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+                // The Orbiters team answered: that conversation.
+                self.set_page(Page::Home, anim::time(ctx));
+                self.home.open_feedback_talk(item);
+                self.raise_to_front(ctx);
             } else if page.starts_with("group:") {
                 // Group photo desktop notification card click: open Home › Groups.
                 self.set_page(Page::Home, anim::time(ctx));
@@ -2558,6 +2563,9 @@ impl App {
         if let Some(user_id) = page.strip_prefix("social-user:") {
             self.set_page(Page::Social, now);
             self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+        } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+            self.set_page(Page::Home, now);
+            self.home.open_feedback_talk(item);
         } else if page.starts_with("group:") {
             self.set_page(Page::Home, now);
             self.home.open_groups();

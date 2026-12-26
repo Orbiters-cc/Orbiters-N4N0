@@ -1453,6 +1453,58 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
             library: None,
         },
+        Scenario {
+            name: "home-answered",
+            page: Page::Home,
+            snapshot: Snapshot { feedback: orbiters_core::feedback::mine::Waiting { unread: 1, latest: 914 }, ..home.clone() },
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Home, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-mine",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-talk",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-talk-end",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
         // Batch 1129 D, 1214: the avatar worn is known to have no N4N0: Play on hand player greyed and Drop hidden; Play pointed at, why and the way to add it.
         Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 473.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
@@ -4547,6 +4599,30 @@ fn invite_answer(name: &str) -> Option<orbiters_n4n0_core::menu::InviteAnswer> {
     })
 }
 
+/// What a made-up member sent the Orbiters team, and the conversation about the first.
+pub(crate) fn sample_feedback() -> (orbiters_core::feedback::mine::Page, orbiters_core::feedback::mine::Talk) {
+    use orbiters_core::feedback::{mine::*, Kind};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let ago = |hours: u64| now - hours * 3600 - 60;
+    let item = |id: u64, kind: Kind, text: &str, hours: u64| Item {
+        id, kind, choice: None, text: text.into(), status: Status::New, done_version: None, public: kind == Kind::Idea,
+        public_url: (kind == Kind::Idea).then(|| "https://orbiters.cc/proposals/1".into()), withdrawn: false, has_picture: false, has_report: false,
+        created_at: ago(hours), changed_at: ago(hours), answered: false, unread: false,
+    };
+    // i18n: not shown (what a person wrote, in the pictures)
+    let idea = Item { status: Status::Planned, has_picture: true, answered: true, unread: true, changed_at: ago(2), ..item(41, Kind::Idea, "A bigger clock on the watch: I can't read it when my arm is down.", 50) };
+    let problem = Item { choice: Some("menu_wrong".into()), status: Status::Done, done_version: Some("0.3.18".into()), has_report: true, answered: true, ..item(38, Kind::Problem, "", 200) };
+    let items = vec![idea.clone(), problem, item(35, Kind::Feedback, "The wheel feels right now. Thank you!", 400)];
+    let message = |id: u64, from: From, text: &str, hours: u64| Message { id, from, text: text.into(), status: Status::New, done_version: None, created_at: ago(hours) };
+    let messages = vec![
+        message(901, From::Team, "Would twice the size be enough, or do you need it on the other arm too?", 26),
+        message(902, From::You, "Twice the size is enough.", 25),
+        Message { status: Status::Planned, ..message(913, From::Status, "", 3) },
+        message(914, From::Team, "It's on our list: the watch gets a size of its own in Settings.", 2),
+    ];
+    (Page { items, more: true }, Talk { item: idea, messages })
+}
+
 /// Tell the Orbiters team as `name` shows it: on today's Orbiters (`home-suggest`), and where its own place is open.
 fn stage_feedback(ctx: &egui::Context, page: &mut crate::pages::home::feedback::State, name: &str) {
     use crate::problem_report::What;
@@ -4576,6 +4652,10 @@ fn stage_feedback(ctx: &egui::Context, page: &mut crate::pages::home::feedback::
         "home-feedback-unreached" => {
             page.stage_words(Kind::Feedback, None, idea, false);
             page.stage_went(Went::Unreached);
+        }
+        "home-feedback-mine" | "home-feedback-talk" | "home-feedback-talk-end" => {
+            let (list, talk) = sample_feedback();
+            page.stage_mine(list, (name != "home-feedback-mine").then_some(talk));
         }
         "home-feedback-sent" => page.stage_went(Went::Sent { picture: None, url: Some("https://orbiters.cc/proposals/1".into()) }),
         _ => {}

@@ -549,6 +549,8 @@ pub enum ToService {
     PublicAvatars {
         command: PublicAvatarsCommand,
     },
+    /// What the Orbiters team answered was read, or something sent to it was deleted (controller/feedback_news.rs).
+    FeedbackRead,
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
         command: crate::controller::friend_watch::Command,
@@ -1888,6 +1890,7 @@ pub(crate) mod tests {
         s.camera_tools.qr_generation = 3;
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)) };
+        s.feedback = orbiters_core::feedback::mine::Waiting { unread: 1, latest: 913 };
         s.projects_changed = 5;
         s.listings_changed = 3;
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });

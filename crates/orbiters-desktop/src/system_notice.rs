@@ -83,6 +83,15 @@ pub fn take_shown_of(what: &str) -> Vec<(String, String)> {
     SHOWN.lock().unwrap().extract_if(.., |(title, _)| title.contains(what)).collect()
 }
 
+/// Tests: the page and the "sound played already" of each [`told_on`], by its title.
+#[cfg(test)]
+static ROUTED: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn take_routed_of(what: &str) -> Vec<(String, String, bool)> {
+    ROUTED.lock().unwrap().extract_if(.., |(title, ..)| title.contains(what)).collect()
+}
+
 /// Why a notification was not shown, in words the log keeps (a `String`'s are left out of a report: 58938, 58965, 58973 and
 /// 59130 said "not shown (…)" and nothing of why).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,11 +127,28 @@ impl Plain for NotShown {
 /// `title` over `body` as the system's notification, for `who`: whether it was shown. When not, the log says why, as a report
 /// only when something failed; the caller tells it in the window.
 pub fn told(who: &'static str, title: &str, body: &str) -> bool {
-    if !here() {
-        return false;
-    }
+    here() && said(who, show(title, body))
+}
+
+/// [`told`], a click on it opening the window on `route` where the system says which one was clicked (a Mac: a flow's question has no
+/// other way to its answer there). `sounded`: the app's own sound played already, and a Mac's does not play over it.
+pub fn told_on(who: &'static str, title: &str, body: &str, route: &str, sounded: bool) -> bool {
+    #[cfg(test)]
+    ROUTED.lock().unwrap().push((title.to_string(), route.to_string(), sounded));
+    #[cfg(all(target_os = "macos", not(test)))]
+    let shown = || mac::post(title, body, !sounded, Some(route));
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    let shown = || {
+        let _ = (route, sounded);
+        show(title, body)
+    };
+    here() && said(who, shown())
+}
+
+/// Whether it was shown; when not, the log says why.
+fn said(who: &'static str, shown: Result<(), NotShown>) -> bool {
     let who = orbiters_core::app_log::Word(who);
-    match show(title, body) {
+    match shown {
         Ok(()) => true,
         Err(e) if e.chosen => {
             orbiters_core::log_info!("{who}: the notification was not shown ({e})", who = who, e = e); // i18n: not shown (the log)

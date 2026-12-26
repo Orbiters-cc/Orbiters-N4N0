@@ -53,6 +53,8 @@ pub(crate) struct TestHost {
     ringing: Mutex<bool>,
     /// A call under way, as the stand-in app has it.
     in_call: Mutex<bool>,
+    /// The flows' phrases its ears said they heard.
+    phrases: Mutex<Vec<String>>,
     photos: AtomicUsize,
     /// What each 3D picture was of, as the settings said when it started.
     taken: Mutex<Vec<orbiters_core::settings::PictureMode>>,
@@ -252,6 +254,10 @@ impl TestHost {
 }
 
 impl Host for TestHost {
+    fn phrases(&self, said: Vec<String>) {
+        self.phrases.lock().unwrap().extend(said);
+    }
+
     fn with_settings(&self, read: &mut dyn FnMut(&Settings)) {
         read(&self.settings.lock().unwrap());
     }

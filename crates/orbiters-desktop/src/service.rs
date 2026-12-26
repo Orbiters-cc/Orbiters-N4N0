@@ -896,6 +896,8 @@ impl Service {
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
             ToService::Frames { chunk } => ctl.frames(chunk),
+            ToService::Pace { second } => ctl.pace(second),
+            ToService::Senses { ask } => ctl.senses_ask(ask),
             ToService::FrameDrawn { index } => ctl.frame_drawn(index),
             ToService::Headset { in_use } => ctl.set_headset(Some(in_use)),
             ToService::SteamVrDevices { kinds } => {

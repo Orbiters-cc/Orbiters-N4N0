@@ -2177,7 +2177,7 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
 #[test]
 fn every_press_of_home_is_done_once_through_the_other_computer() {
     use crate::backend::Backend as _;
-    use orbiters_core::launcher::{Action as Home, LaunchMode, LeaveStep, Notice, PersonGroups, Place};
+    use orbiters_core::launcher::{Action as Home, LaunchMode, LeaveStep, Notice, PersonGroups};
     use orbiters_core::vrchat_api::through::carry::pressed;
     let srv = MemServer::default();
     let (mut a, mut b, a_sent, b_sent) = at_home(&srv);
@@ -2197,7 +2197,7 @@ fn every_press_of_home_is_done_once_through_the_other_computer() {
     let ctl = b.ctl.clone();
     let window = crate::backend::Local::new(ctl.clone());
     let press = |action: Home| assert!(crate::pages::launcher::State::press_for_tests(&ctl.view(), action.clone(), |bound| window.launcher(bound)), "{action:?} went nowhere");
-    let place = |instance: &str| Place { world_id: LOUNGE.into(), instance_id: instance.into(), ..Default::default() };
+    let place = |instance: &str| orbiters_core::launcher_feed::place(&format!("{LOUNGE}:{instance}"), "").unwrap();
     // What VRChat was told by a, from the `from`th on (its own sign-out apart).
     let told = |from: usize| -> Vec<String> {
         let sent = a_sent.lock().unwrap();
@@ -2329,7 +2329,7 @@ fn what_the_devices_did_is_in_no_log_of_this_computer() {
     until(&mut a, &mut b, "a's window says it", |a, _| toasts(a) == 1);
     assert!(log().is_empty(), "{:?}", log());
     // The log itself is kept: an ordinary notice is there.
-    a.ctl.notify(NoticeKind::Info, "of this computer".into());
+    a.ctl.notify(NoticeKind::Info, "of this computer");
     assert_eq!(log(), ["of this computer"]);
     let mut system = Vec::new();
     let start = Instant::now();

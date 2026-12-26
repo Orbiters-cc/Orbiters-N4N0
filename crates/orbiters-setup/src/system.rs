@@ -309,6 +309,19 @@ pub fn open_automations_with(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app's own links (`orbiters-n4n0://…`, contracts `Docs/automations.md`) open it, for this person. The program takes the two there are and
+/// nothing else that is written in one.
+pub fn open_links_with(dir: &Path) -> anyhow::Result<()> {
+    use orbiters_update::LINK_KEY;
+    let exe = dir.join(APP_EXE);
+    let key = Key::create(LINK_KEY)?;
+    key.set_text("", &format!("URL:{DISPLAY_NAME}"))?;
+    key.set_text("URL Protocol", "")?;
+    Key::create(&format!(r"{LINK_KEY}\DefaultIcon"))?.set_text("", &format!("{},0", exe.display()))?;
+    Key::create(&format!(r"{LINK_KEY}\shell\open\command"))?.set_text("", &format!("\"{}\" \"%1\"", exe.display()))?;
+    Ok(())
+}
+
 /// Whether the person's registry has `path` (`HKCU`).
 pub(crate) fn has_key(path: &str) -> bool {
     use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ};

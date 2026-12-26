@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply};
-use objc2_foundation::{NSActivityOptions, NSNotification, NSProcessInfo, NSString};
+use objc2_foundation::{NSActivityOptions, NSArray, NSNotification, NSProcessInfo, NSString, NSURL};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -59,6 +59,22 @@ define_class!(
                 service.show_window();
             }
             false
+        }
+
+        /// Files of automations opened from the Finder, and the app's own links from a browser: what is in them is said on the Automation
+        /// page before anything is added.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            let asked: Vec<_> = urls.iter().filter_map(|url| {
+                if url.isFileURL() {
+                    return url.path().and_then(|p| crate::automation_open::file(std::path::Path::new(&p.to_string())));
+                }
+                url.absoluteString().and_then(|link| crate::automation_open::link(&link.to_string()))
+            }).collect();
+            crate::automation_open::leave(&asked);
+            if let Some(service) = SERVICE.get().filter(|_| !asked.is_empty()) {
+                service.show_page(crate::automation_open::PAGE.into());
+            }
         }
 
         /// The system asks the app to quit (logging out, restarting): it saves what it records first, off this thread,

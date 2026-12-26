@@ -52,6 +52,8 @@ pub const RUN_VALUE: &str = "Orbiters - N4N0";
 pub const AUTOMATION_END: &str = r"Software\Classes\.automation";
 pub const AUTOMATION_CLASS: &str = "Orbiters.N4N0.Automation";
 pub const AUTOMATION_KEY: &str = r"Software\Classes\Orbiters.N4N0.Automation";
+/// What opens the app's own links (`orbiters-n4n0://automation/…`), for this person.
+pub const LINK_KEY: &str = r"Software\Classes\orbiters-n4n0";
 /// The app's key in SteamVR: its application manifest, and SteamVR's start of it among its startup overlay apps.
 pub const STEAMVR_APP_KEY: &str = "cc.orbiters.n4n0";
 /// What SteamVR starts with itself: the app in the tray, as Windows does.

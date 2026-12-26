@@ -21,7 +21,7 @@
 
 use crate::install::{self, pinned_way, real_dir, remove_owned, Kind, Progress};
 use orbiters_i18n::tr;
-use orbiters_update::{InstallRecord, Made, APP_EXE, AUTOMATION_CLASS, AUTOMATION_END, AUTOMATION_KEY, DISPLAY_NAME, RECORD_FILE, RUN_KEY, RUN_VALUE, UNINSTALL_KEY};
+use orbiters_update::{InstallRecord, Made, APP_EXE, AUTOMATION_CLASS, AUTOMATION_END, AUTOMATION_KEY, DISPLAY_NAME, LINK_KEY, RECORD_FILE, RUN_KEY, RUN_VALUE, UNINSTALL_KEY};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -597,6 +597,9 @@ pub fn uninstall_with(dir: Option<&Path>, choices: Choices, progress: &Progress,
     }
     if machine.registry_delete_key(AUTOMATION_KEY) {
         log.line("removed what opens .automation files"); // i18n: not shown (a log)
+    }
+    if machine.registry_delete_key(LINK_KEY) {
+        log.line("removed what opens the app's links"); // i18n: not shown (a log)
     }
     if machine.registry_text(AUTOMATION_END, "").is_some_and(|c| c == AUTOMATION_CLASS) {
         machine.registry_delete_key(AUTOMATION_END);

@@ -1055,7 +1055,8 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         // In SteamVR's dashboard no file dialog is offered: nobody in the headset sees one on the desktop (batch 1130 P).
         let mut items = vec![popup::Item::new(tr("Choose from your icons")).icon(icons::IMAGES)];
         if !crate::pages::in_dashboard() {
-            items.push(popup::Item::new(tr("Upload a new icon")).icon(icons::UPLOAD_SIMPLE));
+            let upload = popup::Item::new(tr("Upload a new icon")).icon(icons::UPLOAD_SIMPLE);
+            items.push(if state.upload_blocked().is_some() { upload.detail(tr("Only on the computer signed in to VRChat")).disabled() } else { upload });
         }
         match edit_button(ui, mark("Change the icon"), "icon", at, &items, busy, blocked) {
             Some(0) => acts.push(Act::Picker(Purpose::Art(ArtSlot::Icon))),

@@ -27,6 +27,7 @@
 //!   (verify3 Blocker 4). A member's role change is bound to their membership (verify3 Blocker 1).
 //! - One write at a time per target, a few requests at a time in all; the client's lock is let go between calls (M9,
 //!   M11). No bulk, no background sweeps.
+use orbiters_i18n::tr;
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
 use super::vrchat_login::Presence;
@@ -538,6 +539,33 @@ fn read_failure(outer: Option<&orbiters_core::vrchat_api::Error>, inner: Option<
         (Some(Error::Unavailable), _) => Failure::Api(GroupFailure::Unavailable),
         (Some(_), _) => Failure::Api(GroupFailure::BadAnswer),
     })
+}
+
+/// VRChat's side of a failure in the person's words, for every page that shows one.
+pub(crate) fn api_text(f: GroupFailure) -> String {
+    match f {
+        GroupFailure::Forbidden => tr("Your role in this group does not allow this."),
+        GroupFailure::NotFound => tr("VRChat does not show this to your account any more."),
+        GroupFailure::Invalid => tr("VRChat did not take it as it is. Check what you entered."),
+        GroupFailure::RateLimited(s) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
+        GroupFailure::Unavailable => tr("VRChat could not be reached. Try again shortly."),
+        GroupFailure::Unknown => tr("VRChat may have done it: its answer was lost. Check before trying again."),
+        GroupFailure::BadAnswer => tr("VRChat's answer could not be read. Try again shortly."),
+        GroupFailure::NotThrough => done_there(),
+        GroupFailure::SignedOut => tr("Sign in to VRChat first."),
+        GroupFailure::Disabled => tr("The account changed: nothing was sent."),
+    }
+    .to_string()
+}
+
+/// What says why something is not done through another of the member's computers, which is signed in to VRChat.
+pub(crate) fn done_there() -> &'static str {
+    tr("This can only be done on the computer that is signed in to VRChat.")
+}
+
+/// The same where that computer's N4N0 only reads for others.
+pub(crate) fn older_there() -> &'static str {
+    tr("The N4N0 on the computer that is signed in to VRChat can only show this here. Update it there, or make the change there.")
 }
 
 /// A failure's kind for the log (no text of VRChat's, no id).

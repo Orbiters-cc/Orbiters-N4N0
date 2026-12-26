@@ -2085,6 +2085,45 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
 }
 
+/// Everything the groups' pages change is done through the other computer, once each; a picture is never uploaded through it.
+#[test]
+fn a_group_is_changed_through_the_other_computer_and_no_picture_uploaded() {
+    use crate::controller::groups::{world, Kind, Outcome, Reply, Request, LOCAL_LINK};
+    const OWNER: &str = "usr_test";
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    b.ctl.devices.locked().through = true;
+    let who = Arc::new(Mutex::new(Some(OWNER)));
+    let shown: world::Shown = Default::default();
+    let (account, group) = (vrchat_with_a_friend(who.clone()), world::route(shown.clone()));
+    let a_sent = a.ctl.test_vrchat_for_member(Some(OWNER), Arc::new(move |s: &Sent| if ["/groups/", "/file"].iter().any(|p| s.url.contains(p)) { group(s) } else { account(s) }));
+    a.ctl.launcher_tick();
+    let b_sent = signed_out(&b, OWNER, &who);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let scope = crate::controller::vrchat_data::Scope::of(&b.ctl.view());
+    let ask = |r: Request| {
+        // (VRChat's pace, a second between two of a kind, is not what is looked at.)
+        a.ctl.groups_forget_waits_for_tests();
+        b.ctl.groups(LOCAL_LINK, scope.clone(), r)
+    };
+    for kind in Kind::ALL {
+        let before = shown.lock().unwrap().done.len();
+        let upload = matches!(kind, Kind::UploadGallery | Kind::UploadIcon);
+        let sealed = match ask(Request::Prepare { write: world::write_of(kind, &ask) }) {
+            Reply::Prepared(sealed) => sealed,
+            // (Whether the account may upload is not even told.)
+            Reply::Failed(_) if upload => continue,
+            other => panic!("{kind:?}: {other:?}"),
+        };
+        let said = ask(Request::Commit { op: sealed.op.clone(), digest: sealed.digest() });
+        let done = shown.lock().unwrap().done[before..].to_vec();
+        assert_eq!(done.len(), usize::from(!upload), "{kind:?}: {said:?} {done:?}");
+        assert!(upload || matches!(said, Reply::Outcome { outcome: Outcome::Done(_), .. }), "{kind:?}: {said:?}");
+    }
+    assert!(a_sent.lock().unwrap().iter().all(|s| s.upload.is_none()));
+    assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+}
+
 #[test]
 fn nothing_read_through_another_computer_is_kept_unsealed() {
     let srv = MemServer::default();

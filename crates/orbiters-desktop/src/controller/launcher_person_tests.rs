@@ -214,15 +214,18 @@ fn presses_faster_than_vrchat_queue_up() {
     assert_eq!(posts(&sent), 20);
 }
 
-/// Batch 1239: a group is left on the computer that is signed in, and the press here says so.
+/// Batch 1239: through another computer a group is left, unless that one's N4N0 only reads: the press here says so.
 #[test]
-fn nothing_is_left_through_another_computer() {
+fn a_group_is_left_through_a_computer_that_acts_alone() {
     let (c, _, sent) = own_window(World { groups: vec![(1, B, true)], ..Default::default() });
     let asked = sent.lock().unwrap().len();
     c.update(|s| s.vrchat_login.through = Some(Default::default()));
-    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why.contains("the computer that is signed in")));
+    assert!(matches!(leave(&c, 1), Some(Notice::Error(why)) if why.contains("Update it there")));
     assert_eq!(sent.lock().unwrap().len(), asked);
     assert!(step(&c, 1).is_none());
+    c.update(|s| s.vrchat_login.through.as_mut().unwrap().acts = true);
+    leave(&c, 1);
+    assert_eq!((posts(&sent), step(&c, 1)), (1, Some(LeaveStep::Left)));
 }
 
 #[test]

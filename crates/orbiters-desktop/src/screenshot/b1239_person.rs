@@ -44,8 +44,13 @@ const SCENES: [(&str, u32, f32); 16] = [
 ];
 
 /// The scenes of a group's page, and the scene of the groups' own each starts as.
-const GROUP_SCENES: [(&str, &str); 3] =
-    [("b1239-group-visitor", "groups-home-several"), ("b1239-group-visitor-elsewhere", "groups-home-several"), ("b1239-group-elsewhere", "groups-members-roles")];
+/// (`-elsewhere`: through a computer that only reads for this one; `-through`: one that does what is pressed here.)
+const GROUP_SCENES: [(&str, &str); 4] = [
+    ("b1239-group-visitor", "groups-home-several"),
+    ("b1239-group-visitor-elsewhere", "groups-home-several"),
+    ("b1239-group-elsewhere", "groups-members-roles"),
+    ("b1239-group-through", "groups-members-roles"),
+];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let find = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| (s.page, s.snapshot.clone()));
@@ -59,8 +64,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
     for (name, from) in GROUP_SCENES {
         if let Some((page, mut snapshot)) = find(from) {
-            if name.ends_with("-elsewhere") {
-                snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true });
+            let acts = name.ends_with("-through");
+            if acts || name.ends_with("-elsewhere") {
+                snapshot.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "made-up".into(), name: "Studio PC".into(), live: true, acts });
             }
             add.push(Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
         }

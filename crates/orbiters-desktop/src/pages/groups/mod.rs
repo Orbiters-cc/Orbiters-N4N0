@@ -24,7 +24,7 @@ pub(crate) use page::{Composer, Picker, RoleEditor, Tab};
 
 use super::Cx;
 use crate::backend::Ctl;
-use crate::controller::groups::{Answer as Looked, Candidate, Choice, Entry, Failure, Kind as Wrote, Likeness, Observation, Outcome, Reply, Request, Sealed, State as Stands, Unclear, Warning, Write};
+use crate::controller::groups::{api_text, done_there, older_there, Answer as Looked, Candidate, Choice, Entry, Failure, Kind as Wrote, Likeness, Observation, Outcome, Reply, Request, Sealed, State as Stands, Unclear, Warning, Write};
 use crate::controller::vrchat_data::Scope;
 use crate::controller::vrchat_login::Presence;
 use art::Drafts;
@@ -363,9 +363,9 @@ pub struct State {
     scope: Option<Scope>,
     /// The saved session is being restored: what was last read shows, nothing is asked.
     held: bool,
-    /// VRChat is used through another of the member's computers (batch 1239), which is where a group is changed: what acts is
-    /// greyed and says so ([`State::blocked`]).
-    elsewhere: bool,
+    /// VRChat is used through another of the member's computers (batch 1239), and whether that one does what is pressed here:
+    /// what it does not is greyed and says so ([`State::blocked`]).
+    through: Option<bool>,
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
@@ -432,7 +432,7 @@ impl Default for State {
         Self {
             scope: None,
             held: false,
-            elsewhere: false,
+            through: None,
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             discovery: Discovery::default(),
@@ -596,7 +596,7 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
-        self.elsewhere = cx.snap.vrchat_login.through.is_some();
+        self.through = cx.snap.vrchat_login.through.as_ref().map(|t| t.acts);
         if self.staged {
             return;
         }
@@ -812,9 +812,16 @@ impl State {
         }
     }
 
-    /// Why nothing here can be changed from this computer, whatever the account's role.
+    /// Why nothing here can be changed from this computer, whatever the account's role: VRChat is used through one whose N4N0
+    /// only reads for others.
     pub(crate) fn blocked(&self) -> Option<&'static str> {
-        self.elsewhere.then(done_there)
+        (self.through == Some(false)).then(older_there)
+    }
+
+    /// Why no picture is uploaded from this computer: none goes through another one
+    /// ([`orbiters_core::vrchat_api::through::deed`]).
+    pub(crate) fn upload_blocked(&self) -> Option<&'static str> {
+        self.blocked().or_else(|| self.through.is_some().then(done_there))
     }
 
     /// Asks the service to seal a write; its confirmation (when it needs one) grows out of `origin`.
@@ -827,7 +834,7 @@ impl State {
             self.said = Some(failure_text(Failure::SignedOut));
             return;
         }
-        if let Some(why) = self.blocked() {
+        if let Some(why) = if matches!(write, Write::Upload { .. }) { self.upload_blocked() } else { self.blocked() } {
             self.said = Some(why.into());
             return;
         }
@@ -1210,11 +1217,6 @@ pub(crate) fn retry_in(f: Failure, tries: u8) -> Option<f64> {
     }
 }
 
-/// What a press that changes something says while VRChat is used through another of the member's computers.
-pub(super) fn done_there() -> &'static str {
-    tr("This can only be done on the computer that is signed in to VRChat.")
-}
-
 /// A button that would change something: greyed and saying why with a reason, else `enabled`.
 pub(super) fn acting<'a>(b: orbiters_ui::widgets::Button<'a>, enabled: bool, blocked: Option<&'a str>) -> orbiters_ui::widgets::Button<'a> {
     let b = b.enabled(enabled && blocked.is_none());
@@ -1227,16 +1229,10 @@ pub(super) fn acting<'a>(b: orbiters_ui::widgets::Button<'a>, enabled: bool, blo
 /// A failure in the person's words (local codes only: VRChat's own are [`refused_text`]'s).
 pub(crate) fn failure_text(f: Failure) -> String {
     match f {
-        Failure::Api(GroupFailure::Forbidden) => tr("Your role in this group does not allow this."),
-        Failure::Api(GroupFailure::NotFound) => tr("VRChat does not show this to your account any more."),
-        Failure::Api(GroupFailure::Invalid) => tr("VRChat did not take it as it is. Check what you entered."),
-        Failure::Api(GroupFailure::RateLimited(s)) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
-        Failure::Api(GroupFailure::Unavailable) => tr("VRChat could not be reached. Try again shortly."),
-        Failure::Api(GroupFailure::Unknown) | Failure::Lost => tr("VRChat may have done it: its answer was lost. Check before trying again."),
-        Failure::Api(GroupFailure::BadAnswer) => tr("VRChat's answer could not be read. Try again shortly."),
-        Failure::Api(GroupFailure::NotThrough) => tr("This can only be done on the computer that is signed in to VRChat."),
-        Failure::Api(GroupFailure::SignedOut) | Failure::SignedOut => tr("Sign in to VRChat first."),
-        Failure::Api(GroupFailure::Disabled) | Failure::AccountChanged => tr("The account changed: nothing was sent."),
+        Failure::Api(f) => return api_text(f),
+        Failure::Lost => return api_text(GroupFailure::Unknown),
+        Failure::SignedOut => return api_text(GroupFailure::SignedOut),
+        Failure::AccountChanged => return api_text(GroupFailure::Disabled),
         Failure::Busy => tr("Already busy with this. Try again in a moment."),
         Failure::Withheld(why) => why_text(why),
         Failure::NotRead(m) => missing_text(m),

@@ -43,17 +43,26 @@ pub fn roots() -> Option<&'static Roots> {
 }
 
 /// Test builds: this process's own folders under the system's temporary folder (`orbiters-tests-<pid>`), made at the
-/// first ask. Folders of earlier test processes older than a day are removed then.
+/// first ask. Those of test processes that ended are removed then: each holds a lock on a file in its folder while it
+/// lives. (A folder with no such file goes once it is older than a day.)
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_roots() -> &'static Roots {
     static TEST: OnceLock<Roots> = OnceLock::new();
+    static LIVES: OnceLock<std::fs::File> = OnceLock::new();
+    const LIVES_FILE: &str = "lives.lock";
     TEST.get_or_init(|| {
         let temp = std::env::temp_dir();
         if let Ok(entries) = std::fs::read_dir(&temp) {
             let day = std::time::Duration::from_secs(24 * 3600);
             for e in entries.flatten() {
-                let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
-                if old && e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
+                if !e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
+                    continue;
+                }
+                let ended = match std::fs::File::open(e.path().join(LIVES_FILE)) {
+                    Ok(f) => f.try_lock().is_ok(),
+                    Err(_) => e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day),
+                };
+                if ended {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
@@ -62,6 +71,11 @@ pub fn test_roots() -> &'static Roots {
         let roots = Roots { config: root.join("config"), local_data: root.join("local"), cache: root.join("cache"), documents: root.join("documents") };
         for dir in [&roots.config, &roots.local_data, &roots.cache, &roots.documents] {
             let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(f) = std::fs::File::create(root.join(LIVES_FILE)) {
+            if f.try_lock().is_ok() {
+                let _ = LIVES.set(f);
+            }
         }
         roots
     })

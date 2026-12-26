@@ -32,7 +32,7 @@ impl Drop for Kit {
 }
 
 fn forget(account: &str) {
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account))));
+    let _ = std::fs::remove_dir_all(crate::controller::automations::test_folder(account));
 }
 
 fn account(n: u32) -> String {

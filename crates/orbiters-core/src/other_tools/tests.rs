@@ -92,6 +92,8 @@ pub(super) struct Bench {
 impl Drop for Bench {
     fn drop(&mut self) {
         HOOK.with_borrow_mut(|h| *h = None);
+        // Windows keeps a folder while a file in it is open: what is held open is closed first.
+        self.store = Connection::open_in_memory().unwrap();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

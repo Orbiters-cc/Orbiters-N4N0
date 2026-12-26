@@ -28,6 +28,7 @@ use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Tone, Vari
 use std::time::Duration;
 
 
+pub(crate) mod feedback;
 mod tiles;
 mod views;
 mod vr_settings;
@@ -119,8 +120,6 @@ enum Act {
     Seek(u32),
     /// What the States page asks of the service (`Some`: another avatar's states than the worn one's).
     States(StateAction, Option<String>),
-    /// The suggestion's new text.
-    Suggestion(String),
     /// A kind of device's smoothing, in milliseconds (its slider).
     Smoothing(usize, u16),
     /// Back to Home itself.
@@ -182,6 +181,9 @@ pub struct State {
     player: Option<Box<(crate::hand_player::Session, crate::hand_player::view::View)>>,
     /// What the hand player said of itself to N4N0 (the avatar's screen and the people around follow it).
     said: crate::hand_player::said::Said,
+    /// What is told to the Orbiters team, kept while the app runs, and its page asked for from elsewhere.
+    feedback: feedback::State,
+    feedback_asked: bool,
 }
 
 impl State {
@@ -196,10 +198,10 @@ impl State {
         self.shown.filter(|p| *p != Page::Home)
     }
 
-    /// Something on Home is in use (`crate::window_rest`): a profile's window open, or the music page, which plays,
-    /// pauses and sets the volume of what plays.
+    /// Something on Home is in use (`crate::window_rest`): a profile's window open, the music page, which plays,
+    /// pauses and sets the volume of what plays, or something being written to the Orbiters team.
     pub fn holds(&self) -> bool {
-        self.launcher.holds() || self.shown() == Some(Page::Music)
+        self.launcher.holds() || self.shown() == Some(Page::Music) || (matches!(self.shown(), Some(Page::Suggest | Page::Type)) && self.feedback.holds())
     }
 
     /// A sheet or dialog of Home's is up over it (a profile, Previous instances, an edit of one's own card): it owns the
@@ -341,6 +343,25 @@ impl State {
         self.groups.open_group(card, member);
     }
 
+    /// The page that tells the Orbiters team, on this kind (Settings' buttons).
+    pub fn open_feedback(&mut self, kind: orbiters_core::feedback::Kind) {
+        self.back_home();
+        self.feedback.preset(kind);
+        self.feedback_asked = true;
+    }
+
+    /// The conversation about something sent to the Orbiters team (its notification).
+    pub fn open_feedback_talk(&mut self, item: u64) {
+        self.back_home();
+        self.feedback.want(item);
+        self.feedback_asked = true;
+    }
+
+    /// What is written there (the screenshot review stages it, tests).
+    pub fn feedback_mut(&mut self) -> &mut feedback::State {
+        &mut self.feedback
+    }
+
     /// All tools shows, every feature of N4N0's menu (screenshots, tests).
     pub fn open_all_tools(&mut self) {
         self.all_tools = true;
@@ -466,7 +487,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _ } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // On Mac, read only while the music card (under All tools) or the music page shows.
     // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -486,6 +507,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let mut effects = host.poll();
     effects.append(pending);
+    if std::mem::take(feedback_asked) {
+        effects.extend(host.press(Target::Suggest));
+    }
 
     // A page opened enters as a page of its own: its blocks count from then (All tools too).
     let page = shown_page(host.menu.page);
@@ -533,7 +557,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let margin_right = if right_margin.is_some() { 20 } else { 32 };
     // A friend's instance just chosen with Select (REQUEST23): Home's top, where Where shows it chosen.
     // At once on a page that just came, a short scroll where Home was already in front.
-    let mut scroll = egui::ScrollArea::vertical().id_salt(("home", page));
+    // (A conversation with the Orbiters team starts at its own top, and the list it was opened from stays where it was.)
+    let talk = (page == Page::Suggest).then(|| feedback.talk()).flatten();
+    let mut scroll = egui::ScrollArea::vertical().id_salt(("home", page, talk));
     let mut to_top = false;
     if page == Page::Home && launcher.places.take_to_home() && *all_tools {
         *all_tools = false;
@@ -577,7 +603,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Page::Music => music(ui, cx, menu, &picture, copied_id, &mut acts),
                 Page::Light => light(ui, cx, menu, &mut acts),
                 Page::Tracking => vr_settings::page(ui, cx, menu, &mut acts),
-                Page::Suggest | Page::Type => suggest(ui, cx, menu, &mut acts),
+                Page::Suggest | Page::Type => feedback::page(ui, cx, feedback, &mut acts),
                 Page::Qr => qr(ui, cx, menu, &mut acts),
                 // The window shares captures in Photos & captures: its 3D picture page has no History.
                 Page::History | Page::ShareTo | Page::Explicit => photo(ui, cx, menu, take_blocked, &mut acts),
@@ -647,7 +673,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 effects.push(Effect::Media(MediaCommand::Seek(at)));
             }
             Act::States(action, avatar) => cx.ctl.n4n0(N4n0Command::States { action, avatar }),
-            Act::Suggestion(text) => host.menu.suggestion = text,
             Act::Smoothing(kind, ms) => effects.extend(host.menu.set_smoothing_ms(kind, ms)),
             Act::Home => effects.extend(go_home(host)),
             Act::Tools(open) => *all_tools = open,

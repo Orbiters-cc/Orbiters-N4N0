@@ -398,59 +398,6 @@ pub(super) fn smoothing_words(ms: f32) -> String {
     }
 }
 
-/// Suggest features: the idea written here, sent to the Orbiters team.
-pub(super) fn suggest(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
-    top(ui, cx, tr("Suggest a feature"), tr("What should N4N0 do next? The Orbiters team reads every idea"), acts);
-    let note = layout::text(menu, Content::SuggestNote);
-    section(ui, cx, 1, icons::CHAT_TEARDROP_TEXT, tr("Your idea"), (!note.is_empty()).then_some(note.as_str()), |ui| {
-        ui.add_space(4.0);
-        let mut text = menu.suggestion.clone();
-        let w = ui.available_width();
-        let frame = egui::Frame::NONE.fill(theme::control()).corner_radius(theme::radius(12.0)).inner_margin(egui::Margin::same(12));
-        frame.show(ui, |ui| {
-            let edit = egui::TextEdit::multiline(&mut text)
-                .id_salt("orbiters-home-suggestion")
-                .hint_text(tr("A feature, a fix, anything N4N0 or Orbiters - N4N0 could do better"))
-                .frame(egui::Frame::NONE)
-                .desired_rows(5)
-                .desired_width(w - 24.0)
-                .char_limit(orbiters_n4n0_core::menu::SUGGESTION_MAX)
-                .font(egui::FontId::proportional(14.0));
-            ui.add(edit);
-        });
-        if text != menu.suggestion {
-            acts.push(Act::Suggestion(text.clone()));
-        }
-        ui.add_space(12.0);
-        let ready = !text.trim().is_empty() && !menu.sending;
-        let label = if menu.sending { tr("Sending…") } else { tr("Send") };
-        let button = Button::new(label).icon(icons::PAPER_PLANE_TILT).variant(Variant::Primary).enabled(ready);
-        let bw = button.desired_width(ui);
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        if button.confirm_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.top()), vec2(bw, 36.0))) {
-            acts.push(Act::Press(Target::SuggestSend));
-        }
-    });
-    // The beta's menu mismatch buttons, the same setting as Settings › Beta feedback's switch (Enzo, 2026-11-16).
-    if let Some(on) = menu.mismatch_buttons {
-        ui.add_space(12.0);
-        section(ui, cx, 2, icons::CHAT_CIRCLE_TEXT, tr("Beta feedback"), None, |ui| {
-            widgets::field(
-                ui,
-                tr("Menu mismatch buttons"),
-                Some(tr("Three buttons, on your wrist in VR and in a corner of VRChat's window on the desktop, to press when N4N0's menus do not match VRChat's; each press keeps a report on this computer, never what you type or say.")),
-                48.0,
-                |ui| {
-                    let mut shown = on;
-                    if widgets::toggle(ui, "home-mismatch-buttons", &mut shown) {
-                        acts.push(Act::Press(Target::MismatchButtons));
-                    }
-                },
-            );
-        });
-    }
-}
-
 /// The QR code scanner: what it does now (VRChat's stream camera is read while this page shows), how to turn the stream
 /// camera on, and the last link it opened with Copy link and Open again.
 pub(super) fn qr(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {

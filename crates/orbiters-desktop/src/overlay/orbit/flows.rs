@@ -5901,7 +5901,7 @@ fn small_here_asked_then_left_while_it_downloads_does_not_show_behind_the_menu()
     let id = entry.id;
     // Nothing shown before; then downloading, small asked, nothing docked or shown yet.
     let before = Status { headset: true, ..Default::default() };
-    let downloading = Status { headset: true, small: true, current: Some(id), download: Some(0.3), ..Default::default() };
+    let downloading = Status { headset: true, small: true, current: Some(id), download: Some(orbiters_core::transfer::Reading { done: 3_000_000, total: Some(10_000_000), shows: true, ..Default::default() }), ..Default::default() };
     let asked_on_its_page = || {
         let mut person = Person::new();
         person.around = Some(Around::QuickMenu);

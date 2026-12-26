@@ -83,7 +83,7 @@ pub fn config() -> Option<PlayerConfig> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Install {
     Idle,
-    Downloading { read: u64, total: u64, started: Instant },
+    Downloading { read: u64, total: u64 },
     Unpacking,
     Ready,
     Failed(String),
@@ -111,12 +111,12 @@ pub fn start_install(repaint: impl Fn() + Send + Sync + 'static) {
         if matches!(*state, Install::Downloading { .. } | Install::Unpacking) {
             return;
         }
-        *state = Install::Downloading { read: 0, total: pin().bytes, started: Instant::now() };
+        *state = Install::Downloading { read: 0, total: pin().bytes };
     }
     let _ = std::thread::Builder::new().name("studio-player-install".into()).spawn(move || {
         let pin = pin();
         let result = install(&players_dir(), &pin, &url(&pin), &|read, total| {
-            if let Install::Downloading { read: r, total: t, .. } = &mut *install_state().locked() {
+            if let Install::Downloading { read: r, total: t } = &mut *install_state().locked() {
                 (*r, *t) = (read, total);
             }
             repaint();

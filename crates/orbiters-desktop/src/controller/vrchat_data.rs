@@ -632,7 +632,19 @@ impl Controller {
                     Response::PersonPicture(source.person_picture(&user)?)
                 }
                 Request::OwnAvatarBuild { id } => {
-                    let (file, unity_version) = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir())?;
+                    let (file, unity_version) = {
+                        // The windows are told at most four times a second.
+                        let told = std::cell::Cell::new(None::<std::time::Instant>);
+                        let got = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir(), &mut |read, total| {
+                            if total == Some(read) || told.get().is_none_or(|t| t.elapsed().as_secs_f64() >= orbiters_core::transfer::EVERY) {
+                                told.set(Some(std::time::Instant::now()));
+                                self.update_if(|s| s.avatar_build.replace((id.clone(), read, total.unwrap_or(0))).as_ref() != s.avatar_build.as_ref());
+                            }
+                            true
+                        });
+                        self.update_if(|s| s.avatar_build.take_if(|b| b.0 == id).is_some());
+                        got?
+                    };
                     Response::AvatarBuild { file, unity_version }
                 }
                 Request::AvatarCard { id } => {
@@ -1958,13 +1970,13 @@ mod tests {
 
 /// Downloads the account's own avatar `id` into `folder` (kept by file and version: a build downloaded before is not
 /// read again), then forgets the older downloads of that avatar. Gives the file and the Unity it was built with.
-pub(crate) fn own_avatar_build(source: &orbiters_core::vrchat_source::Source, id: &str, folder: &std::path::Path) -> anyhow::Result<(std::path::PathBuf, String)> {
+pub(crate) fn own_avatar_build(source: &orbiters_core::vrchat_source::Source, id: &str, folder: &std::path::Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> anyhow::Result<(std::path::PathBuf, String)> {
     anyhow::ensure!(id.starts_with("avtr_") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{}", tr("That is not an avatar."));
     std::fs::create_dir_all(folder)?;
     let part = folder.join(format!("{id}.{}.part", uuid::Uuid::new_v4().simple()));
     let written = (|| {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
-        let build = source.own_avatar_build(id, &mut out, &mut |_, _| true)?;
+        let build = source.own_avatar_build(id, &mut out, progress)?;
         std::io::Write::flush(&mut out)?;
         drop(out);
         let file = orbiters_projects::photoshoot::builds::download_path(folder, id, &build.file, build.version);

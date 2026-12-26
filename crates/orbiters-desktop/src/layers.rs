@@ -19,6 +19,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "ram_alloc",
         // Batch 1214: whether the desktop's panels are wanted, read from the state alone: by the recorder and the overlay.
         "panels_wanted",
+        // Batch 1239: what a flow can feel, as the state carries it.
+        "senses_view",
         // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
         "automations_view",
         // Batch 1237: the OSC routes' status and commands, carried the same way.
@@ -51,7 +53,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Production issues 1223: a full disk said once, asked by the watchers and the update; the pages name a disk with it.
         "disk_full"]),
     // What the window and the overlay share.
-    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
+    ("surface", &[
+        // Batch 1239: how far a download or an upload is, its words and its strip, for the pages and the menus.
+        "transfer_view",
+        "translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
         "dev_input",
         // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`; egui and std only), read by the window.

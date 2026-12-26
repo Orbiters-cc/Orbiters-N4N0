@@ -243,6 +243,8 @@ pub trait Host: Send + Sync + 'static {
     /// VRChat's `InStation`, `Seated` or `VelocityMagnitude` (on the OSC receiving thread); `None`: a new avatar, which
     /// has not said how it moves yet.
     fn motion(&self, _said: Option<(&str, &OscValue)>) {}
+    /// These of the phrases of [`crate::N4n0::listen_for`] were said.
+    fn phrases(&self, _said: Vec<String>) {}
     /// What the app can do now, for the assistant's intents (`orbiters_n4n0_core::intents`, REQUEST20 6). N4N0 adds what it
     /// knows itself (the prop, link cards). A phone's app has no `computer` features.
     fn assistant_facts(&self) -> orbiters_n4n0_core::intents::Facts {

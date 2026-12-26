@@ -6,7 +6,7 @@ use crate::admission::NOT_APPROVED;
 use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
 use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
 use bytes::Bytes;
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, WriteError};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -286,9 +286,17 @@ pub(crate) async fn call<S: Fn() -> bool + ?Sized>(inner: &Arc<Inner>, to: Devic
             return Err(LinkError::CalledOff);
         }
         let exchange = async {
-            send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
-            send.write_all(body).await.map_err(closed)?;
-            send.finish().map_err(closed)?;
+            // The other side can answer before it has read it all, and then reads no more: a request it does not know, one too many, one it
+            // refuses. Its answer is there to read; an end of the writing alone was taken for a lost device, "offline" for "older".
+            let write = async {
+                send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await?;
+                send.write_all(body).await
+            };
+            match write.await {
+                Ok(()) => send.finish().map_err(closed)?,
+                Err(WriteError::Stopped(_)) => {}
+                Err(e) => return Err(closed(e)),
+            }
             let mut head = [0u8; RPC_HEAD];
             recv.read_exact(&mut head).await.map_err(closed)?;
             let (version, word, len) = wire::parse_head(&head);

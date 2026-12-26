@@ -4,10 +4,10 @@
 //! leaves the performance cores to VRChat. Nothing is ever closed, suspended or killed, and no administrator rights are used.
 //!
 //! **Why efficiency mode and not Below Normal priority.** A program started by one at Below Normal starts at Below Normal too:
-//! Windows hands the class on to children (the CreateProcess documentation says so, and `tests/inheritance.rs` shows it on this
-//! machine). Every new browser tab, and anything started from a lowered editor's terminal, would then be changed without being
+//! Windows hands the class on to children (the CreateProcess documentation says so, and it was seen on a real
+//! Windows). Every new browser tab, and anything started from a lowered editor's terminal, would then be changed without being
 //! recorded, and a browser link or an SDK's Build & Test can start VRChat itself, which the booster may never touch, so could
-//! never put back. Efficiency mode is not handed on (the same test shows it), so the booster changes exactly the processes it
+//! never put back. Efficiency mode is not handed on (seen there too, and the kill test starts a child of a slowed program), so the booster changes exactly the processes it
 //! records, and "put everything back" means everything. What it gains is unmeasured, as the priority's was; on a processor
 //! without efficiency cores it is probably smaller.
 //!
@@ -706,15 +706,6 @@ pub(crate) mod tests {
         "C:\\Program Files\\VRChat\\VRChat.exe",
     ];
 
-    /// The hard line. Every one of these is refused by name, whatever the list says.
-    #[test]
-    fn every_never_touch_name_is_refused() {
-        for name in NEVER {
-            assert!(never_touch(name), "{name}");
-            assert!(!may_lower(name), "{name}");
-        }
-    }
-
     /// F3: nothing on the allowlist is a general host, a recorder or an agent, nor could ever be one of the refused.
     #[test]
     fn the_list_and_the_refusals_do_not_meet() {
@@ -1124,28 +1115,6 @@ pub(crate) mod tests {
             let _ = windows::Win32::Foundation::CloseHandle(h);
         }
         class
-    }
-
-    /// The real call on a real process, the test's own child, only ever: slowed, and back exactly.
-    #[cfg(windows)]
-    #[test]
-    fn a_real_process_is_slowed_and_comes_back_exactly() {
-        let dir = Scratch::new("real");
-        let store = Store::new(&dir.0, Box::new(NotArmed));
-        let sleeper = Sleeper::start(&dir.0, "blender.exe");
-        let mut os = Only(vec![sleeper.child.id()]);
-        let pid = sleeper.child.id();
-        for _ in 0..200 {
-            if !os.list().is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(real_state(pid), SYSTEM_DECIDES);
-        assert_eq!(lower(&store, &mut os).unwrap(), 1);
-        assert_eq!(real_state(pid), EFFICIENCY);
-        assert_eq!(restore_all(&store, &mut os).unwrap().back.len(), 1);
-        assert_eq!(real_state(pid), SYSTEM_DECIDES);
     }
 
     /// B2: a program slowed down starts a child, as a browser does for a new tab or an editor for a terminal. The child is

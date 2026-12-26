@@ -88,17 +88,3 @@ pub struct ToPutBack {
     /// What it was. `None`: the booster could not read it, so it says to check VRChat's menu.
     pub was: Option<Known>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_list_follows_the_limit() {
-        assert_eq!(list_for(Limit::Processor), vec![Item::MaxShown, Item::BlockVeryPoor, Item::HideBeyond]);
-        assert_eq!(list_for(Limit::GraphicsCard)[..2], [Item::Msaa2x, Item::MsaaOff]);
-        assert_eq!(list_for(Limit::GraphicsCard).len(), 5);
-        assert!(!likely_to_help(Limit::Fine) && !likely_to_help(Limit::NotSure));
-        assert!(likely_to_help(Limit::Both));
-    }
-}

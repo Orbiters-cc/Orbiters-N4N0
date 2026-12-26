@@ -893,7 +893,7 @@ fn quick_clean_after(base: &crate::state::Snapshot) -> crate::state::Snapshot {
 
 /// Made-up stays shared with a friend (b1217 [D1]), the newest first: one an hour ago, yesterday's, this week's, older
 /// ones; one whose length was not recorded.
-fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
+pub(super) fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
     const H: i64 = 3600;
     let stay = |n: u32, name: &str, access, region: &str, ago: i64, seconds: Option<i64>| orbiters_core::social::shared::SharedVisit {
         place: Place {
@@ -1152,6 +1152,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             }
         }
     }
+    super::b1239_person::dress(name, &mut s);
     s
 }
 

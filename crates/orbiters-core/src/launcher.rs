@@ -202,6 +202,90 @@ pub struct Badge {
     pub picture: String,
 }
 
+/// Something of VRChat's inventory worn on a profile (batch 1239): a frame around the icon, a nameplate, an effect over the
+/// card. Each is a still picture and, for one that moves, an animated one, played after a short one that plays once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decoration {
+    /// The still picture; empty: it only moves (its first frame then stands for it).
+    pub still: String,
+    /// The one that moves, over and over; empty: it never does.
+    pub moving: String,
+    /// The one played once before it, and how long it lasts; empty: none.
+    pub intro: String,
+    pub intro_ms: u32,
+    /// A nameplate's colours, from its left to its right.
+    pub colours: Option<[[u8; 3]; 2]>,
+}
+
+/// What a person wears on their profile; what VRChat does not name, or of a kind not known here, stays `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worn {
+    pub icon_frame: Option<Decoration>,
+    pub nameplate: Option<Decoration>,
+    pub effect: Option<Decoration>,
+}
+
+/// A group on someone's profile, as VRChat shows it to the account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonGroup {
+    pub id: String,
+    pub name: String,
+    pub short_code: String,
+    pub discriminator: String,
+    pub icon: String,
+    pub banner: String,
+    pub members: Option<u32>,
+    /// `usr_…`; empty when VRChat did not say.
+    pub owner: String,
+    /// The one they represent (on their nameplate in the game).
+    pub represented: bool,
+    /// The account is in it too.
+    pub shared: bool,
+}
+
+impl PersonGroup {
+    /// Whether the account `me`, whose own group list this is of, may leave it: never one it owns, nor one whose owner is not known.
+    pub fn leavable(&self, me: &str) -> bool {
+        crate::vrchat_accounts::is_user_id(&self.owner) && self.owner != me
+    }
+}
+
+/// The groups of the profile open.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum PersonGroups {
+    /// Not asked (no VRChat session here, or not yet).
+    #[default]
+    Unread,
+    Reading,
+    /// Every one VRChat shows; none: they are in none, or keep them to themselves.
+    Shown(Vec<PersonGroup>),
+    /// VRChat did not give them: why, in the page's language.
+    Failed(String),
+}
+
+/// A group the account is leaving, and how far that is ([`Action::LeaveGroup`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leaving {
+    pub group: String,
+    pub step: LeaveStep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeaveStep {
+    /// Behind others (they go one at a time, at VRChat's pace).
+    Waiting,
+    Sending,
+    Left,
+    /// Still in it: why, in the page's language.
+    Refused(String),
+}
+
+impl LeaveStep {
+    pub fn under_way(&self) -> bool {
+        matches!(self, LeaveStep::Waiting | LeaveStep::Sending)
+    }
+}
+
 /// Everything the profile modal shows. Fields the source does not give stay empty / `None`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -225,6 +309,38 @@ pub struct Profile {
     pub mutual_groups: Option<u32>,
     /// The details are still being read; the page shows `friend` meanwhile.
     pub loading: bool,
+    /// They are not a friend of the account ([`Action::OpenPerson`]): where they are and their status are not theirs to see.
+    #[serde(default)]
+    pub stranger: bool,
+    /// What only the window shows, read once it is open ([`Action::ProfileMore`]).
+    #[serde(default)]
+    pub worn: Worn,
+    #[serde(default)]
+    pub groups: PersonGroups,
+}
+
+impl Profile {
+    /// A copy without the groups, of which there may be hundreds (a window makes one a frame).
+    pub fn without_groups(&self) -> Self {
+        Self {
+            friend: self.friend.clone(),
+            pronouns: self.pronouns.clone(),
+            bio: self.bio.clone(),
+            links: self.links.clone(),
+            languages: self.languages.clone(),
+            badges: self.badges.clone(),
+            adult: self.adult,
+            picture: self.picture.clone(),
+            date_joined: self.date_joined.clone(),
+            friends_since: self.friends_since,
+            mutual_friends: self.mutual_friends,
+            mutual_groups: self.mutual_groups,
+            loading: self.loading,
+            stranger: self.stranger,
+            worn: self.worn.clone(),
+            groups: PersonGroups::Unread,
+        }
+    }
 }
 
 /// A VRChat `group.announcement` notification (`NotificationV2` or v1 fallback).
@@ -521,6 +637,14 @@ pub enum Action {
     RepairEngine,
     /// Open the profile modal; the details arrive in [`LauncherState::profile`].
     OpenProfile { id: String },
+    /// The same for someone who is no friend of the account (met in an instance, a group's member), by the name they were
+    /// shown with.
+    OpenPerson { id: String, name: String },
+    /// The window of the profile open shows: read what only it shows, their groups and what they wear (batch 1239).
+    ProfileMore { id: String },
+    /// Leave `group` with the signed-in account (batch 1239): asked for one after the other, whatever closes meanwhile; how
+    /// each goes is in [`LauncherState::leaving`]. Never one the account owns: read again right before it is sent.
+    LeaveGroup { group: String },
     CloseProfile,
     /// Read everything again now (the pipeline keeps it live otherwise).
     Refresh,
@@ -578,6 +702,9 @@ pub struct LauncherState {
     pub group_announcements: Vec<GroupAnnouncement>,
     pub boop_emojis: Vec<BoopEmoji>,
     pub profile: Option<Profile>,
+    /// The groups the account is leaving, and those just left or refused, until its profile is opened again.
+    #[serde(default)]
+    pub leaving: Vec<Leaving>,
     pub game: Game,
     pub notice: Option<Notice>,
     /// Reading the friends for the first time.

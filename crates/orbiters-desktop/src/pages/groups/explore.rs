@@ -946,7 +946,7 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
 }
 
 /// Join's words: what VRChat allows the account in this group.
-fn join_words(found: Option<&Found>, joining: bool, mine: bool) -> (String, bool, &'static str) {
+pub(super) fn join_words(found: Option<&Found>, joining: bool, mine: bool) -> (String, bool, &'static str) {
     let w = |s: &str, on: bool, g: &'static str| (s.to_string(), on, g);
     if joining {
         return w(tr("Joining…"), false, icons::HOURGLASS_MEDIUM);

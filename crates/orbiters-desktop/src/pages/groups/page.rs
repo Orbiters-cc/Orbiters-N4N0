@@ -14,6 +14,7 @@ use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Catalo
 use orbiters_core::vrchat_api::GROUP_PAGE as PAGE;
 use orbiters_core::vrchat_api::GroupFailure;
 use orbiters_i18n::{mark, tr};
+use orbiters_ui::anim;
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{paint, popup, widgets};
@@ -231,6 +232,8 @@ pub(crate) struct Open {
     /// The role editor the write on its way came from.
     sent_editor: Option<u64>,
     pub picker: Option<Picker>,
+    /// The account is not in it: what it says of itself and Join, in the page's place.
+    pub visit: Option<super::visit::Visit>,
     /// The signed-in account's id: what the rules are asked for.
     pub me_id: String,
     /// The signed-in account's name (the "you" row).
@@ -268,6 +271,7 @@ impl Open {
             drafts_over: Vec::new(),
             sent_editor: None,
             picker: None,
+            visit: None,
             me_id: String::new(),
             me_name: String::new(),
             #[cfg(test)]
@@ -347,6 +351,14 @@ impl Open {
         super::retry_in(f, self.tries).map(|after| after - at.elapsed().as_secs_f64())
     }
 
+    /// An answer of the visitor's page: once the account is a member, the page itself is read.
+    pub(super) fn visited(&mut self, kind: &Kind, reply: &Reply) {
+        if self.visit.as_mut().is_some_and(|v| v.answer(&mut self.card, kind, reply)) {
+            self.visit = None;
+            (self.asked, self.failed, self.failed_at, self.tries) = (false, None, None, 0);
+        }
+    }
+
     /// Everything read again (after a check, or a refusal that says the page is out of date).
     pub fn reload(&mut self) {
         self.asked = false;
@@ -372,6 +384,10 @@ impl Open {
             (Kind::Open(id), Reply::Failed(f)) if id == self.id => {
                 self.failed = Some(f);
                 self.failed_at = Some(std::time::Instant::now());
+                // No member of it (it was left since, or listed as shared by mistake): what anyone may read of it.
+                if f == Failure::Api(GroupFailure::Forbidden) && !self.kept && self.card.permissions.is_empty() && !self.card.owner {
+                    self.visit = Some(Default::default());
+                }
                 // The account lost this group (its role, or the group itself): what was kept of it is not shown any more,
                 // its failure is (Astra 1214 SOC-05).
                 if self.kept && matches!(f, Failure::Api(GroupFailure::Forbidden | GroupFailure::NotFound)) {
@@ -735,7 +751,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
-        if !open.asked && !staged && !state.held {
+        if !open.asked && open.visit.is_none() && !staged && !state.held {
             open.asked = true;
             state.jobs.ask(&ctx, cx.ctl, &scope, Kind::Open(open.id.clone()), Request::Open { group: open.id.clone() });
         }
@@ -755,6 +771,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let ctx = ui.ctx().clone();
             super::uncertain_panel(ui, &ctx, cx.ctl, state, &group);
             let Some(open) = state.open.as_ref() else { return };
+            if open.visit.is_some() {
+                return super::visit::show(ui, cx, state, &scope);
+            }
             if open.page.is_none() {
                 match open.failed {
                     Some(f) => {
@@ -1071,8 +1090,15 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     if !code.is_empty() {
         sub.insert(0, code);
     }
-    sub.push(abilities_line(&card));
+    let visiting = state.open.as_ref().is_some_and(|o| o.visit.is_some());
+    if !visiting {
+        // (One the account runs says what it may do in it; one it is only in, that it is.)
+        sub.push(if card.permissions.is_empty() && !card.owner { tr("You're a member").to_string() } else { abilities_line(&card) });
+    }
     widgets::text_truncated(&p, pos2(tx, banner.bottom() + 48.0), Align2::LEFT_CENTER, &Txt::new(sub.join(" · "), 13.0).color(theme::fg_3()), text_w);
+    if visiting {
+        return;
+    }
     // The tabs are always there (reading is a member's); what each offers follows the rights.
     let options = [
         widgets::SegOption::new(Tab::Look, tr("Look")),
@@ -1104,7 +1130,7 @@ fn edit_button(ui: &mut Ui, label: &'static str, which: &'static str, at: Rect, 
 }
 
 /// A card of the page: its frame, a caption, then its rows.
-fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
     let (ground, rect) = card_words(ui, glyph, title, body);
     card_ground(ui, ground, rect);
     ui.allocate_exact_size(rect.size(), Sense::hover());
@@ -1400,13 +1426,24 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
         let whole = (m.complete() || mine) && m.roles_known && membership.is_some();
         let assignable = whole && may;
         withheld |= may && !whole;
+        // The row opens their window (what is in it, drawn after, is pressed first).
+        let named = orbiters_core::vrchat_accounts::is_user_id(&m.user_id);
+        let whole_row = ui.interact(rect, key.with("person"), if named { Sense::click() } else { Sense::hover() });
+        let over = anim::toggle(&ctx, key.with("person-hover"), named && (whole_row.hovered() || whole_row.has_focus()), anim::Spring::SNAPPY);
         let p = ui.painter().clone();
-        widgets::frame(&p, card, 14.0, theme::surface());
+        widgets::frame(&p, card, 14.0, theme::mix(theme::surface(), theme::fg(), 0.05 * over));
         let face = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 18.0), vec2(36.0, 36.0));
         let pic = state.picture(&ctx, cx.ctl, scope, &m.icon_url);
         let name = m.display_name.clone().unwrap_or_else(|| tr("Someone VRChat does not name").to_string());
         widgets::avatar(&p, face, pic.as_ref(), &name);
         let label = if mine { orbiters_i18n::tr!("{name} (you)", name = name) } else { name.clone() };
+        if named {
+            widgets::note_control(&ctx, &label, rect, true);
+            if widgets::activated(&whole_row) {
+                state.person = Some((m.user_id.clone(), name.clone(), rect));
+            }
+            whole_row.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
         widgets::text_truncated(&p, pos2(face.right() + 12.0, rect.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(&label, 14.5).weight(weight::MEDIUM), w * 0.5);
         // Their roles as chips (Everyone's left out: everyone has it).
         let mut x = face.right() + 12.0;

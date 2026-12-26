@@ -6,7 +6,7 @@
 use super::modal::{day_of, language_name, platform};
 use super::{cover_uv, presence_dot, rank_color, rank_name, status_name, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
-use orbiters_core::launcher::{Friend, Profile};
+use orbiters_core::launcher::{Decoration, Friend, Profile};
 use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
@@ -17,6 +17,8 @@ pub(super) const RADIUS: f32 = 18.0;
 /// The margin of what is under the picture.
 const PAD: f32 = 16.0;
 const ICON: f32 = 80.0;
+/// How far a frame goes beyond the icon on each side, of the icon's own side.
+const FRAME: f32 = 0.15;
 /// How far the icon goes down under the picture's edge.
 const ICON_DROP: f32 = 34.0;
 const MENU: f32 = 32.0;
@@ -33,8 +35,16 @@ pub(super) enum Who {
     /// The account's own.
     Own,
     Friend,
+    /// Someone who is no friend, by what VRChat says of them: where they are and their status are not the account's to see.
+    Known,
     /// Someone met in a room, only the name known.
     Met,
+}
+
+impl Who {
+    pub(super) fn stranger(self) -> bool {
+        matches!(self, Who::Known | Who::Met)
+    }
 }
 
 /// How much the card says, the most first.
@@ -118,7 +128,7 @@ fn relation(profile: &Profile, who: Who) -> String {
     let who = match who {
         Who::Own => tr("Your profile"),
         Who::Friend => tr("Friend"),
-        Who::Met => tr("Not in your friends list"),
+        Who::Known | Who::Met => tr("Not in your friends list"),
     };
     if profile.pronouns.trim().is_empty() { who.into() } else { format!("{who} · {}", profile.pronouns.trim()) }
 }
@@ -149,11 +159,11 @@ fn plan(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, level: L
     let friend = &profile.friend;
     let band = if picture > NO_PICTURE_H { (picture * level.picture).max(NO_PICTURE_H) } else { picture };
     let mut h = band + ICON_DROP + 10.0 + NAME_H;
-    let status = (who != Who::Met).then(|| {
-        let mut said = status_name(friend.status).to_string();
-        if !friend.status_text.trim().is_empty() {
-            said = format!("{said} · {}", friend.status_text.trim());
-        }
+    let mut said = if who.stranger() { String::new() } else { status_name(friend.status).to_string() };
+    if !friend.status_text.trim().is_empty() {
+        said = if said.is_empty() { friend.status_text.trim().to_string() } else { format!("{said} · {}", friend.status_text.trim()) };
+    }
+    let status = (!said.is_empty()).then(|| {
         lines(ui, &Txt::new(said, 13.0).color(theme::fg_2()).line_height(18.0), inner, level.status)
     });
     h += status.as_ref().map_or(0.0, |g| 8.0 + g.size().y) + 6.0 + 18.0;
@@ -173,7 +183,7 @@ fn plan(ui: &Ui, profile: &Profile, who: Who, width: f32, picture: f32, level: L
     if rows > 0 {
         h += 12.0 + badges_h;
     }
-    let note = (who == Who::Friend && !friend.note.trim().is_empty()).then(|| lines(ui, &Txt::new(friend.note.trim(), 12.5).color(theme::fg()).line_height(17.0), inner - 24.0, level.note));
+    let note = (matches!(who, Who::Friend | Who::Known) && !friend.note.trim().is_empty()).then(|| lines(ui, &Txt::new(friend.note.trim(), 12.5).color(theme::fg()).line_height(17.0), inner - 24.0, level.note));
     if let Some(g) = &note {
         h += 12.0 + 24.0 + g.size().y + 8.0;
     }
@@ -268,8 +278,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     p.circle_filled(icon.center(), ICON * 0.5 + 4.0, theme::surface_strong());
     let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
     widgets::avatar(&p, icon, face.as_ref(), &friend.name);
-    if let Some(frame) = state.picture(&friend.look.icon_frame) {
-        p.image(frame.id(), icon.expand(ICON * 0.16), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    // (What they wear is read whole only here; until then, the still pictures the lists have.)
+    let pixels = |points: Vec2| (points * ctx.pixels_per_point()).ceil();
+    let seen = ui.is_rect_visible(r);
+    let worn = |state: &mut State, of: &Option<Decoration>, points: Vec2| {
+        let px = pixels(points);
+        of.as_ref().filter(|_| seen).and_then(|d| super::decor::texture(&ctx, state, d, [px.x as u32, px.y as u32]))
+    };
+    let ring = icon.expand(ICON * FRAME);
+    if let Some(frame) = worn(state, &profile.worn.icon_frame, ring.size()).or_else(|| state.picture(&friend.look.icon_frame)) {
+        p.image(frame.id(), ring, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     }
 
     // The menu: everything there is to do with them.
@@ -286,12 +304,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
 
     // The name, on their nameplate.
     let plate = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(r.width() - 16.0, NAME_H));
-    if let Some(t) = state.picture(&friend.look.nameplate) {
+    if let Some(d) = &profile.worn.nameplate {
+        let art = worn(state, &profile.worn.nameplate, plate.size());
+        nameplate(&p, plate, d.colours, art.as_ref());
+    } else if let Some(t) = state.picture(&friend.look.nameplate) {
         widgets::frame(&p, plate, 12.0, theme::surface_strong());
         super::banner(&p, plate, 12.0, &t, theme::surface_strong(), 0.1, 1.0);
     }
     let mut name_x = x;
-    if who != Who::Met {
+    if !who.stranger() {
         p.circle_filled(pos2(x + 5.0, plate.center().y), 8.0, theme::alpha(theme::surface_strong(), 0.8));
         presence_dot(&p, pos2(x + 5.0, plate.center().y), 5.5, friend);
         name_x += 20.0;
@@ -369,6 +390,49 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         if plan.level.id && foot_row(ui, row(1), icons::TAG, &friend.id, true, icons::COPY) {
             crate::pages::copy_menu::copy(&ctx, &target, crate::pages::copy_menu::Copy::Id);
         }
+    }
+
+    // Their effect, over the whole card and in nobody's way.
+    if let Some(t) = worn(state, &profile.worn.effect, r.size()) {
+        paint::squircle_texture(&p, r, [theme::squircle(RADIUS); 4], t.id(), effect_uv(t.size_vec2(), r.size()), Color32::WHITE);
+    }
+}
+
+/// Their nameplate as VRChat draws it: its colours from the left to the right, its picture whole at the right. The name's end
+/// of it stays dark enough to read the name on.
+fn nameplate(p: &egui::Painter, plate: Rect, colours: Option<[[u8; 3]; 2]>, art: Option<&egui::TextureHandle>) {
+    const R: f32 = 12.0;
+    widgets::frame(p, plate, R, theme::surface_strong());
+    let points = paint::squircle_points(plate, theme::squircle(R));
+    let along = |at: Pos2| ((at.x - plate.left()) / plate.width().max(1.0)).clamp(0.0, 1.0);
+    if let Some([a, b]) = colours.map(|c| c.map(|[r, g, b]| Color32::from_rgb(r, g, b))) {
+        paint::fill_convex(p, &points, |at| theme::mix(a, b, along(at)));
+    }
+    if let Some(t) = art {
+        let size = t.size_vec2();
+        let w = (plate.height() * size.x / size.y.max(1.0)).min(plate.width());
+        // (One wider than the plate shows its right end.)
+        let part = (w * size.y / (plate.height() * size.x).max(1.0)).clamp(0.0, 1.0);
+        let r = Rect::from_min_max(pos2(plate.right() - w, plate.top()), plate.max);
+        let left = if w + R >= plate.width() { theme::squircle(R) } else { 0.0 };
+        paint::squircle_texture(p, r, [left, theme::squircle(R), theme::squircle(R), left], t.id(), Rect::from_min_max(pos2(1.0 - part, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    paint::fill_convex(p, &points, |at| theme::black(0.62 * (1.0 - along(at) / 0.85).clamp(0.0, 1.0)));
+}
+
+/// The part of an effect's picture that is laid over a card of `card`: all of it from the top, stretched as VRChat does, but
+/// not out of shape: beyond a third, what is too much is cut off its bottom or, evenly, its sides.
+fn effect_uv(picture: Vec2, card: Vec2) -> Rect {
+    const STRETCH: f32 = 1.33;
+    if picture.x <= 0.0 || picture.y <= 0.0 || card.x <= 0.0 || card.y <= 0.0 {
+        return Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    }
+    let k = (card.y / card.x) / (picture.y / picture.x);
+    if k > STRETCH {
+        let w = STRETCH / k;
+        Rect::from_min_max(pos2(0.5 - w * 0.5, 0.0), pos2(0.5 + w * 0.5, 1.0))
+    } else {
+        Rect::from_min_max(Pos2::ZERO, pos2(1.0, (k * STRETCH).min(1.0)))
     }
 }
 
@@ -450,6 +514,18 @@ mod tests {
         assert_eq!(picture_height(vec2(300.0, 900.0), 300.0), 300.0);
         assert_eq!(picture_height(vec2(4000.0, 100.0), 300.0), NO_PICTURE_H);
         assert_eq!(picture_height(Vec2::ZERO, 300.0), 225.0);
+    }
+
+    /// An effect is stretched over the card, a third at most; what would be more is cut off its bottom, or its sides evenly.
+    #[test]
+    fn an_effect_covers_the_card_and_keeps_its_shape() {
+        let uv = |w: f32, h: f32| effect_uv(vec2(w, h), vec2(300.0, 600.0));
+        assert_eq!(uv(300.0, 600.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+        assert_eq!(uv(300.0, 700.0).max, pos2(1.0, 1.0), "a little too tall: whole");
+        let tall = uv(300.0, 1200.0);
+        assert!((tall.max.y - 0.665).abs() < 0.001 && tall.min == Pos2::ZERO && tall.max.x == 1.0, "{tall:?}");
+        let wide = uv(600.0, 600.0);
+        assert!((wide.width() - 0.665).abs() < 0.001 && (wide.center().x - 0.5).abs() < 0.001 && wide.height() == 1.0, "{wide:?}");
     }
 
     /// In a low window the card says less and still fits; with room it says everything.

@@ -155,17 +155,18 @@ pub fn whereabouts(location: &str) -> Whereabouts {
     }
 }
 
-/// The decorations a user wears, as VRChat's inventory template ids (`iconFrame`, `nameplateEffect`): the controller
-/// resolves them to pictures (`/inventory/template/{id}`, cached).
+/// The decorations a user wears, as VRChat's inventory template ids (`iconFrame`, `nameplateEffect`, `profileEffect`): the
+/// controller resolves them to pictures (`/inventory/template/{id}`, cached). A list draws the first two only.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decorations {
     pub icon_frame: Option<String>,
     pub nameplate: Option<String>,
+    pub effect: Option<String>,
 }
 
 pub fn decorations(v: &Value) -> Decorations {
     let id = |k: &str| Some(text(v, k)).filter(|s| !s.is_empty() && s.len() <= 128);
-    Decorations { icon_frame: id("iconFrame"), nameplate: id("nameplateEffect") }
+    Decorations { icon_frame: id("iconFrame"), nameplate: id("nameplateEffect"), effect: id("profileEffect") }
 }
 
 /// Where a person's small picture is read, first found first, as VRChat's client and VRCX (`userImage`) take it
@@ -655,6 +656,7 @@ pub fn profile(base: Friend, profile: &Value, user: &Value, mutuals: Option<(u32
         mutual_groups: mutuals.map(|m| m.1),
         loading: false,
         friend,
+        ..Default::default()
     }
 }
 

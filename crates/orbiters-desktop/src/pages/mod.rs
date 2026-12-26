@@ -183,6 +183,8 @@ pub enum Go {
     /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
     /// its title, `picture` the world's.
     Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
+    /// Home, with this group's page open (someone's profile, batch 1239), and whether the account is in it.
+    Group { card: Box<orbiters_core::groups::GroupCard>, member: bool },
     /// The Social page, on the conversation with this friend (their profile's Message).
     Conversation(String),
     /// Open one particular stay in History from a person's profile.
@@ -199,7 +201,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } | Go::Conversation(_) => None,
+            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Automation | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } | Go::Conversation(_) | Go::Group { .. } => None,
         }
     }
 }

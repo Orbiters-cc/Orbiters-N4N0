@@ -1112,6 +1112,11 @@ impl Pictures {
         }
     }
 
+    /// The service it reads through.
+    pub(crate) fn backend(&self) -> Option<&crate::backend::Ctl> {
+        self.backend.as_ref()
+    }
+
     /// The same within `bytes` of textures ([`KEEP_BYTES`] otherwise).
     pub(crate) fn within(mut self, bytes: usize) -> Self {
         self.keep = bytes;
@@ -1403,6 +1408,22 @@ fn read_one(picture: &Picture, asker: &pool::Asker) {
         DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     pool.deliver(picture, image, false);
+}
+
+/// An animated picture of VRChat's shop at `url`, whole (the same for whoever wears it): kept on this computer, at most
+/// `files` and `bytes` of them, or read once by `fetch`, which gives only what can be shown.
+pub(crate) fn worn_file(url: &str, files: usize, bytes: u64, fetch: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let dir = cache_dir().join("worn");
+    let file = dir.join(remote_file_name("worn", url, false));
+    if let Some(kept) = std::fs::read(&file).ok().filter(|b| !b.is_empty()) {
+        return Some(kept);
+    }
+    let read = fetch(url)?;
+    if std::fs::create_dir_all(&dir).is_ok() {
+        orbiters_core::write_atomic(&file, &read).or_log("a file could not be written");
+        trim_folder(&dir, files, bytes);
+    }
+    Some(read)
 }
 
 /// How a person's picture is asked of VRChat: through the service, with the session of `scope`.

@@ -29,7 +29,7 @@ fn a_friend_in_a_world_reads_whole() {
     assert_eq!(f.look.icon, "https://api.vrchat.cloud/api/1/file/file_icon/1");
     assert_eq!(f.look.banner_colour, Some([0x20, 0x40, 0xA0]));
     assert_eq!(f.last_seen, seconds("2026-11-18T08:00:00Z"));
-    assert_eq!(decorations(&online_friend()), Decorations { icon_frame: Some("invt_frame".into()), nameplate: Some("invt_plate".into()) });
+    assert_eq!(decorations(&online_friend()), Decorations { icon_frame: Some("invt_frame".into()), nameplate: Some("invt_plate".into()), effect: None });
 }
 
 #[test]

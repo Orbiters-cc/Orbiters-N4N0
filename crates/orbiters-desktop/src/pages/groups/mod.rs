@@ -19,6 +19,7 @@ mod events;
 mod explore;
 mod page;
 mod studio;
+mod visit;
 pub(crate) use page::{Composer, Picker, RoleEditor, Tab};
 
 use super::Cx;
@@ -379,6 +380,8 @@ pub struct State {
     /// The banner studio, over the page or straight from a card.
     pub(crate) studio: Option<studio::Studio>,
     pub(crate) flow: Option<Flow>,
+    /// A member pressed (their id, name and row): Home opens their window over the page.
+    pub(in crate::pages) person: Option<(String, String, Rect)>,
     /// The last write asked to be sealed.
     token: u64,
     serial: u64,
@@ -418,6 +421,8 @@ pub struct State {
     pub(crate) stage_create: bool,
     /// Explore groups, open in Home's place (b1215).
     pub(crate) explore: Option<explore::Explore>,
+    /// A group to open at the next frame ([`State::open_group`]), and whether the account is in it.
+    wanted: Option<(GroupCard, bool)>,
 }
 
 impl Default for State {
@@ -456,6 +461,8 @@ impl Default for State {
             said: None,
             reveal: false,
             explore: None,
+            wanted: None,
+            person: None,
         }
     }
 }
@@ -509,7 +516,24 @@ impl State {
     }
     /// A group's page or the studio is open in Home's place.
     pub fn page_open(&self) -> bool {
-        self.open.is_some() || self.studio.is_some() || self.explore.is_some()
+        self.open.is_some() || self.studio.is_some() || self.explore.is_some() || self.wanted.is_some()
+    }
+    /// The page of `card` in Home's place, whoever's group it is (batch 1239, from someone's profile): with the account in it
+    /// its page, else what it says of itself and how one joins it. Opened at the next frame, once the account is known.
+    pub fn open_group(&mut self, card: GroupCard, member: bool) {
+        self.close();
+        self.wanted = Some((card, member));
+    }
+    fn open_wanted(&mut self) {
+        let (Some((card, member)), Some(scope)) = (self.wanted.take(), self.scope.clone()) else { return };
+        let mut open = page::Open::new(card, &self.drafts);
+        if member {
+            open.as_kept(&scope);
+        } else {
+            open.visit = Some(Default::default());
+        }
+        self.open = Some(open);
+        self.ledger_due = true;
     }
     /// A confirmation, the studio, or an editor of a page owns the keyboard: the chat stands aside (J5).
     pub fn holds(&self) -> bool {
@@ -548,6 +572,7 @@ impl State {
         self.open = None;
         self.studio = None;
         self.explore = None;
+        self.wanted = None;
         // Home's own reads (its list, its cards' names) are Home's, which stays: they go on (Astra 1214 SOC-02).
         self.jobs.reset_keeping(|k| matches!(k, Kind::Discover | Kind::Hydrate));
         self.pictures.forget_unread();
@@ -767,6 +792,8 @@ impl State {
                 (kind @ (Kind::Explore | Kind::ExploreGroup(_) | Kind::Join(_)), reply) => {
                     if let Some(e) = self.explore.as_mut() {
                         e.answer(ctx, kind, reply);
+                    } else if let Some(open) = self.open.as_mut() {
+                        open.visited(&kind, &reply);
                     }
                 }
                 (kind, reply) => {
@@ -1818,6 +1845,7 @@ pub fn show_page(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         state.close();
         return;
     }
+    state.open_wanted();
     // What is in front of the page says so, for what stands aside under it (the confirmation says it as a dialog).
     if state.holds() {
         orbiters_ui::front::hold(&ctx, Id::unique("groups-sheet"));
@@ -1832,7 +1860,8 @@ pub fn show_page(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     confirmation(ui, cx, state);
     state.keep_drafts();
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(state.flow, Some(Flow::Confirming { .. })) {
+    // (Escape is a member's window's first, when one is over the page.)
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(state.flow, Some(Flow::Confirming { .. })) && !super::launcher::window_up(ui.ctx()) {
         if state.studio.is_some() {
             state.close_studio();
         } else {
@@ -1942,6 +1971,14 @@ pub mod stage {
         open.answer(Kind::Open(open.id.clone()), Reply::Opened(Box::new(page)));
         state.open = Some(open);
         state.open.as_mut().unwrap()
+    }
+    /// The page of a group the account is not in, as `found` says it is (batch 1239).
+    pub fn visitor(state: &mut State, found: orbiters_core::group_explore::Found) {
+        state.staged = true;
+        let card = GroupCard { id: found.id.clone(), name: found.name.clone(), short_code: found.short_code.clone(), discriminator: found.discriminator.clone(), icon_url: found.icon_url.clone(), banner_url: found.banner_url.clone(), member_count: found.member_count, online_count: found.online_count, named: true, ..Default::default() };
+        let mut open = page::Open::new(card, &Drafts::default());
+        open.visit = Some(visit::Visit::staged(found));
+        state.open = Some(open);
     }
     pub fn studio<'a>(state: &'a mut State, card: GroupCard, source: image::RgbaImage) -> &'a mut studio::Studio {
         state.staged = true;

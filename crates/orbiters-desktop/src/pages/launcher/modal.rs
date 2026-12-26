@@ -40,12 +40,13 @@ pub(super) fn covers(ctx: &egui::Context) -> bool {
 
 /// The profile shown: the contract's, once it is this person's; their row's meanwhile.
 fn profile(state: &State, id: &str) -> Option<Profile> {
+    let read = state.data.profile.as_ref().filter(|p| p.friend.id == id);
     if let Some(name) = state.modal.as_ref().filter(|m| m.id == id).and_then(|m| m.met_name.as_ref()) {
-        return Some(Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, ..Default::default() });
+        return Some(read.map(Profile::without_groups).unwrap_or_else(|| Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, stranger: true, ..Default::default() }));
     }
-    match &state.data.profile {
-        Some(p) if p.friend.id == id => {
-            let mut p = p.clone();
+    match read {
+        Some(p) => {
+            let mut p = p.without_groups();
             // Where they are as the list says it now: the profile was read when the window opened, and Join and Select
             // must not name an instance they have left since (REQUEST23).
             if let Some(now) = state.data.friend(id) {
@@ -77,6 +78,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         return;
     };
     let (id, from, opened, closing) = (modal.id.clone(), modal.from, modal.opened, modal.closing);
+    super::person_groups::ask_more(cx, state, &id, clock);
+    // (Enter and Escape of the question about a group are its own.)
+    let asking = closing.is_none() && super::person_groups::keys(&ctx, cx, state, clock);
+    let Some(modal) = state.modal.as_ref() else { return };
     let Some(profile) = profile(state, &id) else {
         state.modal = None;
         return;
@@ -92,7 +97,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     // Over the whole window, its sides too, under the title bar.
     let screen = ctx.content_rect();
     let area = Rect::from_min_max(pos2(screen.left(), page.top() + cx.top), screen.max);
-    let most = if modal.met_name.is_some() { MET_SIZE } else { SIZE };
+    let met = modal.met_name.is_some();
+    let most = if met && !reads_people(state) { MET_SIZE } else { SIZE };
     let target = Rect::from_center_size(area.center(), most.min(area.size() - vec2(40.0, 32.0)));
     // From the row to the middle: the rect follows the spring, the content comes once it has room.
     let k = t.clamp(0.0, 1.2);
@@ -117,7 +123,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
             close = true;
         }
         // (Escape is first of what was opened from it: a menu, the boop emojis, an alert, an automatic answer.)
-        let above = orbiters_ui::popup::any_open(&ctx) || crate::pages::boop_picker::is_open(&ctx) || crate::pages::friend_alerts::is_open(&ctx) || crate::pages::auto_accept::is_open(&ctx);
+        let above = asking || orbiters_ui::popup::any_open(&ctx) || crate::pages::boop_picker::is_open(&ctx) || crate::pages::friend_alerts::is_open(&ctx) || crate::pages::auto_accept::is_open(&ctx);
         if !state.mine.writing_bio() && !above && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             close = true;
         }
@@ -135,22 +141,31 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         }
         paint::stroke_squircle(over.painter(), rect, theme::squircle(RADIUS), theme::hairline());
     }
+    super::person_groups::dialogs(&ctx, cx, state, clock);
     // (Closed already by what was pressed in it: Message, Select, a world's page.)
     if close && state.modal.as_ref().is_some_and(|m| m.closing.is_none()) {
         if let Some(m) = state.modal.as_mut() {
             m.closing = Some(clock);
         }
-        if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
+        if met && !reads_people(state) {
             return;
         }
         state.act(cx, clock, Action::CloseProfile);
+        if met {
+            return;
+        }
         cx.ctl.social(crate::controller::social::Command::ClosePresence {
             surface: crate::ipc::PresenceSurface::Desktop,
         });
     }
 }
 
-/// Closes the window for another page (their conversation, their world's, Home).
+/// Whether the list on show is a VRChat session's, which reads what VRChat says of anyone ([`Action::OpenPerson`]).
+pub(super) fn reads_people(state: &State) -> bool {
+    matches!(&state.data.source, orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty())
+}
+
+/// Closes the window for another page (their conversation, their world's, Home, a group's).
 fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
     if let Some(m) = state.modal.as_mut() {
         m.closing = Some(clock);
@@ -159,7 +174,7 @@ fn leave(cx: &mut Cx, state: &mut State, clock: f64) {
 }
 
 /// The sections come in one after the other, rising a little.
-struct Entrance {
+pub(super) struct Entrance {
     opened: f64,
     since: f32,
     n: usize,
@@ -182,7 +197,7 @@ impl Entrance {
     }
 
     /// The same, `height` high, under what is there already.
-    fn section(&mut self, ui: &mut Ui, height: f32, f: &mut dyn FnMut(&mut Ui, Rect)) {
+    pub(super) fn section(&mut self, ui: &mut Ui, height: f32, f: &mut dyn FnMut(&mut Ui, Rect)) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         self.at(ui, rect, f);
     }
@@ -192,10 +207,10 @@ impl Entrance {
 #[allow(clippy::too_many_arguments)]
 fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile, opened: f64, clock: f64) -> bool {
     let friend = &profile.friend;
-    let who = if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
-        Who::Met
-    } else if own(state, friend) {
+    let who = if own(state, friend) {
         Who::Own
+    } else if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
+        if reads_people(state) { Who::Known } else { Who::Met }
     } else {
         Who::Friend
     };
@@ -226,11 +241,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             boop_row(ui, cx, state, Rect::from_min_max(pos2(r.left() + w + 14.0, r.top()), r.max), friend, clock);
         }),
         // Little is known of them: what there is starts beside the ×.
-        Who::Met => entrance.at(ui, doing, &mut |ui, r| {
+        Who::Met | Who::Known => entrance.at(ui, doing, &mut |ui, r| {
             widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 15.0).weight(weight::SEMIBOLD), r.width());
         }),
     }
-    let mut top = head.bottom() + if who == Who::Met { 0.0 } else { 10.0 };
+    let mut top = head.bottom() + if who.stranger() { 0.0 } else { 10.0 };
     if two && who == Who::Friend {
         let place = Rect::from_min_size(pos2(head.left(), top), vec2(head.width(), PLACE_H));
         entrance.at(ui, place, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
@@ -278,11 +293,13 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
 /// What there is to read about them, in the one part that scrolls.
 #[allow(clippy::too_many_arguments)]
 fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who: Who, entrance: &mut Entrance, clock: f64) {
-    let ctx = ui.ctx().clone();
     let friend = &profile.friend;
-    let opened = entrance.opened;
     if who == Who::Friend && cx.snap.social.play_intents.is_eligible(&friend.id) {
         entrance.section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+    }
+    // (Of someone who is no friend, the instances shared come first, under the head's words: they are on this computer.)
+    if who.stranger() {
+        together(ui, cx, state, friend, who, entrance);
     }
     if profile.loading {
         entrance.section(ui, 58.0, &mut shimmer);
@@ -307,18 +324,26 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
         let rows = facts.len().div_ceil(fact_columns(ui.available_width(), facts.len()));
         entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, r, &facts));
     }
-    if who == Who::Own {
-        return;
+    if who == Who::Friend {
+        together(ui, cx, state, friend, who, entrance);
     }
-    // The instances shared with them (b1217 [D1]), friend or not.
-    let shown = state.shared_visits(&ctx);
-    let titled = who != Who::Met;
-    let together_h = super::together::height(&ctx, &shown, &friend.id, opened, titled);
-    entrance.section(ui, together_h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened, titled));
     // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
     if shows_heatmap(state, friend) {
         heatmap(ui, cx, state, friend, entrance);
     }
+    super::person_groups::section(ui, cx, state, &friend.id, who, entrance, clock);
+    if matches!(cx.go, Some(super::super::Go::Group { .. })) {
+        leave(cx, state, clock);
+    }
+}
+
+/// The instances shared with them (b1217 [D1]), friend or not.
+fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, who: Who, entrance: &mut Entrance) {
+    let (ctx, opened) = (ui.ctx().clone(), entrance.opened);
+    let shown = state.shared_visits(&ctx);
+    let titled = !who.stranger();
+    let h = super::together::height(&ctx, &shown, &friend.id, opened, titled);
+    entrance.section(ui, h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened, titled));
 }
 
 fn heatmap(ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, entrance: &mut Entrance) {

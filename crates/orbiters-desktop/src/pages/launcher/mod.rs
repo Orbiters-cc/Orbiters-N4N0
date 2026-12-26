@@ -8,6 +8,7 @@
 //! ([`State::wanted_pictures`]).
 
 mod behind;
+pub(crate) mod decor;
 pub mod destinations;
 pub(crate) mod hero;
 pub mod list;
@@ -15,6 +16,7 @@ pub mod mine;
 mod modal;
 pub(crate) mod options;
 mod person_card;
+mod person_groups;
 pub mod points;
 pub mod previous;
 mod row;
@@ -92,8 +94,13 @@ fn profile_account(data: &LauncherState) -> Option<&str> {
 
 /// The profile shown in the modal, the row it opened from, and since when (its opening and closing move).
 struct Modal {
-    /// A person selected from the room who is not on the friend list. No friend action or lookup.
+    /// A person who is not on the friend list (met in a room): the name they were shown with. No friend action; what VRChat
+    /// says of them, once read ([`Action::OpenPerson`]).
     met_name: Option<String>,
+    /// Their groups (batch 1239).
+    groups: person_groups::Section,
+    /// What moves of what they wear.
+    worn: decor::Players,
     account: Option<String>,
     shared: Option<super::Job<Result<Arc<Vec<SharedVisit>>, ()>>>,
     sample_shared: Option<together::Shown>,
@@ -192,6 +199,8 @@ pub struct State {
     pub(in crate::pages) selected: Option<String>,
     /// Stand-in presence heatmap for screenshots of the profile modal.
     stand_in_heatmap: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    /// Animated pictures for the screenshots, by their address.
+    stand_in_worn: Option<Arc<HashMap<String, Vec<u8>>>>,
     /// Screenshots: friend id forced into hover state in the "Want to play with you" grid so the top-right `×` & tooltip show.
     pub(in crate::pages) play_hover: Option<String>,
 }
@@ -245,6 +254,7 @@ impl Default for State {
             picked: None,
             selected: None,
             stand_in_heatmap: None,
+            stand_in_worn: None,
             play_hover: None,
         }
     }
@@ -518,6 +528,8 @@ impl State {
     pub fn open_profile(&mut self, ctx: &egui::Context, id: &str, from: Rect) {
         self.modal = Some(Modal {
             met_name: None,
+            groups: Default::default(),
+            worn: Default::default(),
             account: profile_account(&self.data).map(str::to_owned),
             id: id.to_string(),
             from,
@@ -529,6 +541,21 @@ impl State {
             shared: None,
             sample_shared: None,
         });
+    }
+
+    /// Someone's window, from anywhere they are shown by their id and `name`: a friend's or the account's own whole, anyone
+    /// else's by what VRChat says of them (with a session to ask it; a copy's says what this computer knows).
+    pub(in crate::pages) fn open_person(&mut self, ctx: &egui::Context, cx: &mut Cx, id: &str, name: &str, from: Rect) {
+        let clock = anim::time(ctx);
+        if self.data.me.iter().chain(&self.data.friends).any(|f| f.id == id) {
+            self.open_profile(ctx, id, from);
+            self.act(cx, clock, Action::OpenProfile { id: id.into() });
+        } else {
+            self.open_met_profile(ctx, id, name, from);
+            if modal::reads_people(self) {
+                self.act(cx, clock, Action::OpenPerson { id: id.into(), name: name.into() });
+            }
+        }
     }
 
     pub(crate) fn open_met_profile(&mut self, ctx: &egui::Context, id: &str, name: &str, from: Rect) {
@@ -1231,6 +1258,11 @@ pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side:
         Side::Column(_) => column(ui, cx, state, rect, false),
         Side::Rail => row::rail(ui, cx, state, rect),
     }
+}
+
+/// Whether someone's window is up (Escape is its own).
+pub(in crate::pages) fn window_up(ctx: &egui::Context) -> bool {
+    modal::covers(ctx)
 }
 
 /// What floats over the page: the drawer of a narrow window, then the profile modal. Call after everything else.

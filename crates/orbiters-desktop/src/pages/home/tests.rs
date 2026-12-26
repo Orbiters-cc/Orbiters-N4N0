@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod person;
+
 #[test]
 fn only_mac_waits_for_all_tools_to_watch_music_on_home() {
     assert_eq!(watch_music(Page::Home, false), !cfg!(target_os = "macos"));

@@ -22,6 +22,9 @@ pub struct Scope {
     allowed: bool,
     user: Option<String>,
     revision: u64,
+    /// Signed in on another of the member's computers, VRChat used through it.
+    #[serde(default)]
+    through: bool,
 }
 impl Scope {
     pub fn of(s: &Snapshot) -> Self {
@@ -32,7 +35,13 @@ impl Scope {
             allowed: s.vrchat_login.allowed,
             user: s.vrchat_login.user.as_ref().map(|u| u.id.clone()),
             revision: s.vrchat_login.revision,
+            through: s.vrchat_login.through.is_some(),
         }
+    }
+    /// Whether what is read under it may be written to this computer's disk: not what came through another of the member's
+    /// computers, which would stay here once the two are no longer linked.
+    pub fn keeps(&self) -> bool {
+        !self.through
     }
     /// Who it is for good (the environment, the Orbiters account, the VRChat account): not the sign-in's revision, which
     /// changes while the account does not.
@@ -545,7 +554,7 @@ impl Controller {
                                 .join("avatar-thumbnails/direct")
                                 .join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
                             let mut fetched_author = None;
-                            let result = cached_avatar_picture(&file, || {
+                            let result = cached_avatar_picture(&file, scope.keeps(), || {
                                 let Some(a) = source.avatar(&id)? else { return Ok(None) };
                                 if !a.author_id.is_empty() {
                                     fetched_author = Some(a.author_id.clone());
@@ -602,7 +611,7 @@ impl Controller {
                     let mut authors = std::collections::HashMap::new();
                     for id in ids {
                         let file = cache.join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
-                        let result = cached_avatar_picture(&file, || {
+                        let result = cached_avatar_picture(&file, scope.keeps(), || {
                             let Some(url) = source.world_thumbnail(&id)? else { return Ok(None) };
                             if url.is_empty() {
                                 return Ok(None);
@@ -1121,8 +1130,8 @@ fn keep_picture(data: &Path, id: &str, png: &[u8]) {
 
 /// Share avatar and world fetches across callers, windows and sessions. Serialize one picture's check/fetch/write so that
 /// concurrent IPC requests cannot both miss the same cache entry; a kept one is read without waiting. A failed refresh retains
-/// the old picture.
-fn cached_avatar_picture(file: &Path, fetch: impl FnOnce() -> anyhow::Result<Option<Vec<u8>>>) -> anyhow::Result<Option<super::vrchat_login::Picture>> {
+/// the old picture. Without `keep` ([`Scope::keeps`]) nothing is written: what is there is only read.
+fn cached_avatar_picture(file: &Path, keep: bool, fetch: impl FnOnce() -> anyhow::Result<Option<Vec<u8>>>) -> anyhow::Result<Option<super::vrchat_login::Picture>> {
     let read = || std::fs::read(file).ok().and_then(|b| avatar_picture(&b));
     let fresh = || std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 86400);
     if fresh() {
@@ -1143,14 +1152,14 @@ fn cached_avatar_picture(file: &Path, fetch: impl FnOnce() -> anyhow::Result<Opt
         return Ok(None);
     }
     let miss = || {
-        if let Some(parent) = missing.parent() {
+        if let Some(parent) = missing.parent().filter(|_| keep) {
             std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&missing, b"")).or_log("a file could not be written");
         }
     };
     match fetch() {
         Ok(Some(bytes)) => {
             if let Some(picture) = avatar_picture(&bytes) {
-                if let Some(parent) = file.parent() {
+                if let Some(parent) = file.parent().filter(|_| keep) {
                     let tmp = file.with_extension("tmp");
                     std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&tmp, &bytes)).and_then(|()| std::fs::rename(tmp, file)).or_log("a file could not be written");
                 }
@@ -1191,9 +1200,9 @@ mod tests {
         let input = image::RgbImage::from_pixel(4, 2, image::Rgb([200, 80, 40]));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(input).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        let error = cached_avatar_picture(&file, || Ok(Some(vec![1, 2, 3]))).unwrap_err();
+        let error = cached_avatar_picture(&file, true, || Ok(Some(vec![1, 2, 3]))).unwrap_err();
         assert_eq!(PictureFailure::from_error(&error), PictureFailure::Decode);
-        let error = cached_avatar_picture(&file, || Err(ureq::Error::StatusCode(503).into())).unwrap_err();
+        let error = cached_avatar_picture(&file, true, || Err(ureq::Error::StatusCode(503).into())).unwrap_err();
         assert_eq!(PictureFailure::from_error(&error), PictureFailure::Http(503));
         // N25: ApiError, context-wrapped ureq errors, and VRChat NotFound/UnsafeUrl/InvalidResponse must never drop to ("fetch", 0).
         let api_503 = anyhow::Error::new(orbiters_core::account::ApiError { status: 503, message: "busy".into(), code: None }).context("thumbnail lookup");
@@ -1216,11 +1225,11 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok(Some(bytes.get_ref().clone()))
         };
-        assert!(cached_avatar_picture(&file, fetch).unwrap().is_some());
-        assert!(cached_avatar_picture(&file, fetch).unwrap().is_some());
+        assert!(cached_avatar_picture(&file, true, fetch).unwrap().is_some());
+        assert!(cached_avatar_picture(&file, true, fetch).unwrap().is_some());
         assert_eq!(calls.get(), 1);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172800)).unwrap();
-        assert!(cached_avatar_picture(&file, fetch).unwrap().is_some());
+        assert!(cached_avatar_picture(&file, true, fetch).unwrap().is_some());
         assert_eq!(calls.get(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1233,13 +1242,13 @@ mod tests {
         let file = |id: &str| data.join("world-thumbnails").join(format!("{}.image", orbiters_projects::avatars::filename(id)));
         let id = |n: u32| format!("wrld_00000000-0000-4000-8000-{n:012}");
         let png = |colour: u8| encoded(image::RgbaImage::from_pixel(4, 3, image::Rgba([colour, colour, colour, 255])));
-        assert!(cached_avatar_picture(&file(&id(1)), || Ok(Some(png(1)))).unwrap().is_some());
+        assert!(cached_avatar_picture(&file(&id(1)), true, || Ok(Some(png(1)))).unwrap().is_some());
         let (begun, slow) = mpsc::channel();
         let (go, wait) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
             let (file, id, png) = (&file, &id, &png);
             scope.spawn(move || {
-                cached_avatar_picture(&file(&id(2)), || {
+                cached_avatar_picture(&file(&id(2)), true, || {
                     begun.send(()).unwrap();
                     let _ = wait.recv_timeout(std::time::Duration::from_secs(20));
                     Ok(Some(png(2)))
@@ -1249,15 +1258,15 @@ mod tests {
             let (done, others) = mpsc::channel();
             let data = &data;
             scope.spawn(move || {
-                let kept = cached_avatar_picture(&file(&id(1)), || panic!("kept")).unwrap().is_some();
-                let other = cached_avatar_picture(&file(&id(3)), || Ok(Some(png(3)))).unwrap().is_some();
+                let kept = cached_avatar_picture(&file(&id(1)), true, || panic!("kept")).unwrap().is_some();
+                let other = cached_avatar_picture(&file(&id(3)), true, || Ok(Some(png(3)))).unwrap().is_some();
                 keep_picture(data, &id(4), &png(4));
                 done.send(kept && other && file(&id(4)).is_file()).unwrap();
             });
             let others = others.recv_timeout(std::time::Duration::from_secs(5));
             // Put on VRChat while its old one is still being fetched; and asked for once more.
             let replaced = scope.spawn(move || keep_picture(data, &id(2), &png(200)));
-            let again = scope.spawn(move || cached_avatar_picture(&file(&id(2)), || panic!("fetched twice")));
+            let again = scope.spawn(move || cached_avatar_picture(&file(&id(2)), true, || panic!("fetched twice")));
             std::thread::sleep(std::time::Duration::from_millis(100));
             go.send(()).unwrap();
             replaced.join().unwrap();
@@ -1271,23 +1280,23 @@ mod tests {
     fn projects_missing_picture_expires_and_errors_are_not_cached() {
         let dir = std::env::temp_dir().join(format!("orbiters-missing-{}", uuid::Uuid::new_v4()));
         let file = dir.join("avtr_a.image");
-        assert!(cached_avatar_picture(&file, || Ok(None)).unwrap().is_none());
+        assert!(cached_avatar_picture(&file, true, || Ok(None)).unwrap().is_none());
         assert!(file.with_extension("missing").is_file());
         assert!(!file.exists());
         assert!(!file.with_extension("tmp").exists());
-        assert!(cached_avatar_picture(&file, || panic!("negative cache missed")).unwrap().is_none());
+        assert!(cached_avatar_picture(&file, true, || panic!("negative cache missed")).unwrap().is_none());
         std::fs::File::options()
             .write(true)
             .open(file.with_extension("missing"))
             .unwrap()
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172800))
             .unwrap();
-        assert!(cached_avatar_picture(&file, || anyhow::bail!("offline")).is_err());
+        assert!(cached_avatar_picture(&file, true, || anyhow::bail!("offline")).is_err());
         let png = encoded(image::RgbaImage::from_pixel(4, 3, image::Rgba([1, 2, 3, 255])));
-        assert!(cached_avatar_picture(&file, || Ok(Some(png))).unwrap().is_some());
+        assert!(cached_avatar_picture(&file, true, || Ok(Some(png))).unwrap().is_some());
         assert!(!file.with_extension("missing").exists());
         let other = dir.join("avtr_b.image");
-        assert!(cached_avatar_picture(&other, || anyhow::bail!("rate limited")).is_err());
+        assert!(cached_avatar_picture(&other, true, || anyhow::bail!("rate limited")).is_err());
         assert!(!other.with_extension("missing").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

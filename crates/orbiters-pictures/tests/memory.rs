@@ -2,6 +2,7 @@
 //! own counter: this device's index of 20 000 pictures (with its paths) and another device's 20 000 kept here. The only test
 //! of this file: the allocator counts the whole process.
 
+use orbiters_test_disk as _;
 use orbiters_pictures::db::Db;
 use orbiters_pictures::remote::RemoteStore;
 use orbiters_pictures::wire::{IndexAsk, MAX_PAGE};

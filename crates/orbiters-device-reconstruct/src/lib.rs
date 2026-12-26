@@ -1,5 +1,8 @@
 //! A temporary extension of the local reconstruction queue over an authenticated
 //! direct link. No mailbox messages, path arguments or general-purpose blob reads.
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use orbiters_core::{locks::*, reconstruction as rec};
 use orbiters_link::{wire::RECONSTRUCT, Background, DeviceId, Handlers, PeerPath, Reply};

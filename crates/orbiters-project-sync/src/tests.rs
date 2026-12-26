@@ -334,6 +334,7 @@ fn lock_in_another_process_blocks_publication() {
 }
 #[test]
 fn interrupted_journal_recovers_after_each_rename() {
+    let _real = orbiters_test_disk::really();
     if let Some(path) = std::env::var_os("ORBITERS_PROJECT_JOURNAL_FIXTURE") {
         let step = std::env::var("ORBITERS_PROJECT_EXIT_STEP").unwrap().parse::<usize>().unwrap();
         let host = host(path.into(), Default::default(), Default::default());

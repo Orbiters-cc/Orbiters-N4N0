@@ -1,4 +1,7 @@
 //! Account-scoped direct project exchange. Only the host knows application paths.
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 use orbiters_pictures::{
     capture::{valid_rel, FileRef},
     fsx, Id,

@@ -1,5 +1,6 @@
 //! A computer without Creator Companion: an empty VPM folder (what `ORBITERS_VCC_DIR` points the app at to test it).
 //! Everything the Unity projects page does starts from nothing, and makes nothing there: what it keeps is Orbiters' own.
+use orbiters_test_disk as _;
 use orbiters_projects::{gallery, templates, vpm};
 use serde_json::json;
 use std::path::Path;

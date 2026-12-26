@@ -19,6 +19,7 @@ tokio = { version = "1", features = ["rt", "time"] }
 base64 = "0.22"
 
 [dev-dependencies]
+orbiters-test-disk = { workspace = true }
 tempfile = "3"
 orbiters-core = { workspace = true, features = ["test-support"] }
 

@@ -1,3 +1,4 @@
+use orbiters_test_disk as _;
 use orbiters_projects::{avatars, discovery, gallery, setup, templates};
 
 #[test]

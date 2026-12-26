@@ -4,6 +4,7 @@
 //! `cargo test -p orbiters-projects --test mac_stand_ins -- --ignored --nocapture --test-threads=1`
 #![cfg(target_os = "macos")]
 
+use orbiters_test_disk as _;
 use orbiters_projects::discovery::{self, Project};
 use orbiters_projects::editor::{self, Event, Session};
 use orbiters_projects::{blender, size, storage};

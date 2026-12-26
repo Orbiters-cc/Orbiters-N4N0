@@ -1,4 +1,7 @@
 //! Unity discovery and VPM operations. Call on workers, never from an egui frame.
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 pub mod avatars;
 pub mod blender;
 mod builtin_templates;

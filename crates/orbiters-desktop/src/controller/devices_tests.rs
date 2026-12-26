@@ -601,6 +601,7 @@ fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
 /// loses nothing; once in the engine's journal it leaves the notes.
 #[test]
 fn a_change_kept_before_its_actor_saw_it_survives_a_crash() {
+    let _real = orbiters_test_disk::really();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_6".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
@@ -857,6 +858,7 @@ fn an_alert_removal_is_kept_for_the_other_devices_before_this_computer_s_file() 
 /// kept in the journal before the trim.
 #[test]
 fn a_note_judged_to_change_nothing_is_never_judged_again_after_a_crash() {
+    let _real = orbiters_test_disk::really();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);

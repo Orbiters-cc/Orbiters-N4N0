@@ -6,6 +6,9 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 #[macro_use(log_error, log_info, log_warn)]
 extern crate orbiters_core;
 

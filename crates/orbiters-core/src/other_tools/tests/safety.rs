@@ -423,6 +423,7 @@ fn with_nothing_new_the_database_is_not_even_opened() {
 /// This very test, run again as a child, dies with everything written and nothing committed.
 #[test]
 fn killed_in_the_middle_the_file_is_as_it_was() {
+    let _real = orbiters_test_disk::really();
     const VAR: &str = "ORBITERS_TEST_KILLED_IN_WRITE";
     if let Ok(path) = std::env::var(VAR) {
         let mut b = Bench::new(Tool::Vrcnext);

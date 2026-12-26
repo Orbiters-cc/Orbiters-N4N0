@@ -1,0 +1,10 @@
+[package]
+name = "orbiters-test-disk"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "For tests alone: their files are not forced onto the disk. Only ever a dev-dependency (xtask's tests say so)."
+
+[lib]
+doctest = false

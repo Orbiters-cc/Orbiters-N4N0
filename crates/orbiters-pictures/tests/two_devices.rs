@@ -3,6 +3,7 @@
 //! and whole 3D captures across them, and what happens when a read or a transfer is cut by a crash, a lost connection
 //! or a removal. Nothing touches the person's folders; nothing goes through a server.
 
+use orbiters_test_disk as _;
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers};
 use orbiters_link::{Bind, Config, DeviceId, Handlers, Link, RelayPolicy};
 use orbiters_pictures::client::{self, Arrived, ClientError};

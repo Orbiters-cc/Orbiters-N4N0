@@ -2,6 +2,7 @@
 //! request leaves the computer): which update each package can take (releases or pre-releases, the other packages'
 //! ranges, never the VRChat SDK behind the person's back), Update all applied through `vpm::change`, and a project
 //! needing packages no repository of the person lists: found in a catalog, the repository added, resolved again.
+use orbiters_test_disk as _;
 use orbiters_projects::{coherent, missing, updates, vpm};
 use serde_json::{json, Value};
 use std::collections::HashMap;

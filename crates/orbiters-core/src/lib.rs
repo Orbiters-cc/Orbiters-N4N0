@@ -1,5 +1,8 @@
 //! Shared logic of Orbiters - N4N0, used by the app and its workers.
 
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 pub mod account;
 pub mod app_log;
 pub mod appearance;

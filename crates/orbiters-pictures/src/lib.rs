@@ -19,6 +19,9 @@
 //! maker; a phone can do the same later. No device's clock decides anything (DESIGN-V2 A16): the order of an index's
 //! changes is its own device's counter; `taken` is shown, never compared between devices for a decision.
 
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 pub mod capture;
 pub mod client;
 pub mod db;

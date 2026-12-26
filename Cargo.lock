@@ -5484,6 +5484,7 @@ dependencies = [
  "orbiters-contracts",
  "orbiters-home",
  "orbiters-i18n",
+ "orbiters-test-disk",
  "orbiters-version",
  "regex",
  "ring",
@@ -5550,6 +5551,7 @@ dependencies = [
  "orbiters-sound",
  "orbiters-spout",
  "orbiters-sync",
+ "orbiters-test-disk",
  "orbiters-translate",
  "orbiters-ui",
  "orbiters-update",
@@ -5596,6 +5598,7 @@ dependencies = [
  "orbiters-link",
  "orbiters-pictures",
  "orbiters-projects",
+ "orbiters-test-disk",
  "postcard",
  "serde",
  "serde_json",
@@ -5733,6 +5736,7 @@ dependencies = [
  "libc",
  "orbiters-core",
  "orbiters-link",
+ "orbiters-test-disk",
  "orbiters-video",
  "postcard",
  "rand_core 0.6.4",
@@ -5756,6 +5760,7 @@ dependencies = [
  "orbiters-link",
  "orbiters-pictures",
  "orbiters-projects",
+ "orbiters-test-disk",
  "postcard",
  "serde",
  "serde_json",
@@ -5786,6 +5791,7 @@ dependencies = [
  "orbiters-core",
  "orbiters-home",
  "orbiters-i18n",
+ "orbiters-test-disk",
  "orbiters-update",
  "plist",
  "reqwest",
@@ -5855,6 +5861,7 @@ dependencies = [
  "anyhow",
  "orbiters-core",
  "orbiters-link",
+ "orbiters-test-disk",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5944,6 +5951,10 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
+
+[[package]]
+name = "orbiters-test-disk"
+version = "0.3.12"
 
 [[package]]
 name = "orbiters-translate"

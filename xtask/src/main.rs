@@ -1447,6 +1447,31 @@ mod tests {
         assert!(!is_development("not a version") && !is_development("1.0.0+build-dev.1"));
     }
 
+    /// `orbiters-test-disk` makes a program skip what keeps a person's files through a power cut. A dev-dependency is never in what is
+    /// built for people; anything else would be.
+    #[test]
+    fn the_app_always_forces_its_files_onto_the_disk() {
+        const CRATE: &str = "orbiters-test-disk";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut manifests: Vec<PathBuf> = std::fs::read_dir(root.join("crates")).unwrap().map(|e| e.unwrap().path().join("Cargo.toml")).filter(|p| p.exists()).collect();
+        manifests.push(root.join("xtask/Cargo.toml"));
+        let mut users = 0;
+        for manifest in manifests {
+            let mut section = String::new();
+            for line in std::fs::read_to_string(&manifest).unwrap().lines().map(str::trim) {
+                if line.starts_with('[') {
+                    section = line.to_string();
+                }
+                if line.starts_with('#') || !line.contains(CRATE) || line == format!("name = \"{CRATE}\"") {
+                    continue;
+                }
+                assert!(section.ends_with("dev-dependencies]"), "{}: {CRATE} under {section}", manifest.display());
+                users += 1;
+            }
+        }
+        assert!(users > 0, "nobody uses it: this test looks in the wrong place");
+    }
+
     #[test]
     fn options_are_read_after_their_flag() {
         let args: Vec<String> = ["--channel", "beta", "--force"].map(String::from).to_vec();

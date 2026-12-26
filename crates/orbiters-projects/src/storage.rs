@@ -1951,6 +1951,7 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn the_copy_is_flushed_once_before_the_switch_and_a_failed_flush_keeps_the_library() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let project = project(temp.path(), "project", 3, 5000);
         let library = project.join("Library");
@@ -2015,6 +2016,7 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn the_last_file_copied_is_flushed_whatever_is_listed_after_it() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let project = project(temp.path(), "project", 2, 5000);
         let library = project.join("Library");
@@ -2540,6 +2542,7 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn a_repair_killed_midway_leaves_the_library_and_its_copy_goes_at_the_next_sweep() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("UnityCache");
         let project = project(temp.path(), "project", 8, 5000);

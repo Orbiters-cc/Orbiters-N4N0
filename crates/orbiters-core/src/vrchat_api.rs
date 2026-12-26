@@ -1093,6 +1093,9 @@ impl<'a> Turns<'a> {
 }
 impl Asks for Turns<'_> {
     fn ask<T>(&mut self, family: Option<&'static str>, f: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
+        // It waits here and not in [`Client::pace`]: counted there as here.
+        let limiter = self.client.locked_as("turns_check").limiter.clone();
+        let _waits = family.map(|family| Waits::new(&limiter, family));
         loop {
             let wait = {
                 let client = self.client.locked_as("turns_check");
@@ -1328,6 +1331,21 @@ impl Limiter {
             return;
         }
         self.next.insert(family, now + Duration::from_secs(1));
+    }
+}
+/// One of this computer's own requests, counted while it waits, however that ends: the other computers' let it go first.
+struct Waits(Arc<Mutex<Limiter>>, &'static str);
+impl Waits {
+    fn new(limiter: &Arc<Mutex<Limiter>>, family: &'static str) -> Waits {
+        *limiter.locked().waiting.entry(family).or_default() += 1;
+        Waits(limiter.clone(), family)
+    }
+}
+impl Drop for Waits {
+    fn drop(&mut self) {
+        if let Some(n) = self.0.locked().waiting.get_mut(self.1) {
+            *n = n.saturating_sub(1);
+        }
     }
 }
 fn retry_after(value: Option<&str>) -> Duration {
@@ -1703,6 +1721,8 @@ pub struct Client {
     version: u64,
     /// Its turns come after this computer's own ([`Client::behind`]).
     yields: bool,
+    /// For the length of one request to where VRChat stores its pictures: no session goes with it, and none is taken from it.
+    bare: bool,
     /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
     detached: Option<DetachedState>,
 }
@@ -1746,6 +1766,7 @@ impl Client {
             look_said: "",
             version: 0,
             yields: false,
+            bare: false,
             detached: None,
         }
     }
@@ -1774,6 +1795,7 @@ impl Client {
             look_said: "",
             version: self.version,
             yields: false,
+            bare: false,
             detached: Some(DetachedState {
                 snap_gate_version: self.allowed.session_version(),
                 ..DetachedState::default()
@@ -2027,6 +2049,7 @@ impl Client {
             look_said: "",
             version: self.version,
             yields: false,
+            bare: false,
             detached: None,
         };
         next.allowed.version.store(next.version, Ordering::Release);
@@ -2133,19 +2156,7 @@ impl Client {
                 std::thread::sleep(step);
             }
         }
-        // Counted while it waits, however it ends: the other computers' requests let it go first.
-        struct Waits<'a>(&'a Mutex<Limiter>, &'static str);
-        impl Drop for Waits<'_> {
-            fn drop(&mut self) {
-                if let Some(n) = self.0.locked().waiting.get_mut(self.1) {
-                    *n = n.saturating_sub(1);
-                }
-            }
-        }
-        let _waits = (!self.yields).then(|| {
-            *self.limiter.locked().waiting.entry(family).or_default() += 1;
-            Waits(&self.limiter, family)
-        });
+        let _waits = (!self.yields).then(|| Waits::new(&self.limiter, family));
         let since = Instant::now();
         loop {
             if self.yields && self.limiter.locked().ahead(family) {
@@ -2213,7 +2224,7 @@ impl Client {
         // A request of a signed-in session (not a password, not a code under way): a 401 to it is looked into once.
         let of_session = basic.is_none() && self.pending_methods.is_empty() && !self.cookies.auth.is_empty();
         let again = (method == "GET").then(|| (url.clone(), body.clone()));
-        let session_host = url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/");
+        let session_host = !self.bare && (url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/"));
         let cookie = if session_host { self.cookies.header() } else { String::new() };
         self.permitted()?;
         let unknown = ambiguous(method, family);

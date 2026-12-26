@@ -1090,6 +1090,7 @@ impl Share {
         let _m = self.machine.locked();
         if let Ok(id) = device.parse::<DeviceId>() {
             self.removed.locked().insert(id);
+            self.desk.let_go(|d| d != device);
         }
     }
 
@@ -1405,6 +1406,7 @@ impl Share {
         let through = asked["through"] == true;
         let Some(queue) = self.host_queue.locked().clone().filter(|q| q.user == user) else { return NO.to_vec() };
         let counter = if through {
+            self.keep_fresh(FOLLOW_LIFE);
             if !self.serves(&device) {
                 return NO.to_vec();
             }
@@ -1604,7 +1606,7 @@ impl Share {
             };
             let Some(share) = share.upgrade() else { return };
             let mut missed = false;
-            for (device, through, events) in work {
+            for (device, through, mut events) in work {
                 if !matches!(&*share.role.locked(), Role::Host { user, term } if *user == queue.user && *term == queue.term) {
                     return;
                 }
@@ -1613,6 +1615,13 @@ impl Share {
                 if !holds {
                     queue.inner.locked().followers.remove(&device);
                     continue;
+                }
+                if through {
+                    share.keep_fresh(FOLLOW_LIFE);
+                    // It has no session, and none of this one's goes with an event either.
+                    if let Some((client, _)) = share.ctl().and_then(|c| c.vrchat_granted()) {
+                        events.m.retain(|m| !orbiters_core::vrchat_api::through::holds_the_session(&client, m));
+                    }
                 }
                 let Ok(body) = serde_json::to_vec(&events) else { continue };
                 let ack = match share.call(&device, wire::HOST_EVENTS, &body, Duration::from_secs(5)) {
@@ -1806,6 +1815,7 @@ impl Share {
             }
         }
         self.verified_cv.notify_all();
+        self.desk.let_go(|d| d.parse().is_ok_and(|d| self.serves(&d)));
         let user = ctl.vrchat_signed_in_now();
         let on = switched(&ctl);
         if !on {
@@ -2559,8 +2569,10 @@ impl Controller {
                 }
             }
         }
+        // Answered where the account is signed in: here it is only shown.
+        let answer = if published.launcher.elsewhere { tr("Answer it on the computer that is signed in to VRChat.") } else { tr("Answer it in N4N0.") };
         for title in fresh {
-            crate::system_notice::told("VRChat", &title, tr("Answer it in N4N0."));
+            crate::system_notice::told("VRChat", &title, answer);
         }
     }
 }

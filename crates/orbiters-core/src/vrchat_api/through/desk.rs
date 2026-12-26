@@ -1,7 +1,11 @@
 //! The signed-in computer's side: what another of the member's computers asks, made with this one's session and limits. A read
 //! waits behind this computer's own; the same read asked twice is made once; an action is done once.
+//!
+//! It trusts nothing it is told: a request goes by the list, a picture's address by its own look at it, the rest of an answer to
+//! the device and the account it was for. Every answer leaves by [`Desk::leaves`], which gives none that carries a session.
 
 use super::carry::{frame, Message, Photo, Said, Want, Why, PART, VERSION};
+use super::wall::{carries_a_session, is_picture, Served};
 use super::{Asked, Ledger, Outcome, Rule, Turn};
 use crate::locks::*;
 use crate::vrchat_api::{Client, ClientLock, Error, Form, Result, BASE};
@@ -13,16 +17,24 @@ use std::time::{Duration, Instant};
 const ANSWER_IN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 /// Requests under way for the other computers at most, all together.
 const UNDER_WAY: usize = 8;
+/// Of these, for one of them.
+const OF_ONE: usize = 2;
 /// An answer too long for one reply is held this long for its parts.
 const HELD_FOR: Duration = Duration::from_secs(90);
 const HELD_MOST: usize = 16;
+const HELD_ALL: usize = 32 * 1024 * 1024;
 /// A picture sent with an action at most, as this app sends one itself.
 pub const PHOTO_MOST: u64 = 10 * 1024 * 1024;
 
 /// What the desk needs of whoever keeps it, for one question.
 pub trait Room: Send + Sync {
-    /// The asking computer may still be answered: one of this member's, sharing on. Asked before and after everything.
-    fn still(&self) -> bool;
+    /// Why the asking computer is not answered (one of this member's, sharing on, and known to be so now: none). Asked before
+    /// and after everything.
+    fn refuses(&self) -> Option<Why>;
+    /// Whether this computer does what a person presses on another one; if not, it reads for them and no more.
+    fn acts(&self) -> bool;
+    /// Whether nobody is signed in here as `me` for certain: not a sign-in on its way back, or being renewed.
+    fn signed_out(&self, me: &str) -> bool;
     /// The bytes of a picture that computer lends.
     fn fetch(&self, photo: &Photo) -> Option<Vec<u8>>;
     /// A picture this computer holds already.
@@ -36,16 +48,30 @@ pub trait Room: Send + Sync {
 type Answer = std::result::Result<(u16, Arc<Vec<u8>>), Why>;
 
 /// A read under way, and those who wait for it.
-#[derive(Default)]
 struct Read {
+    /// Whom it was begun for.
+    device: String,
     answer: Mutex<Option<Answer>>,
     bell: Condvar,
 }
 
 struct Held {
     device: String,
+    me: String,
     at: Instant,
     body: Arc<Vec<u8>>,
+}
+
+/// A reply before it leaves ([`Desk::leaves`]).
+enum Out {
+    Say(Said),
+    Answer(u16, Arc<Vec<u8>>),
+    /// What follows `from` of the answer held as `token`.
+    Rest { token: String, from: usize, body: Arc<Vec<u8>> },
+}
+
+fn not(why: Why) -> Out {
+    Out::Say(Said::Not { why })
 }
 
 pub struct Desk {
@@ -62,41 +88,92 @@ impl Desk {
 
     /// Everything of a computer that was removed.
     pub fn forget(&self, device: &str) {
-        self.held.locked().retain(|_, h| h.device != device);
+        self.let_go(|d| d != device);
         self.ledger.locked().forget(device);
+    }
+
+    /// The answers held for their parts go: every one past its time, and those of a computer that is not `served` any more.
+    pub fn let_go(&self, served: impl Fn(&str) -> bool) {
+        self.held.locked().retain(|_, h| h.at.elapsed() < HELD_FOR && served(&h.device));
     }
 
     /// The reply to `message` of `device`. Waits (a few seconds at most): never on the link's own thread.
     pub fn answer(self: &Arc<Self>, device: &str, message: &[u8], client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Vec<u8> {
-        let not = |why: Why| frame(&Said::Not { why }, &[]);
+        let before = client.locked_as("through_check").session_values();
+        let (me, out) = self.reply(device, message, client, room);
+        // Removed or switched off while it was made: it is not given.
+        let out = match room.refuses() {
+            // Its use ends with these words over there ([`Why::ends`]): not for a moment's gap here.
+            None if matches!(&out, Out::Say(Said::Not { why: Why::SignedOut })) && !room.signed_out(&me) => not(Why::Unavailable),
+            None => out,
+            Some(why) => {
+                self.let_go(|d| d != device);
+                not(why)
+            }
+        };
+        let now = client.locked_as("through_check").session_values();
+        self.leaves(device, &me, out, &[&before[..], &now[..]])
+    }
+
+    /// The one way out to another computer: nothing passes that carries a session (`sessions`: this computer's own, as it was
+    /// when the question came and as it is now), whatever was asked and wherever the answer is from.
+    fn leaves(&self, device: &str, me: &str, out: Out, sessions: &[&[String]]) -> Vec<u8> {
+        let carries = |bytes: &[u8]| sessions.iter().any(|values| carries_a_session(bytes, values));
+        let refused = match &out {
+            Out::Answer(_, body) | Out::Rest { body, .. } => carries(body),
+            Out::Say(Said::Became { outcome: Outcome::Done { body, .. } }) => carries(body.as_bytes()),
+            Out::Say(Said::Not { why: Why::Refused(_, words) }) => carries(words.as_bytes()),
+            Out::Say(_) => false,
+        };
+        if refused {
+            crate::log_warn!("VRChat: an answer for another of your devices held something of the sign-in: it was not given"); // i18n: not shown (the log)
+            if let Out::Rest { token, .. } = &out {
+                self.held.locked().remove(token);
+            }
+            return frame(&Said::Not { why: Why::NotAllowed }, &[]);
+        }
+        match out {
+            Out::Say(said) => frame(&said, &[]),
+            Out::Answer(status, body) => self.said(device, me, status, body),
+            Out::Rest { token, from, body } => {
+                let to = body.len().min(from.saturating_add(PART));
+                frame(&Said::Answer { status: 200, size: body.len() as u64, token }, &body[from..to])
+            }
+        }
+    }
+
+    /// The account a question is for, and what is said to it.
+    fn reply(self: &Arc<Self>, device: &str, message: &[u8], client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> (String, Out) {
         // Its version first: the rest may be of words not known here.
         let version = serde_json::from_slice::<serde_json::Value>(message).ok().and_then(|m| m["v"].as_u64());
         if version != Some(VERSION as u64) {
-            return frame(&Said::Version { v: VERSION }, &[]);
+            return (String::new(), Out::Say(Said::Version { v: VERSION }));
         }
-        let Ok(Message { me, want, .. }) = serde_json::from_slice::<Message>(message) else { return not(Why::NotAllowed) };
-        if !room.still() {
-            return not(Why::Off);
+        let Ok(Message { me, want, .. }) = serde_json::from_slice::<Message>(message) else { return (String::new(), not(Why::NotAllowed)) };
+        if let Some(why) = room.refuses() {
+            return (me, not(why));
         }
-        let reply = match want {
+        let out = match want {
+            Want::Became { .. } if !room.acts() => not(Why::NotAllowed),
             // An action's outcome is said whoever is signed in by now: it was done, or not.
-            Want::Became { id } => frame(&Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }, &[]),
-            Want::More { token, from } => self.more(device, &token, from),
+            Want::Became { id } => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
+            Want::More { token, from } => match own(client, &me) {
+                Err(why) => not(why),
+                Ok(()) => self.more(device, &me, token, from),
+            },
             Want::Home => match own(client, &me) {
                 Err(why) => not(why),
                 Ok(()) => match room.home(&me) {
-                    Some(list) => self.said(device, 200, Arc::new(list)),
+                    Some(list) => Out::Answer(200, Arc::new(list)),
                     None => not(Why::Unavailable),
                 },
             },
-            Want::Picture { url } => match own(client, &me) {
-                Err(why) => not(why),
-                Ok(()) => match room.held_picture(&url) {
-                    Some(bytes) => self.said(device, 200, Arc::new(bytes)),
-                    None => {
-                        let asked = url.clone();
-                        self.read(device, format!("picture {url}"), client, &me, move |c| c.behind(|c| c.image(&asked)).map(|bytes| (200, bytes))) // i18n: not shown (a key)
-                    }
+            Want::Picture { url } => match (own(client, &me), Served::of(&url)) {
+                (Err(why), _) => not(why),
+                (_, None) => not(Why::NotAllowed),
+                (_, Some(served)) => match room.held_picture(&served.url).filter(|bytes| is_picture(bytes)) {
+                    Some(bytes) => Out::Answer(200, Arc::new(bytes)),
+                    None => self.read(device, format!("picture {}", served.url), client, &me, move |c| c.behind(|c| c.picture_for(served)).map(|bytes| (200, bytes))), // i18n: not shown (a key)
                 },
             },
             Want::Do { asked, photo } => match (own(client, &me), asked.rule(&me)) {
@@ -106,15 +183,15 @@ impl Desk {
                     let path = asked.path.clone();
                     self.read(device, asked.path, client, &me, move |c| c.behind(|c| c.read_for(rule, &path)))
                 }
+                (_, Ok(_)) if !room.acts() => not(Why::NotAllowed),
                 (_, Ok(rule)) => self.act(device, rule, asked, photo, &me, client, room),
             },
         };
-        // Removed or switched off while it was made: it is not given.
-        if room.still() { reply } else { not(Why::Off) }
+        (me, out)
     }
 
-    /// An answer as a reply, its rest held for its parts.
-    fn said(&self, device: &str, status: u16, body: Arc<Vec<u8>>) -> Vec<u8> {
+    /// An answer as a reply, its rest held for its parts. Only of [`Desk::leaves`].
+    fn said(&self, device: &str, me: &str, status: u16, body: Arc<Vec<u8>>) -> Vec<u8> {
         let size = body.len() as u64;
         if body.len() <= PART {
             return frame(&Said::Answer { status, size, token: String::new() }, &body);
@@ -123,34 +200,32 @@ impl Desk {
         let reply = frame(&Said::Answer { status, size, token: token.clone() }, &body[..PART]);
         let mut held = self.held.locked();
         held.retain(|_, h| h.at.elapsed() < HELD_FOR);
-        while held.len() >= HELD_MOST {
+        while held.len() >= HELD_MOST || (!held.is_empty() && held.values().map(|h| h.body.len()).sum::<usize>() + body.len() > HELD_ALL) {
             let Some(oldest) = held.iter().min_by_key(|(_, h)| h.at).map(|(k, _)| k.clone()) else { break };
             held.remove(&oldest);
         }
-        held.insert(token, Held { device: device.into(), at: Instant::now(), body });
+        held.insert(token, Held { device: device.into(), me: me.into(), at: Instant::now(), body });
         reply
     }
 
-    fn more(&self, device: &str, token: &str, from: u64) -> Vec<u8> {
-        let held = self.held.locked().get(token).filter(|h| h.device == device && h.at.elapsed() < HELD_FOR).map(|h| h.body.clone());
-        let (Some(body), Ok(from)) = (held, usize::try_from(from)) else { return frame(&Said::Not { why: Why::Gone }, &[]) };
-        if from >= body.len() {
-            return frame(&Said::Not { why: Why::Gone }, &[]);
+    fn more(&self, device: &str, me: &str, token: String, from: u64) -> Out {
+        let held = self.held.locked().get(&token).filter(|h| h.device == device && h.me == me && h.at.elapsed() < HELD_FOR).map(|h| h.body.clone());
+        match (held, usize::try_from(from)) {
+            (Some(body), Ok(from)) if from < body.len() => Out::Rest { token, from, body },
+            _ => not(Why::Gone),
         }
-        let to = body.len().min(from.saturating_add(PART));
-        frame(&Said::Answer { status: 200, size: body.len() as u64, token: token.into() }, &body[from..to])
     }
 
     /// One read, by `key`: joined when it is under way for anybody, made on a thread of its own otherwise.
-    fn read(self: &Arc<Self>, device: &str, key: String, client: &Arc<ClientLock>, me: &str, work: impl FnOnce(&mut Client) -> Result<(u16, Vec<u8>)> + Send + 'static) -> Vec<u8> {
+    fn read(self: &Arc<Self>, device: &str, key: String, client: &Arc<ClientLock>, me: &str, work: impl FnOnce(&mut Client) -> Result<(u16, Vec<u8>)> + Send + 'static) -> Out {
         let key = format!("{me} {key}");
         let read = {
             let mut reads = self.reads.locked();
             match reads.get(&key) {
                 Some(read) => read.clone(),
-                None if reads.len() >= UNDER_WAY => return frame(&Said::Not { why: Why::Busy }, &[]),
+                None if reads.len() >= UNDER_WAY || reads.values().filter(|r| r.device == device).count() >= OF_ONE => return not(Why::Busy),
                 None => {
-                    let read = Arc::new(Read::default());
+                    let read = Arc::new(Read { device: device.into(), answer: Mutex::default(), bell: Condvar::new() });
                     reads.insert(key.clone(), read.clone());
                     let (desk, client, me, making, name) = (self.clone(), client.clone(), me.to_string(), read.clone(), key.clone());
                     let started = crate::threads::start("vrchat-through", move || {
@@ -166,13 +241,13 @@ impl Desk {
                         let end = End(desk, making, name);
                         let made = client.detached("through_read", |c| signed(c, &me), work);
                         *end.1.answer.locked() = Some(match made {
-                            Ok((status, body)) => Ok((status, Arc::new(super::without_private(&body)))),
+                            Ok((status, body)) => Ok((status, Arc::new(super::without_private(&body, &me)))),
                             Err(e) => Err(why(&e)),
                         });
                     });
                     if !started {
                         reads.remove(&key);
-                        return frame(&Said::Not { why: Why::Unavailable }, &[]);
+                        return not(Why::Unavailable);
                     }
                     read
                 }
@@ -183,21 +258,20 @@ impl Desk {
         while answer.is_none() {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return frame(&Said::Became { outcome: Outcome::Running }, &[]);
+                return Out::Say(Said::Became { outcome: Outcome::Running });
             }
             answer = read.bell.wait_timeout(answer, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         let answer = answer.clone();
         match answer {
-            Some(Ok((status, body))) => self.said(device, status, body),
-            Some(Err(why)) => frame(&Said::Not { why }, &[]),
-            None => frame(&Said::Not { why: Why::Unavailable }, &[]),
+            Some(Ok((status, body))) => Out::Answer(status, body),
+            Some(Err(why)) => not(why),
+            None => not(Why::Unavailable),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn act(self: &Arc<Self>, device: &str, rule: &'static Rule, asked: Asked, photo: Option<Photo>, me: &str, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Vec<u8> {
-        let not = |why: Why| frame(&Said::Not { why }, &[]);
+    fn act(self: &Arc<Self>, device: &str, rule: &'static Rule, asked: Asked, photo: Option<Photo>, me: &str, client: &Arc<ClientLock>, room: &Arc<dyn Room>) -> Out {
         // Its picture before it is written down as begun: without it nothing was.
         let png = match (rule.photo(), photo) {
             (false, None) => None,
@@ -224,8 +298,8 @@ impl Desk {
         let turn = self.ledger.locked().begin(device, &asked, crate::diagnostics::now_ms() as i64);
         match turn {
             Turn::Refused => return not(Why::NotAllowed),
-            Turn::Before(Outcome::Done { status, body }) => return self.said(device, status, Arc::new(body.into_bytes())),
-            Turn::Before(outcome) => return frame(&Said::Became { outcome }, &[]),
+            Turn::Before(Outcome::Done { status, body }) => return Out::Answer(status, Arc::new(body.into_bytes())),
+            Turn::Before(outcome) => return Out::Say(Said::Became { outcome }),
             Turn::Go => {}
         }
         let (tx, rx) = std::sync::mpsc::sync_channel::<std::result::Result<(u16, Vec<u8>), Why>>(1);
@@ -238,7 +312,7 @@ impl Desk {
                 "through_action",
                 |c| signed(c, &me),
                 |c| {
-                    if !still.still() {
+                    if still.refuses().is_some() {
                         return Err(Error::Disabled);
                     }
                     c.act_for(rule, &asked, png)
@@ -246,7 +320,7 @@ impl Desk {
             );
             let (outcome, said) = match made {
                 Ok((status, body)) => {
-                    let body = super::without_private(&body);
+                    let body = super::without_private(&body, &me);
                     desk.ledger.locked().finish(&from, &asked.id, Some((status, &body)));
                     (Outcome::Done { status, body: String::new() }, Some(Ok((status, body))))
                 }
@@ -272,10 +346,10 @@ impl Desk {
             return not(Why::Unavailable);
         }
         match rx.recv_timeout(ANSWER_IN) {
-            Ok(Ok((status, body))) => self.said(device, status, Arc::new(body)),
+            Ok(Ok((status, body))) => Out::Answer(status, Arc::new(body)),
             Ok(Err(why)) => not(why),
             // Still under way, or nobody knows: the ledger says which.
-            Err(_) => frame(&Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }, &[]),
+            Err(_) => Out::Say(Said::Became { outcome: self.ledger.locked().ask(device, &id, crate::diagnostics::now_ms() as i64) }),
         }
     }
 }
@@ -324,7 +398,13 @@ impl Client {
             return Ok((200, body.as_ref().clone()));
         }
         let r = self.request_accepting(rule.family, "GET", format!("{BASE}{path}"), None, None, &AS_IT_IS)?;
-        Ok((r.status, r.body))
+        // The API speaks JSON: anything else is not VRChat's answer to this, and is not passed on.
+        let json = serde_json::from_slice::<serde::de::IgnoredAny>(&r.body).is_ok();
+        match r.status {
+            200..=299 if !json => Err(Error::InvalidResponse),
+            200..=299 => Ok((r.status, r.body)),
+            status => Ok((status, if json { r.body } else { Vec::new() })),
+        }
     }
 
     /// One action of the list for another computer, as this one would send it.
@@ -375,9 +455,9 @@ mod tests {
     }
     impl Transport for VrChat {
         fn send(&self, r: Request) -> Result<Response> {
-            assert_eq!(r.cookie, "auth=kept-here", "with this computer's own session");
+            assert_eq!(r.cookie, if r.url.starts_with(BASE) { "auth=kept-here" } else { "" }, "with this computer's own session, to VRChat's API alone");
             self.seen.locked().push(format!("{} {} {}", r.method, r.url.strip_prefix(BASE).unwrap_or(&r.url), r.body.clone().or(r.form.as_ref().map(|f| format!("{} + {}", f.fields[0].1, f.bytes.len()))).unwrap_or_default()).trim().to_string());
-            (self.route)(&r).map(|(status, body)| Response { status, cookies: vec![], retry_after: (status == 429).then(|| "9".into()), location: None, body })
+            (self.route)(&r).map(|(status, body)| Response { status, cookies: vec![], retry_after: (status == 429).then(|| "9".into()), location: (300..400).contains(&status).then(|| String::from_utf8(body.clone()).unwrap()), body })
         }
     }
 
@@ -406,14 +486,22 @@ mod tests {
         lose: AtomicUsize,
         cut: AtomicBool,
         older: AtomicBool,
+        /// This many questions for a part find the desk full.
+        full: AtomicUsize,
         lent: Mutex<Option<Vec<u8>>>,
         did: Mutex<Vec<(&'static str, Outcome)>>,
         crossed: Mutex<Vec<Vec<u8>>>,
     }
     struct There(Arc<Between>);
     impl Room for There {
-        fn still(&self) -> bool {
-            !self.0.off.load(Ordering::SeqCst)
+        fn refuses(&self) -> Option<Why> {
+            self.0.off.load(Ordering::SeqCst).then_some(Why::Off)
+        }
+        fn acts(&self) -> bool {
+            true
+        }
+        fn signed_out(&self, _: &str) -> bool {
+            true
         }
         fn fetch(&self, _: &Photo) -> Option<Vec<u8>> {
             self.0.lent.locked().clone()
@@ -440,6 +528,9 @@ mod tests {
             }
             if self.between.older.load(Ordering::SeqCst) {
                 return Carried::Older;
+            }
+            if String::from_utf8_lossy(message).contains("more") && self.between.full.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Carried::Answer(frame(&Said::Not { why: Why::Busy }, &[]));
             }
             let room: Arc<dyn Room> = Arc::new(There(self.between.clone()));
             let reply = self.desk.answer("mac", message, &self.client, &room);
@@ -506,12 +597,102 @@ mod tests {
 
     #[test]
     fn a_long_answer_comes_in_parts_and_a_picture_too() {
-        let long: Vec<u8> = (0..PART * 2 + 77).map(|i| (i % 251) as u8).collect();
+        let long: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..PART * 2 + 77).map(|i| (i % 251) as u8)).collect();
         let whole = long.clone();
         let (mut here, between, _, seen) = two(move |_| Ok((200, whole.clone())));
         assert!(here.image("https://api.vrchat.cloud/api/1/image/file_a/1/256").unwrap() == long);
         assert_eq!((seen.locked().len(), between.crossed.locked().len()), (1, 6), "one request, three replies");
         assert_eq!(here.image("https://example.com/a.png").unwrap_err(), Error::UnsafeUrl);
+        // The desk full for a moment, in the middle of it: the rest is asked for again.
+        between.full.store(5, Ordering::SeqCst);
+        assert!(here.image("https://api.vrchat.cloud/api/1/image/file_b/1/256").unwrap() == long);
+    }
+
+    /// What the desk says to `want` of `device`, for the account `me`: whatever another computer may send it.
+    fn told(desk: &Arc<Desk>, device: &str, me: &str, client: &Arc<ClientLock>, want: Want) -> (Said, Vec<u8>) {
+        let message = serde_json::to_vec(&Message { v: VERSION, me: me.into(), want }).unwrap();
+        let reply = desk.answer(device, &message, client, &(Arc::new(There(Arc::default())) as Arc<dyn Room>));
+        let (said, bytes) = super::super::carry::unframe(&reply).unwrap();
+        (said, bytes.to_vec())
+    }
+
+    fn get(path: &str) -> Want {
+        Want::Do { asked: Asked { id: String::new(), method: "GET".into(), path: path.into(), body: None, pressed: false }, photo: None }
+    }
+
+    /// Whatever a computer asks for, by whatever words: no answer holds the session.
+    #[test]
+    fn the_session_never_crosses() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe picture";
+        let api = |path: &str| format!("{BASE}{path}");
+        let (client, seen) = signed_in(move |r| match r.url.strip_prefix(BASE).unwrap_or(&r.url) {
+            "/image/file_sent-on/1/256" => Ok((302, b"https://files.vrchat.cloud/a.png?Signature=x".to_vec())),
+            "https://files.vrchat.cloud/a.png?Signature=x" => Ok((200, PNG.to_vec())),
+            "/image/file_to-auth/1/256" => Ok((302, format!("{BASE}/auth").into_bytes())),
+            "/image/file_words/1/256" => Ok((200, br#"{"ok":true}"#.to_vec())),
+            "/image/file_picture-with-it/1/256" => Ok((200, [PNG, b" kept-here"].concat())),
+            path if path.starts_with("/users/") => json(serde_json::json!({ "id": YOU, "displayName": "Moss", "note": "kept-here" })),
+            _ => json(serde_json::json!({ "ok": true, "token": "kept-here" })),
+        });
+        let desk = Desk::new(Ledger::open(None));
+        assert_eq!(told(&desk, "mac", ME, &client, Want::Picture { url: api("/image/file_sent-on/1/256") }).1, PNG);
+        for url in ["/auth", "/auth/user", "/visits", "/image/../auth", "/image/%2e%2e/auth", "/file/file_a/../../auth", "/image/file_to-auth/1/256", "/image/file_words/1/256", "/image/file_picture-with-it/1/256"] {
+            let (said, bytes) = told(&desk, "mac", ME, &client, Want::Picture { url: api(url) });
+            assert!(matches!(said, Said::Not { .. }) && bytes.is_empty(), "{url}: {said:?}");
+        }
+        assert!(!seen.locked().iter().any(|s| s.contains("auth") && !s.contains("file_to-auth")), "not even asked: {:?}", seen.locked());
+        let (said, bytes) = told(&desk, "mac", ME, &client, get(&format!("/users/{YOU}")));
+        assert!(matches!(said, Said::Not { .. }) && bytes.is_empty(), "an answer that holds it, wherever it came from: {said:?}");
+    }
+
+    #[test]
+    fn the_rest_of_an_answer_is_for_the_account_and_the_device_it_was_for() {
+        let long = [&b"\x89PNG\r\n\x1a\n"[..], &vec![7; PART * 2]].concat();
+        let (client, _) = signed_in(move |_| Ok((200, long.clone())));
+        let desk = Desk::new(Ledger::open(None));
+        let picture = || Want::Picture { url: format!("{BASE}/image/file_a/1/256") };
+        let (Said::Answer { token, .. }, _) = told(&desk, "mac", ME, &client, picture()) else { panic!("an answer") };
+        let more = |me: &str, device: &str| told(&desk, device, me, &client, Want::More { token: token.clone(), from: PART as u64 }).0;
+        assert!(matches!(more(ME, "mac"), Said::Answer { .. }));
+        assert!(matches!(more(YOU, "mac"), Said::Not { .. }), "another account");
+        assert!(matches!(more(ME, "another"), Said::Not { .. }), "another device");
+        client.locked().set_user(None);
+        assert!(matches!(more(ME, "mac"), Said::Not { why: Why::SignedOut }), "signed out there meanwhile");
+    }
+
+    /// Two at most of one device under way: its other questions wait there, not in this computer's line.
+    #[test]
+    fn a_device_has_two_requests_under_way_at_most() {
+        let (client, seen) = signed_in(|_| {
+            std::thread::sleep(Duration::from_millis(900));
+            json(serde_json::json!({ "id": YOU }))
+        });
+        let desk = Desk::new(Ledger::open(None));
+        let said: Vec<Said> = (0..4).map(|i| told(&desk, "mac", ME, &client, get(&format!("/worlds/wrld_{i}"))).0).collect();
+        assert_eq!(seen.locked().len(), 2, "{said:?}");
+        assert_eq!(said[2..], [Said::Not { why: Why::Busy }, Said::Not { why: Why::Busy }]);
+        assert!(!matches!(told(&desk, "another", ME, &client, get("/worlds/wrld_9")).0, Said::Not { .. }), "another device has its own");
+    }
+
+    /// The person's own pages, read turn by turn ([`crate::vrchat_api::Turns`]), against seven of another computer's requests.
+    #[test]
+    fn the_person_s_own_pages_go_first_too() {
+        use crate::vrchat_api::{Asks as _, Turns};
+        let (client, _) = signed_in(|_| json(serde_json::json!([])));
+        client.locked().limiter = Arc::default();
+        std::thread::scope(|scope| {
+            for i in 0..7 {
+                let client = &client;
+                scope.spawn(move || client.detached("theirs", |_| Ok(()), |c| c.behind(|c| c.get("users", &format!("/users/{i}")).map(drop))));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let since = Instant::now();
+            let mut turns = Turns::new(&client);
+            for i in 0..4 {
+                turns.ask(Some("users"), |c| c.get("users", &format!("/users/own{i}")).map(drop)).unwrap();
+            }
+            assert!(since.elapsed() < Duration::from_millis(5500), "{:?}", since.elapsed());
+        });
     }
 
     #[test]

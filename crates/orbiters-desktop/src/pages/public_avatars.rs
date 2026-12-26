@@ -585,7 +585,7 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
         y += 40.0;
     }
     // VRChat's favourites (batch 1216 [15]): whether it is one, put in a list (each with what it holds), taken out.
-    let fav_user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.clone());
+    let fav_user = snap.vrchat_login.acting_user().map(|u| u.id.clone());
     if fav_user.is_some() && !view.hidden {
         let favorites = &snap.public_avatars.favorites;
         let star = favorites.star(fav_user.as_deref(), &a.id);

@@ -583,6 +583,10 @@ pub struct LauncherState {
     /// since: when it was last live. `None` once read.
     #[serde(default)]
     pub kept: Option<i64>,
+    /// The account is signed in on another of the member's computers, and this one shows it without sending anything from it
+    /// (batch 1239): what reaches a person says so before it is pressed.
+    #[serde(default)]
+    pub elsewhere: bool,
     /// A signed-in account's list that is not following VRChat now, why, and since when (batch 1129 B: a list two days old
     /// showed as live with a small grey date). `None` while it follows VRChat.
     #[serde(default)]
@@ -963,6 +967,7 @@ pub fn sample() -> LauncherState {
         notice: None,
         loading: false,
         kept: None,
+        elsewhere: false,
         behind: None,
         unresolved: 0,
         profiles: vec![

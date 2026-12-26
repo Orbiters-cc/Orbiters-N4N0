@@ -30,6 +30,8 @@ const TRIES: u32 = 6;
 const SELDOM: Duration = Duration::from_secs(60);
 /// What was granted at first; the sign-in's own turns extend it with its grant.
 const GRANTED: Duration = Duration::from_secs(5 * 60);
+/// What another computer is given goes by a list of devices read from Orbiters at most this long ago, as a hand-over does.
+const DESK_FRESH: Duration = if cfg!(test) { Duration::from_secs(20) } else { ROSTER_FRESH };
 /// Questions of the other computers answered at once at most.
 const AT_ONCE: usize = 12;
 
@@ -60,7 +62,13 @@ pub(super) struct Looks {
     /// The holder's last yes to this device's subscription, and the launcher's stand-in it was told to.
     yes: Option<(Instant, usize)>,
     direct: BTreeSet<DeviceId>,
+    /// Computers that said they answer no more, when, and with what they said of themselves then: not tried again for
+    /// [`SELDOM`], or until that changes.
+    over: BTreeMap<DeviceId, (Instant, Option<OfItself>)>,
 }
+
+/// What a computer says of its sign-in ([`Share::others`]).
+type OfItself = (bool, Option<String>, u64);
 
 /// The way to `device`: whichever link runs at the time.
 struct Over {
@@ -82,6 +90,12 @@ impl Carrier for Over {
     }
 
     fn done_with(&self, _photo: &Photo) {}
+
+    fn over(&self, why: &Why) {
+        if let Some(share) = self.ctl.upgrade().and_then(|c| c.devices_share()) {
+            share.said_over(self.device, why);
+        }
+    }
 }
 
 /// The desk's side of one question: who asks, and what this computer has for them.
@@ -91,8 +105,20 @@ struct AtDesk {
 }
 
 impl Room for AtDesk {
-    fn still(&self) -> bool {
-        self.share.upgrade().is_some_and(|s| s.serves(&self.device))
+    fn refuses(&self) -> Option<Why> {
+        match self.share.upgrade() {
+            Some(share) => share.refuses(&self.device, DESK_FRESH),
+            None => Some(Why::Unavailable),
+        }
+    }
+
+    /// This computer reads for the others; what a person presses there is not done here yet.
+    fn acts(&self) -> bool {
+        false
+    }
+
+    fn signed_out(&self, me: &str) -> bool {
+        self.share.upgrade().and_then(|s| s.ctl()).is_some_and(|ctl| signed_out(&ctl, Some(me)))
     }
 
     fn fetch(&self, _photo: &Photo) -> Option<Vec<u8>> {
@@ -116,16 +142,50 @@ impl Room for AtDesk {
     }
 }
 
+/// Nobody is signed in here (as `me`), for certain: not a sign-in under way, on its way back, or waiting for Orbiters.
+fn signed_out(ctl: &Controller, me: Option<&str>) -> bool {
+    let login = ctl.view().vrchat_login.clone();
+    login.allowed && !login.busy && !login.restoring && !login.waiting && login.own_user().is_none_or(|u| me.is_some_and(|me| u.id != me))
+}
+
 impl Share {
-    /// Whether `device` may use this computer's VRChat: one of the member's, sharing on, nothing of it taken back.
-    pub(super) fn serves(&self, device: &DeviceId) -> bool {
-        self.on().is_some()
+    /// Why `device` may not use this computer's VRChat now; none when it may. What giving it the sign-in itself requires is
+    /// required here too: one of the member's by a list read from Orbiters at most `fresh` ago, nothing in doubt.
+    ///
+    /// [`Why::Off`] is for good, and ends its use over there: it was removed, or what is shared with it was taken back. What
+    /// may be over in a moment is [`Why::Unavailable`].
+    fn refuses(&self, device: &DeviceId, fresh: Duration) -> Option<Why> {
+        if self.removed.locked().contains(device) || !self.roster.locked().contains_key(device) || !self.machine.locked().lets(&device.to_string()) {
+            return Some(Why::Off);
+        }
+        let sure = self.on().is_some()
             && !self.retired.load(Ordering::SeqCst)
             && !self.fenced.load(Ordering::SeqCst)
-            && self.roster.locked().contains_key(device)
-            && !self.removed.locked().contains(device)
+            && self.capable.load(Ordering::SeqCst)
+            && self.relays_off.load(Ordering::SeqCst)
             && !self.conflict(device)
-            && self.machine.locked().lets(&device.to_string())
+            && self.verified.locked().is_some_and(|t| t.elapsed() < fresh);
+        (!sure).then_some(Why::Unavailable)
+    }
+
+    /// [`Self::refuses`] for what goes on by itself (the events): the list read within a subscription's life.
+    pub(super) fn serves(&self, device: &DeviceId) -> bool {
+        self.refuses(device, FOLLOW_LIFE).is_none()
+    }
+
+    /// The list of devices read again before it is too old for whoever is served now, without waiting for it.
+    pub(super) fn keep_fresh(&self, fresh: Duration) {
+        if self.verified.locked().is_none_or(|t| t.elapsed() >= fresh / 2) {
+            (self.wake)();
+        }
+    }
+
+    /// `device`, which VRChat may be used through, says it answers no more: over at once, whatever its record still says.
+    fn said_over(self: &Arc<Self>, device: DeviceId, why: &Why) {
+        let of_itself = self.others.locked().get(&device).cloned();
+        self.looks.locked().over.insert(device, (Instant::now(), of_itself));
+        orbiters_core::log_info!("VRChat: another of your devices says it is not used through it any more ({why})", why = Word(if *why == Why::Off { "not shared" } else { "signed out" })); // i18n: not shown (the log)
+        self.look_through();
     }
 
     /// Whether `device` uses this computer's VRChat now: it asked for something, or renewed its events, within their life.
@@ -167,15 +227,35 @@ impl Share {
 
     fn through_answer(&self, from: &orbiters_link::DeviceId, body: &[u8]) -> Vec<u8> {
         let off = |why: Why| frame(&Said::Not { why }, &[]);
-        let (Some(ctl), Some(device)) = (self.on(), self.known(from)) else { return off(Why::Off) };
+        let Some(device) = self.known(from) else { return off(Why::Off) };
+        let Some(ctl) = self.on() else { return off(Why::Unavailable) };
         let room: Arc<dyn Room> = Arc::new(AtDesk { share: self.weak_self.locked().clone(), device });
-        if !room.still() {
-            return off(Why::Off);
+        // The list of devices read again where it is too old to go by; before that it is asked for ahead of time.
+        self.keep_fresh(DESK_FRESH);
+        if room.refuses() == Some(Why::Unavailable) {
+            if let Some(since) = Instant::now().checked_sub(DESK_FRESH) {
+                self.verified_since(since);
+            }
+        }
+        if let Some(why) = room.refuses() {
+            return off(why);
         }
         self.used_now(device);
         // One that itself goes through another computer serves nobody (the desk looks at that too).
-        let Some((client, _)) = ctl.vrchat_granted() else { return off(Why::SignedOut) };
+        let Some((client, _)) = ctl.vrchat_granted() else { return off(if signed_out(&ctl, None) { Why::SignedOut } else { Why::Unavailable }) };
         self.desk.answer(&device.to_string(), body, &client, &room)
+    }
+
+    #[cfg(test)]
+    pub(in crate::controller) fn desk_for_tests(&self, from: &DeviceId, body: &[u8]) -> Said {
+        let reply = self.through_answer(&link_id(from).unwrap(), body);
+        orbiters_core::vrchat_api::through::carry::unframe(&reply).unwrap().0
+    }
+
+    /// Tests: the list of devices was read from Orbiters this long ago.
+    #[cfg(test)]
+    pub(in crate::controller) fn read_ago_for_tests(&self, ago: Duration) {
+        *self.verified.locked() = Instant::now().checked_sub(ago);
     }
 
     /// One message to `peer`, and whether it can have arrived.
@@ -288,7 +368,12 @@ impl Share {
         let others = self.others.locked().clone();
         let known: BTreeSet<DeviceId> = self.roster.locked().keys().copied().collect();
         let removed = self.removed.locked().clone();
-        others.into_iter().filter(|(d, (on, _, _))| *on && known.contains(d) && !removed.contains(d)).filter_map(|(d, (_, user, _))| Some((d, user?))).filter(|(d, _)| !self.conflict(d)).collect()
+        let over: BTreeSet<DeviceId> = {
+            let mut looks = self.looks.locked();
+            looks.over.retain(|d, (at, said)| at.elapsed() < SELDOM && others.get(d) == said.as_ref());
+            looks.over.keys().copied().collect()
+        };
+        others.into_iter().filter(|(d, (on, _, _))| *on && known.contains(d) && !removed.contains(d) && !over.contains(d)).filter_map(|(d, (_, user, _))| Some((d, user?))).filter(|(d, _)| !self.conflict(d)).collect()
     }
 
     fn through_look(self: &Arc<Self>) {

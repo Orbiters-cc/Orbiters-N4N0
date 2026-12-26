@@ -27,6 +27,9 @@ pub fn route(snap: &crate::state::Snapshot) -> Result<Route, Why> {
         return Err(Why::Gated);
     }
     let Some(user) = snap.vrchat_login.user.as_ref() else { return Err(Why::SignIn) };
+    if snap.vrchat_login.acting_user().is_none() {
+        return Err(Why::Elsewhere);
+    }
     if !snap.vrchat.running {
         return Ok(Route::Closed);
     }
@@ -61,6 +64,7 @@ fn why_of(e: &anyhow::Error) -> Why {
     match e.downcast_ref::<Error>() {
         Some(Error::RateLimited(wait)) => Why::RateLimited { seconds: wait.as_secs().max(1) },
         Some(Error::Unauthorized | Error::Disabled) => Why::SignIn,
+        Some(Error::NotThrough) => Why::Elsewhere,
         Some(Error::NotFound) => Why::NotAllowed,
         Some(Error::Refused(_, m)) if !m.trim().is_empty() => Why::Failed(m.clone()),
         _ => Why::Failed(e.to_string()),

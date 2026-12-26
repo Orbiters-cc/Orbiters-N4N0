@@ -2194,7 +2194,12 @@ fn a_computer_that_goes_away_leaves_what_is_known_and_comes_back_by_itself() {
     a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     until(&mut a, &mut b, "b says a is away", |_, b| through(b) == Some(false));
-    b.ctl.launcher_tick();
+    // Its list is due meanwhile: nothing is tried while a cannot be reached.
+    b.ctl.launcher_due_for_tests();
+    for _ in 0..3 {
+        b.ctl.launcher_tick();
+    }
+    assert_eq!(b.ctl.launcher_due_for_tests(), 0, "asked of a computer that is away");
     let view = b.ctl.view();
     assert!(nova_of(&b).is_some(), "what is known stays");
     assert!(matches!(view.launcher.behind.as_ref().map(|b| &b.why), Some(orbiters_core::launcher::BehindWhy::Away(_))), "{:?}", view.launcher.behind);
@@ -2235,6 +2240,57 @@ fn a_sign_in_that_ends_or_a_device_removed_ends_what_went_through_it() {
         through(b).is_none() && user_of(b).is_none()
     });
     assert!(nova_of(&b).is_none(), "nor on its pages");
+}
+
+/// "Stop sharing" on a, or a signed out there, and b hears of it by a's answer alone: over at once on b, with what it showed.
+#[test]
+fn an_answer_that_says_it_is_over_ends_it_at_once() {
+    for stopped in [true, false] {
+        let srv = MemServer::default();
+        let (mut a, mut b, _, a_sent, _) = borrowing(&srv, VRCHAT);
+        until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+        b.ctl.launcher_tick();
+        assert!(nova_of(&b).is_some());
+        let client = b.ctl.vrchat_session().unwrap().client;
+        let read = || client.detached("test", |_| Ok(()), |c| c.user(NOVA)).map(drop);
+        let share = a.ctl.devices_share().unwrap();
+        let b_id = b.actor.engine.id();
+        if stopped {
+            // The list of devices is old and Orbiters cannot be asked for it: nothing is given, and nothing is over.
+            share.read_ago_for_tests(Duration::from_secs(3600));
+            let asked = a_sent.lock().unwrap().len();
+            assert!(read().is_err());
+            assert_eq!(a_sent.lock().unwrap().len(), asked);
+            assert_eq!(through(&b), Some(true), "for a moment, not for good");
+            a.pump();
+            assert_eq!(read(), Ok(()));
+            // Whatever b says of a press: a reads for it and does nothing.
+            let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
+            use orbiters_core::vrchat_api::through::carry::{Said, Why};
+            assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });
+            share.machine.locked().member_grant(&b_id.to_string(), VRCHAT);
+            a.press(Action::VrchatStop(b_id.to_string()));
+        } else {
+            a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+            let start = Instant::now();
+            while a.ctl.view().vrchat_login.user.is_some() || a.ctl.view().vrchat_login.busy {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        // b's own turn never comes, and a's record of itself still says "signed in" on b.
+        assert!(read().is_err());
+        let start = Instant::now();
+        while through(&b).is_some() || user_of(&b).is_some() || nova_of(&b).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(5), "still through a (stopped: {stopped})");
+            b.ctl.launcher_tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if stopped {
+            never(&mut a, &mut b, Duration::from_secs(3), "through a again", |_, b| through(b).is_some());
+        }
+        assert!(a_sent.lock().unwrap().iter().all(|s| s.method == "GET" || s.url.ends_with("/logout")));
+    }
 }
 
 #[test]

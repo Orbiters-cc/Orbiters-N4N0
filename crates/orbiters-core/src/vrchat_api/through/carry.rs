@@ -93,6 +93,13 @@ pub enum Why {
     Gone,
 }
 
+impl Why {
+    /// Whether it ends the use of that computer, and not this one question alone.
+    pub fn ends(&self) -> bool {
+        matches!(self, Why::SignedOut | Why::Off)
+    }
+}
+
 impl From<No> for Why {
     fn from(no: No) -> Why {
         match no {
@@ -136,6 +143,8 @@ pub trait Carrier: Send + Sync {
     /// Holds `png` ready to be fetched by that computer, until [`Carrier::done_with`].
     fn lend(&self, png: &[u8]) -> Option<Photo>;
     fn done_with(&self, photo: &Photo);
+    /// That computer said it answers no more: it is signed out, or not shared with this one ([`Why::ends`]).
+    fn over(&self, _why: &Why) {}
 }
 
 thread_local! {
@@ -162,12 +171,6 @@ pub(crate) fn random_id() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether `url` is a picture's address and not a question to the API ([`Client::image`]).
-fn picture(url: &str) -> bool {
-    let Some(path) = url.strip_prefix(BASE) else { return true };
-    path.starts_with("/image/") || path.strip_prefix("/file/").is_some_and(|rest| rest.contains('/'))
-}
-
 struct Through {
     carrier: Arc<dyn Carrier>,
     me: String,
@@ -176,6 +179,14 @@ struct Through {
 impl Through {
     fn message(&self, want: Want) -> Result<Vec<u8>> {
         serde_json::to_vec(&Message { v: VERSION, me: self.me.clone(), want }).map_err(|_| Error::InvalidResponse)
+    }
+
+    /// [`Self::not`] of what the other computer said: its goodbye is heard, whatever was asked.
+    fn told(&self, why: Why) -> Error {
+        if why.ends() {
+            self.carrier.over(&why);
+        }
+        Self::not(why)
     }
 
     fn not(why: Why) -> Error {
@@ -208,6 +219,9 @@ impl Through {
                         body.extend_from_slice(part);
                         misses = 0;
                     }
+                    // Full for a moment, there: the same part again.
+                    Some((Said::Not { why: Why::Busy }, _)) => std::thread::sleep(AGAIN.min(until.saturating_duration_since(Instant::now()))),
+                    Some((Said::Not { why }, _)) => return Err(self.told(why)),
                     _ => return Err(Error::Unavailable),
                 },
                 Carried::Older => return Err(Error::Unavailable),
@@ -244,7 +258,7 @@ impl Through {
                 Carried::Answer(reply) => match unframe(&reply) {
                     Some((Said::Answer { status, size, token }, part)) => return Ok(Self::response(status, self.whole(part, size, &token, until)?)),
                     Some((Said::Became { outcome: Outcome::Running }, _)) | Some((Said::Not { why: Why::Busy }, _)) => {}
-                    Some((Said::Not { why }, _)) => return Err(Self::not(why)),
+                    Some((Said::Not { why }, _)) => return Err(self.told(why)),
                     Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
                     Some((Said::Became { .. }, _)) | None => return Err(Error::InvalidResponse),
                 },
@@ -270,7 +284,7 @@ impl Through {
                 Some((Said::Answer { status, size, token }, part)) => {
                     return Ok(Self::response(status, self.whole(part, size, &token, until).unwrap_or_default()));
                 }
-                Some((Said::Not { why }, _)) => return Err(Self::not(why)),
+                Some((Said::Not { why }, _)) => return Err(self.told(why)),
                 Some((Said::Version { .. }, _)) => return Err(Error::OlderThere),
                 Some((Said::Became { outcome }, _)) => {
                     if let Some(known) = Self::known(outcome) {
@@ -324,8 +338,8 @@ impl Transport for Through {
             return Err(Error::NotThrough);
         }
         let until = r.deadline.unwrap_or_else(|| Instant::now() + READ_WAIT);
-        if r.method == "GET" && picture(&r.url) {
-            return self.read(Want::Picture { url: r.url }, until);
+        if let Some(picture) = (r.method == "GET").then(|| super::wall::Served::of(&r.url)).flatten() {
+            return self.read(Want::Picture { url: picture.url }, until);
         }
         let path = r.url.strip_prefix(BASE).ok_or(Error::NotThrough)?.to_string();
         let changes = r.method != "GET";

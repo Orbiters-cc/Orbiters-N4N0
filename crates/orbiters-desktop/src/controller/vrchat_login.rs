@@ -615,7 +615,7 @@ impl Controller {
         self.vrchat_at_launch(cached);
         self.schedule(
             super::scheduler::Lane::Io,
-            "vrchat-feature",
+            super::scheduler::FIRST,
             |s| (super::rest::Part::of(&s.account), s.settings.development),
             |ctl| {
                 if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
@@ -864,7 +864,7 @@ impl Controller {
             }
         }
         self.account_recheck_now();
-        self.rests.wake("vrchat-feature");
+        self.rests.wake(super::scheduler::FIRST);
     }
     /// The identity's grant holds: the gate goes on (pushed to the proof's end), or a new one takes the session over.
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
@@ -3044,6 +3044,10 @@ impl Controller {
         let Some((api, token, stamp)) = self.vrchat_ready() else { return };
         let generation = self.vrchat_login.lock().unwrap().generation;
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
+    }
+    /// Orbiters says yes again: a new grant takes the session over.
+    pub(super) fn test_vrchat_granted_again(&self) {
+        assert!(self.vrchat_login.lock().unwrap().grant(Duration::from_secs(3600)));
     }
     /// Another VRChat account is the one signed in, as far as what is shown goes.
     pub(super) fn test_vrchat_user(&self, id: &str) {

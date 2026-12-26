@@ -7,8 +7,8 @@
 //!   ([`LauncherState`]): whoever acts on somebody *not* being in the list (a friend lost, someone who came online, a session
 //!   that ended) reads that one, and so never takes a page that is missing for a person who left.
 //!
-//! VRChat's live messages are taken from before the first page: each is written down, and said again over what was asked before
-//! it came. A page asked for after a message already knows what the message said, and wins over it.
+//! VRChat's live messages are taken from the first page on: each is written down, and said again over what was asked before it came.
+//! A page asked for after a message already knows what the message said, and wins over it.
 //!
 //! Pure: no network, no clock (the times are passed in).
 use crate::launcher::*;
@@ -16,7 +16,7 @@ use crate::launcher_feed::{self, Decorations};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The friends of an account that are in so far, on their way to its list: what the friends column shows meanwhile.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -54,17 +54,19 @@ impl Coming {
             out.verified_for = self.verified_for.clone();
             (out.me, out.kept) = (None, None);
             out.friends.clear();
+            out.unnamed.clear();
             out.groups.clear();
             out.invites.clear();
             out.boops.clear();
             out.group_announcements.clear();
         }
         out.possible = Possible { play: shown.possible.play, ..self.possible };
-        if out.boop_emojis.is_empty() {
+        if !theirs || out.boop_emojis.is_empty() {
             out.boop_emojis = self.boop_emojis.clone();
         }
         let gone: HashSet<&str> = self.gone.iter().map(String::as_str).collect();
         out.friends.retain(|f| !gone.contains(f.id.as_str()));
+        out.unnamed.retain(|f| !self.knows(&f.id));
         let at: HashMap<String, usize> = out.friends.iter().enumerate().map(|(i, f)| (f.id.clone(), i)).collect();
         for f in &self.friends {
             match at.get(&f.id) {
@@ -86,6 +88,16 @@ impl Coming {
             Some(Behind { since: shown.kept, why })
         });
         Some(out)
+    }
+
+    /// Whether it is known of `id` where they are now, or that they are no friend any more. Else their page is still to come.
+    pub fn knows(&self, id: &str) -> bool {
+        self.now(id).is_some() || self.gone.iter().any(|g| g == id)
+    }
+
+    /// `id` as they are now, when they are in.
+    pub fn now(&self, id: &str) -> Option<&Friend> {
+        self.friends.iter().find(|f| f.id == id)
     }
 }
 
@@ -140,17 +152,38 @@ struct Message {
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     /// Of this friend.
-    Friend { id: String, deleted: bool },
+    Friend { id: String, says: Says },
     /// Of the account itself.
     Me,
     /// An invite, a request, a boop, or one that is over.
     Notice,
 }
 
+/// What a message says of a friend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Says {
+    /// Where they are now, or that they went offline.
+    Where,
+    /// Only who they are: their name, their status.
+    Who,
+    /// They are a friend now, or no friend any more.
+    Made,
+    Lost,
+}
+
+/// Someone as a read has them.
+#[derive(Clone, Debug)]
+pub enum Now {
+    In(Box<Friend>, Option<Decorations>),
+    /// A friend no more.
+    Gone,
+    /// Their page is still to come, or they are nobody of the account's.
+    Not,
+}
+
 /// One read of an account's list, as far as it is.
+#[derive(Default)]
 pub struct Reading {
-    /// The first page's time: how fresh all of it is.
-    begun: Instant,
     step: Option<Step>,
     online: BTreeMap<String, Entry>,
     offline: BTreeMap<String, Entry>,
@@ -178,32 +211,13 @@ pub struct Whole {
     pub state: LauncherState,
     pub favourites: Vec<(String, String)>,
     pub worn: BTreeMap<String, Decorations>,
-    /// Friends the account still lists that no page gave (someone moved from a page to the next between the two): kept as they
-    /// were known, once ([`Reading::whole`]).
-    pub missed: BTreeSet<String>,
     /// Each friend's answer, for the pictures' log.
     pub answers: Vec<(String, Value)>,
 }
 
 impl Reading {
-    pub fn new(now: Instant) -> Self {
-        Self {
-            begun: now,
-            step: Some(Step::Friends { offline: false, page: 0 }),
-            online: BTreeMap::new(),
-            offline: BTreeMap::new(),
-            favourites: None,
-            members: BTreeMap::new(),
-            account: None,
-            states: BTreeMap::new(),
-            notices: Default::default(),
-            notices_asked: None,
-            messages: Vec::new(),
-            broke: Vec::new(),
-            again: None,
-            rejoin: None,
-            spoiled: false,
-        }
+    pub fn new() -> Self {
+        Self { step: Some(Step::Friends { offline: false, page: 0 }), ..Self::default() }
     }
 
     /// What is asked next; none once everything is in.
@@ -211,19 +225,15 @@ impl Reading {
         self.step
     }
 
-    /// Whether anything of it is in.
-    pub fn has_friends(&self) -> bool {
-        !self.online.is_empty() || !self.offline.is_empty()
-    }
-
     /// How many friends the pages gave.
     pub fn friends_in(&self) -> usize {
         self.online.len() + self.offline.len()
     }
 
-    /// Whether what is in may be gone on from at `now`: read within `fresh`.
-    pub fn good(&self, now: Instant, fresh: Duration) -> bool {
-        !self.spoiled && now.saturating_duration_since(self.begun) < fresh
+    /// Whether what is in may be gone on from. However long the cut was: who is online is asked again after a long one, and the
+    /// account's own word comes last.
+    pub fn good(&self) -> bool {
+        !self.spoiled
     }
 
     /// Goes on after a cut. `live`: VRChat's messages came all along since the online friends were asked for, or the cut was too
@@ -236,7 +246,8 @@ impl Reading {
         }
         self.again = Some(now);
         self.rejoin = match self.step {
-            Some(Step::Friends { offline: false, .. }) => None,
+            // Cut again on the way through who is online: on from where the first cut was.
+            Some(Step::Friends { offline: false, .. }) => self.rejoin,
             // The account's word is from before the cut too: asked again, last as ever.
             None | Some(Step::Account | Step::Notifications | Step::NotificationsV2) => {
                 self.account = None;
@@ -294,23 +305,30 @@ impl Reading {
         }
     }
 
-    /// A live message came.
-    pub fn hears(&mut self, at: Instant, now: i64, message: &str) {
-        let Ok(v) = serde_json::from_str::<Value>(message) else { return };
+    /// A live message came. The friend it is about, when it is about one.
+    pub fn hears(&mut self, at: Instant, now: i64, message: &str) -> Option<String> {
+        let v = serde_json::from_str::<Value>(message).ok()?;
         let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
         let kind = match kind {
             "friend-online" | "friend-location" | "friend-active" | "friend-update" | "friend-add" | "friend-offline" | "friend-delete" => {
                 let content = launcher_feed::decoded(v.get("content"));
                 let id = content.get("userId").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
                 if !crate::vrchat_accounts::is_user_id(&id) {
-                    return;
+                    return None;
                 }
-                Kind::Friend { id, deleted: kind == "friend-delete" }
+                let says = match kind {
+                    "friend-update" => Says::Who,
+                    "friend-add" => Says::Made,
+                    "friend-delete" => Says::Lost,
+                    _ => Says::Where,
+                };
+                Kind::Friend { id, says }
             }
             "user-update" | "user-location" => Kind::Me,
             "notification" | "notification-v2" | "notification-v2-delete" | "hide-notification" | "clear-notification" => Kind::Notice,
-            _ => return,
+            _ => return None,
         };
+        let about = if let Kind::Friend { id, .. } = &kind { Some(id.clone()) } else { None };
         if self.messages.len() >= MESSAGES {
             self.spoiled = true;
             self.messages.clear();
@@ -318,6 +336,7 @@ impl Reading {
         if !self.spoiled {
             self.messages.push(Message { at, now, kind, text: message.to_string() });
         }
+        about
     }
 
     /// The live messages broke off.
@@ -362,63 +381,100 @@ impl Reading {
         launcher_feed::friend(&v, self.online.contains_key(id)).unwrap_or_else(|| entry.friend.clone())
     }
 
-    /// Whether `message` about `id` is newer than what the read knows of them: it came after their page was asked for, and the
-    /// account's own word, when it is newer still, did not come over a break in the messages (who went meanwhile is in that word
-    /// alone).
-    fn counts(&self, message: &Message, id: &str, entry: Option<&Entry>) -> bool {
-        if entry.is_some_and(|e| message.at < e.asked) {
-            return false;
+    /// `id` as they are now: their page (or the account's word alone, [`launcher_feed::listed_only`]), then what VRChat said since.
+    /// `said`: the messages about them, in order. `known`: them as they were known before.
+    fn person(&self, id: &str, said: &[&Message], known: &dyn Fn(&str) -> Option<Friend>) -> Now {
+        let entry = self.entry(id);
+        let listed = self.states.get(id).copied();
+        // Read before a cut, and in none of the account's lists after it.
+        let mut lost = listed.is_none() && !self.states.is_empty() && self.again.zip(entry).is_some_and(|(again, e)| e.asked < again);
+        let mut now = match (entry, listed) {
+            _ if lost => None,
+            (Some(entry), _) => Some(self.said(id, entry)),
+            (None, Some(state)) => Some(launcher_feed::listed_only(id, state, known(id))),
+            (None, None) => None,
+        };
+        let mut worn = entry.map(|e| launcher_feed::decorations(&e.raw));
+        let mut last = None;
+        for message in said {
+            let Kind::Friend { says, .. } = message.kind else { continue };
+            if entry.is_some_and(|e| message.at < e.asked) {
+                continue;
+            }
+            match says {
+                // A word about someone who is no friend any more may come late: only being made one again counts.
+                Says::Where | Says::Who if lost => continue,
+                // Who they are and not where makes nobody of the list out of someone who is not in yet.
+                Says::Who if now.is_none() => continue,
+                Says::Lost => (lost, now, worn, last) = (true, None, None, Some(message.at)),
+                _ => {
+                    // (A message that says too little to make a person of is about the one known: where they were is said over.)
+                    let before = now.take().or_else(|| if says == Says::Where { known(id) } else { None });
+                    let mut one = LauncherState { friends: before.into_iter().collect(), ..LauncherState::default() };
+                    one.set_unnamed_apart();
+                    let decorations = launcher_feed::apply(&mut one, &[], &message.text, message.now).decorations;
+                    if let Some((_, d)) = decorations.into_iter().next() {
+                        worn = Some(d);
+                    }
+                    (lost, now, last) = (false, one.friends.pop().or_else(|| one.unnamed.pop()), Some(message.at));
+                }
+            }
         }
-        let word = self.account.as_ref().map(|(at, _)| *at).filter(|at| self.states.contains_key(id) && message.at < *at);
-        word.is_none_or(|word| !self.broke.iter().any(|broke| *broke >= message.at && *broke < word))
+        // The account's own word is newer, and VRChat's messages broke off between the two: which section they are in, and whether
+        // they are a friend at all, it says. The last place known stays where it says nothing against it.
+        let word = self.account.as_ref().map(|(at, _)| *at).filter(|_| !self.states.is_empty());
+        if last.zip(word).is_some_and(|(last, word)| last < word && self.broke.iter().any(|broke| *broke >= last && *broke < word)) {
+            match listed {
+                None => (lost, now) = (true, None),
+                Some(state) if now.as_ref().is_none_or(|f| section(f.presence) != state) => {
+                    let before = now.take().or_else(|| entry.map(|e| self.said(id, e))).or_else(|| known(id));
+                    let unknown = before.as_ref().is_none_or(|b| b.only_listed);
+                    let mut f = launcher_feed::listed_only(id, state, before);
+                    f.only_listed = unknown || f.presence == Presence::InGame;
+                    (lost, now) = (false, Some(f));
+                }
+                Some(_) => {}
+            }
+        }
+        match now {
+            Some(mut f) => {
+                if self.has_members() {
+                    f.favourite_groups = self.members.get(id).cloned().unwrap_or_default();
+                }
+                Now::In(Box::new(f), worn)
+            }
+            None if lost => Now::Gone,
+            None => Now::Not,
+        }
     }
 
-    /// Everyone who is in, as they are now: their page, then what VRChat said since. `known`: someone as they were known before,
-    /// for a message about a person no page gave yet. And who is a friend no more.
+    /// `id` as they are now, alone: what one message changed. A friend nobody here can name yet is as one who is not in.
+    pub fn now(&self, id: &str, known: &dyn Fn(&str) -> Option<Friend>) -> Now {
+        let said: Vec<&Message> = self.messages.iter().filter(|m| matches!(&m.kind, Kind::Friend { id: of, .. } if of == id)).collect();
+        match self.person(id, &said, known) {
+            Now::In(f, _) if f.name.is_empty() => Now::Not,
+            now => now,
+        }
+    }
+
+    /// Everyone who is in, as they are now ([`Self::person`]), what they wear, and who is a friend no more.
     fn people(&self, known: &dyn Fn(&str) -> Option<Friend>) -> (BTreeMap<String, Friend>, BTreeMap<String, Decorations>, Vec<String>) {
-        let mut people = BTreeMap::new();
-        let mut worn = BTreeMap::new();
-        let mut gone = Vec::new();
-        let ids: BTreeSet<&String> = self.online.keys().chain(self.offline.keys()).collect();
-        for id in ids {
-            let Some(entry) = self.entry(id) else { continue };
-            // Read before a cut, and in none of the account's lists after it.
-            if !self.states.is_empty() && !self.states.contains_key(id) && self.again.is_some_and(|again| entry.asked < again) {
-                gone.push(id.clone());
-                continue;
-            }
-            worn.insert(id.clone(), launcher_feed::decorations(&entry.raw));
-            people.insert(id.clone(), self.said(id, entry));
-        }
-        // What came since, over those it is about alone (each message sorts the list it is applied to).
-        let mut touched = LauncherState::default();
-        let mut about: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut said: BTreeMap<&str, Vec<&Message>> = BTreeMap::new();
         for message in &self.messages {
-            let Kind::Friend { id, deleted } = &message.kind else { continue };
-            if !self.counts(message, id, self.entry(id)) {
-                continue;
-            }
-            if about.insert(id, *deleted).is_none() {
-                // (A message that says too little to make a person of is about the one known.)
-                touched.friends.extend(people.get(id).cloned().or_else(|| known(id)));
-            }
-            for (id, d) in launcher_feed::apply(&mut touched, &[], &message.text, message.now).decorations {
-                worn.insert(id, d);
+            if let Kind::Friend { id, .. } = &message.kind {
+                said.entry(id).or_default().push(message);
             }
         }
-        for f in touched.friends {
-            people.insert(f.id.clone(), f);
-        }
-        for (id, deleted) in about {
-            if deleted {
-                people.remove(id);
-                worn.remove(id);
-                gone.push(id.to_string());
-            }
-        }
-        for f in people.values_mut() {
-            if self.has_members() {
-                f.favourite_groups = self.members.get(&f.id).cloned().unwrap_or_default();
+        let ids: BTreeSet<&str> = self.online.keys().chain(self.offline.keys()).chain(self.states.keys()).map(String::as_str).chain(said.keys().copied()).collect();
+        let (mut people, mut worn, mut gone) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        for id in ids {
+            match self.person(id, said.get(id).map_or(&[][..], Vec::as_slice), known) {
+                Now::In(f, d) => {
+                    people.insert(id.to_string(), *f);
+                    worn.extend(d.map(|d| (id.to_string(), d)));
+                }
+                Now::Gone => gone.push(id.to_string()),
+                Now::Not => {}
             }
         }
         (people, worn, gone)
@@ -429,32 +485,18 @@ impl Reading {
         self.favourites.is_some() && !matches!(self.step, Some(Step::Favourites)) && self.rejoin != Some(Step::Favourites)
     }
 
-    /// Those who are in so far, for [`Coming`]: the friends, what they wear, who is a friend no more, and the favourite groups once
+    /// Those who are in so far, for [`Coming`]: the friends (but for those nobody here can name, [`LauncherState::unnamed`]), what they wear, who is a friend no more, and the favourite groups once
     /// it is known who is in which.
     #[allow(clippy::type_complexity)]
     pub fn coming(&self, known: &dyn Fn(&str) -> Option<Friend>) -> (Vec<Friend>, BTreeMap<String, Decorations>, Vec<String>, Option<Vec<(String, String)>>) {
         let (people, worn, gone) = self.people(known);
-        (people.into_values().collect(), worn, gone, self.favourites.clone().filter(|_| self.has_members()))
+        (people.into_values().filter(|f| !f.name.is_empty()).collect(), worn, gone, self.favourites.clone().filter(|_| self.has_members()))
     }
 
-    /// The account's list, once everything is in ([`Self::next`] is none). `before`: its friends as they were known; `missed`:
-    /// those the last read missed ([`Whole::missed`]) and this one may not miss again (an account VRChat closed stays in the
-    /// lists of its friends and is on no page).
-    pub fn whole(&self, before: &[Friend], missed: &BTreeSet<String>) -> Whole {
-        let old: HashMap<&str, &Friend> = before.iter().map(|f| (f.id.as_str(), f)).collect();
-        let (mut people, worn, gone) = self.people(&|id| old.get(id).map(|f| (*f).clone()));
-        let mut kept = BTreeSet::new();
-        for (id, state) in &self.states {
-            if people.contains_key(id) || missed.contains(id) || gone.contains(id) {
-                continue;
-            }
-            if let Some(f) = old.get(id.as_str()) {
-                let mut f = placed((*f).clone(), state);
-                f.favourite_groups = self.members.get(id).cloned().unwrap_or_default();
-                people.insert(id.clone(), f);
-                kept.insert(id.clone());
-            }
-        }
+    /// The account's list, once everything is in ([`Self::next`] is none). `known`: a friend as they were known before, for one the
+    /// account lists and no page gave.
+    pub fn whole(&self, known: &dyn Fn(&str) -> Option<Friend>) -> Whole {
+        let (people, worn, _) = self.people(known);
         let me = self.account.as_ref().and_then(|(_, v)| {
             let mut v = v.clone();
             v["state"] = Value::String("online".into());
@@ -475,6 +517,7 @@ impl Reading {
             group_announcements,
             ..LauncherState::default()
         };
+        state.set_unnamed_apart();
         let icons: HashMap<&str, &str> = state.friends.iter().map(|f| (f.id.as_str(), f.look.icon.as_str())).collect();
         for i in &mut state.invites {
             i.from_icon = icons.get(i.from_id.as_str()).copied().unwrap_or_default().to_string();
@@ -499,20 +542,17 @@ impl Reading {
         }
         launcher_feed::regroup(&mut state, &favourites);
         let answers = self.online.iter().chain(self.offline.iter().filter(|(id, _)| !self.online.contains_key(*id))).map(|(id, e)| (id.clone(), e.raw.clone())).collect();
-        Whole { state, favourites, worn, missed: kept, answers }
+        Whole { state, favourites, worn, answers }
     }
 }
 
-/// Someone as they were known, in the section the account's lists say they are in now.
-fn placed(mut f: Friend, state: &str) -> Friend {
-    match state {
-        "offline" => (f.presence, f.whereabouts, f.status) = (Presence::Offline, Whereabouts::Offline, Status::Offline),
-        "active" => (f.presence, f.whereabouts, f.platform) = (Presence::Website, Whereabouts::Website, Platform::Web),
-        // In the game, somewhere: only a place known from the game itself is one.
-        _ if f.presence != Presence::InGame => (f.presence, f.whereabouts) = (Presence::InGame, Whereabouts::Private),
-        _ => {}
+/// How the account's own lists name the section of `presence` ([`launcher_feed::friend_states`]).
+fn section(presence: Presence) -> &'static str {
+    match presence {
+        Presence::InGame => "online",
+        Presence::Website => "active",
+        Presence::Offline => "offline",
     }
-    f
 }
 
 #[cfg(test)]

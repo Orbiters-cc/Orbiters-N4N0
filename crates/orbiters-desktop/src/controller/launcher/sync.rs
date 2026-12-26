@@ -286,12 +286,12 @@ impl Controller {
             }
             // Through another computer now, or no longer, as the same account.
             moved = account.is_some() && rt.through.replace(through).is_some_and(|before| before != through) && !changed;
-            // The pages of a read that was cut are gone on from by the same session alone, and never from before a sleep.
-            if changed || moved || woke {
+            // The pages of a read that was cut are gone on from by the same session alone; what VRChat said during a sleep is missing.
+            if changed || moved {
                 rt.reading = None;
             }
-            if changed {
-                rt.missed.clear();
+            if let Some(r) = rt.reading.as_mut().filter(|_| woke) {
+                r.missed = true;
             }
             // While the live updates are down, the list is read in full more often (they are tried again meanwhile).
             let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
@@ -390,6 +390,9 @@ impl Controller {
                 (Some(client), Some(by)) => self.launcher_read_signed_in(client, by),
                 _ => self.launcher_read_local(),
             }
+        }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
         }
         self.launcher_settle_accepted(client.as_ref(), by.as_ref());
         if let (Some(client), Some(by)) = (&client, &by) {
@@ -689,6 +692,7 @@ impl Controller {
     }
 
     pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
+        let began = Instant::now();
         let through = client.locked().goes_through();
         let says = || self.view().vrchat_login.through.as_ref().map(|t| t.acts).unwrap_or_default();
         let acts = says();
@@ -723,9 +727,11 @@ impl Controller {
                     rt.retry_at = None;
                     rt.following.live_at = Some(now());
                     rt.following.failed = None;
-                    rt.following.rate_limited = false;
-                    // What the pipeline missed while it was down is in this read.
-                    rt.resync.store(false, Ordering::Release);
+                    (rt.following.rate_limited, rt.following.put_off) = (false, false);
+                    // What the pipeline missed while it was down is in this read; but not what one it opened itself missed since: that
+                    // one would have been opened now, and what it misses is read again then.
+                    let missed = rt.reading.as_ref().is_some_and(|r| r.opened && r.missed);
+                    rt.resync.store(missed, Ordering::Release);
                     rt.favourite_groups = groups;
                     rt.worn = worn;
                     rt.cooldowns.mark(&mut state.friends, now());
@@ -740,7 +746,8 @@ impl Controller {
                     }
                     // The worlds named already keep their names: a full read does not blank them for a moment.
                     fill_worlds(&mut state, &rt.worlds);
-                    rt.pipeline.is_none()
+                    // (Refused during this read: the next look asks again, as ever.)
+                    rt.pipeline.is_none() && !rt.reading.as_ref().is_some_and(|r| r.refused)
                 };
                 let written = self.launcher_commit_read_of(by, Some((client, through)), state);
                 self.launcher_read_ends(by, written);
@@ -753,6 +760,7 @@ impl Controller {
                 }
             }
             Err(e) => {
+                let put_off = matches!(e, Error::RateLimited(_)) || (e == Error::Unavailable && client.locked().unwell_since(began));
                 let first = {
                     // Tried for this account: the next try after a growing wait, never every two seconds.
                     let mut rt = self.launcher.locked();
@@ -764,6 +772,7 @@ impl Controller {
                     rt.retry_at = Some(Instant::now() + if through { THROUGH_AGAIN.saturating_mul(1 << (rt.failures - 1).min(5)).min(THROUGH_MOST) } else { retry_wait(rt.failures, &e, random()) });
                     rt.following.failed = (!through).then(|| error_text(&e));
                     rt.following.rate_limited = matches!(e, Error::RateLimited(_));
+                    rt.following.put_off = put_off;
                     rt.failures == 1
                 };
                 if through && !first {
@@ -909,12 +918,7 @@ impl Controller {
             );
             if ended == orbiters_core::pipeline::Ended::Refused {
                 if let Some(ctl) = weak.upgrade() {
-                    let mut rt = ctl.launcher.locked();
-                    if rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, &stop)) {
-                        rt.pipeline = None;
-                        rt.pipeline_client = None;
-                        rt.messages_end();
-                    }
+                    ctl.launcher_pipeline_refused(&stop);
                 }
             }
         });
@@ -927,9 +931,22 @@ impl Controller {
         }
     }
 
+    /// VRChat refused the connection `from` for good: the next look opens another, not the read that is under way.
+    pub(in crate::controller) fn launcher_pipeline_refused(&self, from: &Arc<AtomicBool>) {
+        let mut rt = self.launcher.locked();
+        if rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) {
+            rt.pipeline = None;
+            rt.pipeline_client = None;
+            rt.messages_end();
+            if let Some(r) = rt.reading.as_mut() {
+                r.refused = true;
+            }
+        }
+    }
+
     /// The pipeline `from` is up, or down (only while it is still the launcher's). Up after it was down a while: what came
     /// meanwhile was missed, so the list is read in full (at once after failed reads: VRChat is reachable again, unless it
-    /// asked to wait). The same path the pipeline's thread takes; tests call it for a made-up connection.
+    /// asked to wait or is out of service). The same path the pipeline's thread takes; tests call it for a made-up connection.
     pub(in crate::controller) fn launcher_pipeline_says(&self, from: &Arc<AtomicBool>, up: bool) -> bool {
         let mut rt = self.launcher.locked();
         if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
@@ -944,14 +961,12 @@ impl Controller {
             self.vrchat_forward_up(&whose, false, false);
             return true;
         }
-        rt.following.pipeline_up = true;
-        rt.following.up_since.get_or_insert_with(Instant::now);
-        rt.following.pipeline_down = None;
+        rt.messages_begin();
         rt.following.live_at = Some(now());
         if was_down.is_some_and(|d| d > MISSED_AFTER) {
             rt.resync.store(true, Ordering::Release);
         }
-        let read_now = rt.failures > 0 && !rt.following.rate_limited;
+        let read_now = rt.failures > 0 && !rt.following.put_off;
         if read_now {
             rt.retry_at = Some(Instant::now());
         }
@@ -990,11 +1005,14 @@ impl Controller {
     /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.
     /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
     pub(in crate::controller) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) -> bool {
-        let rt = self.launcher.locked();
+        let mut rt = self.launcher.locked();
         if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
             return false;
         }
         rt.resync.store(true, Ordering::Release);
+        if let Some(r) = rt.reading.as_mut() {
+            r.missed = true;
+        }
         drop(rt);
         self.rests.wake("launcher");
         true

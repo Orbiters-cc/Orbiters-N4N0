@@ -113,7 +113,7 @@ const AFTER_PANIC: Duration = Duration::from_secs(60);
 /// The loop that asks Orbiters whether VRChat may be used, and restores its session: Home's friends, Social and all that is sent
 /// wait for it, so it has the first free thread of its lane. With Orbiters slow (5 s an answer), it waited behind three rounds of
 /// questions nobody was waiting for: 15 s at each start. The others keep their order and the lane's other thread.
-const FIRST: &str = "vrchat-feature"; // i18n: not shown (a worker's name)
+pub(super) const FIRST: &str = "vrchat-feature"; // i18n: not shown (a worker's name)
 
 fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
     loop {

@@ -989,15 +989,15 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     let p = ui.painter().clone();
     widgets::frame(&p, rect, theme::CARD_RADIUS, column_fill());
     paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
-    let (in_game, web, _) = list::counts(&state.data);
+    let online = state.numbers().map_or(0, |(in_game, web, _)| in_game + web);
     let top = Rect::from_center_size(pos2(rect.center().x, rect.top() + 34.0), vec2(44.0, 44.0));
     let id = Id::unique("launcher-rail-open");
     let resp = ui.interact(top, id, Sense::click());
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     p.circle_filled(top.center(), 22.0, theme::mix(theme::white(0.07), theme::white(0.14), hover));
     widgets::icon(&p, top.center(), icons::USERS, 20.0, theme::fg());
-    if in_game + web > 0 && !state.coming {
-        widgets::count_badge(&p, top.right_top() + vec2(-4.0, 6.0), in_game + web);
+    if online > 0 {
+        widgets::count_badge(&p, top.right_top() + vec2(-4.0, 6.0), online);
     }
     // Something received (a boop, an invite request): a little green hand on the button's foot.
     let got = state.data.boops.iter().any(|b| !state.dismissed.contains(&b.id))

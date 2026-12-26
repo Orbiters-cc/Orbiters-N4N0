@@ -251,6 +251,11 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
 fn end_coming(s: &mut Snapshot, rt: &mut Runtime) {
     s.friends_coming.set(None);
     rt.coming_for = None;
+    end_copys(s);
+}
+
+/// What was opened beside a list that is no signed-in account's goes.
+fn end_copys(s: &mut Snapshot) {
     if !matches!(s.launcher.source, Source::SignedIn { .. }) && (s.launcher.profile.is_some() || s.launcher.mine.is_some() || !s.launcher.leaving.is_empty()) {
         let l = &mut *s.launcher;
         (l.profile, l.mine) = (None, None);
@@ -456,6 +461,11 @@ impl Controller {
             coming.verified_for = Some(by.stamp.said(Some(&by.user)));
             rt.coming_for = Some(by.stamp.clone());
             shown = true;
+            // The first of them, over another tool's copy: a window open on someone of the copy says what that tool wrote of them, and
+            // is no window of this account's.
+            if s.friends_coming.is_none() {
+                end_copys(s);
+            }
             s.friends_coming.set(Some(coming))
         });
         shown
@@ -472,17 +482,15 @@ impl Controller {
         });
     }
 
-    /// The cool-downs of a boop or a request just sent, onto the friends that are in so far.
-    pub(super) fn mark_coming(&self, by: &By, mark: impl FnOnce(&mut [orbiters_core::launcher::Friend])) {
+    /// The friends in so far of `by`'s account, changed (a word about one of them, a boop's cool-down), while they are on show.
+    pub(super) fn change_coming(&self, by: &By, change: impl FnOnce(&mut Coming)) {
         self.update_if(|s| {
-            if !s.friends_coming.as_ref().is_some_and(|c| c.user_id == by.user) {
+            if !s.friends_coming.as_ref().is_some_and(|c| c.user_id == by.user) || !same(self.vrchat_login.locked().coming_for.as_ref(), Some(&by.stamp)) {
                 return false;
             }
-            let before = s.friends_coming.clone();
-            if let Some(coming) = s.friends_coming.as_mut() {
-                mark(&mut coming.friends);
-            }
-            s.friends_coming != before
+            let Some(mut coming) = (*s.friends_coming).clone() else { return false };
+            change(&mut coming);
+            s.friends_coming.set(Some(coming))
         });
     }
 

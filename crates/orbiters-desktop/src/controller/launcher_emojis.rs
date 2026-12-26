@@ -62,8 +62,10 @@ impl Controller {
             }
         }
         let offered = offered(Some(account));
+        // On its list, or while that is still being read, beside those who are in: never on another tool's copy.
+        self.change_coming(&by, |coming| coming.boop_emojis = offered.clone());
         self.publish_launcher(&by, |l| {
-            if !anothers(&l.source, account) {
+            if matches!(&l.source, Source::SignedIn { user_id, .. } if user_id == account) {
                 l.boop_emojis = offered;
             }
         });

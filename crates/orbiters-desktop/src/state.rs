@@ -1435,6 +1435,37 @@ impl Snapshot {
         }
     }
 
+    /// The friend `id` of the signed-in account `user`, as VRChat said it last: among those who are in, else on that account's own
+    /// list. Never one of another account's list, nor of another tool's copy: what is written of them there is not this account's.
+    pub fn friend_of(&self, user: &str, id: &str) -> Option<&orbiters_core::launcher::Friend> {
+        if let Some(coming) = self.friends_coming.as_ref().filter(|c| c.user_id == user) {
+            if coming.knows(id) {
+                return coming.now(id);
+            }
+        }
+        self.launcher.friend(id).filter(|_| self.lists(user))
+    }
+
+    /// Whether `id` is a friend of the signed-in account `user`, be it one nobody here can name ([`LauncherState::unnamed`]).
+    ///
+    /// [`LauncherState::unnamed`]: orbiters_core::launcher::LauncherState::unnamed
+    pub fn is_friend_of(&self, user: &str, id: &str) -> bool {
+        match self.friends_coming.as_ref().filter(|c| c.user_id == user && c.knows(id)) {
+            Some(coming) => coming.now(id).is_some(),
+            None => self.lists(user) && self.launcher.is_friend(id),
+        }
+    }
+
+    /// The signed-in account `user` itself, once its own answer is in.
+    pub fn me_of(&self, user: &str) -> Option<&orbiters_core::launcher::Friend> {
+        self.launcher.me.as_ref().filter(|m| m.id == user && self.lists(user))
+    }
+
+    /// Whether the list on show is the signed-in account `user`'s.
+    fn lists(&self, user: &str) -> bool {
+        matches!(&self.launcher.source, orbiters_core::launcher::Source::SignedIn { user_id, .. } if user_id == user)
+    }
+
     /// The moment chosen for the 3D of the session in `dir`, where one was.
     pub fn chosen_when(&self, dir: &std::path::Path) -> Option<MakeWhen> {
         self.reconstruct_when.iter().find(|(d, _)| d == dir || d.file_name().is_some() && d.file_name() == dir.file_name()).map(|(_, when)| *when)

@@ -250,9 +250,11 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
         return;
     }
     let (Some(visit), Some(me)) = (selection.instance().cloned(), desk.asker().account.clone()) else { return };
-    if joins(state, &visit, selection.origin(), &me) {
+    // (Whose page is still to come may be a friend after all: the choice waits for them, and for nobody else.)
+    let friend = |id: &str| state.has_friend(id);
+    if joins(&friend, &visit, selection.origin(), &me) {
         check(state, cx, None);
-    } else if !state.coming {
+    } else if !joins(&|id| friend(id) || !state.knows(id), &visit, selection.origin(), &me) {
         // Another account's now, which its link does not let in.
         state.places.desk.go_home();
         state.places.notice = Some((orbiters_i18n::tr!("{name} is no longer available: Play starts VRChat at home.", name = world_name(&visit)), clock));
@@ -260,10 +262,10 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
 }
 
 /// Whether `me` goes into it by its link alone: one of the history (its owner was a friend then), a friend's by the
-/// friends of now.
-fn joins(state: &State, visit: &Visit, origin: &Origin, me: &str) -> bool {
+/// friends of now (`friend`).
+fn joins(friend: &dyn Fn(&str) -> bool, visit: &Visit, origin: &Origin, me: &str) -> bool {
     match origin {
-        Origin::Friend { .. } => joinable_without_asking(&visit.instance, me, &|id| state.has_friend(id)),
+        Origin::Friend { .. } => joinable_without_asking(&visit.instance, me, friend),
         // Judged in the event's window by the group's rules (membership, a friend inside), which a location alone cannot tell.
         Origin::Event { .. } => orbiters_core::launcher_feed::instance_group_id(&visit.instance).is_some() || rejoinable(&visit.instance, me),
         _ => rejoinable(&visit.instance, me),
@@ -272,11 +274,16 @@ fn joins(state: &State, visit: &Visit, origin: &Origin, me: &str) -> bool {
 
 /// A friend's instance (REQUEST23): it goes when the friend left it or went offline; the choice goes back to Home and the
 /// line says so, as when any chosen place goes. A list that is not the account's own says nothing of who left.
-fn friend_left(state: &mut State, clock: f64) {
+pub(super) fn friend_left(state: &mut State, clock: f64) {
     let Some(Offer { visit, origin: Origin::Friend { id, name, .. } }) = state.places.desk.offer().cloned() else { return };
+    // Their page is still to come, and with it the word on where they are: they are not said to have left. Once it is in, or VRChat
+    // said something of them, they are as anyone's friend is.
+    if !state.knows(&id) {
+        return;
+    }
     let found = state.data.friends.iter().find(|f| f.id == id);
-    // The rest of the list is still coming in, and with it the account's word on where each is: nobody is said to have left.
-    if state.coming {
+    // Said to be in the game and not where: that is not somewhere else.
+    if found.is_some_and(|f| f.only_listed && f.presence == orbiters_core::launcher::Presence::InGame) {
         return;
     }
     let there = found.is_some_and(|f| {
@@ -349,7 +356,7 @@ pub(super) fn take_new_of_chosen(state: &mut State) {
 fn pick(state: &mut State, cx: &Cx, visit: &Visit, origin: Origin) {
     let Asker { account, .. } = state.places.desk.asker().clone();
     let joinable = match &account {
-        Some(me) => joins(state, visit, &origin, me),
+        Some(me) => joins(&|id| state.has_friend(id), visit, &origin, me),
         None => state.places.previous.connecting,
     };
     if !joinable {
@@ -488,7 +495,7 @@ pub(super) fn select_friend(state: &mut State, cx: &Cx, friend_id: &str, friend_
     let picture = (!place.world_picture.is_empty()).then(|| place.world_picture.clone());
     let origin = Origin::Friend { id: friend_id.to_string(), name: friend_name.to_string(), picture };
     // Not joinable any more (the list changed under the press): nothing is chosen.
-    if state.places.desk.asker().account.clone().is_some_and(|me| !joins(state, &visit, &origin, &me)) {
+    if state.places.desk.asker().account.clone().is_some_and(|me| !joins(&|id| state.has_friend(id), &visit, &origin, &me)) {
         return;
     }
     pick(state, cx, &visit, origin);

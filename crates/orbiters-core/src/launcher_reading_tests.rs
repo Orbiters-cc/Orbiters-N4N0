@@ -2,6 +2,7 @@
 //! made-up times; nothing is asked of anyone.
 use super::*;
 use serde_json::json;
+use std::time::Duration;
 
 const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
 const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
@@ -34,7 +35,7 @@ struct Told {
 impl Told {
     fn new() -> Self {
         let start = Instant::now();
-        Told { start, r: Reading::new(start) }
+        Told { start, r: Reading::new() }
     }
     fn at(&self, s: f64) -> Instant {
         self.start + Duration::from_secs_f64(s)
@@ -64,8 +65,9 @@ impl Told {
         let at = self.at(s);
         self.r.hears(at, 1_000 + s as i64, text);
     }
+    /// Everyone, where these were known before.
     fn whole(&self, before: &[Friend]) -> Whole {
-        self.r.whole(before, &BTreeSet::new())
+        self.r.whole(&|id| before.iter().find(|f| f.id == id).cloned())
     }
 }
 
@@ -145,25 +147,65 @@ fn a_friend_lost_or_made_while_pages_come_is_lost_or_made() {
     let whole = t.whole(&before);
     assert!(whole.state.friend(&id(1)).is_none(), "the one before does not bring them back");
     assert_eq!(whole.state.friends.len(), 2);
-    assert!(whole.missed.is_empty());
 }
 
-/// Between two pages someone goes online: everyone after them moves up one, and one friend is on neither page. They left nobody.
+/// Between two pages someone goes online: everyone after them moves up one, and one friend is on neither page. They left nobody:
+/// whoever the account itself lists is a friend, in the section it says, each time it is read, known here before or not.
 #[test]
-fn a_friend_no_page_gave_but_the_account_still_lists_stays_once() {
+fn a_friend_no_page_gave_but_the_account_still_lists_stays() {
     let before: Vec<Friend> = [1, 2, 3].iter().map(|n| launcher_feed::friend(&person(*n, &world(5)), true).unwrap()).collect();
+    for _ in 0..2 {
+        let mut t = Told::new();
+        t.page(false, 0, 0.0, vec![person(1, "private")]);
+        t.favourites(1.0, json!([{"type": "friend", "favoriteId": id(2), "tags": ["group_0"]}]));
+        t.page(true, 0, 2.0, vec![]);
+        t.ends(3.0, &[1, 4], &[2]);
+        let whole = t.whole(&before);
+        let two = whole.state.friend(&id(2)).expect("still a friend by the account's own lists");
+        assert_eq!((two.presence, &two.whereabouts, two.favourite_groups.len(), two.name.as_str()), (Presence::Offline, &Whereabouts::Offline, 1, "Friend 2"), "where the account says they are, not where they were");
+        assert!(whole.state.friend(&id(4)).is_none(), "nobody can name them: no row and no count");
+        let four = whole.state.member(&id(4)).expect("a friend all the same");
+        assert_eq!((four.name.as_str(), four.presence, &four.whereabouts, four.only_listed), ("", Presence::InGame, &Whereabouts::Unknown, true));
+        assert!(of(&t.r.coming(&nobody).0, 4).is_none() && matches!(t.r.now(&id(4), &nobody), Now::Not), "nor among those who are in so far");
+        // A message that does not say who they are changes nothing of that; one that does gives them their row.
+        t.hears(6.0, &json!({"type": "friend-online", "content": json!({"userId": id(4), "location": "private"}).to_string()}).to_string());
+        assert!(matches!(t.r.now(&id(4), &nobody), Now::Not) && t.whole(&before).state.unnamed.len() == 1);
+        t.hears(6.5, &message("friend-update", 4, None));
+        assert!(matches!(t.r.now(&id(4), &nobody), Now::In(..)));
+        let named = t.whole(&before).state;
+        assert!(named.friend(&id(4)).is_some_and(|f| !f.name.is_empty()) && named.unnamed.is_empty());
+        assert!(whole.state.friend(&id(3)).is_none(), "in no list and on no page: a friend no more");
+    }
+}
+
+/// A word about someone who is no friend any more may come late: that does not make them one again. Only a "friend added" does.
+#[test]
+fn a_late_word_does_not_bring_back_a_friend_who_was_lost() {
+    for (late, back) in [("friend-update", false), ("friend-location", false), ("friend-offline", false), ("friend-add", true)] {
+        let mut t = Told::new();
+        t.page(false, 0, 0.0, vec![person(1, "private"), person(2, "private")]);
+        t.hears(0.5, &message("friend-delete", 1, None));
+        t.hears(0.6, &message(late, 1, Some(&world(3))));
+        let (friends, _, gone, _) = t.r.coming(&nobody);
+        assert_eq!((of(&friends, 1).is_some(), gone.is_empty()), (back, back), "{late}");
+        assert_eq!(matches!(t.r.now(&id(1), &nobody), Now::In(..)), back, "{late}: alone as among all");
+        t.favourites(1.0, json!([]));
+        t.page(true, 0, 2.0, vec![]);
+        t.ends(3.0, &[2], &[]);
+        assert_eq!(t.whole(&[]).state.friend(&id(1)).is_some(), back, "{late}");
+    }
+}
+
+/// Who someone is, said before their page is in, says nothing of where they are: they are not in yet.
+#[test]
+fn who_someone_is_does_not_put_them_in() {
+    let known = |id: &str| (id == self::id(5)).then(|| launcher_feed::friend(&person(5, &world(1)), true).unwrap());
     let mut t = Told::new();
     t.page(false, 0, 0.0, vec![person(1, "private")]);
-    t.favourites(1.0, json!([{"type": "friend", "favoriteId": id(2), "tags": ["group_0"]}]));
-    t.page(true, 0, 2.0, vec![]);
-    t.ends(3.0, &[1], &[2]);
-    let whole = t.whole(&before);
-    let two = whole.state.friend(&id(2)).expect("still a friend by the account's own lists");
-    assert_eq!((two.presence, &two.whereabouts, two.favourite_groups.len()), (Presence::Offline, &Whereabouts::Offline, 1), "where the account says they are, not where they were");
-    assert!(whole.state.friend(&id(3)).is_none(), "in no list and on no page: a friend no more");
-    assert_eq!(whole.missed.iter().collect::<Vec<_>>(), [&id(2)]);
-    // On no page the next time either: an account that is closed, not one that slipped through.
-    assert!(t.r.whole(&before, &whole.missed).state.friend(&id(2)).is_none());
+    t.hears(0.5, &message("friend-update", 5, None));
+    let (friends, _, gone, _) = t.r.coming(&known);
+    assert!(of(&friends, 5).is_none() && gone.is_empty(), "nor where they were known to be before");
+    assert!(matches!(t.r.now(&id(5), &known), Now::Not));
 }
 
 #[test]
@@ -193,8 +235,31 @@ fn messages_that_broke_off_give_way_to_the_accounts_newer_word() {
     let at = t.at(4.0);
     t.r.broke(at);
     let whole = t.whole(&[]).state;
-    assert_eq!(whole.friend(&id(1)).unwrap().presence, Presence::Offline, "they left while nothing was heard");
+    let one = whole.friend(&id(1)).unwrap();
+    assert_eq!((one.presence, &one.whereabouts), (Presence::Offline, &Whereabouts::Offline), "they left while nothing was heard");
     assert!(place(whole.friend(&id(2)).unwrap()).starts_with("4~"));
+}
+
+/// The same break, where the account's word does not say otherwise: the last place heard of is newer than the page's, and stays.
+/// Someone it says is in the game after they were heard to leave it is somewhere, and nobody knows where.
+#[test]
+fn a_break_does_not_bring_back_an_older_place() {
+    let mut t = Told::new();
+    t.page(false, 0, 0.0, vec![person(1, &world(2)), person(2, &world(2)), person(3, &world(2))]);
+    t.hears(0.5, &message("friend-location", 1, Some(&world(3))));
+    t.hears(0.5, &message("friend-offline", 2, None));
+    t.hears(0.5, &message("friend-delete", 3, None));
+    let at = t.at(0.7);
+    t.r.broke(at);
+    t.favourites(2.0, json!([]));
+    t.page(true, 0, 2.5, vec![]);
+    t.ends(3.0, &[1, 2, 3], &[]);
+    let whole = t.whole(&[]).state;
+    assert!(place(whole.friend(&id(1)).unwrap()).starts_with("3~"));
+    for n in [2, 3] {
+        let f = whole.friend(&id(n)).unwrap();
+        assert_eq!((f.presence, &f.whereabouts, f.only_listed), (Presence::InGame, &Whereabouts::Unknown, true), "{n}: not in {}", world(2));
+    }
 }
 
 #[test]
@@ -223,9 +288,30 @@ fn a_cut_keeps_the_pages_and_asks_again_only_who_is_online_when_it_was_long() {
     assert_eq!(whole.friend(&id(2)).unwrap().presence, Presence::Offline);
     assert!(whole.friend(&id(3)).is_none(), "in no list of the account's any more");
     assert_eq!(whole.friends.len(), 202);
-    // Fresh for as long as was said, counted from the first page.
-    let five = Duration::from_secs(300);
-    assert!(t.r.good(t.at(299.0), five) && !t.r.good(t.at(300.0), five));
+    assert!(t.r.good());
+}
+
+/// Cut again on the way through who is online, after a first long cut in the middle of the offline pages: what was in then is
+/// still not asked for again.
+#[test]
+fn a_second_long_cut_goes_on_from_where_the_first_was() {
+    let full = |from: usize, l: &str| (from..from + 100).map(|n| person(n, l)).collect::<Vec<_>>();
+    let mut t = Told::new();
+    t.page(false, 0, 0.0, full(0, "private"));
+    t.page(false, 1, 1.0, vec![person(100, "private")]);
+    t.favourites(2.0, json!([]));
+    t.page(true, 0, 3.0, full(1000, "offline"));
+    t.page(true, 1, 4.0, full(1100, "offline"));
+    let at = t.at(40.0);
+    t.r.resumes(at, false);
+    t.page(false, 0, 40.0, full(0, "private"));
+    let at = t.at(80.0);
+    t.r.resumes(at, false);
+    t.page(false, 0, 80.0, full(0, "private"));
+    t.page(false, 1, 81.0, vec![person(100, "private")]);
+    t.page(true, 2, 82.0, vec![]);
+    t.ends(83.0, &(0..101).collect::<Vec<_>>(), &(1000..1200).collect::<Vec<_>>());
+    assert_eq!(t.whole(&[]).state.friends.len(), 301);
 }
 
 #[test]
@@ -296,4 +382,26 @@ fn over_the_list_kept_from_before_nobody_leaves_it_or_goes_offline_for_not_being
     // Another account's list is never mixed with it.
     shown.source = Source::SignedIn { user_id: id(77), name: String::new() };
     assert!(coming(&t).over(&shown).is_none());
+}
+
+/// Over a copy another tool left on this computer, nothing of the copy's is the account's: its people and what is written of them,
+/// its emojis.
+#[test]
+fn nothing_of_a_copy_shows_under_the_account() {
+    let mut t = Told::new();
+    t.page(false, 0, 0.0, vec![person(1, "private")]);
+    let of_the_copy = |n: usize| Friend { note: "the copy's own note".into(), ..launcher_feed::friend(&person(n, "private"), true).unwrap() };
+    let emoji = crate::launcher::BoopEmoji { id: "inv_copy".into(), picture: String::new(), glyph: String::new() };
+    let copy = LauncherState {
+        source: Source::Database { app: crate::launcher::DatabaseApp::Vrcx, read_at: 0, following: true, account: id(99) },
+        friends: vec![of_the_copy(1), of_the_copy(2)],
+        me: Some(of_the_copy(99)),
+        boop_emojis: vec![emoji],
+        ..Default::default()
+    };
+    let list = coming(&t).over(&copy).unwrap();
+    assert_eq!(list.friends.iter().map(|f| (f.id.clone(), f.note.as_str())).collect::<Vec<_>>(), [(id(1), "")]);
+    assert!(list.me.is_none() && list.boop_emojis.is_empty());
+    let c = coming(&t);
+    assert!(c.knows(&id(1)) && !c.knows(&id(2)));
 }

@@ -3927,8 +3927,9 @@ fn a_list_waiting_for_orbiters_says_so_and_follows_vrchat_once_it_answers() {
     assert_eq!((presence_of(&c, A), presence_of(&c, B)), (Some(Presence::Website), Some(Presence::InGame)), "as VRChat says now");
 }
 
-/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read at once
-/// when the pipeline is up again (not ten minutes later), with what changed meanwhile.
+/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read once VRChat's
+/// own "out of service" had its time, with what changed meanwhile. (With no answer at all it is read as soon as the pipeline is up
+/// again: `pages_tests::a_connection_brings_forward_only_a_try_the_network_put_off`.)
 #[test]
 fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_network_returns() {
     let c = controller(Arc::new(Pretend::default()));
@@ -3963,10 +3964,13 @@ fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_
     assert!(matches!(c.view().launcher.behind.clone().map(|b| b.why), Some(BehindWhy::Vrchat(_))));
     let wait = c.launcher.lock().unwrap().retry_at.unwrap().saturating_duration_since(Instant::now());
     assert!(wait > Duration::from_secs(20), "the next try waits: {wait:?}");
-    // The network is back: the pipeline is up again, and the list is read at once.
+    // The pipeline is up again: that says nothing against what VRChat answered, so the next try keeps its time.
     c.launcher_pipeline_says(&pipeline, true);
     c.launcher_tick();
-    assert_eq!(calls.lock().unwrap().len(), 15, "read again at once");
+    assert_eq!(calls.lock().unwrap().len(), 8, "not sooner");
+    c.launcher.lock().unwrap().retry_at = Some(Instant::now());
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 15, "read again");
     assert_eq!(c.view().launcher.behind, None);
     assert_eq!(presence_of(&c, A), Some(Presence::InGame), "what changed while it was down");
 }

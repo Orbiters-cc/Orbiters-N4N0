@@ -355,6 +355,18 @@ impl State {
         self.coming
     }
 
+    /// How many are in the game, on the website and altogether, as every count of the page gives them; none while friends are still
+    /// coming in: any number would be wrong.
+    fn numbers(&self) -> Option<(usize, usize, usize)> {
+        (!self.coming).then(|| list::counts(&self.data))
+    }
+
+    /// Whether `id`'s place among the friends is known: where they are now, or that they are no friend. Else their page is still to
+    /// come, and what is shown of them (if anything) is from before.
+    fn knows(&self, id: &str) -> bool {
+        self.merged.as_ref().is_none_or(|(_, coming, _)| coming.as_ref().as_ref().is_some_and(|c| c.knows(id)))
+    }
+
     /// What is said of `id`, who has no row in the list: a friend nobody here can name yet is one all the same; and while friends
     /// are still coming in, only that.
     pub(in crate::pages) fn not_listed(&self, id: &str) -> &'static str {
@@ -1048,7 +1060,7 @@ impl State {
         if !same_search {
             return Some(0.0);
         }
-        self.anchor.as_ref().and_then(|a| list::anchored(&self.keys, &self.tops, a))
+        self.anchor.as_ref().and_then(|a| list::anchored(&self.keys, &self.tops, a, self.pointed.is_some()))
     }
 }
 
@@ -1387,7 +1399,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
     }
     // Counts.
     {
-        let (in_game, web, all) = list::counts(&state.data);
+        let numbers = state.numbers();
         let p = ui.painter();
         let mut x = inner.left() + 8.0;
         let cy = y + 8.0;
@@ -1405,7 +1417,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
         };
         // A copy knows nobody's presence now: only how many. While friends are coming in no number is known (the line under this
         // one says they are being read).
-        if !state.coming && states::live(&state.data) == states::Live::SignedIn {
+        if let Some((in_game, web, _)) = numbers.filter(|_| states::live(&state.data) == states::Live::SignedIn) {
             part(p, Some((theme::accent(), true)), orbiters_i18n::tr!("{n} in game", n = in_game));
             part(p, Some((theme::accent(), false)), orbiters_i18n::tr!("{n} on the website", n = web));
         }
@@ -1413,8 +1425,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
         // One that does not follow VRChat for longer says so plainly below, with its date (batch 1129 B).
         let total = match state.data.kept.filter(|_| !state.data.behind.as_ref().is_some_and(|b| b.loud())) {
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
-            _ if state.coming => String::new(),
-            _ => orbiters_i18n::tr!("{n} friends", n = all),
+            None => numbers.map_or_else(String::new, |(.., all)| orbiters_i18n::tr!("{n} friends", n = all)),
         };
         widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_4()));
         y += 16.0 + 10.0;
@@ -1487,6 +1498,7 @@ mod tests {
         let presence = |state: &State, id: &str| state.data.friends.iter().find(|f| f.id == id).map(|f| f.presence);
         assert_eq!((presence(&state, "usr_a"), presence(&state, "usr_b"), presence(&state, "usr_c")), (Some(Presence::InGame), Some(Presence::Offline), Some(Presence::InGame)));
         assert!(state.coming() && state.data.loading);
+        assert_eq!(state.numbers(), None, "no count of the page has a number to give");
         assert_eq!(state.not_listed("usr_new"), tr("Reading your friends…"));
         // Drawn again with nothing new: the same rows, nothing made again.
         let shown = state.data.clone();
@@ -1503,11 +1515,59 @@ mod tests {
         *snap.friends_coming = None;
         state.take_list(&snap);
         assert!(!state.coming() && state.data.friends.len() == 1);
+        assert_eq!(state.numbers(), Some((1, 0, 1)));
         assert_eq!(state.not_listed("usr_new"), tr("Not in your friends list"));
         // Another account's list is never mixed with them.
         *snap.friends_coming = Some(Coming { user_id: "usr_other".into(), friends: vec![friend("usr_z", Presence::InGame)], ..Default::default() });
         state.take_list(&snap);
         assert!(!state.coming() && state.data.friends.len() == 1);
+    }
+
+    /// Play waits for VRChat's word on a friend's instance while the rest of the list is read: a friend known to have moved, gone
+    /// offline or been lost takes it with them, whatever VRChat then says of that instance; one whose page is still to come, or who
+    /// is only known to be in the game, does not.
+    #[test]
+    fn play_never_goes_where_a_friend_is_known_to_be_no_more() {
+        use orbiters_core::launcher::{Place, Source};
+        const X: &str = "usr_00000000-0000-4000-8000-000000000004";
+        let place = |n: u32| Place {
+            world_id: format!("wrld_00000000-0000-4000-8000-{n:012}"),
+            world_name: String::new(),
+            world_picture: String::new(),
+            instance_id: format!("{n}~hidden({X})~region(eu)"),
+            access: InstanceAccess::FriendsPlus,
+            region: "eu".into(),
+        };
+        let at = |n: u32| Friend { id: X.into(), name: "X".into(), presence: Presence::InGame, whereabouts: Whereabouts::World(place(n)), ..Default::default() };
+        let coming = |friends: Vec<Friend>, gone: Vec<String>| Coming { user_id: "usr_me".into(), friends, gone, ..Default::default() };
+        let offline = Friend { presence: Presence::Offline, whereabouts: Whereabouts::Offline, ..at(1) };
+        let somewhere = Friend { whereabouts: Whereabouts::Unknown, only_listed: true, ..at(1) };
+        for (what, then, goes) in [
+            ("moved", coming(vec![at(2)], vec![]), false),
+            ("offline", coming(vec![offline], vec![]), false),
+            ("lost", coming(vec![], vec![X.into()]), false),
+            ("still there", coming(vec![at(1)], vec![]), true),
+            ("not in yet", coming(vec![], vec![]), true),
+            ("in the game, not said where", coming(vec![somewhere], vec![]), true),
+        ] {
+            let mut snap = crate::state::Snapshot::new(Default::default());
+            *snap.launcher = LauncherState { source: Source::SignedIn { user_id: "usr_me".into(), name: "Me".into() }, kept: Some(1), friends: vec![at(1)], ..Default::default() };
+            *snap.friends_coming = Some(coming(vec![at(1)], vec![]));
+            let mut state = State::default();
+            state.take_list(&snap);
+            let visit = previous::Visit { world_id: place(1).world_id, instance: place(1).instance_id, name: String::new(), at: 0 };
+            let desk = &mut state.places.desk;
+            desk.set_asker(selection::Asker { account: Some("usr_me".into()), profile: Some(0) });
+            desk.choose(selection::Destination::Instance { key: visit.key(), visit }, selection::Origin::Friend { id: X.into(), name: "X".into(), picture: None });
+            let now = std::time::Instant::now();
+            let ticket = desk.check(Some(orbiters_core::launcher::LaunchMode::Vr), now).expect("VRChat is asked");
+            *snap.friends_coming = Some(then);
+            state.take_list(&snap);
+            previous::friend_left(&mut state, 0.0);
+            ticket.answer(Some(true), now);
+            let went = state.places.desk.take(now).iter().any(|o| matches!(o, selection::Outcome::Launch { .. }));
+            assert_eq!(went, goes, "{what}");
+        }
     }
 
     #[test]

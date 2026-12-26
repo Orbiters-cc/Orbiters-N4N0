@@ -5,14 +5,12 @@
 //! The friends in so far go out beside the list ([`crate::state::Snapshot::friends_coming`]), never as it: the friends column
 //! alone reads them. The list itself changes once, when everything is in. The same requests as ever, one a second per kind.
 use super::*;
-use orbiters_core::launcher_reading::{Answer, Coming, Reading, Step};
+use orbiters_core::launcher::Friend;
+use orbiters_core::launcher_reading::{Answer, Coming, Now, Reading, Step};
 use std::cell::Cell;
-use std::collections::BTreeSet;
 
-/// Pages this old are not gone on from after a cut: who was offline then may be anywhere by now.
-pub(super) const PAGES_FRESH: Duration = RESYNC_AFTER;
-/// Up to this many friends, who is in shows with every page and every message; with more, at most every [`HUGE_EVERY`] (each time
-/// all of them go to the window).
+/// Up to this many friends, who is in shows with every page; with more, at most every [`HUGE_EVERY`] (each time all of them go to
+/// the window). What VRChat says live of one of them shows at once, however many there are.
 const AT_EACH_PAGE: usize = 1_000;
 const HUGE_EVERY: Duration = Duration::from_secs(5);
 
@@ -30,9 +28,28 @@ pub(super) struct Paged {
     failed: Option<String>,
     /// When it began (for the log).
     begun: Instant,
-    /// When the first online page was asked for, and when the last answer of any came.
-    online_at: Option<Instant>,
-    pub(super) last: Instant,
+    /// When the first online page was asked for.
+    pub(super) online_at: Option<Instant>,
+    /// The sign-in it is read with ([`Client::sign_in_id`]): the same account signed out and in again is another one.
+    session: u64,
+    /// VRChat's messages were not listened to for [`MISSED_AFTER`] since the online friends were asked for: some may be missing.
+    pub(super) missed: bool,
+    /// The connection they come on was opened by this read. (One there was before is as it ever was: a whole read makes up for what
+    /// it missed.)
+    pub(super) opened: bool,
+    /// VRChat refused that connection: not asked for again with this read.
+    pub(super) refused: bool,
+}
+
+impl Paged {
+    fn new(by: &By, session: u64) -> Self {
+        Paged { by: by.clone(), reading: Reading::new(), heard: 0, closing: false, shown_at: None, failed: None, begun: Instant::now(), online_at: None, session, missed: false, opened: false, refused: false }
+    }
+
+    /// VRChat's messages have not come since `down`: whether that is long enough, since who is online was asked, to have missed any.
+    fn missing(&self, down: Option<Instant>) -> bool {
+        self.online_at.is_some_and(|asked| down.is_some_and(|down| down.max(asked).elapsed() > MISSED_AFTER))
+    }
 }
 
 /// What [`read_signed_in`] gives: the list, the favourite groups, who wears what.
@@ -72,7 +89,7 @@ fn ask(vrchat: &mut Turns, step: Step) -> (Instant, Result<Answer, Error>) {
 }
 
 /// The list of a read that is done.
-fn list_of(whole: orbiters_core::launcher_reading::Whole) -> (Read, BTreeSet<String>) {
+fn list_of(whole: orbiters_core::launcher_reading::Whole) -> Read {
     let mut fields = sync::PictureFields::default();
     for (id, v) in &whole.answers {
         fields.count(id, v);
@@ -80,19 +97,19 @@ fn list_of(whole: orbiters_core::launcher_reading::Whole) -> (Read, BTreeSet<Str
     crate::worlds::profile_pictures::note(&fields.line());
     let mut state = whole.state;
     state.boop_emojis = emojis::offered(state.me.as_ref().map(|m| m.id.as_str()));
-    ((state, whole.favourites, whole.worn), whole.missed)
+    (state, whole.favourites, whole.worn)
 }
 
 /// Everything VRChat says, read once: friends (online pages, then offline pages), the account, favourite groups and who
 /// is in them, invites and boops waiting. Each call is paced by the client (one a second per kind).
 pub fn read_signed_in(client: &ClientLock) -> Result<Read, Error> {
     let mut vrchat = Turns::new(client);
-    let mut reading = Reading::new(Instant::now());
+    let mut reading = Reading::new();
     while let Some(step) = reading.next() {
         let (asked, answer) = ask(&mut vrchat, step);
         reading.takes(step, asked, answer?);
     }
-    Ok(list_of(reading.whole(&[], &BTreeSet::new())).0)
+    Ok(list_of(reading.whole(&|_| None)))
 }
 
 /// Whether the list on show is `user`'s, read whole in this run.
@@ -101,71 +118,95 @@ fn whole_of(view: &crate::state::Snapshot, user: &str) -> bool {
 }
 
 impl Controller {
-    /// Reads the list of `by`'s account with `client`, from where the last try was cut when its pages are fresh enough. None: the
-    /// sign-in changed meanwhile, and the pages went with it.
+    /// Reads the list of `by`'s account with `client`, from where the last try was cut. None: the sign-in changed meanwhile, and the
+    /// pages went with it, or the app is quitting.
     pub(super) fn launcher_read_pages(self: &Shared, client: &Arc<ClientLock>, by: &By) -> Option<Result<Read, Error>> {
-        let opens = {
+        // (Never a client's lock under the launcher's.)
+        let session = client.locked().sign_in_id();
+        let other = {
             let mut rt = self.launcher.locked();
-            let at = Instant::now();
-            let up = rt.following.up_since;
-            match rt.reading.as_mut().filter(|r| r.by.user == by.user && r.by.stamp.same(&by.stamp) && r.reading.good(at, PAGES_FRESH)) {
+            let down = rt.following.pipeline_down;
+            let other = rt.reading.as_ref().is_some_and(|r| r.session != session);
+            match rt.reading.as_mut().filter(|r| r.by.user == by.user && r.by.stamp.same(&by.stamp) && r.session == session && r.reading.good()) {
                 Some(r) => {
-                    // Nothing was missed: VRChat's messages came all along, or the cut was short.
-                    let live = r.online_at.is_some_and(|asked| up.is_some_and(|up| up <= asked)) || at.saturating_duration_since(r.last) < MISSED_AFTER;
-                    r.reading.resumes(at, live);
+                    // Nothing was missed: VRChat's messages came all along, but for a moment at most.
+                    let live = !r.missed && !r.missing(down);
+                    r.reading.resumes(Instant::now(), live);
                     (r.failed, r.closing) = (None, false);
                     log_info!("friends list: going on from {count} friends already in", count = r.reading.friends_in()); // i18n: not shown (a log line)
                 }
-                None => rt.reading = Some(Paged { by: by.clone(), reading: Reading::new(at), heard: 0, closing: false, shown_at: None, failed: None, begun: at, online_at: None, last: at }),
+                None => rt.reading = Some(Paged::new(by, session)),
             }
-            rt.pipeline.is_none()
+            other
         };
-        // VRChat's messages from before the first page is asked for: what changes while pages come is known.
-        if opens {
-            self.launcher_pipeline(client.clone(), by.clone());
+        if other {
+            self.forget_coming();
         }
         let mut vrchat = Turns::new(client);
         loop {
+            // The app quits: nothing more is asked, and what this read opened closes.
+            if self.quitting.load(Ordering::Relaxed) {
+                let mut rt = self.launcher.locked();
+                if rt.reading.take().is_some_and(|r| r.opened) {
+                    if let Some(stop) = &rt.pipeline {
+                        stop.store(true, Ordering::Release);
+                    }
+                }
+                return None;
+            }
             let step = self.launcher.locked().reading.as_ref()?.reading.next();
             let Some(step) = step else { break };
             let (asked, answer) = ask(&mut vrchat, step);
             // Another sign-in, or none: nothing of the pages stays. (Orbiters asked again about the same one: they wait for it.)
-            let session = self.launcher_client();
-            if !session.as_ref().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
-                if session.is_some() || !self.view().vrchat_login.waiting {
+            let now = self.launcher_client();
+            if !now.as_ref().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
+                if now.is_some() || !self.view().vrchat_login.waiting {
                     self.launcher.locked().reading = None;
                 }
                 return None;
             }
-            let mut rt = self.launcher.locked();
-            let r = rt.reading.as_mut()?;
-            match answer {
-                Ok(answer) => {
-                    if step == (Step::Friends { offline: false, page: 0 }) {
-                        r.online_at = Some(asked);
+            // The same account, signed out and in again meanwhile, or used another way by now: read from the start, that way.
+            if now.is_some_and(|s| s.client.locked().sign_in_id() != session) || !self.vrchat_login.locked().is_way(client, false) {
+                self.launcher.locked().reading = None;
+                self.forget_coming();
+                self.launcher_reads_again();
+                return None;
+            }
+            let opens = {
+                let mut rt = self.launcher.locked();
+                let connected = rt.pipeline.is_some();
+                let r = rt.reading.as_mut()?;
+                match answer {
+                    Ok(answer) => {
+                        if step == (Step::Friends { offline: false, page: 0 }) {
+                            // Who is online as of now: what was missed before is in it.
+                            (r.online_at, r.missed) = (Some(asked), false);
+                        }
+                        r.reading.takes(step, asked, answer);
+                        let opens = !connected && !r.refused;
+                        r.opened |= opens;
+                        // The first of each kind of news at once: the online friends, then who is in which favourite group.
+                        let now = !matches!(step, Step::Friends { offline: true, .. });
+                        self.launcher_show_coming(&mut rt, client, by, now);
+                        opens
                     }
-                    r.last = Instant::now();
-                    r.reading.takes(step, asked, answer);
-                    // The first of each kind of news at once: the online friends, then who is in which favourite group.
-                    let now = !matches!(step, Step::Friends { offline: true, .. });
-                    self.launcher_show_coming(&mut rt, client, by, now);
+                    Err(e) => {
+                        r.failed = Some(error_text(&e));
+                        self.launcher_show_coming(&mut rt, client, by, true);
+                        return Some(Err(e));
+                    }
                 }
-                Err(e) => {
-                    r.failed = Some(error_text(&e));
-                    self.launcher_show_coming(&mut rt, client, by, true);
-                    return Some(Err(e));
-                }
+            };
+            // VRChat's messages from the first answer on, so that what changes while pages come is known; not before it: a VRChat that
+            // does not answer, or refuses this sign-in, is asked nothing more than it ever was.
+            if opens {
+                self.launcher_pipeline(client.clone(), by.clone());
             }
         }
         let mut rt = self.launcher.locked();
-        let view = self.view();
-        let before = if matches!(&view.launcher.source, Source::SignedIn { user_id, .. } if *user_id == by.user) { view.launcher.friends.as_slice() } else { &[] };
-        let rt = &mut *rt;
         let r = rt.reading.as_mut()?;
         (r.heard, r.closing) = (r.reading.heard(), true);
-        let (read, missed) = list_of(r.reading.whole(before, &rt.missed));
-        rt.missed = missed;
-        Some(Ok(read))
+        Some(Ok(list_of(r.reading.whole(&|id| self.launcher_knows(&by.user, id)))))
     }
 
     /// The list made of the read is on show (`written`), or could not be: the read is over. What VRChat said since it was made is
@@ -187,9 +228,8 @@ impl Controller {
     /// Puts the friends in so far on show, where no whole list of the account's is: `now`, or as often as their number allows.
     /// With the launcher's lock held throughout, so that no older word is written after a newer one.
     fn launcher_show_coming(&self, rt: &mut Runtime, client: &Arc<ClientLock>, by: &By, now: bool) {
-        let view = self.view();
         let Some(r) = rt.reading.as_mut() else { return };
-        if whole_of(&view, &by.user) || (!r.reading.has_friends() && r.failed.is_none()) {
+        if whole_of(&self.view(), &by.user) || (r.online_at.is_none() && r.failed.is_none()) {
             return;
         }
         if !now && r.reading.friends_in() > AT_EACH_PAGE && r.shown_at.is_some_and(|t| t.elapsed() < HUGE_EVERY) {
@@ -198,34 +238,41 @@ impl Controller {
         if r.shown_at.replace(Instant::now()).is_none() {
             log_info!("friends list: the first {count} friends on show {ms} ms after they were asked for", count = r.reading.friends_in(), ms = r.begun.elapsed().as_millis()); // i18n: not shown (a log line)
         }
-        let theirs = matches!(&view.launcher.source, Source::SignedIn { user_id, .. } if *user_id == by.user);
-        let (friends, worn, gone, favourites) = r.reading.coming(&|id| view.launcher.friend(id).filter(|_| theirs).cloned());
-        // As the whole list will have them: the times until the next boop, what they wear, the worlds named already.
-        let mut list = LauncherState { friends, ..LauncherState::default() };
-        // Read over from the start, the pages of before being too old: who was in then stays on show until their page is in again.
-        if let Some(before) = view.friends_coming.as_ref().filter(|c| c.user_id == by.user) {
-            let there: BTreeSet<&str> = list.friends.iter().map(|f| f.id.as_str()).chain(gone.iter().map(String::as_str)).collect();
-            let stay: Vec<_> = before.friends.iter().filter(|f| !there.contains(f.id.as_str())).cloned().collect();
-            list.friends.extend(stay);
-        }
-        rt.cooldowns.mark(&mut list.friends, super::now());
-        for f in &mut list.friends {
-            if let Some(d) = worn.get(&f.id) {
-                apply_pictures(&rt.pictures, d, &mut f.look);
-            }
-        }
-        fill_worlds(&mut list, &rt.worlds);
+        let (friends, worn, gone, favourites) = r.reading.coming(&|id| self.launcher_knows(&by.user, id));
+        let failed = r.failed.clone();
         let coming = Coming {
             user_id: by.user.clone(),
-            friends: list.friends,
+            friends: dressed(rt, friends, &worn),
             gone,
             favourites,
             possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: false },
             boop_emojis: emojis::offered(Some(&by.user)),
-            failed: r.failed.clone(),
+            failed,
             ..Coming::default()
         };
         self.publish_coming(by, (client, false), coming);
+    }
+
+    /// Puts `id` alone on show as they are now, among the friends in so far: VRChat just said something of them.
+    fn launcher_show_one(&self, rt: &Runtime, by: &By, id: &str) {
+        let Some(r) = rt.reading.as_ref() else { return };
+        let (friend, gone) = match r.reading.now(id, &|id| self.launcher_knows(&by.user, id)) {
+            Now::In(friend, worn) => (dressed(rt, vec![*friend], &worn.map(|d| (id.to_string(), d)).into_iter().collect()).pop(), false),
+            Now::Gone => (None, true),
+            Now::Not => return,
+        };
+        self.change_coming(by, |coming| {
+            coming.gone.retain(|g| g != id);
+            if gone {
+                coming.gone.push(id.to_string());
+            }
+            match (friend, coming.friends.iter().position(|f| f.id == id)) {
+                (Some(friend), Some(i)) => coming.friends[i] = friend,
+                (Some(friend), None) => coming.friends.push(friend),
+                (None, Some(i)) => drop(coming.friends.remove(i)),
+                (None, None) => {}
+            }
+        });
     }
 
     /// A live message while a list is read: written down for the read. Whether that is all there is to do with it: where no whole
@@ -233,27 +280,46 @@ impl Controller {
     /// take a word about one person for news of all).
     pub(super) fn launcher_reading_hears(&self, rt: &mut Runtime, by: &By, message: &str) -> bool {
         let Some(r) = rt.reading.as_mut().filter(|r| r.by.user == by.user && r.by.stamp.same(&by.stamp)) else { return false };
-        let before = r.reading.heard();
-        r.reading.hears(Instant::now(), super::now(), message);
+        let about = r.reading.hears(Instant::now(), super::now(), message);
         if r.closing {
             return true;
         }
         if whole_of(&self.view(), &by.user) {
             return false;
         }
-        let heard = r.reading.heard() != before;
-        if let (true, Some(client)) = (heard, rt.pipeline_client.clone()) {
-            self.launcher_show_coming(rt, &client, by, false);
+        if let Some(id) = about {
+            self.launcher_show_one(rt, by, &id);
         }
         true
     }
 }
 
+/// `friends` as the whole list will have them: the times until the next boop, what they wear, the worlds named already.
+fn dressed(rt: &Runtime, friends: Vec<Friend>, worn: &BTreeMap<String, Decorations>) -> Vec<Friend> {
+    let mut list = LauncherState { friends, ..LauncherState::default() };
+    rt.cooldowns.mark(&mut list.friends, now());
+    for f in &mut list.friends {
+        if let Some(d) = worn.get(&f.id) {
+            apply_pictures(&rt.pictures, d, &mut f.look);
+        }
+    }
+    fill_worlds(&mut list, &rt.worlds);
+    list.friends
+}
+
 impl Runtime {
+    /// VRChat's messages come (again): whether the read under way missed any before that.
+    pub(super) fn messages_begin(&mut self) {
+        let down = self.following.pipeline_down.take();
+        self.following.pipeline_up = true;
+        if let Some(r) = self.reading.as_mut() {
+            r.missed |= r.missing(down);
+        }
+    }
+
     /// VRChat's messages do not come any more (the connection dropped, or is another's now).
     pub(super) fn messages_end(&mut self) {
         self.following.pipeline_up = false;
-        self.following.up_since = None;
         self.following.pipeline_down.get_or_insert_with(Instant::now);
         if let Some(r) = self.reading.as_mut() {
             r.reading.broke(Instant::now());

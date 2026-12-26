@@ -1354,6 +1354,8 @@ struct Limiter {
     /// This computer's own requests waiting for their turn, by family: the other computers' wait behind them.
     waiting: HashMap<&'static str, usize>,
     blocked: Option<Instant>,
+    /// When VRChat last answered that it is out of service (a 5xx), as opposed to no answer at all.
+    unwell: Option<Instant>,
     /// No one-second spacing: another computer paces the requests ([`Client::through`]); and tests of long sequences.
     unpaced: bool,
 }
@@ -1757,6 +1759,8 @@ pub struct Client {
     look_said: &'static str,
     /// The session's version ([`Gate::session_version`]).
     version: u64,
+    /// Which sign-in the session is of ([`Self::sign_in_id`]).
+    sign_in: u64,
     /// Its turns come after this computer's own ([`Client::behind`]).
     yields: bool,
     /// For the length of one request to where VRChat stores its pictures: no session goes with it, and none is taken from it.
@@ -1805,6 +1809,7 @@ impl Client {
             origin: "unknown",
             look_said: "",
             version: 0,
+            sign_in: 0,
             yields: false,
             bare: false,
             went: false,
@@ -1835,6 +1840,7 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            sign_in: self.sign_in,
             yields: false,
             bare: false,
             went: false,
@@ -1931,6 +1937,7 @@ impl Client {
     fn changed(&mut self) {
         static VERSIONS: AtomicU64 = AtomicU64::new(0);
         self.version = VERSIONS.fetch_add(1, Ordering::AcqRel) + 1;
+        self.sign_in = self.version;
         self.allowed.version.store(self.version, Ordering::Release);
         self.caches.locked().version = self.version;
     }
@@ -2066,6 +2073,7 @@ impl Client {
         if foreign {
             self.clear();
         }
+        let sign_in = self.sign_in;
         let user = self.set_user(None);
         let handed_caches = std::mem::replace(&mut self.caches, Arc::new(Mutex::new(ClientCaches::default())));
         let mut next = Client {
@@ -2090,6 +2098,7 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            sign_in: self.sign_in,
             yields: false,
             bare: false,
             went: false,
@@ -2097,6 +2106,7 @@ impl Client {
         };
         next.allowed.version.store(next.version, Ordering::Release);
         next.set_user(user);
+        next.sign_in = sign_in;
         next
     }
     /// Who is signed in, while the grant allows it.
@@ -2152,9 +2162,16 @@ impl Client {
                 self.look_said = "unauthorized_confirmed";
                 Ok(false)
             }
-            500..=599 => Err(Error::Unavailable),
+            500..=599 => {
+                self.limiter.locked().unwell = Some(Instant::now());
+                Err(Error::Unavailable)
+            }
             status => Err(Error::Refused(status, error_message(&r.body))),
         }
+    }
+    /// Whether VRChat answered since `at` that it is out of service ([`Error::Unavailable`] alone may be this computer's network).
+    pub fn unwell_since(&self, at: Instant) -> bool {
+        self.limiter.locked().unwell.is_some_and(|told| told >= at)
     }
     /// How long `family`'s turn is away; `None` when it is there (taken now, when `take`).
     fn turn(&self, family: &'static str, take: bool) -> Result<Option<Duration>> {
@@ -2359,7 +2376,10 @@ impl Client {
             }
             404 | 403 => Err(Error::NotFound),
             500..=599 if unknown => Err(Error::OutcomeUnknown),
-            500..=599 => Err(Error::Unavailable),
+            500..=599 => {
+                self.limiter.locked().unwell = Some(Instant::now());
+                Err(Error::Unavailable)
+            }
             // Redirects are not followed: for a social send it is no proof that VRChat did it.
             300..=399 if unknown => Err(Error::OutcomeUnknown),
             200..=399 => {
@@ -2553,6 +2573,11 @@ impl Client {
     /// The session's version ([`Gate::session_version`]).
     pub fn session_version(&self) -> u64 {
         self.version
+    }
+    /// Which sign-in this session is of: another one after a sign-out and a sign-in as the very same account, but, unlike
+    /// [`Self::session_version`], the same when a new grant takes the session over ([`Self::hand_over`]).
+    pub fn sign_in_id(&self) -> u64 {
+        self.sign_in
     }
     /// Whether the session is another app's, taken here ([`Self::adopt`]).
     pub fn borrowed(&self) -> bool {
@@ -4260,8 +4285,14 @@ pub(crate) mod tests {
         a.user = None;
         let v = a.version;
         a.adopt_handed(Handed::of("given", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).unwrap();
+        let (sign_in, version) = (a.sign_in_id(), a.session_version());
         let mut next = a.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-a".into()))));
         assert!(next.holds_session() && next.signed_in_user_id().is_some(), "the same member's next grant keeps it");
+        assert!(next.sign_in_id() == sign_in && next.session_version() != version, "the same sign-in, under another version");
+        // Signed out and in again as the very same account: another one.
+        let user = next.set_user(None);
+        next.set_user(user);
+        assert_ne!(next.sign_in_id(), sign_in);
         let other = next.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-b".into()))));
         assert!(!other.holds_session() && other.signed_in_user().is_none(), "member B inherits nothing");
     }

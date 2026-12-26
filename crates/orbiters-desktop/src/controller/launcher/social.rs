@@ -477,12 +477,16 @@ impl Controller {
             return Notice::CoolingDown { to: to.into(), until };
         }
         // With the press's account only; the client is held by nobody while VRChat answers.
-        let sent = match sent_as(&session.client, account, |c| if boop { c.boop(to, emoji) } else { c.request_invite(to) }) {
+        let still = self.launcher_still_friend(account, to);
+        let sent = match sent_if(&session.client, account, &still, |c| if boop { c.boop(to, emoji) } else { c.request_invite(to) }) {
             Ok(()) => Ok(()),
-            Err(Some(e)) => Err(e),
-            Err(None) => {
+            Err(Unsent::Failed(e)) => Err(e),
+            Err(unsent) => {
                 self.launcher.locked().cooldowns.release(boop, to);
-                return failed(changed_account());
+                return failed(match unsent {
+                    Unsent::Dropped => Notice::Error(tr("Not in your friends list").into()),
+                    _ => changed_account(),
+                });
             }
         };
         let notice = match sent {
@@ -502,8 +506,15 @@ impl Controller {
         };
         let cooldowns = self.launcher.locked().cooldowns.clone();
         self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
-        self.mark_coming(&session.by, |friends| cooldowns.mark(friends, now()));
+        self.change_coming(&session.by, |coming| cooldowns.mark(&mut coming.friends, now()));
         notice
+    }
+
+    /// Asked right before something goes to `to`: whether they are still a friend of `account`'s, when they were one at the press.
+    pub(super) fn launcher_still_friend<'a>(&'a self, account: &'a str, to: &'a str) -> impl Fn() -> bool + 'a {
+        let friend = move || self.view().is_friend_of(account, to);
+        let was = friend();
+        move || !was || friend()
     }
 
     /// Social (batch 1201 D): an invite into the instance the account is in now, or an invite request, carrying `message`
@@ -549,7 +560,7 @@ impl Controller {
         let png = match picture {
             None => None,
             // (While the account's own answer is still to come, VRChat says it: it refuses the picture.)
-            Some(_) if !self.view().launcher.me.as_ref().map_or_else(|| self.view().friends_coming.is_some(), |me| me.look.supporter) => {
+            Some(_) if !self.view().me_of(account).map_or_else(|| self.view().friends_coming.is_some(), |me| me.look.supporter) => {
                 return failed(tr("Sending a picture with an invite needs VRChat Plus. Nothing was sent.").into());
             }
             Some(path) => match super::super::invite_picture::prepare(path) {
@@ -568,7 +579,8 @@ impl Controller {
                 me.launcher.locked().cooldowns.release(false, to);
             }
         };
-        let sent = sent_as(&session.client, account, |c| match (&location, &message, png.clone()) {
+        let still = self.launcher_still_friend(account, to);
+        let sent = sent_if(&session.client, account, &still, |c| match (&location, &message, png.clone()) {
             (Some(location), Some(text), png) => c.invite_saying(to, location, text, png),
             (Some(location), None, Some(png)) => c.invite_with_photo(to, location, None, png),
             (Some(location), None, None) => c.invite(to, location, None),
@@ -578,8 +590,12 @@ impl Controller {
         });
         let sent = match sent {
             Ok(()) => Ok(()),
-            Err(Some(e)) => Err(e),
-            Err(None) => {
+            Err(Unsent::Failed(e)) => Err(e),
+            Err(Unsent::Dropped) => {
+                release(self);
+                return failed(tr("Not in your friends list").into());
+            }
+            Err(Unsent::Changed) => {
                 release(self);
                 return failed(tr("This list is of another VRChat account now: nothing was sent.").into());
             }
@@ -599,7 +615,7 @@ impl Controller {
                 if !invite {
                     let cooldowns = self.launcher.locked().cooldowns.clone();
                     self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
-                    self.mark_coming(&session.by, |friends| cooldowns.mark(friends, now()));
+                    self.change_coming(&session.by, |coming| cooldowns.mark(&mut coming.friends, now()));
                 }
                 Notice::Sent { to: to.into(), action: kind }
             }
@@ -639,12 +655,15 @@ impl Controller {
             if shown.is_some() && client_account.as_deref() != account {
                 return;
             }
-            // As they came in just now, where the list is still being read.
-            let coming = view.friends_coming.as_ref().filter(|c| Some(c.user_id.as_str()) == account).and_then(|c| c.friends.iter().find(|f| f.id == id));
-            let listed = coming.or_else(|| view.launcher.friend(id)).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id));
+            // Of the signed-in account alone (as they came in just now, where its list is still being read); with none, of the copy.
+            let listed = match account {
+                Some(account) => view.friend_of(account, id).or_else(|| view.me_of(account).filter(|m| m.id == id)),
+                None => view.launcher.friend(id).or_else(|| view.launcher.me.as_ref().filter(|m| m.id == id)),
+            }
+            .cloned();
             // (A friend nobody here can name yet: opened by the name they were met with, and read like a stranger.)
             let unseen = listed.is_none();
-            let stranger = unseen && !view.launcher.is_friend(id);
+            let stranger = unseen && !account.is_some_and(|account| view.is_friend_of(account, id));
             let met = || name.filter(|_| account.is_some() && orbiters_core::vrchat_accounts::is_user_id(id)).map(|name| orbiters_core::launcher::Friend { id: id.into(), name: name.into(), ..Default::default() });
             let Some(friend) = listed.or_else(met) else { return };
             let session = session.filter(|_| client_account.as_deref() == account);

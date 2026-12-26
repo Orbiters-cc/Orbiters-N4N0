@@ -24,7 +24,7 @@ pub(crate) use page::{Composer, Picker, RoleEditor, Tab};
 
 use super::Cx;
 use crate::backend::Ctl;
-use crate::controller::groups::{Answer as Looked, Candidate, Choice, Entry, Failure, Kind as Wrote, Likeness, Observation, Outcome, Reply, Request, Sealed, State as Stands, Unclear, Warning, Write};
+use crate::controller::groups::{api_text, Answer as Looked, Candidate, Choice, Entry, Failure, Kind as Wrote, Likeness, Observation, Outcome, Reply, Request, Sealed, State as Stands, Unclear, Warning, Write};
 use crate::controller::vrchat_data::Scope;
 use crate::controller::vrchat_login::Presence;
 use art::Drafts;

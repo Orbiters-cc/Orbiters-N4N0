@@ -2709,7 +2709,8 @@ impl Editor {
         let from = area.left() + try_w + 16.0;
         let g = {
             let mut job = Txt::new(says, 12.5).color(ink).line_height(17.0).job(right - 16.0 - from);
-            (job.wrap.max_rows, job.halign) = (2, egui::Align::RIGHT);
+            // What is said of the microphone is said whole.
+            (job.wrap.max_rows, job.halign) = (if self.flow.start.listens() { 3 } else { 2 }, egui::Align::RIGHT);
             ui.painter().layout_job(job)
         };
         ui.painter().galley(pos2(right - 16.0, area.center().y - g.size().y * 0.5), g, ink);

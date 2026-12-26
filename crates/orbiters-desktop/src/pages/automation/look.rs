@@ -9,7 +9,7 @@ use crate::pages::launcher;
 use egui::{pos2, vec2, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::flows::osc::Mouth;
-use orbiters_n4n0_core::flows::{self, Flow, Step};
+use orbiters_n4n0_core::flows::{self, Flow, Start, Step};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets;
@@ -114,11 +114,27 @@ impl Blocks {
     }
 }
 
+/// That `flow` listens, and when it does so where nobody would expect it: muted in VRChat, or with VRChat closed.
+pub fn listens_says(flow: &Flow) -> Option<&'static str> {
+    let Start::Said { while_muted, without_vrchat, .. } = &flow.start else { return None };
+    Some(match (while_muted, without_vrchat) {
+        (false, false) => tr("It listens to your microphone while it is on"),
+        (true, false) => tr("It listens to your microphone while it is on, even while you are muted in VRChat"),
+        (false, true) => tr("It listens to your microphone while it is on, even with VRChat closed"),
+        (true, true) => tr("It listens to your microphone while it is on, even while you are muted in VRChat or VRChat is closed"),
+    })
+}
+
+/// The same as a line of its own, where a flow is looked over: before anything else is said of it.
+pub fn listens(ui: &mut Ui, flow: &Flow) {
+    if let Some(says) = listens_says(flow) {
+        line(ui, icons::MICROPHONE, says, Some((tr("What you say stays on this computer."), theme::fg_3())), theme::fg());
+        ui.add_space(6.0);
+    }
+}
+
 /// All that others notice of `flow`, a line each, or that they notice nothing.
 pub fn notices(ui: &mut Ui, flow: &Flow) {
-    if flow.start.listens() {
-        line(ui, icons::MICROPHONE, tr("It listens to your microphone while it is on"), Some((tr("What you say stays on this computer."), theme::fg_3())), theme::fg());
-    }
     let all = noticed(flow);
     if all.is_empty() {
         line(ui, icons::EYE_SLASH, tr("Nobody else notices it"), None, theme::fg_2());

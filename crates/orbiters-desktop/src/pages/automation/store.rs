@@ -600,6 +600,7 @@ impl Detail {
         }
         sides.right(ui, |ui| {
             for flow in &self.flows {
+                look::listens(ui, flow);
                 look::sentences(ui, flow);
                 ui.add_space(4.0);
                 // Before all else that is said of it: this is what a stranger's automation is judged by.

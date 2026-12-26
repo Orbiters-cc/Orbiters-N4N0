@@ -30,12 +30,12 @@ use orbiters_n4n0_core::senses::poses::Pose;
 use orbiters_n4n0_core::senses::Feel;
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 25] = [
+const SCENES: [&str; 26] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
     "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
     "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
     "b1239-mine", "b1239-mine-look",
-    "b1239-play-feels", "b1239-feel-frames", "b1239-feel-refused", "b1239-feel-pose", "b1239-feel-said", "b1239-feel-check",
+    "b1239-play-feels", "b1239-feel-frames", "b1239-feel-refused", "b1239-feel-pose", "b1239-feel-said", "b1239-feel-check", "b1239-feel-look",
 ];
 
 fn now() -> i64 {
@@ -235,11 +235,16 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         }
         app.automation_mut().share = sharing;
     }
-    if f == 40 && matches!(sc.name, "b1239-look" | "b1239-mine-look") {
+    if f == 40 && matches!(sc.name, "b1239-look" | "b1239-mine-look" | "b1239-feel-look") {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();
         let item = item(2, "Karaoke night", 3, "Pixel Fox");
         // One of the person's own in it is drawn with all it holds.
-        let flow = if sc.name == "b1239-look" { travels(&sc.snapshot) } else { kept(&sc.snapshot, 1, online(Who::Favourites), vec![own().1.step(), Step::Music { music: Music::Play }]) };
+        let flow = if sc.name == "b1239-look" {
+            travels(&sc.snapshot)
+        } else if sc.name == "b1239-feel-look" {
+            // A stranger's that hears more than expected.
+            kept(&sc.snapshot, 1, Start::of_feel(Feel::Said { phrases: vec!["lights off".into()], while_muted: true, without_vrchat: true }), vec![Step::Sound { sound: Sound::Boop }])
+        } else { kept(&sc.snapshot, 1, online(Who::Favourites), vec![own().1.step(), Step::Music { music: Music::Play }]) };
         let found = found_there(item, document(&flow, "Karaoke night", 2, 3).ok_or(Refused::NotOne), &account);
         app.automation_mut().files.stage(origin, vec![found]);
     }
@@ -258,7 +263,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         let (n, block) = if sc.name == "b1239-osc-start" { (1, None) } else { (0, Some((false, 1))) };
         app.automation_mut().stage(origin, Some(all[n].clone())).stage(block, false);
     }
-    if f == 40 && sc.name.starts_with("b1239-feel-") {
+    if f == 40 && sc.name.starts_with("b1239-feel-") && sc.name != "b1239-feel-look" {
         let (n, block) = match sc.name { "b1239-feel-pose" => (1, None), "b1239-feel-said" => (2, None), "b1239-feel-check" => (3, Some((true, 1))), _ => (0, None) };
         app.automation_mut().stage(origin, Some(feels(&sc.snapshot).swap_remove(n))).stage(block, false);
     }

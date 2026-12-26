@@ -125,7 +125,6 @@
   "my avatar kneels down, by its menu": "我的虚拟形象通过菜单跪下",
   "my avatar crouches down, by its menu": "我的虚拟形象通过菜单蹲下",
   "I take the pose “{pose}”": "我摆出“{pose}”姿势",
-  "While it is on, N4N0 listens to your microphone ({microphone}), with or without VRChat. What you say stays on this computer.": "开启期间，无论 VRChat 是否运行，N4N0 都会听你的麦克风（{microphone}）。你说的话只留在这台电脑上。",
   "While it is on and VRChat runs, N4N0 listens to your microphone ({microphone}). What you say stays on this computer.": "开启且 VRChat 运行期间，N4N0 会听你的麦克风（{microphone}）。你说的话只留在这台电脑上。",
   "Turning it on opens your microphone ({microphone})": "开启后会打开你的麦克风（{microphone}）",
   "N4N0 listens to your microphone ({microphone})": "N4N0 正在听你的麦克风（{microphone}）",
@@ -171,5 +170,14 @@
   "my avatar does not lie down, by its menu": "我的虚拟形象没有通过菜单躺着",
   "my avatar does not kneel, by its menu": "我的虚拟形象没有通过菜单跪着",
   "my avatar does not crouch, by its menu": "我的虚拟形象没有通过菜单蹲着",
-  "I am not in the pose “{pose}”": "我没有摆着“{pose}”姿势"
+  "I am not in the pose “{pose}”": "我没有摆着“{pose}”姿势",
+  "While it is on, N4N0 listens to your microphone even while you are muted in VRChat or VRChat is closed ({microphone}). What you say stays on this computer.": "开启期间，即使你在 VRChat 中静音或 VRChat 已关闭，N4N0 也会听你的麦克风（{microphone}）。你说的话只留在这台电脑上。",
+  "While it is on and VRChat runs, N4N0 listens to your microphone even while you are muted in VRChat ({microphone}). What you say stays on this computer.": "开启且 VRChat 运行期间，即使你在 VRChat 中静音，N4N0 也会听你的麦克风（{microphone}）。你说的话只留在这台电脑上。",
+  "While it is on, N4N0 listens to your microphone even with VRChat closed ({microphone}). What you say stays on this computer.": "开启期间，即使 VRChat 已关闭，N4N0 也会听你的麦克风（{microphone}）。你说的话只留在这台电脑上。",
+  "Once on, it hears you even while you are muted in VRChat or VRChat is closed ({microphone})": "开启后，即使你在 VRChat 中静音或 VRChat 已关闭，它也能听到你（{microphone}）",
+  "Once on, it hears you even while you are muted in VRChat ({microphone})": "开启后，即使你在 VRChat 中静音，它也能听到你（{microphone}）",
+  "Once on, it hears you even with VRChat closed ({microphone})": "开启后，即使 VRChat 已关闭，它也能听到你（{microphone}）",
+  "It listens to your microphone while it is on, even while you are muted in VRChat": "开启期间会听你的麦克风，即使你在 VRChat 中静音",
+  "It listens to your microphone while it is on, even with VRChat closed": "开启期间会听你的麦克风，即使 VRChat 已关闭",
+  "It listens to your microphone while it is on, even while you are muted in VRChat or VRChat is closed": "开启期间会听你的麦克风，即使你在 VRChat 中静音或 VRChat 已关闭"
 }

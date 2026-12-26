@@ -455,6 +455,7 @@ impl Sharing {
                 doc.blanks.clone().iter().zip(names).for_each(|(b, name)| doc.call(&b.id, name));
                 doc.flows("").into_iter().flatten().collect()
             });
+            look::listens(ui, &self.flow);
             look::notices(ui, &self.flow);
         });
         sides.right(ui, |ui| self.words(ui, cx, launcher, owner));

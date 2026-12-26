@@ -137,7 +137,11 @@ impl Play {
             (Some(_), Ok(())) if waits => (tr("Still runs as it was").to_string(), theme::fg_2()),
             (_, Err(why)) => (why.to_string(), theme::WARN),
             (Some(row), _) if as_kept => (of_row(row), if failed(&row.flow) { theme::DANGER } else { theme::fg_3() }),
-            _ => (tr("Off").to_string(), theme::fg_3()),
+            // Not kept yet: its switch opens the microphone all the same.
+            _ => {
+                let opens = self.flow_of(s).ok().and_then(|f| feel_fields::of_row(cx.snap, &Flow { on: false, ..f }));
+                (opens.map_or_else(|| tr("Off").to_string(), |l| l.says), theme::fg_3())
+            }
         };
         let says_txt = Txt::new(&says, letters(12.0, h)).color(ink);
         widgets::text_truncated(&p, pos2(left, second), Align2::LEFT_CENTER, &says_txt, x2 - left);

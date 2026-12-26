@@ -125,7 +125,6 @@
   "my avatar kneels down, by its menu": "mein Avatar kniet sich über sein Menü hin",
   "my avatar crouches down, by its menu": "mein Avatar geht über sein Menü in die Hocke",
   "I take the pose “{pose}”": "ich nehme die Pose „{pose}“ ein",
-  "While it is on, N4N0 listens to your microphone ({microphone}), with or without VRChat. What you say stays on this computer.": "Solange er an ist, hört N4N0 dein Mikrofon ({microphone}), mit oder ohne VRChat. Was du sagst, bleibt auf diesem Computer.",
   "While it is on and VRChat runs, N4N0 listens to your microphone ({microphone}). What you say stays on this computer.": "Solange er an ist und VRChat läuft, hört N4N0 dein Mikrofon ({microphone}). Was du sagst, bleibt auf diesem Computer.",
   "Turning it on opens your microphone ({microphone})": "Einschalten öffnet dein Mikrofon ({microphone})",
   "N4N0 listens to your microphone ({microphone})": "N4N0 hört dein Mikrofon ({microphone})",
@@ -171,5 +170,14 @@
   "my avatar does not lie down, by its menu": "mein Avatar nicht über sein Menü liegt",
   "my avatar does not kneel, by its menu": "mein Avatar nicht über sein Menü kniet",
   "my avatar does not crouch, by its menu": "mein Avatar nicht über sein Menü hockt",
-  "I am not in the pose “{pose}”": "ich nicht in der Pose „{pose}“ bin"
+  "I am not in the pose “{pose}”": "ich nicht in der Pose „{pose}“ bin",
+  "While it is on, N4N0 listens to your microphone even while you are muted in VRChat or VRChat is closed ({microphone}). What you say stays on this computer.": "Solange er an ist, hört N4N0 dein Mikrofon auch, wenn du in VRChat stumm bist oder VRChat geschlossen ist ({microphone}). Was du sagst, bleibt auf diesem Computer.",
+  "While it is on and VRChat runs, N4N0 listens to your microphone even while you are muted in VRChat ({microphone}). What you say stays on this computer.": "Solange er an ist und VRChat läuft, hört N4N0 dein Mikrofon auch, wenn du in VRChat stumm bist ({microphone}). Was du sagst, bleibt auf diesem Computer.",
+  "While it is on, N4N0 listens to your microphone even with VRChat closed ({microphone}). What you say stays on this computer.": "Solange er an ist, hört N4N0 dein Mikrofon auch, wenn VRChat geschlossen ist ({microphone}). Was du sagst, bleibt auf diesem Computer.",
+  "Once on, it hears you even while you are muted in VRChat or VRChat is closed ({microphone})": "Einmal an, hört er dich auch, wenn du in VRChat stumm bist oder VRChat geschlossen ist ({microphone})",
+  "Once on, it hears you even while you are muted in VRChat ({microphone})": "Einmal an, hört er dich auch, wenn du in VRChat stumm bist ({microphone})",
+  "Once on, it hears you even with VRChat closed ({microphone})": "Einmal an, hört er dich auch, wenn VRChat geschlossen ist ({microphone})",
+  "It listens to your microphone while it is on, even while you are muted in VRChat": "Er hört dein Mikrofon, solange er an ist, auch wenn du in VRChat stumm bist",
+  "It listens to your microphone while it is on, even with VRChat closed": "Er hört dein Mikrofon, solange er an ist, auch wenn VRChat geschlossen ist",
+  "It listens to your microphone while it is on, even while you are muted in VRChat or VRChat is closed": "Er hört dein Mikrofon, solange er an ist, auch wenn du in VRChat stumm bist oder VRChat geschlossen ist"
 }

@@ -447,6 +447,7 @@ impl Found {
         let mut sides = Sides::new(ui, look::LEFT);
         sides.left(ui, |ui| drawn.show(ui, launcher, release, || vec![flow.clone()]));
         sides.right(ui, |ui| {
+            look::listens(ui, flow);
             if !doc.description.is_empty() {
                 para(ui, &doc.description, 13.5, theme::fg());
                 ui.add_space(10.0);
@@ -507,11 +508,14 @@ pub(super) fn adding(flow: &Flow, came: Option<Came>, how: How) -> Adding {
     }
 }
 
-/// A flow of several in plain sentences: what it does, all that others notice of it, and what is left to choose.
+/// A flow of several in plain sentences: what it does, when it listens, all that others notice of it, and what is left to choose.
 fn shows(ui: &mut Ui, flow: &Flow) {
     let width = ui.available_width();
     let left = draw::PAIR_W + 16.0;
     let mut under: Vec<(String, egui::Color32)> = Vec::new();
+    if let Some(says) = look::listens_says(flow) {
+        under.push((says.into(), theme::fg()));
+    }
     for part in [flow.checks_say(), flow.otherwise_says()].into_iter().flatten() {
         under.push((flows::plain(&part), theme::fg_3()));
     }

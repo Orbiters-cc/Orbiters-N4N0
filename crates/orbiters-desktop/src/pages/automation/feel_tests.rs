@@ -61,6 +61,26 @@ fn a_flow_by_frames_that_cannot_be_counted_says_so() {
     assert!(of_row(&s, &Flow { on: false, ..low }).is_none() && of_row(&s, &made(Feel::SLOW, true)).is_none());
 }
 
+/// When it listens where nobody would expect it is said before it is on, and of a flow looked over; and only then.
+#[test]
+fn a_flow_that_hears_more_than_expected_says_so() {
+    if !orbiters_core::here::HERE.sound {
+        return;
+    }
+    let s = hears();
+    let mut all = std::collections::BTreeSet::new();
+    for (while_muted, without_vrchat) in [(false, false), (true, false), (false, true), (true, true)] {
+        let feel = Feel::Said { phrases: vec!["lights off".into()], while_muted, without_vrchat };
+        let flow = made(feel.clone(), false);
+        for says in [opens_says(&s, &feel), of_row(&s, &flow).unwrap().says, look::listens_says(&flow).unwrap().to_string()] {
+            assert_eq!(says.contains("muted in VRChat"), while_muted, "{says}");
+            assert_eq!(says.contains("closed"), without_vrchat, "{says}");
+            assert!(all.insert(says));
+        }
+    }
+    assert!(look::listens_says(&made(Feel::LOW, false)).is_none());
+}
+
 fn open(snap: Snapshot, feel: Feel, me: &str) -> Window {
     let mut w = Window::new(snap);
     let f = Flow { start: Start::of_feel(feel), on: false, ..flow(2, me) };

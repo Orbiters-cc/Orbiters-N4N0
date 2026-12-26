@@ -125,7 +125,6 @@
   "my avatar kneels down, by its menu": "내 아바타가 메뉴로 무릎을 꿇음",
   "my avatar crouches down, by its menu": "내 아바타가 메뉴로 웅크림",
   "I take the pose “{pose}”": "“{pose}” 포즈를 취함",
-  "While it is on, N4N0 listens to your microphone ({microphone}), with or without VRChat. What you say stays on this computer.": "켜져 있는 동안 VRChat이 없어도 N4N0가 마이크({microphone})를 들어요. 말한 내용은 이 컴퓨터에만 남아요.",
   "While it is on and VRChat runs, N4N0 listens to your microphone ({microphone}). What you say stays on this computer.": "켜져 있고 VRChat이 실행 중인 동안 N4N0가 마이크({microphone})를 들어요. 말한 내용은 이 컴퓨터에만 남아요.",
   "Turning it on opens your microphone ({microphone})": "켜면 마이크({microphone})가 열려요",
   "N4N0 listens to your microphone ({microphone})": "N4N0가 마이크({microphone})를 듣고 있어요",
@@ -171,5 +170,14 @@
   "my avatar does not lie down, by its menu": "내 아바타가 메뉴로 누워 있지 않음",
   "my avatar does not kneel, by its menu": "내 아바타가 메뉴로 무릎 꿇고 있지 않음",
   "my avatar does not crouch, by its menu": "내 아바타가 메뉴로 웅크리고 있지 않음",
-  "I am not in the pose “{pose}”": "“{pose}” 포즈를 취하고 있지 않음"
+  "I am not in the pose “{pose}”": "“{pose}” 포즈를 취하고 있지 않음",
+  "While it is on, N4N0 listens to your microphone even while you are muted in VRChat or VRChat is closed ({microphone}). What you say stays on this computer.": "켜져 있는 동안 VRChat에서 음소거 중이거나 VRChat이 닫혀 있어도 N4N0가 마이크를 들어요({microphone}). 말한 내용은 이 컴퓨터에만 남아요.",
+  "While it is on and VRChat runs, N4N0 listens to your microphone even while you are muted in VRChat ({microphone}). What you say stays on this computer.": "켜져 있고 VRChat이 실행 중인 동안 VRChat에서 음소거 중이어도 N4N0가 마이크를 들어요({microphone}). 말한 내용은 이 컴퓨터에만 남아요.",
+  "While it is on, N4N0 listens to your microphone even with VRChat closed ({microphone}). What you say stays on this computer.": "켜져 있는 동안 VRChat이 닫혀 있어도 N4N0가 마이크를 들어요({microphone}). 말한 내용은 이 컴퓨터에만 남아요.",
+  "Once on, it hears you even while you are muted in VRChat or VRChat is closed ({microphone})": "켜면 VRChat에서 음소거 중이거나 VRChat이 닫혀 있어도 들어요({microphone})",
+  "Once on, it hears you even while you are muted in VRChat ({microphone})": "켜면 VRChat에서 음소거 중이어도 들어요({microphone})",
+  "Once on, it hears you even with VRChat closed ({microphone})": "켜면 VRChat이 닫혀 있어도 들어요({microphone})",
+  "It listens to your microphone while it is on, even while you are muted in VRChat": "켜져 있는 동안 VRChat에서 음소거 중이어도 마이크를 들어요",
+  "It listens to your microphone while it is on, even with VRChat closed": "켜져 있는 동안 VRChat이 닫혀 있어도 마이크를 들어요",
+  "It listens to your microphone while it is on, even while you are muted in VRChat or VRChat is closed": "켜져 있는 동안 VRChat에서 음소거 중이거나 VRChat이 닫혀 있어도 마이크를 들어요"
 }

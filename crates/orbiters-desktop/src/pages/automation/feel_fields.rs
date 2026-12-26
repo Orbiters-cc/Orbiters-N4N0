@@ -151,7 +151,9 @@ fn microphone(snap: &Snapshot) -> String {
 /// Said where a flow that waits for a phrase is turned on, before it is: `feel`, what it waits for.
 pub(super) fn opens_says(snap: &Snapshot, feel: &Feel) -> String {
     match feel {
-        Feel::Said { without_vrchat: true, .. } => tr!("While it is on, N4N0 listens to your microphone ({microphone}), with or without VRChat. What you say stays on this computer.", microphone = microphone(snap)),
+        Feel::Said { while_muted: true, without_vrchat: true, .. } => tr!("While it is on, N4N0 listens to your microphone even while you are muted in VRChat or VRChat is closed ({microphone}). What you say stays on this computer.", microphone = microphone(snap)),
+        Feel::Said { while_muted: true, .. } => tr!("While it is on and VRChat runs, N4N0 listens to your microphone even while you are muted in VRChat ({microphone}). What you say stays on this computer.", microphone = microphone(snap)),
+        Feel::Said { without_vrchat: true, .. } => tr!("While it is on, N4N0 listens to your microphone even with VRChat closed ({microphone}). What you say stays on this computer.", microphone = microphone(snap)),
         _ => tr!("While it is on and VRChat runs, N4N0 listens to your microphone ({microphone}). What you say stays on this computer.", microphone = microphone(snap)),
     }
 }
@@ -161,7 +163,13 @@ pub(super) fn of_row(snap: &Snapshot, flow: &Flow) -> Option<Line> {
     let part = |says: String| Some(Line { says, alone: false });
     if let Some(feel) = flow.start.feel().filter(|_| flow.start.listens()) {
         if !flow.on {
-            return part(tr!("Turning it on opens your microphone ({microphone})", microphone = microphone(snap)));
+            let microphone = microphone(snap);
+            return part(match &feel {
+                Feel::Said { while_muted: true, without_vrchat: true, .. } => tr!("Once on, it hears you even while you are muted in VRChat or VRChat is closed ({microphone})", microphone = microphone),
+                Feel::Said { while_muted: true, .. } => tr!("Once on, it hears you even while you are muted in VRChat ({microphone})", microphone = microphone),
+                Feel::Said { without_vrchat: true, .. } => tr!("Once on, it hears you even with VRChat closed ({microphone})", microphone = microphone),
+                _ => tr!("Turning it on opens your microphone ({microphone})", microphone = microphone),
+            });
         }
         return match Ears::of(snap, &feel) {
             ears @ (Ears::NotHere | Ears::Missing | Ears::Installing(_) | Ears::Failed) => Some(Line { says: ears.says(), alone: true }),

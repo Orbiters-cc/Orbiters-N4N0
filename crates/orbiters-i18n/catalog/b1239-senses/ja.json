@@ -125,7 +125,6 @@
   "my avatar kneels down, by its menu": "アバターがメニューからひざをつく",
   "my avatar crouches down, by its menu": "アバターがメニューからしゃがむ",
   "I take the pose “{pose}”": "ポーズ「{pose}」を取る",
-  "While it is on, N4N0 listens to your microphone ({microphone}), with or without VRChat. What you say stays on this computer.": "オンの間、VRChatがなくてもN4N0がマイク（{microphone}）を聞きます。話した内容はこのパソコンの中にとどまります。",
   "While it is on and VRChat runs, N4N0 listens to your microphone ({microphone}). What you say stays on this computer.": "オンでVRChatが動いている間、N4N0がマイク（{microphone}）を聞きます。話した内容はこのパソコンの中にとどまります。",
   "Turning it on opens your microphone ({microphone})": "オンにするとマイク（{microphone}）が開きます",
   "N4N0 listens to your microphone ({microphone})": "N4N0がマイク（{microphone}）を聞いています",
@@ -171,5 +170,14 @@
   "my avatar does not lie down, by its menu": "アバターがメニューから横になっていない",
   "my avatar does not kneel, by its menu": "アバターがメニューからひざをついていない",
   "my avatar does not crouch, by its menu": "アバターがメニューからしゃがんでいない",
-  "I am not in the pose “{pose}”": "ポーズ「{pose}」を取っていない"
+  "I am not in the pose “{pose}”": "ポーズ「{pose}」を取っていない",
+  "While it is on, N4N0 listens to your microphone even while you are muted in VRChat or VRChat is closed ({microphone}). What you say stays on this computer.": "オンの間、VRChatでミュート中でも、VRChatを閉じていても、N4N0がマイクを聞きます（{microphone}）。話した内容はこのパソコンの中にとどまります。",
+  "While it is on and VRChat runs, N4N0 listens to your microphone even while you are muted in VRChat ({microphone}). What you say stays on this computer.": "オンでVRChatが動いている間、VRChatでミュート中でもN4N0がマイクを聞きます（{microphone}）。話した内容はこのパソコンの中にとどまります。",
+  "While it is on, N4N0 listens to your microphone even with VRChat closed ({microphone}). What you say stays on this computer.": "オンの間、VRChatを閉じていてもN4N0がマイクを聞きます（{microphone}）。話した内容はこのパソコンの中にとどまります。",
+  "Once on, it hears you even while you are muted in VRChat or VRChat is closed ({microphone})": "オンにすると、VRChatでミュート中でも、VRChatを閉じていても聞こえます（{microphone}）",
+  "Once on, it hears you even while you are muted in VRChat ({microphone})": "オンにすると、VRChatでミュート中でも聞こえます（{microphone}）",
+  "Once on, it hears you even with VRChat closed ({microphone})": "オンにすると、VRChatを閉じていても聞こえます（{microphone}）",
+  "It listens to your microphone while it is on, even while you are muted in VRChat": "オンの間、VRChatでミュート中でもマイクを聞きます",
+  "It listens to your microphone while it is on, even with VRChat closed": "オンの間、VRChatを閉じていてもマイクを聞きます",
+  "It listens to your microphone while it is on, even while you are muted in VRChat or VRChat is closed": "オンの間、VRChatでミュート中でも、VRChatを閉じていてもマイクを聞きます"
 }

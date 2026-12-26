@@ -199,8 +199,8 @@ impl Controller {
             let mut rt = self.automations.locked();
             (rt.account, rt.conn) = (Some(account.to_string()), Some(conn));
         }
-        let Read { flows, newer, ran, switches, hooks, board } = self.flows_read();
-        self.update(|s| s.automations = crate::automations_view::Status { account: Some(account.into()), flows, newer, ran, switches, hooks, board, ..Default::default() });
+        let Read { flows, newer, ran, switches, hooks, board, came } = self.flows_read();
+        self.update(|s| s.automations = crate::automations_view::Status { account: Some(account.into()), flows, newer, ran, switches, hooks, board, came, ..Default::default() });
         self.flows_were_running();
         self.start_flows();
         Ok(())

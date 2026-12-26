@@ -6,7 +6,7 @@ use super::super::*;
 use super::*;
 use super::read;
 use crate::routes::midi::{Moved, What};
-use orbiters_core::launcher::{Friend, Presence, Status, Whereabouts};
+use orbiters_core::launcher::{Friend, Presence, Whereabouts};
 use std::collections::{BTreeSet, HashMap};
 
 const ME: &str = "usr_00000000-0000-4000-8000-0000000000aa";

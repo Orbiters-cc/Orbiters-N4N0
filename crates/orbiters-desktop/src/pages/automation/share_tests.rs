@@ -109,7 +109,7 @@ fn it_is_published_with_words_and_by_who_made_it() {
     let s = Sharing::new(2, origin(), &about_kira(Status::AskMe), Some(Own::Flow(7)), Some(theirs.clone()), To::Store).ok().unwrap();
     assert_eq!((s.made_by(), s.asset), (Some("Moss"), None));
     let changed = Sharing::new(2, origin(), &about_kira(Status::Busy), Some(Own::Flow(7)), Some(theirs), To::Store).ok().unwrap();
-    assert_eq!((changed.made_by(), changed.document), (None, None), "changed, it is one of their own");
+    assert_eq!((changed.made_by(), changed.document.as_deref()), (None, None), "changed, it is one of their own");
 }
 
 fn card(release: u64) -> Card {

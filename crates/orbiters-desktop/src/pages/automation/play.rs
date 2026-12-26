@@ -322,7 +322,7 @@ impl Play {
         }
         (self.sel, self.focus, self.place, self.begun) = (first, first, None, false);
         self.touch(now);
-        if let Some(view) = self.fitting(ui, sight.shrink(8.0)).filter(|v| v.zoom >= 0.7) {
+        if let Some(view) = self.fitting(ui, sight.shrink(8.0), ZOOMS[0]).filter(|v| v.zoom >= 0.7) {
             self.glide_to(view, ui.ctx());
         } else if let Some(first) = first {
             self.reveal(ui, first, sight);

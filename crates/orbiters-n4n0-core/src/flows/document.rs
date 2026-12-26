@@ -437,10 +437,6 @@ const OWN: [&str; 10] = ["id", "account", "on", "since", "until", "by", "made_at
 /// What no document may say: one that does was made to do harm, or by mistake holds what is someone's own.
 const NEVER: [&str; 3] = ["account", "on", "last"];
 
-fn short(text: &str, most: usize) -> bool {
-    text.chars().count() <= most
-}
-
 impl Document {
     /// A document of `flows`, without anything of the person's own; and what each of its blanks stands for here, which is not in it.
     pub fn of(flows: &[Flow], title: &str, language: &str, made_with: &str) -> Result<(Document, Vec<String>), Wrong> {

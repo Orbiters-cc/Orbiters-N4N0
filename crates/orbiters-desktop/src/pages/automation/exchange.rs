@@ -125,7 +125,7 @@ impl Lists {
         if mine.is_empty() {
             return;
         }
-        let mut stop = None;
+        let (mut stop, mut copied) = (None, false);
         crate::pages::card_up_to(ui, cx, f32::INFINITY, index + 1, |ui| {
             title(ui, tr("Shared by me"));
             if let Some(why) = &self.failed {
@@ -147,7 +147,7 @@ impl Lists {
                 match popup::menu_button(ui, ("automation-shared", item.id), menu, icons::DOTS_THREE, tr("More"), &items).map(|i| what[i]) {
                     Some(0) => {
                         ctx.copy_text(shared::public_page(&item.document_id, cx.snap.settings.development));
-                        cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Link copied"));
+                        copied = true;
                     }
                     Some(_) => stop = Some(item.id),
                     None => {}
@@ -155,6 +155,9 @@ impl Lists {
             }
             ui.add_space(-8.0);
         });
+        if copied {
+            cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Link copied"));
+        }
         if let Some(id) = stop.filter(|_| !self.stopping.running()) {
             self.failed = None;
             match crate::member::now(server(cx)) {

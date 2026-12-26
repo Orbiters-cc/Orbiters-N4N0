@@ -11,10 +11,11 @@
 //!
 //! Both are kept on this computer in the account's own folder (`orbiters_core::vrchat_store`, the service writes it): they
 //! show at once at the next start and change in place when VRChat and Orbiters answer.
-use super::page::{button_row, line, note, Act};
+use super::page::{button_row, columns_id, line, note, skeleton, Act, TEXT_MAX};
 use super::{failure_text, Kind, State};
 use crate::controller::groups::{Failure, Reply, Request};
 use crate::controller::vrchat_data::Scope;
+use crate::pages::columns::{self, Columns};
 use crate::pages::{events as orbiters, AccountFollow, Cx, ForAccount, Job};
 use crate::worlds::{Picture, Pictures};
 use egui::{pos2, vec2, Align2, Color32, Rect, Sense, Ui};
@@ -29,6 +30,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Past events shown at first, and more at each press.
 const PAST_PAGE: usize = 8;
+/// The narrowest an event gets beside another one: its picture with its words next to it.
+const EVENT_MIN: f32 = 560.0;
 /// Earlier months read for one press at most, and months with nothing in a row before there is nothing earlier.
 const MONTHS_A_PRESS: u8 = 6;
 const EMPTY_MONTHS: u8 = 12;
@@ -455,27 +458,22 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, a
         return;
     }
     if none && (busy || waiting) {
-        for _ in 0..2 {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 164.0), Sense::hover());
-            orbiters_ui::feedback::shimmer(ui.painter(), r, theme::CARD_RADIUS);
-        }
+        let n = columns::fit(ui.available_width(), EVENT_MIN, usize::MAX).0;
+        skeleton(ui, (2 * n).min(4), EVENT_MIN, 164.0);
         return;
     }
     if orbiters_failed {
         note(ui, tr("Orbiters could not be reached: what it adds to these events does not show."), theme::fg_3());
     }
+    let group = o.id.clone();
     heading(ui, tr("Upcoming"));
     if coming.is_empty() && failed.is_none() {
         note(ui, if busy { tr("Reading…") } else { tr("Nothing is planned in this group's VRChat calendar.") }, theme::fg_3());
     }
-    for i in coming {
-        event(ui, cx, state, scope, i, now, acts);
-    }
+    side_by_side(ui, cx, state, scope, columns_id(&group, "coming"), coming, now, acts);
     heading(ui, tr("Past events"));
     let any = !over.is_empty();
-    for i in over {
-        event(ui, cx, state, scope, i, now, acts);
-    }
+    side_by_side(ui, cx, state, scope, columns_id(&group, "over"), over, now, acts);
     if busy || waiting {
         // Read again behind what shows: only what the person asked for is said.
         if earlier {
@@ -557,19 +555,31 @@ fn tags(e: &CalendarEvent, roles: &HashMap<String, String>) -> Vec<(String, Colo
     out
 }
 
+/// Events in as many columns as there is room for.
+#[allow(clippy::too_many_arguments)]
+fn side_by_side(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, id: egui::Id, events: Vec<usize>, now: i64, acts: &mut Vec<Act>) {
+    // A lone event keeps the width it would have beside another one: its words are no easier to read any wider.
+    let mut columns = Columns::new(ui, id, EVENT_MIN, usize::MAX);
+    for i in events {
+        event(ui, cx, state, scope, &mut columns, i, now, acts);
+    }
+    columns.finish(ui);
+}
+
 /// One event's card. Laid out only in view: elsewhere its last measured height holds its place.
-fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, index: usize, now: i64, acts: &mut Vec<Act>) {
+#[allow(clippy::too_many_arguments)]
+fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, columns: &mut Columns, index: usize, now: i64, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
-    let w = ui.available_width();
-    let top = ui.cursor().min;
     let (staged, held) = (state.staged, state.held);
     let Some(o) = state.open.as_mut() else { return };
     let Some(e) = o.events.items.get(index).cloned() else { return };
     let guess = o.events.heights.get(&e.id).copied().unwrap_or(164.0);
-    if !ui.is_rect_visible(Rect::from_min_size(top, vec2(w, guess)).expand(300.0)) {
-        ui.allocate_exact_size(vec2(w, guess), Sense::hover());
+    let slot = columns.next(egui::Id::unique(("group-event-card", e.id.as_str())));
+    if !slot.in_view(ui, guess, 300.0) {
+        columns.hold(&slot, guess);
         return;
     }
+    let (w, top) = (slot.width, slot.at);
     let group = o.id.clone();
     let name = o.group_name();
     let ask = !staged && !held && !o.kept();
@@ -613,9 +623,9 @@ fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, index: usiz
         added(&mut child, &e, page, invites.as_ref(), icon.as_ref(), development, acts);
     }
     let h = child.min_rect().height() + 32.0;
-    let rect = Rect::from_min_size(top, vec2(w, h));
+    let rect = slot.rect(h);
     ui.painter().set(bg, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
-    ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    columns.drew(&slot, h);
     if let Some(o) = state.open.as_mut() {
         if (o.events.heights.insert(e.id.clone(), h).unwrap_or(0.0) - h).abs() > 0.5 {
             ctx.request_repaint();
@@ -625,7 +635,7 @@ fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, index: usiz
 
 fn paragraph(ui: &mut Ui, text: &str, size: f32, heavy: f32, color: Color32, line_height: f32, rows: usize) {
     let w = ui.available_width();
-    let mut job = Txt::new(text, size).weight(heavy).color(color).line_height(line_height).job(w);
+    let mut job = Txt::new(text, size).weight(heavy).color(color).line_height(line_height).job(w.min(TEXT_MAX));
     job.wrap.max_rows = rows;
     let galley = ui.painter().layout_job(job);
     let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y), Sense::hover());

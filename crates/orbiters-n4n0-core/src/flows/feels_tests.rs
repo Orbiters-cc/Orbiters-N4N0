@@ -72,7 +72,7 @@ fn only_what_the_flows_that_are_on_feel_is_asked_for() {
     let e = engine();
     let mut looks = on(2, Start::Press);
     looks.only_if = vec![check(sits(), true), check(Feel::SLOW, false).joined(true)];
-    looks.steps = vec![Step::Until { check: check(Feel::SILENT, true), minutes: 5 }, Step::Tell { text: String::new() }];
+    looks.steps = vec![Step::Until { check: Box::new(check(Feel::SILENT, true)), minutes: 5 }, Step::Tell { text: String::new() }];
     let mut flows = vec![on(1, Start::of_feel(Feel::LOW)), looks, on(3, Start::of_feel(Feel::LOW)), on(4, Start::of_feel(said(&["hello there"])))];
     assert_eq!(e.feels(&flows, 0), [Feel::LOW, sits(), Feel::SLOW, Feel::SILENT, said(&["hello there"])]);
     // One turned off, over, or of another account lets go: the microphone closes with the last that listens.

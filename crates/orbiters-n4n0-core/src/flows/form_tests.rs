@@ -97,7 +97,7 @@ fn does(flow: &Flow, sample: &Value) -> Option<Vec<Value>> {
             e.heard(&flows, port, address, &values(&when["to"]), NOON)
         }
         "felt" => {
-            let felt = Felt { feel: serde_json::from_value(when["feel"].clone()).unwrap(), value: when["value"].as_i64() };
+            let felt = crate::senses::Felt { feel: serde_json::from_value(when["feel"].clone()).unwrap(), value: when["value"].as_i64() };
             assert_eq!(e.feels(&flows, NOON - 90), [felt.feel.clone()]);
             e.felt(&flows, &felt, NOON)
         }

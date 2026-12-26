@@ -94,7 +94,7 @@ fn felt_by(c: &Check) -> Option<(Feel, bool)> {
 }
 
 /// Everything `flow` feels: what starts it and what it checks.
-pub fn feels_of(flow: &Flow) -> impl Iterator<Item = Feel> {
+pub fn feels_of(flow: &Flow) -> impl Iterator<Item = Feel> + '_ {
     flow.start.feel().into_iter().chain(flow.checks().filter_map(felt_by).map(|(feel, _)| feel))
 }
 

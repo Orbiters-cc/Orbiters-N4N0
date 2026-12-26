@@ -1205,5 +1205,7 @@
   "“{name}” could not run like that: {why}": "“{name}”은(는) 이대로 실행할 수 없어요: {why}",
   "flow\u0004Ask": "부탁하기",
   "flow\u0004Send": "보내기",
-  "flow\u0004Close": "닫기"
+  "flow\u0004Close": "닫기",
+  "When I press a MIDI pad": "MIDI 패드를 누르면",
+  "When I let go of a MIDI pad": "MIDI 패드를 놓으면"
 }

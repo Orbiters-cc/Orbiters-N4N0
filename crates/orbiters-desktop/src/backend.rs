@@ -227,6 +227,8 @@ pub trait Backend: Send + Sync {
     fn request_maps(&self);
     fn maps(&self) -> Option<MapsMine>;
     fn capture_share(&self, _request: controller::shares::Request) {}
+    /// Stops a download asked for with [`Backend::capture_share`].
+    fn stop_capture_share(&self, _id: &str) {}
     /// Share to … opened on a 3D capture not uploaded yet: the tray makes its upload files while friends are chosen.
     fn prepare_share(&self, _session: PathBuf) {}
     /// N4N0: a question, the Talk button, the panel, saved videos.
@@ -238,6 +240,8 @@ pub trait Backend: Send + Sync {
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
     /// Public Avatars: Equip pressed (controller/public_avatars.rs).
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
+    /// What the Orbiters team answered was read here (controller/feedback_news.rs).
+    fn feedback_read(&self) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     fn automations(&self, _command: controller::automations::Command) {}
@@ -588,6 +592,10 @@ impl Backend for Remote {
         self.0.send(&ToService::CaptureShare { request: Box::new(request), epoch: self.shown_epoch() });
     }
 
+    fn stop_capture_share(&self, id: &str) {
+        self.0.send(&ToService::StopCaptureShare { id: id.into() });
+    }
+
     fn prepare_share(&self, session: PathBuf) {
         self.0.send(&ToService::PrepareShare { session });
     }
@@ -670,6 +678,9 @@ impl Backend for Remote {
     }
     fn public_avatars(&self, command: controller::public_avatars::Command) {
         self.0.send(&ToService::PublicAvatars { command });
+    }
+    fn feedback_read(&self) {
+        self.0.send(&ToService::FeedbackRead);
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
@@ -996,6 +1007,10 @@ impl Backend for Local {
         self.ctl.capture_share(request, self.shown_epoch());
     }
 
+    fn stop_capture_share(&self, id: &str) {
+        controller::shares::stop(id);
+    }
+
     fn prepare_share(&self, session: PathBuf) {
         self.ctl.prepare_share(session);
     }
@@ -1097,6 +1112,9 @@ impl Backend for Local {
     }
     fn cancel_quit(&self) {
         self.ctl.cancel_quit();
+    }
+    fn feedback_read(&self) {
+        self.ctl.feedback_ask();
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);

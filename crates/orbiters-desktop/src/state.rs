@@ -1115,6 +1115,9 @@ pub struct Snapshot {
     /// What friends share with the member (controller/shared_inbox.rs): Photos & captures follows it.
     #[serde(default)]
     pub shared_inbox: crate::controller::shared_inbox::Status,
+    /// The Orbiters team's answers to what the member sent it (controller/feedback_news.rs).
+    #[serde(default)]
+    pub feedback: orbiters_core::feedback::mine::Waiting,
     /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
@@ -1148,6 +1151,8 @@ pub struct Snapshot {
     /// Public Avatars (controller/public_avatars.rs): the last Equip and how it went.
     #[serde(default)]
     pub public_avatars: crate::parts::public_avatars::Status,
+    /// The own avatar whose build comes from VRChat for the studio: its id, bytes here, bytes in all (0: not known).
+    pub avatar_build: Option<(String, u64, u64)>,
     /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
     #[serde(default)]
     pub world_favorites: crate::world_favorites::Status,
@@ -1410,7 +1415,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, feedback, projects_changed, listings_changed, window_rest, avatar_gun, avatar_build, public_avatars, world_favorites, friend_watch, automations, osc_routes, osc_routes_live, senses, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1494,6 +1499,7 @@ impl Snapshot {
             camera_tools: Default::default(),
             explorer: Default::default(),
             shared_inbox: Default::default(),
+            feedback: Default::default(),
             projects_changed: 0,
             listings_changed: 0,
             perf: Default::default(),
@@ -1503,6 +1509,7 @@ impl Snapshot {
             shared_view: Default::default(),
             avatar_gun: Default::default(),
             public_avatars: Default::default(),
+            avatar_build: None,
             world_favorites: Default::default(),
             friend_watch: Default::default(),
             automations: Default::default(),

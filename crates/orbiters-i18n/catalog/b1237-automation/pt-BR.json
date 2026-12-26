@@ -1205,5 +1205,7 @@
   "“{name}” could not run like that: {why}": "“{name}” não poderia rodar assim: {why}",
   "flow\u0004Ask": "Pedir",
   "flow\u0004Send": "Enviar",
-  "flow\u0004Close": "Fechar"
+  "flow\u0004Close": "Fechar",
+  "When I press a MIDI pad": "Quando aperto um pad MIDI",
+  "When I let go of a MIDI pad": "Quando solto um pad MIDI"
 }

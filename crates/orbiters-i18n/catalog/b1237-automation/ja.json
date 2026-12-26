@@ -1205,5 +1205,7 @@
   "“{name}” could not run like that: {why}": "「{name}」はこのままでは動きません：{why}",
   "flow\u0004Ask": "頼む",
   "flow\u0004Send": "送信",
-  "flow\u0004Close": "閉じる"
+  "flow\u0004Close": "閉じる",
+  "When I press a MIDI pad": "MIDIのパッドを押したら",
+  "When I let go of a MIDI pad": "MIDIのパッドを離したら"
 }

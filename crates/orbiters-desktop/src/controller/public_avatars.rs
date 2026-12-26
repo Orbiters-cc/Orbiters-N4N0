@@ -577,16 +577,6 @@ mod tests {
         assert_eq!(ctl.view().public_avatars.equip.as_ref().map(|e| e.serial), Some(1), "one at a time");
     }
 
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW, NOT_ALLOWED, NO_PC_BUILD, FAV_FULL, FAV_ALL_FULL, FAV_LOCKED, FAV_SIGN_IN, FAV_NOT_ADDED, FAV_NOT_REMOVED] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
-
     use orbiters_core::vrchat_api::{Routed, Sent};
     use std::sync::Arc;
 

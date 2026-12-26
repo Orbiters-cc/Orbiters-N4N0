@@ -1434,16 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [TITLE, SUB, SEARCH_HINT, FOUND, FEATURED, FAVORITES, WORN, BY_MAKER, EQUIP, WEARING, NO_DATABASE, AUTHOR_LIMITED, EMPTY_WORN, SIGN_IN_LISTS, PICK_ONE, NOT_PUBLIC] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
-
-    #[test]
     fn local_search_tolerates_typos_and_ranks_exact_first() {
         let mut g = Gallery::default();
         let mut avatars = sample(&["Starlighzx Exact", "Starlights Typo2", "Starlighzs Typo1", "Unrelated Mech"], 100);

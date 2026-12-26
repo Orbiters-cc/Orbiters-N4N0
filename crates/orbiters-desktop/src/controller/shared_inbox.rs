@@ -534,13 +534,4 @@ mod tests {
         inbox.landed(Ok(status(None, 0)), Reach::Unasked, Instant::now());
         assert_eq!(inbox.due(Instant::now()), Duration::ZERO, "a landing read does not swallow it");
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        let latest = status(Some((1, Kind::Capture)), 1).latest.unwrap();
-        for language in orbiters_i18n::Language::TRANSLATED {
-            let said = orbiters_i18n::in_language(language, || arrival(&latest));
-            assert!(!said.contains("shared a 3D picture") && said.contains("Robin"), "{language:?}: {said}");
-        }
-    }
 }

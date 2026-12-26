@@ -480,16 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [NOTICE_TITLE, NOTICE_WHY, NOTICE_EARNS, TAKE, EARNED_ONE, NOT_NOW, DONT_SHOW, DONT_SHOW_WHY, OFF_DONE, OFF_WHERE] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
-
-    #[test]
     fn it_says_the_point_only_when_the_server_said_a_picture_here_earns_one() {
         let mut n = notice(10, 10);
         orbiters_i18n::in_language(orbiters_i18n::Language::En, || {

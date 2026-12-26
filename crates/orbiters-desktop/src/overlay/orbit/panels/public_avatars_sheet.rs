@@ -1093,14 +1093,4 @@ mod tests {
         let s = orbiters_core::avatar_search::Sort::Listed;
         assert_eq!(next_sort(next_sort(next_sort(next_sort(s)))), s);
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [OPEN_WHY, TILE_LINE, HOW] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
 }

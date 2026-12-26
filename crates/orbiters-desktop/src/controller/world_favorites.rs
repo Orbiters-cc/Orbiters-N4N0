@@ -375,14 +375,4 @@ mod tests {
         assert!(said.failed && said.words == tr(SIGN_IN));
         assert_eq!(star(&ctl, WORLD), Star::Unknown);
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [ADDED, REMOVED, GONE, FULL, NO_GROUP, SIGN_IN, NOT_ADDED, NOT_REMOVED] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
 }

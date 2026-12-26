@@ -36,7 +36,6 @@
   "the application is in no folder": "애플리케이션이 어느 폴더에도 없어요",
   "the default devices change for SteamVR only, which does not run on a Mac": "기본 장치는 SteamVR용으로만 바뀌는데 Mac에서는 SteamVR이 실행되지 않아요",
   "the old version could not be put back from {path}": "{path}에서 이전 버전을 되돌릴 수 없었어요",
-  "the picture's link answered {status}": "사진 링크가 {status}(으)로 응답했어요",
   "the preview's pipelines could not be made": "미리보기 파이프라인을 만들 수 없었어요",
   "this copy of Orbiters - N4N0 has no smoothing driver beside it": "이 Orbiters - N4N0 사본에는 옆에 스무딩 드라이버가 없어요",
   "this session has no keyframe to look from": "이 세션에는 볼 키프레임이 없어요",

@@ -893,6 +893,7 @@ impl Service {
             ToService::UploadPictures { world_id, world_name, paths, epoch } => report(ctl.upload_pictures(world_id, world_name, paths, epoch)),
             ToService::UploadPreview { world_id, world_name, session, epoch } => report(ctl.upload_preview(world_id, world_name, session, epoch)),
             ToService::CaptureShare { request, epoch } => ctl.capture_share(*request, epoch),
+            ToService::StopCaptureShare { id } => controller::shares::stop(&id),
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
             ToService::Frames { chunk } => ctl.frames(chunk),

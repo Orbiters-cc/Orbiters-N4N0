@@ -103,6 +103,7 @@ mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
 mod b1239_play;
+mod b1239_download;
 mod b1237_calls;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -3665,6 +3666,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
     b1239_play::append(&mut scenarios);
+    b1239_download::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4165,6 +4167,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);
+            b1239_download::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.
             photos_capture::stage(&ctx, &mut app, sc.name, f, t);
             let gallery = app.sessions_mut().gallery_mut();

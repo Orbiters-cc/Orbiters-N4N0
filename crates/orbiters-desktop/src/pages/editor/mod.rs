@@ -25,6 +25,7 @@ pub(crate) use controls::distance_text;
 use super::Job;
 pub use files::Source;
 pub use lamps::LampsAt;
+use crate::transfer_view::Arriving;
 use orbiters_i18n::{mark, tr};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_ui::anim::{self, Spring};
@@ -279,6 +280,8 @@ pub struct Editor {
     channel: Channel,
     adding: bool,
     loading: Option<Job<Result<Loaded, String>>>,
+    /// How far the picture's download is; closing the editor stops it.
+    arriving: Arriving,
     loaded: Option<Loaded>,
     error: Option<String>,
     preview: Option<Preview>,
@@ -322,17 +325,8 @@ impl Editor {
                 (source, edit, None, None)
             }
         };
-        let files = source.files();
-        let c = ctx.clone();
-        let fetch = source.clone();
-        let loading = Job::spawn(ctx, move || {
-            // A picture of Orbiters is downloaded first.
-            // (Never deletes the picture it was given, even unreadable: its path may come from a saved edit's file
-            // and name any file; the verifier of night 2026-11-19 had it reverted.)
-            files::fetch(&fetch).map_err(|e| tr!("The picture could not be downloaded: {error}", error = format!("{e:#}")))?;
-            load(&files).inspect(|_| c.request_repaint())
-        });
-        let mut e = Self::with(source, title.into(), doc, target, Some(loading));
+        let mut e = Self::with(source, title.into(), doc, target, None);
+        e.load(ctx);
         e.saved_view = view3d.clone();
         e.view3d = view3d.filter(|v| v.capture.exists());
         e
@@ -344,6 +338,21 @@ impl Editor {
         e.loaded = Some(Loaded { inputs: Arc::new(Vec::new()), full });
         e.live = Some(Live::new());
         e
+    }
+
+    /// Reads its picture, one of Orbiters downloaded first; again after it failed (Try again).
+    fn load(&mut self, ctx: &egui::Context) {
+        let (files, fetch, c) = (self.source.files(), self.source.clone(), ctx.clone());
+        self.arriving = Arriving::default();
+        self.error = None;
+        let counter = self.arriving.0.clone();
+        let mut progress = crate::transfer_view::counting(ctx, counter.clone());
+        self.loading = Some(Job::spawn(ctx, move || {
+            // (Never deletes the picture it was given, even unreadable: its path may come from a saved edit's file
+            // and name any file; the verifier of night 2026-11-19 had it reverted.)
+            files::fetch(&fetch, &counter, &mut progress).map_err(|e| tr!("The picture could not be downloaded: {error}", error = format!("{e:#}")))?;
+            load(&files).inspect(|_| c.request_repaint())
+        }));
     }
 
     fn with(source: Source, title: String, doc: Edit, target: Option<PathBuf>, loading: Option<Job<Result<Loaded, String>>>) -> Self {
@@ -361,6 +370,7 @@ impl Editor {
             channel: Channel::Rgb,
             adding: false,
             loading,
+            arriving: Arriving::default(),
             loaded: None,
             error: None,
             preview: None,

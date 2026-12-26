@@ -227,6 +227,8 @@ pub trait Backend: Send + Sync {
     fn request_maps(&self);
     fn maps(&self) -> Option<MapsMine>;
     fn capture_share(&self, _request: controller::shares::Request) {}
+    /// Stops a download asked for with [`Backend::capture_share`].
+    fn stop_capture_share(&self, _id: &str) {}
     /// Share to … opened on a 3D capture not uploaded yet: the tray makes its upload files while friends are chosen.
     fn prepare_share(&self, _session: PathBuf) {}
     /// N4N0: a question, the Talk button, the panel, saved videos.
@@ -586,6 +588,10 @@ impl Backend for Remote {
 
     fn capture_share(&self, request: controller::shares::Request) {
         self.0.send(&ToService::CaptureShare { request: Box::new(request), epoch: self.shown_epoch() });
+    }
+
+    fn stop_capture_share(&self, id: &str) {
+        self.0.send(&ToService::StopCaptureShare { id: id.into() });
     }
 
     fn prepare_share(&self, session: PathBuf) {
@@ -994,6 +1000,10 @@ impl Backend for Local {
 
     fn capture_share(&self, request: controller::shares::Request) {
         self.ctl.capture_share(request, self.shown_epoch());
+    }
+
+    fn stop_capture_share(&self, id: &str) {
+        controller::shares::stop(id);
     }
 
     fn prepare_share(&self, session: PathBuf) {

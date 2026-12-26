@@ -43,6 +43,7 @@ mod device;
 mod devices;
 mod developer_run;
 mod dev_input;
+mod transfer_view;
 mod translate_words;
 mod device_link;
 mod device_pictures;

@@ -529,6 +529,8 @@ pub enum ToService {
         #[serde(default)]
         epoch: u64,
     },
+    /// Stops a download asked for with [`ToService::CaptureShare`], by its request's id.
+    StopCaptureShare { id: String },
     /// Share to … opened on a 3D capture not uploaded yet: its upload files are made while friends are chosen.
     PrepareShare {
         session: PathBuf,
@@ -1868,6 +1870,7 @@ pub(crate) mod tests {
         s.camera_local_user = Some(false);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
+        s.avatar_build = Some(("avtr_x".into(), 3, 9));
         s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2, previous: None, undo_of: None, account: None });
         s.camera_open_said = Some(false);
         s.camera_place_unknown = true;

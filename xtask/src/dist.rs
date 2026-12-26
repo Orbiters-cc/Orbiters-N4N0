@@ -5,7 +5,7 @@
 //!    with [`Profile::Dev`]'s settings, which compile several times faster.
 //! 2. The setup program is built with the C runtime linked in (`+crt-static`, its own target folder), so that it starts on
 //!    a Windows without Visual C++'s runtime, and with Control Flow Guard: as it is, it is the uninstaller left in the
-//!    install folder.
+//!    install folder. Both builds run at the same time.
 //! 3. The programs, their libraries, Visual C++'s runtime (`vcruntime140.dll`, which they need and a clean Windows
 //!    lacks), the licences and the uninstaller are gathered; each file is checked to need nothing else, and each of ours
 //!    to carry its version resource (publisher, product, its name, this version: `crates/build_resources.rs`).
@@ -82,14 +82,23 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&stage)?;
 
     println!("\n== Programs {version}");
-    let bin = match &options.programs {
-        Some(dir) => {
-            println!("Taken from {} (a test build)", dir.display());
-            dir.clone()
-        }
-        None => build_programs(&target, options.profile)?,
-    };
-    clock.lap("programs");
+    // The setup program is built beside them, in its own target folder: after them it was 100 to 145 s of every release's build, most of it
+    // libraries the programs' last and longest crate needs nothing of. (One target folder for both: cargo has one wait for the other.)
+    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
+    let profile = options.profile;
+    let (bin, stub) = std::thread::scope(|both| {
+        let setup = both.spawn(|| build_setup(&setup_target, profile));
+        let bin = match &options.programs {
+            Some(dir) => {
+                println!("Taken from {} (a test build)", dir.display());
+                Ok(dir.clone())
+            }
+            None => build_programs(&target, profile),
+        };
+        clock.lap("programs");
+        (bin, setup.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the setup program's build stopped on a panic"))))
+    });
+    let (bin, stub) = (bin?, stub?);
     check_programs(&bin, &version)?;
     let mut ours = Vec::new();
     for program in PROGRAMS {
@@ -119,8 +128,6 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
 
     println!("\n== Setup program");
     // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
-    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
-    let stub = build_setup(&setup_target, options.profile)?;
     // Appended to before any signature: the copy in the payload is signed on its own, this one stays as built.
     let unsigned_stub = dist.join("setup-program.exe");
     copy(&stub, &unsigned_stub)?;

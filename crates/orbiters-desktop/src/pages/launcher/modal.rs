@@ -8,7 +8,7 @@ use super::row::{boop_button, burst, emoji_icon, reach_pill};
 use super::states::{self, Reach};
 use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
-use orbiters_core::launcher::{Action, Friend, Platform, Profile, Whereabouts};
+use orbiters_core::launcher::{Action, Friend, Platform, Presence, Profile, Whereabouts};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
@@ -45,7 +45,7 @@ pub(super) fn covers(ctx: &egui::Context) -> bool {
 fn profile(state: &State, id: &str) -> Option<Profile> {
     let read = state.data.profile.as_ref().filter(|p| p.friend.id == id);
     if let Some(name) = state.modal.as_ref().filter(|m| m.id == id).and_then(|m| m.met_name.as_ref()) {
-        return Some(read.map(Profile::without_groups).unwrap_or_else(|| Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, stranger: true, ..Default::default() }));
+        return Some(read.map(Profile::without_groups).unwrap_or_else(|| Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, stranger: !state.data.is_friend(id), ..Default::default() }));
     }
     match read {
         Some(p) => {
@@ -77,7 +77,7 @@ fn size(little_known: bool, room: egui::Vec2) -> egui::Vec2 {
 /// Whether the profile modal shows the friend presence heatmap section:
 /// ONLY for someone in the signed-in account's friends list (never the owner's own profile, never a non-friend).
 pub(super) fn shows_heatmap(state: &State, friend: &Friend) -> bool {
-    !own(state, friend) && state.data.friend(&friend.id).is_some()
+    !own(state, friend) && state.data.is_friend(&friend.id)
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
@@ -437,6 +437,8 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         Whereabouts::Private => (tr("In a private instance").to_string(), tr("Ask them for an invite to join").to_string(), None, icons::LOCK_SIMPLE),
         Whereabouts::Traveling => (tr("Traveling…").to_string(), tr("Between two worlds").to_string(), None, icons::PAPER_PLANE_TILT),
         Whereabouts::Website => (tr("On the website").to_string(), tr("Not in the game right now").to_string(), None, icons::GLOBE_HEMISPHERE_WEST),
+        // In the game, where is not known: never said to be offline.
+        Whereabouts::Unknown if friend.presence == Presence::InGame => (tr_ctx("friends section", "In game").to_string(), String::new(), None, icons::GAME_CONTROLLER),
         Whereabouts::Offline | Whereabouts::Unknown => {
             let sub = match friend.last_seen {
                 Some(at) => orbiters_i18n::tr!("Last seen {when}", when = super::super::ago(ui.ctx(), at.max(0) as u64, state.now().max(0) as u64)),

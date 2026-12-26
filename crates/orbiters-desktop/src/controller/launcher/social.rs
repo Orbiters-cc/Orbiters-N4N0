@@ -624,7 +624,7 @@ impl Controller {
         // The client and whose session it is are read first (never a client's lock under the launcher's).
         let session = self.launcher_client();
         let client_account = session.as_ref().map(|s| s.by.user.clone());
-        let (friend, stranger, epoch, request, session) = {
+        let (friend, (unseen, stranger), epoch, request, session) = {
             let mut rt = self.launcher.locked();
             let view = self.view();
             let shown = match &view.launcher.source {
@@ -640,7 +640,9 @@ impl Controller {
                 return;
             }
             let listed = view.launcher.friend(id).cloned().or_else(|| view.launcher.me.clone().filter(|m| m.id == id));
-            let stranger = listed.is_none();
+            // (A friend nobody here can name yet: opened by the name they were met with, and read like a stranger.)
+            let unseen = listed.is_none();
+            let stranger = unseen && !view.launcher.is_friend(id);
             let met = || name.filter(|_| account.is_some() && orbiters_core::vrchat_accounts::is_user_id(id)).map(|name| orbiters_core::launcher::Friend { id: id.into(), name: name.into(), ..Default::default() });
             let Some(friend) = listed.or_else(met) else { return };
             let session = session.filter(|_| client_account.as_deref() == account);
@@ -657,7 +659,7 @@ impl Controller {
                 Some(session) => self.publish_launcher(&session.by, |l| l.profile = Some(open)),
                 None => self.publish_local_list(|l| l.profile = Some(open)),
             };
-            (friend, stranger, rt.epoch, request, session)
+            (friend, (unseen, stranger), rt.epoch, request, session)
         };
         let Some(Session { client, by }) = session else { return };
         let kept = self.launcher.locked().profiles.get(id).filter(|(at, ..)| at.elapsed() < PROFILE_FOR).map(|(_, p, u, m)| (p.clone(), u.clone(), *m));
@@ -696,7 +698,7 @@ impl Controller {
             }
         };
         // Of someone who is in no list, their look and platform are in their own answer.
-        let friend = if stranger { launcher_feed::friend(&user, false).filter(|f| f.id == id).unwrap_or(friend) } else { friend };
+        let friend = if unseen { launcher_feed::friend(&user, false).filter(|f| f.id == id).unwrap_or(friend) } else { friend };
         let mut profile = launcher_feed::profile(friend, &public, &user, mutuals);
         profile.stranger = stranger;
         // Checked and written under the launcher's lock: an account change in between writes nothing.

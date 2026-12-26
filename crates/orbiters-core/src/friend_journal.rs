@@ -102,6 +102,8 @@ struct Person {
     new_since: Option<i64>,
     /// Missing from the list since.
     gone_since: Option<i64>,
+    /// Only that they are a friend was known when they were first seen ([`Friend::only_listed`]).
+    only_listed: bool,
 }
 
 /// Whether `w` is the place `at` names, without making its text.
@@ -126,7 +128,7 @@ impl Person {
     fn new(f: &Friend, now: i64) -> Self {
         let in_game = f.presence == Presence::InGame;
         let (place, world) = in_game.then(|| place_of(&f.whereabouts)).flatten().unwrap_or_default();
-        Person { name: f.name.clone(), status: f.status, text: f.status_text.clone(), in_game, place, world, since: now, left: None, new_since: None, gone_since: None }
+        Person { name: f.name.clone(), status: f.status, text: f.status_text.clone(), in_game, place, world, since: now, left: None, new_since: None, gone_since: None, only_listed: f.only_listed }
     }
 
     fn update(&mut self, f: &Friend, now: i64, out: &mut Vec<Event>) {
@@ -200,21 +202,26 @@ impl Observer {
             *self = Observer { account: account.to_string(), ..Default::default() };
         }
         self.take_notices(list, &mut out);
-        if list.friends.is_empty() {
+        if list.everyone().next().is_none() {
             return out;
         }
         if !self.begun {
-            self.people = list.friends.iter().map(|f| (f.id.clone(), Person::new(f, now))).collect();
+            self.people = list.everyone().map(|f| (f.id.clone(), Person::new(f, now))).collect();
             self.begun = true;
             return out;
         }
         let mut new = Vec::new();
-        for f in &list.friends {
+        for f in list.everyone() {
             match self.people.get_mut(&f.id) {
                 Some(p) => {
                     p.gone_since = None;
-                    p.update(f, now, &mut out);
-                    if let Some(since) = p.new_since.filter(|since| now - since >= SETTLES_MS) {
+                    if p.only_listed {
+                        // Who and where they are is known by now, or not yet: no news of theirs either way.
+                        *p = Person { new_since: p.new_since, ..Person::new(f, now) };
+                    } else {
+                        p.update(f, now, &mut out);
+                    }
+                    if let Some(since) = p.new_since.filter(|since| !p.only_listed && now - since >= SETTLES_MS) {
                         p.new_since = None;
                         out.push(Event::new(&f.id, &p.name, since, Kind::Added));
                     }
@@ -226,8 +233,8 @@ impl Observer {
         for f in new {
             self.people.insert(f.id.clone(), Person { new_since: surely.then_some(now), ..Person::new(f, now) });
         }
-        if self.people.len() > list.friends.len() {
-            let here: HashSet<&str> = list.friends.iter().map(|f| f.id.as_str()).collect();
+        if self.people.len() > list.friends.len() + list.unnamed.len() {
+            let here: HashSet<&str> = list.everyone().map(|f| f.id.as_str()).collect();
             let missing: Vec<String> = self.people.keys().filter(|id| !here.contains(id.as_str())).cloned().collect();
             if missing.len() > AT_ONCE {
                 self.people.retain(|id, _| here.contains(id.as_str()));

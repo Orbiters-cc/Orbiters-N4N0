@@ -629,7 +629,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let line = match &f {
         Some(f) if f.presence == Presence::Offline => tr("Offline").to_string(),
         Some(f) => launcher::where_line(f).map(|(_, w)| w).unwrap_or_else(|| launcher::status_name(f.status).to_string()),
-        None => tr("Not in your friends list").to_string(),
+        None => launcher.not_listed(id).to_string(),
     };
     let picture = f.as_ref().and_then(|f| launcher.face(&f.look.icon, &f.id));
     let ring = f.as_ref().map_or(theme::fg_4(), |f| launcher::status_color(f.status));
@@ -763,7 +763,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     };
     egui::ScrollArea::vertical().id_salt(("social-thread-scroll", id)).auto_shrink([false, false]).stick_to_bottom(true).show(&mut bu, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-        if thread.is_empty() && pending.is_empty() {
+        // (Nothing to say of a friend nobody here can name yet: they are no stranger.)
+        if thread.is_empty() && pending.is_empty() && (f.is_some() || !data.is_friend(id)) {
             let words = if reachable {
                 tr!("Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.", name = name)
             } else if f.is_some() {
@@ -1313,7 +1314,7 @@ fn room_view(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launche
             let p = ui.painter();
             let x = pic.right() + 12.0;
             widgets::text_truncated(p, pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(shown, 13.5).weight(weight::SEMIBOLD), r.width() * 0.6);
-            let second = if f.is_some() { tr("Friend") } else { tr("Not in your friends list") };
+            let second = if f.is_some() { tr("Friend") } else { launcher.not_listed(id) };
             widgets::text_truncated(p, pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(second, 12.0).color(theme::fg_3()), r.width() * 0.6);
             widgets::icon(p, pos2(r.right() - 22.0, r.center().y), icons::CARET_RIGHT, 14.0, theme::fg_3());
             if resp.clicked() {

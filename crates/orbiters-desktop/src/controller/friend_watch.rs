@@ -223,7 +223,7 @@ pub(super) fn friend_json_for(f: &orbiters_core::launcher::Friend, s: &Snapshot)
         Source::Database { following: true, account, .. } => account.as_str(),
         _ => "",
     };
-    let has = |id: &str| s.launcher.friends.iter().any(|f| f.id == id);
+    let has = |id: &str| s.launcher.is_friend(id);
     let next = match &f.whereabouts {
         Whereabouts::World(p) if f.presence == Presence::InGame => {
             if !me.is_empty() && orbiters_core::launcher_feed::joinable_without_asking(&p.instance_id, me, &has) {

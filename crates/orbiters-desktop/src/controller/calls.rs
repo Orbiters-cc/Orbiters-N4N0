@@ -963,7 +963,7 @@ impl super::Controller {
         let mut friends = std::collections::BTreeSet::new();
         if let (Some((id, vrchat_accounts::Source::N4n0)), orbiters_core::launcher::Source::SignedIn { user_id, .. }) = (&account, &s.launcher.source) {
             if user_id == id {
-                friends.extend(s.launcher.friends.iter().filter(|f| f.id != *id && vrchat_accounts::is_user_id(&f.id)).map(|f| f.id.clone()));
+                friends.extend(s.launcher.everyone().filter(|f| f.id != *id && vrchat_accounts::is_user_id(&f.id)).map(|f| f.id.clone()));
             }
         }
         LocalVrchat { account, friends }

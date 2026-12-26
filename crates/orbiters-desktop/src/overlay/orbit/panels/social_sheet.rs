@@ -1054,13 +1054,13 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         SocialKey::Room => {
             let world = snap.vrchat.world.world_name.clone().unwrap_or_default();
             f.head = (if world.is_empty() { tr("In your instance").to_string() } else { world }, orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]));
-            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), friend(snap, id).is_some(), face_of(snap, id))).collect();
+            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), snap.launcher.is_friend(id), face_of(snap, id))).collect();
         }
         SocialKey::Person(_) => {
             let id = open_id.clone().unwrap_or_default();
             let fr = open_friend;
             let name = fr.map(|f| f.name.clone()).or_else(|| room.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone())).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
-            f.head = (name.clone(), fr.map_or_else(|| tr("Not in your friends list").to_string(), where_words));
+            f.head = (name.clone(), fr.map_or_else(|| if snap.launcher.is_friend(&id) { tr("Friend") } else { tr("Not in your friends list") }.to_string(), where_words));
             f.head_world = fr.and_then(world_key);
             f.head_face = (fr.map(|f| f.look.icon.clone()).unwrap_or_default(), id.clone());
             f.friend = fr.is_some();

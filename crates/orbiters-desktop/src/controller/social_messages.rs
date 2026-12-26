@@ -485,7 +485,7 @@ impl super::Controller {
         self.schedule(
             super::scheduler::Lane::Io,
             LOOP,
-            |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.friends.len(), s.launcher.loading, s.launcher.kept.is_none()),
+            |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.everyone().count(), s.launcher.loading, s.launcher.kept.is_none()),
             |ctl| {
                 if ctl.quitting.load(Ordering::Relaxed) {
                     return super::scheduler::Step::Done;
@@ -783,7 +783,7 @@ impl super::Controller {
         // Only a list VRChat gave in this run (review 1204 #1): the one kept from the last run is for showing while it is read
         // again, never for telling Orbiters who the friends are or for taking a message in. Mail waits on Orbiters meanwhile.
         let live = view.launcher.kept.is_none() && !(view.launcher.friends.is_empty() && view.launcher.loading);
-        let friends: BTreeSet<String> = view.launcher.friends.iter().map(|f| f.id.clone()).filter(|id| id != &account).collect();
+        let friends: BTreeSet<String> = view.launcher.everyone().map(|f| f.id.clone()).filter(|id| id != &account).collect();
         drop(view);
         self.social_messages.locked().for_vrchat = !live;
         if !live {

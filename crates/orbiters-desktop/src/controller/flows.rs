@@ -294,7 +294,7 @@ impl Controller {
                     continue;
                 }
                 let from = Person { id: req.from_id.clone(), name: req.from_name.clone() };
-                let favourite = launcher.friend(&req.from_id).is_some_and(|f| !f.favourite_groups.is_empty());
+                let favourite = launcher.member(&req.from_id).is_some_and(|f| !f.favourite_groups.is_empty());
                 // Only what came while the flow was on and is still fresh; once, whatever restarts.
                 let since = |id: u64| st.flows.iter().find(|f| f.id == id).map_or(0, |f| f.since);
                 let fresh = |r: &Run| req.received_at <= 0 || (now - req.received_at <= FRESH_S && req.received_at + 5 >= since(r.flow));
@@ -1353,7 +1353,7 @@ fn told_before(list: &[Step], at: usize) -> bool {
 
 /// Whether `id` is a friend of the account's, and then whether a favourite.
 fn known(s: &Snapshot, id: &str) -> Option<bool> {
-    s.launcher.friend(id).filter(|_| !orbiters_core::service_accounts::is_service(id)).map(|f| !f.favourite_groups.is_empty())
+    s.launcher.member(id).filter(|_| !orbiters_core::service_accounts::is_service(id)).map(|f| !f.favourite_groups.is_empty())
 }
 
 /// What the checks of `flow` ask about: where the account is, what it wears and who started it. Read only for a flow with such a
@@ -1375,7 +1375,7 @@ pub(super) fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]
             (Err(_), None) => Some(false),
             _ => None,
         };
-        They { groups: friend.map(|f| f.favourite_groups.clone()), status: friend.map(|f| if f.presence == Presence::Offline { Dot::Offline } else { f.status }), text: friend.map(|f| f.status_text.clone()).unwrap_or_default(), with_me }
+        They { groups: l.member(&p.id).map(|f| f.favourite_groups.clone()), status: friend.map(|f| if f.presence == Presence::Offline { Dot::Offline } else { f.status }), text: friend.map(|f| f.status_text.clone()).unwrap_or_default(), with_me }
     };
     Around {
         world: place.as_ref().and(world.world_id.clone()).map(|id| Person { id, name: world.world_name.clone().unwrap_or_default() }),

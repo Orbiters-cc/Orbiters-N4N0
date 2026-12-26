@@ -156,7 +156,7 @@ fn join_friend(id: &str, snap: &Snapshot) -> Option<Act> {
         Source::Database { following: true, account, .. } => Some(account.clone()),
         _ => None,
     })?;
-    let has = |who: &str| snap.launcher.friends.iter().any(|f| f.id == who);
+    let has = |who: &str| snap.launcher.is_friend(who);
     crate::pages::launcher::destinations::joinable_without_asking(&place.instance_id, &me, &has).then(|| Act {
         label: tr("Join"),
         glyph: icons::SIGN_IN,

@@ -267,7 +267,23 @@ pub fn friend(v: &Value, online_list: bool) -> Option<Friend> {
         favourite_groups: Vec::new(),
         boop_ready_at: None,
         request_ready_at: None,
+        only_listed: false,
     })
+}
+
+/// A friend the account's own lists name ([`friend_states`], `state`) and no page of the friends list gave. The pages are asked for one
+/// after the other, a hundred people each: someone who comes online or leaves between two of them moves everyone after them, and one
+/// person is on neither. They are a friend all the same, in the section the account says. `known`: them as they were known before; of
+/// that the place goes, it may be one they left. Known to nobody, they have no name ([`LauncherState::unnamed`]).
+pub fn listed_only(id: &str, state: &str, known: Option<Friend>) -> Friend {
+    let mut f = known.unwrap_or_else(|| Friend { id: id.to_string(), ..Friend::default() });
+    f.only_listed = true;
+    match state {
+        "online" => (f.presence, f.whereabouts) = (Presence::InGame, Whereabouts::Unknown),
+        "active" => (f.presence, f.whereabouts, f.platform) = (Presence::Website, Whereabouts::Website, Platform::Web),
+        _ => (f.presence, f.whereabouts, f.status) = (Presence::Offline, Whereabouts::Offline, Status::Offline),
+    }
+    f
 }
 
 /// The account's friend favourite groups from `/favorite/groups?type=friend`: `(name, shown name)` in VRChat's order.
@@ -701,6 +717,10 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
         }
         new
     };
+    // One nobody here can name is looked at among the others: they stay there when this message names them.
+    let unnamed = kind.starts_with("friend-").then(|| state.unnamed.iter().position(|f| f.id == user_id)).flatten().map(|i| state.unnamed.remove(i));
+    let was_unnamed = unnamed.is_some();
+    state.friends.extend(unnamed);
     let index = state.friends.iter().position(|f| f.id == user_id);
     match kind.as_str() {
         "friend-online" | "friend-location" | "friend-active" | "friend-update" | "friend-add" => {
@@ -757,6 +777,10 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
                     new.status = if new.presence == Presence::Offline { Status::Offline } else { old.status };
                     new.status_text = old.status_text.clone();
                 }
+            }
+            // An update says who they are, not where: a place not known stays so.
+            if let Some(old) = old.as_ref().filter(|o| kind == "friend-update" && o.presence == Presence::InGame && o.whereabouts == Whereabouts::Unknown) {
+                (new.whereabouts, new.only_listed) = (Whereabouts::Unknown, old.only_listed);
             }
             // The world's name, kept when the place is the same, else from the message's `world` when it has one.
             if let (Whereabouts::World(p), Some(old)) = (&mut new.whereabouts, &old) {
@@ -877,6 +901,11 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
             }
         }
         _ => {}
+    }
+    // (A person without a name is given their id for one.)
+    if let Some(i) = state.friends.iter().position(|f| was_unnamed && f.id == user_id && (f.name.is_empty() || f.name == f.id)) {
+        let f = state.friends.remove(i);
+        state.unnamed.push(Friend { name: String::new(), only_listed: true, ..f });
     }
     if out.changed {
         regroup(state, favourite_groups);

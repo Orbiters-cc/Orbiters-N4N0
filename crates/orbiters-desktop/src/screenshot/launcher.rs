@@ -760,6 +760,7 @@ fn more_people(state: &mut LauncherState) {
             favourite_groups: favourite.clone(),
             boop_ready_at: None,
             request_ready_at: None,
+            only_listed: false,
         });
         for g in &favourite {
             if let Some(group) = state.groups.iter_mut().find(|x| &x.id == g) {

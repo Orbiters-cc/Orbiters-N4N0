@@ -840,9 +840,9 @@ pub(super) fn paint_line(p: &Painter, launcher: &mut launcher::State, stack: &St
                 p.rect_stroke(on, radius, Stroke::new(1.5, theme::alpha(theme::accent(), strong)), egui::StrokeKind::Inside);
             }
             let tile = Rect::from_min_size(on.min + vec2(8.0, 8.0) * z, vec2(TILE, TILE) * z);
-            // Who it is about, when it is someone in particular.
+            // Who it is about, when it is someone in particular: one who is still to be chosen has no face.
             let who = stack.start.as_ref().filter(|_| start).and_then(|s| s.1.who());
-            let people: Vec<(&str, &str)> = who.map(|w| w.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
+            let people: Vec<(&str, &str)> = who.map(|w| w.people().iter().filter(|p| !document::is_blank(&p.id)).map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
             if !people.is_empty() {
                 launcher::people_picture(p, tile, launcher, &people, icons::USERS, !quiet);
             } else {

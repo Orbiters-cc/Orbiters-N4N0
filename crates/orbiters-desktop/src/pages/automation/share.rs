@@ -213,6 +213,8 @@ impl Sharing {
 
     fn look_again(&mut self) {
         self.written = [self.now.name.trim(), self.now.words.trim()].into_iter().filter(|t| !t.is_empty()).map(|t| Document::look_at(&self.flow, t)).filter(|t| t.names.is_some() || t.personal).collect();
+        // (The title is the flow's own name as a rule: said once.)
+        self.written.retain(|t| !self.look.texts.iter().any(|o| o.text == t.text));
     }
 
     /// A text Orbiters takes no automation with.
@@ -457,8 +459,6 @@ impl Sharing {
                 doc.blanks.clone().iter().zip(names).for_each(|(b, name)| doc.call(&b.id, name));
                 doc.flows("").into_iter().flatten().collect()
             });
-            look::listens(ui, &self.flow);
-            look::notices(ui, &self.flow);
         });
         sides.right(ui, |ui| self.words(ui, cx, launcher, owner));
         sides.done(ui);
@@ -485,6 +485,10 @@ impl Sharing {
                 cut(&mut self.news, NEWS_MOST);
             }
         }
+        // What it does to others is read before it goes anywhere: over the rest, never under the fold.
+        ui.add_space(8.0);
+        look::listens(ui, &self.flow);
+        look::notices(ui, &self.flow);
         if !self.blanks.is_empty() {
             heading(ui, tr("Left out, for whoever adds it to choose"));
             para(ui, tr("Yours stay on this computer. Give each a name if you like."), 12.5, theme::fg_3());

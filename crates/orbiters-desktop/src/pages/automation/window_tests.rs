@@ -14,11 +14,21 @@ pub(super) struct Window {
     recorder: Arc<Recorder>,
     pub snap: Snapshot,
     pub state: State,
-    launcher: crate::pages::launcher::State,
+    pub launcher: crate::pages::launcher::State,
     toasts: orbiters_ui::toast::Toasts,
     time: f64,
     /// How long until the window would draw again by itself, as the last frame left it.
     pub rests_for: std::time::Duration,
+    /// What the last frame wrote, and how far down.
+    pub texts: Vec<(String, f32)>,
+}
+
+fn written(shape: &egui::Shape, into: &mut Vec<(String, f32)>) {
+    match shape {
+        egui::Shape::Vec(all) => all.iter().for_each(|s| written(s, into)),
+        egui::Shape::Text(t) => into.push((t.galley.text().to_string(), t.pos.y)),
+        _ => {}
+    }
 }
 
 impl Window {
@@ -30,7 +40,7 @@ impl Window {
         widgets::watch_controls();
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State { tab, ..Default::default() }, launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
+        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State { tab, ..Default::default() }, launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default(), texts: Vec::new() };
         w.settle();
         // Whether this member has ChatGPT's tab is asked once a visit, whatever else is on the page.
         let said = w.said();
@@ -49,6 +59,8 @@ impl Window {
             show(ui, &mut cx, state, launcher);
         });
         output.textures_delta.clear();
+        self.texts.clear();
+        output.shapes.iter().for_each(|s| written(&s.shape, &mut self.texts));
         self.rests_for = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
     }
 

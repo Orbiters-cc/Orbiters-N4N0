@@ -57,6 +57,9 @@ fn who_it_is_about_stays_here() {
     let read = Document::read(text.as_bytes()).unwrap();
     assert!(!read.title.contains("Kira") && read.title.contains("friend"), "nor in the title it gets by itself: {}", read.title);
     assert!(!s.refused());
+    s.now.name = "Kira is here".into();
+    s.look_again();
+    assert!(s.written.is_empty(), "a title that is a text of the flow too is told of once");
     s.stage_blank(0, "the host");
     s.now.name = "The host is here".into();
     let read = Document::read(s.text().as_bytes()).unwrap();
@@ -65,6 +68,19 @@ fn who_it_is_about_stays_here() {
     s.now.words = format!("For {KIRA}");
     s.look_again();
     assert!(s.refused());
+}
+
+/// What others notice of it is in sight as the window opens, over all that is left out and goes along; and whoever is to be chosen
+/// has no face.
+#[test]
+fn what_others_notice_is_read_first() {
+    let mut w = page(|me| Flow { id: 7, account: me.into(), ..about_kira(Status::AskMe) }, Tab::Flows);
+    w.launcher.row_faces.clear();
+    shares(&mut w, None, To::Friends);
+    w.settle();
+    let y = |w: &Window, says: &str| w.texts.iter().find(|t| t.0 == says).unwrap_or_else(|| panic!("{says}: {:?}", w.texts)).1;
+    assert!(y(&w, "Others notice it") < y(&w, "Left out, for whoever adds it to choose"));
+    assert!(!w.launcher.row_faces.iter().any(|f| orbiters_n4n0_core::flows::document::is_blank(&f.0)), "{:?}", w.launcher.row_faces);
 }
 
 /// A friend is pressed, and the button says how many it goes to. With nobody to ask as, nothing is sent and it is said why.

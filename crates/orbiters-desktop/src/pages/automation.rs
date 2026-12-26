@@ -543,6 +543,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             }
             let here = Here { list: &list, came: &status.came, drafts: state.play.drafts(&list), lying: state.play.lying() };
             if tab == Tab::Store {
+                ui.add_space(12.0);
                 state.store.show(ui, cx, launcher, &owner, &here);
                 return;
             }

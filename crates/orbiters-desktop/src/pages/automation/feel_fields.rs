@@ -225,6 +225,7 @@ fn level(ui: &mut Ui, cx: &Cx, texts: &mut Texts, key: u64, feel: &mut Feel, sta
         let mut n = i64::from(*limit) * flows::ONE;
         number_row(ui, texts, (key, LIMIT), &mut n, f64::from(most));
         *limit = u32::try_from((n + flows::ONE / 2) / flows::ONE).unwrap_or(0).min(most);
+        ui.add_space(10.0);
         let unit = if *of == Measure::Frames { tr("frames a second") } else { tr("ms, there and back") };
         ui.label(egui::RichText::new(unit).color(theme::fg_2()).font(theme::font(13.5, theme::weight::REGULAR)));
     });

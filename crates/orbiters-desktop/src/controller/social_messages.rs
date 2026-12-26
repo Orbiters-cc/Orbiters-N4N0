@@ -1193,7 +1193,7 @@ impl super::Controller {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
                     return;
                 }
-                let _ = self.social_edit(&account, |log| if on { log.muted.insert(person.clone()) } else { log.muted.remove(&person) });
+                let _ = self.social_edit(&account, |log| log.mute(&person, on));
             }
             Command::Read { person } => {
                 let _ = self.social_edit(&account, |log| log.mark_read(&person));

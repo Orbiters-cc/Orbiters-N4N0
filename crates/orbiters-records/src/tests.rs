@@ -159,7 +159,7 @@ fn social_activity_survives_replay_without_messages_or_pending_actions() -> anyh
     use orbiters_core::social::*;
     let id = "usr_00000000-0000-0000-0000-000000000123";
     let mut input = Log::new("usr_me");
-    input.names.insert(id.to_string(), "Player".into());
+    input.name(id, "Player");
     input.add(id, Entry { id: "notification".into(), at: 7, way: Way::In, kind: Kind::Boop { emoji: None } });
     input.add(id, Entry { id: "message".into(), at: 8, way: Way::In, kind: Kind::Message { text: "private".into() } });
     input.watched(id, SeenVideo { at: 4, url: "https://example.test/1".into(), world: "Space".into(), exact: true });
@@ -1149,5 +1149,31 @@ fn two_computers_that_record_at_once_end_with_what_both_saw() -> anyhow::Result<
         drop((readers, met, alone));
         std::fs::remove_dir_all(&dir)?;
     }
+    Ok(())
+}
+
+/// Between two whole writes of the social log only its journal changes: the watcher must see that, and read what is in it.
+#[test]
+fn a_line_in_the_social_journal_is_a_change_for_the_watcher() -> anyhow::Result<()> {
+    use orbiters_core::social::{self, Entry, Kind, Log, Way};
+    let dir = tmp("journal");
+    let me = "usr_00000000-0000-0000-0000-000000000001";
+    let friend = "usr_00000000-0000-0000-0000-000000000123";
+    let path = social::file_in(&dir, me);
+    let files = [dir.join("worlds.json"), dir.join("videos.json"), social::journal_file(&path), path.clone()];
+    social::save(&path, &Log::new(me))?;
+    let mut log = social::load(&path, me);
+    for n in 0..3 {
+        let before = crate::library::stamps(&files);
+        assert!(before == crate::library::stamps(&files));
+        log.add(friend, Entry { id: format!("not_{n}"), at: n, way: Way::In, kind: Kind::Boop { emoji: None } });
+        let (result, written) = log.writing(&path).write(&path);
+        result?;
+        log.written(written);
+        let after = crate::library::stamps(&files);
+        assert!(before != after && before[3] == after[3], "only the journal changed");
+        assert_eq!(social::load(&path, me).entries[friend].len() as i64, n + 1);
+    }
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

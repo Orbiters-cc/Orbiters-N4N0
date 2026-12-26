@@ -82,7 +82,7 @@ The assistant reads all four stored sources for the current VRChat account, incl
 | sessions, members, unknown, observed, places | Online intervals, friendship and observation periods, gaps, friend locations and time together | Existing compound keys, using VRChat IDs for people. SQL deletions become tombstones even offline. |
 | visited-worlds.json | World names, visit times and latest known instance at a visit | World and second. Local log offsets, run files and the current room remain local. |
 | video-history.json | HTTP(S) link, title, channel, first and last play, play count, last world | Canonical URL. Summaries take the earliest first play, latest last play and greater count. This avoids counting replayed snapshots twice but can undercount independent offline plays. |
-| Account social JSON | Names, places, videos seen together, boops and alerts | Person plus location/time, canonical link/time or notification ID. Local caps and duplicate checks apply. |
+| Account social JSON with its `.journal` | Names, places, videos seen together, boops and alerts | Person plus location/time, canonical link/time or notification ID. Local caps and duplicate checks apply. |
 
 The original MP4 is copied without its local editing notes, favorites or player sidecars. It is identified as a video before its playback duration is known.
 

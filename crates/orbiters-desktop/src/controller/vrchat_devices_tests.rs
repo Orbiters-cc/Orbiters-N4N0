@@ -184,6 +184,23 @@ fn a_revocation_s_marks_outlive_every_start_until_it_reads_back() {
     assert_eq!(marked(&s).map(|ids| !ids.is_empty()), Ok(false));
 }
 
+/// A device stopped that was never let anything, the store refusing it: the marks alone say whom, and a start keeps to them.
+#[test]
+fn a_device_stopped_with_nothing_let_before_stays_stopped() {
+    let s = scope();
+    let mut m = Machine::start(s.clone());
+    assert!(m.lets("laptop"));
+    FAIL_KEPT.lock().unwrap().insert(s.device.clone());
+    assert!(!m.revoke("laptop"));
+    drop(m);
+    FAIL_KEPT.lock().unwrap().remove(&s.device);
+    let mut back = Machine::start(s.clone());
+    assert!(back.lets("studio") && !back.lets("laptop"));
+    assert!(back.reset() && !back.lets("laptop"), "a Reset lets nothing that was stopped");
+    assert!(back.allow("laptop") && back.lets("laptop"));
+    assert!(Machine::start(s).lets("laptop"));
+}
+
 /// Round 5, blocker 1: the marks of two keys never share a file, however alike their names; a mark's place that cannot be
 /// read is unknown, and unknown holds nothing.
 #[test]
@@ -191,7 +208,7 @@ fn marks_are_one_scope_s_and_an_unreadable_place_holds_nothing() {
     let a = StoreKey { account: "test/unit".into(), device: format!("{}{}", "A".repeat(30), random_hex()), genesis: "g".into() };
     let b = StoreKey { device: format!("{}probe", a.device), ..a.clone() };
     assert_ne!(mark_dirs(&a), mark_dirs(&b));
-    assert!(mark_set(&b).is_some());
+    assert!(mark_set(&b, &BTreeSet::new()).is_some());
     assert_eq!(marked(&a), Ok(vec![]), "another key's mark is not this one's");
     mark_clear(&b).unwrap();
     // The place of a's marks is a file: whether a mark is there cannot be read.
@@ -511,12 +528,12 @@ fn the_wire_bodies_read_back_and_the_answer_never_holds_a_session() {
 
 #[test]
 fn a_session_s_end_is_recorded_with_what_this_device_knows_and_nothing_personal() {
-    let end = SessionEnd { call: "GET /auth/user".into(), status: 401, class: "unauthorized_confirmed", signed_in_for_s: Some(3600), origin: "device", user: Some("usr_secret".into()) };
+    let end = SessionEnd { call: "GET /auth/user".into(), status: 401, class: "unauthorized_confirmed", signed_in_for_s: Some(3600), origin: "device", shared: true, user: Some("usr_secret".into()) };
     let around = Around { others_signed_in: Some(1), others: Some(2), other_signed_in_s_before: Some(12), role: "follower" };
     record_end(&end, &around);
     let ends = ENDS.lock().unwrap();
     let line = ends.iter().rev().find(|l| l["origin"] == "device" && l["devices"]["role"] == "follower").expect("recorded").to_string();
-    assert!(line.contains("\"others_signed_in\":1") && !line.contains("usr_secret"));
+    assert!(line.contains("\"others_signed_in\":1") && line.contains("\"shared\":true") && !line.contains("usr_secret"));
 }
 
 /// Round 6: a host sends each follower a heartbeat when it has nothing else, at least every HEARTBEAT; it says when its own

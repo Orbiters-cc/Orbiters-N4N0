@@ -158,7 +158,7 @@ fn two_of_one_name_are_told_apart() {
 }
 
 /// The system's own list can be read; nothing of it is opened.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_computers_devices_are_listed() {
     let (ins, outs) = Hub::new().devices();

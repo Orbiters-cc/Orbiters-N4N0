@@ -5,7 +5,6 @@
 //! post alone; a flow, the window and the log have the channel's number and the person's name for it. Every post is asked about, with the
 //! very words that go out ([`Run::said`]), and is sent to Discord's own address and nowhere else.
 
-use super::automations::signed_in;
 use super::flows::{around, facts, now_s, offset, Later};
 use super::midi::{self, No};
 use super::{Controller, Shared};
@@ -16,7 +15,7 @@ use orbiters_core::launcher::{Action, InstanceAccess, Notice, ProfileEdit, Savin
 use orbiters_core::locks::*;
 use orbiters_core::log_warn;
 use orbiters_i18n::tr;
-use orbiters_n4n0_core::automations::{Here, Person};
+use orbiters_n4n0_core::automations::{Here, Person, Why};
 use orbiters_n4n0_core::flows::also::{self, Hook};
 use orbiters_n4n0_core::flows::{self, Cause, Check, Flow, Moment, Run, Start, Step, Went};
 use orbiters_n4n0_core::routes;
@@ -50,7 +49,7 @@ struct Kept {
 pub(super) trait Outside: Send + Sync {
     /// Posts `body` to a channel's address; Discord's status, none: it could not be reached.
     fn post(&self, address: &str, body: &str) -> Option<u16>;
-    fn close(&self, pid: Option<u32>) -> Result<(), String>;
+    fn close(&self, ctl: &Controller, pid: Option<u32>) -> Result<(), String>;
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -72,7 +71,14 @@ impl Outside for This {
         agent.post(&address).header("Content-Type", "application/json").send(body.as_bytes()).ok().map(|r| r.status().as_u16()) // i18n: not shown (a header)
     }
 
-    fn close(&self, pid: Option<u32>) -> Result<(), String> {
+    /// On a Mac the game Home started alone, by the engine's own Quit.
+    #[cfg(target_os = "macos")]
+    fn close(&self, ctl: &Controller, _: Option<u32>) -> Result<(), String> {
+        ctl.close_home_vrchat()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn close(&self, _: &Controller, pid: Option<u32>) -> Result<(), String> {
         if !cfg!(windows) || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
             return Err(tr("VRChat can only be closed from here on Windows").into());
         }
@@ -201,7 +207,7 @@ impl Controller {
             }
             Step::Close => {
                 let pid = self.view().vrchat.pid;
-                self.flows_outside()?.close(pid)
+                self.flows_outside()?.close(self, pid)
             }
             _ => Ok(()),
         }
@@ -259,25 +265,36 @@ impl Controller {
 
     // ---- Waiting until something holds ------------------------------------------------------------------------------------------------
 
-    /// Whether what `run` waits for holds now, and for whom of its people.
-    pub(super) fn flows_come(&self, account: &str, flow: &Flow, check: &Check, people: &[Person]) -> Result<Vec<Person>, orbiters_n4n0_core::automations::Why> {
+    /// What is known now, for the checks of `flow` about `people`.
+    fn flows_moment(&self, account: &str, flow: &Flow, people: &[Person]) -> Moment {
         let (s, now) = (self.view(), now_s());
         let here: Here = super::automations::here(&s, account, now);
-        Flow::come(check, people, &Moment::new(here, s.vrchat.running, around(&s, account, flow, people), &offset))
+        Moment::new(here, s.vrchat.running, around(&s, account, flow, people), &offset)
+    }
+
+    /// Whether what a run waits for holds now, and for whom of its people.
+    pub(super) fn flows_come(&self, account: &str, flow: &Flow, check: &Check, people: &[Person]) -> Result<Vec<Person>, Why> {
+        Flow::come(check, people, &self.flows_moment(account, flow, people))
+    }
+
+    /// Whether `checks` of a step of `flow` hold now, and for whom.
+    pub(super) fn flows_hold(&self, account: &str, flow: &Flow, checks: &[Check], people: &[Person]) -> Result<Vec<Person>, Why> {
+        Flow::holds(checks, people, &self.flows_moment(account, flow, people))
     }
 
     /// `later` waits for its step to hold: it goes on, waits on, or its time is over.
     pub(super) fn flows_until(self: &Shared, account: &str, flow: &Flow, mut later: Later, over: i64) {
-        let Some(Step::Until { check, minutes }) = later.steps.get(later.from) else { return };
+        let Some(Step::Until { check, minutes }) = later.walk.step(&later.steps) else { return };
         let now = now_s();
         match self.flows_come(account, flow, check, &later.run.people) {
             Ok(people) => {
                 later.run.people = people;
-                self.flows_steps(account, flow, later.run, later.from + 1, false);
+                later.walk.done();
+                self.flows_steps(account, flow, later.run, later.walk, false);
             }
             Err(why) if now >= over => {
                 let text = orbiters_i18n::tr!("It waited {time}: {why}", time = flows::lasts(u32::from(*minutes) * 60), why = why.says());
-                let step = later.run.numbered(later.from);
+                let step = flow.numbered(&later.run, later.walk.number(&later.steps));
                 self.flows_went(account, &later.run, Went::Failed { step, text });
             }
             Err(_) => {

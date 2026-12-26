@@ -234,6 +234,15 @@ pub struct Shown {
     /// It may use this device's VRChat sign-in without asking ("Always", sync 1130 S).
     #[serde(default)]
     pub vrchat_always: bool,
+    /// It uses VRChat through this device now (batch 1239): read here, with this one's sign-in, for its pages.
+    #[serde(default)]
+    pub vrchat_through: bool,
+    /// It may use nothing of this device's VRChat: the person stopped it here, or removed it once.
+    #[serde(default)]
+    pub vrchat_refused: bool,
+    /// The last VRChat sign-in between it and this device that was not taken.
+    #[serde(default)]
+    pub hand_over: Option<HandOver>,
     #[serde(default)]
     pub history: Option<orbiters_records::HistoryState>,
     /// The code of its key (sync 1130 S): shown beside its name, and on that device as its own.
@@ -245,6 +254,24 @@ pub struct Shown {
     /// Another of the member's devices shows the same code (round 3 S03).
     #[serde(default)]
     pub conflict: bool,
+}
+
+/// A VRChat sign-in that went from one of the member's devices to another and was not taken there (batch 1239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOver {
+    /// This device is the one that could not take it (else: the device of the row).
+    pub here: bool,
+    pub why: NotTaken,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotTaken {
+    /// VRChat does not accept that sign-in on this computer.
+    Refused,
+    /// VRChat asks for a second step there.
+    SecondStep,
+    /// Something passing: it is tried again by itself.
+    Passing,
 }
 
 /// This device's own pairing, as the new device.
@@ -339,8 +366,11 @@ pub enum Action {
     /// the answer. A press made on an older question answers nothing.
     /// It names the question's id AND the code and account the question showed: a press made on anything else answers nothing.
     VrchatAnswer { question: String, code: String, account: String, consent: Consent },
-    /// "Always" taken back for a device: it is asked again next time.
+    /// A device may use nothing of this one's VRChat any more, sign-in or pages, until [`Action::VrchatAllow`].
     VrchatStop(String),
+    VrchatAllow(String),
+    /// That device's VRChat sign-in is to be tried here again now (it was refused here: batch 1239).
+    VrchatTryAgain(String),
     /// The store of what other devices may use could not be read: start it again (every grant gone; this device takes no
     /// session from the others until the person signs in here).
     VrchatReset,

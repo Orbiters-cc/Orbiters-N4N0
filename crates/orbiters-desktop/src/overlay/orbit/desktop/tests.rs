@@ -2099,3 +2099,68 @@ fn windows_evict_idle_releases_hidden_panel_windows() {
     windows.evict_idle();
     assert!(windows.list.is_empty(), "evict_idle drops hidden PanelWindow HWNDs and GDI HBITMAPs");
 }
+
+/// Batch 1239: the frames counted for a flow are the window's own, at a low rate as at a higher one, on a screen or not, and a freeze has its own
+/// length. A window presenting as a game does, with work of its own between two pictures.
+#[test]
+fn the_frames_of_a_window_are_counted_at_their_own_rate() {
+    use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory2, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT};
+    let _alone = windows_alone();
+    let size = vec2(320.0, 200.0);
+    let window = StandIn::new(off_screen(size), size);
+    let gpu = Gpu::new().expect("a graphics card");
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: size.x as u32,
+        Height: size.y as u32,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        ..Default::default()
+    };
+    // SAFETY: this test's own window and device.
+    let chain = unsafe { CreateDXGIFactory1::<IDXGIFactory2>().and_then(|f| f.CreateSwapChainForHwnd(&gpu.device, window.0, &desc, None, None)) }.expect("a swap chain");
+    let mut pace = pace::Pace::default();
+    let mut presented = 0u32;
+    // Presents at `fps` for `for_s`, the loop turning as the panels' does: the seconds told meanwhile, and the rate it did reach.
+    let mut run = |fps: f64, for_s: f64, counting: bool| {
+        let (began, before) = (Instant::now(), presented);
+        let (mut next, mut told) = (0.0, Vec::new());
+        while began.elapsed().as_secs_f64() < for_s {
+            if fps > 0.0 && began.elapsed().as_secs_f64() >= next {
+                presented += 1;
+                // SAFETY: this test's own device, chain and picture.
+                unsafe {
+                    let picture: ID3D11Texture2D = chain.GetBuffer(0).expect("the picture");
+                    let mut target = None;
+                    gpu.device.CreateRenderTargetView(&picture, None, Some(&mut target)).expect("a target");
+                    for part in 0..3 {
+                        gpu.context.ClearRenderTargetView(target.as_ref().expect("a target"), &[(presented % 2) as f32, 0.3, part as f32 / 3.0, 1.0]);
+                        gpu.context.Flush();
+                    }
+                    chain.Present(0, DXGI_PRESENT(0)).ok().expect("presented");
+                }
+                next += 1.0 / fps;
+            }
+            told.extend(pace.turn(counting.then_some(window.0)).map(|s| s.expect("Windows counts this program's own pictures")));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        (told, f64::from(presented - before) / began.elapsed().as_secs_f64())
+    };
+    assert!(run(40.0, 1.2, false).0.is_empty(), "nothing is counted that nobody wants");
+    run(8.0, 1.2, true);
+    let low = run(8.0, 3.0, true);
+    run(40.0, 1.0, true);
+    let high = run(40.0, 3.0, true);
+    let frozen = run(0.0, 1.6, true);
+    let after = run(20.0, 1.5, true);
+    println!("low: {low:?}\nhigh: {high:?}\nfrozen: {frozen:?}\nafter: {after:?}");
+    let rate = |of: &[orbiters_n4n0_core::senses::Second]| of.iter().map(|s| s.frames).sum::<u32>() as f64 * 1000.0 / of.iter().map(|s| s.span_ms).sum::<u32>().max(1) as f64;
+    assert!((rate(&low.0) - low.1).abs() < 1.5, "{low:?}");
+    assert!((rate(&high.0) - high.1).abs() < 4.0, "{high:?}");
+    let longest = frozen.0.iter().chain(&after.0).map(|s| s.longest_ms).max().unwrap_or(0);
+    assert!((1500..=1900).contains(&longest), "a freeze of 1.6 s: {longest} ms");
+}

@@ -13,6 +13,7 @@ mod editor;
 mod learn;
 pub mod osc;
 mod osc_editor;
+pub mod play;
 mod undo;
 pub mod vrcnext;
 
@@ -35,14 +36,11 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
 use std::collections::HashMap;
 
-/// Whether the side menu always has the page (else once it has something to list, as the owner ruled in batch 1216): the one
-/// place to turn that around. Home's card and All tools open it either way.
-pub const ALWAYS_IN_MENU: bool = false;
-
 /// The page's own state (what the window keeps between frames).
 #[derive(Default)]
 pub struct State {
     editor: Option<Editor>,
+    pub play: play::Play,
     serial: u64,
     gone: Option<undo::Gone>,
     /// Which of its tabs is on show, where there is more than the flows.
@@ -55,10 +53,11 @@ pub struct State {
     chatgpt_asked: Option<u64>,
 }
 
-/// The page's tabs: the flows alone, until this computer has a VRCNext or an OSC route.
+/// The page's tabs: the flows on the playground and as a list, and what else there is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
+    Play,
     Flows,
     ChatGpt,
     Osc,
@@ -68,6 +67,7 @@ enum Tab {
 impl State {
     /// Opens the editor on a flow being made, or on `flow` (screenshots, tests).
     pub fn stage(&mut self, origin: Rect, flow: Option<Flow>) -> &mut Editor {
+        self.show_list();
         self.serial += 1;
         let e = match flow {
             Some(flow) => Editor::of(self.serial, origin, flow, None, None),
@@ -80,6 +80,13 @@ impl State {
     pub fn stage_vrcnext(&mut self) -> &mut vrcnext::Tab {
         self.tab = Tab::Vrcnext;
         &mut self.vrcnext
+    }
+
+    /// The list on show, where the playground was (screenshots, tests).
+    pub fn show_list(&mut self) {
+        if self.tab == Tab::Play {
+            self.tab = Tab::Flows;
+        }
     }
 
     /// The ChatGPT tab on show (screenshots, tests).
@@ -102,28 +109,6 @@ impl State {
         self.serial += 1;
         self.gone = Some(undo::Gone::new(undo::What::Flow(0), title.into(), account.into(), self.serial, false));
     }
-}
-
-/// Whether the page has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
-/// automations"): a flow, one that moved to VRCNext and may come back, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
-/// auto-invite while it runs, or automations that could not be read; and the computer's OSC routes, whoever is signed in. Read from each frame's snapshot: the entry appears with
-/// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
-pub fn any(snap: &crate::state::Snapshot) -> bool {
-    if osc::any(snap) {
-        return true;
-    }
-    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
-    let st = &snap.automations;
-    st.problem.is_some()
-        || (st.account.as_deref() == Some(user_id) && !(st.flows.is_empty() && st.newer.is_empty() && st.moves.is_empty()))
-        || st.rules.iter().any(|r| r.account == *user_id)
-        || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
-        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(crate::controller::unix_ms()))
-}
-
-/// Whether the side menu shows the page.
-pub fn in_menu(snap: &crate::state::Snapshot) -> bool {
-    ALWAYS_IN_MENU || any(snap)
 }
 
 /// How many of the account's run now (Home's card, the page's head).
@@ -209,7 +194,8 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64) -> String {
+/// `whole`: with what the playground shows as blocks.
+fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64, whole: bool) -> String {
     let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
@@ -238,8 +224,10 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
             return parts.join(" · ");
         }
     }
-    parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
-    parts.extend(flow.otherwise_says().map(|o| flows::plain(&o)));
+    if whole {
+        parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
+        parts.extend(flow.otherwise_says().map(|o| flows::plain(&o)));
+    }
     if let Some(at) = flow.until {
         parts.push(if at <= now { tr("Ended").into() } else { tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)) });
     }
@@ -259,6 +247,7 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
             let same_day = flows::local(next, &offset).0 == flows::local(now, &offset).0 && next - now < 86_400;
             parts.push(if same_day { tr!("Next at {time}", time = crate::words::local_clock(next.max(0) as u64)) } else { tr!("Next on {time}", time = crate::words::local_time_unix(next.max(0) as u64)) });
         }
+        (Some(l), None) if matches!(l.went, Went::Stopped { .. }) => parts.push(tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at))),
         (Some(l), None) => parts.push(tr!("Ran {when}", when = ago(l.at))),
         (None, None) if flow.ran > 0 => parts.push(tr_n("Ran {count} time", "Ran {count} times", u64::from(flow.ran))),
         (None, None) if flow.start == Start::Press => parts.push(tr("Not run yet").into()),
@@ -349,6 +338,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if state.tab == Tab::ChatGpt && !has_chatgpt {
         state.tab = Tab::Flows;
     }
+    // The page opens on the view of the flows that was used last.
+    if let Some(account) = account {
+        if state.play.meet(status, account) && state.play.list && state.tab == Tab::Play {
+            state.tab = Tab::Flows;
+        }
+    }
     // Whether this member has it, once a visit.
     if signed_in && state.chatgpt_asked != Some(cx.visit) {
         state.chatgpt_asked = Some(cx.visit);
@@ -365,47 +360,70 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         Tab::Osc => osc::says(snap),
         Tab::Vrcnext => tr("Each flow runs in one app only").to_string(),
         Tab::ChatGpt => chatgpt::says(&status.chatgpt, &list),
-        Tab::Flows if signed_in => on_says(on(snap)),
-        Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
+        Tab::Play | Tab::Flows if signed_in => on_says(on(snap)),
+        Tab::Play | Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
     };
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
         Tab::Vrcnext => Vec::new(),
-        Tab::Flows | Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::Play | Tab::Flows | Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
     };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
-    let placed = header.place(ui, page, cx);
+    let mut placed = header.place(ui, page, cx);
     let top = placed.content_top;
     let mut todo: Vec<Do> = Vec::new();
+    let waits = status.moves.iter().filter(|m| m.stage == Stage::Both).count().to_string();
+    let mut options = Vec::new();
+    if signed_in {
+        options.push(widgets::SegOption::new(Tab::Play, tr("Playground")));
+        options.push(widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "List")));
+    } else if has_osc {
+        options.push(widgets::SegOption::new(Tab::Play, tr_ctx("automation tab", "Flows")));
+    }
+    if has_chatgpt {
+        options.push(widgets::SegOption::new(Tab::ChatGpt, chatgpt::NAME));
+    }
+    if has_osc {
+        options.push(widgets::SegOption::new(Tab::Osc, "OSC")); // i18n: not shown (the protocol's name)
+    }
+    if has_vrcnext {
+        let theirs = widgets::SegOption::new(Tab::Vrcnext, "VRCNext"); // i18n: not shown (another program's name)
+        options.push(if waits != "0" { theirs.badge(&waits) } else { theirs });
+    }
+    // The tabs stand beside the page's title where there is room, else in a row under it.
+    let tabs_w = widgets::segmented_width(ui, &options, false);
+    let right = placed.actions.first().map_or(placed.head.right(), |a| a.left() - 10.0);
+    let beside = placed.fit != orbiters_ui::layout::Fit::Below && right - tabs_w > placed.head.left() + header.title_width(ui) + 28.0;
+    let tabs = match (options.len() > 1, beside) {
+        (false, _) => None,
+        (true, true) => Some(Rect::from_min_size(pos2(right - tabs_w, placed.head.bottom() - 40.0), vec2(tabs_w, 40.0))),
+        (true, false) => Some(Rect::from_min_size(pos2(page.left() + 32.0, top - 6.0), vec2(tabs_w.min(page.width() - 64.0), 40.0))),
+    };
+    placed.search = tabs.filter(|_| beside);
+    let under = if tabs.is_some() && !beside { 50.0 } else { 0.0 };
+    if let (Tab::Play, Some(account), None) = (tab, account, &status.problem) {
+        let area = Rect::from_min_max(pos2(page.left() + 8.0, top + under - 8.0), page.max - vec2(8.0, 12.0));
+        state.play.show(ui, cx, launcher, area, &list, account, now, running, &mut todo);
+        if header.show(ui, cx, &placed, None) == Some("new") {
+            state.play.begin();
+        }
+        tab_row(ui, tabs, tab, &options, &mut todo);
+        for d in todo {
+            carry_out(cx, state, &list, d, false);
+        }
+        return;
+    }
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("automation-page"));
     let scrolled = egui::ScrollArea::vertical().id_salt("automation").auto_shrink([false, false]).scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max)).show(&mut gu, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 40 }).show(ui, |ui| {
             ui.add_space(top - page.top() - 20.0);
             let mut index = 1;
-            if has_osc || has_vrcnext || has_chatgpt {
-                let both = status.moves.iter().filter(|m| m.stage == Stage::Both).count();
-                let waits = both.to_string();
-                let mut options = vec![widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "Flows"))];
-                if has_chatgpt {
-                    options.push(widgets::SegOption::new(Tab::ChatGpt, chatgpt::NAME));
-                }
-                if has_osc {
-                    options.push(widgets::SegOption::new(Tab::Osc, "OSC")); // i18n: not shown (the protocol's name)
-                }
-                if has_vrcnext {
-                    let theirs = widgets::SegOption::new(Tab::Vrcnext, "VRCNext"); // i18n: not shown (another program's name)
-                    options.push(if both > 0 { theirs.badge(&waits) } else { theirs });
-                }
-                let mut to = tab;
+            if let (Some(tabs), false) = (tabs, beside) {
                 ui.add_space(14.0);
                 // Under the page's title, which stands in from the cards.
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    if widgets::segmented(ui, "automation-tab", &mut to, &options, false) {
-                        todo.push(Do::Tab(to));
-                    }
-                });
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                tab_row(ui, Some(Rect::from_min_size(pos2(tabs.left(), r.top()), tabs.size())), tab, &options, &mut todo);
                 ui.add_space(16.0);
             }
             if tab == Tab::Osc {
@@ -481,6 +499,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         Some("mute-all") => cx.ctl.osc_routes(crate::osc_routes_view::Command::MuteAll(!snap.osc_routes.all_muted)),
         _ => {}
     }
+    tab_row(ui, tabs.filter(|_| beside), tab, &options, &mut todo);
     let by_key = !todo.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     for d in todo {
         carry_out(cx, state, &list, d, by_key);
@@ -496,6 +515,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         }
     }
     osc::editor(ui, cx, &mut state.osc);
+}
+
+/// The page's tabs in `at`.
+fn tab_row(ui: &mut Ui, at: Option<Rect>, tab: Tab, options: &[widgets::SegOption<'_, Tab>], todo: &mut Vec<Do>) {
+    let Some(at) = at else { return };
+    let mut tu = ui.new_child(UiBuilder::new().max_rect(at).id_salt("automation-tabs"));
+    let mut to = tab;
+    if widgets::segmented(&mut tu, "automation-tab", &mut to, options, false) {
+        todo.push(Do::Tab(to));
+    }
 }
 
 /// Its Undo comes in place of the one before.
@@ -517,6 +546,11 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
         Do::New(at) => state.editor = Some(Editor::blank(state.serial, at, default_who(cx.snap))),
         Do::ReadyAsked(i, at) => state.editor = Some(Editor::of(state.serial, at, Flow { on: false, ..chatgpt::ready_made().swap_remove(i).2 }, None, None)),
         Do::Ready(i, at) => state.editor = Some(Editor::ready_made(state.serial, at, ready_made(default_who(cx.snap)).swap_remove(i).2)),
+        // Blocks that hold others are changed where they are seen to.
+        Do::Edit(i, _) if list[i].flow.steps.iter().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Stop)) => {
+            state.tab = Tab::Play;
+            state.play.look_at(list[i].kept);
+        }
         Do::Edit(i, at) => {
             let row = &list[i];
             let alert = match row.kept {
@@ -570,6 +604,12 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
         }
         Do::Answer(ask, yes) => cx.ctl.automations(Command::Answer { ask, yes }),
         Do::Tab(tab) => {
+            if state.tab == Tab::Play {
+                state.play.left(cx);
+            }
+            if let Tab::Play | Tab::Flows = tab {
+                state.play.used(cx, tab == Tab::Flows);
+            }
             state.tab = tab;
             state.vrcnext.left();
         }
@@ -598,7 +638,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {

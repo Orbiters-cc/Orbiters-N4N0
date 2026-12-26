@@ -39,6 +39,8 @@ pub enum ToActor {
     Show,
     /// Publish this device's picture index pointer (stream P): two numbers, the item `pictures` about itself.
     PicturesPointer(orbiters_pictures::Pointer),
+    /// The link's worker is gone ([`AccountLink::died`]): made again at once.
+    Died,
 }
 
 pub type Wake = Arc<dyn Fn(ToActor) + Send + Sync>;
@@ -85,9 +87,10 @@ impl Signalling for Mailbox {
     }
 }
 
-/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets.
+/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets; and whether copies hold back
+/// (`Controller::copies_wait`), when it sends them gently.
 #[derive(Default)]
-pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot);
+pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot, RwLock<Option<crate::device_pictures::Current>>);
 
 impl BlobSource for Served {
     fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
@@ -97,6 +100,11 @@ impl BlobSource for Served {
 
     fn still(&self, hash: &[u8; 32]) -> bool {
         self.0.read_locked().is_some() || self.1.still(hash)
+    }
+
+    fn gently(&self) -> bool {
+        let playing = self.2.read_locked().clone();
+        playing.is_some_and(|p| p())
     }
 }
 
@@ -144,7 +152,52 @@ pub(crate) static TEST_FREE: std::sync::LazyLock<Mutex<HashMap<String, crate::de
 #[cfg(test)]
 pub(crate) static TEST_SCANS: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Scan>>> = std::sync::LazyLock::new(Mutex::default);
 
+/// How long a look at the link's worker waits: a busy one answers late, a dead one never.
+const WORKER_ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// A worker that is gone without a panic heard is found at the next look.
+const WORKER_LOOK: Duration = Duration::from_secs(60);
+
+/// Looks whether the link's one worker still runs, whenever a thread of its name panicked and once a minute: without it the
+/// link is silent for good, and so was everything that waited on it (batch 1239: the actor among them, until a restart).
+fn watch_worker(link: &Arc<Background>, wake: Wake) {
+    let (weak, bell) = (Arc::downgrade(link), orbiters_core::panic_log::bell(orbiters_link::RUNTIME_THREAD));
+    orbiters_core::threads::start("device-link-watch", move || {
+        let mut looked = (Instant::now(), std::time::SystemTime::now());
+        loop {
+            bell.heard(WORKER_LOOK);
+            // Asleep in between: a Mac's steady clock stands still, the wall clock goes on.
+            let (steady, wall) = (looked.0.elapsed(), looked.1.elapsed().unwrap_or_default());
+            looked = (Instant::now(), std::time::SystemTime::now());
+            if wall > steady.min(WORKER_LOOK) + Duration::from_secs(20) {
+                orbiters_core::recent::note("the computer woke from sleep, at most a minute"); // i18n: not shown (the log)
+            }
+            let Some(link) = weak.upgrade() else { return };
+            if !link.alive(WORKER_ANSWERS) {
+                drop(link);
+                wake(ToActor::Died);
+                return;
+            }
+        }
+    });
+}
+
 impl AccountLink {
+    /// Its worker is gone: it answers nothing more and is to be made again.
+    pub fn died(&self) -> bool {
+        self.running.died()
+    }
+
+    /// Tests: its worker held for good, as after its panic (tokio ends a debug build at a real one).
+    #[cfg(test)]
+    pub fn lose_worker(&self) {
+        self.running.spawn(async {
+            loop {
+                std::thread::park();
+            }
+        });
+        orbiters_core::panic_log::ring_for_tests(orbiters_link::RUNTIME_THREAD);
+    }
+
     /// Starts the link of `engine`'s device (a member); `wake` reaches the actor. Loopback only in tests and in a process
     /// told not to listen on the network.
     pub fn start(engine: &Engine, wake: Wake, handlers: Handlers) -> Option<AccountLink> {
@@ -192,6 +245,10 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
+        orbiters_core::recent::note("the device link started"); // i18n: not shown (the log)
+        // Beside a fault of the link in the log: the network it was on may have gone just before.
+        running.on_addresses(|| orbiters_core::recent::note("this computer's network addresses changed")); // i18n: not shown (the log)
+        watch_worker(&running, wake.clone());
         #[cfg(target_os = "macos")]
         let local_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(target_os = "macos")]
@@ -211,7 +268,12 @@ impl AccountLink {
             self.reconstruction.stop();
             return;
         }
-        self.reconstruction.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
+        let (peers, data) = (self.roster.approved(), self.data.join("link").join(self.id.to_string()).join("3d"));
+        // With a single computer there is nobody to make one for: no thread, but for what a restart cut off, which goes home.
+        if peers.is_empty() && !self.reconstruction.running() && !orbiters_device_reconstruct::Exchange::unfinished(&data) {
+            return;
+        }
+        self.reconstruction.turn(&self.running, peers, verified.map(|at| at + SERVE_GRACE), || {
             // Straight into the view: the actor may be waiting for Orbiters. `stop` empties the exchange, and with it what this holds.
             let (shown, link, active) = (ctl.clone(), self.reconstruction.clone(), current.clone());
             let wake = move || {
@@ -220,7 +282,7 @@ impl AccountLink {
                 }
             };
             let copy = self.pictures.as_ref().map(crate::device_pictures::Pictures::capture_lookup).unwrap_or_else(|| Arc::new(|_, _| None));
-            crate::controller::device_reconstruct::host(ctl, self.data.join("link").join(self.id.to_string()).join("3d"),
+            crate::controller::device_reconstruct::host(ctl, data,
                 orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, copy, Arc::new(wake))
         });
     }
@@ -253,6 +315,11 @@ impl AccountLink {
         self.history.turn_with_game(&self.running, user, path, at + SERVE_GRACE, current, playing);
     }
 
+    #[cfg(test)]
+    pub fn sends_gently(&self) -> bool {
+        self.served.gently()
+    }
+
     /// What this device serves to the others (the picture index, stream P).
     pub fn serve(&self, source: Arc<dyn BlobSource>) {
         *self.served.0.write_locked() = Some(source);
@@ -266,6 +333,7 @@ impl AccountLink {
             self.mirror_sent = None;
             return;
         }
+        *self.served.2.write_locked() = Some(playing.clone());
         let me = engine.id();
         let self_said = |kind: &str| -> HashMap<String, serde_json::Value> {
             let prefix = format!("{kind}/");
@@ -491,7 +559,8 @@ impl AccountLink {
                     orbiters_core::log_warn!("devices: a call back could not be asked ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 }
             }
-            ToActor::Show => {}
+            // The actor's own (it makes the link again).
+            ToActor::Show | ToActor::Died => {}
             ToActor::PicturesPointer(p) => {
                 let me = engine.id().to_string();
                 let body = json!({ "g": p.g, "n": p.n });

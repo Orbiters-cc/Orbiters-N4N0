@@ -1,0 +1,4 @@
+# Batch 1239: how far a download, a fetch from another computer or an upload is, and why one ended. The pages that show it belong
+# to their own areas.
+crates/orbiters-core/src/transfer.rs
+crates/orbiters-desktop/src/transfer_view.rs

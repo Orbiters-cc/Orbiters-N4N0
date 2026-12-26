@@ -10,6 +10,7 @@
 //! in the month it was taken, with its world and time as VRChat writes them, so Photos & captures lists it there.
 
 use orbiters_core::app_log::OrLog as _;
+use orbiters_core::transfer::Counter;
 use orbiters_ui::photo::{Edit, Rgba8, SourceStack};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -279,7 +280,7 @@ pub fn copy_path(original: &Path) -> PathBuf {
 /// Downloads a picture of Orbiters at its full size to [`Source::picture`] when it is not there yet (nothing to do for
 /// a picture on this computer): a shared picture's file, or a gallery picture's full picture by a link Orbiters renews
 /// (Discord's expire), asked again as failed when the first does not load.
-pub fn fetch(source: &Source) -> anyhow::Result<()> {
+pub fn fetch(source: &Source, counter: &Counter, progress: &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<()> {
     let Some(r) = &source.remote else { return Ok(()) };
     if source.picture.is_file() {
         return Ok(());
@@ -299,18 +300,20 @@ pub fn fetch(source: &Source) -> anyhow::Result<()> {
     if let Some(dir) = source.picture.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let temp = source.picture.with_extension("download");
+    // A name of its own: one closed and opened again may still be stopping.
+    let temp = source.picture.with_extension(format!("{}.download", uuid::Uuid::new_v4().simple()));
     let result = match r.kind {
-        RemoteKind::Shared => api.capture_file(&token, orbiters_core::shares::Kind::Picture, r.id, &temp),
+        RemoteKind::Shared => api.capture_file(&token, orbiters_core::shares::Kind::Picture, r.id, &temp, None, counter.stopping(), progress),
         RemoteKind::Gallery => {
-            let get = |failed: bool| -> anyhow::Result<Vec<u8>> {
+            let mut get = |failed: bool| -> anyhow::Result<()> {
                 let links = api.picture_source(&token, r.asset, r.id, failed)?;
                 let url = links.full_url.or(links.src).filter(|u| u.starts_with("https://")).ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("Orbiters has no link to this picture")))?;
-                get_link(&api, &url)
+                api.image_to(&url, LARGEST, &temp, counter, progress)
             };
-            get(false).or_else(|_| get(true)).or_else(|e| if r.url.starts_with("https://") { get_link(&api, &r.url) } else { Err(e) }).and_then(|bytes| Ok(std::fs::write(&temp, bytes)?))
+            let got = get(false).or_else(|_| get(true));
+            got.or_else(|e| if r.url.starts_with("https://") { api.image_to(&r.url, LARGEST, &temp, counter, progress) } else { Err(e) })
         }
-        RemoteKind::Link => get_link(&api, &r.url).and_then(|bytes| Ok(std::fs::write(&temp, bytes)?)),
+        RemoteKind::Link => api.image_to(&r.url, LARGEST, &temp, counter, progress),
     };
     if let Err(e) = result {
         let _ = std::fs::remove_file(&temp);
@@ -320,13 +323,8 @@ pub fn fetch(source: &Source) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A picture's bytes from an `https` link (up to 96 MB).
-fn get_link(api: &orbiters_core::account::Api, url: &str) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(url.starts_with("https://"), "{}", orbiters_i18n::tr("not an https link"));
-    let response = api.agent().get(url).config().https_only(true).build().call()?;
-    anyhow::ensure!(response.status().is_success(), "{}", orbiters_i18n::tr!("the picture's link answered {status}", status = response.status()));
-    Ok(response.into_body().with_config().limit(96 << 20).read_to_vec()?)
-}
+/// The largest picture a link may give.
+const LARGEST: u64 = 96 << 20;
 
 /// A picture of Orbiters already fetched elsewhere (`from`: Photos & captures fetches what is dragged or copied) put
 /// where the editor downloads it, so it is not downloaded again.
@@ -760,7 +758,7 @@ mod tests {
             assert!(p.starts_with(crate::pages::test_root()), "{}", p.display());
             assert!(!p.starts_with(&real), "the person's own folder: {}", p.display());
         }
-        assert!(fetch(&shared).is_err(), "nothing is downloaded");
+        assert!(fetch(&shared, &Counter::default(), &mut |_, _| {}).is_err(), "nothing is downloaded");
     }
 
     /// Night4, verify2 PG2-7: an edit saved by an earlier version names the old unqualified cache file, which may hold
@@ -815,7 +813,7 @@ mod tests {
         let dir = temp("remote");
         let there = Source { picture: dir.join("gallery-dev-42.img"), ..s.clone() };
         write_png(&there.picture, &Rgba8::new(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255]), None).unwrap();
-        fetch(&there).unwrap();
+        fetch(&there, &Counter::default(), &mut |_, _| {}).unwrap();
         assert_eq!(load(&there.picture).unwrap().width, 2);
         // Fetched elsewhere already (a drag out of Photos & captures): put in place, not downloaded again.
         let seeded = Source { picture: dir.join("seeded.img"), ..s.clone() };

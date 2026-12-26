@@ -333,8 +333,8 @@ impl Tab {
             Go::Projects => "page:Projects".to_string(),
             Go::FreeSpace => "page:Sessions".to_string(),
             Go::Automation => crate::controller::assistant::AUTOMATION.to_string(),
-            // Only the window's Events and History offer them: the tab shows Home.
-            Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => return,
+            // Only the window's Settings, Events and History offer them: the tab shows Home.
+            Go::Feedback(_) | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => return,
         };
         ctl.show_page(&page);
         self.toasts.push(ctx, toast::Kind::Info, tr(OPENED_ON_DESKTOP));

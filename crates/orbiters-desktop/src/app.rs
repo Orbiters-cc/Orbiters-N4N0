@@ -184,6 +184,7 @@ impl App {
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         crate::cleared_memory::after_a_new_device();
+        crate::perf::held::watch("window");
         app.opening_frames = OPENING_FRAMES;
         app.first_page_waits = true;
         // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
@@ -1197,8 +1198,7 @@ impl App {
         // Navigation with a pill that slides to the active page.
         let nav_top = logo_rect.bottom() + 28.0;
         let settings_entry = Some((Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL));
-        let shows_automation = self.page == Page::Automation || pages::automation::in_menu(snap);
-        let all_items = [
+        let items = [
             (Page::Home, tr("Home"), icons::HOUSE),
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
@@ -1207,7 +1207,6 @@ impl App {
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
         ];
-        let items = if shows_automation { &all_items[..] } else { &all_items[..6] };
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
         // At the foot: the version with Orbiters' Discord on its line (b1216/shell [3]), Settings over them.
         let version_y = inner.bottom() - 22.0;
@@ -1242,6 +1241,13 @@ impl App {
                 let at = pos2(x + 18.0, r.center().y - 8.0);
                 p.circle_filled(at, 5.5, theme::ink_950());
                 widgets::status_dot(&p, at, tone, true);
+            }
+            // Automation: the microphone is open for a flow's phrases (batch 1239).
+            if page == Page::Automation && crate::senses_view::listens(snap) {
+                let at = pos2(x + 18.0, r.center().y - 8.0);
+                p.circle_filled(at, 8.0, theme::ink_950());
+                widgets::icon(&p, at, icons::MICROPHONE, 12.0, theme::accent());
+                resp.on_hover_text(tr("N4N0 listens to your microphone"));
             }
             // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
             let unread: usize = if page == Page::Social && snap.social.orbiters.open { snap.social.unread.values().sum() } else { 0 };
@@ -1659,6 +1665,10 @@ impl App {
                     self.sessions.open_storage(false);
                 }
                 pages::Go::Projects => self.set_page(Page::Projects, anim::time(&ctx)),
+                pages::Go::Feedback(kind) => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.open_feedback(kind);
+                }
                 pages::Go::Automation => self.set_page(Page::Automation, anim::time(&ctx)),
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
@@ -2100,6 +2110,11 @@ impl eframe::App for App {
                 self.set_page(Page::Social, anim::time(ctx));
                 self.social.pick(pages::social::Conv::Person(user_id.to_string()));
                 self.raise_to_front(ctx);
+            } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+                // The Orbiters team answered: that conversation.
+                self.set_page(Page::Home, anim::time(ctx));
+                self.home.open_feedback_talk(item);
+                self.raise_to_front(ctx);
             } else if page.starts_with("group:") {
                 // Group photo desktop notification card click: open Home › Groups.
                 self.set_page(Page::Home, anim::time(ctx));
@@ -2168,7 +2183,7 @@ impl eframe::App for App {
         if std::mem::take(&mut self.first_page_waits) {
             self.ready_first_page(ui);
         }
-        let start = std::time::Instant::now();
+        let (start, worked) = (std::time::Instant::now(), crate::flight::thread_cpu_ns());
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);
         orbiters_core::start_trace::stage("frame");
@@ -2187,7 +2202,9 @@ impl eframe::App for App {
                 Page::Automation => "Automation", // i18n: not shown (the log)
                 Page::Settings => "Settings", // i18n: not shown (the log)
             };
-            orbiters_core::log_info!("the page {page} took {ms} ms to draw", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64); // i18n: not shown (the log)
+            // How much of it was work: the rest was waited for (a file, a lock, memory that Windows had written away).
+            let worked = crate::flight::thread_cpu_ns().saturating_sub(worked) / 1_000_000;
+            orbiters_core::log_info!("the page {page} took {ms} ms to draw, {worked} ms of them at work", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64, worked = worked); // i18n: not shown (the log)
         }
         orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
@@ -2546,6 +2563,9 @@ impl App {
         if let Some(user_id) = page.strip_prefix("social-user:") {
             self.set_page(Page::Social, now);
             self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+        } else if let Some(item) = page.strip_prefix("feedback:").and_then(|id| id.parse().ok()) {
+            self.set_page(Page::Home, now);
+            self.home.open_feedback_talk(item);
         } else if page.starts_with("group:") {
             self.set_page(Page::Home, now);
             self.home.open_groups();

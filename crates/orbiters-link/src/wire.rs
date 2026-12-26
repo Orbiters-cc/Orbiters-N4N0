@@ -64,6 +64,12 @@ pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max
 /// inside the section every revocation takes (the answer to `vrchat.session.ask` never carries it). Direct paths only (round 4):
 /// a request whose body is bound to a direct path before its first byte; its reply is a small acknowledgement.
 pub const SESSION_GIVE: Kind = Kind { id: 0x0103, name: "vrchat.session.give", max_request: 8192, max_reply: 64, owner: "S", idempotent: false, direct_only: true };
+/// Batch 1239: what became of a session given (`vrchat.session.give`), told back by the device that got it: taken, or why
+/// not. Never anything of the session. A device from before it answers Unknown and goes on as it did.
+pub const SESSION_RESULT: Kind = Kind { id: 0x0104, name: "vrchat.session.result", max_request: 512, max_reply: 64, owner: "S", idempotent: true, direct_only: true };
+/// Batch 1239: a request to VRChat of a device with no session, made by the one that has it (its words:
+/// `orbiters_core::vrchat_api::through::carry`). Never asked twice by the link: an action is done once. Direct paths only.
+pub const VRCHAT_THROUGH: Kind = Kind { id: 0x0105, name: "vrchat.through", max_request: 64 * 1024, max_reply: 1024 * 1024, owner: "S", idempotent: false, direct_only: true };
 /// Reserved for stream S: the event host forwards VRChat's pipeline events (one-way).
 pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 256, owner: "S", idempotent: false, direct_only: false };
 /// Reserved for stream S: the shared rate budget (a device asks the host for a slot).
@@ -86,7 +92,7 @@ pub const RECONSTRUCT: Kind = Kind { id: 0x0500, name: "capture.reconstruct", ma
 
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, RECONSTRUCT];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, SESSION_RESULT, VRCHAT_THROUGH, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, RECONSTRUCT];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

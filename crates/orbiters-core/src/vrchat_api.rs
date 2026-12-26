@@ -17,6 +17,7 @@ mod builds;
 mod favorites;
 mod groups;
 mod social;
+pub mod through;
 pub use builds::{windows_build, BuildDownload, OwnBuild, BUILD_MAX};
 pub use favorites::{AvatarFavorite, AvatarFavoriteLimits, WorldFavorite, AVATAR_GROUPS_FREE, AVATAR_GROUP_MOST, WORLD_GROUP_MOST};
 pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, GroupInstance, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
@@ -133,6 +134,10 @@ pub enum Error {
     Upload,
     /// VRChat did not finish checking an upload in time.
     Processing,
+    /// It goes through another of the member's computers, and this is only done on that one ([`through::ALLOWED`]).
+    NotThrough,
+    /// That computer's N4N0 is from before it could do this.
+    OlderThere,
     /// VRChat answered with an error status the request does not expect, with its message when it gave one.
     Refused(u16, String),
 }
@@ -153,6 +158,8 @@ impl std::fmt::Display for Error {
             Self::NotYours => f.write_str(tr("Only the VRChat account that uploaded it can change its picture.")),
             Self::Upload => f.write_str(tr("VRChat's storage did not accept the picture. Try again shortly.")),
             Self::Processing => f.write_str(tr("VRChat is still processing the picture. Try again in a minute.")),
+            Self::NotThrough => f.write_str(tr("This can only be done on the computer that is signed in to VRChat.")),
+            Self::OlderThere => f.write_str(tr("Update N4N0 on the computer that is signed in to VRChat.")),
             Self::Refused(status, message) if message.is_empty() => f.write_str(&tr!("VRChat refused the request (HTTP {status}). Try again shortly.", status = status)),
             Self::Refused(status, message) => f.write_str(&tr!("VRChat refused the request (HTTP {status}: {message}).", status = status, message = message)),
         }
@@ -177,6 +184,8 @@ impl Error {
             Self::NotYours => "not_yours",
             Self::Upload => "upload",
             Self::Processing => "processing",
+            Self::NotThrough => "not_through",
+            Self::OlderThere => "older_there",
             Self::Refused(..) => "refused",
         }
     }
@@ -298,6 +307,21 @@ impl Handed {
     }
 }
 
+/// Why a session another device gave was not taken: the error, and what VRChat's one answer to it looked like (batch 1239).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotTaken {
+    pub error: Error,
+    pub look: Look,
+}
+/// The one look at a session given: where the taking stopped ("before" VRChat was asked, at the "look", or "keeping" it),
+/// VRChat's status when it answered, and whether it asked for a second step. Nothing of VRChat's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub at: &'static str,
+    pub status: Option<u16>,
+    pub second_step: bool,
+}
+
 /// What ended a VRChat session here (sync 1130 S, diagnostics: nobody has verified that several sign-ins end sessions). Never
 /// a cookie, an id, a name or a body: the call's shape, the status and how it was told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -313,6 +337,8 @@ pub struct SessionEnd {
     pub signed_in_for_s: Option<u64>,
     /// How the session came here: `sign_in`, `restored`, `vrcx`, `device` (another of the member's devices), `unknown`.
     pub origin: &'static str,
+    /// Whether it was in use on another of the member's devices too (given or taken): VRChat may end it for one of them alone.
+    pub shared: bool,
     /// Whose session it was: for comparing with the member's other devices' sign-ins of the same account, never written out.
     #[serde(skip)]
     pub user: Option<String>,
@@ -367,6 +393,9 @@ fn shared_pace() -> &'static Mutex<Option<Arc<dyn SharedPace>>> {
 }
 /// The longest a call waits for its turn from the event host before it is refused as rate limited (S10).
 pub const SHARED_WAIT_MOST: Duration = Duration::from_secs(10);
+
+/// The longest another computer's request waits behind this one's own before it is told to come again.
+const YIELDS_MOST: Duration = Duration::from_secs(20);
 
 /// Sets (or, with `None`, ends) the shared pacing of this process's VRChat calls.
 pub fn set_shared_pace(pace: Option<Arc<dyn SharedPace>>) {
@@ -1064,6 +1093,9 @@ impl<'a> Turns<'a> {
 }
 impl Asks for Turns<'_> {
     fn ask<T>(&mut self, family: Option<&'static str>, f: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
+        // It waits here and not in [`Client::pace`]: counted there as here.
+        let limiter = self.client.locked_as("turns_check").limiter.clone();
+        let _waits = family.map(|family| Waits::new(&limiter, family));
         loop {
             let wait = {
                 let client = self.client.locked_as("turns_check");
@@ -1114,6 +1146,15 @@ const PAGE: usize = 100;
 
 trait Transport: Send + Sync {
     fn send(&self, request: Request) -> Result<Response>;
+    /// Another computer makes the requests ([`Client::through`]): it paces them, and its errors say by themselves whether
+    /// something may have been done.
+    fn through(&self) -> bool {
+        false
+    }
+    /// The friends' list the other computer has ([`Client::home`]).
+    fn home(&self) -> Result<Vec<u8>> {
+        Err(Error::NotThrough)
+    }
     /// A large file at `url` written into `to` as it comes, with no cookie and no redirect (an own avatar's build).
     fn download(&self, _url: &str, _to: &mut dyn std::io::Write, _max: u64, _progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         Err(Error::Unavailable)
@@ -1272,21 +1313,39 @@ impl Http {
 #[derive(Default)]
 struct Limiter {
     next: HashMap<&'static str, Instant>,
+    /// This computer's own requests waiting for their turn, by family: the other computers' wait behind them.
+    waiting: HashMap<&'static str, usize>,
     blocked: Option<Instant>,
-    /// Tests of long request sequences go without the one-second spacing.
-    #[cfg(any(test, feature = "test-support"))]
+    /// No one-second spacing: another computer paces the requests ([`Client::through`]); and tests of long sequences.
     unpaced: bool,
 }
 impl Limiter {
     fn wait(&self, family: &'static str, now: Instant) -> Duration {
         self.next.get(family).copied().into_iter().chain(self.blocked).max().map_or(Duration::ZERO, |t| t.saturating_duration_since(now))
     }
+    fn ahead(&self, family: &'static str) -> bool {
+        self.waiting.get(family).is_some_and(|n| *n > 0)
+    }
     fn used(&mut self, family: &'static str, now: Instant) {
-        #[cfg(any(test, feature = "test-support"))]
         if self.unpaced {
             return;
         }
         self.next.insert(family, now + Duration::from_secs(1));
+    }
+}
+/// One of this computer's own requests, counted while it waits, however that ends: the other computers' let it go first.
+struct Waits(Arc<Mutex<Limiter>>, &'static str);
+impl Waits {
+    fn new(limiter: &Arc<Mutex<Limiter>>, family: &'static str) -> Waits {
+        *limiter.locked().waiting.entry(family).or_default() += 1;
+        Waits(limiter.clone(), family)
+    }
+}
+impl Drop for Waits {
+    fn drop(&mut self) {
+        if let Some(n) = self.0.locked().waiting.get_mut(self.1) {
+            *n = n.saturating_sub(1);
+        }
     }
 }
 fn retry_after(value: Option<&str>) -> Duration {
@@ -1593,7 +1652,15 @@ struct ClientCaches {
     world_lists: HashMap<String, (Instant, Vec<crate::maps::FoundWorld>, bool)>,
     /// The public avatars of each avatar favourite group, by its tag ([`Client::favorite_avatars`]).
     avatar_lists: HashMap<String, (Instant, Vec<Avatar>)>,
+    /// VRChat's answers as they came, by path, while another computer goes through this one ([`Client::kept_answer`]).
+    raw: HashMap<String, (Instant, Arc<Vec<u8>>)>,
+    /// Kept until then: nobody asked lately, nothing is kept.
+    raw_until: Option<Instant>,
 }
+/// What of [`ClientCaches::raw`] is kept at most.
+const RAW_MOST: usize = 128;
+const RAW_ONE: usize = 2 * 1024 * 1024;
+const RAW_ALL: usize = 24 * 1024 * 1024;
 
 impl ClientCaches {
     fn clear(&mut self) {
@@ -1603,6 +1670,7 @@ impl ClientCaches {
         self.instances.clear();
         self.world_lists.clear();
         self.avatar_lists.clear();
+        self.raw.clear();
     }
 }
 
@@ -1651,6 +1719,10 @@ pub struct Client {
     look_said: &'static str,
     /// The session's version ([`Gate::session_version`]).
     version: u64,
+    /// Its turns come after this computer's own ([`Client::behind`]).
+    yields: bool,
+    /// For the length of one request to where VRChat stores its pictures: no session goes with it, and none is taken from it.
+    bare: bool,
     /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
     detached: Option<DetachedState>,
 }
@@ -1693,6 +1765,8 @@ impl Client {
             origin: "unknown",
             look_said: "",
             version: 0,
+            yields: false,
+            bare: false,
             detached: None,
         }
     }
@@ -1720,6 +1794,8 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            yields: false,
+            bare: false,
             detached: Some(DetachedState {
                 snap_gate_version: self.allowed.session_version(),
                 ..DetachedState::default()
@@ -1908,7 +1984,7 @@ impl Client {
     fn end_because(&mut self, method: &str, url: &str, status: u16, class: &'static str) {
         // Only a session that was signed in ends: a wrong password or a code under way is no session's end (S18).
         let had = self.user.as_ref().map(|u| u.id.clone());
-        let end = SessionEnd { call: call_shape(method, url), status, class, signed_in_for_s: self.signed_in_at.map(|t| t.elapsed().as_secs()), origin: self.origin, user: had.clone() };
+        let end = SessionEnd { call: call_shape(method, url), status, class, signed_in_for_s: self.signed_in_at.map(|t| t.elapsed().as_secs()), origin: self.origin, shared: self.cookies.shared, user: had.clone() };
         if let Some(d) = &mut self.detached {
             d.ended_session = true;
             if had.is_some() {
@@ -1972,6 +2048,8 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            yields: false,
+            bare: false,
             detached: None,
         };
         next.allowed.version.store(next.version, Ordering::Release);
@@ -2058,7 +2136,8 @@ impl Client {
     fn pace(&self, family: &'static str) -> Result<()> {
         // One budget with the member's other devices sharing this session, while one of them holds VRChat's events (sync 1130
         // S); with no answer from it, this device paces alone.
-        let shared = shared_pace().locked().clone();
+        // One that goes through another computer is paced there.
+        let shared = shared_pace().locked().clone().filter(|_| !self.transport.through());
         if let (Some(shared), Some(user)) = (shared, self.user.as_ref().map(|u| u.id.clone())) {
             // Bounded: past it the call is refused as rate limited (it may be tried again), the client let go (S10).
             let started = Instant::now();
@@ -2077,7 +2156,17 @@ impl Client {
                 std::thread::sleep(step);
             }
         }
+        let _waits = (!self.yields).then(|| Waits::new(&self.limiter, family));
+        let since = Instant::now();
         loop {
+            if self.yields && self.limiter.locked().ahead(family) {
+                self.permitted()?;
+                if since.elapsed() > YIELDS_MOST {
+                    return Err(Error::RateLimited(Duration::from_secs(5)));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             let Some(wait) = self.turn(family, true)? else { return self.permitted() };
             #[cfg(test)]
             if let Some(pause) = &self.pacing_pause { if self.operation.is_none_or(|o| o.gate == self.allowed.operations.load(Ordering::Acquire)) { pause.wait(); pause.wait(); } }
@@ -2135,11 +2224,12 @@ impl Client {
         // A request of a signed-in session (not a password, not a code under way): a 401 to it is looked into once.
         let of_session = basic.is_none() && self.pending_methods.is_empty() && !self.cookies.auth.is_empty();
         let again = (method == "GET").then(|| (url.clone(), body.clone()));
-        let session_host = url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/");
+        let session_host = !self.bare && (url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/"));
         let cookie = if session_host { self.cookies.header() } else { String::new() };
         self.permitted()?;
         let unknown = ambiguous(method, family);
         let shape_url = url.clone();
+        let changes = method != "GET";
         // The groups' own policy (verify-r22 Major 2): an invite or an instance VRChat rate-limits says so, as before.
         let group_write = method != "GET" && family == groups::WRITES;
         let handoff = self.handoff.clone().filter(|_| method != "GET");
@@ -2159,7 +2249,7 @@ impl Client {
         };
         let sent = self.transport.send(request);
         drop(held);
-        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown { Error::OutcomeUnknown } else { e })?;
+        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown && !self.transport.through() { Error::OutcomeUnknown } else { e })?;
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {
@@ -2229,10 +2319,35 @@ impl Client {
                         }
                     }
                 }
+                self.keep_answer(changes, &shape_url, &response);
                 Ok(response)
             }
             status => Err(Error::Refused(status, error_message(&response.body))),
         }
+    }
+    /// Keeps a read's answer as it came for the other computers, if one asked lately; something changed lets all of them go.
+    fn keep_answer(&self, changes: bool, url: &str, response: &Response) {
+        let mut caches = self.caches.locked();
+        if changes {
+            return caches.raw.clear();
+        }
+        let now = Instant::now();
+        if caches.version != self.version || caches.raw_until.is_none_or(|until| until < now) || response.status != 200 || response.body.len() > RAW_ONE {
+            return;
+        }
+        let Some(path) = url.strip_prefix(BASE) else { return };
+        while caches.raw.len() >= RAW_MOST || caches.raw.values().map(|(_, b)| b.len()).sum::<usize>() + response.body.len() > RAW_ALL {
+            let Some(oldest) = caches.raw.iter().min_by_key(|(_, (at, _))| *at).map(|(path, _)| path.clone()) else { break };
+            caches.raw.remove(&oldest);
+        }
+        caches.raw.insert(path.into(), (now, Arc::new(response.body.clone())));
+    }
+    /// What VRChat answered to `path` at most `fresh` ago, whoever asked; from now on such answers are kept for a while.
+    fn kept_answer(&self, path: &str, fresh: Duration) -> Option<Arc<Vec<u8>>> {
+        let mut caches = self.caches.locked();
+        caches.raw_until = Some(Instant::now() + Duration::from_secs(10 * 60));
+        let version = caches.version;
+        caches.raw.get(path).filter(|(at, _)| version == self.version && at.elapsed() <= fresh).map(|(_, body)| body.clone())
     }
     fn get(&mut self, family: &'static str, path: &str) -> Result<Response> {
         self.request(family, "GET", format!("{BASE}{path}"), None, None)
@@ -2323,6 +2438,14 @@ impl Client {
     }
     pub fn current_login(&mut self) -> Result<Login> {
         let r = self.get("auth", "/auth/user")?;
+        if self.transport.through() {
+            // Who is signed in there: no sign-in of this computer's, nothing kept, and a code asked there is asked there.
+            let Login::SignedIn(user) = parse_login(&r.body)? else { return Err(Error::Unavailable) };
+            if self.user.as_ref().is_some_and(|now| now.id == user.id) {
+                self.set_user(Some(user.clone()));
+            }
+            return Ok(Login::SignedIn(user));
+        }
         self.accept_login(&r.body)
     }
     pub fn cancel_login(&mut self) -> Result<()> {
@@ -2408,7 +2531,13 @@ impl Client {
     /// sessions meanwhile: round 3 S04): false, nothing is kept.
     /// `commit`: the caller's guard around the commit (round 5): it runs the closure it is given (the cookie replaced and
     /// saved) only while the taking is still allowed, holding what every invalidation of it takes; false: nothing kept.
-    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64, commit: &dyn Fn(&mut dyn FnMut() -> bool) -> bool) -> Result<Login> {
+    /// What it sends VRChat is that one read and nothing else, whatever comes back: no second look, no sign-out, no other call
+    /// with those cookies. A session VRChat does not take HERE is still the giver's (batch 1239).
+    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64, commit: &dyn Fn(&mut dyn FnMut() -> bool) -> bool) -> std::result::Result<Login, NotTaken> {
+        let mut look = Look { at: "before", status: None, second_step: false };
+        self.adopt_looked(handed, expect, version, commit, &mut look).map_err(|error| NotTaken { error, look })
+    }
+    fn adopt_looked(&mut self, handed: Handed, expect: Option<&str>, version: u64, commit: &dyn Fn(&mut dyn FnMut() -> bool) -> bool, look: &mut Look) -> Result<Login> {
         self.permitted()?;
         // Under a known Orbiters member only, and only over the session state the question was asked from.
         let Some(owner) = self.allowed.owner() else { return Err(Error::Disabled) };
@@ -2419,7 +2548,9 @@ impl Client {
         // One look, apart from this client's own session (which stays as it is until the given one is taken).
         self.pace("auth")?;
         self.permitted()?;
+        look.at = "look";
         let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: self.operation.map(|o| o.deadline) })?;
+        look.status = Some(r.status);
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -2432,13 +2563,17 @@ impl Client {
             200..=299 if !cookies.auth.is_empty() => match parse_login(&r.body)? {
                 Login::SignedIn(user) if expect.is_none_or(|e| e == user.id) => user,
                 Login::SignedIn(_) => return Err(Error::NotYours),
-                Login::TwoFactor(_) => return Err(Error::Unauthorized),
+                Login::TwoFactor(_) => {
+                    look.second_step = true;
+                    return Err(Error::Unauthorized);
+                }
             },
             200..=299 | 401 => return Err(Error::Unauthorized),
             500..=599 => return Err(Error::Unavailable),
             status => return Err(Error::Refused(status, error_message(&r.body))),
         };
         // The replacement and its save happen inside the caller's guard, after its last check (no interval between them).
+        look.at = "keeping";
         let mut cookies = Some(cookies);
         let mut failed = None;
         let kept = commit(&mut || {
@@ -4032,13 +4167,13 @@ pub(crate) mod tests {
         let (mut other, _) = mock(vec![response(200, r#"{"id":"usr_other","displayName":"Other"}"#, &[])]);
         *other.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = other.version;
-        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::NotYours));
+        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()).map_err(|n| n.error), Err(Error::NotYours));
         assert!(other.signed_in() && other.cookies.auth == "mock-session" && !other.shared());
         // A session VRChat ended, or one asking a code: not taken.
         let (mut ended, _) = mock(vec![response(401, "", &[])]);
         *ended.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = ended.version;
-        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Unauthorized));
+        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()).map_err(|n| n.error), Err(Error::Unauthorized));
         assert_eq!(ended.cookies.auth, "mock-session");
         // Garbage, another version, a header in a value: not a session.
         assert!(Handed::from_bytes(&[]).is_none() && Handed::from_bytes(&[2, 0, 0, 1, b'a', 0, 0]).is_none());
@@ -4058,11 +4193,11 @@ pub(crate) mod tests {
         *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
         let asked_at = asker.version;
         asker.changed();
-        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()).map_err(|n| n.error), Err(Error::Disabled));
         assert!(seen.lock().unwrap().is_empty() && asker.cookies.auth == "mock-session");
         let (mut nobody, _) = mock(vec![response(200, me, &[])]);
         let v = nobody.version;
-        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()).map_err(|n| n.error), Err(Error::Disabled));
         let (mut a, _) = mock(vec![response(200, me, &[])]);
         *a.allowed.owner.lock().unwrap() = Some("member-a".into());
         a.cookies = Cookies::default();
@@ -4082,9 +4217,42 @@ pub(crate) mod tests {
         c.cookies = Cookies::default();
         c.user = None;
         let v = c.version;
-        assert_eq!(c.adopt_handed(Handed::of("given", ""), None, v, &|_: &mut dyn FnMut() -> bool| false).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(c.adopt_handed(Handed::of("given", ""), None, v, &|_: &mut dyn FnMut() -> bool| false).map(|_| ()).map_err(|n| n.error), Err(Error::Disabled));
         assert!(c.cookies.auth.is_empty() && !c.signed_in());
         assert_eq!(call_shape("GET", "https://images.example.com/api/1/users/usr_x"), "GET (external)");
+    }
+    /// Batch 1239, the worst outcome: whatever VRChat answers to the one check of a session given, nothing else is sent with it
+    /// (no sign-out, no second look, no change), the giver's own session stays as it is, and the log can say what came back.
+    #[test]
+    fn a_session_refused_here_is_never_ended_for_its_giver() {
+        let asked_code = r#"{"requiresTwoFactorAuth":["totp","otp"]}"#;
+        let gone: &[&str] = &["auth=; Max-Age=0; Path=/"];
+        for (answer, class, status, second_step) in [
+            (response(401, "", &[]), "unauthorized", 401, false),
+            (response(401, "", gone), "unauthorized", 401, false),
+            (response(200, asked_code, &[]), "unauthorized", 200, true),
+            (response(429, "", &[]), "rate_limited", 429, false),
+            (response(503, "", &[]), "unavailable", 503, false),
+            (response(403, r#"{"error":{"message":"private words"}}"#, &[]), "refused", 403, false),
+        ] {
+            let (mut giver, _) = mock(vec![]);
+            let (handed, _) = giver.hand_out(false).unwrap();
+            let before = (giver.cookies.auth.clone(), giver.version);
+            let (mut asker, seen) = mock(vec![answer]);
+            asker.cookies = Cookies::default();
+            asker.user = None;
+            *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
+            let v = asker.version;
+            let not = asker.adopt_handed(handed, Some("usr_test"), v, &|f: &mut dyn FnMut() -> bool| f()).unwrap_err();
+            assert_eq!((not.error.class(), not.look), (class, Look { at: "look", status: Some(status), second_step }));
+            // The client let go of afterwards, and signed out here: still nothing sent.
+            let _ = asker.sign_out_here();
+            drop(asker);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.iter().map(|r| (r.method, r.url.clone())).collect::<Vec<_>>(), [("GET", format!("{BASE}/auth/user"))], "one read, and nothing else");
+            assert!(seen[0].body.is_none() && seen[0].basic.is_none());
+            assert!(giver.signed_in() && (giver.cookies.auth.clone(), giver.version) == before, "the giver's stays");
+        }
     }
     /// S18: a wrong password ends no session; S19: an error's class carries none of VRChat's text; external paths say nothing.
     #[test]

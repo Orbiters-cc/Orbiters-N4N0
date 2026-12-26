@@ -18,7 +18,7 @@ mod rpc;
 mod store;
 pub mod wire;
 
-pub use background::{device_id_of, lan_key_from, new_secret_key, Background};
+pub use background::{device_id_of, lan_key_from, new_secret_key, Background, THREAD as RUNTIME_THREAD};
 pub use blobs::{BlobError, FetchReason, Size, DISK_MARGIN};
 pub use iroh::EndpointId as DeviceId;
 pub use rpc::{EventHandler, Handlers, RequestHandler};
@@ -77,7 +77,16 @@ pub trait BlobSource: Send + Sync + 'static {
     fn still(&self, _hash: &[u8; 32]) -> bool {
         true
     }
+    /// Asked before every 256 KB too, from memory: somebody plays on this computer, so what all devices fetch from it
+    /// together keeps to [`GENTLE_BYTES_PER_SEC`].
+    fn gently(&self) -> bool {
+        false
+    }
 }
+
+/// What a computer sends beside a game: a photo asked for still comes at once, a long recording leaves the game its disk
+/// and its line. The same as for a 3D view made for another computer (docs/devices-sync.md).
+pub const GENTLE_BYTES_PER_SEC: u64 = 10 << 20;
 
 /// Whether the network this device is on now is metered (the platform says so: Windows' connection cost, a phone's
 /// cellular data). Background fetches wait for an unmetered one; what the person asked for goes anyway.
@@ -325,6 +334,7 @@ pub(crate) type ConnKey = (DeviceId, &'static [u8]);
 pub(crate) struct Live {
     pub(crate) conn: Connection,
     pub(crate) alpn: &'static [u8],
+    since: Instant,
 }
 
 /// What one device is using now: its request tokens and its requests being handled.
@@ -364,6 +374,7 @@ pub(crate) struct Inner {
     pub(crate) uploads: Semaphore,
     pub(crate) downloads: Semaphore,
     pub(crate) bucket: Option<Mutex<blobs::Bucket>>,
+    pub(crate) gentle: Mutex<blobs::Bucket>,
     pub(crate) blob_dir: PathBuf,
     pub(crate) fetching: Arc<FetchLocks>,
     pub(crate) counters: Arc<Counters>,
@@ -532,6 +543,7 @@ impl Link {
             uploads: Semaphore::new(config.limits.uploads.max(1)),
             downloads: Semaphore::new(config.limits.downloads.max(1)),
             bucket: config.limits.upload_bytes_per_sec.map(|r| Mutex::new(blobs::Bucket::new(r))),
+            gentle: Mutex::new(blobs::Bucket::new(GENTLE_BYTES_PER_SEC)),
             limits: config.limits,
             fetching: fetch_locks(&config.blob_dir),
             blob_dir: config.blob_dir,
@@ -566,6 +578,23 @@ impl Link {
 
     pub fn status(&self) -> watch::Receiver<LinkStatus> {
         self.inner.status.subscribe()
+    }
+
+    /// Calls `noted` each time this computer's own addresses, as the link sees them, become others: a network joined, left or
+    /// changed. Never with what they are. It ends with the link.
+    pub fn on_addresses(&self, noted: impl Fn() + Send + 'static) {
+        let mut watcher = self.inner.endpoint.watch_addr();
+        let own = |addr: EndpointAddr| addr.ip_addrs().map(|a| a.ip()).collect::<BTreeSet<_>>();
+        let task = tokio::spawn(async move {
+            let mut before = own(watcher.get());
+            while let Ok(now) = watcher.updated().await.map(own) {
+                if now != before {
+                    before = now;
+                    noted();
+                }
+            }
+        });
+        locked(&self.inner.tasks).push(task);
     }
 
     pub fn counters(&self) -> Arc<Counters> {
@@ -942,28 +971,38 @@ impl Inner {
     ///
     /// One connection per device and protocol: when both devices dialled at once, both keep the connection dialled by
     /// the device whose id is lower (the same choice on both sides), and a device that dials again (it lost the old
-    /// one) replaces its own older connection. The other is closed at once.
+    /// one) replaces its own older connection. The other is closed at once. A device that dials when the one held here is older
+    /// than two crossing dials can be lost it without a word (its app or its link died, batch 1239): its new one is kept,
+    /// whoever dialled the old, and what else is held of that lost link (its blobs' connection) is closed with it: a fetch
+    /// would wait on it, and every new dial go to the address it had, until it is found idle.
     pub(crate) fn adopt(self: &Arc<Self>, conn: Connection, alpn: &'static [u8]) -> Option<Connection> {
         let peer = conn.remote_id();
         let me = self.endpoint.id();
         let dialer = |c: &Connection| if c.side() == iroh::endpoint::Side::Client { me } else { peer };
-        let (kept, closed) = {
+        let (kept, closed, lost) = {
+            let mut lost = Vec::new();
             let mut conns = locked(&self.conns);
             // Checked under the lock that `peers_changed` takes: a removal cannot slip between the check and the insert.
             if !self.approved(&peer) {
-                (None, Some(conn.clone()))
+                (None, Some(conn.clone()), lost)
             } else {
                 for list in conns.values_mut() {
                     list.retain(|l| l.conn.close_reason().is_none());
                 }
                 let total: usize = conns.values().map(Vec::len).sum();
                 let list = conns.entry(peer).or_default();
-                match list.iter().position(|l| l.alpn == alpn) {
+                let (kept, closed) = match list.iter().position(|l| l.alpn == alpn) {
                     Some(i) => {
                         let (d_old, d_new) = (dialer(&list[i].conn), dialer(&conn));
-                        let new_wins = d_old == d_new || d_new.as_bytes() < d_old.as_bytes();
+                        // Not at once with the old one: that device has none open any more (it would have used it), and only
+                        // this one still holds it, until it is found idle.
+                        let lost_there = d_new == peer && list[i].since.elapsed() > CROSSED;
+                        let new_wins = d_old == d_new || lost_there || d_new.as_bytes() < d_old.as_bytes();
                         if new_wins {
-                            let old = std::mem::replace(&mut list[i], Live { conn: conn.clone(), alpn });
+                            let old = std::mem::replace(&mut list[i], Live { conn: conn.clone(), alpn, since: Instant::now() });
+                            if lost_there {
+                                lost = list.extract_if(.., |l| l.since.elapsed() > CROSSED).map(|l| l.conn).collect();
+                            }
                             (Some(conn.clone()), Some(old.conn))
                         } else {
                             (Some(list[i].conn.clone()), Some(conn.clone()))
@@ -971,12 +1010,16 @@ impl Inner {
                     }
                     None if total >= self.limits.max_connections => (None, Some(conn.clone())),
                     None => {
-                        list.push(Live { conn: conn.clone(), alpn });
+                        list.push(Live { conn: conn.clone(), alpn, since: Instant::now() });
                         (Some(conn.clone()), None)
                     }
-                }
+                };
+                (kept, closed, lost)
             }
         };
+        for c in lost {
+            c.close(SUPERSEDED, b"its link is gone");
+        }
         if let Some(c) = closed {
             if kept.is_some() {
                 self.counters.connections_superseded.fetch_add(1, Ordering::Relaxed);
@@ -1108,6 +1151,8 @@ fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
     own.iter().any(|o| matches!(o, std::net::IpAddr::V6(m) if !m.is_loopback() && !m.is_unicast_link_local() && prefix(m) == prefix(&v6)))
 }
 
+/// Two devices that dial each other at once have both connections within this long; made later, they are no crossing.
+const CROSSED: Duration = Duration::from_secs(3);
 /// A device found by LAN discovery counts as on this network this long after.
 const LAN_SEEN_FOR: Duration = Duration::from_secs(15 * 60);
 
@@ -1141,7 +1186,8 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
     let peer = conn.remote_id();
     let mut paths = conn.paths_stream();
     while let Some(list) = paths.next().await {
-        let path = list.iter().find(|p| p.is_selected()).map_or(PeerPath::Offline, |p| {
+        // The endpoint selects one path for all connections to a device: one that has another path is up all the same.
+        let path = list.iter().find(|p| p.is_selected()).or_else(|| list.iter().find(|p| p.is_ip())).map_or(PeerPath::Offline, |p| {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
                 let lan = match p.remote_addr() {

@@ -1,7 +1,7 @@
 //! Settings for automatic device sync, connection status and removal.
 
 use super::{section, Cx};
-use crate::devices::{name_of, platform_name, Action, Command, Shown, State, Status};
+use crate::devices::{name_of, platform_name, Action, Command, HandOver, NotTaken, Shown, State, Status};
 use egui::Ui;
 use orbiters_i18n::{fill, mark, tr, tr_n};
 use orbiters_ui::icons;
@@ -19,6 +19,8 @@ pub struct DevicesUi {
 }
 
 pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
+pub const STOP_THROUGH: &str = mark("Stop sharing VRChat");
+pub const SHARE_AGAIN: &str = mark("Share VRChat again");
 pub const TITLE: &str = mark("My devices");
 pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
@@ -328,6 +330,18 @@ fn history_line(ctx: &egui::Context, state: orbiters_records::HistoryState) -> S
     .to_string()
 }
 
+/// A VRChat sign-in that was not taken, on either computer's row.
+fn hand_over_line(not: HandOver) -> &'static str {
+    match (not.here, not.why) {
+        (true, NotTaken::Refused) => tr("VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer."),
+        (true, NotTaken::SecondStep) => tr("VRChat asked for a code here. Sign in to VRChat on this computer."),
+        (true, NotTaken::Passing) => tr("This computer couldn’t use that VRChat sign-in yet. It will try again."),
+        (false, NotTaken::Refused) => tr("VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there."),
+        (false, NotTaken::SecondStep) => tr("VRChat asked for a code on that computer. Sign in to VRChat there."),
+        (false, NotTaken::Passing) => tr("That computer couldn’t use your VRChat sign-in yet. It will try again."),
+    }
+}
+
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.platform.is_empty() { tr("One of your devices").to_string() } else { platform_name(&device.platform) };
@@ -346,7 +360,15 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", tr("Another of your devices has a similar name: tell them apart by their codes.")) } else { desc };
     let desc = if device.vrchat_always { format!("{desc}
 {}", tr("Uses your VRChat sign-in without asking")) } else { desc };
+    let desc = if device.vrchat_through { format!("{desc}
+{}", tr("Uses VRChat through this computer")) } else { desc };
+    let desc = if device.vrchat_refused { format!("{desc}
+{}", tr("Your VRChat is not shared with it")) } else { desc };
     let mut desc = desc;
+    if let Some(not) = device.hand_over {
+        desc.push('\n');
+        desc.push_str(hand_over_line(not));
+    }
     if let Some(state) = device.history {
         desc.push('\n');
         desc.push_str(&history_line(ui.ctx(), state));
@@ -370,9 +392,22 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
             if Button::new(tr("Remove")).variant(Variant::Secondary).size(Size::Sm).id_salt(("devices-remove", &device.id)).enabled(!status.busy).confirm(ui) {
                 ui_state.confirm_remove = Some(device.id.clone());
             }
-            if device.vrchat_always {
+            if device.hand_over.is_some_and(|h| h.here) {
                 ui.add_space(8.0);
-                if Button::new(tr(STOP_SHARING)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
+                if Button::new(tr("Try again")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-again", &device.id)).enabled(!status.busy).show(ui).clicked() {
+                    send(Action::VrchatTryAgain(device.id.clone()));
+                }
+            }
+            if device.vrchat_refused {
+                ui.add_space(8.0);
+                if Button::new(tr(SHARE_AGAIN)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-allow", &device.id)).enabled(!status.busy).confirm(ui) {
+                    send(Action::VrchatAllow(device.id.clone()));
+                }
+            } else if device.vrchat_always || device.vrchat_through {
+                ui.add_space(8.0);
+                // One that only uses it through here has no sign-in to stop sharing.
+                let stop = if device.vrchat_always { STOP_SHARING } else { STOP_THROUGH };
+                if Button::new(tr(stop)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
                     send(Action::VrchatStop(device.id.clone()));
                 }
             }

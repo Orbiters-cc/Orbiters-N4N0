@@ -10,7 +10,7 @@ fn main() {
         let record = orbiters_link::wire::LinkRecord { v: 1, ..Default::default() };
         let bytes = record.to_bytes();
         let hash = blake3::hash(&bytes);
-        let daemon = args.iter().any(|a| a == "--mdns").then(|| mdns_sd::ServiceDaemon::new().ok());
+        let daemon = args.iter().any(|a| a == "--mdns").then(|| mdns_sd::ServiceDaemon::new().ok()); // network: asked for (--mdns)
         if let Some(url) = args.iter().position(|a| a == "--get").and_then(|i| args.get(i + 1)) {
             let client = reqwest::Client::builder().build().unwrap();
             let body = client.get(url).send().await.unwrap().bytes().await.unwrap();

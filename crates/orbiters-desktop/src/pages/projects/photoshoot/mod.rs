@@ -196,6 +196,8 @@ pub(super) struct PhotoshootSession {
     /// Looking whether Unity opened the project (the person asked to open it).
     editor_look: Job<bool>,
     editor_looked: Option<Instant>,
+    /// How far the avatar's build coming from VRChat is: bytes here, bytes in all (0: not known).
+    build_here: Option<(u64, u64)>,
     /// The signed-in VRChat account uploaded this avatar (its version on VRChat may be used).
     own_avatar: bool,
     /// What VRChat says of the avatar, for its card (None: not known, or never uploaded).
@@ -382,6 +384,7 @@ impl PhotoshootSession {
             build_label: None,
             editor_look: Job::default(),
             editor_looked: None,
+            build_here: None,
             own_avatar: false,
             facts: None,
             facts_job: Job::default(),
@@ -444,6 +447,7 @@ impl PhotoshootSession {
             build_label: None,
             editor_look: Job::default(),
             editor_looked: None,
+            build_here: None,
             own_avatar: false,
             facts: None,
             facts_job: Job::default(),
@@ -868,6 +872,14 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
+/// How far a download the studio waits for is; nothing while it is too short to say.
+fn arriving(ui: &mut Ui, id: Id, read: u64, total: u64, then: &str) {
+    let r = crate::transfer_view::follow(ui.ctx(), id, read, total);
+    if r.shows {
+        crate::transfer_view::strip(ui, &r, crate::transfer_view::Doing { now: tr("Downloading"), then }, false);
+    }
+}
+
 /// Moves the studio on as how it reaches the avatar is decided, installed, downloaded, or Unity opens.
 fn poll_route(ctx: &egui::Context, s: &mut PhotoshootSession) {
     match &mut s.route {
@@ -915,6 +927,7 @@ fn poll_session(
     s: &mut PhotoshootSession,
     upload_request: &mut Option<vrchat_picture::UploadSend>,
 ) {
+    s.build_here = cx.snap.avatar_build.as_ref().filter(|b| b.0 == s.avatar.id).map(|b| (b.1, b.2));
     poll_route(ctx, s);
     poll_facts(ctx, cx, s);
     drain_worker(ctx, s, upload_request);
@@ -1643,7 +1656,7 @@ enum SaveKind {
 /// the modal by the discard / save / close buttons to avoid confusion"): Save keeps the picture and closes; Discard closes without
 /// keeping it, shown only while something is not saved; Close otherwise. Returns the left edge of what it drew.
 fn header_actions(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, header: Rect, want_close: &mut bool, upload_request: &mut Option<vrchat_picture::UploadSend>) -> f32 {
-    let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
+    let signed_in = cx.snap.vrchat_login.acting_user().is_some();
     let uploading = s.active_upload(cx).is_some();
     let busy = s.capturing() || uploading || s.upload.is_some() || s.png_write.running();
     let (h, y) = (36.0, header.center().y - 18.0);
@@ -1840,7 +1853,7 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
     // A card with choices is as tall as what it said last frame (its text wraps differently in each language).
     let measured = Id::new("ps-route-card-h");
     let fits = ui.ctx().data(|d| d.get_temp::<f32>(measured)).filter(|_| no_build);
-    let card_h = if no_build { fits.unwrap_or(400.0_f32) } else { 150.0 }.min(body_r.height() - 24.0);
+    let card_h = if no_build { fits.unwrap_or(400.0_f32) } else { if matches!(s.route, Route::Installing | Route::Downloading(_)) { 190.0 } else { 150.0 } }.min(body_r.height() - 24.0);
     let card = Rect::from_center_size(body_r.center(), vec2(card_w, card_h));
     widgets::frame(ui.painter(), card, 18.0, theme::surface());
     let inner = card.shrink2(vec2(26.0, 24.0));
@@ -1851,23 +1864,22 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
         Route::Installing => {
             draw_calm_card(&mut cu, w, tr("Downloading the studio (only the first time)…"));
             cu.add_space(8.0);
-            if let crate::studio_player::Install::Downloading { read, total, started } = crate::studio_player::install_status() {
-                let fraction = if total > 0 { read as f32 / total as f32 } else { 0.0 };
-                widgets::progress(&mut cu, Id::new("ps-studio-download"), fraction, 6.0);
-                cu.add_space(8.0);
-                let rate = read as f64 / started.elapsed().as_secs_f64().max(0.5);
-                let left = if read > 0 && rate > 1.0 { ((total.saturating_sub(read)) as f64 / rate).ceil() as u64 } else { 0 };
-                let line = if left > 0 {
-                    tr!("{done} of {total} MB · about {seconds} s left", done = read / 1_000_000, total = total / 1_000_000, seconds = left)
-                } else {
-                    tr!("{done} of {total} MB", done = read / 1_000_000, total = total / 1_000_000)
-                };
-                widgets::text(cu.painter(), cu.cursor().min + vec2(0.0, 8.0), Align2::LEFT_CENTER, &Txt::new(line, 11.5).mono().color(theme::fg_4()));
+            let going = match crate::studio_player::install_status() {
+                crate::studio_player::Install::Downloading { read, total } => Some((read, total)),
+                crate::studio_player::Install::Unpacking => Some((1, 1)),
+                _ => None,
+            };
+            if let Some((read, total)) = going {
+                arriving(&mut cu, Id::unique("ps-studio-download"), read, total, tr("Unpacking…"));
             }
         }
         Route::Downloading(_) => {
             draw_calm_card(&mut cu, w, &tr!("Downloading {avatar} from VRChat…", avatar = s.avatar.name));
             cu.add_space(6.0);
+            if let Some((read, total)) = s.build_here {
+                arriving(&mut cu, Id::unique(("ps-avatar-download", &s.avatar.id)), read, total, tr("Opening…"));
+                cu.add_space(6.0);
+            }
             draw_wrapped(&mut cu, w, tr("The Windows version you uploaded, with your VRChat account. Nothing is uploaded."), theme::fg_3());
         }
         Route::WaitingForEditor => {
@@ -2012,7 +2024,7 @@ fn draw_retry_row(
 
 fn draw_footer(ui: &mut Ui, cx: &Cx, s: &mut PhotoshootSession, footer: Rect, go_sign_in: &mut bool, open_folder: &mut Option<PathBuf>) {
     let inner = footer.shrink2(vec2(18.0, 12.0));
-    let signed_in = cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some();
+    let signed_in = cx.snap.vrchat_login.acting_user().is_some();
     let active_upload = s.active_upload(cx);
     let mut right = inner.right();
 

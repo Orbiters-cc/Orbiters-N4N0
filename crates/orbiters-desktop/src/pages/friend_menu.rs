@@ -46,7 +46,9 @@ pub fn rows(snap: &crate::state::Snapshot, friend: &Friend) -> Vec<Pick> {
             out.push(Pick::Notifications);
         }
         out.push(Pick::AutoAccept);
-        out.push(Pick::Boop);
+        if !snap.launcher.elsewhere {
+            out.push(Pick::Boop);
+        }
     }
     out.extend(copy_menu::picks(&target(friend)).into_iter().map(Pick::Copy));
     out

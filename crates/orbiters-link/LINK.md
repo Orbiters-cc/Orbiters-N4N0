@@ -10,6 +10,7 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
   directly only for `StreamAffinity`, which iroh does not re-export). Pinned exactly: iroh's API moved at every minor
   release until 1.0 (discovery became `address_lookup`, `Endpoint::builder` takes a preset, `NodeId`/`NodeAddr` became
   `EndpointId`/`EndpointAddr`), and the stream-affinity API this crate relies on is new in 1.x.
+  Built from `vendor/iroh`, with one change of ours (`vendor/iroh/ORBITERS.md`): the path of a connection that closed is not kept for new dials.
 - **MSRV 1.91** (ours: 1.99). **Licence MIT OR Apache-2.0** (iroh, noq, iroh-relay, n0-*), as the rest of the
   dependencies it brings (checked by `scripts/third_party_licenses.py`).
 - Features: `default-features = false`, `tls-ring` (ring, as the rest of the workspace), and `portmapper` through our

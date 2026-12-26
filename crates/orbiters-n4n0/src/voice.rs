@@ -44,6 +44,8 @@ pub(crate) struct Bell {
     bell: Condvar,
     /// The assistant was on when they last looked: once off, they look once more, to stop.
     was_on: AtomicBool,
+    /// A flow waits for a phrase: they look at each change, assistant or not.
+    for_flows: AtomicBool,
 }
 
 impl Bell {
@@ -79,12 +81,18 @@ struct Worker {
     mic: String,
     wake_word: bool,
     wake_words: Vec<String>,
+    /// The flows' phrases it listens for.
+    phrases: Vec<String>,
     started: Instant,
 }
 
 #[derive(Default)]
 pub(crate) struct VoiceRuntime {
     handle: Option<Worker>,
+    /// The phrases the app's flows wait for now ([`N4n0::listen_for`]).
+    phrases: Vec<String>,
+    /// They wait for some again soon: the worker stays, its microphone closed.
+    resting: bool,
     /// The Ask page has the microphone (open): the wake word waits.
     ask_owned: bool,
     wake_requested: bool,
@@ -330,7 +338,7 @@ impl N4n0 {
     /// N4N0's state changed: the ears look at it, while the assistant is on.
     pub(crate) fn ears_look(&self, readiness: crate::status::VoiceReadiness) {
         let on = readiness != crate::status::VoiceReadiness::AssistantOff;
-        if self.ears.was_on.swap(on, Ordering::Relaxed) || on {
+        if self.ears.was_on.swap(on, Ordering::Relaxed) || on || self.ears.for_flows.load(Ordering::Relaxed) {
             self.ears.ring();
         }
     }
@@ -381,7 +389,7 @@ impl N4n0 {
             Box::new(move || n.on_voice_exit(serial))
         };
         let inner = self.device.ears.spawn(events, ended)?;
-        Ok(Worker { inner, serial, mic: String::new(), wake_word: false, wake_words: Vec::new(), started: Instant::now() })
+        Ok(Worker { inner, serial, mic: String::new(), wake_word: false, wake_words: Vec::new(), phrases: Vec::new(), started: Instant::now() })
     }
 
     /// Starts the voice worker when N4N0 should be able to hear (VRChat runs, or a sentence was asked for meanwhile;
@@ -407,7 +415,10 @@ impl N4n0 {
         if !ask_open && rt.wake_requested != settings.wake_word { rt.ask_owned = false; }
         rt.wake_requested = settings.wake_word;
         let leased = rt.lease_until.is_some_and(|t| Instant::now() < t);
-        let wanted = ready && settings.enabled && settings.assistant && installed && (vrchat || leased);
+        // The assistant's ears, and the flows': one worker, one microphone, one recogniser for both. A flow's need no account and no assistant.
+        let assistant = ready && settings.enabled && settings.assistant && installed && (vrchat || leased);
+        let phrases = if installed && !rt.repair { rt.phrases.clone() } else { Vec::new() };
+        let wanted = assistant || !phrases.is_empty() || (rt.resting && rt.handle.is_some());
         if !wanted {
             if let Some(handle) = rt.handle.take() {
                 drop(rt);
@@ -418,13 +429,14 @@ impl N4n0 {
                     v.recognizer_loaded = false;
                     v.mic = None;
                     v.silent = None;
+                    v.phrases = false;
                 });
             }
             return None;
         }
         // Without VRChat it stays for its lease only.
-        let lease_ends = rt.lease_until.filter(|_| !vrchat);
-        let wake_word = settings.wake_word && !rt.ask_owned;
+        let lease_ends = rt.lease_until.filter(|_| !vrchat && assistant);
+        let wake_word = assistant && settings.wake_word && !rt.ask_owned;
         let microphone = self.host.microphone(&settings.mic_device).unwrap_or_default();
         if let Some(handle) = rt.handle.as_mut() {
             if handle.mic != microphone {
@@ -439,6 +451,11 @@ impl N4n0 {
                 handle.wake_words = settings.wake_words.clone();
                 let _ = handle.inner.send(&VoiceCommand::WakeWord { on: wake_word, words: settings.wake_words.clone() });
             }
+            if handle.phrases != phrases {
+                handle.phrases = phrases.clone();
+                let _ = handle.inner.send(&VoiceCommand::Phrases { phrases: phrases.clone() });
+                self.n4n0.locked().voice.phrases = !phrases.is_empty();
+            }
             return lease_ends;
         }
         // A worker that keeps stopping on its own is started less and less often, then only for a press of Talk.
@@ -448,13 +465,13 @@ impl N4n0 {
         let again = |rt: &VoiceRuntime| rt.ended_at.map(|t| t + rt.restart_delay()).filter(|at| Instant::now() < *at);
         let mut wait = again(&rt);
         if wait.is_none() {
-            self.voice_start(&mut rt, &microphone, wake_word, &settings.wake_words);
+            self.voice_start(&mut rt, &microphone, wake_word, &settings.wake_words, phrases);
             wait = again(&rt).filter(|_| rt.handle.is_none());
         }
         [wait, lease_ends].into_iter().flatten().min()
     }
 
-    fn voice_start(self: &Shared, rt: &mut VoiceRuntime, mic: &str, wake_word: bool, wake_words: &[String]) {
+    fn voice_start(self: &Shared, rt: &mut VoiceRuntime, mic: &str, wake_word: bool, wake_words: &[String], phrases: Vec<String>) {
         match self.voice_spawn(rt) {
             Ok(mut handle) => {
                 handle.mic = mic.to_string();
@@ -466,9 +483,14 @@ impl N4n0 {
                     wake_word,
                     wake_words: wake_words.to_vec(),
                 };
-                if let Err(e) = handle.inner.send(&start) {
-                    eprintln!("voice: {e:#}");
+                let listen = (!phrases.is_empty()).then(|| VoiceCommand::Phrases { phrases: phrases.clone() });
+                for command in std::iter::once(start).chain(listen) {
+                    if let Err(e) = handle.inner.send(&command) {
+                        eprintln!("voice: {e:#}");
+                    }
                 }
+                self.n4n0.locked().voice.phrases = !phrases.is_empty();
+                handle.phrases = phrases;
                 rt.handle = Some(handle);
             }
             Err(e) => {
@@ -477,6 +499,23 @@ impl N4n0 {
                 self.voice_status(move |v| v.error = Some(message));
             }
         }
+    }
+
+    /// The phrases the app's flows wait for, as they are now; none: the ears are N4N0's alone, or closed. `resting`: none now, but some again
+    /// soon (the person is muted): the microphone closes and the worker stays, so that they are heard as soon as they speak again.
+    pub fn listen_for(&self, phrases: Vec<String>, resting: bool) {
+        let mut rt = self.voice.locked();
+        if rt.phrases != phrases || rt.resting != resting {
+            self.ears.for_flows.store(!phrases.is_empty() || resting, Ordering::Relaxed);
+            (rt.phrases, rt.resting) = (phrases, resting);
+            drop(rt);
+            self.ears.ring();
+        }
+    }
+
+    /// Whether the person is muted in VRChat, as it last said.
+    pub fn muted(&self) -> bool {
+        self.n4n0.locked().mute_self
     }
 
     /// N4N0 listens for a sentence from `source` (the worker starts if it was not running, as for the window's Talk
@@ -501,7 +540,8 @@ impl N4n0 {
         rt.lease_until = Some(Instant::now() + LISTEN_LIMIT + LISTEN_LEASE);
         if rt.handle.is_none() {
             rt.ended_at = None;
-            self.voice_start(&mut rt, &self.host.microphone(&settings.mic_device).unwrap_or_default(), settings.wake_word && !ask, &settings.wake_words);
+            let phrases = rt.phrases.clone();
+            self.voice_start(&mut rt, &self.host.microphone(&settings.mic_device).unwrap_or_default(), settings.wake_word && !ask, &settings.wake_words, phrases);
         }
         let hold = matches!(source, Source::Menu | Source::Window | Source::Overlay);
         rt.next_listen += 1;
@@ -638,6 +678,12 @@ impl N4n0 {
                     v.running = true;
                     v.error = None;
                 });
+            }
+            // Only that it was said: neither the phrase nor anything around it is logged.
+            VoiceEvent::Said { phrases, after_ms } => {
+                eprintln!("voice: a flow's phrase was heard, {after_ms} ms after it began");
+                self.voice.locked().crashes = 0;
+                self.host.phrases(phrases);
             }
             VoiceEvent::Recognizer { loaded } => self.voice_status(|v| v.recognizer_loaded = loaded),
             VoiceEvent::Mic { name } => self.voice_status(|v| {
@@ -799,6 +845,7 @@ impl N4n0 {
         self.voice_status(|v| {
             v.running = false;
             v.recognizer_loaded = false;
+            v.phrases = false;
             v.mic = None;
             v.silent = None;
             v.automatic = false;

@@ -296,7 +296,7 @@ fn address(text: &str) -> Result<Option<Ipv4Addr>, Left> {
         return Err(Left::Group);
     }
     match text {
-        "" | "0.0.0.0" => Ok(None),
+        "" | "0.0.0.0" => Ok(None), // network: not a socket (what a file says)
         "localhost" => Ok(Some(Ipv4Addr::LOCALHOST)),
         ip => match ip.parse::<Ipv4Addr>() {
             Ok(ip) if ip.is_multicast() || ip.is_broadcast() => Err(Left::Group),

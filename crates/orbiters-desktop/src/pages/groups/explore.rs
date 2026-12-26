@@ -751,9 +751,9 @@ fn zoom_row(ui: &mut Ui, stage: Rect) -> (Option<f32>, bool) {
     (zoom_by, fit)
 }
 
-/// The account's own folder here, when it has one.
+/// The account's own folder here, when it has one and what is read may be kept in it.
 fn folder(scope: &crate::controller::vrchat_data::Scope) -> Option<std::path::PathBuf> {
-    let (root, account) = (super::kept_root(), scope.account()?);
+    let (root, account) = (super::kept_root(), scope.account().filter(|_| scope.keeps())?);
     orbiters_core::vrchat_store::there(&root, &account).then(|| account.dir(&root))
 }
 

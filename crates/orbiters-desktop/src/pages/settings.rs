@@ -259,6 +259,8 @@ struct Asked {
     free_space: bool,
     want_log: bool,
     quit: bool,
+    /// The page that tells the Orbiters team, on this kind.
+    feedback: Option<orbiters_core::feedback::Kind>,
 }
 
 /// The sub-tabs are a side list while the cards keep this much beside it: below, a row of tabs over the content.
@@ -500,6 +502,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
     if asked.free_space {
         cx.go = Some(super::Go::FreeSpace);
+    }
+    if let Some(kind) = asked.feedback {
+        cx.go = Some(super::Go::Feedback(kind));
     }
     if asked.want_log {
         state.log_open = !state.log_open;
@@ -1102,6 +1107,10 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if here.mismatch_buttons {
                 apply |= place(&mut m, c, 2, mark("Beta feedback"), |ui| super::beta_feedback::card(ui, cx, 2, &mut state.beta, draft));
             }
+            place(&mut m, c, 3, registry::CARD_FEEDBACK, |ui| {
+                asked.feedback = asked.feedback.or(feedback_card(ui, cx, 3));
+                false
+            });
         }
         Group::App => {
             apply |= place(&mut m, c, 1, mark("Interface"), |ui| interface_card(ui, cx, 1, draft));
@@ -1633,6 +1642,34 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
         });
     });
     apply
+}
+
+/// The door to Home's page that tells the Orbiters team; the kind pressed.
+fn feedback_card(ui: &mut Ui, cx: &Cx, index: usize) -> Option<orbiters_core::feedback::Kind> {
+    use orbiters_core::feedback::Kind;
+    let mut pressed = None;
+    section(ui, cx, index, icons::CHAT_TEARDROP_TEXT, tr(registry::CARD_FEEDBACK), None, |ui| {
+        let problem = Button::new(tr("Report a problem")).icon(icons::BUG).size(Size::Sm);
+        let idea = Button::new(tr("Send an idea")).icon(icons::LIGHTBULB).size(Size::Sm);
+        // Beside the words where there is room for both, else under each other.
+        let (a, b) = (problem.desired_width(ui), idea.desired_width(ui));
+        let beside = ui.available_width() >= a + b + 8.0 + 24.0 + 200.0;
+        widgets::field(ui, tr("Tell the Orbiters team"), Some(tr("An idea, a problem with the app, or anything else you want to say")), if beside { a + b + 8.0 } else { a.max(b) }, |ui| {
+            let rect = ui.max_rect();
+            let (at_a, at_b) = if beside {
+                (pos2(rect.left(), rect.center().y - 16.0), pos2(rect.left() + a + 8.0, rect.center().y - 16.0))
+            } else {
+                (pos2(rect.right() - a, rect.center().y - 34.0), pos2(rect.right() - b, rect.center().y + 2.0))
+            };
+            if problem.show_at(ui, Rect::from_min_size(at_a, vec2(a, 32.0))).clicked() {
+                pressed = Some(Kind::Problem);
+            }
+            if idea.show_at(ui, Rect::from_min_size(at_b, vec2(b, 32.0))).clicked() {
+                pressed = Some(Kind::Idea);
+            }
+        });
+    });
+    pressed
 }
 
 /// What N4N0 shares of how VRChat runs, and of how the app is used.
@@ -2385,7 +2422,9 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.saw_busy = false;
     }
     let busy = status.busy || state.pending;
-    let subtitle = if let Some(user) = &status.user {
+    let subtitle = if let (Some(user), Some(through)) = (&status.user, &status.through) {
+        tr!("{username}, through {device}", username = user.display_name, device = through.name)
+    } else if let Some(user) = &status.user {
         tr!("Signed in as {username}", username = user.display_name)
     } else if let (true, Some(user)) = (status.waiting, &status.known) {
         tr!("{username}, waiting for Orbiters", username = user.display_name)
@@ -2410,7 +2449,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             ui.add_space(6.0);
             // Sync 1130 S: "Getting your sign-in from <device>…" while another device gives its session.
             super::sharing::working(ui, &status.connecting_from().unwrap_or_else(|| cx.snap.account.connecting().to_string()));
-        } else if let Some(user) = &status.user {
+        } else if let Some(user) = status.own_user() {
             if let Some(picture) = &status.picture {
                 if state.picture.as_ref().is_none_or(|(id, revision, _)| id != &user.id || *revision != status.revision) {
                     let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
@@ -2444,6 +2483,8 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             }
         } else {
             state.picture = None;
+            // Batch 1239: VRChat through another of the member's computers, or how it could be; signing in here stays below.
+            vrchat_through(ui, status, busy, &mut command);
             ui.add_enabled_ui(!busy, |ui| {
                 if status.methods.is_empty() {
                     if let Some(qr) = &status.qr {
@@ -2595,6 +2636,36 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.code.clear();
         cx.ctl.vrchat_login(command);
         orbiters_ui::anim::wake(ui.ctx());
+    }
+}
+
+/// The computer VRChat is used through while nobody is signed in here, or could be.
+fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status, busy: bool, command: &mut Option<crate::controller::vrchat_login::Command>) {
+    use crate::controller::vrchat_login::{Command, ThroughOffer};
+    if let Some(through) = &status.through {
+        let hint = if through.live {
+            tr("This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.").to_string()
+        } else {
+            tr!("{device} can't be reached right now.", device = through.name)
+        };
+        widgets::field(ui, &tr!("Through {device}", device = through.name), Some(&hint), 0.0, |_| {});
+        widgets::separator(ui);
+        return;
+    }
+    match &status.through_offer {
+        Some(ThroughOffer::Use(device)) => {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(tr("This computer can show your VRChat through that one. To send or change something, you use that one.")), 300.0, |ui| {
+                if vrchat_pressed(Button::new(&tr!("Use VRChat through {device}", device = device)).icon(icons::DESKTOP).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).show(ui)) {
+                    *command = Some(Command::UseThrough);
+                }
+            });
+            widgets::separator(ui);
+        }
+        Some(ThroughOffer::Update(device)) => {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(&tr!("Update N4N0 on {device} to use VRChat through it.", device = device)), 0.0, |_| {});
+            widgets::separator(ui);
+        }
+        None => {}
     }
 }
 

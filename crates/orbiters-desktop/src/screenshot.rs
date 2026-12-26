@@ -102,6 +102,8 @@ mod b1235_tools;
 mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
+mod b1239_play;
+mod b1239_download;
 mod b1237_calls;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -1356,6 +1358,149 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             toasts: vec![],
             pointer: None,
             scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-idea",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-private",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-problem",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-lines",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-signed-out",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-unreached",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-sent",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-answered",
+            page: Page::Home,
+            snapshot: Snapshot { feedback: orbiters_core::feedback::mine::Waiting { unread: 1, latest: 914 }, ..home.clone() },
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Home, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-mine",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-talk",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-talk-end",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
             world: None,
             home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
             library: None,
@@ -3112,6 +3257,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
+    // Batch 1239: nobody signed in here, VRChat used through another of the member's computers, that one out of reach, offered
+    // after a sign-out here, and that one's N4N0 too old for it.
+    for name in ["settings-vrchat-through", "settings-vrchat-through-away", "settings-vrchat-through-offer", "settings-vrchat-through-older"] {
+        use crate::controller::vrchat_login::{Through, ThroughOffer};
+        let mut snapshot = signed_in.clone();
+        let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
+        let login = &mut snapshot.vrchat_login;
+        (login.allowed, login.refused, login.user, login.known) = (true, false, None, None);
+        // For the made-up member the scene's service stands in as (`vrchat_kept::member`).
+        login.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: None });
+        match name {
+            "settings-vrchat-through-offer" => login.through_offer = Some(ThroughOffer::Use("Studio PC".into())),
+            "settings-vrchat-through-older" => login.through_offer = Some(ThroughOffer::Update("Studio PC".into())),
+            _ => {
+                login.verified_for.as_mut().unwrap().user = Some(me.id.clone());
+                login.user = Some(me);
+                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through" });
+            }
+        }
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     for (name, unavailable) in [("settings-frame", Some(false)), ("settings-input-retry", Some(true)), ("settings-walk-safety", None)] {
         let mut snapshot = signed_in.clone();
         snapshot.steamvr.running = true;
@@ -3572,6 +3738,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1236_other_tools::append(&mut scenarios);
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
+    b1239_play::append(&mut scenarios);
+    b1239_download::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3596,6 +3764,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
         return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
+    }
+    if let (Some("b1239-live"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::live(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
+    }
+    if let (Some("b1239-pads"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::pads(gpu, &out, &settings, scale, vec2(width, height), &scenarios);
+    }
+    if let (Some(only @ ("b1239-film" | "b1239-pace")), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return b1239_play::film(gpu, &out, &settings, scale, vec2(width, height), &scenarios, only == "b1239-pace");
     }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
@@ -3753,6 +3930,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     b1216_shell::before(&ctl, sc);
     b1236_other_tools::before(sc.name);
     b1237_automation::before(&ctl, sc);
+    b1239_play::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3921,6 +4099,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
+        b1239_play::stage(&ctx, &mut app, sc, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
@@ -4064,6 +4243,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);
+            b1239_download::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.
             photos_capture::stage(&ctx, &mut app, sc.name, f, t);
             let gallery = app.sessions_mut().gallery_mut();
@@ -4117,6 +4297,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         // Home made its menu on the first frame.
         if let (Some(shot), 2) = (sc.home, f) {
+            if sc.name == "home-suggest" || sc.name.starts_with("home-feedback") {
+                stage_feedback(&ctx, app.home_mut().feedback_mut(), sc.name);
+            }
             if let Some(host) = app.home_mut().menu_host() {
                 stage_home(host, shot);
                 // Batch 1129 D: the avatar known without N4N0, the second result's link copied: its Drop greyed.
@@ -4438,6 +4621,69 @@ fn invite_answer(name: &str) -> Option<orbiters_n4n0_core::menu::InviteAnswer> {
         },
         _ => return None,
     })
+}
+
+/// What a made-up member sent the Orbiters team, and the conversation about the first.
+pub(crate) fn sample_feedback() -> (orbiters_core::feedback::mine::Page, orbiters_core::feedback::mine::Talk) {
+    use orbiters_core::feedback::{mine::*, Kind};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let ago = |hours: u64| now - hours * 3600 - 60;
+    let item = |id: u64, kind: Kind, text: &str, hours: u64| Item {
+        id, kind, choice: None, text: text.into(), status: Status::New, done_version: None, public: kind == Kind::Idea,
+        public_url: (kind == Kind::Idea).then(|| "https://orbiters.cc/proposals/1".into()), withdrawn: false, has_picture: false, has_report: false,
+        created_at: ago(hours), changed_at: ago(hours), answered: false, unread: false,
+    };
+    // i18n: not shown (what a person wrote, in the pictures)
+    let idea = Item { status: Status::Planned, has_picture: true, answered: true, unread: true, changed_at: ago(2), ..item(41, Kind::Idea, "A bigger clock on the watch: I can't read it when my arm is down.", 50) };
+    let problem = Item { choice: Some("menu_wrong".into()), status: Status::Done, done_version: Some("0.3.18".into()), has_report: true, answered: true, ..item(38, Kind::Problem, "", 200) };
+    let items = vec![idea.clone(), problem, item(35, Kind::Feedback, "The wheel feels right now. Thank you!", 400)];
+    let message = |id: u64, from: From, text: &str, hours: u64| Message { id, from, text: text.into(), status: Status::New, done_version: None, created_at: ago(hours) };
+    let messages = vec![
+        message(901, From::Team, "Would twice the size be enough, or do you need it on the other arm too?", 26),
+        message(902, From::You, "Twice the size is enough.", 25),
+        Message { status: Status::Planned, ..message(913, From::Status, "", 3) },
+        message(914, From::Team, "It's on our list: the watch gets a size of its own in Settings.", 2),
+    ];
+    (Page { items, more: true }, Talk { item: idea, messages })
+}
+
+/// Tell the Orbiters team as `name` shows it: on today's Orbiters (`home-suggest`), and where its own place is open.
+fn stage_feedback(ctx: &egui::Context, page: &mut crate::pages::home::feedback::State, name: &str) {
+    use crate::problem_report::What;
+    use orbiters_core::feedback::{Kind, Went};
+    let lines = [
+        ("2026-12-24T14:28:12Z", "window: the page Home opened"),
+        ("2026-12-24T14:28:40Z", "overlay: the menus around VRChat started on the desktop"),
+        ("2026-12-24T14:29:03Z", "capture: VRChat's stream camera, 1920x1080"),
+        ("2026-12-24T14:29:31Z", "overlay: the wheel opened"),
+        ("2026-12-24T14:29:33Z", "window: the page Settings opened"),
+    ];
+    let signed_out = name == "home-feedback-signed-out";
+    page.stage((!signed_out).then_some("production/1"), name != "home-suggest" && !signed_out, &lines);
+    let idea = "A bigger clock on the watch: I can't read it when my arm is down."; // i18n: not shown (what a person wrote, in the pictures)
+    match name {
+        "home-feedback-idea" => page.stage_words(Kind::Idea, None, idea, false),
+        "home-feedback-private" => page.stage_words(Kind::Idea, None, idea, true),
+        "home-feedback-signed-out" => page.stage_words(Kind::Idea, None, idea, false),
+        "home-feedback-problem" | "home-feedback-lines" => {
+            page.stage_words(Kind::Problem, Some(What::Menu), "", false);
+            page.stage_picture(ctx, image::RgbaImage::from_fn(1280, 720, |x, y| {
+                let near = (x as f32 - 860.0).hypot(y as f32 - 300.0) < 130.0;
+                if near { image::Rgba([250, 204, 120, 255]) } else { image::Rgba([(40 + y / 8) as u8, (60 + x / 16) as u8, 130, 255]) }
+            }));
+            page.stage_reading();
+        }
+        "home-feedback-unreached" => {
+            page.stage_words(Kind::Feedback, None, idea, false);
+            page.stage_went(Went::Unreached);
+        }
+        "home-feedback-mine" | "home-feedback-talk" | "home-feedback-talk-end" => {
+            let (list, talk) = sample_feedback();
+            page.stage_mine(list, (name != "home-feedback-mine").then_some(talk));
+        }
+        "home-feedback-sent" => page.stage_went(Went::Sent { picture: None, url: Some("https://orbiters.cc/proposals/1".into()) }),
+        _ => {}
+    }
 }
 
 fn stage_home(host: &mut crate::menu_host::MenuHost, HomeShot { page, samples }: HomeShot) {

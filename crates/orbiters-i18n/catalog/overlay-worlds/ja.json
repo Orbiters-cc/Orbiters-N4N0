@@ -24,7 +24,6 @@
   "Done": "完了",
   "Downloading": "ダウンロード中",
   "Downloading {percent}%": "ダウンロード中 {percent}%",
-  "Downloading {read} of {total} MB": "ダウンロード中 {read} / {total} MB",
   "Drag the picture to look around": "画像をドラッグして見回す",
   "Every VRChat world": "すべてのVRChatワールド",
   "Every VRChat world whose name matches": "名前が一致するすべてのVRChatワールド",

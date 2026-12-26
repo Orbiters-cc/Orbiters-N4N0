@@ -1,0 +1,13 @@
+{
+  "less than 5 s left": "less than 5 s to go",
+  "about {seconds} s left": "roughly {seconds} s to go",
+  "about {hours} h left": "roughly {hours} h to go",
+  "Waiting for the network…": "Ears up, waiting for the network…",
+  "{size} so far": "{size} fetched so far",
+  "Opening…": "Pawing it open…",
+  "The connection was lost. What already came is kept: Try again goes on from there.": "The connection ran off. What was already fetched is kept: Try again picks up the trail from there.",
+  "The connection was lost. Check your network, then try again.": "The connection ran off. Sniff your network, then try again.",
+  "Not enough space on this computer. Make some room, then try again.": "Not enough room in this den. Clear a little space, then try again.",
+  "The file could not be written: {e}": "The file would not take paw prints: {e}",
+  "The picture is too large": "The picture is too big a stick to carry"
+}

@@ -384,6 +384,8 @@ pub const CARD_CALIBRATION: &str = mark("Advanced calibration");
 pub const CARD_CALIBRATION_ABOUT: &str = mark("Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.");
 pub const CAMERA_LINE_UP: &str = mark("Line up the camera tools");
 pub const CARD_PRIVACY: &str = mark("Privacy");
+/// The door to Home's page that tells the Orbiters team.
+pub const CARD_FEEDBACK: &str = mark("Feedback");
 /// (With no headset here, a Mac's: VRChat's window is what is read.)
 pub const CARD_TRANSLATION: &str = if HERE.eye_picture { mark("Translation in VR") } else { mark("Translation") };
 pub const TRANSLATION_READS: &str = if HERE.eye_picture {
@@ -715,6 +717,7 @@ pub static ENTRIES: &[Entry] = &[
     e("privacy.diagnostics", Privacy, CARD_PRIVACY, crate::pages::diagnostics_notice::SETTING, crate::pages::diagnostics_notice::DETAIL, mark("diagnostics errors crash bug report logs")).controls(&["diagnostics-reports"]),
     e("privacy.mismatch", Privacy, mark("Beta feedback"), mark("Menu mismatch buttons"), mark("Shows four buttons, always in view: \"Menu should be off\", \"Wheel should be on\", \"Quick menu should be on\" and \"Wrong menu showing\", in VR on your watch's wrist, on the desktop in the bottom left corner of VRChat's window. Press one when N4N0's menus do not match VRChat's: \"Menu should be off\" also puts N4N0's away at once, and \"Wrong menu showing\" shows the other menu's. Each press keeps a report on this computer: the controller buttons and keys used for the menus and what N4N0 decided in the 30 seconds before, and VRChat's log lines about menus and worlds. Never what you type or say, nor anyone's name. Turned off, nothing is recorded."), mark("bug report feedback beta")).gate(Gate::Mismatch).controls(&["mismatch-buttons"]),
     e("privacy.mismatch-picture", Privacy, mark("Beta feedback"), mark("Add a picture of the game"), mark("A small, blurred picture of what VRChat showed at the press goes with the report: the best clue of what its menus did, but it is a picture of your game, and can show the world and the people in it."), mark("screenshot picture report")).gate(Gate::Mismatch).controls(&["mismatch-picture"]),
+    e("privacy.feedback", Privacy, CARD_FEEDBACK, mark("Tell the Orbiters team"), mark("An idea, a problem with the app, or anything else you want to say"), mark("feedback bug report idea suggestion contact support")),
     // App & updates.
     e("app.reduce-motion", App, mark("Interface"), mark("Reduce motion"), mark("Calmer transitions and a still background."), mark("animations accessibility calm")).controls(&["reduce-motion"]),
     e("app.close-minimized", App, mark("Interface"), crate::window_rest::SETTING, crate::window_rest::SETTING_HINT, mark("tray memory minimized close")).gate(Gate::Tray).controls(&["close-minimized-window"]),
@@ -798,6 +801,8 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
     (mark("My devices"), super::settings_devices::STOP_SHARING),
+    (mark("My devices"), super::settings_devices::STOP_THROUGH),
+    (mark("My devices"), super::settings_devices::SHARE_AGAIN),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),
     (mark("My devices"), mark("Leave")),
@@ -844,6 +849,9 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("Beta feedback"), mark("Sending…")),
     (mark("Beta feedback"), mark("Open folder")),
     (mark("Beta feedback"), mark("Delete all")),
+    // The page that tells the Orbiters team, on a kind.
+    (CARD_FEEDBACK, mark("Report a problem")),
+    (CARD_FEEDBACK, mark("Send an idea")),
     // A held parameter let go (its row is named by the parameter).
     ("N4N0", mark("Let go")),
     // N4N0's menu asked to find VRChat's OSC again.

@@ -81,6 +81,9 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
   another's. Never `git add -u/-A` or `commit -a`; add files by name. A stale `contracts` checkout in a worktree commits
   main's pointer back: check `git status` for it before committing.
 - **Scratch files**: your own scratchpad, never `%TEMP%` plain names other sessions overwrite.
+- **Nothing of a test on the network**: a test never announces, browses or listens beyond loopback (a stand-in VRChat of ours
+  once showed up in Enzo's own N4N0). `no_network_listening()` holds in every test by itself; only `ORBITERS_TEST_ON_NETWORK=1`
+  lifts it, for somebody at the computer. `cargo test -p orbiters-core --test listening` refuses a test that goes around it.
 - **Stop** means stop: `stop-all.sh` and the STOP flag. Long foreground waits hide steering messages, so wait in short
   turns.
 - **Model routing**: use the table in `docs/agent-routing.md`; fall back along its chain without asking him. Do not change it

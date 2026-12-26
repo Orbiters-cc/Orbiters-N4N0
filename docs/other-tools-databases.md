@@ -223,7 +223,7 @@ Known, and left:
 - Without device sync the journal keeps a month. Device sync turned on later brings older rows again; those not in the tool then are written.
 - A visit left to the tool's own reading of the log waits until the tool has a newer line, if the tool has read past it without writing it.
 
-Times on an M-series Mac with a fast disk, release build, a million rows of friends' places (90 to 240 MB; `a_million_rows`):
+Times on an M-series Mac with a fast disk, release build, a million rows of friends' places (90 to 240 MB):
 
 | | VRCX | VRCX-0 | VRCNext |
 | --- | --- | --- | --- |

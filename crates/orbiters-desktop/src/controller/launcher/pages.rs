@@ -28,6 +28,8 @@ pub(super) struct Paged {
     /// When the friends in so far were last put on show, and why the next page did not come.
     shown_at: Option<Instant>,
     failed: Option<String>,
+    /// When it began (for the log).
+    begun: Instant,
     /// When the first online page was asked for, and when the last answer of any came.
     online_at: Option<Instant>,
     pub(super) last: Instant,
@@ -114,7 +116,7 @@ impl Controller {
                     (r.failed, r.closing) = (None, false);
                     log_info!("friends list: going on from {count} friends already in", count = r.reading.friends_in()); // i18n: not shown (a log line)
                 }
-                None => rt.reading = Some(Paged { by: by.clone(), reading: Reading::new(at), heard: 0, closing: false, shown_at: None, failed: None, online_at: None, last: at }),
+                None => rt.reading = Some(Paged { by: by.clone(), reading: Reading::new(at), heard: 0, closing: false, shown_at: None, failed: None, begun: at, online_at: None, last: at }),
             }
             rt.pipeline.is_none()
         };
@@ -175,7 +177,9 @@ impl Controller {
             self.launcher_apply_to_list(&mut rt, by, message);
         }
         drop(rt);
-        if !written {
+        if written {
+            log_info!("friends list: whole, {count} friends, {ms} ms after the first were asked for", count = self.view().launcher.friends.len(), ms = r.begun.elapsed().as_millis()); // i18n: not shown (a log line)
+        } else {
             self.forget_coming();
         }
     }
@@ -192,7 +196,7 @@ impl Controller {
             return;
         }
         if r.shown_at.replace(Instant::now()).is_none() {
-            log_info!("friends list: the first {count} friends on show", count = r.reading.friends_in()); // i18n: not shown (a log line)
+            log_info!("friends list: the first {count} friends on show {ms} ms after they were asked for", count = r.reading.friends_in(), ms = r.begun.elapsed().as_millis()); // i18n: not shown (a log line)
         }
         let theirs = matches!(&view.launcher.source, Source::SignedIn { user_id, .. } if *user_id == by.user);
         let (friends, worn, gone, favourites) = r.reading.coming(&|id| view.launcher.friend(id).filter(|_| theirs).cloned());

@@ -744,9 +744,6 @@ impl Controller {
                 };
                 let written = self.launcher_commit_read_of(by, Some((client, through)), state);
                 self.launcher_read_ends(by, written);
-                if written && !through {
-                    log_info!("friends list: whole, {count} friends", count = self.view().launcher.friends.len()); // i18n: not shown (a log line)
-                }
                 // It said so, or could not be reached any more, while this was read; or VRChat is used another way since.
                 if !written || (through && says() != acts) {
                     self.launcher_reads_again();

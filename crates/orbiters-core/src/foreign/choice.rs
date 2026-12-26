@@ -152,7 +152,7 @@ impl Choice {
 
     /// Whether what happened then lies in a visit that counts, or in none at all.
     fn at(&self, src: i64, at: i64) -> bool {
-        self.tools.get(&src).is_none_or(|t| t.count.holds(at) || !t.gone.holds(at))
+        self.tools.get(&src).is_none_or(|t| t.count.holds(at) || t.gone.end(at).is_none())
     }
 
     /// Whether a video counts. One with the name of a world came in with a visit.

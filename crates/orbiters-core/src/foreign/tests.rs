@@ -1285,12 +1285,14 @@ fn of_two_copies_the_shorter_known_one_counts() {
         "INSERT INTO stays VALUES ({T}, '{W}', 8, 7200, 'Bar', '{place}'), ({T} + 600, '{W}', 8, 1200, 'Bar', '{place}'), ({T} + 700, '{W}', 8, -1, 'Bar', '{place}'), ({T} + 9000, '{W}', 8, 600, 'Bar', '{place}');
         INSERT INTO met VALUES ({ann}, {T} + 60, 8, 7000, 'Ann'), ({ann}, {T} + 650, 8, 1100, 'Ann'), ({ann}, {T} + 5000, 8, 100, 'Ann'), ({ann}, {T} + 9000, 8, 60, 'Ann');
         INSERT INTO places VALUES ({ann}, {T} + 60, 1, '{W}:{place}', 8, 'Bar'), ({ann}, {T} + 650, 1, '{W}:{place}', 8, 'Bar'), ({ann}, {T} + 9000, 1, '{W}:{place}', 8, 'Bar');
-        INSERT INTO watched VALUES ({T} + 700, 'https://example.com/both', 8, '', 'Bar'), ({T} + 5000, 'https://example.com/long', 8, '', 'Bar');
+        INSERT INTO watched VALUES ({T} + 700, 'https://example.com/both', 8, '', 'Bar'), ({T} + 5000, 'https://example.com/long', 8, '', 'Bar'), ({T} + 8000, 'https://example.com/loose', 8, '', '');
         INSERT INTO sessions VALUES ({me}, 8, {T}, {T} + 7200), ({me}, 8, {T} + 600, {T} + 1800), ({ann}, 8, {T} + 60, {T} + 7060), ({ann}, 8, {T} + 650, {T} + 1750);"
     )).unwrap();
     let shown = hi::timeline(&b.store);
     assert_eq!(shown.stays.iter().map(|s| (s.start - T, s.seconds)).collect::<Vec<_>>(), [(600, Some(1200)), (9000, Some(600))]);
-    assert_eq!(shown.videos.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://example.com/both"]);
+    let mut videos: Vec<&str> = shown.videos.iter().map(|v| v.url.as_str()).collect();
+    videos.sort_unstable();
+    assert_eq!(videos, ["https://example.com/both", "https://example.com/loose"], "one of no visit counts, whatever visit is left out before it");
     let history = mh::merge(vec![(hi::mh_source(Source::Timeline), hi::part(&b.store, Source::Timeline, 0))]);
     assert_eq!(mh::top_worlds(&history, 0, 9).iter().map(|w| (w.seconds, w.visits)).collect::<Vec<_>>(), [(1800, 2)]);
     assert_eq!(mh::top_people(&history, 0, 9).iter().map(|p| p.seconds).collect::<Vec<_>>(), [1160]);

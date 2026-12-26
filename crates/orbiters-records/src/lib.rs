@@ -190,7 +190,8 @@ impl Exchange {
                 async move {
                     let work = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
                         let q: store::Ask = serde_json::from_slice(&body)?;
-                        let scope = service.active().ok_or(Problem(HistoryState::Link, "history not shared now"))?;
+                        // No VRChat account here (or another one): said to the asker, and no fault to note at each of its requests.
+                        let scope = service.active().ok_or(Problem(HistoryState::Account, "no history account here"))?; // i18n: not shown (diagnostic)
                         ensure!(scope.account == q.account, Problem(HistoryState::Account, "history account unavailable")); // i18n: not shown (diagnostic)
                         let mut db = history_store::open(&scope.path)?;
                         store::setup(&mut db)?;
@@ -201,14 +202,17 @@ impl Exchange {
                     .await;
                     match work {
                         Ok(Ok(data)) => Ok(data.into()),
+                        Ok(Err(e)) if failure(&e) == HistoryState::Account => Err("account".into()),
                         Ok(Err(e)) => {
                             // Sharing at rest between two turns, or ended meanwhile: the other computer asks again (59197, 59207).
                             if failure(&e) == HistoryState::Link {
                                 orbiters_core::log_info!("devices: history not served ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
                             } else {
+                                #[cfg(test)]
+                                tests::SERVE_FAULTS.fetch_add(1, Ordering::SeqCst);
                                 orbiters_core::log_warn!("devices: could not serve history ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
                             }
-                            Err(if failure(&e) == HistoryState::Account { "account" } else { "unavailable" }.into())
+                            Err("unavailable".into())
                         }
                         Err(_) => {
                             orbiters_core::log_warn!("devices: history reader stopped"); // i18n: not shown (diagnostic)
@@ -272,7 +276,7 @@ impl Exchange {
                         let q = store::cursor(&db, &peer, &scope.account)?;
                         let bytes = serde_json::to_vec(&q)?;
                         let bg = weak.upgrade().ok_or(orbiters_link::LinkError::Stopped)?;
-                        let reply = bg.block_on(|link| async { tokio::time::timeout(Duration::from_secs(8), link.call(id, HISTORY, &bytes)).await })??;
+                        let reply = bg.try_block_on(|link| async { tokio::time::timeout(Duration::from_secs(8), link.call(id, HISTORY, &bytes)).await })???;
                         let data = reply_data(reply)?;
                         ensure!(scope.valid() && service.active().is_some_and(|s| s.account == scope.account));
                         ensure!(
@@ -291,7 +295,10 @@ impl Exchange {
                 let state = match sync() {
                     Ok(state) => state,
                     Err(e) => {
-                        if went_away(&e) || !scope.valid() {
+                        let state = failure(&e);
+                        if state == HistoryState::Account && service.state(&peer) == state {
+                            // Still signed in to another account there, or to none: said once, shown on its row.
+                        } else if went_away(&e) || !scope.valid() || state == HistoryState::Account {
                             orbiters_core::log_info!("devices: history pull paused ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
                         } else {
                             orbiters_core::log_warn!("devices: history pull interrupted ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)

@@ -14,3 +14,6 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 rosc = { workspace = true }
 time = { workspace = true }
+
+[dev-dependencies]
+orbiters-core = { workspace = true, features = ["test-support"] }

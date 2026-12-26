@@ -800,8 +800,11 @@ impl Service {
             ToService::ReconstructOn { dir, device } => report(ctl.reconstruct_on(dir, device)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
-                if let Some(hold) = *tests::FILE_WORK_TAKES.lock().unwrap() {
-                    std::thread::sleep(hold);
+                {
+                    let began = Instant::now();
+                    while tests::FILE_WORK_TAKES.lock().unwrap().is_some_and(|hold| began.elapsed() < hold) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 }
                 report(ctl.send_to_mixer(dir, title))
             }
@@ -2556,7 +2559,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// How long a Send to Mixer takes in a test ([`Service::handle`]).
+    /// How long a Send to Mixer takes in a test ([`Service::handle`]), unless it is taken back meanwhile.
     pub(crate) static FILE_WORK_TAKES: Mutex<Option<Duration>> = Mutex::new(None);
 
     /// DCT-24: file work whose thread could not start, or ended, is refused at once, as a full line's is.
@@ -2576,7 +2579,7 @@ pub(crate) mod tests {
     fn a_full_file_line_never_holds_a_stop() {
         let service = service();
         let window = linked(&service, Role::Window);
-        *FILE_WORK_TAKES.lock().unwrap() = Some(Duration::from_secs(2));
+        *FILE_WORK_TAKES.lock().unwrap() = Some(Duration::from_secs(60));
         let before = service.ctl.stop_generation();
         for _ in 0..LINK_WORK + 4 {
             window.send(&ToService::SendToMixer { dir: PathBuf::from("no such session"), title: "t".into() });
@@ -2587,7 +2590,7 @@ pub(crate) mod tests {
         let took = sent.elapsed();
         *FILE_WORK_TAKES.lock().unwrap() = None;
         assert!(stopped, "the stop arrived");
-        assert!(took < Duration::from_millis(1500), "the stop waited {took:?} for room in the file line");
+        assert!(took < Duration::from_secs(10), "the stop waited {took:?} for room in the file line");
     }
 
     use crate::link_between::{Between, Line};

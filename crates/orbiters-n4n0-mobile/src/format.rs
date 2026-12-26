@@ -26,7 +26,7 @@ pub fn link_title(link: &Link) -> String {
         Phase::Found => "VRChat found".into(),
         Phase::Searching => "Looking for VRChat".into(),
         Phase::Starting => "Starting".into(),
-        Phase::NoWifi => "No Wi-Fi".into(),
+        Phase::NoWifi => "Not on a local network".into(),
         Phase::Failed => "OSC could not start".into(),
     }
 }

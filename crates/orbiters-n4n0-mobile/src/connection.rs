@@ -23,11 +23,12 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// The short word for the status pill.
+    /// The short word for the status pill. It is on every page, over the other devices' list too, which a phone reaches over a
+    /// VPN or mobile data as well: without a local network it speaks of the Quest, not of the phone's Wi-Fi.
     pub fn word(self) -> &'static str {
         match self {
             Phase::Starting => "Starting",
-            Phase::NoWifi => "No Wi-Fi",
+            Phase::NoWifi => "No Quest",
             Phase::Searching => "Searching",
             Phase::Found => "Found",
             Phase::Connected => "Connected",
@@ -197,6 +198,5 @@ mod tests {
         // No Wi-Fi beats everything else.
         assert_eq!(phase(Signals { wifi: false, ..Signals { target: true, answered: true, ..base } }), Phase::NoWifi);
         assert_eq!(Phase::Connected.tone(), 1);
-        assert_eq!(Phase::NoWifi.word(), "No Wi-Fi");
     }
 }

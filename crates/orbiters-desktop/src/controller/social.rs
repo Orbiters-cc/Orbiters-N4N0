@@ -1092,8 +1092,7 @@ impl Controller {
         // Round 8 + batch 1222 item 3: a request or an invite sent answers with its sound and notification card (a boop sent does not).
         let name = self
             .view()
-            .launcher
-            .friend(to)
+            .friend_of(account, to)
             .map(|f| f.name.clone())
             .or_else(|| log.names.get(to).cloned())
             .unwrap_or_default();

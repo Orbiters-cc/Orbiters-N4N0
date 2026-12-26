@@ -2,8 +2,8 @@
 //! Play buttons read (`Snapshot::launcher`, an [`orbiters_core::launcher::LauncherState`]) and the [`Action`]s they send.
 //!
 //! - Signed in to VRChat in N4N0 (Settings > VRChat account): every friend (pages of 100, a second apart), the
-//!   favourite friend groups, the invites, invite requests and boops waiting; then VRChat's pipeline (one websocket)
-//!   keeps it all live. A full read again only when the pipeline comes back after a cut, or every 30 minutes.
+//!   favourite friend groups, the invites, invite requests and boops waiting; VRChat's pipeline (one websocket),
+//!   open since the first answer, keeps it all live. A full read again only when the pipeline comes back after a cut, or every 30 minutes.
 //! - Otherwise: VRCNext's or VRCX's own copy (`orbiters_core::launcher_local`), read again every 2 minutes, with
 //!   [`Possible`] saying that live status, invites and boops need the sign-in.
 //! - Play: VRChat through Steam (`-applaunch 438100`) with the launch options of Settings; never a second VRChat: when
@@ -247,6 +247,7 @@ pub trait Machine: Send + Sync {
 mod errand;
 mod launch;
 mod machine;
+mod pages;
 mod person;
 mod social;
 mod sync;
@@ -255,7 +256,7 @@ pub use errand::Errand;
 #[allow(unused_imports)]
 pub use machine::{game_profiles, route, CmdLines, EngineStatus, HomeLaunch, MacMachine, RealMachine, Route};
 pub(super) use machine::real_machine;
-pub use sync::read_signed_in;
+pub use pages::read_signed_in;
 
 use errand::*;
 use machine::*;
@@ -268,6 +269,8 @@ pub(super) struct Runtime {
     /// Whether VRChat was used through another computer at the last look; none before the first.
     through: Option<bool>,
     loaded_at: Option<Instant>,
+    /// The read of the list under way, or cut and waiting for its next try (`pages`).
+    reading: Option<pages::Paged>,
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
     retry_at: Option<Instant>,
@@ -353,10 +356,19 @@ struct Following {
     /// own wait stands even when the pipeline comes back).
     failed: Option<String>,
     rate_limited: bool,
+    /// It was that, or an answer that VRChat is out of service: the connection coming (back) says nothing against either, and the
+    /// next try keeps its time.
+    put_off: bool,
     /// The end of the last look, by both clocks: a gap far longer than the looks' pace is a computer that slept.
     looked: Option<(Instant, i64)>,
     /// What the page was last told (for the log: each change once).
     told: Option<Behind>,
+}
+
+/// Whether `source` is the list of another VRChat account than `user`. (Nobody's, or another tool's copy, while that account's
+/// friends are coming in, is none: what is read of the account meanwhile is written there, by [`super::vrchat_scope`]'s leave.)
+fn anothers(source: &Source, user: &str) -> bool {
+    matches!(source, Source::SignedIn { user_id, .. } if user_id != user)
 }
 
 impl Runtime {
@@ -443,6 +455,8 @@ impl Default for Runtime {
             through: None,
             pipeline_by: None,
             loaded_at: None,
+            reading: None,
+            missed: Default::default(),
             failures: 0,
             retry_at: None,
             local_stamp: 0,
@@ -611,6 +625,36 @@ fn sent_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client)
         return Err(None);
     }
     res.map_err(Some)
+}
+
+/// Why [`sent_if`] sent nothing (that is known).
+enum Unsent {
+    /// Another account is signed in by now.
+    Changed,
+    /// `still` said no.
+    Dropped,
+    Failed(Error),
+}
+
+/// [`sent_as`] for an invite, a request or a boop, that waits its turn first and asks `still` then: whom it is for may have changed
+/// while others went before it.
+fn sent_if(client: &ClientLock, account: &str, still: &dyn Fn() -> bool, send: impl FnOnce(&mut Client) -> Result<(), Error>) -> Result<(), Unsent> {
+    let mut turns = Turns::new(client);
+    if !turns.are_of(account) {
+        return Err(Unsent::Changed);
+    }
+    let mut reached = false;
+    let sent = turns.ask(Some("invites"), |c| {
+        reached = true;
+        if still() { send(c).map(|()| true) } else { Ok(false) }
+    });
+    match sent {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Unsent::Dropped),
+        // The sign-in changed while it waited.
+        Err(Error::Unauthorized) if !reached => Err(Unsent::Changed),
+        Err(e) => Err(Unsent::Failed(e)),
+    }
 }
 
 /// [`send_as`], admitted by `admit` once the client is checked (nothing leaves when it says no).

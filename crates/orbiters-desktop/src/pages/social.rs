@@ -769,6 +769,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
                 tr!("Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.", name = name)
             } else if f.is_some() {
                 tr!("Nothing yet with {name}. Boop them, or write a message: it goes with an invite request, or an invite into your instance.", name = name)
+            } else if launcher.coming() {
+                launcher.not_listed(id).to_string()
             } else {
                 tr!("{name} is not in your friends list: their instances are under Instances.", name = name)
             };

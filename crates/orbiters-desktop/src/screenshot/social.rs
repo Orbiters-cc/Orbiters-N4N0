@@ -351,7 +351,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
 Builds quiet worlds, mostly at night."); // i18n: not shown (made-up words)
     }
     if f == 30 && matches!(name, "launcher-social-status-menu" | "launcher-social-own-profile-status" | "launcher-social-busy-status") {
-        let anchor = if name != "launcher-social-own-profile-status" { egui::Rect::from_min_size(egui::pos2(1012.0, 212.0), egui::vec2(140.0, 20.0)) } else { egui::Rect::from_min_size(egui::pos2(490.0, 332.0), egui::vec2(108.0, 32.0)) };
+        let anchor = if name != "launcher-social-own-profile-status" { egui::Rect::from_min_size(egui::pos2(1012.0, 212.0), egui::vec2(140.0, 20.0)) } else { egui::Rect::from_min_size(egui::pos2(416.0, 82.0), egui::vec2(120.0, 32.0)) };
         app.home_mut().launcher_mut().mine.open_status(anchor, f as f64 / 60.0);
     }
     if f != 0 || !NAMES.contains(&name) {

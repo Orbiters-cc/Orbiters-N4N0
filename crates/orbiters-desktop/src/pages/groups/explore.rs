@@ -751,9 +751,9 @@ fn zoom_row(ui: &mut Ui, stage: Rect) -> (Option<f32>, bool) {
     (zoom_by, fit)
 }
 
-/// The account's own folder here, when it has one.
+/// The account's own folder here, when it has one and what is read may be kept in it.
 fn folder(scope: &crate::controller::vrchat_data::Scope) -> Option<std::path::PathBuf> {
-    let (root, account) = (super::kept_root(), scope.account()?);
+    let (root, account) = (super::kept_root(), scope.account().filter(|_| scope.keeps())?);
     orbiters_core::vrchat_store::there(&root, &account).then(|| account.dir(&root))
 }
 
@@ -813,9 +813,10 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
     y = icon.bottom().max(y + name_h + 28.0) + 16.0;
     // Join, as VRChat allows it.
     let (label, enabled, glyph) = join_words(found.as_ref(), e.joining.as_deref() == Some(id.as_str()), node.mine);
-    let b = widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary }).enabled(enabled).id_salt("explore-join");
+    let blocked = state.blocked().filter(|_| enabled);
+    let b = super::acting(widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary }), enabled, blocked).id_salt("explore-join");
     let bw = b.desired_width(ui).min(inner.width());
-    if b.width(bw).show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(bw, 40.0))).clicked() && enabled && !e.staged {
+    if b.width(bw).show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(bw, 40.0))).clicked() && enabled && blocked.is_none() && !e.staged {
         e.joining = Some(id.clone());
         e.said = None;
         state.jobs.ask(&ctx, cx.ctl, scope, Kind::Join(id.clone()), Request::Join { group: id.clone() });
@@ -946,7 +947,7 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
 }
 
 /// Join's words: what VRChat allows the account in this group.
-fn join_words(found: Option<&Found>, joining: bool, mine: bool) -> (String, bool, &'static str) {
+pub(super) fn join_words(found: Option<&Found>, joining: bool, mine: bool) -> (String, bool, &'static str) {
     let w = |s: &str, on: bool, g: &'static str| (s.to_string(), on, g);
     if joining {
         return w(tr("Joining…"), false, icons::HOURGLASS_MEDIUM);

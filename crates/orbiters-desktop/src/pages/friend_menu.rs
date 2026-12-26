@@ -46,7 +46,9 @@ pub fn rows(snap: &crate::state::Snapshot, friend: &Friend) -> Vec<Pick> {
             out.push(Pick::Notifications);
         }
         out.push(Pick::AutoAccept);
-        out.push(Pick::Boop);
+        if !snap.launcher.elsewhere {
+            out.push(Pick::Boop);
+        }
     }
     out.extend(copy_menu::picks(&target(friend)).into_iter().map(Pick::Copy));
     out
@@ -71,14 +73,28 @@ fn item<'a>(friend: &Friend, pick: &'a Pick) -> popup::Item<'a> {
 pub fn attach(ui: &egui::Ui, _ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot, response: &egui::Response, friend: &Friend) {
     if let Some(pick) = popup::context_menu(ui, response, ("friend-menu", friend.id.as_str()), || rows(snap, friend), |p| item(friend, p)) {
         let at = ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(response.rect.center());
-        match pick {
-            Pick::NotifyWhen => super::friend_alerts::open_editor(ui.ctx(), friend, at),
-            Pick::Notifications => super::friend_alerts::open_list(ui.ctx(), egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
-            Pick::SignInFirst => {}
-            Pick::AutoAccept => super::auto_accept::open_for(ui.ctx(), friend, egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
-            Pick::Boop => super::boop_picker::open(ui.ctx(), friend, at),
-            Pick::Copy(what) => copy_menu::copy(ui.ctx(), &target(friend), what),
-        }
+        run(ui.ctx(), friend, pick, at);
+    }
+}
+
+/// The same menu under a round "…" in `rect` (their profile).
+pub fn button(ui: &mut egui::Ui, snap: &crate::state::Snapshot, id_salt: impl egui::AsIdSalt, rect: egui::Rect, friend: &Friend) {
+    let picks = rows(snap, friend);
+    let items: Vec<popup::Item<'_>> = picks.iter().map(|p| item(friend, p)).collect();
+    if let Some(i) = popup::menu_button(ui, id_salt, rect, icons::DOTS_THREE, tr("More"), &items) {
+        run(ui.ctx(), friend, picks[i], rect.left_bottom());
+    }
+}
+
+/// Does what was picked, its editor or list at `at`.
+fn run(ctx: &egui::Context, friend: &Friend, pick: Pick, at: egui::Pos2) {
+    match pick {
+        Pick::NotifyWhen => super::friend_alerts::open_editor(ctx, friend, at),
+        Pick::Notifications => super::friend_alerts::open_list(ctx, egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
+        Pick::SignInFirst => {}
+        Pick::AutoAccept => super::auto_accept::open_for(ctx, friend, egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))),
+        Pick::Boop => super::boop_picker::open(ctx, friend, at),
+        Pick::Copy(what) => copy_menu::copy(ctx, &target(friend), what),
     }
 }
 

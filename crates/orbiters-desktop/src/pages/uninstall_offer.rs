@@ -74,7 +74,7 @@ pub struct Offers {
 
 /// What can be signed out of now: VRChat when signed in, My devices when this computer is one of them.
 pub fn offers(snap: &Snapshot) -> Offers {
-    Offers { vrchat: snap.vrchat_login.user.is_some(), devices: snap.devices.state == crate::devices::State::Member }
+    Offers { vrchat: snap.vrchat_login.own_user().is_some(), devices: snap.devices.state == crate::devices::State::Member }
 }
 
 /// Whether what was asked is done: VRChat signed out, this computer out of My devices.

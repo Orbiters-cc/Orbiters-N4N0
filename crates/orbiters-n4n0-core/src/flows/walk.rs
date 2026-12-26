@@ -74,7 +74,7 @@ impl Step {
     /// The lists of steps it holds: what it does, and what it does otherwise.
     pub fn held(&self) -> [&[Step]; 2] {
         match self {
-            Step::Loop { steps, .. } => [steps, &[]],
+            Step::Loop { steps, .. } | Step::Group { steps, .. } => [steps, &[]],
             Step::If { steps, otherwise, .. } => [steps, otherwise],
             _ => [&[], &[]],
         }
@@ -82,7 +82,7 @@ impl Step {
 
     pub fn held_mut(&mut self) -> [Option<&mut Vec<Step>>; 2] {
         match self {
-            Step::Loop { steps, .. } => [Some(steps), None],
+            Step::Loop { steps, .. } | Step::Group { steps, .. } => [Some(steps), None],
             Step::If { steps, otherwise, .. } => [Some(steps), Some(otherwise)],
             _ => [None, None],
         }
@@ -153,7 +153,7 @@ pub fn how_often(steps: &[Step]) -> Vec<(u32, u16)> {
 /// Whether `flow` holds steps only a program of the sixth kind runs.
 pub(super) fn holds_steps(flow: &Flow) -> bool {
     let most = super::STEPS_MOST;
-    flow.steps.len() > most || flow.otherwise.len() > most || flow.all_steps().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Stop))
+    flow.steps.len() > most || flow.otherwise.len() > most || flow.all_steps().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Group { .. } | Step::Stop))
 }
 
 /// Whether anything of `flow` is only for a program of the sixth kind: its start, its steps, or how its last run went. (What is new in
@@ -201,6 +201,8 @@ pub(super) fn valid(steps: &[Step], looped: bool, deep: usize) -> Result<(), Wro
             Step::Loop { how: How::Until { minutes, .. } | How::While { minutes, .. }, .. } if *minutes == 0 || *minutes > MINUTES_MOST => return Err(tr("Choose from 1 minute to 24 hours")),
             Step::Loop { steps, .. } if steps.is_empty() => return Err(tr("Put a block inside the repeat")),
             Step::If { steps, .. } if steps.is_empty() => return Err(tr("Put a block inside “Only if”")),
+            Step::Group { steps, .. } if steps.is_empty() => return Err(tr("One of your own blocks holds nothing")),
+            Step::Group { id, steps, .. } if super::mine::holds(steps, id) => return Err(tr("It cannot hold itself")),
             _ => {}
         }
         for list in s.held() {
@@ -212,7 +214,7 @@ pub(super) fn valid(steps: &[Step], looped: bool, deep: usize) -> Result<(), Wro
 
 impl Step {
     fn held_any(&self) -> bool {
-        matches!(self, Step::Loop { .. } | Step::If { .. })
+        matches!(self, Step::Loop { .. } | Step::If { .. } | Step::Group { .. })
     }
 }
 
@@ -306,8 +308,9 @@ impl Walk {
                     Err(why) if !why.unknown() && !otherwise.is_empty() => self.levels.push(Level::new(true, 0, now)),
                     Err(_) => level.at += 1,
                 },
+                Step::Group { .. } => self.levels.push(Level::new(false, 0, now)),
                 Step::Stop => {
-                    while let Some(Step::If { .. }) = self.stands(steps).1 {
+                    while let Some(Step::If { .. } | Step::Group { .. }) = self.stands(steps).1 {
                         self.up(people);
                     }
                     if self.levels.len() > 1 {

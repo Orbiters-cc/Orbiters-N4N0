@@ -29,6 +29,8 @@ crates/orbiters-world-map/src/sim.rs
 crates/orbiters-world-map/src/explore.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
+# A person's window against a made-up VRChat (batch 1239): tests only.
+crates/orbiters-desktop/src/controller/launcher_person_tests.rs
 # What AI clients read, not people.
 crates/orbiters-n4n0-core/src/intents/model.rs
 # What the assistant's offline path hears (phrases matched, never shown), and its tests.
@@ -228,6 +230,8 @@ crates/orbiters-n4n0-core/src/flows_tests.rs
 crates/orbiters-n4n0-core/src/senses/poses_tests.rs
 crates/orbiters-n4n0-core/src/flows/also_tests.rs
 crates/orbiters-n4n0-core/src/flows/form_tests.rs
+crates/orbiters-n4n0-core/src/flows/document_tests.rs
+crates/orbiters-n4n0-core/src/flows/osc_tests.rs
 crates/orbiters-desktop/src/controller/flows_also_tests.rs
 crates/orbiters-desktop/src/controller/flows_tests.rs
 crates/orbiters-desktop/src/controller/senses_tests.rs
@@ -240,3 +244,8 @@ crates/orbiters-n4n0-core/src/routes/tests.rs
 crates/orbiters-desktop/src/pages/automation/tests.rs
 crates/orbiters-desktop/src/pages/automation/window_tests.rs
 crates/orbiters-desktop/src/pages/automation/play/tests.rs
+crates/orbiters-core/src/automations_shared_tests.rs
+crates/orbiters-desktop/src/controller/osc_routes/flows_tests.rs
+crates/orbiters-desktop/src/pages/automation/share_tests.rs
+crates/orbiters-desktop/src/pages/automation/feel_tests.rs
+crates/orbiters-n4n0-core/src/flows/feels_tests.rs

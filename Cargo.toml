@@ -125,3 +125,5 @@ egui-wgpu = { path = "vendor/egui-wgpu" }
 eframe = { path = "vendor/eframe" }
 # vendor/wgpu-hal/ORBITERS.md: the window lists only the GPU it draws on, and keeps what FXC compiled.
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# vendor/iroh/ORBITERS.md: a device that came back is dialled where it is, not where it was.
+iroh = { path = "vendor/iroh" }

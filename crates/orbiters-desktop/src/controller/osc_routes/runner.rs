@@ -36,6 +36,8 @@ pub(crate) trait World: Send + Sync + 'static {
     fn vrchat(&self) -> Option<SocketAddr>;
     /// These routes went in a circle and stopped.
     fn circled(&self, ids: Vec<u64>);
+    /// What came at `port` (none: VRChat said it) for the automations' ears.
+    fn heard(&self, _port: Option<u16>, _came: Vec<OscMessage>) {}
 }
 
 /// Where datagrams are waited for.
@@ -103,6 +105,8 @@ struct Shared {
 
 struct Senders {
     engine: Engine,
+    /// What the automations hear.
+    ears: Vec<(Source, From, Glob)>,
     here: UdpSocket,
     devices: HashMap<SocketAddr, UdpSocket>,
     out: Vec<Out>,
@@ -159,9 +163,14 @@ impl Shared {
 
     fn take(&self, source: &Source, sender: Ipv4Addr, came: &[OscMessage]) {
         let vrchat = self.vrchat(self.now());
+        let mut heard: Vec<OscMessage> = Vec::new();
         let due = {
             let mut s = self.engine.locked();
             let now = self.now();
+            if !s.ears.is_empty() {
+                let ears: Vec<&Glob> = s.ears.iter().filter(|(at, from, _)| at == source && from.hears(sender)).map(|e| &e.2).collect();
+                heard.extend(came.iter().filter(|m| ears.iter().any(|g| g.takes(&m.addr).is_some())).cloned());
+            }
             let mut out = std::mem::take(&mut s.out);
             s.engine.take(source, sender, came, now, &mut out);
             s.send(&mut out, vrchat);
@@ -172,6 +181,9 @@ impl Shared {
         if due.is_some_and(|due| due < self.sleeps.load(Ordering::Acquire)) {
             // A full queue keeps the worker awake, which looks after each job.
             let _ = self.jobs.try_send(Job::Look);
+        }
+        if !heard.is_empty() {
+            self.world.heard(match source { Source::Port(port) => Some(*port), _ => None }, heard);
         }
     }
 
@@ -375,6 +387,7 @@ impl Running {
                 here: route_sender(None)?,
                 devices: HashMap::new(),
                 out: Vec::new(),
+                ears: Vec::new(),
                 hears: Hears::default(),
                 desk: Desk::new(*uuid::Uuid::new_v4().as_bytes()),
                 lights: None,
@@ -492,20 +505,23 @@ impl Running {
     }
 
     /// The routes from now on; what is to hear the avatar for them, none when none does.
-    pub(crate) fn run(&mut self, routes: &[Route], here: &Here) -> Option<Tap> {
+    pub(crate) fn run(&mut self, all: &[Route], here: &Here) -> Option<Tap> {
+        let (ears, routes): (Vec<Route>, Vec<Route>) = all.iter().cloned().partition(|r| r.id >= routes::EARS);
+        let routes = &routes[..];
         self.groups(routes);
         *self.shared.target.locked() = (None, None);
         {
             let mut s = self.shared.engine.locked();
             let now = self.shared.now();
             s.engine.run(routes, here, now);
+            s.ears = ears.iter().map(|r| (r.from.source(here), r.from.clone(), Glob::new(&r.pattern()))).collect();
             s.devices.clear();
             s.hears.wants(routes::lights_taken(routes));
             let goals: Vec<Goal> = routes.iter().filter(|r| !r.muted).flat_map(|r| &r.to).filter_map(|t| match t.place.clone().plain(here) { Place::Lights { how, universe, to } => s.goal(how, universe, to), _ => None }).collect();
             s.leaves(&goals);
         }
         let _ = self.shared.jobs.try_send(Job::Look);
-        let takes: Vec<Glob> = routes.iter().filter(|r| r.from == From::Avatar).map(|r| Glob::new(&r.pattern())).collect();
+        let takes: Vec<Glob> = all.iter().filter(|r| r.from == From::Avatar).map(|r| Glob::new(&r.pattern())).collect();
         (!takes.is_empty()).then(|| Tap { takes, jobs: self.shared.jobs.clone() })
     }
 

@@ -74,6 +74,8 @@ pub(crate) struct Studio {
     exporting: Option<mpsc::Receiver<Exported>>,
     /// The upload's PNG being made, then on its way (prepare → confirm → commit).
     making_upload: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
+    /// Why nothing of it goes to VRChat from this computer ([`State::blocked`]).
+    blocked: Option<&'static str>,
     /// Uploaded to the gallery, the group not changed yet (M6): the ledger's word, with the art it was made from.
     pub uploaded: Option<super::Uploaded>,
     /// A file chosen while another is being opened: the last one only (M5).
@@ -109,6 +111,7 @@ impl Studio {
             exported: Vec::new(),
             exporting: None,
             making_upload: None,
+            blocked: None,
             uploaded: None,
             queued: None,
             choice: 0,
@@ -380,8 +383,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let scope = state.scope.clone();
     let busy = state.flow.is_some();
     let uploaded = state.studio.as_ref().map(|s| s.card.id.clone()).and_then(|g| state.uploads(&g).into_iter().find(|u| u.slot == ArtSlot::Banner));
-    let staged = state.staged;
+    let (staged, blocked) = (state.staged, state.blocked());
     let Some(studio) = state.studio.as_mut() else { return };
+    studio.blocked = blocked;
     if !staged {
         studio.uploaded = uploaded;
     }
@@ -894,12 +898,12 @@ fn export_card(ui: &mut Ui, studio: &mut Studio, busy: bool, acts: &mut Vec<Act>
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             // The upload applied from here is only the one made from the art shown now (Blocker 5).
             if studio.upload_matches() {
-                let r = widgets::Button::new(tr("Apply as the group's banner")).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(art && !busy).id_salt("studio-apply").show(ui);
+                let r = super::acting(widgets::Button::new(tr("Apply as the group's banner")).icon(icons::CHECK).variant(widgets::Variant::Primary), art && !busy, studio.blocked).id_salt("studio-apply").show(ui);
                 if widgets::activated_fresh(&r) {
                     acts.push(Act::Apply(r.rect));
                 }
             } else {
-                let r = widgets::Button::new(tr("Upload to my gallery, then apply")).icon(icons::UPLOAD_SIMPLE).enabled(art && has && !busy && studio.making_upload.is_none()).id_salt("studio-upload").show(ui);
+                let r = super::acting(widgets::Button::new(tr("Upload to my gallery, then apply")).icon(icons::UPLOAD_SIMPLE), art && has && !busy && studio.making_upload.is_none(), studio.blocked).id_salt("studio-upload").show(ui);
                 if widgets::activated_fresh(&r) {
                     acts.push(Act::Upload(r.rect));
                 }

@@ -9,6 +9,9 @@ pub enum Picture {
     /// A VRChat person's picture (`user`: theirs, a `usr_…` id, when known), read through the service with the session of
     /// `scope`, kept small on this computer and completed from VRCX's and VRCNext's copies ([`crate::worlds::profile_pictures`]).
     Profile { scope: crate::controller::vrchat_data::Scope, url: String, user: Option<String> },
+    /// The large picture of a VRChat person's profile (their banner, their avatar's picture), read with the session of
+    /// `scope` and kept on this computer as a group's banner is ([`crate::worlds::at_once::wide`] shows the same one).
+    Wide { scope: crate::controller::vrchat_data::Scope, url: String },
     /// A protected sharing-contract picture, fetched with the current environment's account on a loader thread.
     Capture { development: bool, id: u64, large: bool },
     /// A 3D capture's own picture on Orbiters (its item's `capture.pictureUrl`, which names its revision), its thumbnail

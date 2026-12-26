@@ -19,6 +19,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "ram_alloc",
         // Batch 1214: whether the desktop's panels are wanted, read from the state alone: by the recorder and the overlay.
         "panels_wanted",
+        // Batch 1239: what a flow can feel, as the state carries it.
+        "senses_view",
         // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
         "automations_view",
         // Batch 1237: the OSC routes' status and commands, carried the same way.

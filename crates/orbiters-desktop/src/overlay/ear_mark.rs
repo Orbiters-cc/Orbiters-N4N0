@@ -54,17 +54,22 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, form: Form) {
     use orbiters_ui::theme::{self, Txt};
     use orbiters_ui::{icons, widgets};
     let h = rect.height();
-    p.rect_filled(rect, h / 2.0, theme::alpha(theme::ink_950(), if form == Form::Words { 0.86 } else { 0.55 }));
     match form {
-        Form::Mark => widgets::icon(p, rect.center(), icons::MICROPHONE, h * 0.6, theme::accent()),
+        Form::Mark => {
+            p.rect_filled(rect, h / 2.0, theme::alpha(theme::ink_950(), 0.55));
+            widgets::icon(p, rect.center(), icons::MICROPHONE, h * 0.6, theme::accent());
+        }
         Form::Words => {
-            widgets::icon(p, pos2(rect.left() + h * 0.55, rect.center().y), icons::MICROPHONE, h * 0.5, theme::accent());
-            let (x, words) = (rect.left() + h, tr("N4N0 listens to your microphone"));
-            let wide = rect.right() - x - h * 0.4;
-            // One line, smaller where a language's words are longer.
-            let natural = p.layout_job(Txt::new(words, h * 0.36).job(f32::INFINITY)).size().x;
-            let text = Txt::new(words, h * 0.36 * (wide / natural).clamp(0.6, 1.0)).color(theme::fg());
-            widgets::text_truncated(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &text, wide);
+            let (words, before, after) = (tr("N4N0 listens to your microphone"), h * 0.95, h * 0.5);
+            let most = rect.width() - before - after;
+            // One line, smaller where a language's words are longer, and the chip is as wide as they are.
+            let natural = p.layout_job(Txt::new(words, h * 0.38).job(f32::INFINITY)).size().x;
+            let small = (most / natural).clamp(0.6, 1.0);
+            let wide = (natural * small).min(most) + 1.0;
+            let chip = egui::Rect::from_center_size(rect.center(), egui::vec2(before + wide + after, h));
+            p.rect_filled(chip, h / 2.0, theme::alpha(theme::ink_950(), 0.86));
+            widgets::icon(p, pos2(chip.left() + h * 0.55, chip.center().y), icons::MICROPHONE, h * 0.5, theme::accent());
+            widgets::text_truncated(p, pos2(chip.left() + before, chip.center().y), Align2::LEFT_CENTER, &Txt::new(words, h * 0.38 * small).color(theme::fg()), wide);
         }
     }
 }

@@ -1,9 +1,10 @@
 //! The words a flow waits to hear (batch 1239), looked for in what the speech recogniser wrote.
 //!
 //! Case, accents and punctuation say nothing, and words are whole: "art" is not in "start". The recogniser writes real words, so one it
-//! misheard is often another real word: a word passes for another only when it is long enough, begins alike and is one letter away, and a
-//! phrase of several words may have one such in it (two from five words on). A phrase of one word shorter than seven letters is heard as it
-//! is written or not at all: "light" is one letter from "night", and a flow that starts on its own is worse than a word said again.
+//! misheard is often another real word. One letter more or less at the end of a long enough word is let through ("light" for "lights"). One
+//! letter elsewhere is only when the rest of the phrase, as it was said, tells which it is: "la plaza" is not "la plata" nor "held me"
+//! "help me" (both came out of recorded speech, or would). A short word alone is heard as it is written or not at all, for "light" is one letter
+//! from "night": a flow that starts on its own is worse than a word said again.
 
 use crate::controls::normalize;
 
@@ -55,6 +56,9 @@ fn apart(a: &[char], b: &[char], most: usize) -> usize {
 #[derive(Clone, Copy, PartialEq)]
 enum Heard {
     Same,
+    /// Its end has one letter more or less.
+    Ending,
+    /// It has one other letter.
     Near,
     Other,
 }
@@ -63,9 +67,15 @@ fn heard(said: &[char], wanted: &[char], alone: bool) -> Heard {
     if said == wanted {
         return Heard::Same;
     }
-    let long = if alone { 7 } else { 4 };
-    let whole = |w: &[char]| w.len() >= long && !w.iter().any(|c| c.is_numeric());
-    if whole(wanted) && whole(said) && said[0] == wanted[0] && apart(said, wanted, 1) <= 1 {
+    let (short, long) = if said.len() < wanted.len() { (said, wanted) } else { (wanted, said) };
+    if short.iter().chain(long).any(|c| c.is_numeric()) {
+        return Heard::Other;
+    }
+    let (ending, inside) = if alone { (7, 9) } else { (4, 4) };
+    if short.len() >= ending && long.len() == short.len() + 1 && long.starts_with(short) {
+        return Heard::Ending;
+    }
+    if short.len() >= inside && short[0] == long[0] && apart(short, long, 1) <= 1 {
         return Heard::Near;
     }
     Heard::Other
@@ -116,20 +126,28 @@ impl Phrases {
     }
 }
 
+/// Letters said as they are that tell a phrase of which another word was misheard: more than an article has.
+const TELLING: usize = 4;
+
 /// Whether `said` begins with `wanted`: the words it took.
 fn begins(said: &[(usize, Vec<char>)], wanted: &[Vec<char>]) -> Option<usize> {
     if said.len() >= wanted.len() {
         let near_most = match wanted.len() { 1..=4 => 1, _ => 2 };
-        let mut near = 0;
+        // What tells the phrase: the letters of the words that were said as they are.
+        let (mut near, mut inside, mut telling) = (0, false, if wanted.len() == 1 { TELLING } else { 0 });
         let all = wanted.iter().zip(said).all(|(w, (_, s))| match heard(s, w, wanted.len() == 1) {
-            Heard::Same => true,
-            Heard::Near => {
+            Heard::Same => {
+                telling += w.len();
+                true
+            }
+            Heard::Other => false,
+            other => {
+                inside |= other == Heard::Near;
                 near += 1;
                 near <= near_most
             }
-            Heard::Other => false,
         });
-        if all {
+        if all && (!inside || telling >= TELLING) {
             return Some(wanted.len());
         }
     }
@@ -171,6 +189,9 @@ mod tests {
             ("dobranoc", "Dobranoc wszystkim."),
             ("gute nacht", "GUTE NACHT"),
             ("open the portal", "Open the portals"),
+            ("lights off", "Light off"),
+            ("turn the music off", "turn the musik off"),
+            ("Orchestra", "orchestre"),
         ] {
             assert_eq!(finds(phrase, said), 1, "{phrase:?} in {said:?}");
         }
@@ -191,6 +212,9 @@ mod tests {
             ("cat", "category"),
             ("level 1", "level 11"),
             ("turn it off", "turn it on"),
+            ("la plata", "la plaza"),
+            ("les planètes", "les plantes"),
+            ("help me", "he held me"),
             ("salut", "absolu"),
             ("", "anything"),
             ("...", "anything"),

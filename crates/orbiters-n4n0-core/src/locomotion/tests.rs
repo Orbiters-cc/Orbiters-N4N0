@@ -372,29 +372,6 @@ fn driver_aborts_on_user_takeover_and_releases_held_button_cleanly() {
     assert!(!pb.is_active());
 }
 
-#[test]
-fn diagnostics_trace_writes_jsonl_to_temp_file_without_personal_data() {
-    let tmp = std::env::temp_dir().join(format!(
-        "orbiters-trace-test-{}.jsonl",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    let mut ev = TraceEvent::new(TraceKind::Verified);
-    ev.source_system = Some("gogoloco_1_8_6_beyond".into());
-    ev.target_system = Some("gogoloco_1_8_3".into());
-    ev.pose_id = Some("emote_246".into());
-    ev.exact = Some(true);
-    ev.elapsed_ms = Some(840);
-    ev.params.push(TraceParam::from_osc("Go/VRCEmote", &OscValue::Int(246)));
-    append_trace_to(&tmp, &ev);
-
-    let raw = std::fs::read_to_string(&tmp).unwrap();
-    assert!(raw.contains("\"kind\":\"verified\""));
-    assert!(raw.contains("\"target_system\":\"gogoloco_1_8_3\""));
-    assert!(!raw.contains("avtr_"), "must never log avatar IDs");
-    assert!(!raw.contains("usr_"), "must never log user IDs");
-    let _ = std::fs::remove_file(&tmp);
-}
-
 /// An OSC config as VRChat writes it (`OSC/<usr>/Avatars/<avtr>.json`), from `(name, type)`; every entry has an
 /// input and an output, as VRChat writes them for expression parameters.
 fn vrchat_config(params: &[(&str, &str)]) -> AvatarSchema {

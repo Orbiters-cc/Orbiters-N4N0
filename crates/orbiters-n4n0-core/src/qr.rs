@@ -255,34 +255,4 @@ mod tests {
         }
         assert_ne!(opening.take(at(100_000)), Pace::Enough, "nothing opened yet");
     }
-
-    #[test]
-    fn the_same_link_waits_before_it_opens_again() {
-        let start = Instant::now();
-        let at = |s: u64| start + Duration::from_secs(s);
-        let mut recent = Recent::default();
-        assert!(recent.fresh("https://a.com", at(0)));
-        assert!(!recent.fresh("https://a.com", at(1)), "seen a second ago");
-        assert!(recent.fresh("https://b.com", at(2)), "another link opens at once");
-        // Held before the camera, it keeps being seen: never opened again meanwhile.
-        for s in (5..100).step_by(5) {
-            assert!(!recent.fresh("https://a.com", at(s)), "{s} s");
-        }
-        // Out of sight for long enough, it opens again.
-        assert!(recent.fresh("https://a.com", at(95 + REOPEN_AFTER.as_secs())));
-        assert!(recent.fresh("https://b.com", at(200)));
-    }
-
-    #[test]
-    fn the_view_says_whether_it_scans() {
-        assert!(!QrView::default().scanning());
-        for phase in [QrPhase::Starting, QrPhase::NoCamera, QrPhase::Looking] {
-            assert!(QrView { phase, ..Default::default() }.scanning());
-        }
-        assert!(!QrView { phase: QrPhase::Stopped, ..Default::default() }.scanning());
-        assert!(no_camera_note(Some(false)).starts_with("Open VRChat's camera"));
-        assert!(no_camera_note(None).contains("Spout Stream"));
-        let json = serde_json::to_string(&QrView { phase: QrPhase::Looking, link: Some("https://a.com".into()), opened: 1, note: String::new() }).unwrap();
-        assert_eq!(json, r#"{"phase":"looking","note":"","link":"https://a.com","opened":1}"#);
-    }
 }

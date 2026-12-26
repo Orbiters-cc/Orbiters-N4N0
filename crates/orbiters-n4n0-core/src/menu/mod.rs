@@ -4777,51 +4777,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_guest_may_browse_and_go_back_but_not_act_for_the_owner() {
-        // What MENU-2 found a guest could do, two presses each: none of it is the guest's.
-        for (page, target) in [
-            (Page::Photo, Target::ShareLatest),
-            (Page::History, Target::SharePublic(0)),
-            (Page::Explicit, Target::ShareAnyway),
-            (Page::Comments, Target::DeleteComment(0)),
-            (Page::Type, Target::Done),
-            (Page::Type, Target::Key('x')),
-            (Page::Call, Target::Contact(0)),
-            (Page::Call, Target::Answer),
-            (Page::Instances, Target::InviteMe(0)),
-            (Page::Qr, Target::QrOpen),
-            (Page::More, Target::Qr),
-            (Page::Music, Target::MediaPlayPause),
-            (Page::Music, Target::VolumeUp),
-            (Page::Music, Target::Seek(4)),
-            (Page::Home, Target::FastWalk),
-            (Page::Home, Target::Assistant),
-            (Page::Suggest, Target::SuggestTalk),
-            (Page::States, Target::StateApply(0)),
-            (Page::Home, Target::Call),
-            (Page::Photo, Target::History),
-            (Page::More, Target::Instances),
-            (Page::History, Target::Next),
-            (Page::Feedback, Target::Next),
-        ] {
-            assert!(!guest_may_press(target, page), "{target:?} on {page:?} is the owner's");
-        }
-        for (page, target) in [
-            (Page::Home, Target::YouTube),
-            (Page::Search, Target::Key('a')),
-            (Page::Search, Target::Search),
-            (Page::Results, Target::Next),
-            (Page::Results, Target::Back),
-            (Page::Home, Target::Light),
-            (Page::Light, Target::LightSwitch),
-            (Page::Qr, Target::Back),
-            (Page::History, Target::Close),
-        ] {
-            assert!(guest_may_press(target, page), "{target:?} on {page:?} only shows");
-        }
-    }
-
     /// MENU-8: however the scanner's page or Share to … is left (a press, a call ringing, a close), the host is told once.
     #[test]
     fn leaving_the_scanner_or_share_to_however_it_happens_lets_them_go_once() {

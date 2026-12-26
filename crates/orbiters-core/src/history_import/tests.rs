@@ -657,3 +657,58 @@ fn nanashis_database_comes_in_as_vrcx_0s() {
     }
     assert_eq!(held[0], held[1]);
 }
+
+/// The History page reads again only when this mark is another: whatever changes in what it shows must change it, and nothing else may.
+#[test]
+fn the_timeline_comes_again_for_every_change_of_what_it_shows_and_for_nothing_else() {
+    let fx = Fixture::new("timeline-mark");
+    let store = fx.dir.join("history.sqlite3");
+    let conn = hs::open(&store).unwrap();
+    let reader = reader_at(&store).unwrap();
+    let shown = |t: &Timeline| format!("{:?} {:?}", t.stays, t.videos);
+    conn.execute_batch(&format!(
+        "INSERT INTO users (vrc_id) VALUES ('{KIRA}');
+         INSERT INTO stays VALUES (1770000000, '{W1}', 0, -1, 'Midnight Rooftop', '1'), (1770009000, '{W2}', 8, 600, 'Moon Garden', '2');
+         INSERT INTO watched VALUES (1770000100, 'https://youtu.be/abc', 0, '', 'Midnight Rooftop');"
+    ))
+    .unwrap();
+    let (mut mark, first) = timeline_unless(&reader, None);
+    assert_eq!(first.as_ref().map(|t| (t.stays.len(), t.videos.len())), Some((2, 1)));
+    // What the recorder writes all day long: friends who come and go, people met, avatars, its own notes.
+    for sql in [
+        "INSERT INTO sessions VALUES (1, 0, 1770000000, 1770000030)",
+        "UPDATE sessions SET end_at = 1770000060",
+        "INSERT INTO met VALUES (1, 1770000000, 0, 60, 'Kira')",
+        "INSERT INTO friend_events (user_idx, at, kind) VALUES (1, 1770000000000, 1)",
+        "INSERT INTO places VALUES (1, 1770000000, 0, 'wrld_x:1', 0, '')",
+        "INSERT INTO worn VALUES ('avtr_x', 1770000000, 0, 60, '')",
+        "INSERT INTO meta VALUES ('any', 'thing')",
+        "UPDATE users SET last_online_at = 5",
+        "UPDATE stays SET seconds = seconds",
+    ] {
+        conn.execute(sql, []).unwrap();
+        let (now, again) = timeline_unless(&reader, mark);
+        assert!(now == mark && now.is_some() && again.is_none(), "{sql}");
+    }
+    // What the page shows, whoever writes it: a visit's late end, its name or instance learnt since, an import and its removal, another
+    // length of the same total, a video, its title, and a video moved to another second.
+    for sql in [
+        "UPDATE stays SET seconds = 1200 WHERE source = 0",
+        "UPDATE stays SET name = 'Midnight Roof' WHERE source = 0",
+        "UPDATE stays SET instance = '3' WHERE source = 0",
+        "INSERT INTO stays VALUES (1770020000, 'wrld_import', 1, 600, 'Bar', '4'), (1770030000, 'wrld_import', 1, 900, 'Bar', '5')",
+        "UPDATE stays SET seconds = CASE seconds WHEN 600 THEN 900 ELSE 600 END WHERE source = 1",
+        "DELETE FROM stays WHERE source = 1",
+        "INSERT INTO watched VALUES (1770000200, 'https://youtu.be/xyz', 1, '', '')",
+        "UPDATE watched SET title = 'Lofi set' WHERE source = 1",
+        "UPDATE watched SET at = at + 1 WHERE source = 1",
+        "DELETE FROM watched",
+        "DELETE FROM stays",
+    ] {
+        conn.execute(sql, []).unwrap();
+        let (now, again) = timeline_unless(&reader, mark);
+        assert_ne!(now, mark, "{sql}");
+        assert_eq!(again.as_ref().map(shown), Some(shown(&timeline(&reader))), "{sql}");
+        mark = now;
+    }
+}

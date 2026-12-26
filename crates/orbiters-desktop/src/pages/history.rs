@@ -418,6 +418,15 @@ type Anchor = (String, f32, u64);
 
 type FileTimes = [Option<SystemTime>; 3];
 
+/// What a reading brought: only what is not as the page has it.
+struct Reading {
+    visits: Option<visited::History>,
+    stored: Option<Stored>,
+    /// What the account's history is now ([`orbiters_core::history_import::timeline_unless`]).
+    mark: Option<u64>,
+    at: FileTimes,
+}
+
 #[derive(Default)]
 pub struct State {
     /// The worlds' part: their list, a world's page, its shares.
@@ -430,11 +439,13 @@ pub struct State {
     searched: Option<String>,
     /// `visited-worlds.json`, read on a thread, and the file's time when it was.
     visits: Option<Arc<visited::History>>,
-    loading: Job<(visited::History, Stored, FileTimes)>,
+    loading: Job<Reading>,
     stored: Stored,
+    /// The mark of `stored` (none: not read yet).
+    mark: Option<u64>,
     account: Option<String>,
     read_at: FileTimes,
-    /// Bumped at each reading.
+    /// Bumped at each reading that brought something else.
     visits_serial: u64,
     shared: Option<SharedStay>,
     jump_to_shared: bool,
@@ -554,14 +565,20 @@ impl State {
             self.file_at = None;
             self.loading = Job::default();
             self.stored = Stored::default();
+            self.mark = None;
             self.visits = None;
             self.timeline = None;
         }
-        if let Some((history, stored, at)) = self.loading.take() {
-            self.stored = stored;
-            self.visits = Some(Arc::new(history));
-            self.visits_serial += 1;
-            self.read_at = at;
+        if let Some(read) = self.loading.take() {
+            self.visits_serial += u64::from(read.visits.is_some() || read.stored.is_some());
+            if let Some(visits) = read.visits {
+                self.visits = Some(Arc::new(visits));
+            }
+            if let Some(stored) = read.stored {
+                self.stored = stored;
+            }
+            self.mark = read.mark;
+            self.read_at = read.at;
         }
         let looked = self.file.keep(ctx, &visit, Duration::from_secs_f64(LOOK_EVERY), || {
             let file = visited::history_file();
@@ -579,10 +596,15 @@ impl State {
             if self.visits.is_none() || at != self.read_at {
                 let file = visited::history_file();
                 let account = self.account.clone();
+                let had = self.mark;
+                let new_visits = self.visits.is_none() || at[0] != self.read_at[0];
                 self.loading = Job::spawn(ctx, move || {
-                    let stored = account.as_deref().and_then(orbiters_core::history_import::reader)
-                        .map(|conn| orbiters_core::history_import::timeline(&conn)).unwrap_or_default();
-                    (visited::History::load(&file), stored, at)
+                    let (mark, stored) = match account.as_deref().and_then(orbiters_core::history_import::reader) {
+                        Some(conn) => orbiters_core::history_import::timeline_unless(&conn, had),
+                        // No history (yet): an empty one, said once.
+                        None => (Some(0), (had != Some(0)).then(Stored::default)),
+                    };
+                    Reading { visits: new_visits.then(|| visited::History::load(&file)), stored, mark, at }
                 });
             }
         }
@@ -1103,6 +1125,9 @@ fn visit_do(ctx: &egui::Context, cx: &mut Cx, state: &mut State, v: &Visit, act:
 }
 
 #[cfg(test)]
+mod refresh_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::backend::{Backend, Ctl};
@@ -1204,6 +1229,45 @@ mod tests {
         assert!(!state.visits.as_ref().unwrap().worlds.contains_key("wrld_from_peer"));
         state.refresh(&ctx, 2, None);
         assert!(state.timeline(false, 1000).is_none());
+    }
+
+    /// The recorder of friends writes the same file every half minute: the page neither reads its history again nor lays it out again for that.
+    /// What it shows comes as before, whoever wrote it.
+    #[test]
+    fn a_friend_coming_online_reads_no_history_again_and_a_visit_that_ends_does() {
+        let account = "usr_00000000-0000-4000-8000-0000000010f4";
+        let write = |sql: &str| orbiters_core::history_store::open(&orbiters_core::history_store::file(account)).unwrap().execute_batch(sql).unwrap();
+        write("INSERT INTO users (id, vrc_id) VALUES (1, 'usr_friend'); INSERT INTO stays VALUES(100,'wrld_mark',0,-1,'A','42');");
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        let mut look = 0;
+        // As the page's own look a few seconds later: what the file is now, and the reading it asks for, taken.
+        let mut looked = |state: &mut State, account: &str| {
+            look += 1;
+            refresh_bench::reading(state, &ctx, look, account);
+            let t = state.timeline(false, 5_000).unwrap();
+            let ends: Vec<_> = t.visits.iter().filter(|v| v.world_id.starts_with("wrld_mark")).map(|v| (v.start, v.end)).collect();
+            (state.visits_serial, t.serial, ends)
+        };
+        let first = looked(&mut state, account);
+        assert_eq!(first.2, [(100, None)]);
+        write("INSERT INTO sessions VALUES (1, 0, 100, 130)");
+        assert_eq!(looked(&mut state, account), first, "a friend came online");
+        write("UPDATE sessions SET end_at = 160");
+        assert_eq!(looked(&mut state, account), first, "and is online still");
+        write("UPDATE stays SET seconds = 600");
+        let ended = looked(&mut state, account);
+        assert_eq!(ended.2, [(100, Some(700))], "a visit's end, known late");
+        assert!(ended.0 > first.0);
+        write("INSERT INTO stays VALUES(2000,'wrld_mark_import',1,60,'B','7')");
+        assert_eq!(looked(&mut state, account).2.len(), 2, "an import");
+        write("DELETE FROM stays WHERE source = 1");
+        assert_eq!(looked(&mut state, account).2.len(), 1, "and its removal");
+        // Another account, whose history is empty, and this one again.
+        let other = "usr_00000000-0000-4000-8000-0000000010f5";
+        drop(orbiters_core::history_store::open(&orbiters_core::history_store::file(other)).unwrap());
+        assert!(looked(&mut state, other).2.is_empty());
+        assert_eq!(looked(&mut state, account).2, [(100, Some(700))]);
     }
 
     #[test]

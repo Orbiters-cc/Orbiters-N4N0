@@ -257,3 +257,6 @@ crates/orbiters-core/src/foreign/keep.rs
 crates/orbiters-core/src/foreign/tests.rs
 crates/orbiters-core/src/foreign/tools.rs
 crates/orbiters-desktop/src/controller/db_import/tests.rs
+# 10WH, the History page (batch 1241): a made-up history and its timings, printed for a developer; the ignored test of the page likewise.
+crates/orbiters-core/examples/history_refresh.rs
+crates/orbiters-desktop/src/pages/history/refresh_bench.rs

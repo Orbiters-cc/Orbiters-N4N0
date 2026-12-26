@@ -600,6 +600,45 @@ pub fn timeline(conn: &Connection) -> Timeline {
     Timeline { stays: history.stays, videos }
 }
 
+/// A mark of all that [`timeline`] is made of: every row of `stays` and `watched`, whole ([`Choice`] reads the first alone). Whoever wrote a row
+/// (the recorder, an import, its removal, device sync, a program of another version), another content is another mark. None: it could not be read.
+fn timeline_mark(conn: &Connection) -> Option<u64> {
+    use rusqlite::types::ValueRef;
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for sql in ["SELECT start_at, world, source, seconds, name, instance FROM stays", "SELECT at, url, source, title, world FROM watched"] { // i18n: not shown (SQL)
+        let mut q = conn.prepare(sql).ok()?;
+        let columns = q.column_count();
+        let mut rows = q.query([]).ok()?;
+        let mut n = 0_u64;
+        while let Some(r) = rows.next().ok()? {
+            for i in 0..columns {
+                match r.get_ref(i).ok()? {
+                    ValueRef::Null => h.write_u8(0),
+                    ValueRef::Integer(v) => h.write_i64(v),
+                    ValueRef::Real(v) => h.write_u64(v.to_bits()),
+                    ValueRef::Text(v) | ValueRef::Blob(v) => {
+                        h.write_usize(v.len());
+                        h.write(v);
+                    }
+                }
+            }
+            n += 1;
+        }
+        h.write_u64(n);
+    }
+    Some(h.finish())
+}
+
+/// The timeline, unless it is the one `had` is the mark of (then only the mark comes back). The history's file changes at least every 30 s
+/// while friends come and go, and almost never in what the timeline shows. Both are of one moment: one read transaction.
+pub fn timeline_unless(conn: &Connection, had: Option<u64>) -> (Option<u64>, Option<Timeline>) {
+    let _one = conn.unchecked_transaction();
+    let mark = timeline_mark(conn);
+    let same = mark.is_some() && mark == had;
+    (mark, (!same).then(|| timeline(conn)))
+}
+
 /// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
 pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
     let choice = if src.import_only() { Choice::of(conn) } else { Choice::default() };

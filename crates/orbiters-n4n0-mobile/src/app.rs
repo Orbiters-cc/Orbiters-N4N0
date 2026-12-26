@@ -541,7 +541,9 @@ impl Core {
         if self.restarting.load(Ordering::SeqCst) {
             return;
         }
-        let mut phone = connection::choose_interface(&osc::lan_addresses());
+        // A test run that must not listen on the network has none.
+        let addresses = if osc::no_network_listening() { Vec::new() } else { osc::lan_addresses() };
+        let mut phone = connection::choose_interface(&addresses);
         let quest = self.prefs.lock().unwrap().quest;
         let running = self.osc.lock().unwrap().as_ref().map(|r| (r.interface.clone(), r.key.0));
         {

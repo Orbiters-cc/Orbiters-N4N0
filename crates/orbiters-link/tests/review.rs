@@ -236,7 +236,8 @@ async fn two_outbound_only_devices_are_told_it_is_not_possible() {
 #[test]
 fn only_reads_are_asked_again() {
     for k in orbiters_link::KINDS {
-        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes" | "projects.read");
+        // `vrchat.session.result` is told, not read: only its first copy counts there, and it changes what is said alone.
+        let read = matches!(k.name, "vrchat.session.result" | "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes" | "projects.read");
         assert_eq!(k.idempotent, read, "{}", k.name);
     }
 }

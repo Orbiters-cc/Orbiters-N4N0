@@ -405,6 +405,15 @@ impl<'a> Gate<'a> {
         }
         Ok(data)
     }
+    /// What it means that work behind this gate ended with `e`: `Stopped` is only what `stop` says. A gate closes for a call without an
+    /// answer too, and that is a lost line.
+    pub fn told(&self, e: Reason) -> Reason {
+        if e == Reason::Stopped && !(self.stop)() {
+            Reason::Offline
+        } else {
+            e
+        }
+    }
     pub fn stopped(&self) -> bool {
         loop {
             if (self.stop)() {
@@ -458,8 +467,11 @@ impl Pull<'_> {
         check(list.digest()? == hash)?;
         Ok(list)
     }
-    pub fn fetch(&self, root: &Path, list: &List, mut tick: impl FnMut(u64)) -> Result<()> {
+    pub fn fetch(&self, root: &Path, list: &List, tick: impl FnMut(u64)) -> Result<()> {
         let gate = Gate::new(self.service, Some(self.device), self.stop, self.role);
+        self.fetch_gated(root, list, tick, &gate).map_err(|e| gate.told(e))
+    }
+    fn fetch_gated(&self, root: &Path, list: &List, mut tick: impl FnMut(u64), gate: &Gate) -> Result<()> {
         let stop = || gate.stopped();
         if stop() {
             return Err(Reason::Offline);
@@ -495,7 +507,7 @@ impl Pull<'_> {
                     let src = base.join(&f.rel);
                     if plain(base, &src)
                         && src.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size)
-                        && hash(&src, &stop, Some(&gate)).is_ok_and(|h| h == f.hash)
+                        && hash(&src, &stop, Some(gate)).is_ok_and(|h| h == f.hash)
                     {
                         if !fsx::copy_new_staged(&src, &path, &|| gate.paced())? {
                             return Err(Reason::Stopped);
@@ -545,7 +557,7 @@ impl Pull<'_> {
                     out.sync_all()?
                 }
                 drop(out);
-                if hash(&path, &stop, Some(&gate))? != f.hash {
+                if hash(&path, &stop, Some(gate))? != f.hash {
                     fs::remove_file(&path)?;
                     if partial && !retry {
                         retry = true;

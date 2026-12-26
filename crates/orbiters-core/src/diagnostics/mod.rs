@@ -27,6 +27,8 @@
 //! of its own; `ORBITERS_DIAGNOSTICS_API=<base>`: to a server under test, from another queue, never with a credential), nor do
 //! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
 
+#[cfg(windows)]
+pub mod big_blocks;
 mod ended;
 pub use ended::installed;
 #[cfg(windows)]
@@ -1093,6 +1095,8 @@ const RUNNING: &str = "service-running.json";
 mod around;
 #[cfg(any(windows, test))]
 mod crash_log;
+#[cfg(target_os = "macos")]
+mod mac_crash;
 #[cfg(windows)]
 pub mod witness;
 
@@ -1267,6 +1271,17 @@ pub(crate) fn unclean_report(
     Some(raw)
 }
 
+/// The report `raw` with the `crash` macOS wrote of that run: its cause where the run left none itself (`known`), else a fact beside.
+#[cfg(target_os = "macos")]
+pub(crate) fn with_mac_crash(mut raw: Raw, known: bool, crash: Option<String>) -> Raw {
+    match crash {
+        Some(crash) if known => raw.stack.push_str(&format!(" · macOS recorded a crash of it: {crash}")), // i18n: not shown (a report)
+        Some(crash) => raw.message = format!("The previous run of the app crashed: {crash}."), // i18n: not shown (a report)
+        None => raw.stack.push_str(" · macOS recorded no crash of it"), // i18n: not shown (a report)
+    }
+    raw
+}
+
 /// The service is the app's (the single instance): a run of before that left its mark ended without quitting (a crash, an
 /// error, ended from outside) in this very start and sign-in of the computer, and is reported now if diagnostics were on for
 /// it and still are, with the last lines of the app's log from that run. This run leaves its own mark while diagnostics are
@@ -1315,7 +1330,14 @@ pub fn service_started(logs: &Path) {
                     p.note(Note::Report(Box::new(raw)));
                 }
             });
-            #[cfg(not(windows))]
+            // macOS's own report of a crash is waited for beside the start.
+            #[cfg(target_os = "macos")]
+            let _ = std::thread::Builder::new().name("unclean-exit".into()).spawn(move || {
+                let (pid, started, known) = (before.pid, before.started, before.error.is_some() || panic.as_ref().is_some_and(|p| p.2));
+                let Some(raw) = unclean_report(before, state, record, panic, lines, now) else { return };
+                p.note(Note::Report(Box::new(with_mac_crash(raw, known, mac_crash::of(pid, started)))));
+            });
+            #[cfg(not(any(windows, target_os = "macos")))]
             if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
                 p.note(Note::Report(Box::new(raw)));
             }
@@ -1512,7 +1534,29 @@ pub(crate) fn logon_session() -> Option<String> {
     ok.then(|| format!("{:016x}", stats[1]))
 }
 
-#[cfg(not(windows))]
+/// (macOS numbers each sign-in, its audit session: `launchctl print gui/<user>` says the same one.)
+#[cfg(target_os = "macos")]
+pub(crate) fn logon_session() -> Option<String> {
+    /// `auditinfo_addr` of <bsm/audit.h>: the user, a mask of two, the terminal (a number, a kind, an address of four), the session, flags.
+    #[repr(C)]
+    #[derive(Default)]
+    struct AuditInfo {
+        user: u32,
+        mask: [u32; 2],
+        terminal: [u32; 6],
+        session: i32,
+        flags: u64,
+    }
+    unsafe extern "C" {
+        fn getaudit_addr(info: *mut AuditInfo, size: i32) -> i32;
+    }
+    let mut info = AuditInfo::default();
+    // SAFETY: a query about this process into a structure of ours, its size passed.
+    let ok = unsafe { getaudit_addr(&mut info, std::mem::size_of::<AuditInfo>() as i32) } == 0;
+    (ok && info.session > 0).then(|| format!("{:016x}", info.session))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn logon_session() -> Option<String> {
     None
 }

@@ -265,7 +265,7 @@ impl Runtime {
             let from = match r.from { From::Port { port, .. } => Some(port), _ => None };
             from.into_iter().chain(r.to.iter().filter_map(|t| match t.place { Place::Port { port } => Some(port), _ => None }))
         }).collect();
-        (port..=u16::MAX).skip(1).take(500).find(|p| ![self.here.vrchat, VRCHAT_SENDS_TO].contains(p) && !ours.contains(p) && self.here.own != Some(*p) && !held.iter().any(|h| h.port == *p))
+        (port..=u16::MAX).skip(1).take(500).find(|p| ![self.here.vrchat, VRCHAT_SENDS_TO].contains(p) && !ours.contains(p) && self.here.own != Some(*p) && !held.iter().any(|h| h.port == *p) && crate::roster::may_listen(*p))
     }
 
     fn held(&self, run: &[Route]) -> HeldNow {
@@ -329,7 +329,11 @@ impl Runtime {
             let state = match there {
                 Some(pid) => Some(State::Taken { port, program: crate::roster::program_name(pid), free: free() }),
                 None => match self.running.as_mut().map(|r| r.open(door, others)) {
-                    Some(Err(e)) if e.kind() == std::io::ErrorKind::AddrInUse => Some(State::Taken { port, program: None, free: match door { Door::Osc(port) => self.free(&held.udp, port), Door::Lights(_) => None } }),
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                        // A Mac refuses the lights' port beside a program that listens everywhere, where Windows lets both hear: it is named.
+                        let there = if cfg!(target_os = "macos") { Runtime::holder(&held.udp, port, others) } else { None };
+                        Some(State::Taken { port, program: there.and_then(crate::roster::program_name), free: match door { Door::Osc(port) => self.free(&held.udp, port), Door::Lights(_) => None } })
+                    }
                     Some(Err(_)) => Some(State::Refused { port }),
                     _ => None,
                 },

@@ -1293,8 +1293,18 @@ fn told_sent(packet: &OscPacket) {
 /// Windows, the first time a program listens beyond loopback, its firewall asks the person in a window that takes the
 /// foreground; a test program is named by a hash of its build, so each new one asks again, and while the prompt is up no game
 /// or agent gets the focus. mDNS is what listens: a test run has nothing to find on the network anyway.
+///
+/// Tests need no variable for it: in them (`test-support` is switched on by tests' dependencies alone) it holds unless
+/// [`network_asked_for`]. A plain `cargo test` once announced a stand-in VRChat that the person's own N4N0 connected to.
 pub fn no_network_listening() -> bool {
-    std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").is_some()
+    let tests = cfg!(any(test, feature = "test-support"));
+    std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").is_some() || (tests && !network_asked_for())
+}
+
+/// Whether somebody asked a test or an example, by `ORBITERS_TEST_ON_NETWORK=1`, to announce, browse or listen on the real
+/// network, where their own Orbiters and VRChat hear it. Nothing sets it by default.
+pub fn network_asked_for() -> bool {
+    std::env::var_os("ORBITERS_TEST_ON_NETWORK").is_some_and(|v| v == "1")
 }
 
 /// Where the VR sandbox writes the VRChat OSCQuery service it found for a test app (`ORBITERS_VRCHAT_OSCQUERY_FILE`), read
@@ -1534,6 +1544,10 @@ fn announce(a: &Announcement, ttl: u32) -> std::io::Result<()> {
         for answer in answers(a, ttl) { socket.send_to(&answer, &peer)?; }
         return Ok(());
     }
+    // Neither to the network nor to this computer's own mDNS, whichever [`Discovery`].
+    if no_network_listening() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     let group: socket2::SockAddr = SocketAddr::from(([224, 0, 0, 251], 5353)).into();
     let Some(route) = &a.direct else {
         // The default interface may have changed since a failed first announcement.
@@ -1602,7 +1616,7 @@ fn announce_later(a: Announcement, waits: &'static [u64]) {
             self.0.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    if a.direct.is_none() && no_network_listening() { return; }
+    if no_network_listening() { return; }
     a.state.sending.fetch_add(1, Ordering::AcqRel);
     let guard = SendingGuard(a.state.sending.clone());
     if std::thread::Builder::new().name("oscquery-announce".into()).spawn(move || {
@@ -2042,8 +2056,13 @@ mod platform_tests {
         assert!(query.windows(2).any(|w| w == 4243u16.to_be_bytes()), "the query port is in the SRV record");
         assert!(osc.windows(2).any(|w| w == 4242u16.to_be_bytes()), "the OSC port is in the SRV record");
         assert!(query.windows(4).any(|w| w == [192, 168, 1, 20]), "the phone's address is in the A record");
-        // No chosen VRChat and a socket that may not multicast: nothing fails.
-        announce(&a, ANSWER_TTL).unwrap();
+        // A test announces nothing. On the network, no chosen VRChat and a socket that may not multicast: nothing fails.
+        let sent = announce(&a, ANSWER_TTL);
+        if no_network_listening() {
+            assert_eq!(sent.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        } else {
+            sent.unwrap();
+        }
     }
 }
 
@@ -2741,6 +2760,8 @@ mod tests {
                 .args(["--exact", "osc::tests::discovery_port_bind_failure_retries_while_osc_receiver_stays_up", "--nocapture"])
                 .env(CHILD, "1")
                 .env_remove("ORBITERS_NO_NETWORK_LISTENING")
+                // Its discovery port and its peer are this test's own, on loopback.
+                .env("ORBITERS_TEST_ON_NETWORK", "1")
                 .env_remove("ORBITERS_VRCHAT_OSCQUERY_FILE")
                 .output()
                 .unwrap();

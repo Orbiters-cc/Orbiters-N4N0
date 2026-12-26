@@ -502,6 +502,7 @@ pub(crate) fn retry_cleanup() {}
 #[cfg(windows)]
 pub(crate) mod crash {
     use super::{header, known_module, ABORTED, AT_CALLED_FROM, AT_CALLER, AT_CODE, AT_DONE, AT_FREE, AT_LEFT, AT_LIMIT, AT_MODULE, AT_OFFSET};
+    use super::super::big_blocks;
     use super::{EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
     use crate::locks::*;
     use std::ffi::c_void;
@@ -801,20 +802,37 @@ pub(crate) mod crash {
     unsafe impl std::alloc::GlobalAlloc for Memory {
         unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            given(layout.size(), || unsafe { std::alloc::System.alloc(layout) })
+            noted(given(layout.size(), || unsafe { std::alloc::System.alloc(layout) }), layout.size())
         }
         unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            given(layout.size(), || unsafe { std::alloc::System.alloc_zeroed(layout) })
+            noted(given(layout.size(), || unsafe { std::alloc::System.alloc_zeroed(layout) }), layout.size())
         }
         unsafe fn dealloc(&self, block: *mut u8, layout: std::alloc::Layout) {
+            if layout.size() >= big_blocks::BIG {
+                big_blocks::gone(block);
+            }
             // SAFETY: a block of `System`'s, as the caller promises.
             unsafe { std::alloc::System.dealloc(block, layout) }
         }
         unsafe fn realloc(&self, block: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+            if layout.size() >= big_blocks::BIG {
+                big_blocks::gone(block);
+            }
             // SAFETY: a block of `System`'s, as the caller promises; a refusal leaves it as it is.
-            given(size, || unsafe { std::alloc::System.realloc(block, layout, size) })
+            let new = given(size, || unsafe { std::alloc::System.realloc(block, layout, size) });
+            if new.is_null() { noted(block, layout.size()) } else { noted(new, size) };
+            new
         }
+    }
+
+    /// A big block is written down ([`big_blocks`]).
+    #[inline(always)]
+    fn noted(block: *mut u8, size: usize) -> *mut u8 {
+        if size >= big_blocks::BIG && !block.is_null() {
+            big_blocks::given(block, size);
+        }
+        block
     }
 
     #[inline(always)]

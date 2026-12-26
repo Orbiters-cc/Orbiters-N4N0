@@ -511,12 +511,12 @@ fn the_wire_bodies_read_back_and_the_answer_never_holds_a_session() {
 
 #[test]
 fn a_session_s_end_is_recorded_with_what_this_device_knows_and_nothing_personal() {
-    let end = SessionEnd { call: "GET /auth/user".into(), status: 401, class: "unauthorized_confirmed", signed_in_for_s: Some(3600), origin: "device", user: Some("usr_secret".into()) };
+    let end = SessionEnd { call: "GET /auth/user".into(), status: 401, class: "unauthorized_confirmed", signed_in_for_s: Some(3600), origin: "device", shared: true, user: Some("usr_secret".into()) };
     let around = Around { others_signed_in: Some(1), others: Some(2), other_signed_in_s_before: Some(12), role: "follower" };
     record_end(&end, &around);
     let ends = ENDS.lock().unwrap();
     let line = ends.iter().rev().find(|l| l["origin"] == "device" && l["devices"]["role"] == "follower").expect("recorded").to_string();
-    assert!(line.contains("\"others_signed_in\":1") && !line.contains("usr_secret"));
+    assert!(line.contains("\"others_signed_in\":1") && line.contains("\"shared\":true") && !line.contains("usr_secret"));
 }
 
 /// Round 6: a host sends each follower a heartbeat when it has nothing else, at least every HEARTBEAT; it says when its own

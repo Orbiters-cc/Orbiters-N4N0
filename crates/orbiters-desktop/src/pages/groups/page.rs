@@ -6,6 +6,8 @@
 use super::{abilities_line, authority_text, failure_text, short_code, tail as id_tail, warning_text, Kind, State};
 use super::art::Drafts;
 use crate::controller::groups::{Done, Failure, Outcome, Page, Reply, Request, Sealed, Write};
+pub(super) use crate::pages::columns::TEXT_MAX;
+use crate::pages::columns::{self, Columns, Slot};
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Catalogue, FileTag, GroupCard, InventoryFile, Member, Missing, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, Visibility};
@@ -20,6 +22,10 @@ use std::collections::{HashMap, HashSet};
 /// Members and posts kept loaded at most: past this, a search narrows (Major 9).
 const MEMBERS_MAX: usize = 2000;
 const POSTS_MAX: usize = 1000;
+/// The narrowest a member's row, a role's, a post's or a card of Look gets beside another one.
+pub(super) const CARD_MIN: f32 = 460.0;
+/// From this width on, what acts on a card stands at its top right; under it, at its foot, and its words have the whole width.
+const ACTIONS_BESIDE: f32 = 640.0;
 
 /// A number for each editor opened: a write that ends clears the very editor it came from, and no other (M12).
 fn editor_number() -> u64 {
@@ -58,6 +64,10 @@ pub(crate) struct MemberList {
 }
 
 impl MemberList {
+    /// Made up for the screenshot review: VRChat was asked for `name` and found nobody.
+    pub fn stage_none(&mut self, name: &str) {
+        *self = Self { query: name.into(), asked: name.into(), started: true, ..Default::default() };
+    }
     /// Read again from the start, what is there shown until then.
     fn read_again(&mut self) {
         (self.again, self.started, self.loading, self.offset, self.more, self.failed) = (!self.items.is_empty(), false, false, 0, false, None);
@@ -101,6 +111,10 @@ pub(crate) struct PostList {
 }
 
 impl PostList {
+    /// Read, with nothing in it (the screenshots).
+    pub fn stage_none(&mut self) {
+        *self = Self { started: true, ..Default::default() };
+    }
     fn read_again(&mut self) {
         (self.again, self.started, self.loading, self.offset, self.more, self.failed) = (!self.items.is_empty(), false, false, 0, false, None);
     }
@@ -227,6 +241,10 @@ pub(crate) struct Open {
 }
 
 impl Open {
+    /// Made up for the screenshot review: the page not read yet, or its read failed.
+    pub fn stage_unread(&mut self, failed: Option<Failure>) {
+        (self.page, self.failed) = (None, failed);
+    }
     /// The page of `card`, with the new post the person was writing for it brought back (Major 8).
     pub fn new(card: GroupCard, drafts: &Drafts) -> Self {
         let composer = drafts.newest(&card.id).map(|k| Composer { id: k.id.clone(), draft: k.draft.clone(), restored: true });
@@ -510,7 +528,7 @@ fn role_label(sealed: &Sealed, id: &str) -> String {
 pub(super) fn line(ui: &mut Ui, label: &str, value: &str) {
     let w = ui.available_width();
     let p = ui.painter().clone();
-    let galley = p.layout_job(Txt::new(value, 13.5).color(theme::fg()).line_height(19.0).job(w - 150.0));
+    let galley = p.layout_job(Txt::new(value, 13.5).color(theme::fg()).line_height(19.0).job((w - 150.0).min(TEXT_MAX)));
     // A long label (a flag's, in some languages) goes on as many lines as it takes: never over its value.
     let label = p.layout_job(Txt::new(label, 12.5).color(theme::fg_3()).line_height(19.0).job(140.0));
     let (rect, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(label.size().y).max(19.0) + 10.0), Sense::hover());
@@ -521,7 +539,7 @@ pub(super) fn line(ui: &mut Ui, label: &str, value: &str) {
 pub(super) fn note(ui: &mut Ui, text: &str, tone: Color32) {
     let w = ui.available_width();
     let p = ui.painter().clone();
-    let galley = p.layout_job(Txt::new(text, 12.5).color(tone).line_height(18.0).job(w));
+    let galley = p.layout_job(Txt::new(text, 12.5).color(tone).line_height(18.0).job(w.min(TEXT_MAX)));
     let (rect, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 8.0), Sense::hover());
     p.galley(rect.min + vec2(0.0, 4.0), galley, tone);
 }
@@ -731,7 +749,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let scrolled = egui::ScrollArea::vertical().id_salt(("group-page", tab as u8)).auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
-            ui.set_max_width(ui.available_width().min(980.0));
             head(ui, cx, state, &scope, &mut acts);
             // What may have been done here, on every tab, with its check (Blocker 2).
             let group = state.open.as_ref().map(|o| o.id.clone()).unwrap_or_default();
@@ -750,8 +767,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                         }
                     }
                     None => {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 180.0), Sense::hover());
-                        orbiters_ui::feedback::shimmer(ui.painter(), r, theme::CARD_RADIUS);
+                        let n = columns::fit(ui.available_width(), CARD_MIN, 2).0;
+                        skeleton(ui, n, CARD_MIN, 180.0);
                     }
                 }
                 return;
@@ -779,6 +796,30 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if state.creator.as_mut().is_some_and(|c| c.show(&ctx, cx)) {
         state.creator = None;
     }
+}
+
+/// `count` cards still being read, in as many columns as the cards themselves will have.
+pub(super) fn skeleton(ui: &mut Ui, count: usize, min: f32, height: f32) {
+    let (n, w) = columns::fit(ui.available_width(), min, count);
+    let rows = count.div_ceil(n) as f32;
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows * (height + columns::GAP) - columns::GAP), Sense::hover());
+    for i in 0..count {
+        let at = area.min + vec2((i % n) as f32 * (w + columns::GAP), (i / n) as f32 * (height + columns::GAP));
+        orbiters_ui::feedback::shimmer(ui.painter(), Rect::from_min_size(at, vec2(w, height)), theme::CARD_RADIUS);
+    }
+}
+
+/// How high the banner is on a page `w` wide in a window `window` high: as high as its width asks, so that its picture is cropped
+/// alike at every width, and never so high that the page under it is gone. Tall on Look (the pictures are its subject), a strip
+/// on the other tabs (their lists matter there).
+fn banner_height(w: f32, window: f32, look: bool) -> f32 {
+    if look { (w / 4.4).min(window * 0.3).clamp(120.0, 420.0) } else { (w / 9.0).min(window * 0.13).clamp(84.0, 190.0) }
+}
+
+/// The part of a picture a wide banner shows: its middle, a little up, where faces and names are.
+fn banner_uv(size: egui::Vec2, target: egui::Vec2) -> Rect {
+    let uv = super::super::launcher::cover_uv(size, target);
+    uv.translate(vec2(0.0, -uv.top() * 0.2))
 }
 
 /// The Orbiters environment the window follows (its Development switch).
@@ -953,8 +994,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     if widgets::Button::new(tr("Open on vrchat.com")).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("group-web").show_at(ui, web).clicked() {
         acts.push(Act::Web);
     }
-    // Tall on Look (the pictures are its subject), a strip on the other tabs (their lists matter there).
-    let banner_h = if tab == Tab::Look { (w / 4.2).clamp(120.0, 210.0) } else { 84.0 };
+    let banner_h = banner_height(w, ctx.content_rect().height(), tab == Tab::Look);
     let (hero, _) = ui.allocate_exact_size(vec2(w, banner_h + 64.0), Sense::hover());
     let banner = Rect::from_min_size(hero.min, vec2(w, banner_h));
     let p = ui.painter().clone();
@@ -962,7 +1002,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     let banner_url = group.as_ref().map(|g| g.banner_url.clone()).unwrap_or(card.banner_url.clone());
     let icon_url = group.as_ref().map(|g| g.icon_url.clone()).unwrap_or(card.icon_url.clone());
     match state.picture(&ctx, cx.ctl, scope, &banner_url) {
-        Some(t) => paint::squircle_texture(&p, banner, radii, t.id(), super::super::launcher::cover_uv(t.size_vec2(), banner.size()), Color32::WHITE),
+        Some(t) => paint::squircle_texture(&p, banner, radii, t.id(), banner_uv(t.size_vec2(), banner.size()), Color32::WHITE),
         None => {
             let tint = widgets::name_color(&card.name);
             paint::fill_convex(&p, &paint::squircle_points(banner, theme::squircle(theme::CARD_RADIUS)), |at| theme::mix(theme::mix(tint, theme::ink_850(), 0.5), theme::ink_850(), ((at.x - banner.left()) / banner.width()).clamp(0.0, 1.0)))
@@ -1065,6 +1105,15 @@ fn edit_button(ui: &mut Ui, label: &'static str, which: &'static str, at: Rect, 
 
 /// A card of the page: its frame, a caption, then its rows.
 fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+    let (ground, rect) = card_words(ui, glyph, title, body);
+    card_ground(ui, ground, rect);
+    ui.allocate_exact_size(rect.size(), Sense::hover());
+}
+fn card_ground(ui: &Ui, ground: egui::layers::ShapeIdx, rect: Rect) {
+    ui.painter().set(ground, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
+}
+/// What a card holds, and the place of its ground, painted once its height is known (its neighbour's, when that is higher).
+fn card_words(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) -> (egui::layers::ShapeIdx, Rect) {
     let w = ui.available_width();
     let top = ui.cursor().min;
     let bg = ui.painter().add(egui::Shape::Noop);
@@ -1074,9 +1123,7 @@ fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
     widgets::section_header(&mut child, glyph, title, None);
     body(&mut child);
     let h = child.min_rect().height() + 18.0 + 20.0;
-    let rect = Rect::from_min_size(top, vec2(w, h));
-    ui.painter().set(bg, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
-    ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    (bg, Rect::from_min_size(top, vec2(w, h)))
 }
 
 pub(super) fn button_row(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
@@ -1095,6 +1142,38 @@ fn picker(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vr
     pictures_grid(ui, cx, state, scope, purpose, &files, more, loading, failed, acts, |file, rect| Act::Write(Write::ApplyArt { group: group.clone(), slot, file: file.id.clone(), back: None }, rect));
 }
 
+/// Cards side by side, those of a row as high as the highest of them.
+struct Row {
+    columns: Columns,
+    held: Vec<(Slot, egui::layers::ShapeIdx, Rect)>,
+}
+impl Row {
+    fn card(&mut self, ui: &mut Ui, key: Id, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) {
+        let slot = self.columns.next_in(key, self.held.len());
+        let (ground, rect) = card_words(&mut self.columns.part(ui, &slot), glyph, title, body);
+        self.held.push((slot, ground, rect));
+        if self.held.len() == self.columns.count() {
+            self.end(ui);
+        }
+    }
+    fn end(&mut self, ui: &Ui) {
+        let h = self.held.iter().map(|(_, _, r)| r.height()).fold(0.0, f32::max);
+        for (slot, ground, _) in self.held.drain(..) {
+            card_ground(ui, ground, slot.rect(h));
+            self.columns.drew(&slot, h);
+        }
+    }
+    fn finish(mut self, ui: &mut Ui) {
+        self.end(ui);
+        self.columns.finish(ui);
+    }
+}
+
+/// The columns of a tab's cards, of this group.
+pub(super) fn columns_id(group: &str, what: &str) -> Id {
+    Id::unique(("group-columns", what, group))
+}
+
 fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrchat_data::Scope, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     let Some(open) = state.open.as_ref() else { return };
@@ -1106,10 +1185,11 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     let busy = state.flow.is_some();
     // Why the pictures have no edit button, when it is not the role.
     unknown(ui, &can_art, "art", acts);
+    let mut row = Row { columns: Columns::new(ui, columns_id(&group.id, "look"), CARD_MIN, uploaded.len() + 2), held: Vec::new() };
     for up in uploaded {
         let (slot, file) = (up.slot, up.file.clone());
         let thumb = state.picture(&ctx, cx.ctl, scope, &up.url());
-        card(ui, icons::UPLOAD_SIMPLE, tr("Uploaded, not applied yet"), |ui| {
+        row.card(ui, Id::unique(("look-uploaded", file.as_str())), icons::UPLOAD_SIMPLE, tr("Uploaded, not applied yet"), |ui| {
             if let Some(t) = &thumb {
                 let w = 220.0f32.min(ui.available_width());
                 let (r, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0), Sense::hover());
@@ -1124,7 +1204,7 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         });
     }
     // The nameplate banner: exported, never applied by this version (B4).
-    card(ui, icons::TAG, tr("Nameplate banner"), |ui| {
+    row.card(ui, Id::unique("look-nameplate-card"), icons::TAG, tr("Nameplate banner"), |ui| {
         note(ui, tr("VRChat's new nameplate banner comes in two modes: Anchored (2048 × 385) and Centered (2048 × 472). Make both in the studio from one picture, then upload them on vrchat.com."), theme::fg_2());
         if !g::NameplateApply::current().can_apply() {
             note(ui, tr("Direct apply is unavailable in this version."), theme::WARN);
@@ -1139,7 +1219,7 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         });
     });
     // Its words: read here, changed on vrchat.com (not in this version).
-    card(ui, icons::INFO, tr("About"), |ui| {
+    row.card(ui, Id::unique("look-about-card"), icons::INFO, tr("About"), |ui| {
         if !group.description.is_empty() {
             line(ui, tr("Description"), &group.description);
         }
@@ -1154,6 +1234,7 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         }
         note(ui, tr("The name, description, rules and links are changed on vrchat.com."), theme::fg_3());
     });
+    row.finish(ui);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1188,14 +1269,11 @@ fn pictures_grid(
             note(ui, tr("Nothing here yet. VRChat+ lets you upload pictures to your gallery and icons."), theme::fg_3());
         }
         let w = ui.available_width();
-        let square = matches!(purpose, Purpose::Art(ArtSlot::Icon));
-        let tile_w = if square { 96.0 } else { 176.0 };
-        let tile_h = if square { 96.0 } else { 99.0 };
-        let cols = (((w + 10.0) / (tile_w + 10.0)).floor() as usize).max(1);
-        let rows = files.len().div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(w, (rows as f32 * (tile_h + 10.0) - 10.0).max(0.0)), Sense::hover());
-        for (i, f) in files.iter().enumerate() {
-            let r = Rect::from_min_size(area.min + vec2((i % cols) as f32 * (tile_w + 10.0), (i / cols) as f32 * (tile_h + 10.0)), vec2(tile_w, tile_h));
+        let (min, shape) = if matches!(purpose, Purpose::Art(ArtSlot::Icon)) { (96.0, 1.0) } else { (176.0, 16.0 / 9.0) };
+        let (tiles, h) = columns::tiles(files.len(), w, min, 10.0, shape);
+        let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        for (f, r) in files.iter().zip(tiles) {
+            let r = r.translate(area.min.to_vec2());
             if !ui.is_rect_visible(r) {
                 continue;
             }
@@ -1274,10 +1352,11 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
     if full {
         note(ui, tr("Many members are loaded: search by name to find someone."), theme::fg_3());
     }
-    let w = ui.available_width();
+    // Side by side in reading order, by their place in the list: a search, or roles opened, changes nobody's column but by it.
+    let mut columns = Columns::new(ui, columns_id(&o.id, "members"), CARD_MIN, rows.len());
     let mut withheld = false;
-    for row in rows {
-        let Some(o) = state.open.as_mut() else { return };
+    for (place, row) in rows.into_iter().enumerate() {
+        let Some(o) = state.open.as_mut() else { break };
         // Which row it is, borrowed (DPG-22: a row out of view made a copy of its member's id on every frame, 2,000 a
         // frame on a full roster); made owned only for a press of its Roles button.
         let open_now = {
@@ -1287,12 +1366,15 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
             };
             key.is_some() && open_for.as_deref() == key
         };
-        if !open_now {
-            let next = Rect::from_min_size(ui.cursor().min, vec2(w, 60.0));
-            if !ui.is_rect_visible(next.expand(120.0)) {
-                ui.allocate_exact_size(next.size(), Sense::hover());
-                continue;
-            }
+        let key = match row {
+            None => Id::unique("group-member-me"),
+            Some(i) => Id::unique(("group-member", o.members.items.get(i).map(row_key))),
+        };
+        let slot = columns.next_in(key, place % columns.count());
+        let w = slot.width;
+        if !open_now && !slot.in_view(ui, 60.0, 120.0) {
+            columns.hold(&slot, 60.0);
+            continue;
         }
         #[cfg(test)]
         {
@@ -1307,7 +1389,8 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
         let roles: Vec<Role> = o.roles().to_vec();
         // A member's roles open in their own card, which grows with them (REQUEST28).
         let chooser = (open_now && (m.complete() || mine) && m.roles_known && m.membership().is_some()).then(|| Chooser::of(ui, &m, &roles, w - 24.0));
-        let (card, _) = ui.allocate_exact_size(vec2(w, 60.0 + chooser.as_ref().map_or(0.0, |c| c.height)), Sense::hover());
+        let card = slot.rect(60.0 + chooser.as_ref().map_or(0.0, |c| c.height));
+        columns.drew(&slot, card.height());
         let rect = Rect::from_min_size(card.min, vec2(w, 60.0));
         // Roles can be given or taken back only on a whole record that says which membership it is (its id and when it began:
         // M8, Blocker 4, verify3 Blocker 1, verify4 F1), when some role allows it.
@@ -1355,6 +1438,7 @@ fn members(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::v
             chooser.show(ui, o, &m, &roles, under, busy, acts);
         }
     }
+    columns.finish(ui);
     // Members shown whose record VRChat gave in part: their roles are left alone here, and it says why.
     if withheld {
         unread(ui, super::missing_text(Missing::Member), "members", acts);
@@ -1388,11 +1472,14 @@ fn allowed_assign(o: &Open, r: &Role, user: &str) -> bool {
 struct Chooser {
     /// The role (its place in the group's), its label, and its chip's width and place.
     chips: Vec<(usize, String, f32, egui::Vec2)>,
+    /// What a press does, over them, on as many lines as the card's width asks for; and where the chips start under it.
+    says: std::sync::Arc<egui::Galley>,
+    top: f32,
     height: f32,
 }
 
 impl Chooser {
-    /// What the chips start under: the hairline and what a press does.
+    /// What the chips start under when what a press does takes one line, the hairline over it.
     const TOP: f32 = 36.0;
 
     fn of(ui: &Ui, m: &Member, roles: &[Role], w: f32) -> Self {
@@ -1408,7 +1495,9 @@ impl Chooser {
             })
             .collect();
         let (spots, h) = widgets::flow(&found.iter().map(|c| c.2).collect::<Vec<_>>(), w, 30.0, 8.0);
-        Self { chips: found.into_iter().zip(spots).map(|((i, label, cw), at)| (i, label, cw, at)).collect(), height: Self::TOP + h + 14.0 }
+        let says = ui.painter().layout_job(Txt::new(tr("Press a role to give it or take it back. Each press asks VRChat once."), 12.0).color(theme::fg_3()).job(w.min(TEXT_MAX)));
+        let top = (says.size().y + 20.0).max(Self::TOP);
+        Self { chips: found.into_iter().zip(spots).map(|((i, label, cw), at)| (i, label, cw, at)).collect(), says, top, height: top + h + 14.0 }
     }
 
     /// Each chip a press of its own: ids taken at the press (M3).
@@ -1417,12 +1506,12 @@ impl Chooser {
         let Some(membership) = m.membership() else { return };
         let p = ui.painter().clone();
         p.hline(rect.x_range(), rect.top(), theme::hairline());
-        widgets::text_truncated(&p, pos2(rect.left(), rect.top() + 18.0), Align2::LEFT_CENTER, &Txt::new(tr("Press a role to give it or take it back. Each press asks VRChat once."), 12.0).color(theme::fg_3()), rect.width());
+        p.galley(pos2(rect.left(), rect.top() + (self.top - self.says.size().y) * 0.5), self.says.clone(), theme::fg_3());
         for (i, label, cw, at) in &self.chips {
             let Some(r) = roles.get(*i) else { continue };
             let has = m.role_ids.contains(&r.id);
             let verdict = o.can(Action::AssignRole { role: &r.id, user: &m.user_id, membership: &membership, add: !has });
-            let cr = Rect::from_min_size(rect.min + vec2(0.0, Self::TOP) + *at, vec2(*cw, 30.0));
+            let cr = Rect::from_min_size(rect.min + vec2(0.0, self.top) + *at, vec2(*cw, 30.0));
             // Group, member, membership, role and direction are the press's: a list read again under a press that would turn
             // "give" into "take back", or make it someone's new membership, makes it another control, which that press is not
             // on (Major 3, verify4 F1).
@@ -1478,65 +1567,68 @@ fn roles(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<Act>) {
     if !roles.is_empty() && can_create.allowed() {
         rights_on_the_web(ui, "roles", acts);
     }
-    if o.role_editor.as_ref().is_some_and(|e| e.baseline().is_none()) {
-        role_editor(ui, o, catalogue.as_deref(), busy, acts);
+    let making = o.role_editor.as_ref().is_some_and(|e| e.baseline().is_none());
+    let mut columns = Columns::new(ui, columns_id(&o.id, "roles"), CARD_MIN, roles.len() + usize::from(making));
+    // A role being made or changed has its card among the others.
+    let mut edit_in = |ui: &mut Ui, columns: &mut Columns, o: &mut Open, key: Id, acts: &mut Vec<Act>| {
+        let slot = columns.next(key);
+        let mut part = columns.part(ui, &slot);
+        role_editor(&mut part, o, catalogue.as_deref(), busy, acts);
+        columns.drew(&slot, part.min_rect().height());
+    };
+    if making {
+        edit_in(ui, &mut columns, o, Id::unique("group-role-new"), acts);
     }
     for r in &roles {
+        let key = Id::unique(("group-role", r.id.as_str()));
         if o.role_editor.as_ref().and_then(|e| e.baseline()).is_some_and(|b| b.id == r.id) {
-            role_editor(ui, o, catalogue.as_deref(), busy, acts);
+            edit_in(ui, &mut columns, o, key, acts);
             continue;
         }
         let rename = RoleChange { name: Some(String::new()), ..Default::default() };
         let editable = r.whole && o.can(Action::EditRole { role: &r.id, change: &rename }).allowed();
         let deletable = o.can(Action::DeleteRole { role: &r.id });
-        let w = ui.available_width();
+        let slot = columns.next(key);
+        let w = slot.width;
         let p = ui.painter().clone();
-        let desc = if r.description.is_empty() { None } else { Some(p.layout_job(Txt::new(g::text(&r.description, g::ROLE_DESCRIPTION_MAX), 12.5).color(theme::fg_3()).line_height(18.0).job(w - 260.0))) };
+        let beside = w >= ACTIONS_BESIDE;
+        let acts_on = editable || deletable.allowed();
+        // What its words have: the actions' room only where they stand beside them.
+        let room = if beside && acts_on { w - 280.0 } else { w - 64.0 };
+        let tags = role_tags(r);
+        let tags = p.layout_job(Txt::new(tags.join(" · "), 12.0).color(theme::fg_3()).line_height(17.0).job(room));
+        let th = tags.size().y - 17.0;
+        let desc = if r.description.is_empty() { None } else { Some(p.layout_job(Txt::new(g::text(&r.description, g::ROLE_DESCRIPTION_MAX), 12.5).color(theme::fg_3()).line_height(18.0).job(room.min(TEXT_MAX)))) };
         // Its rights by name, as VRChat has them: read, not changed, here.
-        let named = (!r.is_owner_role() && !r.permissions.is_empty()).then(|| p.layout_job(Txt::new(rights_text(&r.permissions, catalogue.as_deref()), 12.0).color(theme::fg_2()).line_height(17.0).job(w - 64.0)));
+        let named = (!r.is_owner_role() && !r.permissions.is_empty()).then(|| p.layout_job(Txt::new(rights_text(&r.permissions, catalogue.as_deref()), 12.0).color(theme::fg_2()).line_height(17.0).job((w - 64.0).min(TEXT_MAX))));
         let dh = desc.as_ref().map_or(0.0, |d| d.size().y + 4.0);
-        let h = 64.0 + dh + named.as_ref().map_or(0.0, |n| n.size().y + 6.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let words = 64.0 + th + dh + named.as_ref().map_or(0.0, |n| n.size().y + 6.0);
+        let h = if acts_on && !beside { words + 40.0 } else { words };
+        let rect = slot.rect(h);
+        columns.drew(&slot, h);
         widgets::frame(&p, rect, 14.0, theme::surface());
         let glyph = if r.is_owner_role() { icons::SHIELD_CHECK } else if r.default_role { icons::USERS_THREE } else if r.management { icons::SHIELD_CHECK } else { icons::TAG };
         widgets::icon(&p, pos2(rect.left() + 24.0, rect.top() + 24.0), glyph, 16.0, if r.management || r.is_owner_role() { theme::accent() } else { theme::fg_3() });
-        widgets::text_truncated(&p, pos2(rect.left() + 44.0, rect.top() + 24.0), Align2::LEFT_CENTER, &Txt::new(g::label(&r.name, g::ROLE_NAME_MAX), 15.0).weight(weight::SEMIBOLD), w - 280.0);
-        let mut tags: Vec<String> = Vec::new();
-        if r.is_owner_role() {
-            tags.push(tr("Owner").into());
-        }
-        if r.default_role {
-            tags.push(tr("Everyone").into());
-        }
-        if r.management {
-            tags.push(tr("Management").into());
-        }
-        if r.self_assignable {
-            tags.push(tr("Members can take it").into());
-        }
-        if r.added_on_join {
-            tags.push(tr("Given on joining").into());
-        }
-        if r.requires_two_factor {
-            tags.push(tr("Two-factor").into());
-        }
-        if r.requires_purchase {
-            tags.push(tr("Bought in the store").into());
-        }
-        let n = if r.is_owner_role() { tr("Every right").to_string() } else { orbiters_i18n::tr!("{n} rights", n = r.permissions.len()) };
-        tags.push(n);
-        widgets::text_truncated(&p, pos2(rect.left() + 44.0, rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(tags.join(" · "), 12.0).color(theme::fg_3()), w - 280.0);
+        widgets::text_truncated(&p, pos2(rect.left() + 44.0, rect.top() + 24.0), Align2::LEFT_CENTER, &Txt::new(g::label(&r.name, g::ROLE_NAME_MAX), 15.0).weight(weight::SEMIBOLD), room);
+        p.galley(pos2(rect.left() + 44.0, rect.top() + 37.5), tags, theme::fg_3());
         if let Some(d) = desc {
-            p.galley(pos2(rect.left() + 44.0, rect.top() + 58.0), d, theme::fg_3());
+            p.galley(pos2(rect.left() + 44.0, rect.top() + 58.0 + th), d, theme::fg_3());
         }
         if let Some(n) = named {
-            p.galley(pos2(rect.left() + 44.0, rect.top() + 58.0 + dh), n, theme::fg_2());
+            p.galley(pos2(rect.left() + 44.0, rect.top() + 58.0 + th + dh), n, theme::fg_2());
         }
-        let edit = Rect::from_min_size(pos2(rect.right() - 212.0, rect.top() + 14.0), vec2(96.0, 32.0));
+        // Beside its words, or at the card's foot: Edit first there, each where the other is not.
+        let (edit, del) = if beside {
+            (pos2(rect.right() - 212.0, rect.top() + 14.0), pos2(rect.right() - 108.0, rect.top() + 14.0))
+        } else {
+            let foot = pos2(rect.left() + 44.0, rect.top() + words - 4.0);
+            (foot, if editable { foot + vec2(104.0, 0.0) } else { foot })
+        };
+        let edit = Rect::from_min_size(edit, vec2(96.0, 32.0));
         if editable && widgets::Button::new(tr("Edit")).icon(icons::PENCIL_SIMPLE).size(widgets::Size::Sm).enabled(!busy).id_salt(("role-edit", r.id.as_str())).show_at(ui, edit).clicked() {
             o.role_editor = Some(RoleEditor::of(r.clone(), RoleEdit::of(r)));
         }
-        let del = Rect::from_min_size(pos2(rect.right() - 108.0, rect.top() + 14.0), vec2(96.0, 32.0));
+        let del = Rect::from_min_size(del, vec2(96.0, 32.0));
         if deletable.allowed() {
             let resp = widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(!busy).id_salt(("role-delete", r.id.as_str())).show_at(ui, del);
             if widgets::activated_fresh(&resp) {
@@ -1544,6 +1636,36 @@ fn roles(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<Act>) {
             }
         }
     }
+    columns.finish(ui);
+}
+
+/// What a role is, in a few words each.
+fn role_tags(r: &Role) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    if r.is_owner_role() {
+        tags.push(tr("Owner").into());
+    }
+    if r.default_role {
+        tags.push(tr("Everyone").into());
+    }
+    if r.management {
+        tags.push(tr("Management").into());
+    }
+    if r.self_assignable {
+        tags.push(tr("Members can take it").into());
+    }
+    if r.added_on_join {
+        tags.push(tr("Given on joining").into());
+    }
+    if r.requires_two_factor {
+        tags.push(tr("Two-factor").into());
+    }
+    if r.requires_purchase {
+        tags.push(tr("Bought in the store").into());
+    }
+    let n = if r.is_owner_role() { tr("Every right").to_string() } else { orbiters_i18n::tr!("{n} rights", n = r.permissions.len()) };
+    tags.push(n);
+    tags
 }
 
 /// Rights by VRChat's names for them, or their keys.
@@ -1730,21 +1852,27 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
             note(ui, tr("Writing posts needs the right to manage the group's announcements."), theme::fg_3());
         }
     }
-    if o.composer.is_some() {
-        composer(ui, o, busy, kept, acts);
-    }
     if let Some(f) = o.posts.failed {
         note(ui, &failure_text(f), theme::WARN);
     }
     let role_names: HashMap<String, String> = o.roles().iter().map(|r| (r.id.clone(), g::label(&r.name, g::ROLE_NAME_MAX))).collect();
     let count = o.posts.items.len();
+    let mut columns = Columns::new(ui, columns_id(&o.id, "posts"), CARD_MIN, count + usize::from(o.composer.is_some()));
+    // The one being written has its card among the others, the first of them.
+    if o.composer.is_some() {
+        let slot = columns.next_in(Id::unique("group-post-new"), 0);
+        let mut part = columns.part(ui, &slot);
+        composer(&mut part, o, busy, kept, acts);
+        columns.drew(&slot, part.min_rect().height());
+    }
     for index in 0..count {
         let Some(id) = o.posts.items.get(index).map(|p| p.id.as_str()) else { break };
-        let w = ui.available_width();
+        let slot = columns.next(Id::unique(("group-post", id)));
+        let w = slot.width;
         // Copied and laid out only in view; elsewhere its last measured height (or a guess) holds its place (Major 9).
         let h = o.post_heights.get(id).copied().unwrap_or(140.0);
-        let (slot, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        if !ui.is_rect_visible(slot.expand(200.0)) {
+        if !slot.in_view(ui, h, 200.0) {
+            columns.hold(&slot, h);
             continue;
         }
         #[cfg(test)]
@@ -1753,15 +1881,18 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
         }
         let Some(post) = o.posts.items.get(index).cloned() else { break };
         let p = ui.painter().clone();
-        let text = p.layout_job(Txt::new(g::text(&post.text, g::POST_TEXT_MAX), 13.5).color(theme::fg_2()).line_height(20.0).job(w - 48.0));
-        let measured = 96.0 + text.size().y;
+        let text = p.layout_job(Txt::new(g::text(&post.text, g::POST_TEXT_MAX), 13.5).color(theme::fg_2()).line_height(20.0).job((w - 48.0).min(TEXT_MAX)));
+        let beside = w >= ACTIONS_BESIDE;
+        let words = 96.0 + text.size().y;
+        let measured = if can_post.allowed() && !beside { words + 32.0 } else { words };
         if (measured - h).abs() > 0.5 {
             o.post_heights.insert(post.id.clone(), measured);
             ui.ctx().request_repaint();
         }
-        let rect = Rect::from_min_size(slot.min, vec2(w, measured.min(h.max(measured))));
+        let rect = slot.rect(measured);
+        columns.drew(&slot, measured);
         widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
-        widgets::text_truncated(&p, pos2(rect.left() + 24.0, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::new(g::label(&post.title, g::POST_TITLE_MAX), 16.0).weight(weight::SEMIBOLD), w - 340.0);
+        widgets::text_truncated(&p, pos2(rect.left() + 24.0, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::new(g::label(&post.title, g::POST_TITLE_MAX), 16.0).weight(weight::SEMIBOLD), if can_post.allowed() && beside { w - 340.0 } else { w - 48.0 });
         let who = if post.visibility == Visibility::Public {
             tr("Public").to_string()
         } else if post.role_ids.is_empty() {
@@ -1777,13 +1908,19 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
             // Changed on its group's page: VRChat's edit carries the audience whole and takes no condition, so one made here
             // could undo another moderator's restriction (verify3 Blocker 4).
             let edit_w = widgets::text_size(ui, &Txt::new(tr("Edit on vrchat.com"), 13.0).weight(weight::MEDIUM)).x + 52.0;
-            let edit = Rect::from_min_size(pos2(rect.right() - 116.0 - edit_w, rect.top() + 14.0), vec2(edit_w, 32.0));
+            // Beside its title, or at the card's foot (a quiet button's words start where the text does).
+            let (edit, del) = if beside {
+                (pos2(rect.right() - 116.0 - edit_w, rect.top() + 14.0), pos2(rect.right() - 108.0, rect.top() + 14.0))
+            } else {
+                (pos2(rect.left() + 10.0, rect.top() + words - 14.0), pos2(rect.right() - 116.0, rect.top() + words - 14.0))
+            };
+            let edit = Rect::from_min_size(edit, vec2(edit_w, 32.0));
             if widgets::Button::new(tr("Edit on vrchat.com")).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt(("post-edit-web", post.id.as_str())).show_at(ui, edit).clicked() {
                 acts.push(Act::Web);
             }
             // A post not read whole is not deleted from here (Blocker 3, verify3 Major 5).
             if post.complete {
-                let del = Rect::from_min_size(pos2(rect.right() - 108.0, rect.top() + 14.0), vec2(96.0, 32.0));
+                let del = Rect::from_min_size(del, vec2(96.0, 32.0));
                 let resp = widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(!busy).id_salt(("post-delete", post.id.as_str())).show_at(ui, del);
                 if widgets::activated_fresh(&resp) {
                     acts.push(Act::Write(Write::DeletePost { group: o.id.clone(), post: post.clone() }, resp.rect));
@@ -1791,6 +1928,7 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
             }
         }
     }
+    columns.finish(ui);
     let items_empty = o.posts.items.is_empty();
     if o.posts.loading && !o.posts.again {
         note(ui, tr("Loading posts…"), theme::fg_3());
@@ -2443,6 +2581,82 @@ mod tests {
         assert_eq!(typed(true), ("Half".to_string(), "written".to_string()), "held still");
         let (title, text) = typed(false);
         assert!(title.contains('X') || text.contains('X'), "the same keys do type when it is not: {title} / {text}");
+    }
+
+    /// The banner's picture is cropped alike in every window until the window is too low for it, and the page under it shows.
+    #[test]
+    fn the_banner_follows_the_page_s_width() {
+        for (w, window) in [(744.0, 700.0), (984.0, 800.0), (1580.0, 1311.0), (2264.0, 1400.0)] {
+            let (look, strip) = (banner_height(w, window, true), banner_height(w, window, false));
+            assert!((4.3..5.7).contains(&(w / look)), "{w} by {window}: {look}");
+            assert!(look <= window * 0.31 && strip < look && strip <= window * 0.14, "{w} by {window}: {look}, {strip}");
+        }
+        // No step as the window is resized.
+        for w in 500..2600 {
+            assert!((banner_height(w as f32 + 1.0, 1000.0, true) - banner_height(w as f32, 1000.0, true)).abs() < 0.5);
+        }
+        let uv = banner_uv(vec2(1600.0, 900.0), vec2(1580.0, 340.0));
+        assert!(uv.top() > 0.0 && uv.center().y < 0.5 && uv.bottom() < 1.0, "{uv:?}");
+        assert_eq!(banner_uv(vec2(400.0, 100.0), vec2(300.0, 200.0)).top(), 0.0);
+    }
+
+    /// Every tab in windows of every width: nothing wider than the page, as many columns as it has room for, and no words
+    /// longer than a line is read.
+    #[test]
+    fn the_tabs_use_the_width_they_have() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let snap = ctl.view();
+        let scope = crate::controller::vrchat_data::Scope::of(&snap);
+        for (width, columns) in [(604.0, 1), (744.0, 1), (984.0, 2), (1580.0, 3), (2264.0, 4)] {
+            for tab in [Tab::Look, Tab::Members, Tab::Roles, Tab::Posts] {
+                let mut state = State { staged: true, ..Default::default() };
+                let mut o = open_as(&["*"], &["grol_owner"]);
+                let long = "Words that go on for a good while, as a description does. ".repeat(12);
+                let page = o.page.as_mut().unwrap();
+                (page.group.description, page.group.rules) = (long.clone(), long.clone());
+                let more = page.group.roles.as_mut().unwrap();
+                more.extend((0..6).map(|i| Role { id: format!("grol_x{i}"), name: format!("Role {i}"), description: long.clone(), order: Some(10 + i), known: true, whole: true, ..Default::default() }));
+                o.members.started = true;
+                o.members.items = (0..9).map(|i| Member { user_id: format!("usr_{i}"), display_name: Some(format!("Member {i}")), roles_known: true, ..Default::default() }).collect();
+                o.posts = PostList { items: (0..9).map(|i| Post { id: format!("gpos_{i}"), title: "t".into(), text: long.clone(), complete: true, ..Default::default() }).collect(), started: true, ..Default::default() };
+                state.open = Some(o);
+                let ctx = egui::Context::default();
+                let (mut wide, mut lines) = (0.0f32, 0.0f32);
+                let mut starts = HashSet::new();
+                for t in 0..2 {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 1300.0))), time: Some(t as f64), ..Default::default() };
+                    let mut toasts = orbiters_ui::toast::Toasts::default();
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                        ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
+                        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 1300.0))));
+                        match tab {
+                            Tab::Look => look(ui, &cx, &mut state, &scope, &mut Vec::new()),
+                            Tab::Members => members(ui, &cx, &mut state, &scope, &mut Vec::new()),
+                            Tab::Roles => roles(ui, &mut cx, &mut state, &mut Vec::new()),
+                            _ => posts(ui, &cx, &mut state, &scope, &mut Vec::new()),
+                        }
+                        wide = wide.max(ui.min_rect().width());
+                    });
+                    out.textures_delta.clear();
+                    starts.clear();
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(text) = &s.shape {
+                            lines = lines.max(text.galley.rows.iter().map(|r| r.row.size.x).fold(0.0, f32::max));
+                            // Where each card's long words start says which column it is in.
+                            if text.galley.job.text.starts_with("Words that go on") || text.galley.job.text.starts_with("Member ") {
+                                starts.insert(text.pos.x.round() as i32);
+                            }
+                        }
+                    }
+                }
+                assert!(wide <= width + 0.5, "{tab:?} at {width}: {wide} wide");
+                assert!(lines <= TEXT_MAX + 1.0, "{tab:?} at {width}: a line of {lines}");
+                if tab != Tab::Look {
+                    assert_eq!(starts.len(), columns, "{tab:?} at {width}: {starts:?}");
+                }
+            }
+        }
     }
 
     /// Major 9: a large roster costs its rows in view, not every member loaded, each frame.

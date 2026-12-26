@@ -244,3 +244,5 @@ crates/orbiters-desktop/src/pages/automation/play/tests.rs
 crates/orbiters-core/src/automations_shared_tests.rs
 crates/orbiters-desktop/src/controller/osc_routes/flows_tests.rs
 crates/orbiters-desktop/src/pages/automation/share_tests.rs
+crates/orbiters-desktop/src/pages/automation/feel_tests.rs
+crates/orbiters-n4n0-core/src/flows/feels_tests.rs

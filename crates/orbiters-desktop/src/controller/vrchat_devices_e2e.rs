@@ -2076,13 +2076,35 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     let lent = |d: &Dev| d.ctl.devices_share().unwrap().lent.locked().clone().unwrap();
     assert!(orbiters_link::BlobSource::path_of(&*lent(&b), &hash).is_none(), "lent no longer");
     assert!(lent(&a).none_fetched(), "nor kept there");
-    // Removed on a: from that press on nothing is done for it, and what was is gone with it.
+    // Removed on a: from that press on nothing is done for it. What was done stays to be read until the person leaves.
     let b_id = b.actor.engine.id().to_string();
     a.press(Action::Remove(b_id));
     a.pump();
     assert!(pressed(|| client.detached("test", |_| Ok(()), |c| c.request_invite(NOVA))).is_err());
     assert_eq!(done(&a_sent).len(), 2);
     assert!(b_sent.lock().unwrap().is_empty(), "b itself never asks VRChat");
+    assert_eq!(a.status().vrchat_deeds.len(), 2);
+    a.press(Action::Leave);
+    a.pump();
+    assert!(a.status().vrchat_deeds.is_empty(), "{:?}", a.status().state);
+}
+
+/// Whoever misuses this computer cannot take the list of it away by removing it.
+#[test]
+fn what_was_done_for_a_device_outlives_this_one_s_removal() {
+    use orbiters_core::vrchat_api::through::carry::pressed;
+    let srv = MemServer::default();
+    let (mut a, mut b, _, _, _) = borrowing(&srv, VRCHAT);
+    until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
+    let client = b.ctl.vrchat_session().unwrap().client;
+    pressed(|| client.detached("test", |_| Ok(()), |c| c.boop(NOVA, None))).unwrap();
+    b.press(Action::Remove(a.actor.engine.id().to_string()));
+    until(&mut a, &mut b, "a removed", |a, _| a.status().state == crate::devices::State::Removed);
+    assert_eq!(a.status().vrchat_deeds.len(), 1);
+    a.press(Action::Forget);
+    a.pump();
+    assert!(a.status().state != crate::devices::State::Removed);
+    assert_eq!(a.status().vrchat_deeds.len(), 1, "started again on this device");
 }
 
 /// Everything the groups' pages change is done through the other computer, once each; a picture is never uploaded through it.
@@ -2418,7 +2440,9 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};
             assert_eq!(share.desk_for_tests(&b_id, &serde_json::to_vec(&press).unwrap()), Said::Not { why: Why::NotAllowed });
+            let permitted = share.permission(&b_id);
             a.press(Action::VrchatStop(b_id.to_string()));
+            assert!(share.permission(&b_id) != permitted, "what was pressed before is not for the time after it");
         } else {
             a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
             let start = Instant::now();

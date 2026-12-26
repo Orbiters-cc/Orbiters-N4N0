@@ -765,7 +765,15 @@ mod tests {
         busy: AtomicBool,
         turned_away: AtomicUsize,
         lent: Mutex<Option<Vec<u8>>>,
-        did: Mutex<Vec<(Deed, Names, Outcome)>>,
+        /// What the person is told was done: no more of what was refused.
+        list: Mutex<std::collections::BTreeMap<String, (bool, Outcome)>>,
+        permission: std::sync::atomic::AtomicU64,
+        /// Taken back while VRChat has it, and given again once that answer was withheld.
+        passing: AtomicBool,
+        /// Every action comes in a minute of its own.
+        at_leisure: AtomicBool,
+        /// What the person does over there while a picture is on its way.
+        meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
         crossed: Mutex<Vec<Vec<u8>>>,
     }
     struct There(Arc<Between>);
@@ -776,7 +784,11 @@ mod tests {
         fn signed_out(&self, _: &str) -> bool {
             true
         }
+        fn permission(&self) -> u64 {
+            self.0.permission.load(Ordering::SeqCst)
+        }
         fn fetch(&self, _: &Photo) -> Option<Vec<u8>> {
+            self.0.meanwhile.locked().iter().for_each(|f| f());
             self.0.lent.locked().clone()
         }
         fn held_picture(&self, me: &str, url: &str) -> Option<Vec<u8>> {
@@ -785,8 +797,13 @@ mod tests {
         fn home(&self, me: &str) -> Option<Vec<u8>> {
             (me == ME).then(|| b"the list".to_vec())
         }
-        fn did(&self, deed: &Deed, names: &Names, outcome: &Outcome) {
-            self.0.did.locked().push((deed.clone(), names.clone(), outcome.clone()));
+        fn did(&self, line: &str, what: What, _: &Names, outcome: &Outcome) {
+            let mut list = self.0.list.locked();
+            if refused(outcome) {
+                list.remove(line);
+            } else {
+                list.insert(line.into(), (matches!(what, What::Words), outcome.clone()));
+            }
         }
     }
     struct Link {
@@ -795,8 +812,8 @@ mod tests {
         between: Arc<Between>,
     }
     impl Carrier for Link {
-        fn carry(&self, message: &[u8], _: Duration) -> Carried {
-            if self.between.cut.load(Ordering::SeqCst) {
+        fn carry(&self, message: &[u8], _: Duration, still: &dyn Fn() -> bool) -> Carried {
+            if !still() || self.between.cut.load(Ordering::SeqCst) {
                 return Carried::NotSent;
             }
             if self.between.older.load(Ordering::SeqCst) {
@@ -810,9 +827,15 @@ mod tests {
                 self.between.turned_away.fetch_add(1, Ordering::SeqCst);
                 return Carried::Answer(frame(&Said::Not { why: Why::Busy }, &[]));
             }
+            if self.between.at_leisure.load(Ordering::SeqCst) {
+                self.desk.ledger.locked().begun = Default::default();
+            }
             let room: Arc<dyn Room> = Arc::new(There(self.between.clone()));
             let reply = self.desk.answer("mac", message, &self.client, &room);
             self.between.crossed.locked().extend([message.to_vec(), reply.clone()]);
+            if want("act") && self.between.passing.load(Ordering::SeqCst) {
+                self.between.off.store(false, Ordering::SeqCst);
+            }
             // (The number an action's id begins with is asked again when it is lost: a read like another.)
             if !want("acts") && self.between.lose.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Carried::Lost;
@@ -896,6 +919,10 @@ mod tests {
         (said, bytes.to_vec())
     }
 
+    fn id(desk: &Desk, number: u64) -> String {
+        deed_id((number, desk.ledger.locked().next("mac").1)).unwrap()
+    }
+
     fn get(path: &str) -> Want {
         Want::Do { asked: Asked::get(path), fresh: false }
     }
@@ -906,7 +933,7 @@ mod tests {
     fn the_first_version_reads_on_either_side() {
         struct First(Arc<Desk>, Arc<ClientLock>);
         impl Carrier for First {
-            fn carry(&self, message: &[u8], _: Duration) -> Carried {
+            fn carry(&self, message: &[u8], _: Duration, _: &dyn Fn() -> bool) -> Carried {
                 let v: serde_json::Value = serde_json::from_slice(message).unwrap();
                 let (want, asked) = (&v["want"], &v["want"]["asked"]);
                 // Its own words, as it wrote them itself.
@@ -968,7 +995,7 @@ mod tests {
         client.locked().limiter = limiter.clone();
         let desk = Desk::new(Ledger::open(None));
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
-        let (first, second) = (deed_id(1).unwrap(), deed_id(2).unwrap());
+        let (first, second) = (id(&desk, 1), id(&desk, 2));
         let boop = |id: &str| serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id.into(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None } }).unwrap();
         limiter.locked().waiting.insert("invites", 1);
         desk.answer("mac", &boop(&first), &client, &room);
@@ -993,7 +1020,7 @@ mod tests {
         while !desk.places.locked().taken.is_empty() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(between.did.locked().is_empty());
+        assert!(between.list.locked().is_empty());
     }
 
     /// Removed while the desk waits for the client, its answer made already: it is not given.
@@ -1024,7 +1051,7 @@ mod tests {
                 rx.recv().unwrap();
                 Some(b"[]".to_vec())
             }
-            fn did(&self, _: &Deed, _: &Names, _: &Outcome) {}
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) {}
         }
         let (client, _) = signed_in(|_| panic!("nothing is asked of VRChat"));
         let room: Arc<dyn Room> = Arc::new(Leaving(client.clone(), Arc::default()));
@@ -1091,7 +1118,7 @@ mod tests {
         between.lose.store(3, Ordering::SeqCst);
         pressed(|| here.request_invite(YOU)).unwrap();
         assert_eq!(*seen.locked(), [format!("POST /users/{YOU}/boop {{}}"), format!("POST /requestInvite/{YOU} {{}}")], "asked about, never sent again");
-        assert_eq!(between.did.locked().len(), 2);
+        assert_eq!(between.list.locked().len(), 2);
         // Every answer lost: nobody knows, and it is said so.
         between.lose.store(1_000_000, Ordering::SeqCst);
         assert_eq!(pressed(|| here.boop(YOU, None)).unwrap_err(), Error::OutcomeUnknown);
@@ -1131,7 +1158,7 @@ mod tests {
                     "myMember": { "id": "gmem_b", "userId": ME, "groupId": "grp_b", "joinedAt": "2026-01-01T00:00:00Z", "roleIds": ["grol_top"], "mRoleIds": [], "permissions": ["group-roles-assign"], "membershipStatus": "member" } }),
                 ("GET", "/groups/grp_a") => j!({ "id": "grp_a", "name": "Ours", "ownerId": ME, "roles": [role("grol_own", 0, &["*"], false), role("grol_mods", 3, &["group-bans-manage"], true), role("grol_a", 5, &[], false)],
                     "myMember": { "id": "gmem_a", "userId": ME, "groupId": "grp_a", "joinedAt": "2026-01-01T00:00:00Z", "roleIds": ["grol_own"], "mRoleIds": [], "permissions": ["*"], "membershipStatus": "member" } }),
-                ("GET", "/groups/grp_a/permissions") => j!([{ "name": "group-members-viewall", "allowedToAdd": true }, { "name": "group-bans-manage", "allowedToAdd": true }]),
+                ("GET", "/groups/grp_a/permissions") => j!([{ "name": "group-members-viewall", "allowedToAdd": true }, { "name": "group-bans-manage", "allowedToAdd": true }, { "name": "group-something-new", "allowedToAdd": true, "isManagementPermission": true }]),
                 ("GET", path) if path.contains("/members/") => j!({ "id": "gmem_y", "userId": YOU, "groupId": path.split('/').nth(2).unwrap(), "joinedAt": "2026-01-01T00:00:00Z", "roleIds": [], "mRoleIds": [], "user": { "displayName": "Moss" } }),
                 _ => j!({}),
             })
@@ -1150,8 +1177,10 @@ mod tests {
         const FILE: &str = "https://api.vrchat.cloud/api/1/file/file_a/1/file";
         let instance = format!("12345~private({YOU})~region(eu)~nonce(ab-1)");
         let place = format!("{WORLD}:{instance}");
-        let (mut here, _, _, seen) = two(vrchat(Arc::new(Mutex::new(vec!["hi".into(); 12]))));
+        let (mut here, between, _, seen) = two(vrchat(Arc::new(Mutex::new(vec!["hi".into(); 12]))));
         let changes = || seen.locked().iter().filter(|s| !s.starts_with("GET") && !s.starts_with("PUT /message/")).count();
+        // (More of them than anybody presses in a minute.)
+        between.at_leisure.store(true, Ordering::SeqCst);
         let go = || -> Leave<'static> { Box::new(|| Some(Box::new(()))) };
         let banner = |choice, colour, custom: &str| own_profile_body(&ProfileEdit::Banner { choice, colour, custom: custom.into() }).unwrap();
         let role = RoleDraft { name: "Hosts".into(), description: "They host".into(), permissions: vec!["group-members-viewall".into()], ..Default::default() };
@@ -1211,9 +1240,10 @@ mod tests {
         let (client, _) = signed_in(|_| panic!("nothing is sent"));
         *between.lent.locked() = Some(b"not a picture".to_vec());
         let deed = Deed::RequestInvite { user: YOU.into(), words: None };
-        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: deed_id(1).unwrap(), deed, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
+        let desk = Desk::new(Ledger::open(None));
+        let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want: Want::Act { id: id(&desk, 1), deed, photo: Some(Photo { hash: "a".into(), size: 13 }) } }).unwrap();
         let room: Arc<dyn Room> = Arc::new(There(between.clone()));
-        let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
+        let reply = desk.answer("mac", &message, &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::Photo });
     }
 
@@ -1251,6 +1281,10 @@ mod tests {
         // VRChat's pause is said with its length.
         let (mut here, _, _, _) = two(|_| Ok((429, vec![])));
         assert_eq!(here.user(YOU).unwrap_err(), Error::RateLimited(Duration::from_secs(9)));
+        // To an action it is a no that is known: nothing to send again by itself after it.
+        let (mut here, between, _, seen) = two(|_| Ok((429, vec![])));
+        assert!(matches!(pressed(|| here.boop(YOU, None)), Err(Error::Refused(429, _))));
+        assert_eq!((seen.locked().len(), between.list.locked().len()), (1, 0));
     }
 
     #[test]
@@ -1288,7 +1322,11 @@ mod tests {
         });
         *off.locked() = Some(between.clone());
         assert_eq!(pressed(|| here.boop(YOU, None)).unwrap_err(), Error::OutcomeUnknown);
-        assert_eq!((seen.locked().len(), between.did.locked().len()), (1, 1), "and it stands in the list there");
+        assert_eq!((seen.locked().len(), between.list.locked().len()), (1, 1), "and it stands in the list there");
+        // For a moment only: it is asked about again, as a lost answer is.
+        between.passing.store(true, Ordering::SeqCst);
+        between.off.store(false, Ordering::SeqCst);
+        assert_eq!((pressed(|| here.boop(YOU, None)), seen.locked().len()), (Ok(()), 2));
     }
 
     /// Signed out here while the press waits for its turn over there, or there right before it goes: it does not go.
@@ -1326,13 +1364,14 @@ mod tests {
             fn home(&self, _: &str) -> Option<Vec<u8>> {
                 None
             }
-            fn did(&self, _: &Deed, _: &Names, _: &Outcome) {}
+            fn did(&self, _: &str, _: What, _: &Names, _: &Outcome) {}
         }
         let (client, seen) = signed_in(|_| json(serde_json::json!({})));
         let room: Arc<dyn Room> = Arc::new(SlowToSay(client.clone(), AtomicUsize::new(0)));
-        let want = Want::Act { id: deed_id(1).unwrap(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
+        let desk = Desk::new(Ledger::open(None));
+        let want = Want::Act { id: id(&desk, 1), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
         let message = serde_json::to_vec(&Message { v: VERSION, me: ME.into(), want }).unwrap();
-        let reply = Desk::new(Ledger::open(None)).answer("mac", &message, &client, &room);
+        let reply = desk.answer("mac", &message, &client, &room);
         assert_eq!(super::super::carry::unframe(&reply).unwrap().0, Said::Not { why: Why::SignedOut });
         assert!(seen.locked().is_empty());
     }
@@ -1362,6 +1401,81 @@ mod tests {
         assert_eq!(sent, [(whom(0), "words 0".to_string()), (whom(1), "words 1".to_string())]);
     }
 
+    /// A saved message of the account's is written over: the person is told, whatever becomes of the invitation. With another
+    /// text in it than the one written, nothing is sent.
+    #[test]
+    fn a_saved_message_written_over_is_told_by_itself() {
+        let says: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec!["hi".into(); 12]));
+        let (answers, theirs) = (vrchat(says.clone()), Arc::new(AtomicBool::new(false)));
+        let other = theirs.clone();
+        let (mut here, between, _, seen) = two(move |r| {
+            if r.url.contains("/requestInvite/") {
+                return Ok((403, b"{}".to_vec()));
+            }
+            let answer = answers(r)?;
+            Ok((answer.0, if r.method == "PUT" && other.load(Ordering::SeqCst) { String::from_utf8(answer.1).unwrap().replace("words 2", "another's").into_bytes() } else { answer.1 }))
+        });
+        let list = || between.list.locked().values().cloned().collect::<Vec<_>>();
+        assert!(pressed(|| here.request_invite_with(YOU, "words 1", None)).is_err());
+        assert!(matches!(list()[..], [(true, Outcome::Done { status: 200, .. })]), "{:?}", list());
+        theirs.store(true, Ordering::SeqCst);
+        let sent = || seen.locked().iter().filter(|s| s.contains("/requestInvite/")).count();
+        assert_eq!((pressed(|| here.request_invite_with(YOU, "words 2", None)).is_err(), sent(), list().len()), (true, 1, 2));
+    }
+
+    /// What the person changed over there while the picture came, and changed back: it was pressed before that, and does not go.
+    #[test]
+    fn a_press_does_not_outlive_a_stop_or_another_sign_in() {
+        let (mut here, between, there, seen) = two(|_| json(serde_json::json!({})));
+        let png = [&crate::vrchat_api::social::PNG_SIGNATURE[..], &[1; 40]].concat();
+        let mut asks = || pressed(|| here.request_invite_with_photo(YOU, None, png.clone()));
+        let (of_it, whose) = (Arc::downgrade(&between), there.clone());
+        let stop_and_allow = move || drop(of_it.upgrade().unwrap().permission.fetch_add(2, Ordering::SeqCst));
+        let out_and_in = move || {
+            let mut client = whose.locked();
+            client.set_user(None);
+            client.cookies = Cookies { auth: "kept-here".into(), ..Default::default() };
+            client.set_user(Some(user()));
+        };
+        for meanwhile in [Box::new(stop_and_allow) as Box<dyn Fn() + Send>, Box::new(out_and_in)] {
+            *between.meanwhile.locked() = Some(meanwhile);
+            assert!(asks().is_err());
+            assert_eq!((seen.locked().len(), between.list.locked().len()), (0, 0));
+        }
+        *between.meanwhile.locked() = None;
+        assert_eq!((asks(), seen.locked().len()), (Ok(()), 1));
+    }
+
+    /// Whoever keeps the desk is replaced while an action of the old one is under way (the account's data opened anew): both
+    /// write one list.
+    #[test]
+    fn an_older_desk_does_not_write_over_what_the_newer_did() {
+        let file = std::env::temp_dir().join(format!("orbiters-desks-{}", std::process::id())).join("acts.bin");
+        let hold = Arc::new(AtomicBool::new(true));
+        let held = hold.clone();
+        let (client, seen) = signed_in(move |_| {
+            while held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            json(serde_json::json!({}))
+        });
+        let boop = |id: &str| Want::Act { id: id.into(), deed: Deed::Boop { user: YOU.into(), emoji: None }, photo: None };
+        let old = Desk::of(file.clone());
+        let (first, second) = (id(&old, 1), id(&old, 2));
+        assert_eq!(told(&old, "mac", ME, &client, boop(&first)).0, Said::Became { outcome: Outcome::Running });
+        drop(old);
+        let new = Desk::of(file.clone());
+        assert_eq!(told(&new, "mac", ME, &client, boop(&second)).0, Said::Became { outcome: Outcome::Running });
+        assert_eq!(told(&new, "mac", ME, &client, boop(&id(&new, 3))).0, Said::Not { why: Why::Busy }, "and its limits are theirs together");
+        hold.store(false, Ordering::SeqCst);
+        while !new.places.locked().taken.is_empty() || seen.locked().len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut kept = Ledger::open(Some(file.clone()));
+        assert!([&first, &second].iter().all(|id| matches!(kept.ask("mac", id, 0), Outcome::Done { status: 200, .. })));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     /// Asked with words of its own, past every page of this app: the group is looked at here, and the rules are this computer's.
     #[test]
     fn a_group_is_changed_by_the_rules_of_the_signed_in_computer() {
@@ -1380,8 +1494,12 @@ mod tests {
             // What the account may not do there.
             (give("grp_b", "grol_top"), false),
             (Deed::NewPost { group: s("grp_b"), title: s("a"), text: s("b"), visibility: crate::groups::Visibility::Public, roles: vec![], notify: true }, false),
+            // Nothing at all.
+            (change(RoleChange::default()), false),
             // What gives power to people nobody chose.
             (Deed::NewRole { group: s("grp_a"), role: draft(&["group-bans-manage"]) }, false),
+            // (One this app has no name for: VRChat's own list says what it is.)
+            (Deed::NewRole { group: s("grp_a"), role: draft(&["group-something-new"]) }, false),
             (change(RoleChange { added_on_join: Some(true), ..Default::default() }), false),
             (change(RoleChange { requires_two_factor: Some(false), ..Default::default() }), false),
         ];

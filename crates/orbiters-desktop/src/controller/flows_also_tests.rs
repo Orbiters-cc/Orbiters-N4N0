@@ -237,7 +237,8 @@ fn the_accounts_texts_and_home_are_set() {
 #[test]
 fn what_reaches_a_friend_waits_for_a_yes() {
     let slot = json!([{ "slot": 11, "message": "old", "remainingCooldownMinutes": 0, "canBeUpdated": true }]);
-    let k = kit(0x66, vec![ok(), ok(), (200, slot.clone()), (200, slot), ok(), ok()]);
+    let now = json!([{ "slot": 11, "message": "In a minute", "remainingCooldownMinutes": 60, "canBeUpdated": true }]);
+    let k = kit(0x66, vec![ok(), ok(), (200, slot.clone()), (200, now), ok(), ok()]);
     k.in_a_room();
     k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
     let ask = k.on(pressed(vec![Step::AskInvite { to: Some(person(KIRA)), text: String::new() }]));

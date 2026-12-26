@@ -538,32 +538,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-through-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join("through.bin");
-        let id = |n: u64| deed_id(n).unwrap();
-        let (one, two, three, nine) = (id(1), id(2), id(3), id(4));
+        let start = crate::diagnostics::now_ms() as i64;
         let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
         let mut ledger = Ledger::open(Some(file.clone()));
-        assert_eq!(ledger.begin("pc", &one, boop(), 0), Turn::Go);
-        assert_eq!(ledger.begin("pc", &one, boop(), 1), Turn::Before(Outcome::Running), "sent again while it runs");
+        let mark = ledger.mark.clone();
+        let id = |n: u64| deed_id((n, &mark)).unwrap();
+        let (one, two, three, nine) = (id(1), id(2), id(3), id(4));
+        assert_eq!(ledger.begin("pc", &one, boop(), start), Turn::Go);
+        assert_eq!(ledger.begin("pc", &one, boop(), start + 1), Turn::Before(Outcome::Running), "sent again while it runs");
         ledger.finish("pc", &one, Some((200, b"{}")));
         let done = Outcome::Done { status: 200, body: "{}".into() };
-        assert_eq!((ledger.begin("pc", &one, boop(), 2), ledger.ask("pc", &one, 2)), (Turn::Before(done.clone()), done.clone()));
-        assert_eq!(ledger.begin("pc", &one, deed::Deed::LeaveGroup { group: "grp_a".into() }.digest(ME, None), 3), Turn::Refused, "an id is one request's");
-        assert_eq!(ledger.begin("mac", &one, boop(), 3), Turn::Go, "each computer's own ids");
+        assert_eq!((ledger.begin("pc", &one, boop(), start + 2), ledger.ask("pc", &one, start + 2)), (Turn::Before(done.clone()), done.clone()));
+        assert_eq!(ledger.begin("pc", &one, deed::Deed::LeaveGroup { group: "grp_a".into() }.digest(ME, None), start + 3), Turn::Refused, "an id is one request's");
+        assert_eq!(ledger.begin("mac", &one, boop(), start + 3), Turn::Go, "each computer's own ids");
         // Stopped in the middle: nobody knows, and it is not done again.
-        assert_eq!(ledger.begin("pc", &two, boop(), 4), Turn::Go);
+        assert_eq!(ledger.begin("pc", &two, boop(), start + 4), Turn::Go);
         let mut ledger = Ledger::open(Some(file.clone()));
-        assert_eq!(ledger.begin("pc", &two, boop(), 5), Turn::Before(Outcome::Unknown));
-        assert_eq!(ledger.ask("pc", &one, 5), done);
+        assert_eq!(ledger.begin("pc", &two, boop(), start + 5), Turn::Before(Outcome::Unknown));
+        assert_eq!(ledger.ask("pc", &one, start + 5), done);
         // Asked about before it came: closed, and not done when it comes after all.
-        assert_eq!(ledger.ask("pc", &three, 6), Outcome::Never);
-        assert_eq!(ledger.begin("pc", &three, boop(), 7), Turn::Before(Outcome::Never));
+        assert_eq!(ledger.ask("pc", &three, start + 6), Outcome::Never);
+        assert_eq!(ledger.begin("pc", &three, boop(), start + 7), Turn::Before(Outcome::Never));
         // The computer removed.
         ledger.forget("pc");
         assert!(ledger.books["pc"].entries.is_empty() && !ledger.books["mac"].entries.is_empty());
-        assert_eq!(ledger.begin("pc", &one, boop(), 8), Turn::Before(Outcome::Unknown), "linked again: what it had asked for is still not new");
+        assert_eq!(ledger.begin("pc", &one, boop(), start + 8), Turn::Before(Outcome::Unknown), "linked again: what it had asked for is still not new");
         // A file that cannot be read may name what would be done twice: nothing is done.
         std::fs::write(&file, b"damaged").unwrap();
-        assert_eq!(Ledger::open(Some(file)).begin("pc", &nine, boop(), 8), Turn::Unwritten);
+        assert_eq!(Ledger::open(Some(file.clone())).begin("pc", &nine, boop(), start), Turn::Unwritten);
+        // Lost altogether, and with it that one of its ids was done: the new one neither does it nor says it never was.
+        std::fs::remove_file(&file).unwrap();
+        let mut ledger = Ledger::open(Some(file));
+        assert_eq!((ledger.ask("mac", &one, start), ledger.begin("mac", &one, boop(), start)), (Outcome::Unknown, Turn::Before(Outcome::Unknown)));
+        let next = deed_id(ledger.next("mac")).unwrap();
+        assert_eq!(ledger.begin("mac", &next, boop(), start), Turn::Go);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -582,6 +590,7 @@ mod tests {
             // The clock leaps to and fro.
             let now = if i % 2 == 0 { i64::MAX / 2 } else { -1 };
             let id = deed_id(ledger.next("pc")).unwrap();
+            ledger.begun = Minute::default();
             assert_eq!(ledger.begin("pc", &id, boop(), now), Turn::Go, "{i}");
             ledger.finish("pc", &id, None);
         }
@@ -591,6 +600,25 @@ mod tests {
         let asked = (0..500).filter(|_| ledger.ask("pc", &deed_id(ledger.next("pc")).unwrap(), 2) == Outcome::Never).count();
         assert!(asked <= ASKED_A_MINUTE as usize, "{asked}");
         assert_eq!(ledger.begin("pc", &deed_id(ledger.next("pc")).unwrap(), boop(), 3), Turn::Go);
-        assert_eq!(ledger.begin("pc", &deed_id(u64::MAX).unwrap(), boop(), 3), Turn::Refused, "a number nobody gave");
+        assert_eq!(ledger.begin("pc", &deed_id((u64::MAX, &ledger.mark)).unwrap(), boop(), 3), Turn::Refused, "a number nobody gave");
+    }
+
+    /// A computer that presses by itself comes to an end, whatever it unlinks in between, and leaves the others theirs.
+    #[test]
+    fn no_computer_does_more_than_a_person_would() {
+        let mut ledger = Ledger::open(None);
+        let mut one = |device: &str, minute_over: bool| {
+            if minute_over {
+                ledger.begun = Minute::default();
+            }
+            let id = deed_id(ledger.next(device)).unwrap();
+            let turn = ledger.begin(device, &id, deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None), 1);
+            ledger.finish(device, &id, None);
+            ledger.forget(device);
+            turn
+        };
+        assert_eq!((0..A_MINUTE + 5).filter(|_| one("pc", false) == Turn::Go).count() as u32, A_MINUTE);
+        assert_eq!((one("pc", false), one("mac", false)), (Turn::Enough, Turn::Go));
+        assert_eq!((0..A_DAY).filter(|_| one("pc", true) == Turn::Go).count() as u32, A_DAY - A_MINUTE);
     }
 }

@@ -37,7 +37,7 @@ pub trait Room: Send + Sync {
     /// The bytes of a picture that computer lends.
     fn fetch(&self, photo: &Photo) -> Option<Vec<u8>>;
     /// A picture this computer holds already.
-    fn held_picture(&self, url: &str) -> Option<Vec<u8>>;
+    fn held_picture(&self, me: &str, url: &str) -> Option<Vec<u8>>;
     /// The friends' list of the account `me` as this computer has it now; none while it has not read it.
     fn home(&self, me: &str) -> Option<Vec<u8>>;
     /// An action was done for it, or may have been.
@@ -171,7 +171,7 @@ impl Desk {
             Want::Picture { url } => match (own(client, &me), Served::of(&url)) {
                 (Err(why), _) => not(why),
                 (_, None) => not(Why::NotAllowed),
-                (_, Some(served)) => match room.held_picture(&served.url).filter(|bytes| is_picture(bytes)) {
+                (_, Some(served)) => match room.held_picture(&me, &served.url).filter(|bytes| is_picture(bytes)) {
                     Some(bytes) => Out::Answer(200, Arc::new(bytes)),
                     None => self.read(device, format!("picture {}", served.url), client, &me, move |c| c.behind(|c| c.picture_for(served)).map(|bytes| (200, bytes))), // i18n: not shown (a key)
                 },
@@ -519,8 +519,8 @@ mod tests {
         fn fetch(&self, _: &Photo) -> Option<Vec<u8>> {
             self.0.lent.locked().clone()
         }
-        fn held_picture(&self, _: &str) -> Option<Vec<u8>> {
-            None
+        fn held_picture(&self, me: &str, url: &str) -> Option<Vec<u8>> {
+            (me == ME && url.contains("file_kept")).then(|| b"\x89PNG\r\n\x1a\nkept".to_vec())
         }
         fn home(&self, me: &str) -> Option<Vec<u8>> {
             (me == ME).then(|| b"the list".to_vec())
@@ -601,9 +601,10 @@ mod tests {
     }
 
     #[test]
-    fn the_friends_list_comes_without_a_request() {
+    fn what_the_other_has_already_comes_without_a_request() {
         let (mut here, _, there, seen) = two(|_| panic!("nothing is asked of VRChat"));
         assert_eq!(here.home().unwrap(), b"the list");
+        assert_eq!(here.image("https://api.vrchat.cloud/api/1/image/file_kept/1/256").unwrap(), b"\x89PNG\r\n\x1a\nkept", "a picture it has");
         assert_eq!(there.locked().home().unwrap_err(), Error::NotThrough);
         assert!(seen.locked().is_empty());
     }

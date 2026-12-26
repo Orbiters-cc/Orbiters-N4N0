@@ -39,6 +39,8 @@ const PHOTO_IN: Duration = Duration::from_secs(15);
 const DEEDS: usize = 3;
 /// What another computer is given goes by a list of devices read from Orbiters at most this long ago, as a hand-over does.
 const DESK_FRESH: Duration = if cfg!(test) { Duration::from_secs(20) } else { ROSTER_FRESH };
+/// The size VRChat is asked for a face in.
+const FACE: u32 = 256;
 /// Questions of the other computers answered at once at most.
 const AT_ONCE: usize = 12;
 
@@ -141,8 +143,12 @@ impl Room for AtDesk {
         self.share.upgrade()?.fetch_photo(&self.device, photo)
     }
 
-    fn held_picture(&self, _url: &str) -> Option<Vec<u8>> {
-        None
+    fn held_picture(&self, me: &str, url: &str) -> Option<Vec<u8>> {
+        // Kept by the picture, not by its size: one kept as a face is no answer to who asks for it large.
+        url.rsplit_once('/').and_then(|(_, size)| size.parse::<u32>().ok()).filter(|size| *size <= FACE)?;
+        let ctl = self.share.upgrade()?.ctl()?;
+        let account = crate::controller::vrchat_data::Scope::of(&ctl.view()).account().filter(|a| a.user() == me)?;
+        crate::worlds::profile_pictures::Profiles::of(Some(&account)).as_sent(url)
     }
 
     fn home(&self, me: &str) -> Option<Vec<u8>> {

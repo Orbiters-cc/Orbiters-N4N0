@@ -558,6 +558,11 @@ impl Profiles {
         }
     }
 
+    /// The bytes VRChat sent for the picture at `url`, when they are kept.
+    pub fn as_sent(&self, url: &str) -> Option<Vec<u8>> {
+        self.store.pictures.original_copy(url)
+    }
+
     /// Whether the picture at `url` is kept at that size.
     pub fn has(&self, url: &str, size: Size) -> bool {
         self.store.has(url, size)

@@ -352,6 +352,7 @@ fn deeds(ui: &mut Ui, status: &Status, ui_state: &mut DevicesUi) {
     for deed in status.vrchat_deeds.iter().take(if ui_state.all_deeds { count } else { DEEDS_SHOWN }) {
         note(ui, &deed_line(ui.ctx(), deed), theme::fg_3());
     }
+    ui.add_space(12.0);
 }
 
 fn deed_line(ctx: &egui::Context, deed: &crate::devices::ThroughDeed) -> String {

@@ -258,6 +258,9 @@ pub(super) struct Runtime {
     /// Tests: VRChat may be used through another device (else only its own tests see that).
     #[cfg(test)]
     pub(super) through: bool,
+    /// Tests: this device's N4N0 is from before VRChat could be used through another (0.3.18-nightly.16 and earlier).
+    #[cfg(test)]
+    pub(super) before_through: bool,
     #[cfg(test)]
     start_network: bool,
     /// The gallery protocol tests assert the precise mailbox inventory with no VRChat client.
@@ -291,6 +294,8 @@ pub(super) struct Runtime {
     read_failed: BTreeMap<String, (u32, u64)>,
     /// The current actor's VRChat share (sync 1130 S), while its direct link runs.
     pub(super) share: Option<Arc<super::vrchat_devices::Share>>,
+    /// Why VRChat is not used through another device while nobody is signed in here, as the log has it.
+    pub(super) through_why: Option<super::vrchat_devices::through::WhyNot>,
     /// The VRChat notifications already told on this device (sync 1130 S, S17): the account they are of, their ids.
     pub(super) arrivals: Option<(String, super::vrchat_devices::Notified)>,
 }

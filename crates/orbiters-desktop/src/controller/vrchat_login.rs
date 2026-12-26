@@ -81,6 +81,9 @@ pub enum ThroughOffer {
     Use(String),
     /// Once its N4N0 is updated.
     Update(String),
+    /// Once there is a direct way to it: said only when there has been none for some seconds. The one case also said while
+    /// what is known of a computer used before stays on show.
+    NoWay(String),
 }
 
 /// The computer VRChat is used through (`controller/vrchat_devices/through.rs`).
@@ -527,7 +530,9 @@ impl Runtime {
             st.user = Some(held.user.clone());
             st.picture = held.picture.clone();
             st.through = Some(held.shown.clone());
-            st.through_offer = None;
+            if held.shown.live || !matches!(st.through_offer, Some(ThroughOffer::NoWay(_))) {
+                st.through_offer = None;
+            }
         }
     }
     /// Stops the grant (the Orbiters account changing or gone). The session stays in memory and on disk.

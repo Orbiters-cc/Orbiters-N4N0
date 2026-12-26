@@ -1,4 +1,5 @@
 {
+  "This computer has no direct way to {device}. N4N0 has to run on both, and both have to reach each other directly, for example on the same network. Until then, you can sign in on this computer with the form below.": "이 컴퓨터는 {device}에 직접 연결되어 있지 않아요. 두 컴퓨터에서 N4N0가 실행 중이어야 하고, 예를 들어 같은 네트워크에 있는 것처럼 서로 직접 연결할 수 있어야 해요. 그동안 아래 양식으로 이 컴퓨터에서 로그인할 수 있어요.",
   "Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices.": "내 다른 장치가 VRChat 그룹에서 무언가를 했어요. 무엇인지는 N4N0의 설정, 내 장치에서 확인하세요.",
   "Answer it on the computer that is signed in to VRChat.": "VRChat에 로그인된 컴퓨터에서 답하세요.",
   "Asked {person} for an invite": "{person}님에게 초대를 요청함",

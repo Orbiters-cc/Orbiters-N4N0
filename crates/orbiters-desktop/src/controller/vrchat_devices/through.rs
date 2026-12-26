@@ -27,6 +27,8 @@ use orbiters_link::{FetchReason, LinkError, Size};
 const HAND_OVER_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// Something that did not work is looked at again after this.
 const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// The page says that there is no direct way to a computer once there has been none this long: at a start one takes a moment.
+const NO_WAY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 12 });
 /// Tries in a row at that pace; then once in [`SELDOM`], and whenever the way to a computer changes.
 const TRIES: u32 = 6;
 /// Each try asks VRChat, there: one that keeps failing is no stream of them.
@@ -73,6 +75,53 @@ pub(super) struct Looks {
     /// Computers that said they answer no more, when, and with what they said of themselves then: not tried again for
     /// [`SELDOM`], or until that changes.
     over: BTreeMap<DeviceId, (Instant, Option<OfItself>)>,
+    /// Computers whose N4N0 did not know this when last asked, until they are reached again or say otherwise.
+    older: BTreeSet<DeviceId>,
+    /// Since when there is no direct way to the one that is signed in.
+    no_way: Option<Instant>,
+}
+
+impl Looks {
+    /// `devices` say themselves that they answer for others.
+    pub(super) fn are_newer(&mut self, devices: &[DeviceId]) {
+        self.older.retain(|d| !devices.contains(d));
+    }
+}
+
+/// Why VRChat is used through no other computer, while nobody is signed in here ([`Share::not_through`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::controller) enum WhyNot {
+    Off,
+    /// The link, or the sign-in, is being made again here.
+    NotReady,
+    NotAllowed,
+    NobodyThere,
+    OtherAccount,
+    NoWay,
+    Older,
+    Press,
+    SignInFirst,
+    HandOverFirst,
+    NoAnswer,
+}
+
+impl WhyNot {
+    /// For the log.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Off => "My devices is off here", // i18n: not shown (the log)
+            Self::NotReady => "My devices or the sign-in is just being made again here", // i18n: not shown (the log)
+            Self::NotAllowed => "Orbiters has not said that VRChat may be used here", // i18n: not shown (the log)
+            Self::NobodyThere => "no other computer says it is signed in", // i18n: not shown (the log)
+            Self::OtherAccount => "more than one account there, or not the one last used here", // i18n: not shown (the log)
+            Self::NoWay => "no direct way to the one that is signed in", // i18n: not shown (the log)
+            Self::Older => "its N4N0 is too old for this", // i18n: not shown (the log)
+            Self::Press => "signed out here on purpose, it waits for a press", // i18n: not shown (the log)
+            Self::SignInFirst => "a sign-in here goes first", // i18n: not shown (the log)
+            Self::HandOverFirst => "a hand-over of the sign-in goes first", // i18n: not shown (the log)
+            Self::NoAnswer => "it did not answer as the account's computer, tried again", // i18n: not shown (the log)
+        }
+    }
 }
 
 /// What a computer says of its sign-in ([`Share::others`]).
@@ -468,20 +517,22 @@ impl Share {
         if !ctl.devices.locked().through {
             return;
         }
+        let login = ctl.view().vrchat_login.clone();
+        let signed_in_here = ctl.vrchat_signed_in_now().is_some() || login.own_user().is_some();
         if self.on().is_none() {
             // Another actor's by now: what is held is looked at by its share. Switched off: over.
-            if !switched(&ctl) {
+            let off = !switched(&ctl);
+            if off {
                 ctl.vrchat_through_ends();
             }
-            return;
+            return if signed_in_here { self.no_why(&ctl) } else { self.not_through(&ctl, if off { WhyNot::Off } else { WhyNot::NotReady }) };
         }
-        let login = ctl.view().vrchat_login.clone();
-        if ctl.vrchat_signed_in_now().is_some() || login.own_user().is_some() {
+        if signed_in_here {
             self.looks.locked().misses = 0;
             ctl.kept_through_forget();
-            return;
+            return self.no_why(&ctl);
         }
-        let Some(stamp) = ctl.vrchat_now().filter(|_| login.allowed) else { return };
+        let Some(stamp) = ctl.vrchat_now().filter(|_| login.allowed) else { return self.not_through(&ctl, WhyNot::NotAllowed) };
         let holder = self.looks.locked().holder;
         let mut there = self.signed_in_there();
         there.sort_by_key(|(d, _)| (Some(*d) != holder, *d));
@@ -494,6 +545,7 @@ impl Share {
             let next = same.iter().copied().find(|d| Some(*d) != id && self.direct(d));
             match (direct, next) {
                 (true, _) => {
+                    self.no_why(&ctl);
                     if !live {
                         self.asks_whether_it_acts(&ctl, device);
                         ctl.vrchat_through_says(device, true);
@@ -510,6 +562,7 @@ impl Share {
                     orbiters_core::log_info!("VRChat: no longer used through another of your devices: it is signed out there, or was removed"); // i18n: not shown (the log)
                     ctl.vrchat_through_ends();
                     self.set_role(&ctl, Role::Alone);
+                    self.not_through(&ctl, WhyNot::NobodyThere);
                 }
                 (false, None) => {
                     if *live {
@@ -517,6 +570,7 @@ impl Share {
                         ctl.vrchat_through_says(device, false);
                         self.set_role(&ctl, Role::Alone);
                     }
+                    self.no_way(&ctl, &stamp, id.map(|d| self.name_of(&d)).unwrap_or_default());
                 }
             }
             return;
@@ -526,18 +580,74 @@ impl Share {
         let users: BTreeSet<&String> = there.iter().map(|(_, u)| u).filter(|u| last.as_ref().is_none_or(|l| l == *u)).collect();
         let user = match users.iter().next() {
             Some(user) if users.len() == 1 => (*user).clone(),
-            _ => return ctl.vrchat_through_offers(&stamp, None),
+            _ => {
+                self.not_through(&ctl, if there.is_empty() { WhyNot::NobodyThere } else { WhyNot::OtherAccount });
+                return ctl.vrchat_through_offers(&stamp, None);
+            }
         };
-        let Some(device) = there.iter().find(|(d, u)| *u == user && self.direct(d)).map(|(d, _)| *d) else { return ctl.vrchat_through_offers(&stamp, None) };
+        there.retain(|(_, u)| *u == user);
+        let first = login.busy || login.restoring || login.waiting || !login.methods.is_empty();
+        let Some(device) = there.iter().map(|(d, _)| *d).find(|d| self.direct(d)) else {
+            let older = there.iter().map(|(d, _)| *d).find(|d| self.looks.locked().older.contains(d));
+            return match older {
+                _ if first => {
+                    self.not_through(&ctl, WhyNot::SignInFirst);
+                    ctl.vrchat_through_offers(&stamp, None);
+                    self.later(HAND_OVER_FIRST);
+                }
+                // The next thing to do about it, whatever else keeps them apart.
+                Some(device) => {
+                    self.not_through(&ctl, WhyNot::Older);
+                    ctl.vrchat_through_offers(&stamp, Some(ThroughOffer::Update(self.name_of(&device))));
+                }
+                None => self.no_way(&ctl, &stamp, there.first().map(|(d, _)| self.name_of(d)).unwrap_or_default()),
+            };
+        };
+        // There is a way now, whatever is still waited for.
+        if matches!(login.through_offer, Some(ThroughOffer::NoWay(_))) {
+            ctl.vrchat_through_offers(&stamp, None);
+        }
         if !ctl.vrchat_may_go_through(&stamp) {
+            self.not_through(&ctl, WhyNot::Press);
             return ctl.vrchat_through_offers(&stamp, Some(ThroughOffer::Use(self.name_of(&device))));
         }
         // A sign-in under way here, or a hand-over: that first.
         let asking = self.looks.locked().asking;
-        if login.busy || login.restoring || login.waiting || !login.methods.is_empty() || asking.is_some_and(|t| t.elapsed() < HAND_OVER_FIRST) {
+        if first || asking.is_some_and(|t| t.elapsed() < HAND_OVER_FIRST) {
+            self.not_through(&ctl, if first { WhyNot::SignInFirst } else { WhyNot::HandOverFirst });
             return self.later(HAND_OVER_FIRST);
         }
         self.go_through(&ctl, &stamp, device, &user);
+    }
+
+    /// Not used through another computer now, for `why`: in the log once, until it is another reason or used after all.
+    fn not_through(&self, ctl: &Controller, why: WhyNot) {
+        if why != WhyNot::NoWay {
+            self.looks.locked().no_way = None;
+        }
+        if ctl.devices.locked().through_why.replace(why) != Some(why) {
+            orbiters_core::log_info!("VRChat: nobody is signed in here, and it is not used through another of your devices: {why}", why = Word(why.word())); // i18n: not shown (the log)
+        }
+    }
+
+    /// Signed in here, or used through another computer.
+    fn no_why(&self, ctl: &Controller) {
+        self.looks.locked().no_way = None;
+        ctl.devices.locked().through_why = None;
+    }
+
+    /// No direct way to the computer called `name`, which is signed in: on the page once it has lasted.
+    fn no_way(self: &Arc<Self>, ctl: &Shared, stamp: &Stamp, name: String) {
+        self.not_through(ctl, WhyNot::NoWay);
+        let lasted = self.looks.locked().no_way.get_or_insert_with(Instant::now).elapsed();
+        if lasted >= NO_WAY {
+            return ctl.vrchat_through_offers(stamp, Some(ThroughOffer::NoWay(name)));
+        }
+        // (Said already, by this link or the one before it: it stays.)
+        if !matches!(ctl.view().vrchat_login.through_offer, Some(ThroughOffer::NoWay(_))) {
+            ctl.vrchat_through_offers(stamp, None);
+        }
+        self.later(NO_WAY - lasted);
     }
 
     /// What the last run read through another computer, on show again as it was, until that one is reached or says otherwise.
@@ -590,7 +700,7 @@ impl Share {
     /// From now on VRChat through `device`, once it answered who is signed in there.
     fn go_through(self: &Arc<Self>, ctl: &Shared, stamp: &Stamp, device: DeviceId, user: &str) {
         if self.looks.locked().rests.is_some_and(|until| Instant::now() < until) {
-            return;
+            return self.not_through(ctl, WhyNot::NoAnswer);
         }
         let gate = Arc::new(Gate::for_owner(GRANTED, Some(stamp.owner.member.clone())));
         let who = User { id: user.to_string(), ..Default::default() };
@@ -598,10 +708,18 @@ impl Share {
         let signed_in = client.current_user();
         let there = match signed_in {
             Ok(there) if there.id == user => there,
-            Err(Error::OlderThere) => return ctl.vrchat_through_offers(stamp, Some(ThroughOffer::Update(self.name_of(&device)))),
-            Ok(_) => return self.missed_one(),
+            Err(Error::OlderThere) => {
+                self.looks.locked().older.insert(device);
+                self.not_through(ctl, WhyNot::Older);
+                return ctl.vrchat_through_offers(stamp, Some(ThroughOffer::Update(self.name_of(&device))));
+            }
+            Ok(_) => {
+                self.not_through(ctl, WhyNot::NoAnswer);
+                return self.missed_one();
+            }
             Err(e) => {
                 orbiters_core::log_info!("VRChat: not used through another of your devices yet ({class})", class = Word(e.class())); // i18n: not shown (the log)
+                self.not_through(ctl, WhyNot::NoAnswer);
                 return self.missed_one();
             }
         };
@@ -610,8 +728,10 @@ impl Share {
         let shown = Through { device: device.to_string(), name: self.name_of(&device), live: true, acts };
         let held = Held { shown, user: there, picture: ctl.vrchat_through_picture(user), client, gate };
         if self.on().is_none() || !ctl.vrchat_through_starts(stamp, held) {
-            return;
+            return self.not_through(ctl, WhyNot::NotReady);
         }
+        self.no_why(ctl);
+        self.looks.locked().older.remove(&device);
         // The list on show may be of a sign-in here, or of what was read through a computer that did more, or less: held to this
         // one already, and read again from it.
         ctl.launcher_reads_again();
@@ -806,6 +926,10 @@ impl Controller {
                 || matches!(self.vrchat_orbiters(), crate::controller::vrchat_login::Orbiters::Gone);
             if over {
                 self.kept_through_forget();
+                // Nor what was said of the other computers.
+                if let Some(stamp) = self.vrchat_now() {
+                    self.vrchat_through_offers(&stamp, None);
+                }
             }
             return;
         }

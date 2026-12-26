@@ -2642,6 +2642,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
 /// The computer VRChat is used through while nobody is signed in here, or could be.
 fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status, busy: bool, command: &mut Option<crate::controller::vrchat_login::Command>) {
     use crate::controller::vrchat_login::{Command, ThroughOffer};
+    let no_way = |device: &str| tr!("This computer has no direct way to {device}. N4N0 has to run on both, and both have to reach each other directly, for example on the same network. Until then, you can sign in on this computer with the form below.", device = device);
     if let Some(through) = &status.through {
         let hint = if through.live && through.acts() {
             tr("This computer uses VRChat through that one, and your sign-in stays there. To sign in on this computer, use the form below.").to_string()
@@ -2649,6 +2650,8 @@ fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status,
             tr("Checking the other computer…").to_string()
         } else if through.live {
             tr("This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.").to_string()
+        } else if matches!(status.through_offer, Some(ThroughOffer::NoWay(_))) {
+            no_way(&through.name)
         } else {
             tr!("{device} can't be reached right now.", device = through.name)
         };
@@ -2667,6 +2670,10 @@ fn vrchat_through(ui: &mut Ui, status: &crate::controller::vrchat_login::Status,
         }
         Some(ThroughOffer::Update(device)) => {
             widgets::field(ui, tr("Signed in on another of your computers"), Some(&tr!("Update N4N0 on {device} to use VRChat through it.", device = device)), 0.0, |_| {});
+            widgets::separator(ui);
+        }
+        Some(ThroughOffer::NoWay(device)) => {
+            widgets::field(ui, tr("Signed in on another of your computers"), Some(&no_way(device)), 0.0, |_| {});
             widgets::separator(ui);
         }
         None => {}

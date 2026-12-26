@@ -4,7 +4,7 @@
 use orbiters_n4n0_core::automations::{Acted, Person, Rule, Why};
 use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::moves::{Hold, Move, Stage, Way};
-use orbiters_n4n0_core::flows::{Flow, Parameter, Ran};
+use orbiters_n4n0_core::flows::{self, Flow, Parameter, Ran};
 use serde::{Deserialize, Serialize};
 
 /// What the window shows of the automations.
@@ -56,6 +56,9 @@ pub struct Status {
     /// The MIDI devices the flows that are on start by, that cannot be heard now.
     #[serde(default)]
     pub away: Vec<Device>,
+    /// The ports the flows that are on ask to hear and cannot, and why.
+    #[serde(default)]
+    pub deaf: Vec<(u16, crate::osc_routes_view::State)>,
     /// The runs that are under way: between two rounds of a repeat, waiting, or waiting for a yes.
     #[serde(default)]
     pub running: Vec<Running>,
@@ -63,6 +66,42 @@ pub struct Status {
     /// yet. The window's own words, read by it alone.
     #[serde(default)]
     pub board: Option<String>,
+    /// Which of the account's own came from Orbiters, or were shared there (`controller/flows_shared.rs`).
+    #[serde(default)]
+    pub came: Vec<Came>,
+}
+
+/// Where one of the account's own came from, or what it was shared as: the document on Orbiters it is of.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Came {
+    pub own: Own,
+    /// When that was made ([`Flow::made_at`]): another one that took its number later is not it.
+    #[serde(default)]
+    pub made_at: i64,
+    pub document: String,
+    pub release: u64,
+    /// Which of the document's flows it is.
+    #[serde(default)]
+    pub at: usize,
+    /// Shared by the person themselves.
+    #[serde(default)]
+    pub mine: bool,
+    /// Its number in the store, when it came from there or is published there.
+    #[serde(default)]
+    pub asset: Option<u64>,
+    /// Who made it, when that is someone else.
+    #[serde(default)]
+    pub by: String,
+    /// The flow as it was then, what is left open in it still open: what the person changed since is told apart by it, and what they
+    /// chose goes on to a newer version.
+    pub was: Box<Flow>,
+}
+
+impl Came {
+    /// Whether `flow` does something else now than what came or was shared.
+    pub fn changed(&self, flow: &Flow) -> bool {
+        flows::document::shape(&self.was) != flows::document::shape(flow)
+    }
 }
 
 /// A run under way.
@@ -259,6 +298,8 @@ pub enum Command {
     StopFlow { id: u64 },
     /// The page's playground, to be kept with the account ([`Status::board`]).
     Board { board: String },
+    /// What one of the account's own is on Orbiters ([`Status::came`]).
+    Came { came: Came },
     /// Undo: the rule or the flow deleted last put back as it was, with what it did.
     Back { id: u64 },
     BackFlow { id: u64 },

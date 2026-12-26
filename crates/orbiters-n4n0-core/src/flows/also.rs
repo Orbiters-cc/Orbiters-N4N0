@@ -10,9 +10,9 @@ use orbiters_i18n::{fill, tr, tr_ctx};
 use serde::{Deserialize, Serialize};
 
 /// The blanks a text may have, as they are written in it.
-pub const BLANKS: [&str; 9] = ["{friend}", "{time}", "{world}", "{people}", "{avatar}", "{instance}", "{friends}", "{status}", "{text}"]; // i18n: not shown (written by the page's buttons)
+pub const BLANKS: [&str; 10] = ["{friend}", "{time}", "{world}", "{people}", "{avatar}", "{instance}", "{friends}", "{status}", "{text}", "{value}"]; // i18n: not shown (written by the page's buttons)
 /// Those older versions of the app do not fill in.
-const NEW: usize = 4;
+const NEW: std::ops::Range<usize> = 4..9;
 /// The longest a step waits for a check to hold (minutes), and how long it does unless said otherwise.
 pub const UNTIL_MOST: u16 = 60;
 pub const UNTIL: u16 = 30;
@@ -37,7 +37,11 @@ impl Dial {
 
     /// "Knob 7 of Launch Control".
     pub fn says(&self) -> String {
-        let device = if self.device.is_empty() { "…" } else { &self.device };
+        let device = match self.device.as_str() {
+            "" => "…",
+            blank if super::document::is_blank(blank) => super::document::Of::Midi.name(),
+            device => device,
+        };
         fill(tr_ctx("midi", "{control} of {device}"), &[("control", &self.what.says()), ("device", &device)])
     }
 }
@@ -149,7 +153,7 @@ pub fn fill_with(words: &str, run: &Run, facts: &Facts, each: impl Fn(&str) -> S
     let world = if facts.world.is_empty() { tr("a private world").to_string() } else { facts.world.clone() };
     let people = facts.people.map_or_else(|| "?".to_string(), |n| n.to_string());
     let friends = if facts.friends.is_empty() { tr("no friends").to_string() } else { facts.friends.clone() };
-    let values = [all_of(&run.people), facts.time.clone(), world, people, known(&facts.avatar), known(&facts.access), friends, known(&facts.status), known(&facts.text)];
+    let values: [String; BLANKS.len()] = [all_of(&run.people), facts.time.clone(), world, people, known(&facts.avatar), known(&facts.access), friends, known(&facts.status), known(&facts.text), super::osc::value_of(run)];
     let blanks: Vec<(&str, String)> = BLANKS.into_iter().zip(values.iter().map(|v| each(v))).collect();
     filled(words, &blanks)
 }
@@ -158,7 +162,7 @@ pub fn fill_with(words: &str, run: &Run, facts: &Facts, each: impl Fn(&str) -> S
 pub(super) fn uses(flow: &Flow) -> bool {
     let check = |c: &Check| matches!(c, Check::Clock(Clock::Date { .. }) | Check::More(More::MyText { .. } | More::TheirText { whole: true, .. }));
     let step = |s: &Step| match s {
-        Step::Tell { text } => BLANKS[NEW..].iter().any(|b| text.contains(b)),
+        Step::Tell { text } => BLANKS[NEW].iter().any(|b| text.contains(b)),
         s => s.is_new(),
     };
     matches!(flow.start, Start::Midi { .. }) || flow.checks().any(check) || flow.all_steps().any(step)

@@ -139,6 +139,54 @@ fn info_plist(version: &str) -> String {
     <true/>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Enzo DUTRA / blackorbit</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Orbiters - N4N0 automation</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>{MAC_BUNDLE_ID}.automation</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>{MAC_BUNDLE_ID}.automation</string>
+            <key>UTTypeDescription</key>
+            <string>Orbiters - N4N0 automation</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.json</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>automation</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>{MAC_BUNDLE_ID}</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>orbiters-n4n0</string>
+            </array>
+        </dict>
+    </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>N4N0 hears you through the microphone while you talk to it (transcribed on this Mac), and calls use it.</string>
     <key>NSLocalNetworkUsageDescription</key>
@@ -581,7 +629,7 @@ mod tests {
     #[test]
     fn the_info_plist_asks_for_what_the_app_uses() {
         let plist = info_plist("0.3.4-dev.32");
-        for needed in ["NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription", "_oscjson._tcp", "NSAppleEventsUsageDescription", "<string>cc.orbiters.n4n0</string>", "<string>0.3.4.32</string>", "LSUIElement"] {
+        for needed in ["NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription", "_oscjson._tcp", "NSAppleEventsUsageDescription", "<string>cc.orbiters.n4n0</string>", "<string>0.3.4.32</string>", "LSUIElement", "<string>orbiters-n4n0</string>", "<string>automation</string>", "<string>cc.orbiters.n4n0.automation</string>"] {
             assert!(plist.contains(needed), "{needed}");
         }
     }

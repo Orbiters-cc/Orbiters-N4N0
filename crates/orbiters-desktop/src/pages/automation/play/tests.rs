@@ -381,3 +381,39 @@ fn dragging_over_twenty_flows_is_drawn_in_time() {
     eprintln!("a frame while dragging over 20 flows: {each:?}");
     assert!(each < std::time::Duration::from_millis(120), "{each:?}");
 }
+
+/// From a file: shown first, then on the playground, off and open; what is chosen once is chosen everywhere, and then it is kept.
+#[test]
+fn a_flow_from_a_file_comes_off_and_asks_once_for_each_thing() {
+    use orbiters_n4n0_core::automations::Condition;
+    use orbiters_n4n0_core::flows::{document::Document, Check, Who};
+    use orbiters_n4n0_core::watches::When;
+    let mut w = window(|_| vec![]);
+    let friend = w.snap.launcher.friends[0].clone();
+    let me = w.snap.automations.account.clone().unwrap();
+    let kira = vec![orbiters_n4n0_core::automations::Person::new("usr_00000000-0000-4000-8000-0000000000b1", "Kira")];
+    let theirs = Flow {
+        only_if: vec![Check::There(Condition::Absent { people: kira.clone() })],
+        on: true,
+        ..Flow::new(Start::Friend { who: Who::People { people: kira }, when: When::Online, contains: None }, vec![tell("")])
+    };
+    let text = Document::of(&[theirs], "A friend is back", "en", "0.3.18").unwrap().0.write();
+    let found = super::super::travel::found("back.automation".into(), Document::read(text.as_bytes()), &me);
+    w.state.files.stage(Rect::from_center_size(pos2(600.0, 300.0), vec2(40.0, 40.0)), vec![found]);
+    w.settle();
+    assert!(w.state.play.doc.stacks.is_empty() && w.said().is_empty(), "nothing is added before it is seen");
+    w.click(w.at("Add").center());
+    w.settle();
+    assert_eq!(w.state.play.doc.stacks.len(), 1);
+    assert!(saves(&w.said()).is_empty(), "something of it is open still");
+    w.click(w.at("the friend you choose").center());
+    assert!(w.state.play.card.is_some());
+    w.click(w.at(&friend.name).center());
+    press(&mut w, Code::Escape, Modifiers::NONE);
+    let whole = w.state.play.doc.stacks[0].drawn().onto(&Flow::new(Start::Press, vec![])).unwrap();
+    assert!(document::left_open(&whole).is_empty(), "{whole:?}");
+    assert_eq!(whole.start.who().unwrap().people().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [friend.id.as_str()]);
+    let said = w.said();
+    let kept = saves(&said);
+    assert!(kept.last().is_some_and(|s| s.contains("on: false") && !s.contains("blank:")), "{said:?}");
+}

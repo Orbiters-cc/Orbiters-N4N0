@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where a share to one person stands for whoever made it (contracts `Docs/capture-sharing.md`, Delivery).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Standing {
+pub(super) enum Standing {
     /// Still being sent (its upload, or the grant asked for): it does not exist for them yet.
     Sending,
     Is(shares::Delivery),
@@ -62,7 +62,7 @@ fn standing_line(standing: Standing, name: &str) -> Option<String> {
 
 /// The lines under the chips: one per standing, in the order a share goes, naming who stands there. Names are other
 /// people's words: only shown.
-fn standing_lines(shown: &[(Standing, &str)]) -> Vec<(Standing, String)> {
+pub(super) fn standing_lines(shown: &[(Standing, &str)]) -> Vec<(Standing, String)> {
     let order = [
         Standing::Sending,
         Standing::Is(shares::Delivery::Sent),
@@ -79,7 +79,7 @@ fn standing_lines(shown: &[(Standing, &str)]) -> Vec<(Standing, String)> {
         .collect()
 }
 
-fn standing_color(standing: Standing) -> Color32 {
+pub(super) fn standing_color(standing: Standing) -> Color32 {
     match standing {
         Standing::Sending | Standing::Is(shares::Delivery::Sent) | Standing::Is(shares::Delivery::Unknown) => theme::fg_4(),
         Standing::Is(shares::Delivery::Delivered) => theme::OK,
@@ -2331,7 +2331,7 @@ const EDITS_EVERY: f64 = 2.0;
 const SETTLED_ON: f64 = 0.25;
 
 /// How long Copy public link says the link was copied.
-const COPIED_FOR: f64 = 2.4;
+pub(super) const COPIED_FOR: f64 = 2.4;
 
 /// A public 3D capture's page on the website: its world's page opened on it, which crawlers preview with its picture.
 pub fn public_link(server: Server, world_id: &str, id: u64) -> String {
@@ -2444,7 +2444,7 @@ fn megabytes(bytes: u64) -> String {
 
 /// The friends whose name `q` finds however it is written (full-width, spaced, decorated: [`orbiters_core::search`]),
 /// best matches first, all of them when nothing is typed.
-fn found_friends(friends: &[Friend], q: &orbiters_core::search::Query) -> Vec<Friend> {
+pub(super) fn found_friends(friends: &[Friend], q: &orbiters_core::search::Query) -> Vec<Friend> {
     orbiters_core::search::filter_ranked(q, friends.iter(), |f| vec![f.name.as_str()]).into_iter().cloned().collect()
 }
 

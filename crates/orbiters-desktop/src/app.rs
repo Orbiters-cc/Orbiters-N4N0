@@ -2069,6 +2069,10 @@ impl eframe::App for App {
                 self.set_page(Page::Projects, anim::time(ctx));
                 self.projects.ask_add_n4n0(ctx, worn);
                 bring_to_front(ctx);
+            } else if page == crate::automation_open::PAGE {
+                self.set_page(Page::Automation, anim::time(ctx));
+                self.automation.files.look();
+                bring_to_front(ctx);
             } else if page == "vrchat-account" {
                 // Previous instances' Connect VRChat in the menus around VRChat (REQUEST20 4): where Home's Sign in to VRChat leads.
                 self.open_settings("account.vrchat", anim::time(ctx));

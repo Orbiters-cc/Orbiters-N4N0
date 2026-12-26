@@ -33,6 +33,7 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
         Start::Asked { .. } => icons::CHAT_TEARDROP_TEXT,
         Start::Midi { .. } => icons::DOTS_NINE,
+        Start::Osc { .. } => super::osc_fields::HEARS,
     }
 }
 
@@ -66,6 +67,7 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
         Check::More(More::Access { .. }) => icons::KEY,
         Check::More(More::Switch { .. }) => icons::POWER,
+        Check::More(More::Osc { .. }) => super::osc_fields::HEARS,
         Check::Or { or } => check_glyph(or),
     }
 }
@@ -104,6 +106,7 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Loop { .. } => icons::REPEAT,
         Step::If { .. } => icons::GIT_BRANCH,
         Step::Stop => icons::STOP,
+        Step::Osc { .. } => super::osc_fields::SENDS,
     }
 }
 

@@ -274,9 +274,9 @@ impl Controller {
         let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
         let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
-        let super::flows::Read { flows, newer, ran, switches, hooks, board } = self.flows_read();
+        let super::flows::Read { flows, newer, ran, switches, hooks, board, came } = self.flows_read();
         let chatgpt = self.chatgpt_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, came, parameters: None, deaf: Vec::new(), vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
         self.flows_were_running();
         self.messages_look_again();
         self.moves_ask(asks);
@@ -394,6 +394,7 @@ impl Controller {
             Command::RunFlow { id } => return self.flows_press(id).map(|()| None),
             Command::StopFlow { id } => return self.flows_stop(id).map(|()| None),
             Command::Board { board } => return self.flows_board(board).map(|()| None),
+            Command::Came { came } => return self.came(came).map(|()| None),
             Command::Parameters => {
                 self.flows_look();
                 return Ok(None);

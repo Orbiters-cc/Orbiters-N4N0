@@ -173,7 +173,7 @@ fn blanks_are_filled_with_what_is_known() {
     let run = Run::new(1, 0, vec![kira()], Cause::Press);
     let facts = Facts { time: "9:00".into(), avatar: "Fox".into(), access: "Public".into(), status: "Busy".into(), ..Facts::default() };
     let all = BLANKS.join("|");
-    assert_eq!(fill_in(&all, &run, &facts), "Kira|9:00|a private world|?|Fox|Public|no friends|Busy|?");
+    assert_eq!(fill_in(&all, &run, &facts), "Kira|9:00|a private world|?|Fox|Public|no friends|Busy|?|?");
     assert_eq!(fill_with("*{friend}*", &run, &facts, |v| format!("<{v}>")), "*<Kira>*", "the person's own words stay theirs");
 }
 

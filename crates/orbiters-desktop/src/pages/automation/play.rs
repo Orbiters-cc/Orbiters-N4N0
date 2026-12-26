@@ -10,11 +10,13 @@ pub mod doc;
 mod kept;
 pub mod layout;
 mod palette;
+pub mod still;
 mod surface;
 
 use super::editor::{Editor, Field};
 use super::{Kept, Row};
-use crate::automations_view::{Command, Old, Own, Running};
+use super::travel::Adding;
+use crate::automations_view::{Came, Command, Old, Own, Running};
 use crate::controller::friend_watch;
 use crate::pages::Cx;
 use doc::{Block, Doc, Drawn, Key, Spot, Stack};
@@ -23,7 +25,7 @@ use layout::{Laid, What, W};
 use palette::{start_asks, step_asks, Thing};
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::flows::walk::How;
-use orbiters_n4n0_core::flows::{Flow, Start, Step};
+use orbiters_n4n0_core::flows::{document, Flow, Start, Step};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{weight, Txt};
 use orbiters_ui::widgets;
@@ -145,6 +147,14 @@ pub struct Play {
     begun: bool,
     /// The flow to be brought into sight.
     goto: Option<Own>,
+    /// Flows that arrived, to be laid down.
+    incoming: Vec<Adding>,
+    /// Where each stack came from: told to the service with the flow it becomes.
+    came: HashMap<Key, Came>,
+    /// The share of a friend's that was looked at or that "Not now" was pressed on.
+    passed: u64,
+    /// This member sees the store: flows can be published there.
+    pub(super) store: bool,
     undo: Vec<Vec<Stack>>,
     redo: Vec<Vec<Stack>>,
     sel: Option<Key>,
@@ -172,7 +182,7 @@ pub struct Play {
     stamp: u64,
 }
 
-fn own(kept: Kept) -> Own {
+pub(super) fn own(kept: Kept) -> Own {
     match kept {
         Kept::Flow(id) => Own::Flow(id),
         Kept::Rule(id) => Own::Rule(id),
@@ -227,8 +237,8 @@ impl Play {
         if st.account.as_deref() != Some(account) || self.account.as_deref() == Some(account) {
             return false;
         }
-        let goto = self.goto;
-        *self = Play { account: Some(account.into()), serial: self.serial, goto, ..Default::default() };
+        let (goto, incoming) = (self.goto, std::mem::take(&mut self.incoming));
+        *self = Play { account: Some(account.into()), serial: self.serial, goto, incoming, store: self.store, ..Default::default() };
         self.read(st.board.as_deref().unwrap_or_default());
         true
     }
@@ -258,6 +268,67 @@ impl Play {
         self.goto = Some(own(kept));
     }
 
+    /// Flows that arrived: laid down as the playground is shown, off.
+    pub fn take_in(&mut self, flows: Vec<Adding>) {
+        self.incoming.extend(flows);
+    }
+
+    /// The documents, with their versions, of what lies here and is in no flow yet.
+    pub(super) fn lying(&self) -> Vec<(String, u64)> {
+        let loose = self.doc.stacks.iter().filter(|s| s.of.is_none()).filter_map(|s| self.came.get(&s.key));
+        loose.chain(self.incoming.iter().filter_map(|a| a.came.as_deref())).map(|c| (c.document.clone(), c.release)).collect()
+    }
+
+    /// Those of `list` that are drawn here otherwise than they are kept.
+    pub(super) fn drafts(&self, list: &[Row]) -> Vec<Own> {
+        let kept = |o: Own| list.iter().find(|r| own(r.kept) == o);
+        self.doc.stacks.iter().filter_map(|s| s.of.filter(|o| kept(*o).is_some_and(|r| s.drawn() != Drawn::of(&r.flow)))).collect()
+    }
+
+    /// What a friend shared as `grant` is not said over the playground again.
+    pub(super) fn pass(&mut self, cx: &Cx, grant: u64) {
+        self.passed = grant;
+        self.keep_board(cx);
+    }
+
+    /// A stack is the flow `own` from now on; the service hears where it came from.
+    fn becomes(&mut self, cx: &Cx, key: Key, own: Own) {
+        if self.owns.insert(key, own) == Some(own) {
+            return;
+        }
+        if let Some(came) = self.came.get(&key) {
+            cx.ctl.automations(Command::Came { came: Came { own, ..came.clone() } });
+        }
+    }
+
+    /// What arrived, side by side where nothing lies, the first in sight.
+    fn lay_in(&mut self, ui: &Ui, sight: Rect, now: f64) {
+        self.close();
+        self.mark();
+        let near = self.view.map_or(Pos2::ZERO, |v| (v.at + (sight.min - self.origin) / v.zoom).to_pos2() + vec2(28.0, 28.0 + layout::TOP));
+        let mut first = None;
+        for Adding { flow, came, .. } in std::mem::take(&mut self.incoming) {
+            let key = self.doc.add(None, [near.x, near.y], Drawn::of(&flow));
+            if let Some(came) = came {
+                self.came.insert(key, *came);
+            }
+            let size = self.laid(ui, key, None).size;
+            let others = self.others(ui, Some(key));
+            let at = layout::beside(near, size, &others);
+            if let Some(s) = self.doc.stack_mut(key) {
+                s.at = [at.x, at.y];
+            }
+            first = first.or(Some(self.doc.stack(key).map_or(key, Stack::head)));
+        }
+        (self.sel, self.focus, self.place, self.begun) = (first, first, None, false);
+        self.touch(now);
+        if let Some(view) = self.fitting(ui, sight.shrink(8.0)).filter(|v| v.zoom >= 0.7) {
+            self.glide_to(view, ui.ctx());
+        } else if let Some(first) = first {
+            self.reveal(ui, first, sight);
+        }
+    }
+
     /// The block `n` of the stack `stack` on the page; 0 of one that something starts is that (automated runs).
     pub fn block_id(&self, stack: usize, n: usize) -> Option<egui::Id> {
         let s = self.doc.stacks.get(stack)?;
@@ -284,7 +355,7 @@ impl Play {
             if let Some(key) = self.sent.iter().find(|(_, s)| s.token == saved.token).map(|(k, _)| *k) {
                 let own = Own::Flow(saved.id);
                 self.sent.remove(&key);
-                self.owns.insert(key, own);
+                self.becomes(cx, key, own);
                 // (The flow is in the list it came with.)
                 if let Some(s) = self.doc.stack_mut(key) {
                     told = s.of != Some(own);
@@ -322,7 +393,7 @@ impl Play {
                     match sent {
                         Some(key) => {
                             self.sent.remove(&key);
-                            self.owns.insert(key, own);
+                            self.becomes(cx, key, own);
                             if let Some(s) = self.doc.stack_mut(key) {
                                 s.of = Some(own);
                             }
@@ -679,6 +750,9 @@ impl Play {
         if card.editor.flow == card.was {
             return;
         }
+        // What is chosen for something left open is chosen wherever that stands in the flow.
+        let found = document::chosen(&card.was, &mut card.editor.flow);
+        document::fill_in(&mut card.editor.flow, &found);
         let flow = card.editor.flow.clone();
         card.was.clone_from(&flow);
         let (key, of, marked) = (card.key, card.of, std::mem::replace(&mut card.marked, true));
@@ -701,6 +775,12 @@ impl Play {
                     (s.name, s.once, s.until, s.rest) = (flow.name, flow.once, flow.until, flow.rest);
                 }
             }
+        }
+        if let Some((stack, mut drawn)) = self.doc.stack_of(key).filter(|_| !found.is_empty()).map(|s| (s.key, s.drawn())) {
+            let mut all = Flow::new(drawn.start.clone().unwrap_or(Start::Press), std::mem::take(&mut drawn.steps));
+            document::fill_in(&mut all, &found);
+            (drawn.start, drawn.steps) = (drawn.start.map(|_| all.start), all.steps);
+            self.doc.redraw(stack, drawn);
         }
         self.touch(now);
     }

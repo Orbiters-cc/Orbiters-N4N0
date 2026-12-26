@@ -9,11 +9,24 @@ use super::*;
 use crate::automations_view::Running;
 use egui::Key;
 use orbiters_n4n0_core::automations::{Condition, Person, Why};
+use crate::automations_view::{Came, Own};
+use crate::controller::shared_inbox::Newest;
+use crate::pages::automation::share::{Sharing, To};
+use crate::pages::automation::travel::{found, found_there};
+use orbiters_core::automations_shared::{Access, Card, Creator, Item, Opening, Price, Version};
+use orbiters_core::shares::Grant;
+use orbiters_n4n0_core::flows::also::Hook;
+use orbiters_n4n0_core::flows::document::{Document, Refused};
+use orbiters_n4n0_core::flows::osc::{Arg, Ear, Heard, Mouth};
 use orbiters_n4n0_core::flows::walk::How;
-use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 4] = ["b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many"];
+const SCENES: [&str; 17] = [
+    "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
+    "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
+    "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
+];
 
 fn now() -> i64 {
     crate::controller::unix_ms() as i64 / 1000
@@ -65,6 +78,22 @@ fn loops(s: &Snapshot) -> Vec<Flow> {
     ]
 }
 
+fn lamp(id: &str, name: &str) -> Ear {
+    Ear::Port { port: Person::new(id, name), others: false }
+}
+
+fn osc(s: &Snapshot) -> Vec<Flow> {
+    let desk = || Mouth::Program { program: Person::new("9011", "Lights") };
+    let send = |to: Mouth, address: &str, values: Vec<Arg>| Step::Osc { to, address: address.into(), values };
+    vec![
+        Flow { ran: 6, last: Some(Last { at: now() - 300, went: Went::Done }), ..kept(s, 1, Start::Osc { from: lamp("9010", "Heart rate"), address: "/heart/bpm".into(), is: Heard::Number { is: Goes::Above { than: 120_000 } } }, vec![tell("{value} beats a minute"), send(desk(), "/lamp/level", vec![Arg::Decimal { to: 500 }, Arg::Text { to: "calm".into() }])]) },
+        Flow {
+            only_if: vec![Check::More(More::Osc { from: lamp("9010", "Heart rate"), address: "/heart/on".into(), is: Heard::Number { is: Goes::On }, not: false })],
+            ..kept(s, 2, Start::Osc { from: lamp("9020", "Deck"), address: "/deck/*".into(), is: Heard::Any }, vec![send(desk(), "/copy", vec![Arg::Came]), send(Mouth::Avatar, "/avatar/parameters/Glow", vec![Arg::OnOff { to: true }])])
+        },
+    ]
+}
+
 fn scene(name: &'static str, snapshot: Snapshot) -> Scenario {
     Scenario { name, page: Page::Automation, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
@@ -83,8 +112,21 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         Flow { id: i + 1, ..all.swap_remove(i as usize % 3) }
     });
     let many = with(many.collect());
-    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many]) {
+    // Those with others in them: a member of Orbiters is signed in, and one of the flows came from somebody.
+    let mut others = with(simple(&empty));
+    others.account.state = crate::state::AccountState::SignedIn { username: "Moss".into() };
+    others.account.member = Some("production/42".into());
+    others.automations.came = vec![Came { own: Own::Flow(1), made_at: 0, document: document_id(1), release: 2, at: 0, mine: false, asset: Some(41), by: "Pixel Fox".into(), was: Box::new(simple(&empty).swap_remove(0)) }];
+    let mut arrived = others.clone();
+    arrived.shared_inbox.automations.latest = 12;
+    arrived.shared_inbox.automations.newest = Some(Newest { item: 9, by: "Pixel Fox".into(), title: "Karaoke night".into() });
+    let mut hears = with(osc(&empty));
+    hears.automations.deaf = vec![(9020, crate::osc_routes_view::State::Taken { port: 9020, program: Some("Mixer".into()), free: Some(9021) })];
+    for (name, snapshot) in SCENES.into_iter().zip([empty.clone(), with(simple(&empty)), looping, many, with(simple(&empty)), with(simple(&empty)), hears.clone(), hears.clone(), hears]) {
         scenarios.push(scene(name, snapshot));
+    }
+    for name in &SCENES[9..] {
+        scenarios.push(scene(name, if *name == "b1239-arrived" { arrived.clone() } else { others.clone() }));
     }
 }
 
@@ -106,6 +148,129 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     if f == 0 && SCENES.contains(&sc.name) {
         super::launcher::stand_in(ctx, app, (*sc.snapshot.launcher).clone());
     }
+    // Once the page stands: the window of a flow on its way to a file, and of what a file holds.
+    let origin = Rect::from_center_size(pos2(700.0, 380.0), vec2(40.0, 40.0));
+    let to = match sc.name {
+        "b1239-file-out" => Some(To::File),
+        "b1239-share" | "b1239-shared" => Some(To::Friends),
+        "b1239-publish" => Some(To::Store),
+        _ => None,
+    };
+    if let Some(to) = to.filter(|_| f == 40) {
+        let flow = if sc.name == "b1239-publish" { evening() } else { travels(&sc.snapshot) };
+        let mut sharing = Sharing::new(1, origin, &flow, None, None, to).ok();
+        if let Some(sharing) = sharing.as_mut() {
+            let friends = &sc.snapshot.launcher.friends;
+            if sc.name == "b1239-shared" {
+                sharing.stage(shared_with(friends), &[]);
+            } else if sc.name == "b1239-share" {
+                sharing.stage(Item::default(), &friends.iter().take(2).map(|f| (f.id.as_str(), f.name.as_str())).collect::<Vec<_>>());
+                sharing.stage_blank(0, "the singer");
+            }
+        }
+        app.automation_mut().share = sharing;
+    }
+    if f == 40 && sc.name == "b1239-look" {
+        let account = sc.snapshot.automations.account.clone().unwrap_or_default();
+        let item = item(2, "Karaoke night", 3, "Pixel Fox");
+        let found = found_there(item, document(&travels(&sc.snapshot), "Karaoke night", 2, 3).ok_or(Refused::NotOne), &account);
+        app.automation_mut().files.stage(origin, vec![found]);
+    }
+    if f == 1 && sc.name == "b1239-lists" {
+        let state = app.automation_mut();
+        state.show_list();
+        let mine = shared_with(&sc.snapshot.launcher.friends);
+        state.shared.stage(vec![item(1, "Tell me who is on", 3, "Pixel Fox"), item(2, "Karaoke night", 1, "Kira")], vec![mine]);
+    }
+    if f == 1 && sc.name.starts_with("b1239-store") {
+        let open = (sc.name == "b1239-store-one").then(|| cards(&sc.snapshot).swap_remove(1)).and_then(|c| Some((c, document(&evening(), "Movie night host", 2, 3)?)));
+        app.automation_mut().stage_store().stage(cards(&sc.snapshot), open);
+    }
+    if f == 40 && sc.name.starts_with("b1239-osc-") {
+        let all = osc(&sc.snapshot);
+        let (n, block) = if sc.name == "b1239-osc-start" { (1, None) } else { (0, Some((false, 1))) };
+        app.automation_mut().stage(origin, Some(all[n].clone())).stage(block, false);
+    }
+    if f == 40 && sc.name == "b1239-file-in" {
+        let account = sc.snapshot.automations.account.clone().unwrap_or_default();
+        let doc = Document::of(&[travels(&sc.snapshot), simple(&sc.snapshot).remove(2)], "Karaoke night", "en", "0.3.18").map(|d| d.0).map_err(|_| Refused::NotOne);
+        app.automation_mut().files.stage(origin, vec![found("karaoke.automation".into(), doc, &account), found("holiday.automation".into(), Err(Refused::NotOne), &account)]);
+    }
+}
+
+fn document_id(n: u64) -> String {
+    format!("6f0f3c1e-3c52-4c55-9a53-{n:012}")
+}
+
+fn document(flow: &Flow, title: &str, n: u64, release: u64) -> Option<Document> {
+    let mut doc = Document::of(std::slice::from_ref(flow), title, "en", "0.3.18").ok()?.0;
+    (doc.id, doc.release, doc.description) = (Some(document_id(n)), release, "For the evenings I host: it opens the doors, and says when it is over.".into()); // i18n: not shown (a made-up member's words)
+    Some(doc)
+}
+
+fn item(n: u64, title: &str, release: u64, by: &str) -> Item {
+    let by = orbiters_core::shares::Person { name: by.into(), ..Default::default() };
+    Item { id: n, document_id: document_id(n), release, title: title.into(), owner: by.clone(), from: Some(by), ..Default::default() }
+}
+
+/// One of the member's own: everyone has it, and three friends, one of whom opened it.
+fn shared_with(friends: &[orbiters_core::launcher::Friend]) -> Item {
+    let at = |yes: bool| Some(yes.then(|| "2026-12-26T18:00:00Z".to_string()));
+    let grant = |(n, f): (usize, &orbiters_core::launcher::Friend)| Grant { id: n as u64 + 1, vrchat_user_id: f.id.clone(), display_name: Some(f.name.clone()), delivered_at: at(n < 2), seen_at: at(n < 1), ..Default::default() };
+    Item { public: true, mine: true, grants: friends.iter().take(3).enumerate().map(grant).collect(), ..item(3, "Karaoke night", 2, "Moss") }
+}
+
+/// Of a member who hosts evenings: much of it is noticed by others.
+fn evening() -> Flow {
+    Flow {
+        name: "Movie night host".into(), // i18n: not shown (a made-up flow's name)
+        ..Flow::new(Start::At { minute: 20 * 60, days: vec![4, 5] }, vec![
+            Step::Status { status: orbiters_core::launcher::Status::JoinMe },
+            Step::Discord { hook: Hook { id: "1".into(), name: "Our little crew".into() }, text: "The film starts".into(), card: true },
+            Step::Loop { how: How::Times { times: 3 }, steps: vec![Step::Wait { seconds: 1800 }, tell("Still room for more?")] },
+            Step::Sound { sound: Sound::Play },
+        ])
+    }
+}
+
+fn cards(s: &Snapshot) -> Vec<Card> {
+    let made = [("Tell me who is on", "Pixel Fox", 2u64, 212, 1_480), ("Movie night host", "Moss", 3, 96, 340), ("Quiet hours", "Kira", 1, 41, 122), ("A photo on the hour", "Lynx", 5, 18, 77), ("Avatar party lights", "Pixel Fox", 1, 7, 12), ("Greet whoever comes", "Kira", 2, 3, 9)];
+    let flows = [simple(s).swap_remove(0), evening(), simple(s).swap_remove(1), simple(s).swap_remove(2), loops(s).swap_remove(1), loops(s).swap_remove(0)];
+    made.into_iter().zip(flows).enumerate().map(|(n, ((name, by, release, likes, added), flow))| {
+        let doc = document(&flow, name, n as u64 + 1, release).map(|d| d.write()).unwrap_or_default();
+        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap_or_default();
+        let sold = n == 4;
+        let first = &doc["flows"][0];
+        let opening = (!sold).then(|| Opening { start: first["start"].clone(), steps: first["steps"].as_array().map(|a| a.iter().take(4).cloned().collect()).unwrap_or_default() });
+        let mut uses: std::collections::BTreeMap<String, String> = serde_json::from_value(doc["uses"].clone()).unwrap_or_default();
+        if n == 5 {
+            uses.insert("step.from_tomorrow@1".into(), "0.4.2".into()); // i18n: not shown (a block's key)
+        }
+        let version = |v: u64, new: &str| Version { id: v, version: v, changelog: new.into(), document_id: document_id(n as u64 + 1), uses: uses.clone(), flows: 1, ..Default::default() };
+        let releases = (1..=release).rev().map(|v| version(v, ["The first one", "Posts a picture with the message", "Asks before it posts"][v.min(3) as usize - 1])).collect::<Vec<_>>(); // i18n: not shown (a made-up member's words)
+        Card {
+            id: 40 + n as u64 + 1,
+            name: name.into(),
+            description: "For the evenings I host: it opens the doors, and says when it is over.".into(), // i18n: not shown (a made-up member's words)
+            creator: Creator { id: 1, name: by.into() },
+            price: sold.then(|| Price { cents: 300, currency: "USD".into(), free: false }),
+            access: Access { state: if sold { "purchase" } else { "free" }.into(), scopes: if sold { Vec::new() } else { vec!["public".into()] } },
+            like_count: likes,
+            added,
+            release: releases.first().cloned(),
+            opening,
+            releases,
+            ..Default::default()
+        }
+    }).collect()
+}
+
+/// A flow with something of everything a file leaves out, or shows before it leaves.
+fn travels(s: &Snapshot) -> Flow {
+    let mut flow = loops(s).swap_remove(0);
+    flow.steps.push(Step::Discord { hook: Hook { id: "1".into(), name: "Our little crew".into() }, text: "Kira is on, come and sing".into(), card: true });
+    flow.steps.push(Step::Home { world: Some(Person::new("wrld_1", "Midnight Rooftop")) });
+    flow
 }
 
 /// The page on its playground, worked a frame at a time.

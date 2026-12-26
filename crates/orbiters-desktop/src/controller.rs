@@ -477,6 +477,7 @@ pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
 pub mod shared_inbox;
+mod flows_shared;
 mod window_rest;
 mod world_anchor;
 mod world_captures;

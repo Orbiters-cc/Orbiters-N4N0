@@ -39,3 +39,11 @@ crates/orbiters-desktop/src/pages/automation/play/doc.rs
 crates/orbiters-desktop/src/pages/automation/play/kept.rs
 crates/orbiters-n4n0-core/src/flows/walk.rs
 crates/orbiters-n4n0-core/src/flows/form.rs
+crates/orbiters-n4n0-core/src/flows/document.rs
+crates/orbiters-desktop/src/pages/automation/travel.rs
+crates/orbiters-desktop/src/pages/automation/exchange.rs
+crates/orbiters-desktop/src/pages/automation/look.rs
+crates/orbiters-desktop/src/pages/automation/share.rs
+crates/orbiters-desktop/src/pages/automation/store.rs
+crates/orbiters-n4n0-core/src/flows/osc.rs
+crates/orbiters-desktop/src/pages/automation/osc_fields.rs

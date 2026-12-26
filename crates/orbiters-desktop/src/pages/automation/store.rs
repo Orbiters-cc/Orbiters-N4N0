@@ -357,7 +357,7 @@ impl Tab {
         if let Some((_, Some(still))) = self.drawn.get(&card.id) {
             still.paint(&p.with_clip_rect(top.intersect(p.clip_rect())), launcher, top.min + vec2(pad, pad), ZOOM);
         } else {
-            self.unread(&ctx, &p, cx, card, top);
+            unread(&mut self.pictures, &ctx, &p, cx, card, top);
         }
         let x = c.left() + 14.0;
         let w = c.width() - 28.0;
@@ -378,31 +378,6 @@ impl Tab {
         hit
     }
 
-    /// In place of the blocks where they are not to be seen (one that is to be bought) or not known: its picture, and what it is made of.
-    fn unread(&mut self, ctx: &egui::Context, p: &egui::Painter, cx: &Cx, card: &Card, top: Rect) {
-        let url = card.thumbnail.clone().filter(|u| !u.is_empty());
-        let picture = url.map(|url| Picture::Gallery { development: cx.snap.settings.development, asset: 0, id: 0, url, large: false });
-        let texture = picture.and_then(|pic| self.pictures.as_mut()?.get(ctx, &pic));
-        let uses: Vec<&'static str> = card.release.iter().flat_map(|r| r.uses.keys()).map(|k| glyph_of(k)).fold(Vec::new(), |mut all, g| {
-            if !all.contains(&g) {
-                all.push(g);
-            }
-            all
-        });
-        let shown = uses.len().min(5);
-        let row = 34.0 * shown as f32 + 6.0 * shown.saturating_sub(1) as f32;
-        if let Some(t) = &texture {
-            feedback::cover(p, top, [20.0, 20.0, 0.0, 0.0], t, 1.0, 1.0);
-        }
-        // Over a picture they stand in its corner, else in the middle.
-        let from = if texture.is_some() { pos2(top.left() + 10.0, top.bottom() - 44.0) } else { pos2(top.center().x - row * 0.5, top.center().y - 17.0) };
-        for (n, glyph) in uses.iter().take(shown).enumerate() {
-            let r = Rect::from_min_size(from + vec2(n as f32 * 40.0, 0.0), vec2(34.0, 34.0));
-            p.rect_filled(r, theme::radius(10.0), if texture.is_some() { theme::alpha(theme::ink_950(), 0.82) } else { theme::ink_800() });
-            widgets::icon(p, r.center(), glyph, 17.0, theme::fg_2());
-        }
-    }
-
     /// The page of the one looked at, over the page. What is to be added, once that was pressed.
     pub(super) fn window(&mut self, ui: &mut Ui, cx: &mut Cx, launcher: &mut launcher::State, owner: &Owner, here: &Here<'_>, account: &str) -> Vec<Adding> {
         let Some(detail) = self.detail.as_mut() else { return Vec::new() };
@@ -416,6 +391,31 @@ impl Tab {
             self.detail = None;
         }
         added
+    }
+}
+
+/// In place of the blocks where they are not to be seen (one that is to be bought) or not known: its picture, and what it is made of.
+fn unread(pictures: &mut Option<Pictures>, ctx: &egui::Context, p: &egui::Painter, cx: &Cx, card: &Card, top: Rect) {
+    let url = card.thumbnail.clone().filter(|u| !u.is_empty());
+    let picture = url.map(|url| Picture::Gallery { development: cx.snap.settings.development, asset: 0, id: 0, url, large: false });
+    let texture = picture.and_then(|pic| pictures.as_mut()?.get(ctx, &pic));
+    let uses: Vec<&'static str> = card.release.iter().flat_map(|r| r.uses.keys()).map(|k| glyph_of(k)).fold(Vec::new(), |mut all, g| {
+        if !all.contains(&g) {
+            all.push(g);
+        }
+        all
+    });
+    let shown = uses.len().min(5);
+    let row = 34.0 * shown as f32 + 6.0 * shown.saturating_sub(1) as f32;
+    if let Some(t) = &texture {
+        feedback::cover(p, top, [20.0, 20.0, 0.0, 0.0], t, 1.0, 1.0);
+    }
+    // Over a picture they stand in its corner, else in the middle.
+    let from = if texture.is_some() { pos2(top.left() + 10.0, top.bottom() - 44.0) } else { pos2(top.center().x - row * 0.5, top.center().y - 17.0) };
+    for (n, glyph) in uses.iter().take(shown).enumerate() {
+        let r = Rect::from_min_size(from + vec2(n as f32 * 40.0, 0.0), vec2(34.0, 34.0));
+        p.rect_filled(r, theme::radius(10.0), if texture.is_some() { theme::alpha(theme::ink_950(), 0.82) } else { theme::ink_800() });
+        widgets::icon(p, r.center(), glyph, 17.0, theme::fg_2());
     }
 }
 

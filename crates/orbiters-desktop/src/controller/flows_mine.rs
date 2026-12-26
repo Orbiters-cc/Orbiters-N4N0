@@ -43,8 +43,8 @@ impl Controller {
         if one.id.is_empty() {
             return Err(Self::not_saved());
         }
-        match all.iter_mut().find(|m| m.id == one.id) {
-            Some(old) => *old = one.clone(),
+        match all.iter().position(|m| m.id == one.id) {
+            Some(at) => all[at] = one.clone(),
             None if all.len() >= MINE_MOST => return Err(tr("You have 100 blocks of your own: remove one first").into()),
             None => all.push(one.clone()),
         }

@@ -1028,3 +1028,72 @@ fn two_imports_of_one_tool_a_third_and_the_removal_end_the_same_on_both() -> any
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// The look for old journal rows goes on from what the last one saw: rows that come later and are old (from another computer), and rows that
+/// grow old here, go at the next set-up all the same.
+#[test]
+fn an_old_journal_row_that_comes_after_the_last_look_goes_too() -> anyhow::Result<()> {
+    use orbiters_core::friend_journal::KEPT_MS;
+    let dir = std::env::temp_dir().join(format!("device-records-journal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let mut db = history_store::open(&dir.join("a.sqlite3"))?;
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let put = |db: &Connection, person: i64, at: i64| db.execute("INSERT INTO friend_events(user_idx,at,kind) VALUES(?,?,1)", [person, at]);
+    let left = |db: &Connection| db.query_row("SELECT coalesce(group_concat(user_idx),'') FROM (SELECT user_idx FROM friend_events ORDER BY seq)", [], |r| r.get::<_, String>(0));
+    db.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_1'),('usr_2'),('usr_3'),('usr_4'),('usr_5')")?;
+    put(&db, 1, now())?;
+    put(&db, 2, now() - KEPT_MS / 2)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "1,2");
+    // One already old comes in after a new one: with a higher number, not a later time.
+    put(&db, 3, now())?;
+    put(&db, 4, now() - KEPT_MS - 60_000)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "1,2,3");
+    // Nothing new since the last look, and the days go by: the oldest one is past them.
+    let seen = trim_friend_events(&db, now() - KEPT_MS, None)?;
+    let seen = trim_friend_events(&db, now() - KEPT_MS, Some(&seen))?;
+    assert_eq!(left(&db)?, "1,2,3");
+    trim_friend_events(&db, now() - KEPT_MS / 3, Some(&seen))?;
+    assert_eq!(left(&db)?, "1,3");
+    // A store emptied and filled again.
+    db.execute("DELETE FROM friend_events", [])?;
+    setup(&mut db)?;
+    put(&db, 5, now() - KEPT_MS - 60_000)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "");
+    drop(db);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// 10WH: what a page of a first sync pays before it is read, on a store of made-up events (`EVENTS`, 240,000 if not said):
+/// `cargo test -p orbiters-records --lib set_up_before_each_page -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn set_up_before_each_page() -> anyhow::Result<()> {
+    let events: i64 = std::env::var("EVENTS").ok().and_then(|n| n.parse().ok()).unwrap_or(240_000);
+    let dir = std::env::temp_dir().join(format!("device-records-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut db = history_store::open(&dir.join("a.sqlite3"))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+    // Over 29 days: none of them is old, as on every page but a few.
+    db.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO users(id,vrc_id) SELECT i,'usr_'||i FROM n;
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<{events}-1)
+        INSERT INTO friend_events(user_idx,at,kind,name,a,b) SELECT 1+i%1000,{now}-29*86400000+i*(29*86400000/{events}),1+i%4,'Friend','wrld_made_up:1~region(eu)','World' FROM n;"
+    ))?;
+    setup(&mut db)?;
+    let mut took: Vec<f64> = (0..101)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            setup(&mut db).map(|()| t.elapsed().as_secs_f64() * 1e3)
+        })
+        .collect::<anyhow::Result<_>>()?;
+    took.sort_by(f64::total_cmp);
+    println!("{events} events: set-up of a page, median {:.3} ms, worst {:.3} ms of {}", took[50], took[100], took.len());
+    drop(db);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}

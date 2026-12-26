@@ -170,7 +170,7 @@ fn reconcile(db: &Connection, t: &Table) -> Result<()> {
 
 pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     use orbiters_core::locks::*;
-    static INSTALL: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    static INSTALL: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Option<Oldest>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let mut cleaned = INSTALL.locked();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // SQLite's metadata API can still see the schema cached before another
@@ -180,9 +180,9 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     };
     let new = !exists("device_changes")?;
     if let Some(path) = disk_path(&tx) {
-        if new || !cleaned.contains(&path) {
+        if new || !cleaned.contains_key(&path) {
             clean_backups(&path)?;
-            cleaned.insert(path.clone());
+            cleaned.insert(path.clone(), None);
         }
         // A backup file is not proof the first installation committed.
         if new {
@@ -244,9 +244,18 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     replay_deferred(&tx)?;
     trim_places(&tx)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    trim_friend_events(&tx, now - orbiters_core::friend_journal::KEPT_MS)?;
+    let path = disk_path(&tx);
+    let known = match &path {
+        Some(p) => cleaned.get_mut(p),
+        None => None,
+    };
+    let oldest = trim_friend_events(&tx, now - orbiters_core::friend_journal::KEPT_MS, known.as_deref().and_then(Option::as_ref))?;
     checkpoint(&tx, None)?;
     tx.commit()?;
+    // Only what is in the file: the numbers of rows rolled back are given again.
+    if let Some(known) = known {
+        *known = Some(oldest);
+    }
     Ok(())
 }
 
@@ -521,11 +530,32 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// How old the friends' journal of a store goes, as the last [`setup`] of this process left it: no row up to `seq` is of before `at`. A row's
+/// time never changes and a new one has a higher number, whoever wrote it, so the next look is at the new rows alone and not at the whole
+/// journal for each page of a first sync.
+pub(crate) struct Oldest {
+    /// The store it was seen in: one put back from a backup is another ([`checkpoint`]).
+    generation: String,
+    seq: i64,
+    at: i64,
+}
+
 // The friends' journal is read within days: what is older goes on each computer by itself, without a network deletion. The newest change
 // stays, as the watermark is its number.
-pub(crate) fn trim_friend_events(tx: &Connection, before: i64) -> Result<()> {
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM friend_events WHERE at<?)", [before], |r| r.get::<_, bool>(0))? { // i18n: not shown (SQL)
-        return Ok(());
+pub(crate) fn trim_friend_events(tx: &Connection, before: i64, known: Option<&Oldest>) -> Result<Oldest> {
+    let oldest = |generation: String, after: i64, at: i64| {
+        tx.query_row("SELECT coalesce(max(seq),?1),coalesce(min(at),?2) FROM friend_events WHERE seq>?1", [after, i64::MAX], |r| { // i18n: not shown (SQL)
+            Ok(Oldest { generation, seq: r.get(0)?, at: at.min(r.get(1)?) })
+        })
+    };
+    let (generation, last): (String, i64) =
+        tx.query_row("SELECT generation,(SELECT coalesce(max(seq),0) FROM friend_events) FROM device_stream", [], |r| Ok((r.get(0)?, r.get(1)?)))?; // i18n: not shown (SQL)
+    let found = match known.filter(|k| k.generation == generation && k.seq <= last) {
+        Some(k) => oldest(generation, k.seq, k.at)?,
+        None => oldest(generation, 0, i64::MAX)?,
+    };
+    if found.at >= before {
+        return Ok(found);
     }
     tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
     tx.execute(
@@ -535,7 +565,7 @@ pub(crate) fn trim_friend_events(tx: &Connection, before: i64) -> Result<()> {
     )?;
     tx.execute("DELETE FROM friend_events WHERE at<?", [before])?; // i18n: not shown (SQL)
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL)
-    Ok(())
+    Ok(oldest(found.generation, 0, i64::MAX)?)
 }
 
 // The social log is a rolling display cache. Evict its oldest additive

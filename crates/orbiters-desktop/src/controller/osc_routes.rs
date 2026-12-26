@@ -4,6 +4,8 @@
 
 pub(crate) mod runner;
 #[cfg(test)]
+mod flows_tests;
+#[cfg(test)]
 mod tests;
 mod wires;
 

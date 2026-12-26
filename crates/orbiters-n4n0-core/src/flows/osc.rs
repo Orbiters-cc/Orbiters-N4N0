@@ -457,6 +457,11 @@ impl Engine {
         asked.filter_map(|key| Some((key.clone(), self.osc.kept.get(&key)?.values.first()?.clone()))).collect()
     }
 
+    /// Whether something was heard at `address`.
+    pub fn knows_osc(&self, port: Option<u16>, address: &str) -> bool {
+        self.osc.kept.contains_key(&(port, address.to_string()))
+    }
+
     /// VRChat loaded an avatar: what the one before said holds no more.
     pub(super) fn osc_avatar(&mut self) {
         self.osc.kept.retain(|(port, address), _| port.is_some() || !address.starts_with(PARAMETERS_PREFIX));

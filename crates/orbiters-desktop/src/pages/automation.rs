@@ -25,12 +25,13 @@ pub mod vrcnext;
 
 use super::Cx;
 use crate::automations_view::{Ask, Command, Moving, Old, Own};
+use crate::controller::automations::signed_in;
 use crate::controller::friend_watch;
 use draw::Tint;
 use share::{Sharing, To};
 use editor::Editor;
 use egui::{pos2, vec2, Align2, Rect, Sense, Ui, UiBuilder};
-use orbiters_core::launcher::{Source, Status};
+use orbiters_core::launcher::Status;
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{Condition, Rule, SetBy};
 use orbiters_n4n0_core::flows::moves::{Stage, Way};
@@ -134,7 +135,7 @@ impl State {
 
 /// How many of the account's run now (Home's card, the page's head).
 pub fn on(snap: &crate::state::Snapshot) -> usize {
-    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return 0 };
+    let Some(user_id) = signed_in(snap) else { return 0 };
     let ms = crate::controller::unix_ms();
     let now = (ms / 1000) as i64;
     let st = &snap.automations;
@@ -352,11 +353,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let snap = cx.snap;
     let now = crate::controller::unix_ms() as i64 / 1000;
     let status = &snap.automations;
-    let account = match &snap.launcher.source {
-        Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
-        _ => None,
-    };
+    let account = signed_in(snap);
     let signed_in = account.is_some();
+    // The computer VRChat is used through: automations are set there.
+    let there = snap.vrchat_login.through.as_ref().map(|t| t.name.as_str()).filter(|_| !signed_in);
     let list = account.map(|a| rows(snap, a)).unwrap_or_default();
     let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
     let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
@@ -405,7 +405,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         Tab::ChatGpt => chatgpt::says(&status.chatgpt, &list),
         Tab::Store => tr("Made by other members, for you to add").to_string(),
         Tab::Play | Tab::Flows if signed_in => on_says(on(snap)),
-        Tab::Play | Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
+        Tab::Play | Tab::Flows => there.map_or_else(|| tr("Sign in to VRChat to set automations").to_string(), |device| tr!("Automations are set on {device}", device = device)),
     };
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
@@ -485,8 +485,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 return;
             }
             if !signed_in {
-                super::section(ui, cx, index, icons::SIGN_IN, tr("Sign in to VRChat first"), None, |ui| {
-                    super::auto_accept::para(ui, tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it."), 13.0, theme::fg_3());
+                let (title, says) = match there {
+                    None => (tr("Sign in to VRChat first").to_string(), tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it.").to_string()),
+                    Some(device) => (
+                        tr!("Automations are set on {device}", device = device),
+                        tr!("{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.", device = device),
+                    ),
+                };
+                super::section(ui, cx, index, if there.is_some() { icons::DESKTOP } else { icons::SIGN_IN }, &title, None, |ui| {
+                    super::auto_accept::para(ui, &says, 13.0, theme::fg_3());
                     ui.add_space(14.0);
                     let b = Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Primary).id_salt("automation-sign-in");
                     let w = b.desired_width(ui);
@@ -642,8 +649,8 @@ fn tab_row(ui: &mut Ui, at: Option<Rect>, tab: Tab, options: &[widgets::SegOptio
 
 /// Its Undo comes in place of the one before.
 fn gone(state: &mut State, what: undo::What, title: String, cx: &Cx, by_key: bool) {
-    if let Source::SignedIn { user_id, .. } = &cx.snap.launcher.source {
-        state.gone = Some(undo::Gone::new(what, title, user_id.clone(), state.serial, by_key));
+    if let Some(account) = signed_in(cx.snap) {
+        state.gone = Some(undo::Gone::new(what, title, account.into(), state.serial, by_key));
     }
 }
 
@@ -701,8 +708,8 @@ fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], 
         Do::Look { document, at } => look_there(ctx, cx, state, document, at),
         Do::LookAt { item, grant, at } => {
             state.play.pass(cx, grant);
-            if let Source::SignedIn { user_id, .. } = &cx.snap.launcher.source {
-                state.files.arrived(ctx, at, item, user_id, share::server(cx));
+            if let Some(account) = signed_in(cx.snap) {
+                state.files.arrived(ctx, at, item, account, share::server(cx));
             }
         }
         Do::NotNow(grant) => state.play.pass(cx, grant),
@@ -757,8 +764,8 @@ fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], 
 }
 
 fn look_there(ctx: &egui::Context, cx: &Cx, state: &mut State, document: String, at: Rect) {
-    if let Source::SignedIn { user_id, .. } = &cx.snap.launcher.source {
-        state.files.link(ctx, at, document, user_id, share::server(cx));
+    if let Some(account) = signed_in(cx.snap) {
+        state.files.link(ctx, at, document, account, share::server(cx));
     }
 }
 

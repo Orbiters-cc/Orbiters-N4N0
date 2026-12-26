@@ -1177,5 +1177,7 @@
   "Send an OSC message": "发送 OSC 消息",
   "Another program gets it": "另一个程序会收到",
   "When I press a MIDI pad": "当我按下 MIDI 打击垫时",
-  "When I let go of a MIDI pad": "当我松开 MIDI 打击垫时"
+  "When I let go of a MIDI pad": "当我松开 MIDI 打击垫时",
+  "Automations are set on {device}": "自动化在 {device} 上设置",
+  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "{device} 已登录 VRChat，因此自动化在那台电脑上设置和运行。要在这台电脑上也运行，请在这里也登录 VRChat。"
 }

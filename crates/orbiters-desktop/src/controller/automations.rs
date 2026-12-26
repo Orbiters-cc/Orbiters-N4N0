@@ -43,7 +43,11 @@ fn now_s() -> i64 {
 }
 
 /// The account signed in here whose list is on show: rules act only with its session.
-pub(super) fn signed_in(s: &Snapshot) -> Option<&str> {
+pub(crate) fn signed_in(s: &Snapshot) -> Option<&str> {
+    // (With VRChat used through another of the member's computers its list is shown here, and rules and flows are that one's.)
+    if s.launcher.elsewhere || s.vrchat_login.through.is_some() {
+        return None;
+    }
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         _ => None,
@@ -529,6 +533,26 @@ mod tests {
 
     /// The window's Save keeps a rule for the account signed in, numbered, made by the person; a rule that cannot hold is
     /// refused; Pause and Remove change it; nothing is kept with nobody signed in.
+    /// VRChat used through another of the member's computers: the friends show here too, and nothing acts for the account from here, or
+    /// both would.
+    #[test]
+    fn nothing_acts_here_for_an_account_signed_in_elsewhere() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            signed(s);
+            in_room(s);
+        });
+        assert_eq!(signed_in(&ctl.view()), Some(ME));
+        ctl.update(|s| s.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true }));
+        assert_eq!(signed_in(&ctl.view()), None);
+        assert!(ctl.automations_do(Command::Save { rule: rule(vec![]) }, SetBy::Me).is_err());
+        ctl.update(|s| {
+            s.vrchat_login.through = None;
+            s.launcher.elsewhere = true;
+        });
+        assert_eq!(signed_in(&ctl.view()), None, "by the list alone, which may come first");
+    }
+
     #[test]
     fn rules_are_kept_paused_and_removed() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());

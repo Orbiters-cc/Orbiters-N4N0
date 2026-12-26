@@ -1177,5 +1177,7 @@
   "Send an OSC message": "Envoyer un message OSC",
   "Another program gets it": "Un autre programme le reçoit",
   "When I press a MIDI pad": "Quand j’appuie sur un pad MIDI",
-  "When I let go of a MIDI pad": "Quand je relâche un pad MIDI"
+  "When I let go of a MIDI pad": "Quand je relâche un pad MIDI",
+  "Automations are set on {device}": "Les automatisations se règlent sur {device}",
+  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "{device} est connecté à VRChat : les automatisations s’y règlent et s’y exécutent. Pour en faire tourner sur cet ordinateur, connecte-toi à VRChat ici aussi."
 }

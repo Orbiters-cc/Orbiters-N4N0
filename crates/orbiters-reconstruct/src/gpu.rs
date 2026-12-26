@@ -315,6 +315,27 @@ pub(crate) fn take_a_seat() {
     }
 }
 
+#[cfg(not(test))]
+fn open_instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    wgpu::Instance::new(desc)
+}
+
+/// The tests' graphics systems, one for each way they are opened, kept until the program ends as the app keeps its own. With one opened and
+/// closed for each test, the program once ended in the Vulkan loader: 21 threads, the driver's own among them, were in it to say something
+/// about an instance (which only debug builds ask for) while others came and went.
+#[cfg(test)]
+fn open_instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    static OPEN: std::sync::Mutex<Vec<(wgpu::Backends, wgpu::InstanceFlags, wgpu::Instance)>> = std::sync::Mutex::new(Vec::new());
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, one)) = open.iter().find(|(backends, flags, _)| (*backends, *flags) == (desc.backends, desc.flags)) {
+        return one.clone();
+    }
+    let (backends, flags) = (desc.backends, desc.flags);
+    let one = wgpu::Instance::new(desc);
+    open.push((backends, flags, one.clone()));
+    one
+}
+
 #[derive(Clone)]
 struct Kernels {
     project: wgpu::ComputePipeline,
@@ -1278,7 +1299,7 @@ impl Gpu {
         let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
         instance_desc.backends = wgpu::Backends::PRIMARY;
         instance_desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(instance_desc);
+        let instance = open_instance(instance_desc);
         let adapter = if options.low_power {
             block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY))
                 .into_iter()
@@ -4890,7 +4911,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn dx12_compiles_the_trainer_moment_and_sort_kernels() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let instance = open_instance(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
@@ -4928,7 +4949,7 @@ mod tests {
     /// optimized compiles.
     #[test]
     fn every_viewer_kernel_compiles_on_the_windows_backend() {
-        let instance = wgpu::Instance::new(as_the_app());
+        let instance = open_instance(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
@@ -4951,7 +4972,7 @@ mod tests {
     fn a_renderer_on_a_plain_device_draws_what_training_renders() {
         let Ok(mut trainer) = Gpu::new() else { return };
         // WGPU_BACKEND picks the viewer's backend (dx12 like the window on Windows).
-        let instance = wgpu::Instance::new(as_the_app());
+        let instance = open_instance(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         eprintln!("viewer adapter: {:?}", adapter.get_info().backend);
         let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
@@ -5857,7 +5878,7 @@ mod tests {
         // As the 3D pictures' device has it (orbiters-desktop overlay::worlds::render::picture_flags): no check of indirect dispatches.
         let mut desc = as_the_app();
         desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(desc);
+        let instance = open_instance(desc);
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         // And its limits (workgroups of 1024 for the long tiles' kernel).
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).expect("device");

@@ -43,6 +43,7 @@ pub fn installation() -> crate::app_log::Word {
     })
 }
 pub mod mask;
+pub mod prepared;
 pub mod send;
 pub mod spool;
 
@@ -920,14 +921,19 @@ pub fn signature(message: &str) -> String {
 /// A problem the person tells of themselves (the bug at the top of the menus): `message`, with this process's last lines, masked and cut as every
 /// report is. A warning by name: it is one to look at, and the server keeps no line under one. It waits in no queue: [`send::problem`] sends it at once.
 pub fn problem(message: String) -> Waiting {
-    let (session, role, trail) = match PROCESS.get() {
-        Some(p) => (p.session.clone(), p.role.clone(), p.trail.locked().iter().cloned().collect::<Vec<_>>()),
-        None => (uuid::Uuid::new_v4().simple().to_string(), String::new(), Vec::new()),
-    };
+    let (session, role, trail) = here_now();
     let mut report = made(&Masker::new(&identity()), raw(Severity::Warn, Kind::Log, PROBLEM.to_string(), message, role), &session, &trail);
     report.env = env_now();
     report.account = account_now(&report.env);
     report
+}
+
+/// This process's run, its role, and its last lines.
+fn here_now() -> (String, String, Vec<TrailLine>) {
+    match PROCESS.get() {
+        Some(p) => (p.session.clone(), p.role.clone(), p.trail.locked().iter().cloned().collect::<Vec<_>>()),
+        None => (uuid::Uuid::new_v4().simple().to_string(), String::new(), Vec::new()),
+    }
 }
 
 /// The error type of a report the person sent themselves.

@@ -1361,6 +1361,97 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
             library: None,
         },
+        Scenario {
+            name: "home-feedback-idea",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-private",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-problem",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-lines",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 1200.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-signed-out",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-unreached",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
+        Scenario {
+            name: "home-feedback-sent",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
+            library: None,
+        },
         // Batch 1129 D, 1214: the avatar worn is known to have no N4N0: Play on hand player greyed and Drop hidden; Play pointed at, why and the way to add it.
         Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, open_detail: false, toasts: vec![], pointer: Some(pos2(1050.0, 473.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
@@ -4127,6 +4218,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         // Home made its menu on the first frame.
         if let (Some(shot), 2) = (sc.home, f) {
+            if sc.name == "home-suggest" || sc.name.starts_with("home-feedback") {
+                stage_feedback(&ctx, app.home_mut().feedback_mut(), sc.name);
+            }
             if let Some(host) = app.home_mut().menu_host() {
                 stage_home(host, shot);
                 // Batch 1129 D: the avatar known without N4N0, the second result's link copied: its Drop greyed.
@@ -4448,6 +4542,41 @@ fn invite_answer(name: &str) -> Option<orbiters_n4n0_core::menu::InviteAnswer> {
         },
         _ => return None,
     })
+}
+
+/// Tell the Orbiters team as `name` shows it: on today's Orbiters (`home-suggest`), and where its own place is open.
+fn stage_feedback(ctx: &egui::Context, page: &mut crate::pages::home::feedback::State, name: &str) {
+    use crate::problem_report::What;
+    use orbiters_core::feedback::{Kind, Went};
+    let lines = [
+        ("2026-12-24T14:28:12Z", "window: the page Home opened"),
+        ("2026-12-24T14:28:40Z", "overlay: the menus around VRChat started on the desktop"),
+        ("2026-12-24T14:29:03Z", "capture: VRChat's stream camera, 1920x1080"),
+        ("2026-12-24T14:29:31Z", "overlay: the wheel opened"),
+        ("2026-12-24T14:29:33Z", "window: the page Settings opened"),
+    ];
+    let signed_out = name == "home-feedback-signed-out";
+    page.stage((!signed_out).then_some("production/1"), name != "home-suggest" && !signed_out, &lines);
+    let idea = "A bigger clock on the watch: I can't read it when my arm is down."; // i18n: not shown (what a person wrote, in the pictures)
+    match name {
+        "home-feedback-idea" => page.stage_words(Kind::Idea, None, idea, false),
+        "home-feedback-private" => page.stage_words(Kind::Idea, None, idea, true),
+        "home-feedback-signed-out" => page.stage_words(Kind::Idea, None, idea, false),
+        "home-feedback-problem" | "home-feedback-lines" => {
+            page.stage_words(Kind::Problem, Some(What::Menu), "", false);
+            page.stage_picture(ctx, image::RgbaImage::from_fn(1280, 720, |x, y| {
+                let near = (x as f32 - 860.0).hypot(y as f32 - 300.0) < 130.0;
+                if near { image::Rgba([250, 204, 120, 255]) } else { image::Rgba([(40 + y / 8) as u8, (60 + x / 16) as u8, 130, 255]) }
+            }));
+            page.stage_reading();
+        }
+        "home-feedback-unreached" => {
+            page.stage_words(Kind::Feedback, None, idea, false);
+            page.stage_went(Went::Unreached);
+        }
+        "home-feedback-sent" => page.stage_went(Went::Sent { picture: None, url: Some("https://orbiters.cc/proposals/1".into()) }),
+        _ => {}
+    }
 }
 
 fn stage_home(host: &mut crate::menu_host::MenuHost, HomeShot { page, samples }: HomeShot) {

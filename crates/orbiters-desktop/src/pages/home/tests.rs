@@ -2591,3 +2591,131 @@ fn mac_home_close_confirms_only_vrchat() {
         println!("{}", path.display());
     }
 }
+
+/// The labels Home shows, and a press on one of them.
+fn press_on(h: &mut Harness, label: &str) {
+    let (rect, enabled) = widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label:?} is not there"));
+    assert!(enabled, "{label:?} is greyed");
+    h.press(rect.center());
+    h.release(rect.center());
+    h.settle();
+}
+
+fn on_feedback(member: Option<&str>, open: bool) -> Harness {
+    let mut h = Harness::new();
+    widgets::watch_controls();
+    h.state.feedback_mut().stage(member, open, &[("2026-12-24T14:29:01Z", "window: the page Home opened"), ("2026-12-24T14:29:40Z", "capture: closed")]);
+    h.settle();
+    h.state.open_feedback(orbiters_core::feedback::Kind::Idea);
+    h.settle();
+    assert_eq!(h.page(), Page::Suggest);
+    h
+}
+
+fn there(h: &Harness, label: &str) -> bool {
+    widgets::control(&h.ctx, label).is_some()
+}
+
+/// The owner's ruling (2026-12-24): an idea is public unless its author's switch is off, the switch is only an idea's, and a change of
+/// kind never takes "public" along; the switch is on again for the next idea.
+#[test]
+fn an_idea_goes_public_unless_switched_off_and_nothing_else_ever_does() {
+    use orbiters_core::feedback::{Kind, Went};
+    let mut h = on_feedback(Some("production/1"), true);
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", false);
+    h.settle();
+    assert!(h.texts().contains("Everybody can read it in the Idea Box, with your name."));
+    press_on(&mut h, "Send");
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", true);
+    h.settle();
+    assert!(h.texts().contains("Only you and the Orbiters team can read it."));
+    press_on(&mut h, "Send");
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", false);
+    h.settle();
+    press_on(&mut h, "Feedback");
+    let texts = h.texts();
+    assert!(texts.contains("Only you and the Orbiters team can read it.") && !texts.contains("Public"), "{texts}");
+    press_on(&mut h, "Send");
+    let public: Vec<_> = h.state.feedback_mut().sent.iter().map(|n| (n.kind, n.public())).collect();
+    assert_eq!(public, [(Kind::Idea, true), (Kind::Idea, false), (Kind::Feedback, false)]);
+    let ids: std::collections::HashSet<_> = h.state.feedback_mut().sent.iter().map(|n| n.client_id.clone()).collect();
+    assert_eq!(ids.len(), 3, "each is another one to Orbiters");
+    // Not reached: the words stay, and the same goes again under its number.
+    h.state.feedback_mut().stage_went(Went::Unreached);
+    h.settle();
+    assert_eq!(h.state.feedback_mut().text(), "A bigger clock");
+    press_on(&mut h, "Try again");
+    let sent = &h.state.feedback_mut().sent;
+    assert_eq!(sent[3].client_id, sent[2].client_id);
+}
+
+/// Where Orbiters does not take ideas at their own place yet, they go to the team alone: no switch, and nothing on the page says
+/// "public"; the switch comes once Orbiters says it can.
+#[test]
+fn with_its_place_closed_an_idea_offers_no_public_switch() {
+    use orbiters_core::feedback::Kind;
+    let mut h = on_feedback(Some("production/1"), false);
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", false);
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Only you and the Orbiters team can read it."), "{texts}");
+    assert!(!texts.contains("Public") && !texts.contains("Everybody can read it") && !there(&h, "Add a picture"), "{texts}");
+    press_on(&mut h, "Send");
+    assert_eq!(h.state.feedback_mut().sent.len(), 1);
+    h.state.feedback_mut().stage(Some("production/1"), true, &[]);
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Public") && texts.contains("Everybody can read it in the Idea Box, with your name."), "{texts}");
+}
+
+/// A problem: a choice is enough, what goes can be read first, and what was read is what goes.
+#[test]
+fn a_problem_says_what_goes_with_it_before_it_goes() {
+    use orbiters_core::feedback::Kind;
+    let mut h = on_feedback(None, false);
+    press_on(&mut h, "Problem");
+    assert!(widgets::control(&h.ctx, "Send").is_some_and(|(_, enabled)| !enabled), "nothing said yet");
+    press_on(&mut h, "A menu is wrong");
+    assert!(h.texts().contains("You're signed out: the team can read it, but can't answer you."));
+    h.state.feedback_mut().stage_reading();
+    h.settle();
+    let sealed = h.state.feedback_mut().made_now().expect("made while it is read");
+    // What goes is long: Send is further down the page.
+    let wheel = vec![Event::PointerMoved(pos2(600.0, 400.0)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }];
+    h.frame(wheel);
+    h.settle();
+    press_on(&mut h, "Send");
+    let sent = &h.state.feedback_mut().sent;
+    assert_eq!((sent[0].kind, sent[0].choice, sent[0].public()), (Kind::Problem, Some("menu_wrong"), false));
+    assert_eq!(sent[0].report.as_ref().unwrap().bytes(), sealed.bytes());
+    assert!(String::from_utf8_lossy(sealed.bytes()).contains("window: the page Home opened"));
+}
+
+/// Signed out, an idea waits for the sign-in with its words kept; Settings opens where that is.
+#[test]
+fn signed_out_an_idea_keeps_its_words_and_offers_the_sign_in() {
+    let mut h = on_feedback(None, false);
+    h.state.feedback_mut().stage_words(orbiters_core::feedback::Kind::Idea, None, "A bigger clock", false);
+    h.settle();
+    assert!(!there(&h, "Send") && there(&h, "Sign in") && !there(&h, "Add a picture"));
+    press_on(&mut h, "Sign in");
+    assert!(h.state.feedback_mut().sent.is_empty());
+    assert_eq!(h.state.feedback_mut().text(), "A bigger clock");
+    assert!(h.state.holds(), "the window does not close to the tray over it");
+}
+
+/// Orbiters has it: said so, and the next one starts empty with its switch on.
+#[test]
+fn once_sent_it_says_so_and_the_next_starts_anew() {
+    use orbiters_core::feedback::{Kind, Went};
+    let mut h = on_feedback(Some("production/1"), true);
+    h.state.feedback_mut().stage_words(Kind::Idea, None, "A bigger clock", true);
+    h.state.feedback_mut().answered(Went::Sent { picture: Some(false), url: None });
+    h.settle();
+    let texts = h.texts();
+    assert!(texts.contains("Sent. Thank you!") && texts.contains("Your picture could not be kept. The rest arrived."), "{texts}");
+    assert!(!h.state.holds());
+    press_on(&mut h, "Write another");
+    assert_eq!(h.state.feedback_mut().text(), "");
+    assert!(h.texts().contains("Everybody can read it in the Idea Box, with your name."));
+}

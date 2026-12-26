@@ -296,7 +296,11 @@ fn holds(dir: &std::path::Path, generation: u128) -> bool {
 
 /// A fixed-size digest of a problem's signature: what `reports-sent.json` keeps of it.
 pub fn digest(key: &str) -> String {
-    Sha256::digest(key.as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect()
+    digest_bytes(key.as_bytes())
+}
+
+pub fn digest_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether a report of `severity` may go after `sent` this run: errors up to [`RUN_MAX`], the rest up to the errors' reserve.
@@ -437,14 +441,26 @@ fn picture_kept(answer: &serde_json::Value) -> bool {
 /// Sends `report` now, with the account signed in when there is one. Blocking: on a thread of its own.
 pub fn problem(report: &Waiting, picture: Option<&[u8]>) -> Problem {
     let body = problem_body(report, &System::here(), picture);
-    let api = crate::account::Api::at(&report.env);
-    let token = report.account.as_ref().and_then(|account| Http.credential(&report.env).filter(|(_, key)| key == account)).map(|(token, _)| token);
+    super::prepared::Sealed::of(body, String::new(), report.env.clone(), report.account.clone()).send()
+}
+
+/// Posts these very bytes to `env`, with the credential of `account` ([`super::account_key`]) while it is the one signed in there.
+pub(super) fn send_problem(env: &str, account: Option<&str>, body: &[u8]) -> Problem {
+    let api = crate::account::Api::at(env);
+    let token = account.and_then(|account| Http.credential(env).filter(|(_, key)| key == account)).map(|(token, _)| token);
     let post = |token: Option<&str>| {
-        let mut request = api.agent().post(&api.url("bugs")).config().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build();
+        let mut request = api
+            .agent()
+            .post(&api.url("bugs"))
+            .config()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .build()
+            .header("Content-Type", "application/json");
         if let Some(token) = token {
             request = request.header("Authorization", &format!("Bearer {token}"));
         }
-        request.send_json(&body).ok()
+        request.send(body).ok()
     };
     let mut answer = post(token.as_deref());
     // A credential Orbiters no longer knows: without it, as the queue's are.

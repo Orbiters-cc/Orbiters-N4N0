@@ -406,7 +406,8 @@ fn settle(dir: &Path, run: &'static Mutex<Option<Run>>) -> bool {
     if spool::apply(dir, on, told, now_ms()).is_err() {
         return false;
     }
-    WANTED.locked().retain(|(d, ..)| d != dir);
+    // (a choice made meanwhile stays: it is the newer one)
+    WANTED.locked().retain(|(d, o, t)| !(d == dir && *o == on && *t == told));
     if on {
         spool::lift(dir);
         if let Some(run) = run.locked().as_mut() {

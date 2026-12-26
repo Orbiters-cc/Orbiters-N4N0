@@ -691,8 +691,21 @@ fn a_sign_out_is_no_crash() {
     assert!(!ended_badly(&before, "new", Some(510), Some("00000000000ffff0")), "another sign-in");
     assert!(!ended_badly(&before, "new", Some(9000), Some("00000000000a1b2c")), "another start of the computer");
     assert!(!ended_badly(&before, "old", Some(510), Some("00000000000a1b2c")), "this very run");
-    #[cfg(windows)]
-    assert!(logon_session().is_some_and(|l| l.len() == 16), "Windows says the sign-in");
+    #[cfg(any(windows, target_os = "macos"))]
+    assert!(logon_session().is_some_and(|l| l.len() == 16) && logon_session() == logon_session(), "the system says the sign-in");
+}
+
+/// macOS's word for a crash is the cause where the run left none, and a fact beside one it left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macs_crash_is_the_cause_where_nothing_else_is_known() {
+    let of = |known, crash: Option<&str>| with_mac_crash(raw(Severity::Warn, Kind::Log, "unclean-exit".into(), ended::UNKNOWN.into(), "facts".into()), known, crash.map(Into::into));
+    let crash = "EXC_BAD_ACCESS (SIGSEGV) in AppKit at +0x10";
+    assert_eq!(of(false, Some(crash)).message, format!("The previous run of the app crashed: {crash}."));
+    let beside = of(true, Some(crash));
+    assert!(beside.message == ended::UNKNOWN && beside.stack.ends_with(crash));
+    let none = of(false, None);
+    assert!(none.message == ended::UNKNOWN && none.stack == "facts · macOS recorded no crash of it");
 }
 
 #[test]

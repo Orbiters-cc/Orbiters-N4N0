@@ -254,7 +254,11 @@ pub(super) fn panel(ed: &mut Editor, ui: &mut Ui, id: u32) {
     let off = |v: f32| if v > 0.0 { w::percent(v) } else { tr("Off").to_string() };
     w::slider(ui, ("lamp-flare", id), tr("Lens flare"), &mut l.flare, 0.0..=1.0, 0.0, off);
     ui.add_space(4.0);
-    controls::paragraph(ui, tr("The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it."));
+    controls::paragraph(ui, if cfg!(target_os = "macos") {
+        tr("The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.")
+    } else {
+        tr("The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.")
+    });
 }
 
 /// Where the world's point `at` shows on the canvas (a share of the cropped picture), and how deep it is.

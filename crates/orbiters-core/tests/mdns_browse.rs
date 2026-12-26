@@ -1,9 +1,13 @@
 //! Prints the OSCQuery services this machine announces, as mdns-sd resolves them (run by hand):
-//! cargo test -p orbiters-core --test mdns_browse -- --ignored --nocapture
+//! ORBITERS_TEST_ON_NETWORK=1 cargo test -p orbiters-core --test mdns_browse -- --ignored --nocapture
 
 #[test]
 #[ignore]
 fn browse_oscquery_services() {
+    if !orbiters_core::osc::network_asked_for() {
+        eprintln!("this uses the real network: set ORBITERS_TEST_ON_NETWORK=1");
+        return;
+    }
     let daemon = mdns_sd::ServiceDaemon::new().expect("daemon");
     for ty in ["_oscjson._tcp.local.", "_osc._udp.local."] {
         let rx = daemon.browse(ty).expect("browse");

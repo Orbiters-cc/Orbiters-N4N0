@@ -784,6 +784,41 @@ mod tests {
         Want::Do { asked: Asked::get(path), fresh: false }
     }
 
+    /// Beside 0.3.18-nightly.17, which reads and does nothing: its words for a read are answered here, and it answers ours; what
+    /// is pressed is "update it there", and never sent.
+    #[test]
+    fn the_first_version_reads_on_either_side() {
+        struct First(Arc<Desk>, Arc<ClientLock>);
+        impl Carrier for First {
+            fn carry(&self, message: &[u8], _: Duration) -> Carried {
+                let v: serde_json::Value = serde_json::from_slice(message).unwrap();
+                let (want, asked) = (&v["want"], &v["want"]["asked"]);
+                // Its own words, as it wrote them itself.
+                let reply = match (want["w"].as_str().unwrap(), &asked["method"], &asked["path"]) {
+                    ("do", serde_json::Value::String(method), serde_json::Value::String(path)) => {
+                        let theirs = format!(r#"{{"v":1,"me":"{ME}","want":{{"w":"do","asked":{{"method":"{method}","path":"{path}","pressed":false}}}}}}"#);
+                        self.0.answer("mac", theirs.as_bytes(), &self.1, &(Arc::new(There(Arc::default())) as Arc<dyn Room>))
+                    }
+                    ("picture" | "more" | "home", ..) => unreachable!(),
+                    _ => [&31u32.to_be_bytes()[..], br#"{"s":"not","why":"not_allowed"}"#].concat(),
+                };
+                Carried::Answer(reply)
+            }
+            fn lend(&self, _: &[u8]) -> Option<Photo> {
+                None
+            }
+            fn done_with(&self, _: &Photo) {}
+        }
+        let (client, seen) = signed_in(|_| json(serde_json::json!({ "id": YOU, "displayName": "Moss" })));
+        let first = First(Desk::new(Ledger::open(None)), client);
+        let mut here = Client::through(Arc::new(Gate::for_duration(Duration::from_secs(600))), user(), Arc::new(first));
+        here.limiter = Arc::new(Mutex::new(Limiter { unpaced: true, ..Default::default() }));
+        assert_eq!(super::super::carry::afresh(|| here.user(YOU)).unwrap().display_name, "Moss");
+        assert_eq!(here.acts_there(), Ok(false));
+        assert!(pressed(|| here.boop(YOU, None)).is_err());
+        assert!(seen.locked().iter().all(|s| s.starts_with("GET")));
+    }
+
     /// Whatever a computer asks for, by whatever words: no answer holds the session.
     #[test]
     fn the_session_never_crosses() {

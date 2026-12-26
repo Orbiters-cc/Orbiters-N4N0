@@ -247,6 +247,7 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
             let same_day = flows::local(next, &offset).0 == flows::local(now, &offset).0 && next - now < 86_400;
             parts.push(if same_day { tr!("Next at {time}", time = crate::words::local_clock(next.max(0) as u64)) } else { tr!("Next on {time}", time = crate::words::local_time_unix(next.max(0) as u64)) });
         }
+        (Some(l), None) if matches!(l.went, Went::Stopped { .. }) => parts.push(tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at))),
         (Some(l), None) => parts.push(tr!("Ran {when}", when = ago(l.at))),
         (None, None) if flow.ran > 0 => parts.push(tr_n("Ran {count} time", "Ran {count} times", u64::from(flow.ran))),
         (None, None) if flow.start == Start::Press => parts.push(tr("Not run yet").into()),

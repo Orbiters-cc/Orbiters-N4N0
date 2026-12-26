@@ -2943,10 +2943,16 @@ fn parameter(ui: &mut Ui, name: &mut String, search: &mut String, all: &[flows::
     *name != was
 }
 
+/// The field of a name still to be written, as a card opens on it: it is written at once, with no press on the field first.
+pub(super) const UNNAMED: &str = "flow-unnamed";
+
 /// A switch by its name: one the person's flows know, or a new one.
 fn switch(ui: &mut Ui, name: &mut String, all: &[(String, bool)]) {
     let width = ui.available_width();
-    writes(ui, |ui| widgets::text_field(ui, "flow-switch", name, tr("Name it, such as Party"), width, false));
+    let resp = writes(ui, |ui| widgets::text_field(ui, "flow-switch", name, tr("Name it, such as Party"), width, false));
+    if name.is_empty() {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(UNNAMED), resp.id));
+    }
     if name.chars().count() > flows::NAME_MOST {
         *name = name.chars().take(flows::NAME_MOST).collect();
     }

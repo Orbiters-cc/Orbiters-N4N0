@@ -279,6 +279,7 @@ impl Play {
         self.sent.retain(|_, s| now - s.at < ANSWERS);
         self.leaving.retain(|_, t| now - *t < ANSWERS);
         self.back.retain(|_, t| now - *t < ANSWERS);
+        let mut told = false;
         if let Some(saved) = &st.saved {
             if let Some(key) = self.sent.iter().find(|(_, s)| s.token == saved.token).map(|(k, _)| *k) {
                 let own = Own::Flow(saved.id);
@@ -286,6 +287,7 @@ impl Play {
                 self.owns.insert(key, own);
                 // (The flow is in the list it came with.)
                 if let Some(s) = self.doc.stack_mut(key) {
+                    told = s.of != Some(own);
                     s.of = Some(own);
                 }
                 self.stamp += 1;
@@ -314,7 +316,9 @@ impl Play {
                     }
                 }
                 None => {
-                    let sent = self.doc.stacks.iter().find(|s| s.of.is_none() && self.sent.contains_key(&s.key) && s.drawn() == drawn).map(|s| s.key);
+                    // What was sent; or what the board still held as in no flow yet, the program closed before it was told which one it is.
+                    let new = !self.places.contains_key(&own);
+                    let sent = self.doc.stacks.iter().find(|s| s.of.is_none() && (new || self.sent.contains_key(&s.key)) && s.drawn() == drawn).map(|s| s.key);
                     match sent {
                         Some(key) => {
                             self.sent.remove(&key);
@@ -322,6 +326,7 @@ impl Play {
                             if let Some(s) = self.doc.stack_mut(key) {
                                 s.of = Some(own);
                             }
+                            told = true;
                         }
                         None => {
                             let place = self.places.get(&own).copied();
@@ -364,6 +369,10 @@ impl Play {
         self.doc.stacks.retain(|s| s.of.is_none_or(|o| there.contains(&o) || back.contains_key(&o)));
         if self.doc.stacks.len() != before {
             self.stamp += 1;
+        }
+        // The board says at once which flow a stack became: read again without that, it would lie there a second time.
+        if told && self.drag.is_none() {
+            self.keep_board(cx);
         }
         if let Some(until) = self.sent.values().map(|s| s.at + ANSWERS).min_by(f64::total_cmp) {
             crate::pages::frame_in(ui.ctx(), until - now);

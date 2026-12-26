@@ -129,6 +129,60 @@ fn a_block_is_found_by_its_name() {
     assert!(w.state.play.search.is_empty());
 }
 
+/// A switch still without a name takes what is typed as its card opens, with no press on the field.
+#[test]
+fn a_switch_is_named_as_it_is_laid_down() {
+    let mut w = window(|_| vec![]);
+    w.click(w.at("Then").center());
+    press(&mut w, Code::F, CTRL);
+    w.frame(vec![Event::Text("turn a switch".into())]);
+    w.settle();
+    w.click(w.at("Turn a switch of mine").center());
+    w.settle();
+    w.frame(vec![Event::Text("Lamp".into())]);
+    w.settle();
+    let step = &w.state.play.doc.stacks[0].blocks[0].step;
+    assert!(matches!(step, Step::Switch { name, .. } if name == "Lamp"), "{step:?}");
+}
+
+/// A flow made here is told which one it is, and the board says so at once: opened again it lies there once. So it does when the program
+/// closed before that was written.
+#[test]
+fn a_new_flow_lies_there_once_when_opened_again() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    let mut w = Window::on(snap.clone(), Tab::Play);
+    w.said();
+    for label in ["I press Run", PING] {
+        press(&mut w, Code::F, CTRL);
+        w.frame(vec![Event::Text(label.into())]);
+        w.settle();
+        w.click(w.at(label).center());
+    }
+    let said = w.said();
+    let board = |said: &[String]| said.iter().rev().find_map(|s| s.strip_prefix("Board { board: ")).map(|s| serde_json::from_str::<String>(s.trim_end_matches(" }")).unwrap());
+    let early = board(&said).expect("what is drawn is kept");
+    assert!(!early.contains("\"of\"") && !saves(&said).is_empty(), "{said:?}");
+    let token = w.state.play.sent.values().next().expect("it was sent").token;
+    let made = Flow { on: true, ..w.state.play.flow_of(&w.state.play.doc.stacks[0]).unwrap() };
+    let made = Flow { id: 7, account: me, ..made };
+    let mut next = snap.clone();
+    next.automations.flows = vec![made];
+    next.automations.saved = Some(crate::automations_view::Saved { token, id: 7 });
+    w.snap = next.clone();
+    w.settle();
+    let said = w.said();
+    assert!(saves(&said).is_empty(), "it is kept once: {said:?}");
+    let late = board(&said).expect("the board says which flow it is");
+    assert!(late.contains("\"of\"") && !late.contains("drawn"), "{late}");
+    for board in [early, late] {
+        next.automations.board = Some(board);
+        let w = Window::on(next.clone(), Tab::Play);
+        assert_eq!(w.state.play.doc.stacks.iter().map(|s| s.of).collect::<Vec<_>>(), [Some(Own::Flow(7))]);
+        assert!(saves(&w.said()).is_empty());
+    }
+}
+
 /// Escape while something is held: everything is where it was, and there is nothing to undo.
 #[test]
 fn escape_puts_back_what_is_held() {

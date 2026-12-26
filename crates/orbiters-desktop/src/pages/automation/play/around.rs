@@ -1,7 +1,7 @@
 //! What lies over the surface: a stack's name and switch, the bar, the card beside a block, what waits for a yes, and how to begin.
 
 use super::super::draw::{self, Tint};
-use super::super::editor::{step_note, Field};
+use super::super::editor::{step_note, Field, UNNAMED};
 use super::super::{failed, meta, waiting, Do, Row};
 use super::layout::{TOP, W};
 use super::surface::{letters, Act};
@@ -323,6 +323,8 @@ impl Play {
         }
         let rect = pop.rect;
         let mut done = false;
+        let asks = card.of;
+        ctx.data_mut(|d| d.remove::<Id>(Id::new(UNNAMED)));
         let shown = orbiters_ui::front::area(&ctx, id, Order::Foreground, false).fixed_pos(rect.min).interactable(!card.closing).show(&ctx, |ui| {
             ui.set_min_size(rect.size());
             ui.multiply_opacity(pop.opacity);
@@ -363,7 +365,10 @@ impl Play {
             ctx.data_mut(|d| d.insert_temp(id.with("h"), out.content_size.y));
         });
         // The press that chose the block in the palette is not one beside the card it opened.
-        let shown_before = std::mem::replace(&mut card.shown, true);
+        let shown_before = std::mem::replace(&mut card.shown, card.of == asks);
+        if let Some(name) = ctx.data(|d| d.get_temp::<Id>(Id::new(UNNAMED))).filter(|_| !shown_before && !card.closing) {
+            ctx.memory_mut(|m| m.request_focus(name));
+        }
         card.closing || !(done || shown_before && shown.response.clicked_elsewhere() && !popup::any_open(&ctx))
     }
 

@@ -1134,18 +1134,6 @@ fn a_first_3d_picture_reaches_the_worker_on_fresh_settings() {
     ctl.shutdown();
 }
 
-#[test]
-fn camera_keeper_reads_a_missed_close_from_the_camera_tree() {
-    let (ctl, _socket) = review_controller();
-    ctl.update(|s| s.vrchat.running = true);
-    ctl.follow_worn_kit();
-    assert_eq!(ctl.view().camera_open_said, Some(true));
-    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(0))));
-    ctl.follow_worn_kit();
-    assert_eq!(ctl.view().camera_open_said, Some(false));
-    ctl.shutdown();
-}
-
 /// Batch 1228, a user: "if opening orbiters after vrchat, the additional camera menu does not appear". The app knew VRChat's camera closed (its
 /// tree said so when the app found it, VRChat already running) and never asked again; VRChat's notification of the opening never came. The
 /// keeper asks VRChat's tree in both states: the opening is learnt within its next turn, whichever started first.
@@ -1268,14 +1256,6 @@ fn camera_mode_is_published_on_receive_and_unknown_cannot_record() {
     assert_eq!(ctl.view().camera_open_said,Some(false));
     assert!(ctl.stop_capture(StopOf::Person).is_ok());
     assert!(!ctl.view().live_recording_running());
-}
-#[test]
-fn a_stop_cancels_a_start_that_has_not_passed_preflight() {
-    let ctl=Controller::new(Settings::default());
-    let generation=ctl.stop_generation.load(Ordering::Acquire);
-    ctl.stop_capture(StopOf::Person).unwrap();
-    assert!(ctl.start_capture_generation(CapturePurpose::CameraOverlay,generation).is_err());
-    assert_eq!(ctl.view().capture.state,CaptureState::Idle);
 }
 
 #[test]

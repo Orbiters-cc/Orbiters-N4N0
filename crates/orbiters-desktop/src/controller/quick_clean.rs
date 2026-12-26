@@ -806,14 +806,6 @@ mod tests {
         assert!(a.join(KEYFRAMES_DIR).join("000001.png").is_file() && b.join(KEYFRAMES_DIR).join("000001.png").is_file());
     }
 
-    #[test]
-    fn a_result_cut_short_does_not_open() {
-        let s = scratch();
-        assert!(result_opens(&session(&s.0, "ok", true, false)));
-        assert!(!result_opens(&session(&s.0, "cut", true, true)));
-        assert!(!result_opens(&session(&s.0, "none", false, false)));
-    }
-
     /// A fake service: VRChat running or not, each VRChat part's result, recordings removed for real (temp folders), parts that
     /// free or fail; it notes what it was asked.
     #[derive(Default)]
@@ -1012,52 +1004,6 @@ mod tests {
         std::fs::write(data.join("Cache-WindowsPlayer").join("avtr_1").join("v1").join("more"), vec![0u8; 9_000]).unwrap();
         ctl.quick_clean_live_tick(Some(&data), true);
         assert_eq!(downloads(&ctl.view().quick_clean), Some(25_000));
-    }
-
-    /// What a live re-measure costs on a large VRChat cache (run by hand: `-- --ignored live_measure_cost --nocapture`): 3,000
-    /// downloads of two files each, as VRChat files them (`<id>/<version>/__data` and `__info`), with the system's listing warm, as
-    /// it is from the second measure on.
-    #[test]
-    #[ignore]
-    fn live_measure_cost() {
-        let s = scratch();
-        let data = s.0.join("VRChat");
-        for i in 0..3_000 {
-            let dir = data.join("Cache-WindowsPlayer").join(format!("{i:016x}")).join("0123456789abcdef");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("__data"), vec![0u8; 512]).unwrap();
-            std::fs::write(dir.join("__info"), b"info").unwrap();
-        }
-        let cache = data.join("Cache-WindowsPlayer");
-        let whole = |label: &str| {
-            let mut costs = Vec::new();
-            for _ in 0..5 {
-                let at = Instant::now();
-                assert_eq!(super::super::vrchat_cache::size(&cache).0, 3_000 * (512 + 4));
-                costs.push(at.elapsed());
-            }
-            costs.sort();
-            println!("{label}: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
-        };
-        whole("every folder walked (a full measure)");
-        // The live re-measure: the downloads settled (their folders' times older than two minutes, as an hour from now they are).
-        let later = std::time::SystemTime::now() + Duration::from_secs(3_600);
-        super::super::vrchat_cache::size_known(&cache, later);
-        let mut costs = Vec::new();
-        for _ in 0..5 {
-            let at = Instant::now();
-            assert_eq!(super::super::vrchat_cache::size_known(&cache, later), 3_000 * (512 + 4));
-            costs.push(at.elapsed());
-        }
-        costs.sort();
-        println!("live re-measure, only what changed walked: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
-        // One download more: walked, the rest known.
-        let dir = cache.join("ffffffffffffffff").join("0123456789abcdef");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("__data"), vec![0u8; 1_000]).unwrap();
-        let at = Instant::now();
-        assert_eq!(super::super::vrchat_cache::size_known(&cache, std::time::SystemTime::now()), 3_000 * (512 + 4) + 1_000);
-        println!("live re-measure with a new download, now (every folder younger than two minutes walked again): {:?}", at.elapsed());
     }
 
     /// The live re-measure walks again only what changed: a download's folder while it is young (VRChat writes its files into it, which

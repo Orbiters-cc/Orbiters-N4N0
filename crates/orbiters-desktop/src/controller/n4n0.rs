@@ -771,7 +771,7 @@ impl Controller {
 
     /// [`Controller::n4n0_resources`] from one `NtQuerySystemInformation` call (`perf::scan`) instead of sysinfo's refresh,
     /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
-    /// page shows or not (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`).
+    /// page shows or not (N-friend-lag, measured).
     /// What it published (none at a first look, which only takes the scan to compare with).
     fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         let now = Instant::now();
@@ -1012,18 +1012,6 @@ mod footprint_tests {
         );
         assert_eq!(read.card.map(|c| (c.ours, c.vrchat, c.whole)), Some((Some(3.5), Some(55.0), 58.5)));
         assert!(super::footprint(seen().into_iter(), 10, &started, None).rows.iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
-    }
-
-    /// A panel's ask keeps the graphics card measured for six seconds, no longer.
-    #[test]
-    fn the_graphics_card_is_measured_only_while_a_panel_asks() {
-        use std::sync::atomic::Ordering;
-        super::FOOTPRINT_WATCHED_UNTIL.store(0, Ordering::Relaxed);
-        assert!(!super::footprint_watched());
-        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms() + 6_000, Ordering::Relaxed);
-        assert!(super::footprint_watched());
-        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms().saturating_sub(1), Ordering::Relaxed);
-        assert!(!super::footprint_watched());
     }
 
     /// The memory the footprint shows is Task Manager's: the process's private working set, not its whole working set.

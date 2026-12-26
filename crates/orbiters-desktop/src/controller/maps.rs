@@ -631,49 +631,4 @@ mod tests {
             }
         }
     }
-
-    /// A reconstructed session shared in 3D on a disposable server: `ORBITERS_TEST_API=http://127.0.0.1:4230
-    /// ORBITERS_TEST_TOKEN=orbit-… ORBITERS_TEST_WORLD=wrld_… ORBITERS_TEST_SESSION=<session folder>
-    /// cargo test -p orbiters-desktop shares_a_session_in_3d -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn shares_a_session_in_3d() {
-        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
-        let api = orbiters_core::account::Api::at(&env("ORBITERS_TEST_API"));
-        let world = env("ORBITERS_TEST_WORLD");
-        let t = Instant::now();
-        let Prepared { files, sky, metadata, .. } = web_preview(Path::new(&env("ORBITERS_TEST_SESSION"))).unwrap();
-        println!("{:.1} MB web preview and VRChat trees in {:?}: {metadata}", files.len() as f64 / 1e6, t.elapsed());
-        assert_eq!(&files.vrchat_pc[..8], orbiters_reconstruct::tree::MAGIC);
-        let view = &metadata["view"];
-        assert_eq!(view["position"].as_array().unwrap().len(), 3);
-        let before = api.world(&world).unwrap().unwrap().previews;
-        let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let s = sent.clone();
-        let total = files.len();
-        api.add_preview(&env("ORBITERS_TEST_TOKEN"), &world, files, sky.as_deref(), None, &metadata, move |n, _| s.store(n, Ordering::Relaxed)).unwrap();
-        assert!(sent.load(Ordering::Relaxed) >= total);
-        let page = api.world(&world).unwrap().unwrap();
-        println!("previews {before} → {}", page.previews);
-        assert!(page.previews >= before.max(1));
-    }
-
-    /// Shares sessions in 3D with the account signed in on this PC, on Orbiters itself, as **Share in 3D** does:
-    /// `ORBITERS_SHARE="<world id>|<session folder>;…" cargo test -p orbiters-desktop shares_sessions_with_the_signed_in_account
-    /// -- --ignored --nocapture` (the credential is read like the app reads it, never printed).
-    #[test]
-    #[ignore]
-    fn shares_sessions_with_the_signed_in_account() {
-        use orbiters_core::account::{self, Api, Server};
-        let account = account::read(Server::Production).expect("sign in to Orbiters first");
-        let api = Api::new(Server::Production);
-        for item in std::env::var("ORBITERS_SHARE").expect("ORBITERS_SHARE").split(';').filter(|s| !s.is_empty()) {
-            let (world, session) = item.split_once('|').expect("<world id>|<session folder>");
-            let t = Instant::now();
-            let Prepared { files, sky, metadata, .. } = web_preview(Path::new(session)).unwrap();
-            println!("{world}: {:.1} MB in {:.1} s, sky {}", files.len() as f64 / 1e6, t.elapsed().as_secs_f32(), sky.is_some());
-            api.add_preview(&account.token, world, files, sky.as_deref(), None, &metadata, |_, _| {}).unwrap();
-            println!("{world}: shared");
-        }
-    }
 }

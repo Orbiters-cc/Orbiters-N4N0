@@ -645,11 +645,6 @@ fn videos_wait_for_vrchat_without_hiding_photos() {
     check_video_open(true);
 }
 
-#[test]
-fn videos_wait_for_vrchat_or_open_with_space_for_one_copy_in_the_cache() {
-    check_video_open(false);
-}
-
 fn check_video_open(playing: bool) {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);

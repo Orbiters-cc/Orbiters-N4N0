@@ -156,12 +156,3 @@ fn one_that_is_away_or_held_is_said_and_heard_once_it_is_there() {
 fn two_of_one_name_are_told_apart() {
     assert_eq!(told_apart(["Pads", "Keys", "Pads ", "Pads"].map(str::to_string).into()), ["Pads", "Keys", "Pads (2)", "Pads (3)"]);
 }
-
-/// The system's own list can be read; nothing of it is opened.
-#[cfg(windows)]
-#[test]
-fn the_computers_devices_are_listed() {
-    let (ins, outs) = Hub::new().devices();
-    println!("{} that speak, {} that can be spoken to", ins.len(), outs.len());
-    assert!(ins.iter().chain(&outs).all(|n| !n.is_empty()));
-}

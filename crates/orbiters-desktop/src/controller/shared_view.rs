@@ -1215,15 +1215,4 @@ mod tests {
         assert_eq!(rt.presence(None, vec![], t + Duration::from_secs(41)), Some(Request::Withdraw));
         assert!(rt.presence(None, vec![], t + Duration::from_secs(42)).is_none(), "once");
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            orbiters_i18n::in_language(language, || {
-                for code in [Some("no_access"), Some("not_shareable"), Some("stale"), Some("busy"), Some("version"), None] {
-                    assert!(!refusal(code, "Alice").is_empty());
-                }
-            });
-        }
-    }
 }

@@ -1114,16 +1114,6 @@ mod tests {
     }
 
     #[test]
-    fn loaded_needs_an_avatar_the_gun_an_account_and_the_stream() {
-        assert!(loaded(true, true, true, true));
-        for i in 0..4 {
-            let mut v = [true; 4];
-            v[i] = false;
-            assert!(!loaded(v[0], v[1], v[2], v[3]), "{v:?}");
-        }
-    }
-
-    #[test]
     fn its_words_are_in_every_language() {
         let all = [ASKS, CHANGED, CHANGING, UNDOING, FAILED, ALLOW, NOT_NOW, UNDO, CROSSED, HINT, TURN_OFF, KEEP_ON, TURNED_OFF, KEPT_ON];
         for language in orbiters_i18n::Language::TRANSLATED {

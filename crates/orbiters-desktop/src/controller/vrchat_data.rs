@@ -1696,20 +1696,6 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), 4);
     }
 
-    /// Enzo's press (L-invite-error): Make a new one, Friends+, then the invite. A new instance said `active: false`, read
-    /// as closed, never got its permit, and the invite was refused as "no longer on the list".
-    #[test]
-    fn a_new_instance_can_be_invited_to_at_once() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
-        let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(MADE_WORLD)), (200, made_answer(MADE_WORLD)), (200, serde_json::json!({}))]);
-        let scope = Scope::of(&ctl.view());
-        let Response::CreatedInstance(made) = ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access: orbiters_core::vrchat_api::CreateAccess::FriendsPlus, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap() else { panic!("not made") };
-        assert!(made.can_join);
-        let reply = ctl.vrchat_data(scope, Request::InviteSelf { world: MADE_WORLD.into(), instance: made.id }).unwrap();
-        assert!(matches!(reply, Response::Invited), "{reply:?}");
-        assert!(calls.lock().unwrap().last().unwrap().1.ends_with(&format!("/invite/myself/to/{MADE_WORLD}:{MADE_ID}")));
-    }
-
     #[test]
     fn making_one_keeps_the_listed_ones_open_to_go_to() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());

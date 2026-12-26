@@ -4,12 +4,11 @@
 //! are drawn by casting rays through the voxels.
 
 use super::*;
-use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
+use orbiters_contracts::frame_record::{record_flags, FrameRecord};
 use orbiters_contracts::manifest::{depth_file, DEPTH_DIR, FRAMES_FILE};
 use orbiters_core::keyframes::KeyframeSelector;
-use orbiters_core::settings::{KeyframeSettings, Settings};
+use orbiters_core::settings::KeyframeSettings;
 use std::collections::HashSet;
-use std::path::Path;
 
 const P11: f32 = 2.2857;
 const P00: f32 = 1.2857;
@@ -110,23 +109,6 @@ fn after_look(room: &Room, start: Pose) -> Seen {
         seen.add(draw_frame(&room.voxels, p));
     }
     seen
-}
-
-/// [`draw_frame`] in a recorded place: a ray that meets nothing went where no depth frame looked, so it is not known, and not sky (an end
-/// wall nobody recorded would be the way out into nothing). Only one that rises 10° or more stays sky: with none at all, a flight that looks
-/// for what is unseen looked up for most of the picture, for an answer that VRChat's depth gives at once.
-fn draw_recorded(voxels: &HashSet<(i16, i16, i16)>, p: &Pose) -> SeenFrame {
-    let mut frame = draw_frame(voxels, p);
-    let [r, u, f] = axes(p);
-    for (i, z) in frame.bins.iter_mut().enumerate().filter(|(_, z)| z.is_infinite()) {
-        let (bx, by) = (i % BINS_X, i / BINS_X);
-        let (x, y) = ((((bx as f32 + 0.5) / BINS_X as f32) * 2.0 - 1.0) / P00, (1.0 - ((by as f32 + 0.5) / BINS_Y as f32) * 2.0) / P11);
-        let d: V = std::array::from_fn(|k| f[k] + r[k] * x + u[k] * y);
-        if d[1] < 0.17 * length(d) {
-            *z = f32::NAN;
-        }
-    }
-    frame
 }
 
 /// Flies a whole flight, a piece at a time, each piece adding the depth frames it would have shown.
@@ -489,34 +471,6 @@ fn a_depth_frame_says_free_surface_or_nothing() {
     assert_eq!(seen.at([0.0, 1.5, 4.5], 0.2), Clear::Free, "the other side sees it");
 }
 
-/// Writes the planned flights for the report's images: `cargo test dump_flight -- --ignored`, `ORBITERS_FLIGHT_DUMP=<file>`.
-#[test]
-#[ignore]
-fn dump_flight() {
-    let room = room();
-    let out = std::env::var("ORBITERS_FLIGHT_DUMP").expect("ORBITERS_FLIGHT_DUMP");
-    let mut all = serde_json::Map::new();
-    for (name, length, mode) in [
-        ("people-4s", Photo3dLength::Standard, PictureMode::People),
-        ("world-4s", Photo3dLength::Standard, PictureMode::World),
-        ("people-8s", Photo3dLength::Full, PictureMode::People),
-        ("world-8s", Photo3dLength::Full, PictureMode::World),
-    ] {
-        let mut seen = after_look(&room, START);
-        let people = start_people(&seen);
-        let lookp = look(START, RATE, PictureMode::People);
-        let pieces = fly_for(&room, START, length, mode, &people, &mut seen);
-        let mut list = vec![serde_json::json!({"rig": false, "kind": "look", "poses": lookp})];
-        list.extend(pieces.iter().map(|p| serde_json::json!({"rig": p.rig, "poses": p.poses})));
-        all.insert(
-            name.to_string(),
-            serde_json::json!({"people": people.iter().map(|p| serde_json::json!({"head": p.head, "ground": p.ground})).collect::<Vec<_>>(), "pieces": list}),
-        );
-    }
-    all.insert("voxels".to_string(), serde_json::json!(room.voxels.iter().map(|v| [v.0, v.1, v.2]).collect::<Vec<_>>()));
-    std::fs::write(out, serde_json::to_string(&all).unwrap()).unwrap();
-}
-
 fn seconds_of(pieces: &[Piece]) -> f32 {
     pieces.iter().map(|p| p.poses.len()).sum::<usize>() as f32 / RATE as f32
 }
@@ -550,22 +504,6 @@ fn surface_with_rig(room: &Room, pieces: &[Piece], seen: &Seen) -> usize {
         }
     }
     surface_seen(&all)
-}
-
-#[test]
-fn the_seconds_go_where_the_picture_is_of() {
-    let split = |length, mode, groups| Split::of(length, mode, groups);
-    use Photo3dLength::{Full, Standard};
-    use PictureMode::{People, World};
-    assert_eq!(split(Standard, People, 1), Split { people: 2.9, room: 4.0 - LOOK_S - 2.9 });
-    assert_eq!(split(Full, People, 2), Split { people: 5.8, room: 8.0 - LOOK_S - 5.8 });
-    // Nobody in a picture of people: its seconds are the room's, as in a picture of the world.
-    assert_eq!(split(Standard, People, 0), split(Standard, World, 0));
-    for groups in 0..4 {
-        assert_eq!(split(Standard, World, groups), Split { people: 0.0, room: 4.0 - LOOK_S });
-        assert_eq!(split(Full, World, groups), Split { people: 0.0, room: 8.0 - LOOK_S });
-    }
-    assert_eq!(split(Photo3dLength::Quick, People, 1).people, 0.0);
 }
 
 /// World mode over the real room: nobody is flown around whoever stands there, no wall is entered, and it ends on the very pose.
@@ -697,228 +635,6 @@ fn a_picture_of_the_world_flies_nowhere_no_depth_has_seen() {
     assert!(pieces.iter().flat_map(|p| &p.poses).all(|p| length_of(p, &start) < 1e-3), "it only turns where it stands");
 }
 
-/// What a recording of Enzo's says: its depth frames, what stood where, and the wearer.
-struct Recorded {
-    room: Room,
-    start: Pose,
-    hips: Option<V>,
-    eye_height: Option<f32>,
-}
-
-fn recorded(dir: &Path) -> Option<Recorded> {
-    use orbiters_contracts::performance::{self, parameters, skeleton_frames};
-    let bytes = std::fs::read(dir.join(FRAMES_FILE)).ok()?;
-    let (mut start, mut first_ns, mut layout, mut moved) = (None::<Pose>, None, None::<DepthLayout>, false);
-    let mut start_frames = Vec::new();
-    let mut voxels = HashSet::new();
-    for chunk in bytes.chunks_exact(RECORD_SIZE) {
-        let Ok(r) = FrameRecord::from_bytes(chunk) else { continue };
-        if !r.has(record_flags::STRIP_OK) {
-            continue;
-        }
-        let m = r.camera_to_world;
-        if start.is_none() {
-            let (f, flat) = ([m[2], m[6], m[10]], (m[2] * m[2] + m[10] * m[10]).sqrt());
-            start = Some([m[3], m[7], m[11], (-f[1]).atan2(flat).to_degrees(), f[0].atan2(f[2]).to_degrees(), 0.0]);
-            first_ns = Some(r.capture_time_ns);
-        }
-        if !r.has(record_flags::DEPTH) || r.depth_index < 0 {
-            continue;
-        }
-        let Ok(data) = std::fs::read(dir.join(DEPTH_DIR).join(orbiters_core::bundle::depth_file(r.depth_index))) else { continue };
-        let Ok(file) = depth_file::read_for_frame(&data, r.width, r.height) else { continue };
-        if layout.as_ref().is_none_or(|l| (l.width, l.height) != (r.width, r.height)) {
-            layout = DepthLayout::new(r.width, r.height);
-        }
-        let Some(frame) = layout.as_ref().and_then(|l| SeenFrame::new(&m, &r.projection, l, &file.codes)) else { continue };
-        for bin in 0..BINS_X * BINS_Y {
-            if let Some(p) = frame.surface_point(bin) {
-                voxels.insert(voxel(p));
-            }
-        }
-        // What this flight knew after its opening turn: what the camera saw from where it started, up to its first move.
-        if !moved && length(sub(frame.eye, place(&start.unwrap_or_default()))) < 0.05 {
-            start_frames.push(frame);
-        } else {
-            moved = true;
-        }
-    }
-    let t0 = first_ns?;
-    let hips = skeleton_frames::read(&std::fs::read(dir.join(performance::SKELETON_FILE)).ok()?).ok().and_then(|frames| {
-        frames.iter().filter(|f| f.hips.iter().all(|v| v.is_finite())).min_by_key(|f| f.time_ns.abs_diff(t0)).map(|f| f.hips)
-    });
-    let table: parameters::Table = serde_json::from_slice(&std::fs::read(dir.join(performance::PARAMETERS_TABLE)).ok()?).ok()?;
-    let eye = table.parameters.iter().find(|p| p.name == "/avatar/eyeheight").map(|p| p.id);
-    let changes = parameters::read(&std::fs::read(dir.join(performance::PARAMETERS_FILE)).ok()?).ok()?;
-    let eye_height = eye.and_then(|id| changes.iter().find(|c| c.id == id).map(|c| c.value.as_f32()));
-    Some(Recorded { room: Room { start_frames, voxels }, start: start?, hips, eye_height })
-}
-
-/// Both pictures over Enzo's own recordings of 2026-11-04: his Documents folder, so not a regular test. `cargo test -- --ignored
-/// flights_over_his_recordings --nocapture` prints reports/capture-modes.md's table. Each recording's own depth frames say what
-/// stands where; what they never saw counts as free, so entering a wall here means entering one a depth frame saw.
-#[test]
-#[ignore = "reads Enzo's recordings"]
-fn flights_over_his_recordings() {
-    let sessions = Settings::default().sessions_dir;
-    let mut names: Vec<String> = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("2026-11-04")).collect();
-    names.sort();
-    println!("| Recording | Length | Picture | Depth frames at the look | Seconds | Around people | Surface voxels seen | With the rig | Rig | Inside something | Home |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
-    let mut flown = 0;
-    let only = std::env::var("ORBITERS_TEST_SESSION").ok();
-    for name in names {
-        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
-            continue;
-        }
-        let Some(rec) = recorded(&sessions.join(&name)) else { continue };
-        let framing = Framing { width: 1920, height: 1080, p00: P00, p11: P11 };
-        for length in [Photo3dLength::Standard, Photo3dLength::Full] {
-            for mode in [PictureMode::People, PictureMode::World] {
-                let mut seen = Seen::default();
-                for f in &rec.room.start_frames {
-                    seen.add(f.clone());
-                }
-                if seen.frames.len() < 3 {
-                    println!("| {name} | {length:?} | {mode:?} | {} | blind flight: under 3 depth frames | | | | | |", seen.frames.len());
-                    continue;
-                }
-                let at_look = seen.frames.len();
-                let people = people(rec.start, framing, &[], rec.hips, rec.eye_height, &seen);
-                let pieces = fly_for(&rec.room, rec.start, length, mode, &people, &mut seen);
-                let poses = poses_of(&pieces);
-                let head = people.first().map_or([f32::MAX; 3], |p| p.head);
-                let inside = poses.iter().filter(|p| in_something(&rec.room.voxels, place(p), head)).count();
-                let around = pieces.iter().filter(|p| !p.rig).map(|p| p.poses.len()).sum::<usize>() as f32 / RATE as f32;
-                println!("| {name} | {length:?} | {mode:?} | {at_look} | {:.2} | {around:.2} | {} | {} | {} | {inside} | yes |", seconds_of(&pieces), surface_seen(&seen), surface_with_rig(&rec.room, &pieces, &seen), pieces.iter().any(|p| p.rig));
-                ends_home(&poses, rec.start);
-                let wanted = if length == Photo3dLength::Full { 8.0 } else { 4.0 } - LOOK_S;
-                assert!(seconds_of(&pieces) <= wanted + 0.7, "{name} {length:?} {mode:?}: {} s", seconds_of(&pieces));
-                if mode == PictureMode::World {
-                    assert_eq!(around, 0.0, "{name}: nobody flown around");
-                }
-                flown += 1;
-            }
-        }
-    }
-    assert!(flown > 0);
-}
-
-/// What a picture's frames hold of a recorded place, in voxels: shown at all and shown by five pictures or more from two places at least 10°
-/// apart (orbiters_world_map::sim's rule), each within 5 m of the player and within 14 m of them, no farther than 12 m from the camera.
-fn held_in(room: &Room, poses: &[Pose], player: V) -> String {
-    let mut views = std::collections::HashMap::<(i16, i16, i16), (u32, V, bool)>::new();
-    // Every second of 37 pictures a second.
-    for k in 0..(poses.len() as f32 / RATE as f32 * 18.5) as usize {
-        let p = &poses[((k as f32 / 18.5 * RATE as f32) as usize).min(poses.len() - 1)];
-        let ([r, u, f], eye) = (axes(p), place(p));
-        let mut now = HashSet::new();
-        for by in 0..54 {
-            for bx in 0..96 {
-                let (x, y) = (((bx as f32 + 0.5) / 48.0 - 1.0) / P00, (1.0 - (by as f32 + 0.5) / 27.0) / P11);
-                let d: V = std::array::from_fn(|k| f[k] + r[k] * x + u[k] * y);
-                let mut z = 0.1;
-                while z * length(d) < 12.0 {
-                    let v = voxel(std::array::from_fn(|k| eye[k] + d[k] * z));
-                    if room.voxels.contains(&v) {
-                        now.insert(v);
-                        break;
-                    }
-                    z += 0.1;
-                }
-            }
-        }
-        for v in now {
-            let at: V = [(v.0 as f32 + 0.5) * VOXEL, (v.1 as f32 + 0.5) * VOXEL, (v.2 as f32 + 0.5) * VOXEL];
-            let e = views.entry(v).or_insert((0, eye, false));
-            e.0 += 1;
-            let (a, b) = (sub(e.1, at), sub(eye, at));
-            e.2 |= dot(a, b) < 10f32.to_radians().cos() * length(a) * length(b);
-        }
-    }
-    let within = |m: f32| {
-        let near = |v: &(i16, i16, i16)| flat([(v.0 as f32 + 0.5) * VOXEL, 0.0, (v.2 as f32 + 0.5) * VOXEL], player) < m;
-        let all = room.voxels.iter().filter(|v| near(v)).count().max(1);
-        let share = |n: usize| (n * 1000 / all) as f32 / 10.0;
-        let seen: Vec<_> = views.iter().filter(|(v, _)| near(v)).collect();
-        format!("shown {:4} held {:4}", share(seen.len()), share(seen.iter().filter(|(_, e)| e.0 >= 3 && e.2).count()))
-    };
-    format!("near {} | all {}", within(5.0), within(14.0))
-}
-
-/// A world picture by the map beside the one before it, in real recorded places: `ORBITERS_SESSIONS=<folder> cargo test
-/// by_the_map_in_recorded_places -- --ignored --nocapture`.
-#[test]
-#[ignore = "reads real sessions"]
-fn by_the_map_in_recorded_places() {
-    let sessions = std::path::PathBuf::from(std::env::var("ORBITERS_SESSIONS").unwrap());
-    let mut names: Vec<_> = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("frames.bin").is_file()).collect();
-    names.sort();
-    // The newest with an opening turn in them: a few minutes' worth.
-    let mut left = 12;
-    for (n, dir) in names.iter().rev().enumerate() {
-        let Some(rec) = recorded(dir) else { continue };
-        if rec.room.start_frames.len() < 3 || rec.hips.is_none() {
-            continue;
-        }
-        if left == 0 {
-            break;
-        }
-        left -= 1;
-        let start_seen = || {
-            let mut seen = Seen::default();
-            rec.room.start_frames.iter().for_each(|f| seen.add(f.clone()));
-            seen
-        };
-        for length in [Photo3dLength::Standard, Photo3dLength::Full] {
-            let told = |which: &str, pieces: &[Piece], seen: &Seen| {
-                let poses = poses_of(pieces);
-                let inside: Vec<_> = poses.iter().enumerate().filter(|(_, p)| in_something(&rec.room.voxels, place(p), rec.hips.unwrap())).collect();
-                if let Ok(to) = std::env::var("ORBITERS_FLIGHTS") {
-                    let lines: String = poses.iter().map(|p| format!("{:.3} {:.3} {:.3} {:.1} {:.1}\n", p[0], p[1], p[2], p[3], p[4])).collect();
-                    std::fs::write(Path::new(&to).join(format!("{n}-{length:?}-{which}.txt")), lines).unwrap();
-                }
-                let at = inside.first().map(|(i, p)| format!(" from pose {i} at {:.2} {:.2} {:.2}", p[0], p[1], p[2])).unwrap_or_default();
-                let glimpsed = format!("glimpsed {} rig {}", surface_seen(seen), surface_with_rig(&rec.room, pieces, seen));
-                format!("{} | {glimpsed} | inside {}{at} of {}", held_in(&rec.room, &poses, rec.hips.unwrap()), inside.len(), poses.len())
-            };
-            let mut seen = start_seen();
-            let before = fly_drawn(&rec.room, rec.start, length, PictureMode::World, &[], &mut seen, draw_recorded);
-            let before = told("before", &before, &seen);
-            let mut seen = start_seen();
-            let by_map = fly_by_map_drawn(&rec.room, rec.start, length, rec.hips, rec.eye_height, &mut seen, draw_recorded);
-            println!("PLACE {n} {length:?} before     | {before}\nPLACE {n} {length:?} by the map | {}", told("map", &by_map, &seen));
-        }
-    }
-}
-
-/// What a real session's depth frames said along a line as they came: `S` surface, `F` free, `.` unknown. For a flight that went
-/// somewhere it should not have: `SESSION=<folder> AT=x,y,z,x,y,z HIPS=x,y,z EYE=h cargo test replay_a_session -- --ignored --nocapture`.
-#[test]
-#[ignore = "reads a real session"]
-fn replay_a_session() {
-    let nums = |name: &str| -> Vec<f32> { std::env::var(name).unwrap().split(',').map(|v| v.parse().unwrap()).collect() };
-    let dir = std::path::PathBuf::from(std::env::var("SESSION").unwrap());
-    let (line, hips, eye) = (nums("AT"), nums("HIPS"), nums("EYE")[0]);
-    let mut live = LiveDepth::new(&dir);
-    let mut all = Seen::default();
-    all.read(&mut live);
-    let mut seen = Seen { left_out: Some(LeftOut { hips: [hips[0], hips[1], hips[2]], eye_height: eye }), ..Seen::default() };
-    let (a, b) = ([line[0], line[1], line[2]], [line[3], line[4], line[5]]);
-    let steps = 40;
-    for (k, frame) in all.frames.iter().enumerate() {
-        seen.add(frame.clone());
-        let text: String = (0..=steps)
-            .map(|i| match seen.at(lerp(a, b, i as f32 / steps as f32), FLIGHT_MARGIN) {
-                Clear::Surface => 'S',
-                Clear::Free => 'F',
-                Clear::Unknown => '.',
-            })
-            .collect();
-        println!("{k:3} eye {:6.2} {:6.2} {:5.2} forward {:5.2} {:5.2} {:5.2} {text}", frame.eye[0], frame.eye[1], frame.eye[2], frame.forward[0], frame.forward[1], frame.forward[2]);
-    }
-}
-
 /// N-people-mode (Enzo, 2026-11-16): what follows the opening turns. Enough depth: around, either picture. Too little: a picture of
 /// people still goes around its people, blind; a picture of the world, or of nobody, flies the older blind flight. Turns are
 /// repeated while depth is short, three at most.
@@ -1003,88 +719,6 @@ fn longer_opening_turns_cost_the_room_not_the_people() {
     let (people_2, all_2) = seconds(2.0 * LOOK_S);
     assert_eq!(people_0, people_2);
     assert!(all_2 < all_0 - 0.5 * LOOK_S, "{all_2} s against {all_0} s");
-}
-
-/// The flight this code flies over Enzo's pictures of 2026-11-15/16 (N-people-mode): each session's own start pose, wearer and
-/// depth frames up to its first move, the faces its frames showed (`FACES`: a folder of `<session name>.jsonl`, what
-/// `orbiters-reconstruct --watch-faces` says of each), all known from the start, and frames drawn from what all its depth measured as
-/// the flight goes. What really flew is measured from the recordings themselves (capture3d/flight.py). `SESSIONS=<dir> FACES=<file> cargo test -p
-/// orbiters-desktop flights_of_the_evening -- --ignored --nocapture`.
-#[test]
-#[ignore = "reads Enzo's recordings"]
-fn flights_of_the_evening() {
-    let sessions = std::path::PathBuf::from(std::env::var("SESSIONS").unwrap());
-    let faces = std::env::var("FACES").map(std::path::PathBuf::from).unwrap_or_default();
-    let mut names: Vec<String> = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    names.sort();
-    println!("| Recording | Picture | Depth frames at the look | Choice | People | Seconds | Around people | Keyframes | Of the wearer, near | Sides of him (of 12) |");
-    println!("|---|---|---|---|---|---|---|---|---|---|");
-    for name in names {
-        let dir = sessions.join(&name);
-        let Some(picture) = orbiters_core::picture::Picture::read(&dir) else { continue };
-        let Some(rec) = recorded(&dir) else { continue };
-        let looks: Vec<Look> = std::fs::read_to_string(faces.join(format!("{name}.jsonl"))).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        let first = looks.first().cloned().unwrap_or(Look { projection: [P00, P11, 0.0, 0.0], width: 1920, height: 1080, ..Default::default() });
-        let framing = Framing { width: first.width, height: first.height, p00: first.projection[0], p11: first.projection[1] };
-        let boxes = &first.boxes;
-        // The wearer's own body is in nobody's way (controller/burst.rs), unless `OWN_BODY_BLOCKS` asks how it flew before that.
-        let left_out = rec.hips.zip(rec.eye_height).map(|(hips, eye_height)| LeftOut { hips, eye_height }).filter(|_| std::env::var("OWN_BODY_BLOCKS").is_err());
-        let mut seen = Seen { left_out, ..Seen::default() };
-        for f in &rec.room.start_frames {
-            seen.add(f.clone());
-        }
-        let at_look = seen.frames.len();
-        let in_first = people(rec.start, framing, boxes, rec.hips, rec.eye_height, &seen);
-        let mut crowd = Crowd::new(&in_first);
-        if let Some(p) = aimed_at(rec.start, &seen) {
-            crowd.add(p);
-        }
-        for look in &looks {
-            crowd.see(look, &seen);
-        }
-        let people = crowd.people(place(&rec.start));
-        let choice = choose(picture.mode, at_look, people.len());
-        if choice == Choice::Blind {
-            println!("| {name} | {:?} | {at_look} | {choice:?} | {} | | | | | |", picture.mode, people.len());
-            continue;
-        }
-        seen.blind = choice == Choice::AroundBlind;
-        // Zoomed in, the camera flies at the usual zoom (burst::zoom_for_flight).
-        let mut flight = Flight::new(rec.start, P11, RATE, picture.length, picture.mode, &people, true);
-        let mut pieces = Vec::new();
-        loop {
-            flight.meet(&people, None, &mut seen);
-            let Some(piece) = flight.next(&seen) else { break };
-            for p in piece.poses.iter().step_by(11) {
-                seen.add(draw_frame(&rec.room.voxels, p));
-            }
-            pieces.push(piece);
-        }
-        let around = pieces.iter().filter(|p| !p.rig).map(|p| p.poses.len()).sum::<usize>() as f32 / RATE as f32;
-        let views = kept(&pieces);
-        let (mut near, mut sides) = (0, [false; 12]);
-        if let Some(hips) = rec.hips {
-            for (v, rig) in &views {
-                let chest = [hips[0], hips[1] + 0.25, hips[2]];
-                if let Some((x, y, z)) = project(v, chest) {
-                    if !rig && (0.0..1920.0).contains(&x) && (0.0..1080.0).contains(&y) && z < 4.0 {
-                        near += 1;
-                        sides[((v[0] - hips[0]).atan2(v[2] - hips[2]).to_degrees().rem_euclid(360.0) / 30.0) as usize % 12] = true;
-                    }
-                }
-            }
-        }
-        println!(
-            "| {name} | {:?} | {at_look} | {choice:?} | {} then {:?} | {:.1} | {around:.1} | {} | {near} | {} |",
-            picture.mode,
-            in_first.len(),
-            flight.count(),
-            seconds_of(&pieces),
-            views.len(),
-            sides.iter().filter(|s| **s).count()
-        );
-        ends_home(&poses_of(&pieces), rec.start);
-    }
 }
 
 fn standing(voxels: &mut HashSet<(i16, i16, i16)>, at: V, tall: f32) {

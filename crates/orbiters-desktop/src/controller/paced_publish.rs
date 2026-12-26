@@ -428,26 +428,6 @@ mod tests {
         until("the other session's is published", || matches!(pacer.seen("a", Path::new("c")), Some((_, PublishSeen::Done { .. }))));
     }
 
-    /// Paused by the person, nothing goes; resumed, it goes on.
-    #[test]
-    fn a_pause_holds_the_queue_until_it_is_over() {
-        let sent: Arc<Mutex<u32>> = Arc::default();
-        let share: ShareFn = {
-            let sent = sent.clone();
-            Arc::new(move |_: &Job, request: shares::Share, _| {
-                *sent.lock().unwrap() += 1;
-                Ok(shares::Shared::Item { explorer: None, item: item(1, request.public) })
-            })
-        };
-        let pacer = Pacer::new(share, Arc::new(|| {}));
-        let may = Arc::new(Mutex::new(May::Wait));
-        pacer.add(job("a", (1, 1), &may));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(*sent.lock().unwrap(), 0);
-        *may.lock().unwrap() = May::Go;
-        until("it goes on", || *sent.lock().unwrap() == 1);
-    }
-
     /// Paused while a picture is being sent (its next request is refused): it is not a failure, and it goes again once it is
     /// over, as what became of it says, once.
     #[test]

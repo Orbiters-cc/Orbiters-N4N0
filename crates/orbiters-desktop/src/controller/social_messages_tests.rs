@@ -284,13 +284,6 @@ fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
     forget_logs(&w.ids);
 }
 
-/// The same against a real backend of the test's own (`ORBITERS_MESSAGES_E2E`): run by hand.
-#[test]
-#[ignore]
-fn two_apps_write_to_each_other_through_a_real_orbiters() {
-    run(true);
-}
-
 fn early_hashes(w: &World) -> Vec<String> {
     w.fake.as_ref().unwrap().lock().unwrap().early_hashes.clone()
 }

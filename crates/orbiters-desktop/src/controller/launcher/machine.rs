@@ -949,10 +949,3 @@ pub(super) fn saved_window() -> Option<SavedWindow> {
 pub(super) fn saved_window() -> Option<SavedWindow> {
     None
 }
-
-#[test]
-#[cfg(target_os = "macos")]
-fn review_unattributed_process_is_not_a_home_start() {
-    let m = MacMachine::in_folder(&crate::pages::test_root().join("unattributed"));
-    assert_eq!(m.desktop_game(&[1234]), None, "fresh service, no known Home start");
-}

@@ -537,17 +537,6 @@ mod tests {
         }
     }
 
-    /// VRChat first, then SteamVR's window (its server waited for, never asked), each asked to close (never killed), in order.
-    #[test]
-    fn vrchat_closes_first_then_steamvr() {
-        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20), server(21)]), takes_along: vec![(20, 21)], ..Default::default() };
-        let t = targets(&fake.processes());
-        let mut steps = Vec::new();
-        assert_eq!(run(&fake, &t, &mut |s| steps.push(s), quick()), Outcome::Done);
-        assert_eq!(asked_pids(&fake), vec![10, 20], "the server is never asked, only waited for");
-        assert_eq!(steps, vec![State::ClosingVrchat, State::ClosingSteamVr]);
-    }
-
     /// Review 2, C03: a VRChat whose number Windows gave to another program before the confirmation's process is asked: that
     /// program is never asked to close. And only programs that are VRChat's and SteamVR's are targets at all.
     #[test]

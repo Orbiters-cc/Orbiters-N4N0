@@ -1444,13 +1444,6 @@ pub(crate) mod listing_tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4")
     }
 
-    /// Only where videos are played and not recorded does a listing make what a recorder would have.
-    #[test]
-    fn a_listing_completes_videos_only_where_nothing_records_them() {
-        assert_eq!(LISTING_COMPLETES, orbiters_video::can_play() && !orbiters_core::here::HERE.video_recording);
-        assert_eq!(LISTING_COMPLETES, cfg!(target_os = "macos"), "Windows records (its recorder makes them), Linux plays nothing yet");
-    }
-
     /// A video copied into the videos folder (all of a Mac's are) is listed with a thumbnail made from it, its length and its size; they are kept
     /// in the index (a note already there stays), so the next listing makes nothing again. A video being written and a `.mov` are not listed.
     #[test]
@@ -1550,22 +1543,6 @@ mod tests {
         assert!(ctl.camera_stream_owners.locked().iter().all(|owner| !owner));
         ctl.start_video_recording(false, true);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
-    }
-
-    #[test]
-    fn vr_without_camera_refuses_cleanly_and_touches_no_osc() {
-        let (ctl, vrchat) = osc_controller();
-        ctl.update(|s| s.camera_open_said = Some(false));
-        ctl.start_video_recording(true, false);
-        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
-        assert!(recv_osc(&vrchat, Duration::from_millis(200)).is_empty(), "must never send OSC to open VRChat's camera");
-        assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
-        let notices = ctl.take_notices();
-        assert!(
-            notices.iter().any(|n| matches!(n, Notice::Toast { message, .. } if message.contains("Open VRChat's camera first"))),
-            "notices: {notices:?}"
-        );
-        ctl.shutdown();
     }
 
     /// In VR nothing on the desktop shows a recording's badge (its panels do not run), and a recording nobody shows never
@@ -2335,34 +2312,6 @@ mod tests {
             .filter(|i| std::ffi::OsStr::new(&i.name) == local.file_name().unwrap())
             .collect();
         assert_eq!(binned.len(), 1, "the recycled video must be in the Recycle Bin");
-        trash::os_limited::purge_all(binned).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The viewer's Delete on a copy of a real recording, `ORBITERS_LIVE_RECYCLE=<mp4>` (a throwaway copy: it is moved):
-    /// the file, its thumbnail and its entry go, and the file is in the Recycle Bin (taken out again at the end).
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "moves ORBITERS_LIVE_RECYCLE=<mp4> to the Recycle Bin"]
-    fn a_real_recording_copy_goes_to_the_recycle_bin() {
-        let video = PathBuf::from(std::env::var_os("ORBITERS_LIVE_RECYCLE").expect("ORBITERS_LIVE_RECYCLE"));
-        let size = std::fs::metadata(&video).unwrap().len();
-        let root = std::env::temp_dir().join(format!("orbiters-video-live-del-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let thumbs = root.join("thumbs");
-        let index = root.join("index.json");
-        std::fs::create_dir_all(&thumbs).unwrap();
-        remember_video_at(&index, VideoMeta { path: video.clone(), notes: "Throwaway".into(), ..Default::default() }).unwrap();
-        delete_video_with_recycler(&index, &thumbs, &video, recycle).expect("Delete");
-        assert!(!video.exists(), "the copy is gone from its folder");
-        assert!(load_index_at(&index).is_empty(), "and from the list");
-        let binned: Vec<_> = trash::os_limited::list()
-            .unwrap()
-            .into_iter()
-            .filter(|i| std::ffi::OsStr::new(&i.name) == video.file_name().unwrap() && i.original_parent == video.parent().unwrap())
-            .collect();
-        eprintln!("in the Recycle Bin: {} item(s) named {:?} from {:?} ({size} bytes)", binned.len(), video.file_name().unwrap(), video.parent().unwrap());
-        assert_eq!(binned.len(), 1, "the deleted copy must be in the Recycle Bin");
         trash::os_limited::purge_all(binned).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }

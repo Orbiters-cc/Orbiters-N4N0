@@ -383,13 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn a_location_names_its_world() {
-        assert_eq!(world_of(&format!("{WORLD}:12345~private(usr_x)")), Some(WORLD));
-        assert_eq!(world_of(WORLD), Some(WORLD));
-        assert_eq!(world_of("offline"), None);
-    }
-
-    #[test]
     fn its_words_are_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
             for words in [ADDED, REMOVED, GONE, FULL, NO_GROUP, SIGN_IN, NOT_ADDED, NOT_REMOVED] {

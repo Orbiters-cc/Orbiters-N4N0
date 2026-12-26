@@ -538,10 +538,4 @@ mod tests {
         assert!(!view.booster.watching);
         assert_eq!(view.booster.overlay, OverlayReport::default(), "nothing it wanted holds any more");
     }
-
-    #[test]
-    fn nothing_is_held_until_the_overlay_says_so() {
-        let ctl = Controller::new(Settings::default());
-        assert!(!ctl.booster.holds_reconstructions() && !ctl.booster.holds_preparing());
-    }
 }

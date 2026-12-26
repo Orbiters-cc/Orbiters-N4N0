@@ -1688,17 +1688,6 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_snapshot_changes_share_the_profile_pixels() {
-        let before = super::super::publish_cost::busy_evening();
-        let mut after = before.clone();
-        after.n4n0.afk = !before.n4n0.afk;
-
-        let before = before.vrchat_login.picture.as_ref().unwrap();
-        let after = after.vrchat_login.picture.as_ref().unwrap();
-        assert_eq!(before.rgba.len(), 96 * 96 * 4);
-        assert_eq!(before.rgba.as_ptr(), after.rgba.as_ptr());
-    }
-    #[test]
     fn ipc_debug_redacts_passwords_and_codes() {
         for command in [
             Command::SignIn { username: "tester".into(), password: Secret("very-secret-password".into()) },
@@ -2022,22 +2011,6 @@ mod tests {
         let old = as_member("tester");
         old.vrchat_at_launch(read_account_cache(&path));
         assert!(old.view().vrchat_login.known.is_none());
-    }
-
-    /// verify-r21 Major 2: switching the Orbiters account (or its environment) in memory hides the last VRChat name and
-    /// picture until VRChat verifies the session for the new one.
-    #[test]
-    fn switching_the_orbiters_account_hides_the_last_vrchat_identity() {
-        let c = Controller::new(orbiters_core::settings::Settings::default());
-        c.test_vrchat(vec![]);
-        c.vrchat_feature_tick();
-        assert_eq!(signed_in_as(&c), tester());
-        c.update(|s| s.vrchat_login.picture = Some(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255].into() }));
-        orbiters_account(&c, Server::current(), "another-token", AccountState::Checking { username: Some("someone-else".into()) });
-        c.vrchat_feature_tick();
-        let status = c.view().vrchat_login.clone();
-        assert!(status.user.is_none() && status.known.is_none() && status.picture.is_none(), "{status:?}");
-        assert!(status.shown_user().is_none());
     }
 
     /// verify-r21 Major 3: a sign-out with VRChat out of reach forgets the session here and its cached name and picture

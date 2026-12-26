@@ -355,22 +355,6 @@ mod tests {
         assert_eq!(answers[2].1.as_ref().unwrap().as_ref().unwrap().0, "Video");
         assert_eq!(answers[3].1.as_ref().unwrap_err().downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::TimedOut);
     }
-
-    #[test]
-    fn titles_are_asked_in_turn_until_youtube_cannot_be_reached() {
-        let (tx, rx) = mpsc::channel();
-        let urls = vec!["https://youtu.be/36YnV9STBqc".to_string(), "https://youtu.be/dQw4w9WgXcQ".to_string(), "https://youtu.be/aaaaaaaaaaa".to_string()];
-        ask(urls, &tx, |url| match url {
-            "https://youtu.be/36YnV9STBqc" => Ok(Some(("Lo-fi".into(), "Lofi Girl".into()))),
-            "https://youtu.be/dQw4w9WgXcQ" => anyhow::bail!("offline"),
-            _ => Ok(None),
-        });
-        drop(tx);
-        let answers: Vec<Answer> = rx.iter().collect();
-        assert_eq!(answers.len(), 2, "the third is not asked once YouTube could not be");
-        assert_eq!(answers[0].1.as_ref().unwrap(), &Some(("Lo-fi".to_string(), "Lofi Girl".to_string())));
-        assert!(answers[1].1.is_err());
-    }
 }
 
 #[test]

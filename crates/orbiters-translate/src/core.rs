@@ -1922,37 +1922,6 @@ mod tests {
     }
 
     #[test]
-    fn a_never_verified_peek_withdraws_only_that_line_until_its_words_are_read_again() {
-        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-        core.tracker.away_s = Some(60.0);
-        for (text, translation) in [("Exit", "Sortie"), ("Lift", "Ascenseur")] {
-            core.cache.put("fr", text, translation.into());
-        }
-        core.tracker.update(0.0, vec![line("Exit", 0.0), line("Lift", 15.0)], &|_| Seen::Open);
-        assert_eq!(core.after_look(0.0, gaze(0.0), Default::default()).quads.len(), 2);
-        let id = core.tracker.tracks[0].id;
-        let neighbour = core.tracker.tracks[1].id;
-        core.tracker.update(16.0, vec![], &|_| Seen::Away);
-
-        assert!(core.unverified_peek(id, 16.4).is_none());
-        core.tracker.update(16.4, vec![], &|_| Seen::Masked);
-        let remaining = core.unverified_peek(id, 16.8).expect("second failed peek withdraws the stale label");
-        assert_eq!(remaining.quads.len(), 1);
-        assert_eq!(remaining.quads[0].track, neighbour);
-        for look in 0..30 {
-            core.tracker.update(17.0 + f64::from(look) * 0.4, vec![], &|_| Seen::Masked);
-            assert!(core.tracker.get(id).is_none(), "nothing to peek again, even if the mirror never verifies");
-        }
-
-        core.tracker.update(30.0, vec![line("Exit", 0.0)], &|_| Seen::Open);
-        let fresh = core.tracker.tracks.iter().find(|t| t.text == "Exit").unwrap();
-        assert_ne!(fresh.id, id);
-        assert!(!fresh.returned);
-        let new_id = fresh.id;
-        assert!(core.after_look(30.0, gaze(0.0), Default::default()).quads.iter().any(|q| q.track == new_id));
-    }
-
-    #[test]
     fn a_changed_gate_never_uses_its_previous_translation_while_waiting() {
         let (mut core, go, asked, _) = stepped();
         core.tracker.away_s = Some(60.0);

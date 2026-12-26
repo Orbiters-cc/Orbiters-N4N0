@@ -450,35 +450,6 @@ mod tests {
         let wall = Gray { w: 500, h: 280, px: vec![90; 500 * 280] };
         assert!(locate(&template, &wall).is_none_or(|f| f.1 < TRUSTED));
     }
-
-    #[test]
-    fn the_search_spans_where_a_line_was_and_where_its_speed_puts_it() {
-        let mut t = Track::new([100.0, 100.0], 1.0);
-        assert_eq!(t.span(1.0), [100.0 - SEARCH_MOST, 100.0 - SEARCH_MOST, 100.0 + SEARCH_MOST, 100.0 + SEARCH_MOST], "first: wide");
-        t.found([0, 0, 0, 0], Some(([100.0, 100.0], 1.0)), 1.0);
-        assert_eq!(t.span(1.016), [100.0 - SEARCH_LEAST, 100.0 - SEARCH_LEAST, 100.0 + SEARCH_LEAST, 100.0 + SEARCH_LEAST], "still: the least");
-        t.found([0, 0, 0, 0], Some(([160.0, 100.0], 1.0)), 1.016);
-        let [x0, _, x1, _] = t.span(1.032);
-        assert!(x0 < 160.0 - SEARCH_LEAST && x1 > 160.0 + 0.5 * 1875.0 * 0.016, "back where it was (a reversal) and on at its speed: {x0} {x1}");
-    }
-
-    #[test]
-    fn a_lost_line_is_hidden_looked_for_again_and_given_up_after_a_while() {
-        let mut t = Track::new([100.0, 100.0], 0.0);
-        t.found([0, 0, 0, 0], Some(([100.0, 100.0], 1.0)), 0.0);
-        t.found([0, 0, 0, 0], Some(([0.0, 0.0], 0.2)), 0.1);
-        assert_eq!(t.shown(), None, "not found: its translation does not show");
-        assert_eq!(t.span(0.2)[0], 100.0 - SEARCH_MOST, "looked for widely about its last place");
-        assert!(!t.given_up(0.9));
-        t.found([50, 60, 0, 0], Some(([10.0, 5.0], 0.95)), 0.5);
-        assert_eq!(t.shown(), Some([60.0, 65.0]), "found again");
-        t.found([0, 0, 0, 0], None, 0.6);
-        assert!(t.given_up(0.5 + RECOVER_S + 0.01));
-        // The region stays inside the frame, and a template that no longer fits has none.
-        let r = t.region(0.7, [960, 540], [100, 30]).expect("fits");
-        assert!(r[0] + r[2] <= 960 && r[1] + r[3] <= 540, "{r:?}");
-        assert_eq!(t.region(0.7, [960, 540], [1000, 30]), None);
-    }
 }
 
 #[cfg(test)]

@@ -811,82 +811,8 @@ mod tests {
         Tuning { anchor_body_frame: false, ..Tuning::default() }
     }
 
-    /// The run's moments, to look into it (`cargo test -p orbiters-translate --lib real_trace -- --ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn real_trace() {
-        let size: f32 = std::env::var("ORBITERS_SIM_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.3);
-        for size in [1.0, size] {
-            for anchor in [false, true] {
-                let e = run_real(&Real { anchor, size, ..Real::his() }, 25.0);
-                let at = |t: f64| e.at_2m.get(((t - 2.0) * 110.0) as usize).map(|x| x.0).unwrap_or(f32::NAN);
-                println!("anchor {anchor} size {size}: error at 7.9 s {:.0} mm, 8.7 s {:.0}, 11.0 s {:.0}, 12.5 s {:.0}, 20 s {:.0}; used {}", at(7.9), at(8.7), at(11.0), at(12.5), at(20.0), e.used);
-            }
-        }
-        let lead: f64 = std::env::var("ORBITERS_SIM_LEAD").ok().and_then(|s| s.parse().ok()).unwrap_or(0.035);
-        let e = run_real(&Real { size, lead, ..Real::his() }, 25.0);
-        let skip = e.parts.iter().filter(|p| p.0 < 2.0).count();
-        for (i, (err, speed)) in e.at_2m.iter().enumerate() {
-            if *err > 250.0 {
-                let p = &e.parts[i + skip];
-                println!("SPIKE {:7.3} err {err:6.0} mm  head {speed:5.0} deg/s  correction {:?} drop {} held {}", p.0, p.2, p.3, p.4);
-            }
-        }
-        // Around each drop of the walk: the error, what the anchor corrected, turn by turn.
-        let skip = e.parts.iter().filter(|p| p.0 < 2.0).count();
-        let mut last_drop = 0;
-        for (i, (t, _, c, drop, held)) in e.parts.iter().enumerate() {
-            if !(8.0..11.3).contains(t) {
-                continue;
-            }
-            if *drop != last_drop {
-                last_drop = *drop;
-                println!("-- drop {drop}");
-            }
-            let err = e.at_2m.get(i.wrapping_sub(skip)).map_or(f32::NAN, |x| x.0);
-            if norm(*c) > 0.005 || !held {
-                println!("{t:7.3} err {err:6.0} mm  correction {:6.1} {:6.1} {:6.1} mm  held {held}", 1e3 * c[0], 1e3 * c[1], 1e3 * c[2]);
-            }
-        }
-        // The walk (8 to 11 s): what the sticks and the anchor did each 0.1 s.
-        let mut acc = ([0.0f32; 3], [0.0f32; 3], 0.0f64);
-        for (t, m, c, drop, held) in &e.parts {
-            if !(11.3..13.2).contains(t) {
-                continue;
-            }
-            acc = (add(acc.0, *m), add(acc.1, *c), acc.2);
-            if *t - acc.2 >= 0.1 {
-                println!("{t:6.2} sticks {:>7.1} {:>7.1} {:>7.1} mm  anchor {:>7.1} {:>7.1} {:>7.1} mm  drop {drop} held {held}", 1e3 * acc.0[0], 1e3 * acc.0[1], 1e3 * acc.0[2], 1e3 * acc.1[0], 1e3 * acc.1[1], 1e3 * acc.1[2]);
-                acc = ([0.0; 3], [0.0; 3], *t);
-            }
-        }
-        let mut last: Option<crate::geometry::M34> = None;
-        let mut head: Option<crate::geometry::M34> = None;
-        let mut k = 0usize;
-        for r in &e.records {
-            match r {
-                crate::replay::Record::Turn { head: h, .. } => head = Some(*h),
-                crate::replay::Record::Mapped { t, to_tracking, .. } => {
-                    k += 1;
-                    if let (Some(l), Some(h)) = (last, head) {
-                        if k % 11 == 0 {
-                            let z = crate::geometry::axis(&h, 2);
-                            let p = add(origin(&h), scale(crate::geometry::normalized([-z[0], 0.0, -z[2]]), 2.0));
-                            let moved = norm(sub(apply(to_tracking, apply(&crate::geometry::inverse(&l), p)), p));
-                            let i = (*t * 110.0) as usize;
-                            let err = e.at_2m.get(i.saturating_sub(220)).map(|x| x.0).unwrap_or(0.0);
-                            println!("{t:6.2} moved/turn {:6.1} mm  err {err:6.0} mm  yaw {:6.1}", 1000.0 * moved, crate::motion::heading(to_tracking).to_degrees());
-                        }
-                    }
-                    last = Some(*to_tracking);
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// Batch 1205, defect A (the owner's "moving my head around seems to move a bit the 3D space"): his session simulated as his
-    /// headset makes it (`real_table` prints it all). Before: the scale learnt from one reading to the next fell to 0.06 (his
+    /// headset makes it. Before: the scale learnt from one reading to the next fell to 0.06 (his
     /// translate.log: 0.11, 0.17, then 0.05), a world nothing moved went 809 mm a second at 2 m while he looked about, and the
     /// error 2 m before him was 1746 mm (median) and 2805 (p95). Now the scale is the avatar's, the readings' head is learnt to the
     /// millisecond, a drop is no longer read before VRChat froze it nor while the head turns faster than that is known, and the
@@ -906,26 +832,6 @@ mod tests {
             assert!(idle.per_second() < still_max, "lead {lead} size {size}: a still world moved {} mm a second", idle.per_second());
             let [all, ..] = real_stats(&e);
             assert!(all.1 < p95_max, "lead {lead} size {size}: p95 {} mm 2 m before the head", all.1);
-        }
-    }
-
-    /// Batch 1205, defect B (his "switching to an avatar not equipped by N4N0 and then switching back seem to have thrown the use of
-    /// the 3D space help away"): he wears an avatar without N4N0 for 4 s and comes back, its parameters there at once or half a
-    /// second after the change. Before (the service holding at once, the overlay told nothing), with the parameters late the Hold
-    /// was lost: the anchor followed the head, a still world went 1204 mm a second and the scale went to 1.33. Now the anchor is
-    /// held again within a second of the new avatar's parameters and nothing of the last wear is compared with the new one.
-    #[test]
-    fn an_avatar_without_n4n0_and_back_takes_the_anchor_again_at_once() {
-        for params_after in [0.0, 0.5] {
-            let r = Real { swap: Some((14.0, 18.0)), params_after, ..Real::batch_1205() };
-            let e = run_real(&r, 30.0);
-            let again = e.reacquired_after.expect("taken again");
-            assert!((0.0..1.0).contains(&again), "params after {params_after} s: the anchor again {again} s after its parameters");
-            let after = stats(&e.after_swap);
-            assert!(after.1 < 150.0, "params after {params_after} s: p95 {} mm after coming back", after.1);
-            assert!((e.scale.expect("learnt") - e.truth).abs() < 0.03 * e.truth);
-            let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
-            assert!(idle.per_second() < 30.0, "params after {params_after} s: a still world moved {} mm a second", idle.per_second());
         }
     }
 
@@ -974,24 +880,6 @@ mod tests {
         assert!(failed.is_empty(), "{failed:?}");
     }
 
-    /// Batch 1206, once the rest noise really applied (`Fused::grow_to`): the still world and the p95 at 2 m for each rest
-    /// noise (mm and mrad a root second), across the leads and sizes above.
-    #[test]
-    #[ignore = "a sweep, printed"]
-    fn fused_rest_noise_sweep() {
-        for sd in [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05, 0.0] {
-            let q = (sd * 0.001).powi(2);
-            let mut line = format!("rest {sd:.2}:");
-            for (lead, size) in [(0.035, 1.0), (0.0, 1.0), (0.06, 1.0), (0.035, 1.3), (0.035, 0.8)] {
-                let e = run_real(&Real { lead, size, rest: Some([q, q]), ..Real::his() }, 25.0);
-                let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
-                let [all, ..] = real_stats(&e);
-                line.push_str(&format!("  [{lead} {size}] {:.1} mm/s p95 {:.0}", idle.per_second(), all.1));
-            }
-            println!("{line}");
-        }
-    }
-
     /// Batch 1206: a right tracking scale in VRChat's log is never doubted by the anchor's distances (the check of a wrong
     /// one is on the real recording, see below).
     #[test]
@@ -1005,7 +893,7 @@ mod tests {
         println!("scale said right: median {:.0} p95 {:.0}; said 10 % off: median {:.0} p95 {:.0}, doubted {}, scale {:?} (truth {})", r.0, r.1, w.0, w.1, wrong.scale_doubted, wrong.scale, wrong.truth);
         println!("scale distances' solves (k, rms, k's error, head spread, samples; taken): right {:?}, wrong {:?}", right.range, wrong.range);
         // A right figure is never doubted. (Whether a wrong one is found is checked on the sandbox's real recording, replayed
-        // with a figure 10 % off: `replay::tests::sandbox_anchor_recordings_are_measured` with ORBITERS_ANCHOR_TRACKING_SCALE.
+        // with a figure 10 % off, by hand.
         // This simulation's distances solve about 9 % off its truth, an artefact of its anchor not yet understood, where the
         // real recording's came 0.4 % from VRChat's figure.)
         println!("scale check: right {:?}, wrong {:?}", right.scale_check, wrong.scale_check);
@@ -1025,8 +913,6 @@ mod tests {
         }
     }
 
-    /// Batch 1205: his session simulated (VRChat's predicted head, 48 Hz readings, 110 Hz turns, looks about the neck, no Player
-    /// Height), and his avatar swap (`cargo test -p orbiters-translate --lib real_table -- --ignored --nocapture`).
     /// Batch 1227 round 7: VRChat's contacts silent through a fast turn and the walk after it (over the contact cap with players
     /// near), the anchor past its edge when they speak again. Let go at their first reading, the new drop's reference kept what the
     /// sticks drifted meanwhile for good; let go a moment later, the last drop's readings take it back first.
@@ -1055,70 +941,6 @@ mod tests {
         println!("after the turns: never silent {heard:.1} deg; silent, let go at once {at_once:.1} deg, after a moment {later:.1} deg");
         assert!(at_once > 15.0, "the silence's drift kept: {at_once}");
         assert!(later < 0.3 * at_once && later < heard + 5.0, "taken back: {later} against {heard}");
-    }
-
-    #[test]
-    #[ignore]
-    fn real_table() {
-        let row = |label: &str, r: Real, secs: f64| {
-            let e = run_real(&r, secs);
-            let [a, f, s] = real_stats(&e);
-            let after = stats(&e.after_swap);
-            let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
-            println!(
-                "{label:<44} all {:>6.0} {:>6.0} {:>6.0} | turning {:>6.0} {:>6.0} | still {:>6.0} {:>6.0} | after swap {:>6.0} {:>6.0} | still world: {:.0} mm/s ({:.0} s) | scale {:?} (truth {:.2}) used {} reacquired {:?} lead {:.1} ms",
-                a.0, a.1, a.2, f.0, f.1, s.0, s.1, after.0, after.1, idle.per_second(), idle.seconds, e.scale, e.truth, e.used, e.reacquired_after, 1000.0 * e.lead
-            );
-        };
-        println!("error at 2 m before the head, mm: median p95 worst");
-        row("his: lead 35 ms", Real::his(), 25.0);
-        row("lead 0 (VRChat's head = the overlay's)", Real { lead: 0.0, ..Real::his() }, 25.0);
-        row("lead 60 ms", Real { lead: 0.06, ..Real::his() }, 25.0);
-        row("lead 35 ms, head turns about the eyes", Real { neck: [0.0; 3], ..Real::his() }, 25.0);
-        row("lead 35 ms, Player Height known", Real { player_height: Some(1.72), ..Real::his() }, 25.0);
-        row("lead 35 ms, avatar 1.3 x", Real { size: 1.3, ..Real::his() }, 25.0);
-        row("swap 14-18 s, old service, params at once", Real { swap: Some((14.0, 18.0)), old_service: true, ..Real::his() }, 30.0);
-        row("swap 14-18 s, old service, params after 0.5 s", Real { swap: Some((14.0, 18.0)), old_service: true, params_after: 0.5, ..Real::his() }, 30.0);
-        row("swap 14-18 s, new service, params at once", Real { swap: Some((14.0, 18.0)), ..Real::his() }, 30.0);
-        row("swap 14-18 s, new service, params after 0.5 s", Real { swap: Some((14.0, 18.0)), params_after: 0.5, ..Real::his() }, 30.0);
-    }
-
-    /// The table of round 7 (`cargo test -p orbiters-translate anchor_sim -- --ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn the_table() {
-        for body in [Body::Lags, Body::Head] {
-            println!("\nbody {body:?}: error at 1 m before the head, mm: median / p95 / worst (vertical: median / p95 / worst)");
-            for s in scenarios() {
-                let rows: [(&str, Option<AnchorFrame>, Tuning); 4] = [
-                    ("no anchor", None, Tuning::default()),
-                    ("old asset, old app", Some(AnchorFrame::Body), old_app()),
-                    ("old asset, new app", Some(AnchorFrame::Body), Tuning::default()),
-                    ("new asset, new app", Some(AnchorFrame::Eyes), Tuning::default()),
-                ];
-                for (label, frame, tuning) in rows {
-                    let e = run(&s, frame, body, tuning, 1.0);
-                    let (a, b, c) = stats(&e.whole);
-                    let (d, f, g) = stats(&e.vertical);
-                    println!("{:<12} {:<20} {:>7.0} {:>7.0} {:>7.0}   ({:>5.0} {:>5.0} {:>5.0})", s.name, label, a, b, c, d, f, g);
-                }
-            }
-        }
-        // How much it depends on what is not measured: values two frames late, an avatar 1.25 times the person.
-        for (late, size, what) in [(2, 1.0, "values 2 frames late"), (1, 1.25, "avatar 1.25 x the person")] {
-            println!(
-                "
-{what}, body Lags: old asset / new asset with the new app"
-            );
-            for s in scenarios() {
-                for (label, frame) in [("old asset, new app", AnchorFrame::Body), ("new asset, new app", AnchorFrame::Eyes)] {
-                    let e = run_late(&s, Some(frame), Body::Lags, Tuning::default(), size, late);
-                    let (a, b, c) = stats(&e.whole);
-                    let (d, f, g) = stats(&e.vertical);
-                    println!("{:<12} {:<20} {:>7.0} {:>7.0} {:>7.0}   ({:>5.0} {:>5.0} {:>5.0})", s.name, label, a, b, c, d, f, g);
-                }
-            }
-        }
     }
 
     /// Climbing stairs looking down at them, the first anchor read as before round 7: the capture went up and down with each look

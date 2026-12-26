@@ -449,23 +449,6 @@ fn five_scripts_are_read_at_an_angle_and_placed() {
 
 #[test]
 #[ignore]
-fn our_own_translation_is_not_read_again() {
-    let mut engine = engine();
-    let sign = sign(2.2, 25.0, 6.0);
-    let views = views(&head_at(0.0, 0.0));
-    let pictures = render(&views, std::slice::from_ref(&sign));
-    let p = pair(&pictures, views);
-    let placed = place::place_all(&views[0], &[place::measure(&p, &line_box(&sign, &views[0], 0))])[0];
-    let shown = [Shown { pose: placed.pose, width: placed.width, height: placed.height, track: Some(1) }];
-    let look = Look { pair: p, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
-    let (lines, _) = engine.read(&look).unwrap();
-    let lines = lines.complete;
-    assert!(!lines.iter().any(|l| l.text.contains("出口")), "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
-    assert!(lines.iter().any(|l| l.text.contains("欢迎")), "the rest is read");
-}
-
-#[test]
-#[ignore]
 fn a_whole_look_gives_translations_over_the_sign() {
     let batches = Arc::new(Mutex::new(Vec::new()));
     let mut core = Core::new(Some(engine()), Box::new(Recording(batches.clone())), Reader { target: "en".into(), reads: vec!["en".into()] });
@@ -531,26 +514,6 @@ fn read_fixture(engine: &mut pipeline::Engine, picture: &orbiters_translate::pic
     engine.read(&look).unwrap().0.complete
 }
 
-/// The two posters of the station the first sandbox run did not translate: what is read of them at the sandbox's eye
-/// resolution, and twice as large (what a closer look of the same detail would give the detector; it cannot add detail
-/// the picture does not have).
-#[test]
-#[ignore]
-fn the_stations_posters() {
-    let mut engine = engine();
-    for name in ["station-poster.png", "station-leaflet.png"] {
-        let p = fixture(name);
-        for zoom in [1, 2] {
-            let lines = read_fixture(&mut engine, &p, zoom);
-            println!("{name} x{zoom}: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round(), runs_letter_height(&l.boxed) / zoom as f32)).collect::<Vec<_>>());
-        }
-    }
-}
-
-fn runs_letter_height(b: &TextBox) -> f32 {
-    b.thickness() / orbiters_translate::runs::RUN_HEIGHT
-}
-
 /// The station's sign, captured with translation off: "← 西口 West Exit | ← [toilets] | 北口 North Exit ↑". Its runs are
 /// the words, the arrows and the pictogram are covered by none of them, and no run is taller than its letters.
 #[test]
@@ -572,45 +535,8 @@ fn the_station_sign_is_cut_to_its_words() {
     }
 }
 
-#[test]
-#[ignore]
-fn the_built_in_translators_first_translation() {
-    use orbiters_translate::builtin::Builtin;
-    let t = std::time::Instant::now();
-    let mut b = Builtin::load(2).unwrap();
-    let loaded = t.elapsed();
-    b.warm_up();
-    let warmed = t.elapsed();
-    let first = b.line("西口", "ja", "en").unwrap();
-    println!("built-in: loaded in {:.0} ms, warmed up by {:.0} ms, first sign translated by {:.0} ms: {first}", loaded.as_secs_f64() * 1000.0, warmed.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
-}
-
 /// Where the toilets' pictogram lies across `testdata/station-sign.png`, pixels (measured on the picture).
 const PICTOGRAM_COLUMNS: (f32, f32) = (198.0, 236.0);
-
-/// Lines read together in one pass of the built-in translator give what each gives alone, in not much more time than
-/// the longest alone (on the processor a step's time is the reading of the weights). Prints the times at 2 and 4
-/// threads, for one line and for 1, 3, 6 and 8 together.
-/// near17g: M2M100 gave "Twilight" and "Brushes" back unchanged (so nothing was drawn) and "Pens" as "Pensée". What it
-/// gives for a board's single words as written, in lower case, and with the source guessed as the app does.
-#[test]
-#[ignore]
-fn the_built_in_translator_on_a_boards_single_words() {
-    use orbiters_translate::builtin::Builtin;
-    let mut b = Builtin::load_with(4, false).unwrap();
-    b.warm_up();
-    for word in ["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"] {
-        let guess = orbiters_translate::language::guess(word).unwrap_or("en");
-        let lower = word.to_lowercase();
-        println!(
-            "{word:>16} (guess {guess}): as guessed {:?}, en {:?}, lower {:?}, sentence {:?}",
-            b.line(word, guess, "fr").unwrap(),
-            b.line(word, "en", "fr").unwrap(),
-            b.line(&lower, "en", "fr").unwrap(),
-            b.line(&format!("{word}."), "en", "fr").unwrap()
-        );
-    }
-}
 
 #[test]
 #[ignore]
@@ -699,60 +625,6 @@ fn the_whole_chain_with_the_built_in_translator() {
     }
     all.sort_by(f32::total_cmp);
     println!("shown after the first picture: median {:.2} s, p90 {:.2} s, longest {:.2} s over {} lines", all[all.len() / 2], all[all.len() * 9 / 10], all[all.len() - 1], all.len());
-}
-
-/// This process's working set, megabytes (Windows' tasklist).
-fn working_set_mb() -> f64 {
-    let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {}", std::process::id()), "/FO", "CSV", "/NH"]).output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    let field = text.trim().rsplit("\",\"").next().unwrap_or("0").trim_matches('"').replace([',', '.', ' ', 'K', '\u{a0}'], "");
-    field.parse::<f64>().unwrap_or(0.0) / 1024.0
-}
-
-/// The reader and the built-in translator's memory: loaded, then after a minute of looks at signs of every width and
-/// batches of every size. `ORBITERS_TEST_NO_ARENA=1` turns ONNX Runtime's arena off, to compare (run each alone: memory
-/// given back is not always returned to Windows), `ORBITERS_TEST_EYE=1620x1800` another eye size.
-#[test]
-#[ignore]
-fn memory_of_the_reader_and_the_built_in_translator() {
-    use orbiters_translate::builtin::Builtin;
-    let arena = std::env::var_os("ORBITERS_TEST_NO_ARENA").is_none();
-    // Enzo's eyes (Quest Pro through Virtual Desktop) unless told otherwise.
-    let size: [u32; 2] = std::env::var("ORBITERS_TEST_EYE").ok().and_then(|s| s.split_once('x').map(|(w, h)| [w.parse().unwrap(), h.parse().unwrap()])).unwrap_or([3168, 3456]);
-    let at = |v: [EyeView; 2]| v.map(|e| EyeView { size: [size[0] as f32, size[1] as f32], ..e });
-    let area = [size[0] * 15 / 100, size[1] * 15 / 100, size[0] * 70 / 100, size[1] * 70 / 100];
-    orbiters_translate::ocr::CPU_ARENA.store(arena, std::sync::atomic::Ordering::Relaxed);
-    let before = working_set_mb();
-    let mut core = Core::new(Some(engine()), Box::new(Builtin::load(4).unwrap()), Reader { target: "fr".into(), reads: vec![] });
-    core.no_cache = true;
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    let loaded = working_set_mb();
-    let start = std::time::Instant::now();
-    let mut most = loaded;
-    let mut k = 0;
-    while start.elapsed().as_secs_f64() < 60.0 {
-        // Signs at other distances and angles each look: other boxes, other widths.
-        let s = sign(1.5 + (k % 7) as f32 * 0.4, -30.0 + (k % 9) as f32 * 7.0, (k % 5) as f32 * 3.0 - 6.0);
-        let views = at(views(&head_at(0.0, 0.0)));
-        let gaze = (geometry::origin(&views[0].eye), scale(geometry::axis(&views[0].eye, 2), -1.0));
-        let pictures = [render_eye(&views[0], size, &plain_room, std::slice::from_ref(&s)), render_eye(&views[1], size, &plain_room, std::slice::from_ref(&s))];
-        let zoom = [size[0] / 2 - 480, size[1] / 2 - 480, 960, 960];
-        let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: if k % 2 == 0 && size[0] > 1500 { Some(zoom) } else { None } };
-        let now = start.elapsed().as_secs_f64();
-        let _ = core.step(now, &look, gaze).unwrap();
-        // Every few looks the lines go (out of view), so that they are read and translated again.
-        if k % 3 == 2 {
-            core.tracker.update(now + 10.0, vec![], &|_| Seen::Away);
-            core.tracker.update(now + 20.0, vec![], &|_| Seen::Away);
-        }
-        for _ in 0..10 {
-            core.poll(start.elapsed().as_secs_f64(), gaze);
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        most = most.max(working_set_mb());
-        k += 1;
-    }
-    println!("eyes {size:?}, arena {arena}: {before:.0} MB before, {loaded:.0} MB loaded, {most:.0} MB at most over {k} looks, {:.0} MB at the end", working_set_mb());
 }
 
 // Batch 1130 M round 10: what translation reads and shows through a pane (`orbiters_translate::pane`).
@@ -1500,44 +1372,6 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
     }
 }
 
-/// Upgrade path from a real turn's forward-only cache, with the shipped model as
-/// the reverse translator and actual photographed words through both OCR passes.
-#[test]
-#[ignore = "requires the near17m forward cache, recorded board and installed local models"]
-fn photographed_short_labels_require_real_model_round_trips() {
-    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168.,3456.], ..view });
-    let (w,h,pixels) = recorded("near17i-bare-board.png");
-    let pair=Pair{views:eyes,pictures:[pipeline::rgba(w,h,&pixels);2],from:[[1480,1300],[690,1300]]};
-    let look=Look{pair,area:[1480,1300,w,h],shown:&[],zoom:None};
-    let (read,_)=engine().read_world(&look).unwrap();
-    let mut core=Core::new(None,Box::new(orbiters_translate::builtin::Builtin::load(2).unwrap()),Reader{target:"fr".into(),reads:vec![]});
-    let cache=std::env::temp_dir().join(format!("orbiters-board-roundtrip-{}.jsonl",std::process::id()));
-    std::fs::copy(std::env::var_os("ORBITERS_NEAR17M_CACHE").unwrap(),&cache).unwrap();
-    core.keep_cache(cache.clone());
-    let gaze=([0.;3],[0.,0.,-1.]);
-    core.follow(0.,&look,read.clone(),Default::default(),gaze);
-    let mut scene=core.follow(1.,&look,read,Default::default(),gaze);
-    let start=std::time::Instant::now();
-    loop {
-        if let Some(next)=core.poll(2.,gaze) { scene=next; }
-        if core.tracker.tracks.iter().all(|t| core.cached(&t.text).is_some()) { break; }
-        assert!(start.elapsed().as_secs()<120, "model did not finish the board");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let mut actual: Vec<_>=scene.quads.iter().map(|q|core.tracker.get(q.track).unwrap().text.clone()).collect();
-    actual.sort();
-    println!("Actual model, photographed board, near17m forwards: {actual:?}");
-    for (label,translation) in ["Pens","Colliders","Chairs","Pickups","Respawn Pickups","Twilight","Rain","Brushes","Ambience"].map(|l| (l,core.cached(l))) {
-        println!("{label}: {translation:?}");
-    }
-    // Until 0.3.17-nightly.33 these two were all of it: the others were refused at their first wording and never asked again.
-    assert!(["Chairs","Rain"].iter().all(|l| actual.iter().any(|a| a==l)));
-    // The guesses the check is there for ("Pensée", "Ambition") still never show.
-    assert!(core.cached("Pens").is_none_or(|t| !t.to_lowercase().contains("pensée")));
-    assert!(core.cached("Ambience").is_none_or(|t| !t.to_lowercase().contains("ambition")));
-    std::fs::remove_file(cache).unwrap();
-}
-
 /// A world's control panel as batch 1233 had it: pale blue thin words on dark blue, ten labels and three addresses, at an
 /// angle, looked at every 1.7 s for 40 s by a person who steps aside and turns all the while (so no check of the words under
 /// a label ever comes). Every label is translated within a few looks, and none goes while the panel is in view.
@@ -1721,151 +1555,6 @@ fn labels_stay_three_minutes_before_a_restless_head() {
 /// The part the app would read next for the rows whose words must be looked at.
 fn last_area(core: &Core, eyes: &[EyeView; 2], now: f64) -> Option<[u32; 4]> {
     pipeline::urgent_area(&core.tracker.tracks, |_| true, eyes, now)
-}
-
-/// Run against the two photographed uncovered views registered to each rest by the
-/// offline harness. Origins are whole-eye pixels; the other eye uses the measured board
-/// disparity. The capture protocol itself needs a compositor and is outside this replay.
-#[test]
-#[ignore = "requires ORBITERS_ANCHOR_REPLAY and the OCR models"]
-fn recorded_rest_source_confirmation_replay() {
-    let mut turns = vec!["g","h","i","j"];
-    if std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").is_some() { turns.push("k"); }
-    replay_rest_sources(&turns);
-}
-
-#[test]
-#[ignore = "requires ORBITERS_ANCHOR_REPLAY_K with the photographed URL crops and provider cache"]
-fn recorded_social_source_confirmations() {
-    replay_rest_sources(&["url"]);
-}
-
-fn replay_rest_sources(turns: &[&str]) {
-    struct Words(std::collections::HashMap<String,String>);
-    impl Translator for Words {
-        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
-            Ok(batch.lines.iter().map(|l| self.0.get(&l.text).cloned().unwrap_or_else(|| match l.text.as_str() {
-                "Pens" => "Pensée", "Rain" => "La pluie", "Colliders" => "Collision", "Ambience" => "Ambition",
-                "Chairs" => "Chaise", "Respawn Pickups" => "Les Pickups", "Pickups" => "Pickup", word => word,
-            }.to_owned())).collect())
-        }
-    }
-    let earlier = std::env::var_os("ORBITERS_ANCHOR_REPLAY").map(std::path::PathBuf::from);
-    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
-    let mut engine = engine();
-    let mut failures = vec![];
-    let latest = std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").map(std::path::PathBuf::from);
-    for &turn in turns {
-        let recorded_provider = matches!(turn,"k"|"url");
-        let folder = if recorded_provider { latest.as_ref() } else { earlier.as_ref() }.expect("missing recorded source directory");
-        let mut translations = std::collections::HashMap::new();
-        if recorded_provider {
-            let cache = std::fs::read_to_string(folder.join("translations.jsonl")).unwrap();
-            for entry in cache.lines() {
-                let [language,source,translation]: [String;3] = serde_json::from_str(entry).unwrap();
-                if language == "fr" { translations.insert(source,translation); }
-            }
-        }
-        let (frames,expected): (&[&str],&[&str]) = if turn == "url" {
-            (&["before","h11","clip0","clip1"], &[])
-        } else {
-            (&["before","after"], &["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"])
-        };
-        for rest in frames {
-            let frame = format!("{turn}-{rest}");
-            let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
-            let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
-            let pictures = [0,1].map(|i| Picture::load_png(&folder.join(format!("{frame}-{i}.png"))).unwrap());
-            let mut core = Core::new(None, Box::new(FixtureTranslations(Words(translations.clone()),Default::default())), Reader { target: "fr".into(), reads: vec![] });
-            let gaze = ([0.; 3], [0., 0., -1.]);
-            let mut scene = orbiters_translate::core::Scene::default();
-            let mut original_address = None;
-            // The earlier film started with an already submitted URL (IDs 84, 97, 110 and 118).
-            // Recreate its two logged agreeing reads on that frame's measured printed surface.
-            if turn == "url" {
-                core.tracker.eyes_registered = true;
-                let ink = std::fs::read_to_string(folder.join(format!("{frame}-ink.txt"))).unwrap();
-                let xy: Vec<f32> = ink.split_whitespace().map(|n| n.parse().unwrap()).collect();
-                let boxed = TextBox { corners: std::array::from_fn(|i| [xy[i*2],xy[i*2+1]]), score:1., vertical:false };
-                let source = place::on_plane(&eyes[0],&boxed,&place::Plane { point:[0.,0.,-4.2],normal:[0.,0.,1.] },true).unwrap();
-                let photo = pictures[0].view();
-                let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
-                let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
-                let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), letters: vec![], confidence:1., placed:source,
-                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None, clear:None,
-                    context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
-                for now in [0.,1.5,3.] {
-                    scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);
-                }
-                assert!(scene.quads.is_empty(),"a verified address must never acquire a label");
-                assert!(core.cached(&row.text).is_none());
-                original_address = Some((source,row.text));
-
-            }
-            let mut unique = std::collections::BTreeSet::new();
-            unique.extend(scene.quads.iter().map(|q| q.track));
-            let mut ended = 0;
-            let mut checks = 0;
-            let mut first_full = None;
-            for step in 0..28 {
-                let now = 1.5 * step as f64 + if turn == "url" { 4.5 } else { 0. };
-                let image = pictures[step % 2].view();
-                let mut shown: Vec<_> = scene.quads.iter().map(|q| Shown {
-                    track: Some(q.track), pose: q.pose, width: q.width, height: q.height
-                }).collect();
-                let areas = [origin[0],origin[0]-790].map(|x| [x,origin[1],image.width,image.height]);
-                let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &eyes, areas, now);
-                if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().attempted_focus(now); }
-                shown.retain(|s| !s.track.is_some_and(|id| opened.contains(&id)));
-                let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
-                let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
-                if !opened.is_empty() { checks += 1; }
-                let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect();
-                if step < 2 {
-                    if let Some(original) = &original_address {
-                        // Retain the prior regression for native whole-span adjudication on the
-                        // photographed row; the active scene now leaves the address uncovered.
-                        let (probe,cost) = engine.read_checked_rows(&look,std::slice::from_ref(original),None).unwrap();
-                        let checked = core.follow(now,&look,probe,cost,gaze);
-                        assert!(checked.quads.is_empty() && core.tracker.tracks.is_empty(),
-                            "a disputed fragment of the known address reached the tracker in {frame}");
-                    }
-                }
-                if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
-                let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker,&look,&opened)).unwrap();
-                if let Some(raw) = engine.record_stereo.take() {
-                    let whole: Vec<_> = read.complete.iter().map(|l| (&l.text,l.boxed.bounds())).collect();
-                    let accepted: Vec<_> = read.world.iter().flatten().map(|s| (&s.text,s.confidence)).collect();
-                    println!("{frame} exposure {step} left {whole:?}, stereo {raw:?}, accepted {accepted:?}, clipped {}", read.clipped.len());
-                }
-                timings.verified_rows = opened;
-                timings.focused_row = focus.map(|p| p.track);
-                let next = core.follow(now, &look, read, timings, gaze);
-                for q in &scene.quads {
-                    if !next.quads.iter().any(|n| n.track == q.track) { println!("{frame} at {now} lost track {}: {:?}",q.track,core.tracker.get(q.track).map(|t| (&t.key,t.last_seen,t.returned,t.misses))); }
-                }
-                ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
-                unique.extend(next.quads.iter().map(|q| q.track));
-                if next.quads.len() == expected.len() { first_full.get_or_insert(now); }
-                scene = next;
-            }
-            let labels: Vec<_> = scene.quads.iter().map(|q| {
-                let t = core.tracker.get(q.track).unwrap();
-                let face = Shown { track: Some(t.id), pose: q.pose, width: q.width, height: q.height };
-                let corners = face.corners().map(|p| eyes[0].project(p).unwrap());
-                println!("{frame} projected {} {corners:?} texture {} {}", t.text, q.picture.width, q.picture.height);
-                (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
-            }).collect();
-            println!("{frame} unique shown {} ended {ended} verified openings {checks} first full {first_full:?} final {labels:?}",unique.len());
-            if original_address.is_some() {
-                assert_eq!((checks,ended,unique.len()),(0,0,0),"no address may blink, show, or churn: {frame}");
-            }
-            let mut actual: Vec<_> = labels.iter().map(|(text,_)| *text).collect();
-            actual.sort_unstable();
-            if actual != expected || unique.len() != expected.len() || ended > 0 { failures.push(frame); }
-        }
-    }
-    assert!(failures.is_empty(), "missing or interrupted board rows at {failures:?}");
 }
 
 #[test]

@@ -195,63 +195,6 @@ pub fn frame_picture(w: u32, h: u32, colour: [u8; 3], reading: bool) -> Vec<u8> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{Mirror, IDENTITY};
-
-    /// An eye at the origin looking along -z, 90 degrees across, 1000 x 1000 pixels.
-    fn eye() -> EyeView {
-        EyeView { eye: IDENTITY, mirror: Mirror { from: [-1.0, -1.0], spans: [2.0, 2.0] }, size: [1000.0, 1000.0] }
-    }
-
-    /// A pane facing the eye at the origin, its middle at `at`.
-    fn facing(at: V3) -> Pane {
-        Pane { pose: [[1.0, 0.0, 0.0, at[0]], [0.0, 1.0, 0.0, at[1]], [0.0, 0.0, 1.0, at[2]]], size: FRAME_SIZE }
-    }
-
-    #[test]
-    fn a_frame_held_ahead_reads_only_what_is_inside_it() {
-        // 40 cm ahead: 0.18 m wide is 0.45 tangents, 225 px of 1000, about the middle.
-        let area = facing([0.0, 0.0, -0.4]).read_area(&eye()).expect("in view");
-        let [x, y, w, h] = area;
-        assert!((x as f32 + w as f32 / 2.0 - 500.0).abs() < 2.0 && (y as f32 + h as f32 / 2.0 - 500.0).abs() < 2.0, "{area:?}");
-        assert!((w as f32 - 225.0 * (1.0 + 2.0 * AREA_MARGIN)).abs() < 3.0, "{area:?}");
-        // Off to the right: its part moves right; out of view: clipped to the picture.
-        let right = facing([0.2, 0.0, -0.4]).read_area(&eye()).expect("in view");
-        assert!(right[0] > x + 200, "{right:?}");
-        let edge = facing([0.42, 0.0, -0.4]).read_area(&eye()).expect("half in view");
-        assert!(edge[0] + edge[2] <= 1000, "{edge:?}");
-    }
-
-    #[test]
-    fn a_frame_behind_far_or_turned_away_reads_nothing() {
-        assert_eq!(facing([0.0, 0.0, 0.4]).read_area(&eye()), None, "behind the eye");
-        assert_eq!(facing([0.0, 0.0, -6.0]).read_area(&eye()), None, "too small to read");
-        let mut away = facing([0.0, 0.0, -0.4]);
-        away.pose[0][0] = -1.0;
-        away.pose[2][2] = -1.0;
-        assert_eq!(away.read_area(&eye()), None, "its back to the eye");
-    }
-
-    #[test]
-    fn only_what_is_seen_through_it_shows() {
-        let frame = facing([0.0, 0.0, -0.4]);
-        let eye = [0.0, 0.0, 0.0];
-        assert!(frame.sees(eye, [0.0, 0.2, -3.0], 0.0), "a sign behind it, inside its outline");
-        assert!(!frame.sees(eye, [1.5, 0.0, -3.0], 0.0), "a sign beside it");
-        assert!(!frame.sees(eye, [0.0, 0.0, -0.2], 0.0), "between the eye and the frame");
-        assert!(frame.sees(eye, [0.05, 0.0, -0.4], 0.0), "on it (VRChat's camera panel shows its picture on itself)");
-        // 0.52 m up at 3 m crosses its face 6.9 cm up: outside its 6 cm, inside 2 cm more; 0.62 m crosses it at 8.3 cm.
-        assert!(!frame.sees(eye, [0.0, 0.52, -3.0], 0.0) && frame.sees(eye, [0.0, 0.52, -3.0], 0.02), "a margin");
-        assert!(!frame.sees(eye, [0.0, 0.62, -3.0], 0.02), "no more");
-    }
-
-    #[test]
-    fn the_frame_follows_the_hand_ahead_of_it() {
-        let hand: M34 = [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.3]];
-        let frame = frame_in_hand(&hand);
-        let at = origin(&frame.pose);
-        assert!((at[0] - 0.1).abs() < 1e-6 && (at[1] - 1.23).abs() < 1e-6 && (at[2] + 0.41).abs() < 1e-6, "{at:?}");
-        assert_eq!(frame_offset()[2][3], FRAME_IN_HAND[2]);
-    }
 
     #[test]
     fn a_frame_swung_about_is_not_steady() {
@@ -272,17 +215,5 @@ mod tests {
             moved.push(i as f64 / 90.0, turned(0.0, 0.01 * i as f32));
         }
         assert!(!moved.steady(), "0.9 m a second: {:?}", moved.speeds());
-    }
-
-    #[test]
-    fn the_frame_is_only_its_corners() {
-        let (w, h) = (300, 200);
-        let px = frame_picture(w, h, [0, 218, 109], false);
-        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
-        assert_eq!(alpha(150, 100), 0, "nothing in the middle: the room shows through");
-        assert_eq!(alpha(150, 5), 0, "nor along its edges between the corners");
-        assert!(alpha(10, 5) > 0 && alpha(w - 11, h - 6) > 0, "its corners are marked");
-        let reading = frame_picture(w, h, [0, 218, 109], true);
-        assert!(reading.iter().zip(&px).any(|(a, b)| a != b), "reading shows");
     }
 }

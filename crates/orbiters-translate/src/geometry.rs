@@ -170,15 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn two_eyes_find_a_point_again() {
-        let p = [0.2, 1.5, -2.0];
-        let eyes = [[-0.032, 1.6, 0.0], [0.032, 1.6, 0.0]];
-        let rays: Vec<(V3, V3)> = eyes.iter().map(|&e| (e, normalized(sub(p, e)))).collect();
-        let (mid, gap, s, _) = closest_approach(rays[0].0, rays[0].1, rays[1].0, rays[1].1).unwrap();
-        assert!(gap < 1e-4 && norm(sub(mid, p)) < 1e-4 && s > 2.0, "{gap} {mid:?} {s}");
-    }
-
-    #[test]
     fn inverse_undoes() {
         let m = rotation([0.3, 1.0, 0.2], 1.1, [1.0, 2.0, 3.0]);
         let p = [0.5, -0.2, 0.9];

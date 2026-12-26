@@ -23,7 +23,7 @@ macro_rules! hf {
     };
 }
 
-/// PP-OCRv6 small text detector (any script), 9.4 MiB. Measured on VRChat eye pictures (`tests/bench.rs`, 2026-11-13):
+/// PP-OCRv6 small text detector (any script), 9.4 MiB. Measured on VRChat eye pictures (2026-11-13):
 /// faster than PP-OCRv5 mobile's (143 against 212 ms for the middle of an eye at 960 pixels, two threads) and it finds
 /// more lines.
 pub const DETECTOR: ModelFile = ModelFile {

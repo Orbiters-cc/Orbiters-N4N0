@@ -253,6 +253,9 @@ pub(super) fn pads(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     before(&ctl, sc);
     ctl.midi_stand_in(&["Launch Pads"], &[]);
     ctl.set_snapshot(sc.snapshot.clone());
+    let store = out.join("b1239-pads.sqlite3");
+    let _ = std::fs::remove_file(&store);
+    ctl.flows_live_stand_in(&sc.snapshot.automations.account.clone().unwrap_or_default(), &store).map_err(anyhow::Error::msg)?;
     let mut run = Run::new(gpu, std::sync::Arc::new(Local::new(ctl.clone())), scale);
     run.size = size;
     super::launcher::stand_in(&run.ctx, &mut run.app, (*sc.snapshot.launcher).clone());
@@ -271,7 +274,10 @@ pub(super) fn pads(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         hand.key(Key::Escape)?;
         hand.rest(60)?;
     }
-    hand.picture("pads-made")
+    hand.picture("pads-made")?;
+    drop(run);
+    ctl.flows_live_closed();
+    Ok(())
 }
 
 /// `--only b1239-film` and `--only b1239-pace`: see the top.

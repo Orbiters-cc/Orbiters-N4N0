@@ -97,7 +97,9 @@ fn every_block_shows_its_values_in_every_language() {
     starts.push((Start::Invited { who: Who::Favourites }, 1));
     starts.push((Start::MyStatus { to: None }, 1));
     starts.push((Start::MyStatus { to: Some(Status::Busy) }, 1));
-    starts.push((Start::World, 0));
+    starts.push((Start::World, 2));
+    starts.push((Start::Into { worlds: vec![Person::new("wrld_1", "The Great Pug")], access: vec![] }, 2));
+    starts.push((Start::Into { worlds: vec![], access: vec![flows::ACCESS[0]] }, 2));
     starts.push((Start::Press, 0));
     let values = |bits: &[Bit]| bits.iter().filter(|b| matches!(b, Bit::Value(..))).count();
     let words = |bits: &[Bit]| bits.iter().all(|b| matches!(b, Bit::Value(..)) || matches!(b, Bit::Words(w) if !w.contains(|c: char| c.is_control() || c == '{')));
@@ -208,4 +210,15 @@ fn what_it_does_otherwise() {
 #[test]
 fn numbers_as_people_write_them() {
     assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(read_number), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
+}
+
+#[test]
+fn a_worlds_link_names_it() {
+    let id = "wrld_00000000-0000-4000-8000-000000000001";
+    for words in [id.to_string(), format!("https://vrchat.com/home/world/{id}/info"), format!(" https://vrchat.com/home/launch?worldId={id}&instanceId=12345~region(eu) ")] {
+        assert_eq!(super::world_in(&words), Some(id), "{words}");
+    }
+    for words in ["", "wrld_", "wrld_00000000", "The wrld_ Pug", "https://vrchat.com/home/user/usr_00000000-0000-4000-8000-000000000001"] {
+        assert_eq!(super::world_in(words), None, "{words}");
+    }
 }

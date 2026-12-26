@@ -56,6 +56,25 @@ pub struct Status {
     /// The MIDI devices the flows that are on start by, that cannot be heard now.
     #[serde(default)]
     pub away: Vec<Device>,
+    /// The runs that are under way: between two rounds of a repeat, waiting, or waiting for a yes.
+    #[serde(default)]
+    pub running: Vec<Running>,
+    /// The page's playground as the window kept it last ([`Command::Board`]): where each flow lies, what is drawn and not in a flow
+    /// yet. The window's own words, read by it alone.
+    #[serde(default)]
+    pub board: Option<String>,
+}
+
+/// A run under way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub flow: u64,
+    /// The step it is at, numbered as a failure's is ([`Flow::step_at`]); none: between two rounds.
+    pub step: Option<usize>,
+    /// The repeats it is in, the outer ones first: the number of each, and its round.
+    pub rounds: Vec<(usize, u32)>,
+    /// When the wait it is at is over (Unix seconds).
+    pub until: Option<i64>,
 }
 
 /// A MIDI device that is not heard: it is not connected, or (`held`) another program has it.
@@ -236,6 +255,10 @@ pub enum Command {
     RemoveFlow { id: u64 },
     /// A press on Run: a flow that starts by nothing else.
     RunFlow { id: u64 },
+    /// Stop: what this flow is doing now ends; the flow stays on.
+    StopFlow { id: u64 },
+    /// The page's playground, to be kept with the account ([`Status::board`]).
+    Board { board: String },
     /// Undo: the rule or the flow deleted last put back as it was, with what it did.
     Back { id: u64 },
     BackFlow { id: u64 },

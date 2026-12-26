@@ -18,12 +18,13 @@ pub const PAIR_W: f32 = TILE * 2.0 + LINE;
 
 pub fn start_glyph(start: &Start) -> &'static str {
     match start {
+        Start::Later(_) => icons::LOCK_SIMPLE,
         Start::Friend { when, contains, .. } => friend_glyph(*when, contains.is_some()),
         Start::InviteRequest { .. } => icons::USER_PLUS,
         Start::At { minute, .. } if !(6 * 60..20 * 60).contains(minute) => icons::MOON,
         Start::At { .. } => icons::CLOCK,
         Start::Every { .. } => icons::TIMER,
-        Start::World => icons::GLOBE_HEMISPHERE_WEST,
+        Start::World | Start::Into { .. } => icons::GLOBE_HEMISPHERE_WEST,
         Start::Someone { comes: true, .. } => icons::DOOR_OPEN,
         Start::Someone { comes: false, .. } => icons::USER_MINUS,
         Start::MyStatus { .. } => icons::PERSON,
@@ -48,6 +49,7 @@ pub fn friend_glyph(when: When, words: bool) -> &'static str {
 
 pub fn check_glyph(check: &Check) -> &'static str {
     match check {
+        Check::Later(_) => icons::LOCK_SIMPLE,
         Check::There(Condition::MyStatus { .. }) => icons::PERSON,
         Check::There(Condition::MoreThan { .. } | Condition::FewerThan { .. }) => icons::USERS,
         Check::There(Condition::Present { .. }) => icons::USER_PLUS,
@@ -70,6 +72,7 @@ pub fn check_glyph(check: &Check) -> &'static str {
 
 pub fn step_glyph(step: &Step) -> &'static str {
     match step {
+        Step::Later(_) => icons::LOCK_SIMPLE,
         // A Mac has no headset: it is told by a notification.
         Step::Tell { .. } if cfg!(target_os = "macos") => icons::BELL,
         Step::Tell { .. } => icons::VIRTUAL_REALITY,
@@ -98,6 +101,9 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Discord { .. } => icons::DISCORD_LOGO,
         Step::Close => icons::X_CIRCLE,
         Step::Until { .. } => icons::HOURGLASS_MEDIUM,
+        Step::Loop { .. } => icons::REPEAT,
+        Step::If { .. } => icons::GIT_BRANCH,
+        Step::Stop => icons::STOP,
     }
 }
 
@@ -114,7 +120,26 @@ pub enum Tint {
     Plain,
     Failed,
     Off,
+    /// The playground's quiet tints: what repeats, what decides, what waits.
+    Loop,
+    If,
+    Wait,
 }
+
+/// The playground's tint of a step.
+pub fn step_tint(step: &Step) -> Tint {
+    match step {
+        Step::Loop { .. } | Step::Stop => Tint::Loop,
+        Step::If { .. } => Tint::If,
+        Step::Wait { .. } | Step::Until { .. } => Tint::Wait,
+        _ => Tint::Plain,
+    }
+}
+
+/// A colour of its own in the theme's light: no louder than the words beside it.
+const LOOP: Color32 = Color32::from_rgb(0xa9, 0x9c, 0xf5);
+const IF: Color32 = Color32::from_rgb(0xe9, 0xb8, 0x72);
+const WAIT: Color32 = Color32::from_rgb(0x7f, 0xb6, 0xe8);
 
 pub fn tile(p: &Painter, at: Rect, glyph: &str, tint: Tint) {
     let (fill, ink) = match tint {
@@ -122,6 +147,9 @@ pub fn tile(p: &Painter, at: Rect, glyph: &str, tint: Tint) {
         Tint::Plain => (theme::white(0.07), theme::fg()),
         Tint::Failed => (theme::alpha(theme::DANGER, 0.2), theme::DANGER),
         Tint::Off => (theme::white(0.05), theme::fg_3()),
+        Tint::Loop => (theme::alpha(LOOP, 0.13), LOOP),
+        Tint::If => (theme::alpha(IF, 0.12), IF),
+        Tint::Wait => (theme::alpha(WAIT, 0.13), WAIT),
     };
     p.rect_filled(at, theme::radius(at.height() * 0.31), fill);
     widgets::icon(p, at.center(), glyph, at.height() * 0.47, ink);

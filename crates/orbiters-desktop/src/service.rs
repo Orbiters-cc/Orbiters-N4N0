@@ -1592,7 +1592,8 @@ impl Door {
         std::thread::Builder::new().name("link-door".into()).spawn(move || {
             if wait.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let after = orbiters_core::app_log::Word(orbiters_core::start_trace::last().unwrap_or_default());
-                log_warn!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
+                // Provided for as well (59212): the steps say their own times.
+                orbiters_core::log_info!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
                 door.open().or_log("the window could not be let in"); // i18n: not shown (the log)
             }
         }).or_log("a thread could not be started");
@@ -1613,7 +1614,8 @@ fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 's
     started.or_log("a thread could not be started");
     let done = wait.recv_timeout(within).is_ok();
     if !done {
-        log_warn!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
+        // Provided for, and its own time is said once over: a line of the log, not a report (59209).
+        orbiters_core::log_info!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
     }
     done
 }
@@ -1924,6 +1926,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.ctl.start_updating();
 
     service.keep()?;
+    crate::perf::held::watch("service");
 
     #[cfg(windows)]
     {

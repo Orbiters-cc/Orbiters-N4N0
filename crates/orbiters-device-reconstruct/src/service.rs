@@ -504,7 +504,7 @@ impl Service {
                 }
             }
             let on_wire = Instant::now();
-            let reply = bg.block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await });
+            let reply = bg.try_block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await }).map_err(|_| Reason::Offline)?;
             let Ok(reply) = reply else { return if self.valid(d) { Ok(None) } else { Err(Reason::Offline) } };
             let reply = reply.map_err(|_| Reason::Offline)?;
             if !self.valid(d) {

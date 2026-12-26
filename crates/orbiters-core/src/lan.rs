@@ -319,7 +319,7 @@ impl LanBrowser {
         // mdns-sd binds asynchronously and stays open without an IPv4 socket when port 5353 is refused.
         crate::osc::check_mdns_port().map_err(|e| crate::app_log::fault("mDNS port", e.raw_os_error().map(i64::from), e))?; // i18n: not shown (diagnostics only)
         let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| crate::app_log::fault("mDNS daemon", None, e))?; // i18n: not shown (diagnostics only)
-        let events = daemon.browse(SERVICE).map_err(|e| {
+        let mut events = daemon.browse(SERVICE).map_err(|e| {
             let _ = daemon.shutdown();
             crate::app_log::fault("mDNS browse", None, e) // i18n: not shown (diagnostics only)
         })?;
@@ -329,7 +329,26 @@ impl LanBrowser {
         let (shared, stopping, asked) = (found.clone(), stop.clone(), again.clone());
         let worker = daemon.clone();
         let thread = std::thread::Builder::new().name("vrchat-lan".into())
-            .spawn(move || browse(worker, events, &shared, &stopping, &asked))
+            .spawn(move || {
+                let next = |again: bool| {
+                    if again {
+                        let _ = worker.stop_browse(SERVICE);
+                        if let Ok(fresh) = worker.browse(SERVICE) {
+                            events = fresh;
+                        }
+                    }
+                    match events.recv_timeout(Duration::from_millis(250)) {
+                        Ok(event) => Some(event),
+                        Err(mdns_sd::RecvTimeoutError::Timeout) => None,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(250));
+                            None
+                        }
+                    }
+                };
+                browse(next, &shared, &stopping, &asked, &ask);
+                let _ = worker.shutdown();
+            })
             .map_err(|e| {
                 let _ = daemon.shutdown();
                 crate::app_log::fault("mDNS thread", e.raw_os_error().map(i64::from), e) // i18n: not shown (diagnostics only)
@@ -357,37 +376,30 @@ impl Drop for LanBrowser {
     }
 }
 
-fn browse(daemon: mdns_sd::ServiceDaemon, mut events: mdns_sd::Receiver<mdns_sd::ServiceEvent>, shared: &Mutex<Vec<FoundVrchat>>, stop: &AtomicBool, again: &AtomicBool) {
+/// Keeps the list from what `next` hears (it waits a moment for it, and asks the network anew when told to) until `stop`.
+fn browse(mut next: impl FnMut(bool) -> Option<mdns_sd::ServiceEvent>, shared: &Mutex<Vec<FoundVrchat>>, stop: &AtomicBool, again: &AtomicBool, ask: &impl Fn(SocketAddr) -> Asked) {
     let mut list = List::default();
     let mut asked = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if again.swap(false, Ordering::Relaxed) {
-            let _ = daemon.stop_browse(SERVICE);
-            if let Ok(fresh) = daemon.browse(SERVICE) {
-                events = fresh;
-            }
-        }
-        match events.recv_timeout(Duration::from_millis(250)) {
-            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) if info.get_fullname().starts_with("VRChat-Client-") => {
+        match next(again.swap(false, Ordering::Relaxed)) {
+            Some(mdns_sd::ServiceEvent::ServiceResolved(info)) if info.get_fullname().starts_with("VRChat-Client-") => {
                 let addresses: Vec<Ipv4Addr> = info.get_addresses_v4().into_iter().collect();
                 if let Some(ip) = lan_address(&addresses) {
-                    list.announced(short_name(info.get_fullname()), ip, info.get_port(), device_name(info.get_hostname()), &ask);
+                    list.announced(short_name(info.get_fullname()), ip, info.get_port(), device_name(info.get_hostname()), ask);
                 }
             }
-            Ok(mdns_sd::ServiceEvent::ServiceRemoved(_, name)) => list.gone(short_name(&name), &ask),
-            Ok(_) | Err(mdns_sd::RecvTimeoutError::Timeout) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            Some(mdns_sd::ServiceEvent::ServiceRemoved(_, name)) => list.gone(short_name(&name), ask),
+            Some(_) | None => {}
         }
         if asked.elapsed() >= ASK_EVERY {
             asked = Instant::now();
-            list.ask_again(&ask);
+            list.ask_again(ask);
         }
         let mut shared = shared.locked();
         if *shared != list.found {
             shared.clone_from(&list.found);
         }
     }
-    let _ = daemon.shutdown();
 }
 
 #[cfg(test)]
@@ -520,50 +532,70 @@ mod tests {
         assert_eq!(launch_option(Ipv4Addr::new(192, 168, 1, 20), 9001), "--osc=9000:192.168.1.20:9001");
     }
 
-    /// A stand-in VRChat answering on this computer's address is found, whichever process announces it.
+    /// A stand-in VRChat is found, asked for its input port, and let go when it is gone. What mDNS would say of it is handed
+    /// to the browsing loop and it answers on loopback: announced for real, the person's own N4N0 connected to it.
     #[test]
     fn a_vrchat_announced_on_the_network_is_listed_with_its_input_port() {
-        if crate::osc::no_network_listening() {
-            return;
-        }
-        let Some(ip) = this_address(None) else { return };
-        let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let is_gone = Arc::new(AtomicBool::new(false));
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for mut stream in listener.incoming().flatten() {
                 use std::io::{Read, Write};
-                let mut stream = stream;
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
                 let body = r#"{"NAME":"VRChat-Client-TEST01","OSC_IP":"0.0.0.0","OSC_PORT":9123}"#; // network: not a socket (what a stand-in VRChat answers)
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        let daemon = mdns_sd::ServiceDaemon::new().unwrap();
-        let info = mdns_sd::ServiceInfo::new(SERVICE, "VRChat-Client-TEST01", "stand-in-quest.local.", std::net::IpAddr::V4(ip), port, None::<HashMap<String, String>>).unwrap();
-        if daemon.register(info).is_err() {
-            return;
-        }
-        let browser = LanBrowser::start().unwrap().unwrap();
-        let started = Instant::now();
-        let mut found = Vec::new();
-        while started.elapsed() < Duration::from_secs(10) {
-            found = browser.found();
-            if !found.is_empty() {
-                break;
+        let ip = Ipv4Addr::new(192, 168, 1, 30);
+        let service = mdns_sd::ServiceInfo::new(SERVICE, "VRChat-Client-TEST01", "stand-in-quest.local.", std::net::IpAddr::V4(ip), port, None::<HashMap<String, String>>).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (found, stop, again) = (Arc::<Mutex<Vec<FoundVrchat>>>::default(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let browsing = {
+            let (found, stop, again, is_gone) = (found.clone(), stop.clone(), again.clone(), is_gone.clone());
+            std::thread::spawn(move || {
+                let mut asked_anew = 0;
+                let next = |anew: bool| {
+                    asked_anew += u32::from(anew);
+                    told.recv_timeout(Duration::from_millis(20)).ok()
+                };
+                // The stand-in's address is another device's: the question goes to it on loopback.
+                let ask_it = |addr: SocketAddr| {
+                    assert_eq!(addr.ip(), ip);
+                    if is_gone.load(Ordering::Relaxed) { Asked::Silent } else { ask((Ipv4Addr::LOCALHOST, addr.port()).into()) }
+                };
+                browse(next, &found, &stop, &again, &ask_it);
+                asked_anew
+            })
+        };
+        let until = |done: &dyn Fn(&[FoundVrchat]) -> bool| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(10) && !done(&found.locked()) {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(100));
+            found.locked().clone()
+        };
+        tell.send(mdns_sd::ServiceEvent::ServiceResolved(Box::new(service.as_resolved_service()))).unwrap();
+        let listed = until(&|f| f.first().is_some_and(|f| f.osc_port.is_some()));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "VRChat-Client-TEST01");
+        assert_eq!(listed[0].ip, ip);
+        assert_eq!(listed[0].osc_port, Some(9123));
+        assert_eq!(listed[0].device.as_deref(), Some("stand-in-quest"));
+        assert_eq!(listed[0].label(), "VRChat on stand-in-quest");
+        // The network's word alone does not take away one that still answers; once it is silent, it goes.
+        is_gone.store(true, Ordering::Relaxed);
+        tell.send(mdns_sd::ServiceEvent::ServiceRemoved(SERVICE.into(), format!("VRChat-Client-TEST01.{SERVICE}"))).unwrap();
+        assert_eq!(until(&|f| f.is_empty()), []);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(browsing.join().unwrap(), 1, "asked anew once, as told");
+    }
+
+    #[test]
+    fn a_test_neither_browses_nor_announces_unless_asked() {
+        if !crate::osc::network_asked_for() {
+            assert!(crate::osc::no_network_listening() && LanBrowser::start().unwrap().is_none());
         }
-        let _ = daemon.shutdown();
-        // A network that keeps multicast from this process (macOS asks the person first) finds nothing: not this test's to judge.
-        if found.is_empty() {
-            eprintln!("nothing heard over mDNS here");
-            return;
-        }
-        assert_eq!(found[0].name, "VRChat-Client-TEST01");
-        assert_eq!(found[0].ip, ip);
-        assert_eq!(found[0].osc_port, Some(9123));
-        assert_eq!(found[0].device.as_deref(), Some("stand-in-quest"));
-        assert_eq!(found[0].label(), "VRChat on stand-in-quest");
     }
 }

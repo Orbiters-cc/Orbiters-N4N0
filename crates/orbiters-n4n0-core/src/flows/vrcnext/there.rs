@@ -4,7 +4,7 @@ use super::here::{DAYS, KINDS, PARAMETERS, STATUSES};
 use super::{Book, ACTIONS_MOST, FLOWS_MOST, TRIGGERS_MOST};
 use crate::automations::{Condition, Person};
 use crate::flows::also::{BLANKS, UNTIL};
-use crate::flows::{plain, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
+use crate::flows::{plain, walk, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
 use crate::watches::When;
 use orbiters_core::launcher::Status;
 use orbiters_i18n::tr;
@@ -46,6 +46,7 @@ pub fn room(book: &Book, triggers: usize) -> Result<(), String> {
 /// `flow` as theirs, or all of it that does not fit; whether there is [`room`] for it is another matter. `groups`: the account's favourite groups; `on`: the switches that are on here;
 /// `now_ms`: when it is made.
 pub fn there(flow: &Flow, book: &Book, groups: &[String], on: &[String], now_ms: i64) -> Result<Fits, Vec<String>> {
+    let flow = &any_world(flow);
     let mut w = Writer { flow, groups, no: Vec::new(), made: 0, id: id(flow) };
     let roots = w.roots();
     if flow.until.is_some() || flow.once {
@@ -220,20 +221,7 @@ impl Writer<'_> {
             let secs = self.block("af_number", json!({ "VALUE": flow.rest }), Vec::new());
             then = self.block("af_cooldown", json!({}), vec![("SECS", secs), ("DO", then)]);
         }
-        let mut must: Vec<Value> = Vec::new();
-        for c in &flow.only_if {
-            let one = self.check(c.bare());
-            match must.pop() {
-                Some(before) if c.is_or() => {
-                    let either = self.all("af_or", vec![before, one]);
-                    must.push(either);
-                }
-                before => {
-                    must.extend(before);
-                    must.push(one);
-                }
-            }
-        }
+        let must = self.must(&flow.only_if);
         let for_whom = self.for_whom();
         if other.is_null() {
             let mut all = for_whom;
@@ -246,6 +234,25 @@ impl Writer<'_> {
         let inner = self.if_(asks, then, other);
         let outer = self.all("af_and", for_whom);
         if outer.is_null() { inner } else { self.if_(outer, inner, Value::Null) }
+    }
+
+    /// `checks`, those joined by "or" as one: all of them must hold.
+    fn must(&mut self, checks: &[Check]) -> Vec<Value> {
+        let mut must: Vec<Value> = Vec::new();
+        for c in checks {
+            let one = self.check(c.bare());
+            match must.pop() {
+                Some(before) if c.is_or() => {
+                    let either = self.all("af_or", vec![before, one]);
+                    must.push(either);
+                }
+                before => {
+                    must.extend(before);
+                    must.push(one);
+                }
+            }
+        }
+        must
     }
 
     /// Whom or when it starts for, where VRCNext's trigger does not say.
@@ -320,6 +327,10 @@ impl Writer<'_> {
 
     fn check(&mut self, check: &Check) -> Value {
         match check {
+            Check::Later(_) => {
+                self.no.push(tr("A block of a newer N4N0").into());
+                Value::Null
+            }
             Check::There(Condition::MyStatus { any_of }) => {
                 let all = any_of.iter().map(|s| self.my_status(*s)).collect();
                 self.all("af_or", all)
@@ -429,6 +440,10 @@ impl Writer<'_> {
                 all.push(self.block("af_wait_until", json!({}), vec![("COND", asks), ("STATE", yes), ("DO", then)]));
                 break;
             }
+            // There the row goes on at once when a wait stands inside a block of it.
+            if matches!(step, Step::If { .. }) && i + 1 < steps.len() && walk::all(std::slice::from_ref(step)).iter().any(|s| s.waits()) {
+                self.no.push(tr("An “only if” that waits, with more after it").into());
+            }
             all.push(self.step(step));
         }
         Self::chain(all)
@@ -464,6 +479,13 @@ impl Writer<'_> {
             Step::Switch { name, turn } => self.turn(name, *turn == Turn::On),
             // What asks each time here would be done there without.
             Step::AskInvite { .. } | Step::Answer { .. } | Step::Bring { .. } => self.no(tr!("Ask me before: {step}", step = step.says())),
+            Step::If { only_if, steps, otherwise } => {
+                let (then, other) = (self.steps(steps), self.steps(otherwise));
+                let must = self.must(only_if);
+                let asks = self.all("af_and", must);
+                self.if_(asks, then, other)
+            }
+            Step::Loop { .. } => self.no(tr("A repeat: VRCNext has no block for it")),
             Step::Home { world: None } => self.plain("af_set_home_world"),
             Step::Bio { text } => self.block("af_set_bio_text", json!({ "TEXT": text.trim() }), Vec::new()),
             _ => self.no(step.says()),
@@ -533,4 +555,23 @@ impl Writer<'_> {
         let run = Run::new(0, 0, vec![Person::new("", "{friend}")], cause);
         Some(Flow::told("", &run, &Facts { time: "{time}".into(), world: "{world}".into(), ..Facts::default() }))
     }
+}
+
+/// VRCNext's start by a world names none: which world, and which kind of instance, are checks there. What it does otherwise is not for
+/// any other world.
+fn any_world(flow: &Flow) -> Flow {
+    let Start::Into { worlds, access } = &flow.start else { return flow.clone() };
+    let mut checks = Vec::new();
+    if !worlds.is_empty() {
+        checks.push(Check::More(More::World { worlds: worlds.clone(), not: false }));
+    }
+    if !access.is_empty() {
+        checks.push(Check::More(More::Access { any_of: access.clone() }));
+    }
+    if flow.otherwise.is_empty() {
+        checks.extend(flow.only_if.iter().cloned());
+        return Flow { start: Start::World, only_if: checks, ..flow.clone() };
+    }
+    let inner = Step::If { only_if: flow.only_if.clone(), steps: flow.steps.clone(), otherwise: flow.otherwise.clone() };
+    Flow { start: Start::World, only_if: checks, steps: vec![inner], otherwise: Vec::new(), ..flow.clone() }
 }

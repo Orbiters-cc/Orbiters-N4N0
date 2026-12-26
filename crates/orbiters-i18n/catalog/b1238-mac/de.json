@@ -1,0 +1,5 @@
+{
+  "macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.": "macOS lässt N4N0 dir noch keine Mitteilungen schicken. Beantworte die Frage in der Mitteilungszentrale oder erlaube Orbiters - N4N0 unter Systemeinstellungen › Mitteilungen. Bis dahin sagt N4N0 es dir in diesem Fenster.",
+  "N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.": "N4N0 läuft von dort, wohin es geladen wurde, und macOS lässt es dir von dort keine Mitteilungen schicken. Beende es, lege es in den Ordner „Programme“ und öffne es dort. Bis dahin sagt N4N0 es dir in diesem Fenster.",
+  "The flare hides when something stands before the lamp. In exported files, it is a wider glow around it.": "Der Blendenfleck verschwindet, wenn etwas vor der Lampe steht. In exportierten Dateien ist er ein größerer Schein um sie herum."
+}

@@ -18,12 +18,45 @@ pub fn here() -> bool {
 }
 
 /// Whether the system's notifications reach the person now, for the window's notes: `Off` on a Mac where they are refused
-/// in System Settings, `No` where this system or this program has none (a Mac's program outside its application).
+/// in System Settings, or its question was never answered (macOS says the same of both), `Moved` on one that runs the app from where
+/// it was downloaded, which gets no answer to give, `No` where this system or this program has none (a Mac's program outside its
+/// application).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     Yes,
     Off,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Moved,
     No,
+}
+
+/// A Mac: what the window says to somebody whose notifications do not come, and what to do about it. `None`: they come, or there are none.
+pub fn mac_advice(reach: Reach) -> Option<&'static str> {
+    use orbiters_i18n::tr;
+    match reach {
+        Reach::Off => Some(tr("macOS does not let N4N0 notify you yet. Answer its question in Notification Center, or allow Orbiters - N4N0 in System Settings › Notifications. Until then, N4N0 tells you in this window.")),
+        Reach::Moved => Some(tr("N4N0 runs from where it was downloaded, and macOS does not let it notify you from there. Quit it, move it to the Applications folder and open it there. Until then, N4N0 tells you in this window.")),
+        Reach::Yes | Reach::No => None,
+    }
+}
+
+/// Whether a Mac runs the application at `path` from where it was downloaded: a disk image, or the hidden copy macOS makes of one
+/// that was never moved.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn never_moved(path: &str) -> bool {
+    path.starts_with("/Volumes/") || path.contains("/AppTranslocation/")
+}
+
+/// What macOS's refusal of a notification, or of the question itself, says: its error's domain is named, and a "not allowed" is the
+/// person's own choice or one they have yet to make.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn refusal(domain: &str, code: i64) -> NotShown {
+    match (domain, code) {
+        ("UNErrorDomain", 1) => NotShown::chosen("macOS does not allow the app's notifications"), // i18n: not shown (the log)
+        ("UNErrorDomain", _) => NotShown::failed("macOS did not take the notification, UNErrorDomain's number", Some(code)), // i18n: not shown (the log)
+        ("NSCocoaErrorDomain", _) => NotShown::failed("macOS did not take the notification, NSCocoaErrorDomain's number", Some(code)), // i18n: not shown (the log)
+        _ => NotShown::failed("macOS did not take the notification, another domain's number", Some(code)), // i18n: not shown (the log)
+    }
 }
 
 /// What [`Reach`] is now. Elsewhere than on a Mac this is [`here`] alone; a Mac's last answer of Notification Center is
@@ -53,15 +86,29 @@ enum Allowed {
     Yes { shown: bool },
 }
 
+/// macOS's question in this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+enum Question {
+    NotPut,
+    /// On screen, or in Notification Center: nobody answered yet. (macOS says "refused" until somebody does.)
+    Waits,
+    Answered,
+    /// macOS did not put it: asking again changes nothing in this run.
+    Failed,
+}
+
 /// What a notification does with that answer: shown, or the window's notice instead (the reason, for the log), and
 /// whether macOS is to be asked now (once a run).
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn verdict(allowed: Allowed, asked_already: bool) -> (Result<(), &'static str>, bool) {
-    match allowed {
-        Allowed::Yes { shown: true } => (Ok(()), false),
-        Allowed::Yes { shown: false } => (Err("Orbiters - N4N0's notifications show nowhere in System Settings, Notifications"), false), // i18n: not shown (the log)
-        Allowed::Refused => (Err("notifications of Orbiters - N4N0 are off in System Settings, Notifications"), false), // i18n: not shown (the log)
-        Allowed::NotAsked => (Err("macOS is asking whether Orbiters - N4N0 may notify; this one is told in the window"), !asked_already), // i18n: not shown (the log)
+fn verdict(allowed: Allowed, question: Question) -> (Result<(), &'static str>, bool) {
+    match (allowed, question) {
+        (Allowed::Yes { shown: true }, _) => (Ok(()), false),
+        (Allowed::Yes { shown: false }, _) => (Err("Orbiters - N4N0's notifications show nowhere in System Settings, Notifications"), false), // i18n: not shown (the log)
+        (Allowed::NotAsked, Question::NotPut) => (Err("macOS is asking whether Orbiters - N4N0 may notify; this one is told in the window"), true), // i18n: not shown (the log)
+        (Allowed::NotAsked | Allowed::Refused, Question::Waits) => (Err("macOS's question whether Orbiters - N4N0 may notify was not answered yet"), false), // i18n: not shown (the log)
+        (Allowed::NotAsked, _) => (Err("macOS did not ask whether Orbiters - N4N0 may notify"), false), // i18n: not shown (the log)
+        (Allowed::Refused, _) => (Err("notifications of Orbiters - N4N0 are off in System Settings, Notifications"), false), // i18n: not shown (the log)
     }
 }
 
@@ -81,6 +128,15 @@ static SHOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Ve
 #[cfg(test)]
 pub fn take_shown_of(what: &str) -> Vec<(String, String)> {
     SHOWN.lock().unwrap().extract_if(.., |(title, _)| title.contains(what)).collect()
+}
+
+/// Tests: the page and the "sound played already" of each [`told_on`], by its title.
+#[cfg(test)]
+static ROUTED: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn take_routed_of(what: &str) -> Vec<(String, String, bool)> {
+    ROUTED.lock().unwrap().extract_if(.., |(title, ..)| title.contains(what)).collect()
 }
 
 /// Why a notification was not shown, in words the log keeps (a `String`'s are left out of a report: 58938, 58965, 58973 and
@@ -118,11 +174,28 @@ impl Plain for NotShown {
 /// `title` over `body` as the system's notification, for `who`: whether it was shown. When not, the log says why, as a report
 /// only when something failed; the caller tells it in the window.
 pub fn told(who: &'static str, title: &str, body: &str) -> bool {
-    if !here() {
-        return false;
-    }
+    here() && said(who, show(title, body))
+}
+
+/// [`told`], a click on it opening the window on `route` where the system says which one was clicked (a Mac: a flow's question has no
+/// other way to its answer there). `sounded`: the app's own sound played already, and a Mac's does not play over it.
+pub fn told_on(who: &'static str, title: &str, body: &str, route: &str, sounded: bool) -> bool {
+    #[cfg(test)]
+    ROUTED.lock().unwrap().push((title.to_string(), route.to_string(), sounded));
+    #[cfg(all(target_os = "macos", not(test)))]
+    let shown = || mac::post(title, body, !sounded, Some(route));
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    let shown = || {
+        let _ = (route, sounded);
+        show(title, body)
+    };
+    here() && said(who, shown())
+}
+
+/// Whether it was shown; when not, the log says why.
+fn said(who: &'static str, shown: Result<(), NotShown>) -> bool {
     let who = orbiters_core::app_log::Word(who);
-    match show(title, body) {
+    match shown {
         Ok(()) => true,
         Err(e) if e.chosen => {
             orbiters_core::log_info!("{who}: the notification was not shown ({e})", who = who, e = e); // i18n: not shown (the log)
@@ -221,7 +294,7 @@ fn toast_xml(title: &str, body: &str) -> String {
 #[cfg_attr(test, allow(dead_code))]
 pub mod mac {
     use orbiters_core::locks::Locked;
-    use super::{verdict, Allowed, NotShown, Reach};
+    use super::{never_moved, refusal, verdict, Allowed, NotShown, Question, Reach};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -233,7 +306,7 @@ pub mod mac {
     };
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Mutex};
     use std::time::Duration;
 
     /// macOS answers at once; past this, the window's notice is used.
@@ -328,9 +401,15 @@ pub mod mac {
             let _ = tx.send(allowed_of(unsafe { s.as_ref() }));
         });
         center.getNotificationSettingsWithCompletionHandler(&done);
-        let allowed = rx.recv_timeout(ANSWER_WITHIN).map_err(|_| NotShown::failed("macOS did not say whether the app may notify", None))?; // i18n: not shown (the log)
-        remember(Some(allowed));
-        Ok(allowed)
+        match (rx.recv_timeout(ANSWER_WITHIN), LAST.load(Ordering::SeqCst)) {
+            (Ok(allowed), _) => {
+                remember(Some(allowed));
+                Ok(allowed)
+            }
+            // A Mac that is busy (just started, just awake): what it said before holds, and the notification waits with it.
+            (Err(_), 3) => Ok(Allowed::Yes { shown: true }),
+            (Err(_), _) => Err(NotShown::failed("macOS did not say whether the app may notify", None)), // i18n: not shown (the log)
+        }
     }
 
     /// An error's domain and code, nothing of its text.
@@ -338,13 +417,15 @@ pub mod mac {
         e.map(|e| format!("{} {}", e.domain(), e.code()))
     }
 
-    static ASKED: AtomicBool = AtomicBool::new(false);
+    static QUESTION: Mutex<Question> = Mutex::new(Question::NotPut);
 
     /// macOS's question, asked (its answer is the person's; the next notification reads it).
     fn ask(center: &UNUserNotificationCenter) {
         let done = RcBlock::new(|granted: objc2::runtime::Bool, e: *mut NSError| {
             // SAFETY: the error, if any, lives for the call.
-            let e = named(unsafe { e.as_ref() });
+            let e = unsafe { e.as_ref() };
+            *QUESTION.locked() = if e.is_some() { Question::Failed } else { Question::Answered };
+            let e = named(e);
             orbiters_core::log_info!("notifications: macOS's permission answered: allowed {granted}, {e}", granted = granted.as_bool(), e = e.unwrap_or_else(|| "no error".into())); // i18n: not shown (the log)
             remember(None);
         });
@@ -372,9 +453,17 @@ pub mod mac {
 
     /// One notification: with macOS's sound or none, and the page a click on it opens.
     pub fn post(title: &str, body: &str, sound: bool, route: Option<&str>) -> Result<(), NotShown> {
-        let center = center().ok_or(NotShown::failed("this program runs outside its application, and macOS gives notifications to applications only", None))?; // i18n: not shown (the log)
-        let (allowed, ask_now) = verdict(settings(&center)?, ASKED.load(Ordering::SeqCst));
-        if ask_now && !ASKED.swap(true, Ordering::SeqCst) {
+        let center = center().ok_or(NotShown::chosen("this program runs outside its application, and macOS gives notifications to applications only"))?; // i18n: not shown (the log)
+        let allowed = settings(&center)?;
+        let (allowed, ask_now) = {
+            let mut question = QUESTION.locked();
+            let (allowed, ask_now) = verdict(allowed, *question);
+            if ask_now {
+                *question = Question::Waits;
+            }
+            (allowed, ask_now)
+        };
+        if ask_now {
             ask(&center);
         }
         allowed.map_err(NotShown::chosen)?;
@@ -397,13 +486,21 @@ pub mod mac {
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |e: *mut NSError| {
             // SAFETY: the error, if any, lives for the call.
-            let _ = tx.send(unsafe { e.as_ref() }.map(|e| e.code() as i64));
+            let refused = unsafe { e.as_ref() }.map(|e| refusal(&e.domain().to_string(), e.code() as i64));
+            // Nobody waits any more: the log has it.
+            if let Err(mpsc::SendError(Some(why))) = tx.send(refused) {
+                orbiters_core::log_info!("notifications: macOS refused one late ({why})", why = why); // i18n: not shown (the log)
+            }
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
         match rx.recv_timeout(ANSWER_WITHIN) {
             Ok(None) => Ok(()),
-            Ok(Some(code)) => Err(NotShown::failed("macOS did not take the notification, its number", Some(code))), // i18n: not shown (the log)
-            Err(_) => Err(NotShown::failed("macOS did not take the notification in time", None)), // i18n: not shown (the log)
+            Ok(Some(why)) => Err(why),
+            // It has it and is busy: shown when it can be, never told a second time in the window.
+            Err(_) => {
+                orbiters_core::log_info!("notifications: macOS has one and did not say yet that it is shown"); // i18n: not shown (the log)
+                Ok(())
+            }
         }
     }
 
@@ -451,6 +548,7 @@ pub mod mac {
             center.getNotificationSettingsWithCompletionHandler(&done);
         }
         match LAST.load(Ordering::SeqCst) {
+            2 | 4 if never_moved(&NSBundle::mainBundle().bundlePath().to_string()) => Reach::Moved,
             2 | 4 => Reach::Off,
             _ => Reach::Yes,
         }
@@ -541,7 +639,7 @@ mod tests {
     fn why_a_notification_was_not_shown_is_kept_by_the_log() {
         assert_eq!(NotShown::failed("Windows did not take it, its number", Some(2_147_944_453)).plain(), "Windows did not take it, its number 2147944453");
         for asked in [Allowed::Refused, Allowed::NotAsked, Allowed::Yes { shown: false }] {
-            let why = verdict(asked, true).0.map_err(NotShown::chosen).unwrap_err();
+            let why = verdict(asked, Question::Answered).0.map_err(NotShown::chosen).unwrap_err();
             assert!(why.chosen && !why.plain().contains('…') && why.plain().len() > 20, "{why:?}");
         }
         fail_for("Told Sparrow");
@@ -561,12 +659,36 @@ mod tests {
     /// window's notice; never asked yet, the window tells this one and macOS is asked, once a run.
     #[test]
     fn a_mac_shows_them_only_where_allowed_and_asks_once() {
-        assert_eq!(verdict(Allowed::Yes { shown: true }, false), (Ok(()), false));
-        assert!(verdict(Allowed::Yes { shown: false }, false).0.is_err());
-        assert_eq!(verdict(Allowed::Refused, false).1, false, "a refusal is never asked again");
-        assert!(verdict(Allowed::Refused, true).0.is_err());
-        let (first, ask) = verdict(Allowed::NotAsked, false);
+        use Question::*;
+        assert_eq!(verdict(Allowed::Yes { shown: true }, NotPut), (Ok(()), false));
+        assert!(verdict(Allowed::Yes { shown: false }, NotPut).0.is_err());
+        assert_eq!(verdict(Allowed::Refused, NotPut).1, false, "a refusal is never asked again");
+        let (first, ask) = verdict(Allowed::NotAsked, NotPut);
         assert!(first.is_err() && ask, "the first one asks, and the window tells it");
-        assert_eq!(verdict(Allowed::NotAsked, true).1, false, "asked once a run");
+        for put in [Waits, Answered, Failed] {
+            assert_eq!(verdict(Allowed::NotAsked, put).1, false, "asked once a run");
+        }
+        // Refused, not answered and not asked are told apart: macOS says "refused" while its question waits.
+        let says = |allowed, question| verdict(allowed, question).0.unwrap_err();
+        assert!(says(Allowed::Refused, Waits).contains("not answered") && says(Allowed::Refused, Answered).contains("are off"));
+        assert!(says(Allowed::NotAsked, Failed).contains("did not ask"));
+    }
+
+    /// macOS's own "not allowed" is no failure of ours; anything else is one, with its domain and number.
+    #[test]
+    fn a_macs_refusal_is_a_choice_and_its_errors_say_their_domain() {
+        assert!(refusal("UNErrorDomain", 1).chosen);
+        let e = refusal("UNErrorDomain", 1401);
+        assert!(!e.chosen && e.plain() == "macOS did not take the notification, UNErrorDomain's number 1401", "{e:?}");
+        assert!(refusal("NSPOSIXErrorDomain", 5).plain().ends_with("another domain's number 5"));
+    }
+
+    /// The window says what to do: answer or allow; or move the app, where macOS runs it from its download.
+    #[test]
+    fn a_mac_says_what_to_do_about_notifications_that_do_not_come() {
+        assert!(never_moved("/private/var/folders/x/AppTranslocation/0A/d/Orbiters - N4N0.app") && never_moved("/Volumes/Orbiters/Orbiters - N4N0.app"));
+        assert!(!never_moved("/Applications/Orbiters - N4N0.app") && !never_moved("/Users/someone/Applications/Orbiters - N4N0.app"));
+        assert!(mac_advice(Reach::Off).unwrap().contains("Notification Center") && mac_advice(Reach::Moved).unwrap().contains("Applications folder"));
+        assert!(mac_advice(Reach::Yes).is_none() && mac_advice(Reach::No).is_none());
     }
 }

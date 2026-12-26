@@ -11,7 +11,7 @@ use super::Picture;
 use crate::overlay::PaintTextures;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// What the first frames that ask may take together (a screen of rows, cards and banners), and how many those are.
@@ -109,9 +109,17 @@ struct Texture {
 /// address is never another's) and their name.
 type Textures = HashMap<(usize, String), Texture>;
 
+#[cfg(not(test))]
 fn textures() -> std::sync::MutexGuard<'static, Textures> {
-    static TEXTURES: OnceLock<Mutex<Textures>> = OnceLock::new();
+    static TEXTURES: std::sync::OnceLock<Mutex<Textures>> = std::sync::OnceLock::new();
     TEXTURES.get_or_init(Mutex::default).locked()
+}
+
+/// Tests draw on many threads at once: each has its own (another test's page of another account cleared this one's).
+#[cfg(test)]
+fn textures() -> std::sync::MutexGuard<'static, Textures> {
+    thread_local!(static TEXTURES: &'static Mutex<Textures> = Box::leak(Box::new(Mutex::new(Textures::new()))));
+    TEXTURES.with(|t| *t).locked()
 }
 
 /// What names a picture of VRChat's, whatever page, sign-in state or address asks; none for other pictures.

@@ -1341,33 +1341,44 @@ mod tests {
         assert_eq!(keys.len(), t.items.len(), "every item has its own key");
     }
 
-    /// Years of history: every world VRChat's file keeps (5000 of them), ten stays each over three years, and 5000 videos.
-    /// The timeline is made once for them (then again only when they change or the search does), and a frame draws only
-    /// what shows: what a frame costs does not grow with the history.
+    /// Years of history: up to every world VRChat's file keeps (5000 of them), ten stays each over three years, and as many
+    /// videos. The timeline is made once for them (then again only when they change or the search does), and a frame draws
+    /// only what shows: what a frame costs does not grow with the history. Making it costs what the history has, not its
+    /// square: counted in the processor's cycles of this thread, which a loaded computer does not change.
     #[test]
     fn years_of_history_are_laid_out_at_once() {
+        // SAFETY: it takes nothing and always succeeds.
+        #[cfg(windows)]
+        let me = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        #[cfg(windows)]
+        let spent = || crate::overlay::stand_in_bench::thread_cycles(std::iter::once(me)).values().sum::<u64>();
+        // (no such count there: the clock)
+        #[cfg(not(windows))]
+        let began = std::time::Instant::now();
+        #[cfg(not(windows))]
+        let spent = || began.elapsed().as_nanos() as u64;
         let n = noon();
-        let mut visits = visited::History::default();
-        for w in 0..5000u64 {
-            let id = format!("wrld_{w:05}");
-            for k in 0..10u64 {
-                visits.record(&id, n - (w * 7919 + k * 104_729) % (3 * 365 * D));
+        let cost = |worlds: u64| {
+            let mut visits = visited::History::default();
+            for w in 0..worlds {
+                let id = format!("wrld_{w:05}");
+                for k in 0..10u64 {
+                    visits.record(&id, n - (w * 7919 + k * 104_729) % (3 * 365 * D));
+                }
+                visits.worlds.get_mut(&id).unwrap().name = Some(format!("World number {w}"));
             }
-            visits.worlds.get_mut(&id).unwrap().name = Some(format!("World number {w}"));
-        }
-        visits.runs = (0..20).map(|r| Run { log: format!("output_log_{r}.txt"), started: n - (20 - r) * 3 * H, joins: Vec::new() }).collect();
-        let videos: Vec<Played> = (0..5000u64).map(|i| played(&format!("https://youtu.be/v{i}"), n - (i * 15_485_863) % (3 * 365 * D), Some(&format!("wrld_{:05}", i % 5000)), &format!("Video {i}"))).collect();
-        let started = std::time::Instant::now();
-        let t = timeline(&visits, &videos, true, Filter::All, "", n);
-        let all = started.elapsed();
-        let started = std::time::Instant::now();
-        let found = timeline(&visits, &videos, true, Filter::All, "number 42", n);
-        let searched = started.elapsed();
-        eprintln!("history of 50000 stays and 5000 videos: made in {all:?}, searched in {searched:?} ({} items)", t.items.len());
-        assert_eq!(t.visits.len(), 50_000);
-        assert!(!found.items.is_empty());
-        // Generous for a debug build on a loaded computer: a release build takes a fraction of it.
-        assert!(all < Duration::from_secs(4) && searched < Duration::from_secs(4), "{all:?} {searched:?}");
+            visits.runs = (0..20).map(|r| Run { log: format!("output_log_{r}.txt"), started: n - (20 - r) * 3 * H, joins: Vec::new() }).collect();
+            let videos: Vec<Played> = (0..worlds).map(|i| played(&format!("https://youtu.be/v{i}"), n - (i * 15_485_863) % (3 * 365 * D), Some(&format!("wrld_{i:05}")), &format!("Video {i}"))).collect();
+            let from = spent();
+            let t = timeline(&visits, &videos, true, Filter::All, "", n);
+            let found = timeline(&visits, &videos, true, Filter::All, "number 42", n);
+            let cycles = spent() - from;
+            assert_eq!(t.visits.len() as u64, worlds * 10);
+            assert!(!found.items.is_empty());
+            cycles
+        };
+        let (few, many) = (cost(100), cost(1000));
+        assert!(few > 0 && many <= few * 30, "ten times the history: {many} cycles for {few}");
     }
 
     /// What the page asked of N4N0 (copies).

@@ -2943,123 +2943,73 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Production N5 (G18): a hidden top-level Win32 window on the tray loop answers `TRUE` to `WM_QUERYENDSESSION`,
-    /// ignores cancelled shutdown (`WM_ENDSESSION` with `wParam == 0`), and on confirmed shutdown/logoff
-    /// (`WM_ENDSESSION` with `wParam != 0`) synchronously removes the diagnostics running mark and triggers bounded
-    /// service shutdown (`WM_QUIT`).
+    /// The hidden top-level window on the tray loop. It answers `TRUE` to `WM_QUERYENDSESSION` and ignores a cancelled shutdown
+    /// (`WM_ENDSESSION` with `wParam == 0`). What ends the app: a confirmed shutdown or logoff (`WM_ENDSESSION` with
+    /// `wParam != 0`), and the `WM_CLOSE` Restart Manager and installers send before they kill. Both remove the diagnostics
+    /// running mark at once and quit the service (`WM_QUIT`).
     #[cfg(windows)]
     #[test]
     fn windows_session_end_clears_running_mark_and_quits_only_when_confirmed() {
         use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, GetMessageW, SendMessageW, TranslateMessage, MSG, WM_ENDSESSION, WM_QUERYENDSESSION,
+            DispatchMessageW, GetMessageW, SendMessageW, TranslateMessage, MSG, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
         };
 
-        let dir = std::env::temp_dir().join(format!("orbiters-session-end-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = orbiters_core::diagnostics::TestRun::arm(&dir);
-        assert!(run.mark_exists(), "running mark must be present before shutdown");
+        for (name, last, wparam) in [("WM_ENDSESSION(1)", WM_ENDSESSION, 1), ("WM_CLOSE", WM_CLOSE, 0)] {
+            let dir = std::env::temp_dir().join(format!("orbiters-session-end-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = orbiters_core::diagnostics::TestRun::arm(&dir);
+            assert!(run.mark_exists(), "running mark must be present before shutdown");
 
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let loop_thread = std::thread::Builder::new()
-            .name("test-session-end".into())
-            .spawn(move || {
-                let svc = Service::around(
-                    Controller::new(Settings::default()),
-                    Endpoint { port: 0, token: "test-session-end".into() },
-                    PathBuf::new(),
-                );
-                let svc_cb = svc.clone();
-                let window = session_end::SessionEndWindow::new(move |flags| handle_windows_session_end(&svc_cb, flags))
-                    .expect("create hidden top-level session-end window");
-                let raw_hwnd = window.hwnd().0 as usize;
-                ready_tx.send((raw_hwnd, svc)).unwrap();
-                let mut msg = MSG::default();
-                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-                    unsafe {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let loop_thread = std::thread::Builder::new()
+                .name("test-session-end".into())
+                .spawn(move || {
+                    let svc = Service::around(
+                        Controller::new(Settings::default()),
+                        Endpoint { port: 0, token: "test-session-end".into() },
+                        PathBuf::new(),
+                    );
+                    let svc_cb = svc.clone();
+                    let window = session_end::SessionEndWindow::new(move |flags| handle_windows_session_end(&svc_cb, flags))
+                        .expect("create hidden top-level session-end window");
+                    let raw_hwnd = window.hwnd().0 as usize;
+                    ready_tx.send((raw_hwnd, svc)).unwrap();
+                    let mut msg = MSG::default();
+                    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                        unsafe {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
                     }
-                }
-            })
-            .unwrap();
+                })
+                .unwrap();
 
-        let (raw_hwnd, svc) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("session-end window ready");
-        let hwnd = HWND(raw_hwnd as *mut _);
+            let (raw_hwnd, svc) = ready_rx.recv_timeout(Duration::from_secs(30)).expect("session-end window ready");
+            let hwnd = HWND(raw_hwnd as *mut _);
 
-        // 1. WM_QUERYENDSESSION must return TRUE (1) and leave the running mark and service untouched.
-        let query_res = unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
-        assert_eq!(query_res, LRESULT(1), "WM_QUERYENDSESSION must never block shutdown");
-        assert!(run.mark_exists(), "WM_QUERYENDSESSION must not clear the running mark");
-        assert!(!svc.quitting.load(Ordering::SeqCst), "WM_QUERYENDSESSION must not start quitting");
+            // 1. WM_QUERYENDSESSION must return TRUE (1) and leave the running mark and service untouched.
+            let query_res = unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+            assert_eq!(query_res, LRESULT(1), "WM_QUERYENDSESSION must never block shutdown");
+            assert!(run.mark_exists(), "WM_QUERYENDSESSION must not clear the running mark");
+            assert!(!svc.quitting.load(Ordering::SeqCst), "WM_QUERYENDSESSION must not start quitting");
 
-        // 2. WM_ENDSESSION(wParam = 0) means shutdown was cancelled: mark stays, service stays alive.
-        let cancel_res = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
-        assert_eq!(cancel_res, LRESULT(0));
-        assert!(run.mark_exists(), "cancelled WM_ENDSESSION(0) must keep the running mark");
-        assert!(!svc.quitting.load(Ordering::SeqCst), "cancelled WM_ENDSESSION(0) must not quit");
+            // 2. WM_ENDSESSION(wParam = 0) means shutdown was cancelled: mark stays, service stays alive.
+            let cancel_res = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+            assert_eq!(cancel_res, LRESULT(0));
+            assert!(run.mark_exists(), "cancelled WM_ENDSESSION(0) must keep the running mark");
+            assert!(!svc.quitting.load(Ordering::SeqCst), "cancelled WM_ENDSESSION(0) must not quit");
 
-        // 3. WM_ENDSESSION(wParam = 1) confirms OS shutdown/logoff: mark removed synchronously and quit posted.
-        let end_res = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0))) };
-        assert_eq!(end_res, LRESULT(0));
-        assert!(!run.mark_exists(), "confirmed WM_ENDSESSION(1) must synchronously clear the running mark");
-        assert!(svc.quitting.load(Ordering::SeqCst), "confirmed WM_ENDSESSION(1) must trigger service quit");
+            // 3. The message that ends the app: mark removed synchronously and quit posted.
+            let end_res = unsafe { SendMessageW(hwnd, last, Some(WPARAM(wparam)), Some(LPARAM(0))) };
+            assert_eq!(end_res, LRESULT(0), "{name}");
+            assert!(!run.mark_exists(), "{name} must synchronously clear the running mark");
+            assert!(svc.quitting.load(Ordering::SeqCst), "{name} must trigger service quit");
 
-        loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
-        drop(run);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// N5-follow: Restart Manager and installers send `WM_CLOSE` to top-level windows before force-killing.
-    /// `SessionEndWindow` must handle `WM_CLOSE` by removing the diagnostics running mark synchronously and
-    /// triggering bounded service quit (`WM_QUIT`).
-    #[cfg(windows)]
-    #[test]
-    fn windows_wm_close_on_session_end_window_clears_running_mark_and_quits() {
-        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, GetMessageW, SendMessageW, TranslateMessage, MSG, WM_CLOSE,
-        };
-
-        let dir = std::env::temp_dir().join(format!("orbiters-wm-close-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = orbiters_core::diagnostics::TestRun::arm(&dir);
-        assert!(run.mark_exists(), "running mark must exist before WM_CLOSE");
-
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let loop_thread = std::thread::Builder::new()
-            .name("test-wm-close".into())
-            .spawn(move || {
-                let svc = Service::around(
-                    Controller::new(Settings::default()),
-                    Endpoint { port: 0, token: "test-wm-close".into() },
-                    PathBuf::new(),
-                );
-                let svc_cb = svc.clone();
-                let window = session_end::SessionEndWindow::new(move |reason| handle_windows_session_end(&svc_cb, reason))
-                    .expect("create hidden top-level session-end window");
-                let raw_hwnd = window.hwnd().0 as usize;
-                ready_tx.send((raw_hwnd, svc)).unwrap();
-                let mut msg = MSG::default();
-                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-                    unsafe {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-            })
-            .unwrap();
-
-        let (raw_hwnd, svc) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("session-end window ready");
-        let hwnd = HWND(raw_hwnd as *mut _);
-        let res = unsafe { SendMessageW(hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
-        assert_eq!(res, LRESULT(0));
-        assert!(!run.mark_exists(), "WM_CLOSE must synchronously clear the running mark");
-        assert!(svc.quitting.load(Ordering::SeqCst), "WM_CLOSE must trigger service quit");
-
-        loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
-        drop(run);
-        let _ = std::fs::remove_dir_all(&dir);
+            loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
+            drop(run);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// N5-follow: Windows console control events (`CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`)

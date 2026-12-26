@@ -810,25 +810,26 @@ mod tests {
         Inputs { mics: ids.iter().map(|id| AudioEndpoint { id: id.to_string(), name: id.to_string() }).collect(), default_id: ids.first().map(|s| s.to_string()), read: true }
     }
 
-    fn until(what: &str, within: Duration, mut done: impl FnMut() -> bool) -> Duration {
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
         let began = Instant::now();
         while !done() {
-            assert!(began.elapsed() < within, "{what}");
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
-        began.elapsed()
     }
 
     /// Enzo, 2026-12-23: the microphones took very long to show and none of their bars moved. They were opened one after another,
     /// and nothing showed before the last had answered: one slow driver held them all.
     #[test]
     fn one_slow_driver_holds_up_no_other_and_every_microphone_shows_at_once() {
-        let slow = Duration::from_secs(3);
+        // The slow one answers when the test lets it.
+        let (answer, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
         let meters = Meters::over(
             Arc::new(|| few(&["slow", "a", "b", "held"])),
             Arc::new(move |id| match id {
                 "slow" => {
-                    std::thread::sleep(slow);
+                    let _ = wait.locked().recv();
                     Some(Box::new(|| Some(0.1_f32)) as Ear)
                 }
                 "held" => None,
@@ -838,14 +839,17 @@ mod tests {
         let ids: Vec<String> = meters.levels().mics.iter().map(|m| m.endpoint.id.clone()).collect();
         assert_eq!(ids, ["slow", "a", "b", "held"], "all of them, before any driver answered");
         let level = |id: &str| meters.levels().mics.into_iter().find(|m| m.endpoint.id == id).unwrap();
-        let took = until("the others are heard", Duration::from_secs(2), || {
+        until("the others are heard", || {
             meters.looked_at();
             level("a").peak == Some(0.5) && level("b").peak == Some(0.5)
         });
-        assert!(took < slow / 2, "{took:?}");
         assert!(level("slow").opening && level("slow").peak.is_none(), "said to be opening, not that it cannot be read");
-        until("the one another app holds says so", Duration::from_secs(1), || !level("held").opening && level("held").peak.is_none());
-        until("the slow one comes in the end", Duration::from_secs(10), || {
+        until("the one another app holds says so", || {
+            meters.looked_at();
+            !level("held").opening && level("held").peak.is_none()
+        });
+        drop(answer);
+        until("the slow one comes in the end", || {
             meters.looked_at();
             level("slow").peak == Some(0.1)
         });
@@ -872,7 +876,7 @@ mod tests {
             }),
         );
         let opened = || open.load(Ordering::SeqCst);
-        let look = |n: i32| until("as many are open as are there", Duration::from_secs(5), || {
+        let look = |n: i32| until("as many are open as are there", || {
             meters.looked_at();
             opened() == n
         });
@@ -881,11 +885,13 @@ mod tests {
         look(3);
         *list.locked() = few(&["c"]);
         look(1);
-        until("nobody looks: they close", METERS_CLOSE_AFTER * 4, || opened() == 0);
+        // The last look is as long ago as it takes.
+        *meters.ears.seen.locked() -= METERS_CLOSE_AFTER;
+        until("nobody looks: they close", || opened() == 0);
         assert_eq!(meters.levels().mics.len(), 1, "still listed");
         look(1);
         drop(meters);
-        until("the page is gone: they close", Duration::from_secs(2), || opened() == 0);
+        until("the page is gone: they close", || opened() == 0);
     }
 
     #[test]

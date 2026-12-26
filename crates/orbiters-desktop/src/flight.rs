@@ -925,6 +925,19 @@ mod tests {
         turn
     }
 
+    /// Waits until the writer closed its file: the newest one ends with its count.
+    fn until_closed(dir: &Path) {
+        let waited = Instant::now();
+        let closed = || {
+            let newest = names(dir).last().and_then(|n| std::fs::read_to_string(dir.join(n)).ok()).unwrap_or_default();
+            newest.lines().last().is_some_and(|l| l.contains("\"k\":\"stats\""))
+        };
+        while !closed() {
+            assert!(waited.elapsed() < Duration::from_secs(20), "the writer closes its file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Every file of the folder with its size.
     fn sizes(dir: &Path) -> Vec<(String, u64)> {
         names(dir).into_iter().map(|n| { let len = std::fs::metadata(dir.join(&n)).map_or(0, |m| m.len()); (n, len) }).collect()
@@ -951,8 +964,7 @@ mod tests {
         assert!(all().contains("31.5"), "on, it records");
         set_wanted(false);
         assert!(!on(), "off at once");
-        // The writer closes its file within its next turn (half a second).
-        std::thread::sleep(Duration::from_millis(1200));
+        until_closed(&dir);
         let before = sizes(&dir);
         let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), ..Default::default() };
         let tracked = [orbiters_openvr::Pose { pose_is_valid: true, device_to_absolute: d.pose, ..Default::default() }; 3];
@@ -965,7 +977,8 @@ mod tests {
             tracking(&tracked, None);
             event("taken", Some(0), None, None);
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        // No file is open: a record that got through would open one at once.
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(sizes(&dir), before, "nothing written or opened while off");
         assert!(!all().contains("77.25"));
     }
@@ -987,10 +1000,9 @@ mod tests {
         set_wanted(false);
         std::thread::sleep(Duration::from_millis(1200));
         let before = WRITER_TURNS.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(1200));
         let turns = WRITER_TURNS.load(Ordering::Relaxed) - before;
-        println!("idle writer: {turns} wake-ups in 3 s (before: 6)");
-        assert_eq!(turns, 0, "an idle writer sleeps");
+        assert_eq!(turns, 0, "an idle writer sleeps (before: two wake-ups in this time)");
     }
 
     fn shared_test_dir() -> PathBuf {

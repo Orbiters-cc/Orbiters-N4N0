@@ -493,7 +493,9 @@ mod tests {
                 read(&r, &target).1
             };
             let [w, h] = plane.target;
-            for n in 1..8 {
+            // Under way, further on, and near the end, when what flies off is furthest out. The cells never look at the hand: one moment.
+            let moments: &[u32] = if effect == ClosingEffect::Cells { &[4] } else { &[1, 3, 5, 7] };
+            for &n in moments {
                 let at = length(effect) * n as f32 / 8.0;
                 // The middle of all there is, right and down.
                 let middle = |rgba: &[u8]| {
@@ -517,7 +519,7 @@ mod tests {
                     of
                 };
                 let (mut middles, mut outside) = (std::collections::HashMap::new(), std::collections::HashMap::new());
-                for (hand, path) in HANDS {
+                for (hand, path) in HANDS.into_iter().filter(|(hand, _)| effect != ClosingEffect::Cells || ["still", "swung"].contains(hand)) {
                     let flow = moved(path, 72.0, at).flow(effect, 0.0, UNIT);
                     let rgba = draw(at, flow);
                     if hand == "still" || effect == ClosingEffect::Cells {

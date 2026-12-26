@@ -107,30 +107,6 @@ fn a_recording_is_bounded_in_size() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// It stops by itself when its time is up, and says where its file is.
-#[test]
-fn a_recording_stops_by_itself() {
-    let _t = turn();
-    let dir = temp("time");
-    let path = begin_in(&dir, Duration::from_millis(150), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
-    push(frame_rec(1));
-    assert!(tick().is_some_and(|left| left > 0.0 && left <= 0.15));
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(tick(), None);
-    assert!(!on());
-    let f = finished_now();
-    assert_eq!((f.why, f.path.clone()), (Ended::Time, path.clone()));
-    assert_eq!(f.records, 1);
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text.lines().count(), 3, "head, the frame, the end");
-    // A second recording begins anew.
-    let again = begin_in(&dir, Duration::from_millis(150), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
-    assert_ne!(again, path);
-    end(Ended::SwitchedOff);
-    assert_eq!(finished_now().why, Ended::SwitchedOff);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// A counting stand-in for SteamVR.
 #[derive(Default)]
 struct Counting {
@@ -334,17 +310,28 @@ fn off_by_default_and_at_each_start_nothing_shown_until_switched_on_and_off_agai
     assert!(!on());
     assert_eq!(guide_elapsed(), None, "off: no card in the headset");
     let dir = temp("default-off");
-    let path = begin_in(&dir, Duration::from_millis(150), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
+    let path = begin_in(&dir, Duration::from_millis(250), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
     assert!(guide_elapsed().is_some(), "switched on: the card says which movement to make");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(tick(), None);
+    push(frame_rec(1));
+    assert!(tick().is_some_and(|left| left > 0.0 && left <= 0.25));
+    let hang = std::time::Instant::now();
+    while tick().is_some() {
+        assert!(hang.elapsed() < Duration::from_secs(20), "it never stops by itself");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(!on());
     assert_eq!(guide_elapsed(), None, "its time up: the card goes");
     let done = finished_now();
-    assert_eq!(done.why, Ended::Time);
+    assert_eq!((done.why, &done.path, done.records), (Ended::Time, &path, 1));
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3, "head, the frame, the end");
     let patch = settings_when_finished(&done);
     assert_eq!(patch["calibration_check"], serde_json::json!(false), "the switch turns itself off");
     assert_eq!(patch["calibration_check_last"], serde_json::json!(path));
+    // A second recording begins anew.
+    let again = begin_in(&dir, Duration::from_secs(60), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
+    assert_ne!(again, path);
+    end(Ended::SwitchedOff);
+    assert_eq!(finished_now().why, Ended::SwitchedOff);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

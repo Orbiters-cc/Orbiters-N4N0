@@ -371,8 +371,13 @@ mod main_stack {
     #[test]
     fn the_newer_heap_is_asked_for() {
         let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        // Put together here, so that the program's own text is not what is found.
-        let asked = ["SegmentHeap", "</heapType>"].concat();
-        assert!(exe.windows(asked.len()).any(|at| at == asked.as_bytes()), "the manifest names no heap");
+        // The manifest is in the resources, a small part of the file: found by its name in the section table.
+        let word = |at: usize| u32::from_le_bytes(exe[at..at + 4].try_into().unwrap()) as usize;
+        let pe = word(0x3C);
+        let sections = pe + 24 + (word(pe + 20) & 0xFFFF);
+        let at = (0..word(pe + 6) & 0xFFFF).map(|i| sections + i * 40).find(|at| exe[*at..].starts_with(b".rsrc\0")).expect("the program has resources");
+        let (long, from) = (word(at + 16), word(at + 20));
+        let asked = b"SegmentHeap</heapType>";
+        assert!(exe[from..from + long].windows(asked.len()).any(|at| at == asked), "the manifest names no heap");
     }
 }

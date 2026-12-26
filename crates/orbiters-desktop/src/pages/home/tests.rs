@@ -22,12 +22,27 @@ struct Recorder {
     alive: Mutex<Option<bool>>,
     /// How long ago VRChat said it (the service kept the answer).
     age_ms: Mutex<u64>,
-    /// By instance: what VRChat says of it and how long it takes to say it (verify-r21 Major 4: answers crossing).
-    alive_by: Mutex<std::collections::HashMap<String, (Option<bool>, Duration)>>,
-    /// By address: the picture VRChat answers with (none: it fails) and how long it takes.
-    images: Mutex<std::collections::HashMap<String, (Option<Vec<u8>>, Duration)>>,
+    /// By instance: what VRChat says of it, and what holds its answer back (verify-r21 Major 4: answers crossing).
+    alive_by: Mutex<std::collections::HashMap<String, (Option<bool>, Option<Hold>)>>,
+    /// By address: the picture VRChat answers with (none: it fails), and what holds it back.
+    images: Mutex<std::collections::HashMap<String, (Option<Vec<u8>>, Option<Hold>)>>,
+    /// Answers held back now.
+    held: std::sync::atomic::AtomicUsize,
     /// Orbiters sign-ins asked for (each opens the browser in the app).
     sign_ins: Mutex<u32>,
+}
+
+/// Holds an answer back until the test drops the other end.
+type Hold = Arc<Mutex<std::sync::mpsc::Receiver<()>>>;
+
+impl Recorder {
+    fn wait_for(&self, hold: Option<Hold>) {
+        if let Some(hold) = hold {
+            self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = hold.lock().unwrap().recv();
+            self.held.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// The instance VRChat makes in these tests.
@@ -55,19 +70,19 @@ impl Backend for Recorder {
                 can_join: true,
             })),
             Request::InstanceSeen { instance, .. } => {
-                let by = self.alive_by.lock().unwrap().get(&instance).copied();
+                let by = self.alive_by.lock().unwrap().get(&instance).cloned();
                 let age_ms = *self.age_ms.lock().unwrap();
                 match by {
-                    Some((open, wait)) => {
-                        std::thread::sleep(wait);
+                    Some((open, hold)) => {
+                        self.wait_for(hold);
                         Ok(Response::InstanceSeen { open, age_ms })
                     }
                     None => Ok(Response::InstanceSeen { open: *self.alive.lock().unwrap(), age_ms }),
                 }
             }
             Request::Image { url } => {
-                let (bytes, wait) = self.images.lock().unwrap().get(&url).cloned().unwrap_or((None, Duration::ZERO));
-                std::thread::sleep(wait);
+                let (bytes, hold) = self.images.lock().unwrap().get(&url).cloned().unwrap_or((None, None));
+                self.wait_for(hold);
                 bytes.map(Response::Image).ok_or_else(|| "not found".to_string())
             }
             _ => Err("not in tests".into()),
@@ -939,48 +954,40 @@ fn vrchat_user(id: &str, name: &str) -> orbiters_core::vrchat_api::User {
     serde_json::from_value(serde_json::json!({ "id": id, "displayName": name })).unwrap()
 }
 
-/// verify-r21 Major 1: with VRChat's session being restored (Connecting) and the friends list not read yet, the
-/// previous instances' list neither offers to sign in nor turns a pick into a new public instance: the instance
-/// picked is kept, and asked about once VRChat says who is signed in, even before the friends list arrives.
+/// verify-r21 Major 1 and verify2-r21 M3: with VRChat's session being restored (Connecting) and the friends list not
+/// read yet, the previous instances' list neither offers to sign in nor turns a pick into a new public instance: the
+/// instance picked is kept, Play starts nothing else meanwhile (not VRChat's own start, not a card chosen before), and it
+/// is asked about once VRChat says who is signed in, even before the friends list arrives. Then Play goes there.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn previous_instances_while_vrchat_connects_keep_the_pick_until_it_can_be_checked() {
-    use crate::pages::launcher::destinations::HistoryView;
-    use crate::pages::launcher::previous::Visit;
     use orbiters_core::launcher::{Action, Source};
     orbiters_ui::widgets::watch_controls();
-    let mut h = Harness::new();
-    let mut data = orbiters_core::launcher::sample();
+    let visit = row_of(21, "Harbor Market");
+    let mut h = where_signed_in(vec![visit.clone()]);
+    let mut data = (*h.state.launcher_mut().data).clone();
     let Source::SignedIn { user_id: me, name } = data.source.clone() else { panic!("the sample is signed in") };
     // The friends list is VRCNext's copy (or nothing) while the session is restored.
     data.source = Source::Nothing;
-    let world = "wrld_00000000-0000-4000-8000-000000000601".to_string();
-    let instance = "31337~hidden(usr_00000000-0000-4000-8000-000000000004)~region(eu)".to_string();
-    let rows = vec![Visit { world_id: world.clone(), instance: instance.clone(), name: "Harbor Market".into(), at: 1_794_990_000 }];
-    {
-        let l = h.state.launcher_mut();
-        l.set_data(Arc::new(data.clone()));
-        l.stand_in(1_795_000_000, "");
-        l.places.stand_in(Some(HistoryView::default()), Vec::new(), None, true);
-        l.places.previous.stand_in_rows(rows.clone());
-    }
+    h.state.launcher_mut().set_data(Arc::new(data));
+    h.snap.vrchat_login.user = None;
+    h.snap.vrchat_login.allowed = false;
     h.snap.vrchat_login.restoring = true;
     h.snap.vrchat_login.known = Some(vrchat_user(&me, &name));
     h.settle();
-    let click = |h: &mut Harness, label: &str| {
-        let (r, on) = orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
-        assert!(on, "{label} takes a press");
-        h.press(r.center());
-        h.release(r.center());
-        for _ in 0..30 {
-            h.frame(Vec::new());
-        }
-    };
     assert!(orbiters_ui::widgets::control(&h.ctx, "Sign in to VRChat").is_none(), "no sign-in while connecting");
     click(&mut h, "Previous instances");
+    // The sheet says it is in front (chat and its keys stand aside), until it is put away.
+    assert!(orbiters_ui::front::held(&h.ctx));
     click(&mut h, "Harbor Market");
-    assert_eq!(h.state.launcher_mut().places.desk.selection().instance(), Some(&rows[0]), "kept, not turned into a new public instance while connecting");
+    assert_eq!(h.state.launcher_mut().places.desk.selection().instance(), Some(&visit), "kept, not turned into a new public instance while connecting");
     assert_eq!(h.state.launcher_mut().places.chosen_key(), None, "not chosen before it was checked");
+    h.frame(vec![key(Key::Escape)]);
+    h.settle();
+    assert!(!orbiters_ui::front::held(&h.ctx));
+    try_click(&mut h, "Play in VR");
+    let_pass(&mut h, 100);
+    assert!(starts(&h).is_empty(), "Play while the pick is held: {:?}", starts(&h));
     assert!(h.recorder.asked.lock().unwrap().is_empty(), "nothing asked of VRChat before it says who is signed in");
     // VRChat says who it is; the friends list is still being read.
     *h.recorder.alive.lock().unwrap() = Some(true);
@@ -988,25 +995,16 @@ fn previous_instances_while_vrchat_connects_keep_the_pick_until_it_can_be_checke
     h.snap.vrchat_login.allowed = true;
     h.snap.vrchat_login.known = None;
     h.snap.vrchat_login.user = Some(vrchat_user(&me, &name));
-    for _ in 0..400 {
-        if h.state.launcher_mut().places.chosen_key().is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        h.frame(Vec::new());
-    }
-    assert_eq!(h.recorder.asked.lock().unwrap().as_slice(), [format!("InstanceSeen {{ world: {world:?}, instance: {instance:?}, max_age_ms: 30000 }}")]);
-    assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(rows[0].key().as_str()), "rejoined once checked");
-    h.frame(vec![key(Key::Escape)]);
-    h.settle();
+    frames_until(&mut h, "chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
+    assert_eq!(h.recorder.asked.lock().unwrap().as_slice(), [format!("InstanceSeen {{ world: {:?}, instance: {:?}, max_age_ms: 30000 }}", visit.world_id, visit.instance)]);
+    assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(visit.key().as_str()), "rejoined once checked");
     click(&mut h, "Play in VR");
-    let last = match h.recorder.launcher.lock().unwrap().last().cloned() {
-        Some(Action::As { action, .. }) => *action,
-        Some(other) => other,
-        None => panic!("Play sent nothing"),
-    };
-    let Action::PlayAt { destination, .. } = last else { panic!("{last:?}") };
-    assert_eq!((destination.world_id.as_str(), destination.instance_id.as_str()), (world.as_str(), instance.as_str()));
+    let_pass(&mut h, 60);
+    let sent = starts(&h);
+    assert!(
+        matches!(sent.as_slice(), [Action::PlayAt { destination, .. }] if (&destination.world_id, &destination.instance_id) == (&visit.world_id, &visit.instance)),
+        "{sent:?}"
+    );
 }
 
 /// verify-r21 Major 4: answers about instances cross. A later pick is never lost to an earlier pick's answer that
@@ -1040,24 +1038,25 @@ fn a_late_answer_never_takes_back_a_later_choice() {
         h.release(r.center());
     };
     // A answers after B, both before the next frame: B, the later pick, is what is chosen.
-    h.recorder.alive_by.lock().unwrap().insert(a.instance.clone(), (Some(true), Duration::from_millis(150)));
-    h.recorder.alive_by.lock().unwrap().insert(b.instance.clone(), (Some(true), Duration::from_millis(40)));
+    let go = hold_open(&h, &a.instance, Some(true));
+    h.recorder.alive_by.lock().unwrap().insert(b.instance.clone(), (Some(true), None));
     press(&mut h, "Previous instances");
     h.settle();
     press(&mut h, "Harbor Market");
     press(&mut h, "Snowy Cabin");
-    std::thread::sleep(Duration::from_millis(300));
+    undrawn_until(&h, "both asked about", |h| instance_checks(h) == 2);
+    let_out(&h, go);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
     assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(b.key().as_str()), "the later pick, not left asking");
     // A picked, then left for Home world before VRChat answers: its late answer chooses nothing.
-    h.recorder.alive_by.lock().unwrap().insert(a.instance.clone(), (Some(true), Duration::from_millis(200)));
+    let go = hold_open(&h, &a.instance, Some(true));
     press(&mut h, "Harbor Market");
     h.frame(vec![key(Key::Escape)]);
     h.settle();
     press(&mut h, "Home world");
-    std::thread::sleep(Duration::from_millis(350));
+    let_out(&h, go);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
@@ -1686,6 +1685,42 @@ fn let_pass(h: &mut Harness, ms: u64) {
     }
 }
 
+/// Has VRChat's answer about `instance` be `open`, held back until what this gives is dropped ([`let_out`]).
+#[cfg(not(target_os = "macos"))]
+fn hold_open(h: &Harness, instance: &str, open: Option<bool>) -> std::sync::mpsc::Sender<()> {
+    let (go, hold) = std::sync::mpsc::channel();
+    h.recorder.alive_by.lock().unwrap().insert(instance.to_string(), (open, Some(Arc::new(Mutex::new(hold)))));
+    go
+}
+
+/// Has VRChat's answer for the picture at `url` be `bytes`, held back as [`hold_open`]'s.
+#[cfg(not(target_os = "macos"))]
+fn hold_picture(h: &Harness, url: &str, bytes: Option<Vec<u8>>) -> std::sync::mpsc::Sender<()> {
+    let (go, hold) = std::sync::mpsc::channel();
+    h.recorder.images.lock().unwrap().insert(url.to_string(), (bytes, Some(Arc::new(Mutex::new(hold)))));
+    go
+}
+
+/// Waits, no frame drawn, until `done`; then the moment a worker takes to hand on the answer it just got.
+#[cfg(not(target_os = "macos"))]
+fn undrawn_until(h: &Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+    let since = std::time::Instant::now();
+    while !done(h) {
+        assert!(since.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+/// Lets the answers `go` holds back come, once asked for: they wait for the next frame.
+#[cfg(not(target_os = "macos"))]
+fn let_out(h: &Harness, go: std::sync::mpsc::Sender<()>) {
+    let held = |h: &Harness| h.recorder.held.load(std::sync::atomic::Ordering::SeqCst);
+    undrawn_until(h, "asked for", |h| held(h) > 0);
+    drop(go);
+    undrawn_until(h, "answered", |h| held(h) == 0);
+}
+
 /// Presses `label` when it takes a press; whether it did.
 #[cfg(not(target_os = "macos"))]
 fn try_click(h: &mut Harness, label: &str) -> bool {
@@ -1721,11 +1756,12 @@ fn chosen_and_aged(rows: Vec<crate::pages::launcher::previous::Visit>) -> Harnes
 fn verify2_play_recovers_after_replacing_pick() {
     let visit = row_of(1, "Harbor Market");
     let mut h = chosen_and_aged(vec![visit.clone()]);
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(550)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     click(&mut h, "Play in VR");
     assert!(h.state.launcher_mut().places.desk.rechecking());
     click(&mut h, "Previous instances");
     click(&mut h, "Harbor Market");
+    let_out(&h, go);
     frames_until(&mut h, "replacement chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
     assert!(instance_checks(&h) >= 3);
     assert!(h.state.launcher_mut().places.making().is_none(), "replacement resolved but Play is permanently busy");
@@ -1734,7 +1770,7 @@ fn verify2_play_recovers_after_replacing_pick() {
     h.settle();
     click(&mut h, "Play in VR");
     frames_until(&mut h, "a start", |h| !starts(h).is_empty());
-    let_pass(&mut h, 700);
+    let_pass(&mut h, 100);
     assert_eq!(starts(&h).len(), 1, "{:?}", starts(&h));
 }
 
@@ -1752,57 +1788,17 @@ fn verify2_a_stale_worker_never_erases_the_current_reply() {
     *PAUSE.lock().unwrap() = Some((a.instance.clone(), held));
     click(&mut h, "Previous instances");
     click(&mut h, "Harbor Market");
-    std::thread::sleep(Duration::from_millis(150));
+    undrawn_until(&h, "the earlier pick's worker stands still", |_| PAUSE.lock().unwrap().is_none());
     // No frame between B's answer and A's: both wait for the window.
     let (r, _) = orbiters_ui::widgets::control(&h.ctx, "Snowy Cabin").unwrap();
     h.press(r.center());
-    std::thread::sleep(Duration::from_millis(250));
+    undrawn_until(&h, "the later pick asked about", |h| instance_checks(h) == 2);
     let _ = go.send(());
-    std::thread::sleep(Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(20));
     h.release(r.center());
-    let_pass(&mut h, 400);
-    assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(b.key().as_str()), "the later pick's answer");
-}
-
-/// verify2-r21 M3: the sheet put away while VRChat connects, with a pick held: Play starts nothing else (not VRChat's
-/// own start, not a card chosen before).
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn verify2_play_after_dismissing_the_sheet_while_connecting_starts_nothing_else() {
-    use orbiters_core::launcher::{Action, Source};
-    orbiters_ui::widgets::watch_controls();
-    let visit = row_of(21, "Harbor Market");
-    let mut h = where_signed_in(vec![visit.clone()]);
-    let Source::SignedIn { user_id: me, name } = h.state.launcher_mut().data.source.clone() else { panic!() };
-    let mut data = (*h.state.launcher_mut().data).clone();
-    data.source = Source::Nothing;
-    h.state.launcher_mut().set_data(Arc::new(data));
-    h.snap.vrchat_login.user = None;
-    h.snap.vrchat_login.allowed = false;
-    h.snap.vrchat_login.restoring = true;
-    h.snap.vrchat_login.known = Some(vrchat_user(&me, &name));
-    h.settle();
-    click(&mut h, "Previous instances");
-    // The sheet says it is in front (chat and its keys stand aside), until it is put away.
-    assert!(orbiters_ui::front::held(&h.ctx));
-    click(&mut h, "Harbor Market");
-    h.frame(vec![key(Key::Escape)]);
-    h.settle();
-    assert!(!orbiters_ui::front::held(&h.ctx));
-    try_click(&mut h, "Play in VR");
-    let_pass(&mut h, 100);
-    assert!(starts(&h).is_empty(), "Play while the pick is held: {:?}", starts(&h));
-    // VRChat says who it is: the pick is checked, and Play goes there.
-    *h.recorder.alive.lock().unwrap() = Some(true);
-    h.snap.vrchat_login.restoring = false;
-    h.snap.vrchat_login.known = None;
-    h.snap.vrchat_login.allowed = true;
-    h.snap.vrchat_login.user = Some(vrchat_user(&me, &name));
     frames_until(&mut h, "chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
-    click(&mut h, "Play in VR");
-    let_pass(&mut h, 60);
-    let sent = starts(&h);
-    assert!(matches!(sent.as_slice(), [Action::PlayAt { destination, .. }] if destination.instance_id == visit.instance), "{sent:?}");
+    let_pass(&mut h, 100);
+    assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(b.key().as_str()), "the later pick's answer");
 }
 
 /// verify2-r21 M3: a card chosen before, then a pick being checked when the sheet is put away: Play never launches
@@ -1818,13 +1814,14 @@ fn verify2_a_pending_pick_is_what_play_goes_to_not_the_card_before() {
     let invite_world = invite.place.as_ref().unwrap().world_name.clone();
     click(&mut h, &invite_world);
     assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(format!("invite:{}", invite.id).as_str()));
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(1500)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     click(&mut h, "Previous instances");
     click(&mut h, "Harbor Market");
     h.frame(vec![key(Key::Escape)]);
     h.settle();
     try_click(&mut h, "Play in VR");
-    let_pass(&mut h, 2200);
+    let_out(&h, go);
+    let_pass(&mut h, 100);
     let sent = starts(&h);
     assert!(sent.iter().all(|a| matches!(a, Action::PlayAt { destination, .. } if destination.instance_id == visit.instance)), "the earlier card: {sent:?}");
 }
@@ -1842,10 +1839,12 @@ fn verify2_a_profile_change_during_a_check_launches_nothing() {
     h.state.launcher_mut().set_data(Arc::new(data));
     h.settle();
     h.state.launcher_mut().places.desk.age_check(Duration::from_secs(65));
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(500)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     click(&mut h, "Play in VR");
     h.state.launcher_mut().stand_in_profile(1);
-    let_pass(&mut h, 1500);
+    h.frame(Vec::new());
+    let_out(&h, go);
+    let_pass(&mut h, 150);
     assert!(starts(&h).is_empty(), "started on the profile left: {:?}", starts(&h));
     assert!(h.state.launcher_mut().places.making().is_none(), "busy ended");
 }
@@ -1858,7 +1857,7 @@ fn verify2_an_account_change_during_a_check_asks_again() {
     orbiters_ui::widgets::watch_controls();
     let visit = row_of(51, "Harbor Market");
     let mut h = where_signed_in(vec![visit.clone()]);
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(400)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     click(&mut h, "Previous instances");
     click(&mut h, "Harbor Market");
     // The other account signs in before the answer comes, its friends list with it.
@@ -1868,6 +1867,8 @@ fn verify2_an_account_change_during_a_check_asks_again() {
     data.source = Source::SignedIn { user_id: other.into(), name: name.clone() };
     h.state.launcher_mut().set_data(Arc::new(data));
     h.snap.vrchat_login.user = Some(vrchat_user(other, &name));
+    h.frame(Vec::new());
+    let_out(&h, go);
     frames_until(&mut h, "chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
     assert!(instance_checks(&h) >= 2, "the answer for the account before counted for this one");
 }
@@ -1880,16 +1881,18 @@ fn verify2_a_press_is_not_honoured_after_where_was_hidden() {
     use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
     let visit = row_of(61, "Harbor Market");
     let mut h = chosen_and_aged(vec![visit.clone()]);
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(300)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     click(&mut h, "Play in VR");
     let before = h.state.launcher_mut().data.clone();
     let mut data = (*before).clone();
     data.game = Game::Running(LaunchMode::Vr);
     data.profiles = vec![GameProfile { profile: 0, account: None, running: Some(LaunchMode::Vr), starting: None, assistant: false }];
     h.state.launcher_mut().set_data(Arc::new(data));
-    let_pass(&mut h, 700);
+    h.frame(Vec::new());
+    let_out(&h, go);
+    let_pass(&mut h, 100);
     h.state.launcher_mut().set_data(before);
-    let_pass(&mut h, 400);
+    let_pass(&mut h, 150);
     assert!(starts(&h).is_empty(), "launched for an old press: {:?}", starts(&h));
     assert!(h.state.launcher_mut().places.making().is_none(), "busy ended");
 }
@@ -1901,14 +1904,16 @@ fn verify2_playing_twice_or_during_a_recheck_starts_once() {
     use orbiters_core::launcher::Action;
     let visit = row_of(71, "Harbor Market");
     let mut h = chosen_and_aged(vec![visit.clone()]);
-    h.recorder.alive_by.lock().unwrap().insert(visit.instance.clone(), (Some(true), Duration::from_millis(300)));
+    let go = hold_open(&h, &visit.instance, Some(true));
     let (r, _) = orbiters_ui::widgets::control(&h.ctx, "Play in VR").unwrap();
     for _ in 0..2 {
         h.press(r.center());
         h.release(r.center());
     }
     try_click(&mut h, "Play in Desktop");
-    let_pass(&mut h, 900);
+    let_out(&h, go);
+    frames_until(&mut h, "a start", |h| !starts(h).is_empty());
+    let_pass(&mut h, 100);
     let sent = starts(&h);
     assert!(matches!(sent.as_slice(), [Action::PlayAt { destination, mode: orbiters_core::launcher::LaunchMode::Vr, .. }] if destination.instance_id == visit.instance), "{sent:?}");
     // A fresh "open", pressed twice in a row: once too.
@@ -2138,11 +2143,12 @@ fn select_on_a_closed_instance_chooses_nothing_and_says_so() {
     orbiters_ui::widgets::watch_controls();
     for (open, said) in [(Some(false), "closed"), (None, "did not say")] {
         let (mut h, place, _) = friends_in_instances(false);
-        // The answer held back a moment: until it comes the line says it is being asked.
-        h.recorder.alive_by.lock().unwrap().insert(place.instance_id.clone(), (open, Duration::from_millis(1000)));
+        // The answer held back: until it comes the line says it is being asked.
+        let go = hold_open(&h, &place.instance_id, open);
         open_profile_of(&mut h, "Nova Sample");
         click(&mut h, "Select");
         assert!(h.state.launcher_mut().places.checking_line().is_some_and(|l| l.contains("Nova Sample")), "being asked: said");
+        drop(go);
         frames_until(&mut h, "answered", |h| h.state.launcher_mut().places.notice().is_some());
         let line = h.state.launcher_mut().places.notice().unwrap();
         assert!(line.contains("Nova Sample") && line.contains(said), "{line}");
@@ -2174,7 +2180,7 @@ fn verify3_friend_departure_before_consuming_open_cancels_play() {
     click(&mut h, "Select");
     frames_until(&mut h, "chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
     h.state.launcher_mut().places.desk.age_check(Duration::from_secs(65));
-    h.recorder.alive_by.lock().unwrap().insert(place.instance_id.clone(), (Some(true), Duration::from_millis(1000)));
+    let go = hold_open(&h, &place.instance_id, Some(true));
     click(&mut h, "Play in VR");
     assert!(h.state.launcher_mut().places.desk.rechecking(), "fixture armed");
     let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
@@ -2182,7 +2188,7 @@ fn verify3_friend_departure_before_consuming_open_cancels_play() {
         (f.presence, f.whereabouts) = (Presence::InGame, Whereabouts::Private);
     }
     h.state.launcher_mut().set_data(Arc::new(data));
-    std::thread::sleep(Duration::from_millis(1200));
+    let_out(&h, go);
     h.frame(Vec::new());
     assert!(starts(&h).is_empty(), "a launch was sent in the departure frame: {:?}", starts(&h));
 }
@@ -2203,7 +2209,7 @@ fn verify3_an_open_the_service_kept_counts_from_when_vrchat_gave_it() {
     h.frame(vec![key(Key::Escape)]);
     h.settle();
     assert_eq!(instance_checks(&h), 1);
-    std::thread::sleep(Duration::from_millis(1300));
+    h.state.launcher_mut().places.desk.age_check(Duration::from_secs(2));
     // Answered from what was kept once more, past the minute by now: nothing starts from it.
     *h.recorder.age_ms.lock().unwrap() = 61_000;
     click(&mut h, "Play in VR");
@@ -2301,15 +2307,15 @@ fn selecting_a_friends_instance_asks_for_its_worlds_picture_once() {
     let (mut h, place, _) = friends_in_instances(false);
     let url = thumb_url(1);
     let place = puts_in(&mut h, "Nova Sample", &place, 2001, &url);
-    h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), Duration::from_millis(150)));
+    h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), None));
     *h.recorder.alive.lock().unwrap() = Some(true);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
     assert!(pictures_asked(&h).is_empty(), "nothing before the press");
     select_on_row(&mut h, "Nova Sample");
-    frames_until(&mut h, "chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
-    let_pass(&mut h, 500);
+    frames_until(&mut h, "chosen, its picture asked for", |h| h.state.launcher_mut().places.chosen_key().is_some() && !pictures_asked(h).is_empty());
+    let_pass(&mut h, 150);
     assert_eq!(pictures_asked(&h), [format!("Image {{ url: {url:?} }}")]);
     assert_eq!(h.recorder.asked.lock().unwrap().len(), 2, "that and whether it is open, nothing else: {:?}", h.recorder.asked.lock().unwrap());
     assert_eq!(h.state.launcher_mut().places.chosen_key(), Some(format!("previous:{}:{}", place.world_id, place.instance_id).as_str()));
@@ -2326,18 +2332,19 @@ fn the_chosen_cards_picture_loads_shows_or_falls_back() {
         let url = thumb_url(n);
         let place = puts_in(&mut h, "Nova Sample", &place, 2000 + n, &url);
         let ends = if bytes.is_some() { "ready" } else { "none" };
-        h.recorder.images.lock().unwrap().insert(url, (bytes, Duration::from_millis(500)));
+        let go = hold_picture(&h, &url, bytes);
         *h.recorder.alive.lock().unwrap() = Some(true);
         select_on_row(&mut h, "Nova Sample");
         let key = format!("previous:{}:{}", place.world_id, place.instance_id);
         assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some("loading"));
+        drop(go);
         frames_until(&mut h, ends, |h| h.state.launcher_mut().places.picture_of(&key) == Some(ends));
-        let_pass(&mut h, 300);
+        let_pass(&mut h, 100);
         assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some(ends));
         assert_eq!(pictures_asked(&h).len(), 1, "{:?}", pictures_asked(&h));
         // Home chosen, its card still offered: what is here stays, nothing more is asked.
         click(&mut h, "Home world");
-        let_pass(&mut h, 200);
+        let_pass(&mut h, 100);
         assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some(ends));
         assert_eq!(pictures_asked(&h).len(), 1, "a card not chosen asks for nothing");
     }
@@ -2351,16 +2358,20 @@ fn a_late_picture_is_not_the_next_choices() {
     let (mut h, place, _) = friends_in_instances(false);
     let (a, b) = (thumb_url(21), thumb_url(22));
     puts_in(&mut h, "Nova Sample", &place, 2021, &a);
-    h.recorder.images.lock().unwrap().insert(a.clone(), (Some(png()), Duration::from_millis(400)));
+    let go = hold_picture(&h, &a, Some(png()));
     // The second one's fails: whatever it shows is not the first one's.
-    h.recorder.images.lock().unwrap().insert(b.clone(), (None, Duration::ZERO));
+    h.recorder.images.lock().unwrap().insert(b.clone(), (None, None));
     *h.recorder.alive.lock().unwrap() = Some(true);
     select_on_row(&mut h, "Nova Sample");
+    frames_until(&mut h, "the first one's asked for", |h| pictures_asked(h).len() == 1);
     let place = puts_in(&mut h, "Nova Sample", &place, 2022, &b);
     select_on_row(&mut h, "Nova Sample");
     let key = format!("previous:{}:{}", place.world_id, place.instance_id);
     frames_until(&mut h, "the next choice", |h| h.state.launcher_mut().places.chosen_key() == Some(key.as_str()));
-    let_pass(&mut h, 800);
+    frames_until(&mut h, "both asked for", |h| pictures_asked(h).len() == 2);
+    let_out(&h, go);
+    frames_until(&mut h, "none", |h| h.state.launcher_mut().places.picture_of(&key) == Some("none"));
+    let_pass(&mut h, 100);
     assert_eq!(h.state.launcher_mut().places.picture_of(&key), Some("none"));
     assert_eq!(pictures_asked(&h), [format!("Image {{ url: {a:?} }}"), format!("Image {{ url: {b:?} }}")], "each once");
 }
@@ -2384,7 +2395,7 @@ fn every_kind_of_card_has_its_picture_once_chosen() {
         f.whereabouts = orbiters_core::launcher::Whereabouts::World(orbiters_core::launcher::Place { world_picture: url.clone(), ..friend_place });
         h.state.launcher_mut().set_data(Arc::new(data));
     }
-    h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), Duration::ZERO));
+    h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), None));
     *h.recorder.alive.lock().unwrap() = Some(true);
     click(&mut h, "Previous instances");
     let_pass(&mut h, 150);
@@ -2410,7 +2421,7 @@ fn every_kind_of_card_has_its_picture_once_chosen() {
     h.settle();
     assert!(pictures_asked(&h).is_empty(), "nothing before a choice: {:?}", pictures_asked(&h));
     for (n, (name, key, url)) in [("Lantern Garden".to_string(), format!("often:{often}"), often_url), (invited.world_name.clone(), format!("invite:{}", invite.id), invite_url)].into_iter().enumerate() {
-        h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), Duration::ZERO));
+        h.recorder.images.lock().unwrap().insert(url.clone(), (Some(png()), None));
         click(&mut h, &name);
         frames_until(&mut h, &name, |h| h.state.launcher_mut().places.picture_of(&key) == Some("ready"));
         let_pass(&mut h, 100);

@@ -934,7 +934,8 @@ mod tests {
         assert!(got.recv_timeout(Duration::from_secs(10)).unwrap().is_none());
         let (reply, got) = reply_channel();
         fetcher.ask(&url(31, 1), None, failing, reply);
-        assert!(got.recv_timeout(Duration::from_millis(1500)).is_err(), "waiting out the back-off");
+        // (A fetcher has nothing else to do: one that did not wait asks within a few milliseconds.)
+        assert!(got.recv_timeout(Duration::from_millis(200)).is_err(), "waiting out the back-off");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -975,7 +976,8 @@ mod tests {
         waiting.store(false, Ordering::SeqCst);
         let (reply, got) = reply_channel();
         assert!(p.load(&url(60, 1), Some(A), Some(via.clone()), |_| {}, reply).is_none());
-        assert!(got.recv_timeout(Duration::from_millis(1500)).is_err(), "still in the back-off");
+        assert!(got.recv_timeout(Duration::from_millis(200)).is_err(), "still in the back-off");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "not asked meanwhile");
         // ...until the list of the session back is handed in: asked at once, and kept.
         p.warm(vec![(url(61, 1), Some(B.to_string()))], via.clone());
         let image = got.recv_timeout(Duration::from_secs(3)).expect("asked again at once").expect("the picture");

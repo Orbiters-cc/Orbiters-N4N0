@@ -348,7 +348,8 @@ mod tests {
         std::fs::write(&calibration, b"malformed calibration sentinel").unwrap();
         std::fs::write(&panic_log, vec![b'x'; (1 << 20) + 1]).unwrap();
         let before: Vec<_> = [&calibration, &panic_log].into_iter().map(|p| (std::fs::read(p).unwrap(), std::fs::metadata(p).unwrap().modified().unwrap())).collect();
-        for mode in PRIVATE {
+        // `prepare` knows two kinds: the screenshots, and every other private mode (what is on the list is the test above's).
+        for mode in ["--screenshot", "--idle-service"] {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "harness::tests::every_harness_bootstraps_before_controller_and_panic_logging"])
                 .env(CHILD, mode).env("ORBITERS_HARNESS_FIXTURES", &outside.path)

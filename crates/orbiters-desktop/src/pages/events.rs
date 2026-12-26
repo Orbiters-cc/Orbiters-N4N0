@@ -2766,8 +2766,8 @@ mod tests {
                 })
                 .collect();
             let mut time = 0.0;
-            let mut draw = |state: &mut State| {
-                time += 1.0 / 60.0;
+            let mut draw = |state: &mut State, step: f64| {
+                time += step;
                 let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0))), ..Default::default() };
                 let mut toasts = orbiters_ui::toast::Toasts::default();
                 let mut output = ctx.run_ui(input, |ui| {
@@ -2776,13 +2776,11 @@ mod tests {
                 });
                 output.textures_delta.clear();
             };
-            (0..240).for_each(|_| draw(&mut state));
-            let from = std::time::Instant::now();
-            let made = crate::test_alloc::count(|| (0..60).for_each(|_| draw(&mut state)));
-            (made / 60, from.elapsed().as_secs_f64() * 1e6 / 60.0)
+            // Four seconds, for what comes in to have come in; then frames at rest.
+            (0..60).for_each(|_| draw(&mut state, 1.0 / 15.0));
+            crate::test_alloc::count(|| (0..30).for_each(|_| draw(&mut state, 1.0 / 60.0))) / 30
         };
-        let ((few, few_us), (many, many_us)) = (frame(30), frame(400));
-        println!("30 events: {few} allocations, {few_us:.0} us a frame; 400 events: {many}, {many_us:.0} us");
+        let (few, many) = (frame(30), frame(400));
         assert!(many <= few + few / 10 + 40, "{many} allocations a frame over 400 events, {few} over 30");
     }
 

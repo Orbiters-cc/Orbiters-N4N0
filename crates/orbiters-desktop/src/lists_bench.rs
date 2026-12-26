@@ -121,6 +121,9 @@ impl Log {
     }
 }
 
+/// Held by a test while no answer may come.
+static NO_ANSWER: Mutex<()> = Mutex::new(());
+
 /// Orbiters on this computer: answers every request after the delay, keeps its connections open as a server does.
 fn orbiters(log: Arc<Log>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -149,6 +152,7 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
         buf.drain(..end);
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
         std::thread::sleep(delay());
+        drop(NO_ANSWER.locked());
         let f = files();
         let new = server_new();
         let mut status = "200 OK";
@@ -620,27 +624,35 @@ fn pictures_answered_for_good_are_not_asked_at_the_next_start_and_keep_their_pix
         // Other tests may read through the stand-in meanwhile: only this test's addresses count.
         let mine = |log: &Log| -> Vec<(String, usize)> { log.take().into_iter().filter(|(u, _)| u.contains(&at.to_string())).collect() };
         shown(&pictures, &mut t);
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(100));
         let first: Vec<String> = mine(&log).into_iter().map(|(u, _)| u).collect();
         assert_eq!(first.len(), 2, "each read once: {first:?}");
         assert!(first.iter().any(|u| u.contains("tile=1")) && first.iter().any(|u| u.contains("width=1200")), "{first:?}");
         restart();
         let mut set = Pictures::new(&ctx);
         t += 10.0;
-        // Read from this computer: there before any answer could come (the stand-in answers after 150 ms).
+        // Read from this computer: there while no answer can come.
+        let held = NO_ANSWER.locked();
         let began = Instant::now();
         while pictures.iter().filter(|p| set.get_at(&textures, t, p).is_none()).count() > 0 {
-            assert!(began.elapsed() < Duration::from_millis(100), "kept: shown at the next start before anything is answered (server new: {new})");
+            assert!(began.elapsed() < Duration::from_secs(20), "kept: shown at the next start before anything is answered (server new: {new})");
             std::thread::sleep(Duration::from_millis(16));
             t += 0.016;
         }
-        std::thread::sleep(Duration::from_millis(400));
-        for _ in 0..30 {
+        drop(held);
+        // The server from before is asked again, and answers; then a few frames more, in which nothing else is asked.
+        let mut again = Vec::new();
+        let began = Instant::now();
+        while !new && again.len() < 2 && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(16));
+            again.extend(mine(&log));
+        }
+        for _ in 0..12 {
             t += 0.016;
             pictures.iter().for_each(|p| drop(set.get_at(&textures, t, p)));
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(delay() / 8);
         }
-        let again = mine(&log);
+        again.extend(mine(&log));
         if new {
             assert!(again.is_empty(), "kept for good: nothing asked at the next start: {again:?}");
         } else {

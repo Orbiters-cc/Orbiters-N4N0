@@ -1742,52 +1742,32 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_do_not_fire_while_renaming_or_typing_note() {
+    fn shortcuts_do_not_fire_while_renaming_or_with_nothing_to_play() {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
-        viewer.renaming = true;
-
-        let keys = vec![
-            Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::M, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::L, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-        ];
-        let mut outcome = ViewerOutcome::default();
-        let mut out = ctx.run_ui(RawInput { events: keys, ..Default::default() }, |ui| {
-            viewer.handle_shortcuts(ui.ctx(), &mut outcome);
-        });
-        out.textures_delta.clear();
-        assert!(!viewer.state.playing, "Space must not toggle play while renaming");
-        assert!(!viewer.muted, "M must not mute while renaming");
-        assert!(!viewer.looping, "L must not toggle loop while renaming");
-        assert!(!viewer.fullscreen, "F must not toggle fullscreen while renaming");
-        assert!((viewer.state.position_s - 8.4).abs() < 1e-6, "ArrowRight must not seek while renaming");
-    }
-
-    #[test]
-    fn unavailable_player_does_not_mutate_playback_state_on_shortcuts() {
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
-        viewer.fixture = false;
-        viewer.player = None;
-        viewer.player_error = Some("Not available here".into());
-        let mut outcome = ViewerOutcome::default();
-        let events = vec![
-            Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-            Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-        ];
-        let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
-            viewer.handle_shortcuts(ui.ctx(), &mut outcome);
-        });
-        out.textures_delta.clear();
-        assert!(!viewer.state.playing);
-        assert!((viewer.state.position_s - 8.4).abs() < 1e-6);
-        assert!(!viewer.fullscreen);
+        for (state, arrow) in [("renaming", Key::ArrowRight), ("no player", Key::ArrowLeft)] {
+            let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+            if state == "renaming" {
+                viewer.renaming = true;
+            } else {
+                viewer.fixture = false;
+                viewer.player = None;
+                viewer.player_error = Some("Not available here".into());
+            }
+            let events = [Key::Space, Key::M, Key::L, Key::F, arrow]
+                .map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+                .to_vec();
+            let mut outcome = ViewerOutcome::default();
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                viewer.handle_shortcuts(ui.ctx(), &mut outcome);
+            });
+            out.textures_delta.clear();
+            assert!(!viewer.state.playing, "{state}: Space must not toggle play");
+            assert!(!viewer.muted, "{state}: M must not mute");
+            assert!(!viewer.looping, "{state}: L must not toggle loop");
+            assert!(!viewer.fullscreen, "{state}: F must not toggle fullscreen");
+            assert!((viewer.state.position_s - 8.4).abs() < 1e-6, "{state}: {arrow:?} must not seek");
+        }
     }
 
     /// The viewer's card is a raised surface: the page under it never reads through its text.

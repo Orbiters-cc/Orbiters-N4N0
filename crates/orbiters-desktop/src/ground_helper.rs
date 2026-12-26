@@ -687,7 +687,7 @@ mod tests {
         let Ok(mut child) = command.spawn() else { return };
         let input = child.stdin.take().map(|i| Box::new(i) as Box<dyn Write + Send>);
         let output: Box<dyn Read + Send> = Box::new(child.stdout.take().unwrap());
-        let mut helper = Helper::over(input, output, Box::new(child), (Duration::from_secs(3), Duration::from_secs(1)));
+        let mut helper = Helper::over(input, output, Box::new(child), QUICK);
         let began = Instant::now();
         let e = helper.still(&AppearanceSettings::default(), Mood::Idle, [8, 5], 1.0).err().expect("no picture from a sleeping process");
         assert!(began.elapsed() < Duration::from_secs(10), "let go after {:?}", began.elapsed());

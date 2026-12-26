@@ -1101,6 +1101,7 @@ enum Point {
 const POINTS: [Point; 12] = [Point::BeforeDispatch, Point::ServiceReplyLost, Point::VrchatReplyLost, Point::Timeout, Point::Status500, Point::Status429, Point::DecodeFailure, Point::ContradictoryAnswer, Point::PageClosed, Point::ScopeChange, Point::WindowClosed, Point::AppRestart];
 
 /// What a cell came to.
+#[derive(Debug)]
 struct Cell {
     state: Stands,
     sent: usize,
@@ -1363,32 +1364,35 @@ fn cell(kind: Wrote, point: Point, done: bool) -> Cell {
 }
 
 /// Every write and every failure point, generated: the ledger's final state, one request at most, nothing by itself, the
-/// same not sent again unseen, and what a check concludes from the right evidence and from every look-alike. Prints the
-/// table (`--nocapture`).
+/// same not sent again unseen, and what a check concludes from the right evidence and from every look-alike.
 #[test]
 fn the_matrix_of_every_write_and_every_failure() {
     let cells: Vec<(Wrote, Point, bool)> = Wrote::ALL
         .into_iter()
         .flat_map(|k| POINTS.into_iter().flat_map(move |p| {
-            // Where VRChat may have done it or not, both.
-            let both = matches!(p, Point::VrchatReplyLost | Point::Timeout | Point::Status500 | Point::Status429 | Point::DecodeFailure | Point::ContradictoryAnswer | Point::AppRestart);
-            let dones: &[bool] = if both { &[true, false] } else if p == Point::BeforeDispatch { &[false] } else { &[true] };
+            // Where VRChat may have done it or not, both: once for every write, by an answer that never came. An answer is read by each
+            // write's own code, before anything looks at what VRChat did: once each. What a status means is one place for all writes:
+            // one that makes something new, and one that does not.
+            let dones: &[bool] = match p {
+                Point::VrchatReplyLost | Point::AppRestart => &[true, false],
+                Point::Status500 | Point::Status429 if matches!(k, Wrote::CreatePost | Wrote::EditRole) => &[true, false],
+                Point::Status500 | Point::Status429 => &[],
+                Point::BeforeDispatch | Point::DecodeFailure => &[false],
+                _ => &[true],
+            };
             dones.iter().map(move |d| (k, p, *d)).collect::<Vec<_>>()
         }))
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let rows: Mutex<Vec<(usize, String, Vec<String>)>> = Mutex::default();
+    let rows: Mutex<Vec<(usize, Vec<String>)>> = Mutex::default();
     std::thread::scope(|s| {
         for _ in 0..6 {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((kind, point, done)) = cells.get(i).copied() else { return };
                 let c = std::panic::catch_unwind(|| cell(kind, point, done));
-                let (row, wrong) = match c {
-                    Err(e) => {
-                        let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                        (format!("| {kind:?} | {point:?} | {done} | PANIC | | | {why} | |"), vec![why])
-                    }
+                let wrong = match c {
+                    Err(e) => vec![e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()],
                     Ok(c) => {
                         let want_state = match point {
                             Point::BeforeDispatch => Stands::Refused,
@@ -1450,24 +1454,26 @@ fn the_matrix_of_every_write_and_every_failure() {
                         if c.decoys.contains("FOOLED") {
                             wrong.push(c.decoys.clone());
                         }
-                        let by_vrchat = if point == Point::BeforeDispatch { "—" } else if done { "done" } else { "not done" };
-                        (format!("| {kind:?} | {point:?} | {by_vrchat} | {:?} | {} | {} | {} | {} | {} | {} |", c.state, c.sent, c.second, c.identical, c.check, c.decoys, c.way_out), wrong)
+                        if !wrong.is_empty() {
+                            wrong.push(format!("{c:?}"));
+                        }
+                        wrong
                     }
                 };
-                rows.lock().unwrap().push((i, row, wrong));
+                rows.lock().unwrap().push((i, wrong));
             });
         }
     });
     let mut rows = rows.into_inner().unwrap();
     rows.sort_by_key(|r| r.0);
-    println!("MATRIX {} cells", rows.len());
-    println!("| Write | Failure point | VRChat did it | Ledger | Requests | The same, ready in another window | The same again | Check | Check, look-alikes | The person's way out |");
-    println!("|---|---|---|---|---|---|---|---|---|---|");
-    for (_, row, wrong) in &rows {
-        println!("{row}{}", if wrong.is_empty() { String::new() } else { format!(" **{}**", wrong.join("; ")) });
-    }
-    let failed: Vec<String> = rows.iter().filter(|r| !r.2.is_empty()).map(|r| format!("{} {}", r.1, r.2.join("; "))).collect();
-    println!("MATRIX FAILURES {}", failed.len());
+    let failed: Vec<String> = rows
+        .iter()
+        .filter(|(_, wrong)| !wrong.is_empty())
+        .map(|(i, wrong)| {
+            let (kind, point, done) = cells[*i];
+            format!("{kind:?}, {point:?}, done at VRChat: {done}: {}", wrong.join("; "))
+        })
+        .collect();
     assert_eq!(rows.len(), cells.len());
     assert!(failed.is_empty(), "{} of {} cells:\n{}", failed.len(), rows.len(), failed.join("\n"));
 }

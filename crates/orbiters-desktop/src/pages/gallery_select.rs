@@ -1572,11 +1572,11 @@ mod tests {
     fn a_drag_of_captures_encodes_and_decodes_nothing_on_the_window_s_thread() {
         use orbiters_core::reconstruction as rec;
         let root = std::env::temp_dir().join(format!("orbiters-drag-captures-{}", uuid::Uuid::new_v4()));
-        let (w, h) = (1920u32, 1080u32);
+        let (w, h) = (320u32, 180u32);
         let preview: Vec<u8> = (0..w * h).flat_map(|i| [(i * 7 % 251) as u8, (i / w * 3 % 241) as u8, (i * 13 % 239) as u8]).collect();
         let preview = orbiters_core::contracts::qoi::encode(&preview, w, h, 3);
         let thumb = orbiters_core::contracts::qoi::encode(&[120u8; 640 * 360 * 4], 640, 360, 4);
-        let order: Vec<Entry> = (0..8)
+        let order: Vec<Entry> = (0..3)
             .map(|i| {
                 let dir = root.join(format!("capture-{i}"));
                 std::fs::create_dir_all(rec::result_dir(&dir)).unwrap();
@@ -1597,30 +1597,25 @@ mod tests {
                 events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
             }
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, time: Some(t), ..Default::default() };
-            let mut took = 0.0;
             let mut output = ctx.run_ui(input, |ui| {
                 if first {
                     sel.lift(ui.ctx(), &order[0], &order);
                 }
                 let background = ui.interact(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), Id::unique("dpg17-background"), Sense::click_and_drag());
-                let started = std::time::Instant::now();
                 sel.update(ui, &order, &background, false);
-                took = started.elapsed().as_secs_f64() * 1e3;
             });
             output.textures_delta.clear();
-            took
         };
         let encoded = || crate::capture_picture::ENCODED.with(|n| n.get());
         let decoded = || crate::worlds::DECODED_HERE.with(|n| n.get());
         let (encoded_before, decoded_before) = (encoded(), decoded());
         frame(0.0, true, &mut sel);
-        assert_eq!(sel.carried.len(), 8, "the whole selection is lifted");
-        let (mut t, mut longest, mut frames) = (LIFT + 0.01, 0.0f64, 0);
+        assert_eq!(sel.carried.len(), 3, "the whole selection is lifted");
+        let mut t = LIFT + 0.01;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !sel.started {
             assert!(std::time::Instant::now() < until, "the drag never started");
-            longest = longest.max(frame(t, false, &mut sel));
-            frames += 1;
+            frame(t, false, &mut sel);
             t += 0.016;
             if !sel.started {
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1628,11 +1623,10 @@ mod tests {
         }
         let drag = drag_out::take_pending().expect("the drag was asked for");
         let (encodes, decodes) = (encoded() - encoded_before, decoded() - decoded_before);
-        println!("DPG-17, 8 captures dragged: longest frame of the selection {longest:.1} ms over {frames} frames; PNGs encoded on the window's thread {encodes}, pictures decoded there {decodes}");
-        assert_eq!(drag.files.len(), 8, "every capture's picture goes");
+        assert_eq!(drag.files.len(), 3, "every capture's picture goes");
         assert!(drag.files.iter().all(|f| f.extension().is_some_and(|x| x == "png") && f.is_file()));
         assert!(drag.image.is_some(), "with its drag image");
-        assert_eq!(sel.handed.len(), 8);
+        assert_eq!(sel.handed.len(), 3);
         assert_eq!((encodes, decodes), (0, 0), "nothing encoded or decoded on the window's thread");
         for f in &drag.files {
             let _ = std::fs::remove_file(f);

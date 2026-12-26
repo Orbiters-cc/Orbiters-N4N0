@@ -987,8 +987,8 @@ mod order_tests {
     }
 
     /// A frame of the gallery over `n` projects of which each has `avatars`, its panel showing the first with `packages`
-    /// offered, at rest: what it allocates, and how long it takes (microseconds).
-    fn frame_over(n: u64, avatars: usize, packages: usize) -> (u64, f64) {
+    /// offered, at rest: what it allocates.
+    fn frame_over(n: u64, avatars: usize, packages: usize) -> u64 {
         use orbiters_projects::{avatars::Avatar, vpm};
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -1015,8 +1015,8 @@ mod order_tests {
             .map(|i| vpm::Package { name: format!("com.sample.package{i}"), display_name: format!("Package {i}"), versions: (0..40).map(|v| format!("1.{v}.0")).collect(), ..Default::default() })
             .collect();
         let mut time = 0.0;
-        let mut draw = |state: &mut State| {
-            time += 1.0 / 60.0;
+        let mut draw = |state: &mut State, step: f64| {
+            time += step;
             let input = egui::RawInput { time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))), ..Default::default() };
             let mut toasts = orbiters_ui::toast::Toasts::default();
             let mut output = ctx.run_ui(input, |ui| {
@@ -1025,23 +1025,20 @@ mod order_tests {
             });
             output.textures_delta.clear();
         };
-        (0..240).for_each(|_| draw(&mut state));
+        // Four seconds, for what comes in to have come in; then frames at rest.
+        (0..60).for_each(|_| draw(&mut state, 1.0 / 15.0));
         assert_eq!(state.row_places.len(), n as usize);
-        let from = std::time::Instant::now();
-        let made = crate::test_alloc::count(|| (0..60).for_each(|_| draw(&mut state)));
-        (made / 60, from.elapsed().as_secs_f64() * 1e6 / 60.0)
+        crate::test_alloc::count(|| (0..30).for_each(|_| draw(&mut state, 1.0 / 60.0))) / 30
     }
 
     /// DPG-9: a frame of Unity projects copied every project (twice, with all its avatars) and every package of every
     /// repository with all its versions, whatever was in view.
     #[test]
     fn a_frame_of_projects_costs_what_is_in_view() {
-        let (few, few_us) = frame_over(30, 3, 20);
-        let (many, many_us) = frame_over(300, 30, 20);
-        println!("30 projects: {few} allocations, {few_us:.0} us a frame; 300 projects: {many}, {many_us:.0} us");
+        let few = frame_over(30, 3, 20);
+        let many = frame_over(300, 30, 20);
         assert!(many <= few + few / 10 + 60, "{many} allocations a frame over 300 projects, {few} over 30");
-        let (offered, offered_us) = frame_over(30, 3, 400);
-        println!("400 packages offered: {offered} allocations, {offered_us:.0} us a frame");
+        let offered = frame_over(30, 3, 400);
         assert!(offered <= few + few / 10 + 120, "{offered} allocations a frame with 400 packages offered, {few} with 20");
     }
 

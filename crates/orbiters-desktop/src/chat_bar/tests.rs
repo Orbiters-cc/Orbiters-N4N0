@@ -437,15 +437,14 @@ impl Window {
         }
     }
 
-    /// Settled, and what a thread was asked is there: on a loaded computer it starts later than these frames take.
+    /// Settled, with `there` true of what is drawn: a thread's answer comes when it comes, so frames are drawn until it did.
     fn settle_until(&mut self, there: impl Fn(&Self) -> bool) {
         self.settle();
         let asked = std::time::Instant::now();
-        while !there(self) && asked.elapsed() < std::time::Duration::from_secs(10) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        while !there(self) && asked.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.frame(Vec::new());
         }
-        // What came of it, drawn.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         self.settle();
     }
 
@@ -607,24 +606,24 @@ fn the_page_gets_no_keys_presses_or_wheel_while_the_chat_has_them() {
 }
 
 #[test]
-fn a_press_in_the_strip_reaches_what_is_there_at_every_width() {
-    for width in [1280.0, 1040.0, 900.0] {
-        let mut w = Window::new(ready(), width);
-        let strip = w.strip();
-        let bar = w.bar();
-        assert_eq!(bar, strip.bar.rect(), "{width}: the bar where the layout says");
-        // Beside the bar the strip is the window's (it drags it): the field does not take the keyboard.
-        w.press(pos2(bar.left() - 10.0, 20.0));
-        assert!(!w.focused(), "{width}: a press beside the bar");
-        assert_eq!(w.ctx.layer_id_at(pos2(bar.left() - 10.0, 20.0)), Some(LayerId::background()), "{width}: the strip under the pointer");
-        w.press(pos2(width - 4.0 - 44.0 * 2.5, 20.0));
-        assert!(!w.focused(), "{width}: the minimise button");
-        // The bar takes it.
-        w.press(bar.center());
-        w.frame(Vec::new());
-        assert!(w.focused(), "{width}: a press on the bar gives it the keyboard");
-        assert_eq!(w.ctx.layer_id_at(bar.center()).map(|l| l.order), Some(Order::Middle));
-    }
+fn a_press_in_the_strip_reaches_what_is_there() {
+    // One width: the layout's own test has them all (`every_part_of_the_strip_keeps_its_job_at_every_width`).
+    let width = 900.0;
+    let mut w = Window::new(ready(), width);
+    let strip = w.strip();
+    let bar = w.bar();
+    assert_eq!(bar, strip.bar.rect(), "the bar where the layout says");
+    // Beside the bar the strip is the window's (it drags it): the field does not take the keyboard.
+    w.press(pos2(bar.left() - 10.0, 20.0));
+    assert!(!w.focused(), "a press beside the bar");
+    assert_eq!(w.ctx.layer_id_at(pos2(bar.left() - 10.0, 20.0)), Some(LayerId::background()), "the strip under the pointer");
+    w.press(pos2(width - 4.0 - 44.0 * 2.5, 20.0));
+    assert!(!w.focused(), "the minimise button");
+    // The bar takes it.
+    w.press(bar.center());
+    w.frame(Vec::new());
+    assert!(w.focused(), "a press on the bar gives it the keyboard");
+    assert_eq!(w.ctx.layer_id_at(bar.center()).map(|l| l.order), Some(Order::Middle));
 }
 
 #[test]
@@ -1583,7 +1582,7 @@ fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
     let mut w = opened(cited());
     // Instances, as its menu's row does it (the rows of a menu are not noted for a test to find).
     w.app.chat_mut().expand_for_test(2, WORLD);
-    w.settle_until(|w| w.backend.asked.lock().unwrap().iter().any(|r| matches!(r, Request::WorldInstances { .. })));
+    w.settle_until(|w| orbiters_ui::widgets::control(&w.ctx, "Invite me").is_some());
     let asked = w.backend.asked.lock().unwrap().clone();
     assert!(asked.iter().any(|r| matches!(r, Request::WorldInstances { world } if world == WORLD)), "{asked:?}");
     // The busiest first: Invite me on it asks VRChat for that very instance.

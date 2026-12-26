@@ -43,7 +43,11 @@ fn now_s() -> i64 {
 }
 
 /// The account signed in here whose list is on show: rules act only with its session.
-pub(super) fn signed_in(s: &Snapshot) -> Option<&str> {
+pub(crate) fn signed_in(s: &Snapshot) -> Option<&str> {
+    // (With VRChat used through another of the member's computers its list is shown here, and rules and flows are that one's.)
+    if s.launcher.elsewhere || s.vrchat_login.through.is_some() {
+        return None;
+    }
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         _ => None,
@@ -274,9 +278,9 @@ impl Controller {
         let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
         let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
-        let super::flows::Read { flows, newer, ran, switches, hooks, board } = self.flows_read();
+        let super::flows::Read { flows, newer, ran, switches, hooks, board, came, mine } = self.flows_read();
         let chatgpt = self.chatgpt_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, came, mine, parameters: None, deaf: Vec::new(), vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
         self.flows_were_running();
         self.messages_look_again();
         self.moves_ask(asks);
@@ -345,7 +349,7 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::StopFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. } | Command::HookAdd { .. } | Command::HookRemove { .. });
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::StopFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. } | Command::HookAdd { .. } | Command::HookRemove { .. } | Command::Mine { .. } | Command::MineGone { .. });
         if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
             self.notify(NoticeKind::Error, why);
         }
@@ -394,6 +398,9 @@ impl Controller {
             Command::RunFlow { id } => return self.flows_press(id).map(|()| None),
             Command::StopFlow { id } => return self.flows_stop(id).map(|()| None),
             Command::Board { board } => return self.flows_board(board).map(|()| None),
+            Command::Came { came } => return self.came(came).map(|()| None),
+            Command::Mine { mine } => return self.mine_keep(mine).map(|()| None),
+            Command::MineGone { id } => return self.mine_gone(&id).map(|()| None),
             Command::Parameters => {
                 self.flows_look();
                 return Ok(None);
@@ -528,6 +535,26 @@ mod tests {
 
     /// The window's Save keeps a rule for the account signed in, numbered, made by the person; a rule that cannot hold is
     /// refused; Pause and Remove change it; nothing is kept with nobody signed in.
+    /// VRChat used through another of the member's computers: the friends show here too, and nothing acts for the account from here, or
+    /// both would.
+    #[test]
+    fn nothing_acts_here_for_an_account_signed_in_elsewhere() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            signed(s);
+            in_room(s);
+        });
+        assert_eq!(signed_in(&ctl.view()), Some(ME));
+        ctl.update(|s| s.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true, acts: Default::default() }));
+        assert_eq!(signed_in(&ctl.view()), None);
+        assert!(ctl.automations_do(Command::Save { rule: rule(vec![]) }, SetBy::Me).is_err());
+        ctl.update(|s| {
+            s.vrchat_login.through = None;
+            s.launcher.elsewhere = true;
+        });
+        assert_eq!(signed_in(&ctl.view()), None, "by the list alone, which may come first");
+    }
+
     #[test]
     fn rules_are_kept_paused_and_removed() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());

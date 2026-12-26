@@ -240,6 +240,7 @@ pub(super) fn people(ui: &mut Ui, salt: &str, list: &mut Vec<Person>, search: &m
     }
     let (fr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(fr.left() + indent, fr.top()), vec2(width, 36.0))));
+    widgets::note_control(ui.ctx(), hint, fr, true);
     widgets::search_field(&mut field, ("auto-accept-search", salt), search, hint, width);
     let q = search.trim().to_lowercase();
     if !q.is_empty() && list.len() < automations::PEOPLE_MOST {
@@ -252,6 +253,7 @@ pub(super) fn people(ui: &mut Ui, salt: &str, list: &mut Vec<Person>, search: &m
         for p in found {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
             let row = Rect::from_min_max(pos2(r.left() + indent, r.top()), r.max);
+            widgets::note_control(ui.ctx(), &p.name, row, true);
             if resp.hovered() {
                 ui.painter().rect_filled(row, theme::radius(10.0), theme::white(0.05));
             }
@@ -278,7 +280,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx) {
     let mut cancel = false;
     let rule = e.rule(now);
     let ready = rule.valid();
-    let signed_in = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::SignedIn { .. });
+    let signed_in = crate::controller::automations::signed_in(cx.snap).is_some();
     let subtitle = tr("Invites them into your instance when they ask");
     let response = Dialog::new(id, e.origin, tr("Auto-Accept requests")).glyph(icons::MAGIC_WAND).subtitle(subtitle).width(560.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {

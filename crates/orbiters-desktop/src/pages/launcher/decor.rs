@@ -1,5 +1,5 @@
 //! What someone wears on their VRChat profile, moving (batch 1239): the frame around their icon, their nameplate, the effect
-//! over their card. Each is an animated picture VRChat gives by its address, kept on this computer once read. A thread of
+//! on their card. Each is an animated picture VRChat gives by its address, kept on this computer once read. A thread of
 //! its own decodes it, no faster than it shows and at the size it shows; the window takes a frame when one is due, only
 //! while it moves at all (focused, in view, motion allowed), so that nothing is decoded nor drawn again otherwise. What
 //! cannot be read, or is of a kind not known here, does not move: its still picture shows, or nothing.

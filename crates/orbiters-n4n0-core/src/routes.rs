@@ -203,7 +203,7 @@ impl From {
     }
 
     /// Where its messages arrive.
-    fn source(&self, here: &Here) -> engine::Source {
+    pub fn source(&self, here: &Here) -> engine::Source {
         match self {
             From::Avatar => engine::Source::Avatar,
             From::Port { port, .. } => engine::Source::Port(*port),
@@ -214,7 +214,7 @@ impl From {
     }
 
     /// Whether what `sender` says there counts.
-    fn hears(&self, sender: Ipv4Addr) -> bool {
+    pub fn hears(&self, sender: Ipv4Addr) -> bool {
         sender.is_loopback()
             || match self {
                 From::Port { others, only, .. } => *others && only.is_none_or(|ip| ip == sender),
@@ -405,8 +405,26 @@ impl No {
 }
 
 /// An address of the local network, where another device of the person's is.
-fn near(ip: Ipv4Addr) -> bool {
+pub(crate) fn near(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local()
+}
+
+/// The numbers of what is no route of the person's: ears of their automations, that hear a port or VRChat and send nothing.
+pub const EARS: u64 = 1 << 62;
+
+/// The `n`th ear: what comes `from` there, at the addresses of `only`.
+pub fn ear(n: usize, from: From, only: &str) -> Route {
+    Route { kind: KIND, id: EARS + n as u64, name: String::new(), on: true, muted: true, circled: false, from, only: only.into(), change: Change::default(), to: Vec::new() }
+}
+
+/// Why nothing can be heard at `port` here.
+pub fn listens(port: u16, here: &Here) -> Option<No> {
+    match port {
+        0 => Some(No::Unfinished),
+        port if port == here.vrchat => Some(No::VrchatsPort { port }),
+        port if here.own == Some(port) => Some(No::OwnPort { port }),
+        _ => None,
+    }
 }
 
 /// What is wrong with a route on its own.
@@ -414,13 +432,6 @@ fn alone(r: &Route, here: &Here) -> Option<No> {
     if r.kind > KIND {
         return Some(No::Newer);
     }
-    // A port or a connection waited on here, its number.
-    let listens = |port: u16| match port {
-        0 => Some(No::Unfinished),
-        port if port == here.vrchat => Some(No::VrchatsPort { port }),
-        port if here.own == Some(port) => Some(No::OwnPort { port }),
-        _ => None,
-    };
     let wire = |w: &Wire| match w.to {
         _ if w.port == 0 => Some(No::Unfinished),
         Some(ip) if w.line(here).to != Some(Ipv4Addr::LOCALHOST) && !near(ip) => Some(No::Far { ip }),
@@ -429,7 +440,7 @@ fn alone(r: &Route, here: &Here) -> Option<No> {
     let universe = |how: How, n: u16| (!how.universes().contains(&n)).then_some(No::NoUniverse { how });
     let no = match &r.from {
         From::Avatar => None,
-        From::Port { port, .. } => listens(*port),
+        From::Port { port, .. } => listens(*port, here),
         From::Midi { name } => name.is_empty().then_some(No::NoDevice),
         From::Lights { how, universe: n, .. } => universe(*how, *n),
         From::Wire(w) => wire(w),

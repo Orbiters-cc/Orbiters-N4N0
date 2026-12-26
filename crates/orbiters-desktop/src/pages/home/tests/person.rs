@@ -94,6 +94,55 @@ fn groups_are_left_one_after_the_other_by_enter() {
     assert!((place(&h, "Group 005").min - first).length() < 1.0, "the next card in the first one's place");
 }
 
+/// By the keyboard alone, where the next cross has the focus once a group is left: an Enter held down asks one question or
+/// answers one, and nothing more; each group left takes presses of its own.
+#[test]
+fn a_held_enter_goes_through_no_groups_by_itself() {
+    orbiters_ui::widgets::watch_controls();
+    let mut h = where_signed_in(Vec::new());
+    let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+    let me = data.me.clone().expect("the sample has its own account");
+    let groups = (1..=4).map(|i| PersonGroup { id: format!("grp_{i}"), name: format!("Group {i}"), members: Some(12), owner: "usr_00000000-0000-4000-8000-0000000000aa".into(), ..Default::default() }).collect();
+    data.profile = Some(Profile { friend: me.clone(), groups: PersonGroups::Shown(groups), ..Default::default() });
+    h.state.launcher_mut().set_data(Arc::new(data));
+    let ctx = h.ctx.clone();
+    h.state.launcher_mut().open_profile(&ctx, &me.id, Rect::from_min_size(pos2(800.0, 40.0), vec2(200.0, 50.0)));
+    h.settle();
+    let up = |key| Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    let on = |h: &Harness, name: &str| {
+        let cross = control(&h.ctx, name).map(|(r, _)| r.center());
+        let focused = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
+        cross.zip(focused).is_some_and(|(a, b)| a.distance(b) < 1.0)
+    };
+    for _ in 0..80 {
+        if on(&h, "Leave Group 1") {
+            break;
+        }
+        h.frame(vec![key(Key::Tab)]);
+        h.frame(vec![up(Key::Tab)]);
+    }
+    h.settle();
+    assert!(on(&h, "Leave Group 1"), "Tab comes to the first cross");
+    let hold = |h: &mut Harness| {
+        for _ in 0..60 {
+            h.frame(vec![key(Key::Enter)]);
+        }
+    };
+    hold(&mut h);
+    assert!(control(&h.ctx, "Stay in it").is_some() && left(&h).is_empty(), "the press that asks does not answer");
+    h.frame(vec![up(Key::Enter)]);
+    hold(&mut h);
+    assert_eq!(left(&h), ["grp_1"], "one press, one group");
+    assert!(control(&h.ctx, "Stay in it").is_none(), "and no question about the next");
+    assert!(on(&h, "Leave Group 2"), "which waits for a press of its own");
+    h.frame(vec![up(Key::Enter)]);
+    for _ in 0..2 {
+        h.frame(vec![key(Key::Enter)]);
+        h.frame(vec![up(Key::Enter)]);
+    }
+    assert_eq!(left(&h), ["grp_1", "grp_2"]);
+}
+
 /// Batch 1239: VRChat used through another of the member's computers, where a group is left: the crosses are there, greyed, and
 /// a press on one is nothing (no question, and not the card's own press).
 #[test]

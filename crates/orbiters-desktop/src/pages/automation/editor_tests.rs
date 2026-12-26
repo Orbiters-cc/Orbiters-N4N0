@@ -1,6 +1,7 @@
 //! The editor without its window: what a press makes of the flow.
 
 use super::*;
+use orbiters_n4n0_core::senses::poses::{Does, Pose};
 
 const KIRA: &str = "usr_00000000-0000-4000-8000-0000000000b1";
 
@@ -101,6 +102,13 @@ fn every_block_shows_its_values_in_every_language() {
     starts.push((Start::Into { worlds: vec![Person::new("wrld_1", "The Great Pug")], access: vec![] }, 2));
     starts.push((Start::Into { worlds: vec![], access: vec![flows::ACCESS[0]] }, 2));
     starts.push((Start::Press, 0));
+    // Every one felt; what can change is a pill to press, and only what has nothing to choose has none.
+    for (_, start, _) in feel_fields::starts() {
+        let n = match &start { Start::Frames(_) | Start::Ping(_) => 2, Start::Dropped => 0, _ => 1 };
+        starts.push((start, n));
+    }
+    starts.push((Start::Pose { pose: Pose::One { pose: "sit_crossed".into() } }, 1));
+    starts.push((Start::Said { phrases: vec!["lights off".into(), "good night".into()], while_muted: false, without_vrchat: false }, 1));
     let values = |bits: &[Bit]| bits.iter().filter(|b| matches!(b, Bit::Value(..))).count();
     let words = |bits: &[Bit]| bits.iter().all(|b| matches!(b, Bit::Value(..)) || matches!(b, Bit::Words(w) if !w.contains(|c: char| c.is_control() || c == '{')));
     for language in std::iter::once(orbiters_i18n::Language::En).chain(orbiters_i18n::Language::TRANSLATED) {
@@ -132,6 +140,23 @@ fn a_block_s_line_starts_with_a_capital() {
     assert_eq!(first(start_bits(&Start::MyStatus { to: None })).trim(), "My status changes to");
     let kinds = Check::More(More::Access { any_of: vec![flows::ACCESS[0], flows::ACCESS[1]] });
     assert_eq!(flows::plain(&kinds.says()), "the instance is Public or Friends+");
+}
+
+/// What stands in a group stands together, and what a start brings can be written into a text.
+#[test]
+fn the_choices_stand_by_their_groups() {
+    let together = |groups: Vec<&'static str>| {
+        let mut seen: Vec<&str> = Vec::new();
+        groups.windows(2).all(|w| w[0] == w[1] || { seen.push(w[0]); !seen.contains(&w[1]) })
+    };
+    assert!(together(start_choices(&Who::Favourites, true).iter().map(|(c, _)| c.group).collect()));
+    assert!(together(check_choices(&Start::Press).iter().map(|(c, _)| c.group).collect()));
+    let starts = start_choices(&Who::Favourites, false);
+    assert_eq!(starts.iter().filter(|(_, s)| s.feel().is_some()).count(), feel_fields::starts().len());
+    let line = |bits: Vec<Bit>| bits.into_iter().map(|b| match b { Bit::Words(w) | Bit::Value(_, w) => w }).collect::<String>();
+    let frames = Start::of_feel(orbiters_n4n0_core::senses::Feel::LOW);
+    assert_eq!(line(start_bits(&frames)), "VRChat runs under 15 frames a second for 10 s");
+    assert_eq!(line(start_bits(&Start::Pose { pose: Pose::Any { does: Does::Sit } })), "My avatar sits down, by its menu");
 }
 
 /// "Anyone" is said of who comes and goes where the person is; with another start it is any friend. What the person starts themselves
@@ -209,7 +234,7 @@ fn what_it_does_otherwise() {
 
 #[test]
 fn numbers_as_people_write_them() {
-    assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(read_number), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
+    assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(|t| read_number(t, PARAMETER_MOST)), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
 }
 
 #[test]

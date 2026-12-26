@@ -68,6 +68,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "hand_player",
         // The tracking worker and the overlay both report to the same diagnostic log.
         "vr_log",
+        // Batch 1239: an automation's file or link opened from the computer: left by the program, taken by the page.
+        "automation_open",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
         "eye_mirror",
         // Batch 1235: how a closing menu's effects look (its shader and small pictures), shown by the window's settings and drawn by the overlay.

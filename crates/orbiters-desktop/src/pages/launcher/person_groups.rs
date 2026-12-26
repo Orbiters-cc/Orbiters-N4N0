@@ -9,7 +9,7 @@ use super::person_card::Who;
 use super::{Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, Rect, Sense, Ui};
 use orbiters_core::launcher::{Action, LeaveStep, Leaving, PersonGroup, PersonGroups, Source};
-use orbiters_i18n::{tr, tr_n};
+use orbiters_i18n::{tr, tr_n_grouped};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::feedback::shimmer;
@@ -304,7 +304,7 @@ fn coming(p: &egui::Painter, area: Rect) {
         let r = Rect::from_min_size(area.min + vec2(i as f32 * (w + GAP), 0.0), vec2(w, CARD_H));
         widgets::frame(p, r, 14.0, theme::surface_soft());
         let piece = |x: f32, y: f32, w: f32, h: f32| shimmer(p, Rect::from_min_size(r.min + vec2(x, y), vec2(w, h)), h * 0.5);
-        piece(12.0, (CARD_H - 44.0) * 0.5, 44.0, 44.0);
+        p.circle_filled(pos2(r.left() + 34.0, r.center().y), 22.0, theme::white(0.05));
         piece(68.0, 20.0, w * 0.4, 12.0);
         piece(68.0, 42.0, w * 0.24, 9.0);
     }
@@ -413,7 +413,7 @@ fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep
         None => {
             let mut lx = x;
             if let Some(n) = g.members {
-                let said = Txt::new(tr_n("{count} member", "{count} members", u64::from(n)), 12.0).color(theme::fg_2());
+                let said = Txt::new(tr_n_grouped("{count} member", "{count} members", u64::from(n)), 12.0).color(theme::fg_2());
                 lx = widgets::text_truncated(&p, line, Align2::LEFT_CENTER, &said, room).right() + 8.0;
             }
             let mark = if g.represented {

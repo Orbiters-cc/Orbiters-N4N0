@@ -73,19 +73,30 @@ pub enum Of<'a> {
 struct Pen<'a, P> {
     laid: Laid<P>,
     hole: Option<(Spot, f32)>,
+    /// Only to be looked at: no place where a block could be laid down.
+    still: bool,
     head: &'a mut dyn FnMut(Of<'_>, f32) -> Head<P>,
 }
 
 /// `stack` with room for something `hole.1` high at `hole.0`. `head`: the line of a block that is so wide.
 pub fn lay<P>(stack: &Stack, hole: Option<(Spot, f32)>, head: &mut dyn FnMut(Of<'_>, f32) -> Head<P>) -> Laid<P> {
-    let mut pen = Pen { laid: Laid { lines: Vec::new(), size: vec2(W, 0.0), spots: Vec::new(), lists: Vec::new() }, hole, head };
+    laid(stack, W, hole, false, head)
+}
+
+/// `stack` so wide, to be looked at alone: its blocks and nothing between them.
+pub fn lay_still<P>(stack: &Stack, wide: f32, head: &mut dyn FnMut(Of<'_>, f32) -> Head<P>) -> Laid<P> {
+    laid(stack, wide, None, true, head)
+}
+
+fn laid<P>(stack: &Stack, wide: f32, hole: Option<(Spot, f32)>, still: bool, head: &mut dyn FnMut(Of<'_>, f32) -> Head<P>) -> Laid<P> {
+    let mut pen = Pen { laid: Laid { lines: Vec::new(), size: vec2(wide, 0.0), spots: Vec::new(), lists: Vec::new() }, hole, still, head };
     let mut y = 0.0;
     if let Some((key, start)) = &stack.start {
-        let head = (pen.head)(Of::Start(start), W);
-        pen.laid.lines.push(Line { key: *key, what: What::Start, rect: Rect::from_min_size(Pos2::ZERO, vec2(W, head.h)), head: head.h, joined: false, pieces: head.pieces });
+        let head = (pen.head)(Of::Start(start), wide);
+        pen.laid.lines.push(Line { key: *key, what: What::Start, rect: Rect::from_min_size(Pos2::ZERO, vec2(wide, head.h)), head: head.h, joined: false, pieces: head.pieces });
         y = head.h + GAP;
     }
-    y = pen.list(&stack.blocks, (stack.key, false), pos2(0.0, y), W, stack.start.is_some());
+    y = pen.list(&stack.blocks, (stack.key, false), pos2(0.0, y), wide, stack.start.is_some());
     pen.laid.size.y = y;
     pen.laid.lists.insert(0, (stack.key, false, Rect::from_min_size(Pos2::ZERO, pen.laid.size)));
     pen.laid
@@ -112,6 +123,9 @@ impl<P> Pen<'_, P> {
             let Some(b) = blocks.get(n) else { break };
             (y, joined) = (self.block(b, pos2(at.x, y), w, joined) + GAP, true);
         }
+        if self.still {
+            return y - GAP;
+        }
         self.line(holder, What::Add(other), pos2(at.x, y), vec2(w, ADD), joined);
         y + ADD
     }
@@ -126,6 +140,9 @@ impl<P> Pen<'_, P> {
         }
         for (i, list) in b.lists.iter().enumerate().take(b.holds()) {
             let other = i == 1;
+            if self.still && list.is_empty() {
+                continue;
+            }
             if other && list.is_empty() && !self.hole.is_some_and(|(s, _)| s.holder == b.key && s.other) {
                 let r = Rect::from_min_size(pos2(at.x, y), vec2(w, LABEL));
                 self.line(b.key, What::AddOtherwise, r.min, r.size(), false);
@@ -143,7 +160,7 @@ impl<P> Pen<'_, P> {
             self.line(b.key, What::Ground(other), corner, vec2(w - LEFT - RIGHT, 0.0), false);
             let place = self.laid.lists.len();
             self.laid.lists.push((b.key, other, Rect::NOTHING));
-            let end = self.list(list, (b.key, other), corner + vec2(PAD, PAD), w - LEFT - RIGHT - PAD * 2.0, false) + 4.0;
+            let end = self.list(list, (b.key, other), corner + vec2(PAD, PAD), w - LEFT - RIGHT - PAD * 2.0, false) + if self.still { PAD } else { 4.0 };
             let r = Rect::from_min_max(corner, pos2(at.x + w - RIGHT, end));
             // (Its name is part of the second list: what lies over it stays with it once room is made.)
             (self.laid.lines[ground].rect, self.laid.lists[place].2) = (r, r.with_min_y(top));
@@ -272,6 +289,16 @@ mod tests {
     }
 
     /// Every place can be reached, and once something is held there it stays there: the room made for it does not send it away.
+    #[test]
+    fn to_be_looked_at_there_is_nothing_but_the_blocks() {
+        let doc = held();
+        let laid = lay_still(&doc.stacks[0], 260.0, &mut |_, _| Head::<()> { h: HEAD, pieces: Vec::new() });
+        assert!(laid.lines.iter().all(|l| !matches!(l.what, What::Add(_) | What::AddOtherwise | What::Hole)));
+        let last = laid.lines.iter().map(|l| l.rect.bottom()).fold(0.0, f32::max);
+        assert_eq!((laid.size.x, laid.size.y), (260.0, last), "no room is left under the last");
+        assert!(laid.lines.iter().all(|l| l.rect.right() <= 260.0));
+    }
+
     #[test]
     fn every_place_is_reached_and_holds_still() {
         let doc = held();

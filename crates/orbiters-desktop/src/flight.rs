@@ -996,13 +996,20 @@ mod tests {
         while !all().contains("\"e\":\"taken\"") && waited.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Off: the file closes within a turn, then the writer waits for the next record.
+        // Off: the file closes, what is still queued is dropped, and the writer waits for the next record. (It has the lowest priority: on a
+        // busy computer that takes it longer than a turn.) From then on 1.2 s go by without a wake-up; one woken by the clock, two in
+        // that time, never has them.
         set_wanted(false);
-        std::thread::sleep(Duration::from_millis(1200));
-        let before = WRITER_TURNS.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(1200));
-        let turns = WRITER_TURNS.load(Ordering::Relaxed) - before;
-        assert_eq!(turns, 0, "an idle writer sleeps (before: two wake-ups in this time)");
+        until_closed(&dir);
+        let (since, turns) = (Instant::now(), || WRITER_TURNS.load(Ordering::Relaxed));
+        let (mut last, mut still) = (turns(), Instant::now());
+        while still.elapsed() < Duration::from_millis(1200) {
+            assert!(since.elapsed() < Duration::from_secs(20), "an idle writer sleeps");
+            std::thread::sleep(Duration::from_millis(20));
+            if turns() != last {
+                (last, still) = (turns(), Instant::now());
+            }
+        }
     }
 
     fn shared_test_dir() -> PathBuf {

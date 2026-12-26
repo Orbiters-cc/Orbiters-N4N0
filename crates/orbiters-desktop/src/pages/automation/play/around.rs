@@ -518,7 +518,7 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
 
 /// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.
 fn arrival(ui: &mut Ui, grant: u64, newest: &Newest, todo: &mut Vec<Do>) {
-    let look = Button::new(tr("Look")).variant(Variant::Primary).id_salt("automation-arrived-look");
+    let look = Button::new(tr("Take a look")).variant(Variant::Primary).id_salt("automation-arrived-look");
     let later = Button::new(tr("Not now")).variant(Variant::Secondary).id_salt("automation-arrived-later");
     let (look_w, later_w) = (look.desired_width(ui), later.desired_width(ui));
     let room = ui.available_width() - look_w - 8.0 - later_w - 16.0 - 54.0;

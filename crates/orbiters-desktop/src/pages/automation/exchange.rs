@@ -9,7 +9,7 @@ use draw::Tint;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use orbiters_core::automations_shared::{self as shared, Item, Whose};
 use orbiters_core::shares::Unshare;
-use orbiters_i18n::tr;
+use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::Person;
 use orbiters_n4n0_core::flows;
 use orbiters_ui::anim::{self, Spring};
@@ -104,13 +104,13 @@ impl Lists {
         self.follow(&ctx, cx, owner);
         if !self.read.with_me.is_empty() {
             crate::pages::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
-                title(ui, tr("Shared with me"));
+                title(ui, tr_ctx("automations", "Shared with me"));
                 for (n, item) in self.read.with_me.iter().enumerate() {
                     let sub = [item.sender().shown_name().to_string(), orbiters_i18n::tr!("version {number}", number = item.release)].join(" · ");
                     let state = match here.release(&item.document_id) {
                         Some(have) if have < item.release => (tr("Update"), theme::accent()),
-                        Some(_) => (tr("Added"), theme::fg_3()),
-                        None => (tr("Look"), theme::fg_2()),
+                        Some(_) => (tr_ctx("automations", "Added"), theme::fg_3()),
+                        None => (tr("Take a look"), theme::fg_2()),
                     };
                     let (r, pressed) = row(ui, item, &sub, state, 0.0, n > 0);
                     if pressed {

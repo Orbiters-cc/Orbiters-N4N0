@@ -426,7 +426,7 @@ fn state_of(card: &Card, here: &Here<'_>) -> Option<(String, Color32)> {
     }
     match here.release(&version.document_id) {
         Some(have) if have < version.version => return Some((tr("Update").into(), theme::accent())),
-        Some(_) => return Some((tr("Added").into(), theme::accent())),
+        Some(_) => return Some((tr_ctx("automations", "Added").into(), theme::accent())),
         None => {}
     }
     needs_newer(&version.uses).map(|v| (orbiters_i18n::tr!("Needs N4N0 {version}", version = v), theme::WARN))
@@ -724,7 +724,7 @@ mod tests {
         let lying = |release| Here { list: &[], came: &[], drafts: Vec::<Own>::new(), lying: vec![(DOCUMENT.to_string(), release)] };
         let none = Here { list: &[], came: &[], drafts: Vec::new(), lying: Vec::new() };
         assert_eq!(state_of(&card(3), &none), None);
-        assert_eq!(state_of(&card(3), &lying(3)).unwrap().0, tr("Added"));
+        assert_eq!(state_of(&card(3), &lying(3)).unwrap().0, tr_ctx("automations", "Added"));
         assert_eq!(state_of(&card(3), &lying(2)).unwrap().0, tr("Update"));
         let mut newer = card(3);
         newer.release.as_mut().unwrap().uses.insert("step.from_tomorrow@1".into(), "9.1.0".into());

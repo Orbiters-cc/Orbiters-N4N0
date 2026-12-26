@@ -787,3 +787,7 @@ pub(super) fn glyph_of(of: Of) -> &'static str {
         Of::Midi => icons::SLIDERS_HORIZONTAL,
     }
 }
+
+#[cfg(test)]
+#[path = "share_tests.rs"]
+mod tests;

@@ -324,8 +324,8 @@ other rule, for there the longer one was read later). What belonged to the longe
 lies in no visit that counts, nor for longer than the visit. No row says which copy it came from: somebody or a video that only the longer copy has, within the time of the shorter
 visit, counts. An older Orbiters that set such rows aside reads its peers once more when it is updated.
 
-**Others who write into the history meanwhile.** Nothing is read from the file or reckoned while the history is held; it is let go every quarter of a second, between two visits or two
-times of a friend. One visit is written whole, and goes back at once when the app quits.
+**Others who write into the history meanwhile.** Nothing is read from the file or reckoned while the history is held; after 0.4 seconds it is let go for a tenth of one, long enough
+for who waits to get in, between two visits or two times of a friend. One visit is written whole, and goes back at once when the app quits.
 
 **Taking it out again**: "Remove" in the tool's row in Settings, after a question that says how many visits, people and videos go. All rows with the tool's number and
 no others, in one transaction; on the other computers too. Home does not offer that tool's database again; the row in Settings does.

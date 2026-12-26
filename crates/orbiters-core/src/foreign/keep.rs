@@ -4,7 +4,7 @@
 //! speak of stays, and a row that is there as it is now is not written again.
 //!
 //! **Others write into the history too**, and one of them waits only a second when the app quits. So nothing is read from the file or reckoned while the
-//! history is held ([`Keep::flush`]); it is let go every [`HOLD`], between two visits or two times of a friend; and a visit half written goes back at
+//! history is held ([`Keep::flush`]); it is let go every [`HOLD`] for a [`REST`], between two visits or two times of a friend; and a visit half written goes back at
 //! once when the import is to end.
 
 use super::copy::Watch;
@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 /// A visit longer than this is not looked for: none that long is ever written ([`super::tools`]).
 const LONGEST: i64 = 7 * 86_400;
 /// The longest the history is held at a stretch, but for one visit that takes longer by itself.
-const HOLD: Duration = Duration::from_millis(250);
+const HOLD: Duration = Duration::from_millis(400);
+/// Then nobody holds it for this long: who waits looks every tenth of a second (SQLite's own pace), and would miss a shorter time for good.
+const REST: Duration = Duration::from_millis(110);
 
 /// A row, by what makes it one.
 #[derive(Hash)]
@@ -135,6 +137,8 @@ pub(super) struct Keep<'a> {
     rows: usize,
     /// What is written since the last commit goes when this does.
     now: Option<(Transaction<'a>, Instant)>,
+    /// How long it was held since the last rest.
+    held: Duration,
     statements: Cell<usize>,
     users: HashMap<String, i64>,
     ids: HashMap<i64, String>,
@@ -146,7 +150,7 @@ type Done = Result<(), Halt>;
 
 impl<'a> Keep<'a> {
     pub(super) fn new(conn: &'a Connection, watch: &'a Watch<'a>, tool: Source, account: &'a str, brings: Brings) -> Self {
-        Keep { conn, watch, tool, src: tool as i64, account, brings, wrote: HashSet::new(), waiting: Vec::new(), rows: 0, now: None, statements: Cell::new(0), users: HashMap::new(), ids: HashMap::new(), were: None }
+        Keep { conn, watch, tool, src: tool as i64, account, brings, wrote: HashSet::new(), waiting: Vec::new(), rows: 0, now: None, held: Duration::ZERO, statements: Cell::new(0), users: HashMap::new(), ids: HashMap::new(), were: None }
     }
 
     /// One visit, or another piece, to be written whole.
@@ -178,7 +182,7 @@ impl<'a> Keep<'a> {
     /// Between two things that are each whole: whether to go on, and the others' turn when they have waited long enough.
     fn turn(&mut self) -> Done {
         self.watch.goes_on()?;
-        if self.now.as_ref().is_some_and(|(_, since)| since.elapsed() >= HOLD) {
+        if self.now.as_ref().is_some_and(|(_, since)| self.held + since.elapsed() >= HOLD) {
             self.done()?;
         }
         if self.now.is_none() {
@@ -190,7 +194,15 @@ impl<'a> Keep<'a> {
     }
 
     fn done(&mut self) -> Done {
-        Ok(self.now.take().map_or(Ok(()), |(tx, _)| tx.commit())?)
+        if let Some((tx, since)) = self.now.take() {
+            tx.commit()?;
+            self.held += since.elapsed();
+        }
+        if self.held >= HOLD {
+            self.held = Duration::ZERO;
+            std::thread::sleep(REST);
+        }
+        Ok(())
     }
 
     /// Who was with the account, as the history has it now.

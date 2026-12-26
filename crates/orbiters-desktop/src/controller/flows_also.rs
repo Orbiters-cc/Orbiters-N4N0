@@ -17,8 +17,11 @@ use orbiters_core::log_warn;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{Here, Person, Why};
 use orbiters_n4n0_core::flows::also::{self, Hook};
+use orbiters_n4n0_core::flows::feels;
+use orbiters_n4n0_core::flows::osc::{self, Arg, Mouth};
 use orbiters_n4n0_core::flows::{self, Cause, Check, Flow, Moment, Run, Start, Step, Went};
 use orbiters_n4n0_core::routes;
+use orbiters_n4n0_core::senses::{Feel, Felt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -265,11 +268,19 @@ impl Controller {
 
     // ---- Waiting until something holds ------------------------------------------------------------------------------------------------
 
+    /// [`around`], what was last heard where `flow` checks OSC, and whether what it feels is so.
+    pub(super) fn flows_around(&self, s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> flows::Around {
+        // One after the other: the senses are never asked while the flows are held.
+        let osc = self.flows.locked().engine.last_heard(flow);
+        let felt = feels::feels_of(flow).filter(Feel::lasts).filter_map(|f| self.senses_now(&f).map(|is| (f, is))).collect();
+        flows::Around { osc, felt, ..around(s, account, flow, people) }
+    }
+
     /// What is known now, for the checks of `flow` about `people`.
     fn flows_moment(&self, account: &str, flow: &Flow, people: &[Person]) -> Moment {
         let (s, now) = (self.view(), now_s());
         let here: Here = super::automations::here(&s, account, now);
-        Moment::new(here, s.vrchat.running, around(&s, account, flow, people), &offset)
+        Moment::new(here, s.vrchat.running, self.flows_around(&s, account, flow, people), &offset)
     }
 
     /// Whether what a run waits for holds now, and for whom of its people.
@@ -359,6 +370,91 @@ impl Controller {
             }
         });
         Ok(())
+    }
+
+    // ---- OSC --------------------------------------------------------------------------------------------------------------------------
+
+    /// The ports and addresses the flows that are on ask for are heard, and no others. On the flows' own task alone.
+    pub(super) fn flows_ears(self: &Shared, all: &[Flow], now: i64) {
+        let wants = {
+            let mut rt = self.flows.locked();
+            let wants = rt.engine.hears(all, now).to_vec();
+            if rt.ears == wants {
+                return;
+            }
+            rt.ears.clone_from(&wants);
+            wants
+        };
+        self.osc_routes_ears(&wants);
+    }
+
+    /// What came at `port` (none: VRChat said it), on the thread that heard it.
+    pub(super) fn flows_heard(&self, port: Option<u16>, came: &[rosc::OscMessage]) {
+        let runs = {
+            let mut rt = self.flows.locked();
+            let (view, now) = (self.view(), now_s());
+            let before = rt.queue.len();
+            for m in came {
+                let runs = rt.engine.heard(&view.automations.flows, port, &m.addr, &m.args, now);
+                rt.queue.extend(runs);
+            }
+            rt.queue.len() > before
+        };
+        if runs {
+            self.flows_wake();
+        }
+    }
+
+    // ---- What they feel ---------------------------------------------------------------------------------------------------------------
+
+    /// What the flows that are on feel is measured and heard, and nothing else: the last one that waits for a phrase closes the
+    /// microphone as it goes off. On the flows' own task alone.
+    pub(super) fn flows_senses(&self, all: &[Flow], now: i64) {
+        let feels = {
+            let mut rt = self.flows.locked();
+            let feels = rt.engine.feels(all, now);
+            if rt.feels == feels {
+                return;
+            }
+            rt.feels.clone_from(&feels);
+            feels
+        };
+        self.senses_want(feels);
+    }
+
+    /// Something came to be so, on the thread that measured it.
+    pub(super) fn flows_felt(&self, felt: &Felt) {
+        let runs = {
+            let mut rt = self.flows.locked();
+            let runs = rt.engine.felt(&self.view().automations.flows, felt, now_s());
+            rt.queue.extend(runs.iter().cloned());
+            !runs.is_empty()
+        };
+        if runs {
+            self.flows_wake();
+        }
+    }
+
+    /// `values` sent to `address` of VRChat's here, or of a program.
+    pub(super) fn flows_sends(&self, run: &flows::Run, to: &Mouth, address: &str, values: &[Arg]) -> Result<(), String> {
+        let values = osc::sends(values, run).ok_or_else(|| tr("Nothing came with what started it").to_string())?;
+        self.flows.locked().engine.makes(run, osc::made(address), now_s());
+        match to {
+            Mouth::Avatar => {
+                let here = self.with_osc(|o| o.vrchat_target()).flatten().is_some_and(|a| a.ip().is_loopback());
+                match here.then(|| self.with_osc(|o| o.send(address, values))).flatten() {
+                    Some(sent) => sent.map_err(|e| e.to_string()),
+                    None => Err(tr("VRChat's OSC was not found on this computer").into()),
+                }
+            }
+            Mouth::Program { program } => {
+                let at = osc::program_at(&program.id).ok_or_else(|| tr("Choose a port, or an address of your network").to_string())?;
+                let packet = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: address.into(), args: values })).map_err(|e| e.to_string())?;
+                let from = if at.ip().is_loopback() || orbiters_core::osc::no_network_listening() { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED };
+                let sent = std::net::UdpSocket::bind((from, 0)).and_then(|s| s.send_to(&packet, at));
+                sent.map(drop).map_err(|e| tr!("{program} could not be reached: {error}", program = to.says(), error = e))
+            }
+        }
     }
 
     // ---- Pads and knobs ---------------------------------------------------------------------------------------------------------------

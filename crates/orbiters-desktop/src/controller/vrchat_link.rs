@@ -121,7 +121,8 @@ pub(crate) fn playing(s: &crate::state::Snapshot) -> Option<Playing> {
 
 /// This app's own signed-in VRChat session's account.
 fn session(s: &crate::state::Snapshot) -> Option<Playing> {
-    let u = s.vrchat_login.user.as_ref()?;
+    // A session of this computer's own: one used through another computer proves nothing here.
+    let u = s.vrchat_login.own_user()?;
     let vrchat_id = Some(u.id.to_ascii_lowercase()).filter(|id| orbiters_core::vrchat_log::is_vrchat_id(id, "usr_"))?;
     Some(Playing { vrchat_id, name: u.display_name.clone(), picture: u.picture().into() })
 }

@@ -160,10 +160,12 @@ fn blank(l: &LauncherState) -> LauncherState {
 fn follow_orbiters(st: &mut Status, grounds: Grounds) {
     match grounds {
         Grounds::Gone if st.allowed || st.user.is_some() || st.waiting || st.busy || st.qr.is_some() => {
+            Runtime::unpaint_through(st);
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, known, upload: st.upload.take(), ..Status::default() };
         }
         Grounds::Switching if st.allowed || st.user.is_some() || st.qr.is_some() => {
+            Runtime::unpaint_through(st);
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), ..Status::default() };
         }
@@ -210,7 +212,7 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
         s.vrchat_login.shared = shared;
     }
     // The session's version as shown (a sign-out button carries it: round 3 S08); none shown, none (0).
-    let session = if s.vrchat_login.user.is_some() { rt.gate.session_version() } else { 0 };
+    let session = if s.vrchat_login.own_user().is_some() { rt.gate.session_version() } else { 0 };
     if s.vrchat_login.session != session {
         s.vrchat_login.session = session;
     }
@@ -309,7 +311,11 @@ impl Controller {
             let mut rt = self.vrchat_login.locked();
             let before = s.vrchat_login.clone();
             drop_foreign(&mut s.vrchat_login, &mut rt, now.as_ref());
+            // `f` writes of this computer's own sign-in; who is signed in on the computer VRChat is used through comes back
+            // after it (batch 1239).
+            Runtime::unpaint_through(&mut s.vrchat_login);
             f(&mut s.vrchat_login, &mut rt);
+            rt.paint_through(&mut s.vrchat_login);
             let st = &mut s.vrchat_login;
             rt.status_for = Some(stamp.clone());
             let user = st.user.as_ref().or(st.known.as_ref()).map(|u| u.id.clone());
@@ -335,6 +341,9 @@ impl Controller {
             }
             if st.picture != before.picture {
                 st.picture = None;
+            }
+            if st.user.is_none() {
+                st.through = None;
             }
             if st.user.is_none() && st.known.is_none() {
                 st.verified_for = None;

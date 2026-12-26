@@ -57,6 +57,9 @@ pub(super) struct Runtime {
     saved: u64,
     /// Dedicated background writer of the account's history (no SQLite I/O under `self.social`).
     presence_writer: Option<PresenceWriter>,
+    /// Tests: two controllers of one account write one file; this one's own notes are not wanted there.
+    #[cfg(test)]
+    pub(super) quiet: bool,
     /// The heatmaps' reader thread, kept with the account's history open.
     presence_reader: Option<PresenceReader>,
     /// The recorders' passes into the history, and the account they were last asked for.
@@ -796,9 +799,16 @@ pub fn account_of(s: &Snapshot) -> Option<&str> {
 /// rows would go back into that tool's database, or another's.
 fn journal_account(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
-        Source::SignedIn { user_id, .. } if !user_id.is_empty() && is_live_roster(s) => Some(user_id),
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() && is_live_roster(s) && notes_friends(s) => Some(user_id),
         _ => None,
     }
+}
+
+/// Whether where friends are, and when, is noted on this computer: not while VRChat is used through another of the member's. That
+/// one notes it, and the history's sync brings it here under its own rules; what this computer saw itself (the person's own
+/// visits, who was in the room) is noted as ever.
+fn notes_friends(s: &Snapshot) -> bool {
+    s.vrchat_login.through.is_none()
 }
 
 /// Any VRChat account on show (live or read-only database copy), for reading local presence history.
@@ -882,7 +892,7 @@ pub fn observe_with(
         }
         entries |= added;
     }
-    for (person, visit) in social::places(&s.launcher, now) {
+    for (person, visit) in notes_friends(s).then(|| social::places(&s.launcher, now)).into_iter().flatten() {
         if log.saw(&person, visit.clone()) {
             places = true;
             fresh.push((person, visit));
@@ -930,6 +940,10 @@ impl Controller {
     /// Looks at what was published (the friends list, the room, an alert): see [`observe`]. The account's file is read the
     /// first time, written when a conversation changed, and at most once a minute for places alone.
     pub(super) fn social_observe(&self, published: &Snapshot) {
+        #[cfg(test)]
+        if self.social.locked().quiet {
+            return;
+        }
         self.journal_observe(published);
         let Some(account) = account_of(published).map(str::to_string) else {
             self.presence_terminate(now());
@@ -1366,6 +1380,16 @@ impl Controller {
         }
     }
 
+    /// Tests: all that was observed is on disk.
+    #[cfg(test)]
+    pub(super) fn social_written_for_tests(&self, account: &str) {
+        self.social.locked().rev += 1;
+        self.social_commit(account).unwrap();
+        let (ack, done) = std::sync::mpsc::sync_channel(1);
+        let sent = self.social.locked().presence_writer.as_ref().is_some_and(|w| w.tx.send(PresenceWriterMsg::Flush { ack }).is_ok());
+        assert!(!sent || done.recv_timeout(Duration::from_secs(20)).is_ok());
+    }
+
     /// Observes live in-game presence and coverage spans for friends and the owner on the dedicated writer thread.
     fn presence_observe(&self, published: &Snapshot, account: &str) {
         self.presence_observe_at(published, account, now());
@@ -1382,6 +1406,7 @@ impl Controller {
             .launcher
             .friends
             .iter()
+            .filter(|_| notes_friends(published))
             .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
             .collect();
 

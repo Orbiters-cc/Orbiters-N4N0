@@ -11,7 +11,7 @@
 
 use super::{Feel, Felt};
 use crate::controls::is_system_parameter;
-use crate::flows::{marked, ONE};
+use crate::flows::{marked, plain_name, ONE};
 use crate::locomotion::{Catalog, NeutralPose, PoseKind, PoseSelector};
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,13 @@ pub fn named(pose: &str) -> Option<&'static str> {
     NAMED.iter().find(|(id, ..)| *id == pose).map(|(.., name)| tr(name))
 }
 
+/// Those of [`NAMED`] that the menu of an add-on ([`crate::locomotion::SystemDef::id`]) has, in the same order; none: no add-on N4N0 knows.
+pub fn offered(system: &str) -> Vec<&'static str> {
+    let Some(system) = Catalog::shipped().system(system) else { return Vec::new() };
+    let has = |id: &str| system.poses.iter().any(|p| !p.custom_slot && alike(&p.variant) == id);
+    NAMED.iter().map(|(id, ..)| *id).filter(|id| has(id)).collect()
+}
+
 impl Pose {
     pub(super) fn problem(&self) -> Option<&'static str> {
         let whole = match self {
@@ -133,7 +140,7 @@ impl Pose {
         (!whole).then(|| tr("Choose a pose"))
     }
 
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Pose::Any { .. } => String::new(),
             Pose::One { pose } => marked(named(pose).unwrap_or("…")),
@@ -153,11 +160,21 @@ impl Pose {
 
     pub(super) fn checks(&self) -> String {
         match self {
-            Pose::Any { does: Does::Sit } => tr("My avatar sits, by its menu").into(),
-            Pose::Any { does: Does::Lie } => tr("My avatar lies down, by its menu").into(),
-            Pose::Any { does: Does::Kneel } => tr("My avatar kneels, by its menu").into(),
-            Pose::Any { does: Does::Crouch } => tr("My avatar crouches, by its menu").into(),
+            Pose::Any { does: Does::Sit } => tr("my avatar sits, by its menu").into(),
+            Pose::Any { does: Does::Lie } => tr("my avatar lies down, by its menu").into(),
+            Pose::Any { does: Does::Kneel } => tr("my avatar kneels, by its menu").into(),
+            Pose::Any { does: Does::Crouch } => tr("my avatar crouches, by its menu").into(),
             _ => tr!("I am in the pose “{pose}”", pose = self.name()),
+        }
+    }
+
+    pub(super) fn checks_not(&self) -> String {
+        match self {
+            Pose::Any { does: Does::Sit } => tr("my avatar does not sit, by its menu").into(),
+            Pose::Any { does: Does::Lie } => tr("my avatar does not lie down, by its menu").into(),
+            Pose::Any { does: Does::Kneel } => tr("my avatar does not kneel, by its menu").into(),
+            Pose::Any { does: Does::Crouch } => tr("my avatar does not crouch, by its menu").into(),
+            _ => tr!("I am not in the pose “{pose}”", pose = self.name()),
         }
     }
 
@@ -368,13 +385,13 @@ pub struct Learner {
 impl Learner {
     /// `stance`: the pose the avatar is in already; `before`: its parameters as it last said them (thousandths).
     pub fn new(now: i64, stance: Stance, before: impl IntoIterator<Item = (String, i64)>) -> Self {
-        let before = before.into_iter().map(|(name, to)| (super::plain_name(&name).to_string(), to)).collect();
+        let before = before.into_iter().map(|(name, to)| (plain_name(&name).to_string(), to)).collect();
         Self { began: now, stance, before, changed: BTreeMap::new(), last: None }
     }
 
     /// The avatar said `name` is `to` (thousandths).
     pub fn said(&mut self, now: i64, name: &str, to: i64) {
-        let name = super::plain_name(name);
+        let name = plain_name(name);
         // What VRChat, face tracking and touch say all the time is no pose, nor is what GoGo Loco says of any of its poses.
         let of_all = ["Go/Pose", "Go/Float", "Go/Height", "Go/Stationary", "Go/Locomotion"]; // i18n: not shown (parameters' names)
         if is_system_parameter(name) || of_all.iter().any(|p| name.starts_with(p)) {

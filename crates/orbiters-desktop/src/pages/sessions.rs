@@ -717,13 +717,22 @@ fn waits_for_game(snap: &crate::state::Snapshot) -> bool {
     snap.playing_here() && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterGame))
 }
 
+/// The one on show is made for another of the person's computers and is not to go on while they play here (batch 1239): in VR, in whatever it
+/// is, or beside VRChat on a screen.
+fn lent_waits(snap: &crate::state::Snapshot) -> bool {
+    let beside = snap.settings.devices.accept_during_play && snap.settings.reconstruct_while_playing != orbiters_core::settings::WhilePlaying::AfterVrchat;
+    !beside && snap.playing(false) && snap.reconstruction.as_ref().is_some_and(|j| snap.lent(&j.session_dir).is_some())
+}
+
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("A capture needs the graphics card. It continues when the capture ends.")
     } else if waits_for_vr(snap) {
         tr("You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
+    } else if lent_waits(snap) && snap.steamvr.running {
+        tr("It continues once you leave VR, or once the headset has been off a minute.")
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) || lent_waits(snap) {
         tr("VRChat is running. It continues once VRChat closes or the headset has been off a minute.")
     } else {
         tr("It continues in a moment.")
@@ -734,9 +743,9 @@ pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
 pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("continues after the capture")
-    } else if waits_for_vr(snap) {
+    } else if waits_for_vr(snap) || lent_waits(snap) && snap.steamvr.running {
         tr("continues once you leave VR")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) || lent_waits(snap) {
         tr("continues when VRChat closes")
     } else {
         tr("continues in a moment")
@@ -1624,6 +1633,37 @@ pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lent run says what it waits for: the end of VR with or without VRChat, or VRChat on a screen; nothing of the kind while it may go on
+    /// beside play, and a run of the person's own is not held by VR without VRChat.
+    #[test]
+    fn a_paused_lent_run_says_what_it_waits_for() {
+        use crate::made_on::made_up;
+        let dir = std::path::PathBuf::from("C:/Lent/in-studio");
+        let says = |vrchat: bool, vr: bool, beside: bool, lent: bool| {
+            let mut s = crate::state::Snapshot::new(Default::default());
+            made_up::with_helpers(&mut s);
+            if lent {
+                made_up::job(&mut s, &dir, true, orbiters_device_reconstruct::State::Paused, 400);
+            }
+            (s.vrchat.running, s.steamvr.running) = (vrchat, vr);
+            s.settings.devices.accept_during_play = beside;
+            s.settings.reconstruct_while_playing = orbiters_core::settings::WhilePlaying::GraphicsCard;
+            let mut job = crate::state::ReconstructionJob::new(dir.clone(), false);
+            job.paused = true;
+            s.reconstruction = Some(job);
+            (pause_why(&s), pause_short(&s))
+        };
+        let vr = ("It continues once you leave VR, or once the headset has been off a minute.", "continues once you leave VR");
+        let game = ("VRChat is running. It continues once VRChat closes or the headset has been off a minute.", "continues when VRChat closes");
+        let soon = ("It continues in a moment.", "continues in a moment");
+        assert_eq!(says(false, true, false, true), vr);
+        assert_eq!(says(true, true, false, true), vr);
+        assert_eq!(says(true, false, false, true), game);
+        assert_eq!(says(false, false, false, true), soon);
+        assert_eq!(says(false, true, true, true), soon);
+        assert_eq!(says(false, true, false, false), soon);
+    }
 
     /// The last row of buttons hung over the detail's lower edge once the column had a row more (batch 1236).
     #[test]

@@ -11,6 +11,7 @@
   "For {computer}": "{computer}のため",
   "Game keeps its FPS": "FPSはそのまま",
   "Here, about {here} · on {computer} about {time}": "ここで約{here} · {computer}では約{time}",
+  "It continues once you leave VR, or once the headset has been off a minute.": "VRを終えるか、ヘッドセットを外して1分たつと再開します。",
   "It goes there once your capture is over.": "キャプチャが終わったら送ります。",
   "It goes to {computer} once this computer is free.": "このコンピューターが空いたら{computer}に送ります。",
   "It is made here instead.": "代わりにここで作ります。",

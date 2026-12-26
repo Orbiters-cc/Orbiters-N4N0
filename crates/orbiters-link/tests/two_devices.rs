@@ -154,6 +154,21 @@ async fn a_metered_network_waits_for_background_fetches_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_in_a_game_sends_gently() {
+    let board = MemoryBoard::new();
+    let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;
+    let b = device(2, &board, &[1], Handlers::new(), Setup::default()).await;
+    published(&board, b.id()).await;
+    b.source.playing.store(true, Ordering::Relaxed);
+    let (file, hash) = random_file(b.dir.path(), "long.mp4", 30 << 20, 6);
+    b.source.add(file).unwrap();
+    let start = std::time::Instant::now();
+    a.link.fetch_blob(b.id(), hash, FetchReason::Asked).await.unwrap();
+    // A second's worth goes at once, the rest at 10 MiB/s.
+    assert!(start.elapsed() > Duration::from_millis(1900), "{:?}", start.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_connection_resumes_where_it_stopped() {
     let board = MemoryBoard::new();
     let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;

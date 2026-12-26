@@ -116,8 +116,15 @@ impl Source {
             r => Some(r.map_err(Into::into)),
         }
     }
+    /// [`Self::direct`] of what Orbiters can answer too: none also when VRChat is used through another computer that cannot
+    /// be asked now, so that a computer with no sign-in of its own has at least what it had without that one.
+    fn direct_or_public<T>(&self, f: impl FnOnce(&mut Client) -> crate::vrchat_api::Result<T>) -> Option<anyhow::Result<T>> {
+        let said = self.direct(f)?;
+        let away = said.as_ref().is_err_and(|e| matches!(e.downcast_ref::<Error>(), Some(Error::Unavailable | Error::DeadlineExceeded | Error::NotThrough | Error::OlderThere)));
+        if away && self.direct.as_ref().is_some_and(|c| c.locked().goes_through()) { None } else { Some(said) }
+    }
     pub fn avatar(&self, id: &str) -> anyhow::Result<Option<Avatar>> {
-        if let Some(r) = self.direct(|c| c.avatar(id)) {
+        if let Some(r) = self.direct_or_public(|c| c.avatar(id)) {
             return match r {
                 Err(e) if e.downcast_ref::<Error>() == Some(&Error::NotFound) => Ok(None),
                 r => r.map(Some),
@@ -183,7 +190,7 @@ impl Source {
     /// A world's thumbnail address: VRChat's own answer when signed in (private worlds too), else Orbiters' Map explorer
     /// (public worlds only). `None` when neither knows it.
     pub fn world_thumbnail(&self, id: &str) -> anyhow::Result<Option<String>> {
-        if let Some(r) = self.direct(|c| c.world_thumbnail(id)) {
+        if let Some(r) = self.direct_or_public(|c| c.world_thumbnail(id)) {
             match r {
                 Ok(url) if !url.is_empty() => return Ok(Some(url)),
                 Err(e) if e.downcast_ref::<Error>() != Some(&Error::NotFound) => return Err(e),
@@ -207,7 +214,7 @@ impl Source {
     /// Map explorer (a search, the featured worlds; the lists only VRChat has say to sign in).
     pub fn worlds(&self, list: &crate::maps::WorldList, page: usize) -> anyhow::Result<crate::maps::FoundWorlds> {
         use crate::maps::{FoundBy, FoundWorlds};
-        let mut found = match self.direct(|c| c.find_worlds(list, page)) {
+        let mut found = match self.direct_or_public(|c| c.find_worlds(list, page)) {
             Some(r) => r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat })?,
             None => {
                 let api = match &self.orbiters {
@@ -470,6 +477,35 @@ mod tests {
         let offline = Source::new(None, Some((Api::at("http://127.0.0.1:9"), "t".into())), None);
         assert!(offline.worlds(&crate::maps::WorldList::Favorites, 0).unwrap_err().to_string().contains("Sign in to VRChat"));
         assert!(offline.invite_self("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd", "1").is_err());
+    }
+    /// Through another computer that is away: what Orbiters gives a computer with no sign-in, not less.
+    #[test]
+    fn what_orbiters_knows_still_comes_while_the_other_computer_is_away() {
+        use crate::vrchat_api::through::carry::{Carried, Carrier, Photo};
+        use std::io::{Read, Write};
+        struct Away;
+        impl Carrier for Away {
+            fn carry(&self, _: &[u8], _: std::time::Duration) -> Carried {
+                Carried::NotSent
+            }
+            fn lend(&self, _: &[u8]) -> Option<Photo> {
+                None
+            }
+            fn done_with(&self, _: &Photo) {}
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::at(&format!("http://{}", listener.local_addr().unwrap()));
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0; 4096]).unwrap();
+            let body = r#"{"avatars":{"avtr_test":{"name":"Fox","thumbnailUrl":"https://api.vrchat.cloud/x"}}}"#;
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let gate = Arc::new(crate::vrchat_api::Gate::for_duration(std::time::Duration::from_secs(60)));
+        let through = Client::through(gate, User { id: "usr_a".into(), ..Default::default() }, Arc::new(Away));
+        let source = Source::new(Some(Arc::new(ClientLock::new(through))), Some((api, "t".into())), None);
+        assert_eq!(source.avatar("avtr_test").unwrap().map(|a| a.name).as_deref(), Some("Fox"));
+        server.join().unwrap();
     }
     #[test]
     fn orbiters_fallback_never_receives_vrchat_cookies() {

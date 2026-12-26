@@ -25,6 +25,8 @@ pub enum Reach {
     Waiting,
     /// Needs the VRChat sign-in (database only): the page says it once, the button is not drawn.
     SignIn,
+    /// Signed in on another of the member's computers ([`LauncherState::elsewhere`]): drawn greyed, and says that it is done there.
+    Elsewhere,
 }
 
 impl Reach {
@@ -44,6 +46,8 @@ pub fn request(state: &LauncherState, friend: &Friend, sent_at: Option<f64>, clo
         let there = friend.presence == Presence::InGame && !matches!(friend.whereabouts, Whereabouts::Website | Whereabouts::Offline);
         // A copy (VRCX / VRCNext): asking needs the sign-in, said on the button of who could be asked alone.
         return match (state.kept.is_none(), there) {
+            (true, true) if state.elsewhere => Reach::Elsewhere,
+            (true, false) if state.elsewhere => Reach::NotNow,
             (true, true) => Reach::SignIn,
             (true, false) if !matches!(state.source, Source::Database { .. }) => Reach::SignIn,
             (false, true) => Reach::Waiting,
@@ -66,7 +70,13 @@ pub fn request(state: &LauncherState, friend: &Friend, sent_at: Option<f64>, clo
 /// The boop button for `friend`: anyone, online or not, while signed in.
 pub fn boop(state: &LauncherState, friend: &Friend, sent_at: Option<f64>, clock: f64, now: i64) -> Reach {
     if !state.possible.boop {
-        return if state.kept.is_some() { Reach::Waiting } else { Reach::SignIn };
+        return if state.kept.is_some() {
+            Reach::Waiting
+        } else if state.elsewhere {
+            Reach::Elsewhere
+        } else {
+            Reach::SignIn
+        };
     }
     if sent_at.is_some_and(|at| clock - at < SENT_FOR) {
         return Reach::Sent;

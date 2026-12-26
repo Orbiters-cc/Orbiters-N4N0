@@ -42,9 +42,9 @@ fn rows_shown(ctx: &egui::Context, person: &str, opened: f64, total: usize) -> u
     }
 }
 
-/// The section's height (the profile lays its sections out by height).
-pub(super) fn height(ctx: &egui::Context, shown: &Shown, person: &str, opened: f64) -> f32 {
-    HEAD_H
+/// The section's height (the profile lays its sections out by height); `titled` where its name is not over it already.
+pub(super) fn height(ctx: &egui::Context, shown: &Shown, person: &str, opened: f64, titled: bool) -> f32 {
+    (if titled { HEAD_H } else { 0.0 })
         + match shown {
             Shown::Loading | Shown::Failed => NOTE_H,
             Shown::Visits(v) if v.is_empty() => NOTE_H,
@@ -56,10 +56,13 @@ pub(super) fn height(ctx: &egui::Context, shown: &Shown, person: &str, opened: f
 }
 
 /// The section in `r`.
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: &Shown, person: &str, opened: f64) {
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: &Shown, person: &str, opened: f64, titled: bool) {
     let p = ui.painter().clone();
-    widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
-    let mut y = r.top() + HEAD_H;
+    let mut y = r.top();
+    if titled {
+        widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        y += HEAD_H;
+    }
     let note = |glyph: &str, text: &str, color: Color32, fill: Color32| {
         let nr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), NOTE_H));
         widgets::frame(&p, nr, 12.0, fill);

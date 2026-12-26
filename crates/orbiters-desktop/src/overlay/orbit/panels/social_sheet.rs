@@ -556,6 +556,8 @@ pub struct SocialFacts {
     pub can_request: bool,
     /// The composer can send now (for a friend: signed in, and in an instance for an invite; for N4N0: its assistant is on).
     pub can_write: bool,
+    /// Signed in on another of the member's computers: what goes to a person goes from there.
+    pub elsewhere: bool,
     /// What a message goes with: an invite (else an invite request, or an Orbiters message when [`Self::orbiters`]).
     pub with_invite: bool,
     /// The open friend can get Orbiters messages (batch 1204): what is written goes through Orbiters unless it goes with
@@ -654,6 +656,7 @@ impl PartialEq for SocialFacts {
             && self.can_invite == other.can_invite
             && self.can_request == other.can_request
             && self.can_write == other.can_write
+            && self.elsewhere == other.elsewhere
             && self.with_invite == other.with_invite
             && self.orbiters == other.orbiters
             && self.call_no == other.call_no
@@ -1039,7 +1042,8 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         ..preview(snap, state, now)
     };
     let inside = crate::controller::social::own_instance(snap).is_some();
-    let signed = signed_in(snap).is_some();
+    let signed = signed_in(snap).is_some() && !snap.launcher.elsewhere;
+    f.elsewhere = snap.launcher.elsewhere;
     match state.open {
         SocialKey::N4n0 => {
             f.assistant = snap.settings.n4n0.enabled.then_some(assistant_now);
@@ -2688,6 +2692,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let hint = match f.open {
                 SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off").to_string(),
                 SocialKey::N4n0 => tr("Ask N4N0 anything…").to_string(),
+                _ if !f.can_write && f.elsewhere => tr("This can only be done on the computer that is signed in to VRChat.").to_string(),
                 _ if !f.can_write && f.with_invite => tr("Join an instance to invite them").to_string(),
                 _ if !f.can_write => tr("Sign in to VRChat to message them").to_string(),
                 _ => tr!("Message {name}…", name = f.head.0),

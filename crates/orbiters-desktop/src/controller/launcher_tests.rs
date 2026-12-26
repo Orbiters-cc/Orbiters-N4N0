@@ -8,6 +8,9 @@ const A: &str = "usr_00000000-0000-4000-8000-000000000001";
 const B: &str = "usr_00000000-0000-4000-8000-000000000002";
 const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
 
+#[path = "launcher_person_tests.rs"]
+mod person;
+
 #[derive(Default)]
 struct Pretend {
     running: Mutex<Vec<(u32, bool)>>,

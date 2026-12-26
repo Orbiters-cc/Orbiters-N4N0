@@ -16,6 +16,7 @@
 //! Friend alerts ("Notify me when a friend comes online or has a certain status") are N4N0's watches
 //! ([`crate::watches`]): the tab lists and edits that same list, kept where it always was.
 
+use crate::senses::Feel;
 use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_core::vrchat_log::WorldState;
 use orbiters_i18n::{tr, tr_ctx};
@@ -332,6 +333,12 @@ pub enum Why {
     FriendsUnknown,
     /// The person's own status text did not say it.
     MyText,
+    /// What was last heard at an OSC address was this, or nothing was yet.
+    Osc { address: String, is: String },
+    OscUnknown { address: String },
+    /// What it feels was not so (`not`: was so), or was not known.
+    Feels { feel: Feel, not: bool },
+    FeelsUnknown { feel: Feel },
 }
 
 impl Why {
@@ -361,6 +368,10 @@ impl Why {
             Why::TheirStatus { is } => tr!("Their status was {status}", status = status_name(*is)),
             Why::TheirText => tr("Their status text did not say it").into(),
             Why::MyText => tr("Your status text did not say it").into(),
+            Why::Osc { address, is } => tr!("{address} was {value}", address = address, value = is),
+            Why::OscUnknown { address } => tr!("Nothing came at {address} yet", address = address),
+            Why::Feels { feel, not } => crate::flows::feels::was_not(feel, *not),
+            Why::FeelsUnknown { feel } => crate::flows::feels::not_known(feel).into(),
             Why::WithMe => tr("They were in your instance").into(),
             Why::NotWithMe => tr("They were not in your instance").into(),
             Why::World { name } if name.is_empty() => tr("You were in another world").into(),
@@ -378,7 +389,7 @@ impl Why {
 
     /// Not a "no" but a "cannot say": nothing was checked that would let it act.
     pub fn unknown(&self) -> bool {
-        matches!(self, Why::StatusUnknown | Why::NoRoom | Why::PeopleUnknown | Why::OtherAccount | Why::NoWorld | Why::NoAvatar | Why::FriendsUnknown)
+        matches!(self, Why::StatusUnknown | Why::NoRoom | Why::PeopleUnknown | Why::OtherAccount | Why::NoWorld | Why::NoAvatar | Why::FriendsUnknown | Why::FeelsUnknown { .. })
     }
 }
 

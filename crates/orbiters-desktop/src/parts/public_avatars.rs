@@ -172,6 +172,8 @@ pub enum Why {
     Gated,
     /// Not signed in to VRChat in the app.
     SignIn,
+    /// Signed in on another of the member's computers, which does it.
+    Elsewhere,
     /// VRChat is not running on this computer.
     NotRunning,
     /// VRChat has not said yet who plays (it is still loading).
@@ -200,6 +202,7 @@ impl Why {
         match self {
             Why::Gated => "not offered to this account", // i18n: not shown (the log)
             Why::SignIn => "not signed in", // i18n: not shown (the log)
+            Why::Elsewhere => "signed in on another computer", // i18n: not shown (the log)
             Why::NotRunning => "VRChat not running", // i18n: not shown (the log)
             Why::NotLoaded => "VRChat still loading", // i18n: not shown (the log)
             Why::OtherAccount => "another account plays", // i18n: not shown (the log)
@@ -239,6 +242,7 @@ impl Why {
         match self {
             Why::Gated => tr(GATED).into(),
             Why::SignIn => tr(SIGN_IN).into(),
+            Why::Elsewhere => tr("This can only be done on the computer that is signed in to VRChat.").into(),
             Why::NotRunning => tr(NOT_RUNNING).into(),
             Why::NotLoaded => tr(NOT_LOADED).into(),
             Why::OtherAccount => tr(OTHER_ACCOUNT).into(),

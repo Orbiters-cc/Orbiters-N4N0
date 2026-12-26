@@ -4,7 +4,8 @@
 //! around all it does. Everything here has a key that it keeps through every move.
 
 use crate::automations_view::Own;
-use orbiters_n4n0_core::flows::{Flow, Start, Step};
+use orbiters_n4n0_core::flows::mine::{self, Mine};
+use orbiters_n4n0_core::flows::{walk, Flow, Start, Step};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -34,6 +35,8 @@ pub struct Stack {
     pub blocks: Vec<Block>,
     /// The flow, the rule or the alert it is; none: kept here alone.
     pub of: Option<Own>,
+    /// The block of the person's own that is opened here: what it holds, under its name.
+    pub mine: Option<String>,
     pub name: String,
     pub once: bool,
     pub until: Option<i64>,
@@ -79,11 +82,16 @@ impl Drawn {
     }
 }
 
+/// The lists of `step` that are drawn as blocks inside it. (One of the person's own is one line, whatever it holds.)
+fn drawn_lists(step: &mut Step) -> [Option<&mut Vec<Step>>; 2] {
+    if matches!(step, Step::Group { .. }) { [None, None] } else { step.held_mut() }
+}
+
 impl Block {
     /// The step with all it holds.
     pub fn whole(&self) -> Step {
         let mut step = self.step.clone();
-        for (to, from) in step.held_mut().into_iter().zip(&self.lists) {
+        for (to, from) in drawn_lists(&mut step).into_iter().zip(&self.lists) {
             if let Some(to) = to {
                 *to = from.iter().map(Block::whole).collect();
             }
@@ -96,6 +104,8 @@ impl Block {
         match self.step {
             Step::Loop { .. } => 1,
             Step::If { .. } => 2,
+            // Only where a flow is looked at whole ([`Doc::shown_whole`]).
+            Step::Group { .. } => usize::from(!self.lists[0].is_empty()),
             _ => 0,
         }
     }
@@ -132,10 +142,14 @@ fn spot(list: &[Block], holder: Key, other: bool, key: Key) -> Option<Spot> {
     })
 }
 
-/// The keys of `list`, in the order its steps are numbered.
+/// The keys of `list`, in the order its steps are numbered. What one of the person's own holds is at that one.
 fn numbered(list: &[Block], out: &mut Vec<Key>) {
     for b in list {
         out.push(b.key);
+        if let Step::Group { steps, .. } = &b.step {
+            out.extend(walk::all(steps).iter().map(|_| b.key));
+            continue;
+        }
         b.lists.iter().for_each(|l| numbered(l, out));
     }
 }
@@ -186,7 +200,7 @@ impl Doc {
 
     pub fn made(&mut self, mut step: Step) -> Block {
         let key = self.key();
-        let lists = step.held_mut().map(|l| l.map(std::mem::take).unwrap_or_default());
+        let lists = drawn_lists(&mut step).map(|l| l.map(std::mem::take).unwrap_or_default());
         Block { key, step, lists: lists.map(|l| self.made_all(l)) }
     }
 
@@ -199,7 +213,7 @@ impl Doc {
         let key = self.key();
         let start = drawn.start.map(|s| (self.key(), s));
         let blocks = self.made_all(drawn.steps);
-        self.stacks.push(Stack { key, at, start, blocks, of, name: drawn.name, once: drawn.once, until: drawn.until, rest: drawn.rest });
+        self.stacks.push(Stack { key, at, start, blocks, of, mine: None, name: drawn.name, once: drawn.once, until: drawn.until, rest: drawn.rest });
         key
     }
 
@@ -223,7 +237,7 @@ impl Doc {
             .map(|(i, mut step)| {
                 let was = old.get_mut(i).and_then(|b| b.take_if(|b| std::mem::discriminant(&b.step) == std::mem::discriminant(&step)));
                 let Some(was) = was else { return self.made(step) };
-                let lists = step.held_mut().map(|l| l.map(std::mem::take).unwrap_or_default());
+                let lists = drawn_lists(&mut step).map(|l| l.map(std::mem::take).unwrap_or_default());
                 let mut kept = was.lists.into_iter();
                 let lists = lists.map(|l| self.kept_keys(kept.next().unwrap_or_default(), l));
                 Block { key: was.key, step, lists }
@@ -276,8 +290,59 @@ impl Doc {
         let Some(spot) = self.spot_of(key) else { return Vec::new() };
         let Some(list) = self.list_mut(spot.holder, spot.other) else { return Vec::new() };
         let out = if rest { list.split_off(spot.at) } else { vec![list.remove(spot.at)] };
-        self.stacks.retain(|s| s.start.is_some() || !s.blocks.is_empty() || s.of.is_some());
+        self.tidy();
         out
+    }
+
+    /// A stack left with nothing goes, as in [`Self::take`].
+    pub fn tidy(&mut self) {
+        self.stacks.retain(|s| s.start.is_some() || !s.blocks.is_empty() || s.of.is_some() || s.mine.is_some());
+    }
+
+    /// Takes `n` blocks out from `spot` on; the stack stays, whatever is left of it.
+    pub fn take_some(&mut self, spot: Spot, n: usize) -> Vec<Block> {
+        let Some(list) = self.list_mut(spot.holder, spot.other) else { return Vec::new() };
+        let from = spot.at.min(list.len());
+        list.drain(from..(from + n).min(list.len())).collect()
+    }
+
+    /// The person's blocks as `all` has them, wherever they are drawn. Whether that changed anything.
+    pub fn agree(&mut self, all: &[Mine]) -> bool {
+        fn each(list: &mut [Block], all: &[Mine]) -> bool {
+            list.iter_mut().fold(false, |changed, b| {
+                let own = all.iter().fold(false, |c, m| mine::put(std::slice::from_mut(&mut b.step), m) | c);
+                b.lists.iter_mut().fold(changed | own, |c, l| each(l, all) | c)
+            })
+        }
+        self.stacks.iter_mut().fold(false, |changed, s| each(&mut s.blocks, all) | changed)
+    }
+
+    /// The person's block `id` as the blocks it holds, wherever it is drawn. Whether it was.
+    pub fn apart(&mut self, id: &str) -> bool {
+        let there: Vec<Key> = self.stacks.iter().filter(|s| mine::holds(&s.drawn().steps, id)).map(|s| s.key).collect();
+        for key in &there {
+            let Some(mut drawn) = self.stack(*key).map(Stack::drawn) else { continue };
+            drawn.steps = mine::apart(&drawn.steps, Some(id));
+            self.redraw(*key, drawn);
+        }
+        !there.is_empty()
+    }
+
+    /// What the person's own blocks hold is drawn inside them: whoever looks a flow over sees all it does.
+    pub fn shown_whole(&mut self) {
+        fn each(doc: &mut Doc, list: &mut [Block]) {
+            for b in list {
+                if let Step::Group { steps, .. } = &b.step {
+                    b.lists[0] = doc.made_all(steps.clone());
+                }
+                b.lists.iter_mut().for_each(|l| each(doc, l));
+            }
+        }
+        for i in 0..self.stacks.len() {
+            let mut blocks = std::mem::take(&mut self.stacks[i].blocks);
+            each(self, &mut blocks);
+            self.stacks[i].blocks = blocks;
+        }
     }
 
     /// Lays `blocks` down at `spot`; false when that is not there.

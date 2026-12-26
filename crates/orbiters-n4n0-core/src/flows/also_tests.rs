@@ -121,6 +121,8 @@ fn what_others_see_asks_or_is_agreed_and_what_is_missing_is_said() {
     assert!(until(Check::More(More::Friend { not: false }), 5).is_err(), "of nobody");
     assert!(until(Check::There(Condition::Present { people: vec![] }), 5).is_err());
     assert!(flow(Start::Midi { dial: Dial { device: String::new(), ..pad(What::Pitch) }, is: Goes::On }, vec![Step::Close]).valid().is_err());
+    let none = |is| crate::flows::plain(&Start::Midi { dial: Dial { device: String::new(), ..pad(What::Note(0)) }, is }.says());
+    assert_eq!([none(Goes::On), none(Goes::Off)], ["When I press a MIDI pad", "When I let go of a MIDI pad"], "no note is named before one is chosen");
 }
 
 #[test]
@@ -173,7 +175,7 @@ fn blanks_are_filled_with_what_is_known() {
     let run = Run::new(1, 0, vec![kira()], Cause::Press);
     let facts = Facts { time: "9:00".into(), avatar: "Fox".into(), access: "Public".into(), status: "Busy".into(), ..Facts::default() };
     let all = BLANKS.join("|");
-    assert_eq!(fill_in(&all, &run, &facts), "Kira|9:00|a private world|?|Fox|Public|no friends|Busy|?");
+    assert_eq!(fill_in(&all, &run, &facts), "Kira|9:00|a private world|?|Fox|Public|no friends|Busy|?|?");
     assert_eq!(fill_with("*{friend}*", &run, &facts, |v| format!("<{v}>")), "*<Kira>*", "the person's own words stay theirs");
 }
 

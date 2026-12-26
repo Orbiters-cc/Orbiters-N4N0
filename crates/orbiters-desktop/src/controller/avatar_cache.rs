@@ -244,9 +244,18 @@ impl AvatarCache {
 
     /// `value` kept under `key` now: held, and its file written; now and then the folder is brought within its bounds.
     pub fn put<T: Serialize>(&mut self, key: &str, value: &T) {
+        self.put_where(key, value, true);
+    }
+
+    /// [`Self::put`] in memory alone: what was read through another of the member's computers is on no disk here as it is.
+    pub fn put_here<T: Serialize>(&mut self, key: &str, value: &T) {
+        self.put_where(key, value, false);
+    }
+
+    fn put_where<T: Serialize>(&mut self, key: &str, value: &T, disk: bool) {
         let Ok(value) = serde_json::to_value(value) else { return };
         let entry = Entry { key: key.to_string(), at: (self.clock)(), value };
-        if let Some(dir) = &self.dir {
+        if let Some(dir) = self.dir.as_ref().filter(|_| disk) {
             if let Ok(bytes) = serde_json::to_vec(&entry) {
                 std::fs::create_dir_all(dir).or_log("a folder could not be made");
                 orbiters_core::write_atomic(&dir.join(file_name(key)), &bytes).or_log("a file could not be written");

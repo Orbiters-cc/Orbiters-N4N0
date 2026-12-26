@@ -50,7 +50,7 @@ pub(super) fn pool() -> &'static Pool {
 
 /// Read through the service, at VRChat's pace.
 fn through_vrchat(p: &Picture) -> bool {
-    matches!(p, Picture::Profile { .. } | Picture::World { .. } | Picture::Avatar { .. })
+    matches!(p, Picture::Profile { .. } | Picture::World { .. } | Picture::Avatar { .. } | Picture::Wide { .. })
 }
 
 impl Pool {

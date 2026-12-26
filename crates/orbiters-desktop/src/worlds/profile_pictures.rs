@@ -131,7 +131,7 @@ static CAP: AtomicU64 = AtomicU64::new(CAP_BYTES);
 /// What the kept pictures may take, as Settings has it now.
 pub fn set_cap(bytes: u64) {
     if CAP.swap(bytes, Ordering::Relaxed) != bytes {
-        for (_, p) in shared().iter() {
+        for (_, _, p) in shared().iter() {
             p.store.pictures.set_cap(bytes);
         }
     }
@@ -463,7 +463,8 @@ fn work(line: &(Mutex<Line>, Condvar), store: &Store) {
     }
 }
 
-type Shared = Vec<(Option<Account>, Arc<Profiles>)>;
+/// By account, and whether what is read may be kept ([`crate::controller::vrchat_data::Scope::keeps`]).
+type Shared = Vec<(Option<Account>, bool, Arc<Profiles>)>;
 
 /// Those of the accounts asked about in this process.
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
@@ -473,7 +474,7 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
 
 /// The account on show is `account`: what this process holds of another's goes (what asks for its pictures ends with it).
 pub fn only(account: Option<&Account>) {
-    shared().retain(|(a, _)| a.is_none() || a.as_ref() == account);
+    shared().retain(|(a, _, _)| a.is_none() || a.as_ref() == account);
 }
 
 /// The picture of `user` kept on this computer whatever their picture's address is now (owner feedback on 0.3.13-dev.12:
@@ -515,12 +516,21 @@ impl Profiles {
     }
 
     pub fn of(account: Option<&Account>) -> Arc<Profiles> {
+        Self::kept_or_read(account, true)
+    }
+
+    /// Those of the account of `scope`: only read, nothing written, while VRChat is used through another computer.
+    pub fn for_scope(scope: &crate::controller::vrchat_data::Scope) -> Arc<Profiles> {
+        Self::kept_or_read(scope.account().as_ref(), scope.keeps())
+    }
+
+    fn kept_or_read(account: Option<&Account>, keeps: bool) -> Arc<Profiles> {
         let mut all = shared();
-        if let Some(i) = all.iter().position(|(a, _)| a.as_ref() == account) {
+        if let Some(i) = all.iter().position(|(a, k, _)| a.as_ref() == account && *k == keeps) {
             // The ones asked last are last.
             let found = all.remove(i);
             all.push(found);
-            return all.last().unwrap().1.clone();
+            return all.last().unwrap().2.clone();
         }
         let cap = CAP.load(Ordering::Relaxed);
         let cache = orbiters_core::paths::cache_dir();
@@ -528,8 +538,9 @@ impl Profiles {
             Some(account) => orbiters_core::vrchat_store::Pictures::of(&orbiters_core::vrchat_store::root(), account, cap),
             None => orbiters_core::vrchat_store::Pictures::at(cache.join("vrchat-local-pictures"), cap),
         };
+        let pictures = if keeps { pictures } else { pictures.only_read() };
         let made = Self::new(Arc::new(Store { pictures, before: Some(cache.join("profile-pictures")) }), OtherCaches::on_this_computer());
-        all.push((account.cloned(), made.clone()));
+        all.push((account.cloned(), keeps, made.clone()));
         // Another account's go from memory (its threads with them) once two more were there since.
         if all.len() > 3 {
             all.remove(0);

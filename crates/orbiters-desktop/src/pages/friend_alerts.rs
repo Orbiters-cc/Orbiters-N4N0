@@ -92,6 +92,11 @@ pub fn open_editor(ctx: &egui::Context, friend: &Friend, at: Pos2) {
     ctx.data_mut(|d| d.insert_temp(editor_id(), Some(editor)));
 }
 
+/// Whether the editor or the list is open (what is under them leaves Escape to them).
+pub fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Option<Editor>>(editor_id())).flatten().is_some() || list_open(ctx).is_some()
+}
+
 /// Opens the Notifications list, under `anchor` (the bell).
 pub fn open_list(ctx: &egui::Context, anchor: Rect) {
     // The frame read before the memory is locked for writing: the context cannot be read while it is (a read inside it deadlocks).

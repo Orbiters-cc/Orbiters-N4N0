@@ -1,0 +1,4 @@
+# Batch 1239: the groups in a person's window, leaving one, and the page of a group the account is not in.
+crates/orbiters-desktop/src/controller/launcher/person.rs
+crates/orbiters-desktop/src/pages/groups/visit.rs
+crates/orbiters-desktop/src/pages/launcher/person_groups.rs

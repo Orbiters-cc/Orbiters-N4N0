@@ -282,6 +282,7 @@ fn refused_pages_are_never_success_and_status_resets_with_the_account() {
         account: "me".into(),
         until: std::time::Instant::now() + std::time::Duration::from_secs(30),
         current: std::sync::Arc::new(|| true),
+        playing: std::sync::Arc::new(|| false),
     });
     service.report("me", "peer".into(), HistoryState::Synced(10));
     assert_eq!(service.state("peer"), HistoryState::Synced(10));

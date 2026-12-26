@@ -149,6 +149,7 @@ pub const REPEAT: &str = "\u{E3F6}";
 pub const SCISSORS: &str = "\u{EAE0}";
 pub const SIDEBAR_SIMPLE: &str = "\u{EC24}";
 pub const STOP: &str = "\u{E46C}";
+pub const STOREFRONT: &str = "\u{E470}";
 /// A first-person video (batch 1214).
 pub const VIDEO_CAMERA: &str = "\u{E4DA}";
 pub const ROWS: &str = "\u{E5A2}";

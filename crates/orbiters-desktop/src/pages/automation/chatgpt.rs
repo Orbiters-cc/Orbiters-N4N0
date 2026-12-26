@@ -62,7 +62,7 @@ pub(super) fn ready_made() -> Vec<(&'static str, &'static str, Flow)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show(ui: &mut Ui, cx: &Cx, launcher: &mut crate::pages::launcher::State, mut index: usize, list: &[Row], st: &Status, now: i64, todo: &mut Vec<Do>) {
+pub(super) fn show(ui: &mut Ui, cx: &Cx, launcher: &mut crate::pages::launcher::State, mut index: usize, list: &[Row], st: &Status, now: i64, store: bool, todo: &mut Vec<Do>) {
     let ctx = ui.ctx().clone();
     let may = &st.chatgpt;
     let flows: Vec<(usize, &Row)> = list.iter().enumerate().filter(|(_, r)| r.flow.start.asked()).collect();
@@ -93,7 +93,7 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, launcher: &mut crate::pages::launcher::
         if !flows.is_empty() {
             ui.add_space(8.0);
             for (i, row) in &flows {
-                entry(ui, &ctx, launcher, *i, row, st, now, todo);
+                entry(ui, &ctx, launcher, *i, row, st, super::feel_fields::of_row(cx.snap, &row.flow), now, store, todo);
             }
             ui.add_space(-8.0);
         }

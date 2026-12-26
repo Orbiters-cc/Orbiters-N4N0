@@ -1,6 +1,7 @@
 //! The page: when it is in the menu, what its rows are and say.
 
 use super::*;
+use orbiters_core::launcher::Source;
 use orbiters_n4n0_core::automations::{Act, Person, Trigger, Why};
 use orbiters_n4n0_core::flows::Last;
 
@@ -47,7 +48,7 @@ fn one_list_of_all_three_with_what_went_wrong_first() {
 fn a_rows_line_says_how_it_went() {
     let ctx = egui::Context::default();
     let now = 1_766_650_000;
-    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &Default::default(), now, true);
+    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &Default::default(), None, now, true);
     let base = flow(1, "me");
     assert_eq!(says(base.clone()), "Has not run yet");
     assert_eq!(says(Flow { on: false, ..base.clone() }), "Off");

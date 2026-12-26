@@ -4,7 +4,7 @@ use super::here::{DAYS, KINDS, PARAMETERS, STATUSES};
 use super::{Book, ACTIONS_MOST, FLOWS_MOST, TRIGGERS_MOST};
 use crate::automations::{Condition, Person};
 use crate::flows::also::{BLANKS, UNTIL};
-use crate::flows::{plain, walk, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
+use crate::flows::{mine, plain, walk, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
 use crate::watches::When;
 use orbiters_core::launcher::Status;
 use orbiters_i18n::tr;
@@ -46,7 +46,8 @@ pub fn room(book: &Book, triggers: usize) -> Result<(), String> {
 /// `flow` as theirs, or all of it that does not fit; whether there is [`room`] for it is another matter. `groups`: the account's favourite groups; `on`: the switches that are on here;
 /// `now_ms`: when it is made.
 pub fn there(flow: &Flow, book: &Book, groups: &[String], on: &[String], now_ms: i64) -> Result<Fits, Vec<String>> {
-    let flow = &any_world(flow);
+    // The person's own blocks are what they hold there.
+    let flow = &any_world(&Flow { steps: mine::apart(&flow.steps, None), otherwise: mine::apart(&flow.otherwise, None), ..flow.clone() });
     let mut w = Writer { flow, groups, no: Vec::new(), made: 0, id: id(flow) };
     let roots = w.roots();
     if flow.until.is_some() || flow.once {
@@ -412,7 +413,7 @@ impl Writer<'_> {
             }
             Check::More(More::MyText { contains, whole: true }) => self.block("af_own_status_text", json!({ "TEXT": contains.trim() }), Vec::new()),
             Check::Clock(Clock::Date { month, day, year: Some(year) }) => self.block("af_is_date", json!({ "DD": day, "MM": month, "YYYY": year }), Vec::new()),
-            Check::More(More::TheirText { .. } | More::MyText { .. }) | Check::Clock(Clock::Date { .. }) => self.no(plain(&check.says())),
+            Check::More(More::TheirText { .. } | More::MyText { .. } | More::Osc { .. } | More::Frames(_) | More::Ping(_) | More::Silent { .. } | More::Pose { .. }) | Check::Clock(Clock::Date { .. }) => self.no(plain(&check.says())),
             Check::Or { or } => self.check(or),
         }
     }

@@ -127,7 +127,8 @@ impl Faces {
             };
             let later = deliver.clone();
             let interim = deliver.clone();
-            let found = Profiles::of(account.as_ref()).load(&url, Some(&job.user), via, move |old| interim(Some(old), true), Box::new(move |image| later(image, false)));
+            let profiles = job.scope.as_ref().map_or_else(|| Profiles::of(None), Profiles::for_scope);
+            let found = profiles.load(&url, Some(&job.user), via, move |old| interim(Some(old), true), Box::new(move |image| later(image, false)));
             if let Some(image) = found {
                 deliver(Some(image), false);
             }

@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod person;
+
 use crate::backend::{Backend, Ctl};
 use crate::ipc::N4n0Command;
 use crate::state::{N4n0Light, Snapshot};

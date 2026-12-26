@@ -137,7 +137,7 @@
   "Stop sharing sign-in": "Parar de compartilhar o acesso",
   "devices computers laptop sync history photos videos remove": "dispositivos computadores notebook sincronizar histórico fotos vídeos remover",
   "A VRChat sign-in borrowed from VRCX stays on this computer.": "Uma sessão do VRChat emprestada do VRCX fica neste computador.",
-  "History last synced {time}": "Última sincronização do histórico em {time}",
+  "History last synced {time}": "Última sincronização do histórico: {time}",
   "Waiting for a direct connection to sync history.": "Aguardando uma conexão direta para sincronizar o histórico.",
   "Sign in to the same VRChat account on both computers to sync history.": "Entre na mesma conta do VRChat nos dois computadores para sincronizar o histórico.",
   "Syncing history…": "Sincronizando o histórico…",

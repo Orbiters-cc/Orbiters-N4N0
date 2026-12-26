@@ -504,6 +504,8 @@ pub struct Pictures {
     dir: PathBuf,
     /// The account's mark: nothing is written once it is gone (signed out).
     mark: Option<(PathBuf, Account)>,
+    /// What is there is shown, nothing is added.
+    only_read: bool,
     cap: Mutex<u64>,
     touched: Mutex<HashSet<PathBuf>>,
     measured: Mutex<Option<Instant>>,
@@ -528,13 +530,17 @@ impl Pictures {
     }
     /// A folder that is no account's (this computer's own copy of VRCX's or VRCNext's pictures, tests).
     pub fn at(dir: PathBuf, cap: u64) -> Self {
-        Self { dir, mark: None, cap: Mutex::new(cap), touched: Mutex::default(), measured: Mutex::default() }
+        Self { dir, mark: None, only_read: false, cap: Mutex::new(cap), touched: Mutex::default(), measured: Mutex::default() }
+    }
+    /// The same, to which nothing is added (what is asked for came through another of the member's computers).
+    pub fn only_read(self) -> Self {
+        Self { only_read: true, ..self }
     }
     pub fn set_cap(&self, cap: u64) {
         *self.cap.locked() = cap;
     }
     fn writable(&self) -> bool {
-        self.mark.as_ref().is_none_or(|(root, account)| there(root, account))
+        !self.only_read && self.mark.as_ref().is_none_or(|(root, account)| there(root, account))
     }
     fn base(&self, key: &str) -> PathBuf {
         let name = hex(key);

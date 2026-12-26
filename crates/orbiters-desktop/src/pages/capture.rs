@@ -1775,6 +1775,9 @@ pub(crate) mod tests {
         fn friend_watch(&self, command: crate::controller::friend_watch::Command) {
             self.push(format!("{command:?}"));
         }
+        fn senses(&self, ask: crate::senses_view::Ask) {
+            self.push(format!("{ask:?}"));
+        }
         fn osc_routes(&self, command: crate::controller::osc_routes::Command) {
             self.push(format!("{command:?}"));
         }

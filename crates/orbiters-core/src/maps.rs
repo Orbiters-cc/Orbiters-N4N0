@@ -614,7 +614,7 @@ impl Api {
     }
 
     /// [`Api::multipart`] with another method (`PUT`: a capture's files replaced).
-    fn multipart_with(
+    pub(crate) fn multipart_with(
         &self,
         method: &str,
         token: &str,

@@ -246,7 +246,7 @@ fn list_that_reads<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOw
 }
 
 /// `null` reads as the type's default (serde's `default` covers only a missing field).
-fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(crate) fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
@@ -495,7 +495,7 @@ pub(crate) fn json<T: serde::de::DeserializeOwned>(response: ureq::http::Respons
 /// The answer is taken only when it does; when it does not read, or names something else (an empty `{"item":{}}`
 /// reads as a default item), what is there now is read again with `again`, and taken only when it shows what was
 /// asked. Otherwise the outcome is not known: an error, and nothing is sent again by this call.
-fn json_done<T: serde::de::DeserializeOwned>(
+pub(crate) fn json_done<T: serde::de::DeserializeOwned>(
     response: ureq::http::Response<ureq::Body>,
     required: &[&str],
     as_asked: impl Fn(&T) -> bool,
@@ -521,7 +521,7 @@ fn json_done<T: serde::de::DeserializeOwned>(
 
 /// `value` as `T`, when it holds every field at `required` (JSON pointers, `/item/grants`): a field a lenient read would
 /// make up (no grants, not public) is no evidence of what was done.
-fn with_fields<T: serde::de::DeserializeOwned>(value: serde_json::Value, required: &[&str]) -> anyhow::Result<T> {
+pub(crate) fn with_fields<T: serde::de::DeserializeOwned>(value: serde_json::Value, required: &[&str]) -> anyhow::Result<T> {
     if let Some(missing) = required.iter().find(|p| value.pointer(p).is_none()) {
         // A shape that does not say it: read again, as an answer that does not read.
         return Err(serde_json::from_str::<serde_json::Value>(&format!("missing {missing}")).unwrap_err().into()); // i18n: not shown (an internal marker that the answer lacked a field; only makes the answer read again)

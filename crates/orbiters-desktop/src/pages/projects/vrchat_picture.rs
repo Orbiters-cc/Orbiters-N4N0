@@ -61,7 +61,7 @@ impl Pictures {
 
 /// VRChat sign-in is allowed and signed in: pictures can be changed.
 pub(super) fn signed_in(cx: &Cx) -> bool {
-    cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some()
+    cx.snap.vrchat_login.acting_user().is_some()
 }
 
 /// Whether hovering an avatar's thumbnail shows the Edit icon and opens the Photoshoot studio:

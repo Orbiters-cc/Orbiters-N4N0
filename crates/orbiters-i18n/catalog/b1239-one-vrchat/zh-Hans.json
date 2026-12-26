@@ -1,8 +1,25 @@
 {
+  "Answer it on the computer that is signed in to VRChat.": "请在已登录 VRChat 的电脑上回应。",
+  "Change your profile on the computer that is signed in to VRChat.": "请在已登录 VRChat 的电脑上更改你的个人资料。",
+  "Share VRChat again": "重新共享 VRChat",
+  "Signed in on another of your computers": "已在你的另一台电脑上登录",
+  "Stop sharing VRChat": "停止共享 VRChat",
   "That computer couldn’t use your VRChat sign-in yet. It will try again.": "那台电脑暂时还无法使用你的 VRChat 登录，会自动重试。",
+  "This can only be done on the computer that is signed in to VRChat.": "这只能在已登录 VRChat 的电脑上进行。",
+  "This computer can show your VRChat through that one. To send or change something, you use that one.": "这台电脑可以通过那台电脑显示你的 VRChat。要发送或更改内容，请使用那台电脑。",
   "This computer couldn’t use that VRChat sign-in yet. It will try again.": "这台电脑暂时还无法使用那个 VRChat 登录，会自动重试。",
+  "This computer shows your VRChat through that one. To send or change something, use that one. To sign in on this computer, use the form below.": "这台电脑正在通过那台电脑显示你的 VRChat。要发送或更改内容，请使用那台电脑。要在这台电脑上登录，请使用下面的表单。",
+  "Through {device}": "通过 {device}",
+  "Update N4N0 on the computer that is signed in to VRChat.": "请更新已登录 VRChat 的电脑上的 N4N0。",
+  "Update N4N0 on {device} to use VRChat through it.": "请更新 {device} 上的 N4N0，才能通过它使用 VRChat。",
+  "Use VRChat through {device}": "通过 {device} 使用 VRChat",
+  "Uses VRChat through this computer": "通过这台电脑使用 VRChat",
   "VRChat asked for a code here. Sign in to VRChat on this computer.": "VRChat 在这里要求输入验证码。请在这台电脑上登录 VRChat。",
   "VRChat asked for a code on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上要求输入验证码。请在那台电脑上登录 VRChat。",
   "VRChat didn’t accept that computer’s sign-in here. Sign in to VRChat on this computer.": "VRChat 在这里没有接受那台电脑的登录。请在这台电脑上登录 VRChat。",
-  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上没有接受你的登录。请在那台电脑上登录 VRChat。"
+  "VRChat didn’t accept your sign-in on that computer. Sign in to VRChat there.": "VRChat 在那台电脑上没有接受你的登录。请在那台电脑上登录 VRChat。",
+  "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every minute until then.": "VRChat 的实时更新已中断。N4N0 正在重新连接，在此之前每分钟读取一次完整列表。",
+  "Your VRChat is not shared with it": "没有与它共享你的 VRChat",
+  "{device} can't be reached right now.": "目前无法连接 {device}。",
+  "{username}, through {device}": "{username}，通过 {device}"
 }

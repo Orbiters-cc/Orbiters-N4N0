@@ -2,11 +2,14 @@
 
 use super::super::draw::{self, Tint};
 use super::super::editor::{step_note, Field, UNNAMED};
+use super::super::feel_fields;
+use super::super::share::To;
 use super::super::{failed, meta, waiting, Do, Row};
 use super::layout::{TOP, W};
 use super::surface::{letters, Act};
 use super::*;
 use crate::automations_view::Ask;
+use crate::controller::shared_inbox::{Automations, Newest};
 use crate::pages::launcher;
 use crate::parts::social_notice::AutoInviteStatus;
 use egui::{Align2, Color32, CursorIcon, Order, PointerButton, Sense, Stroke, UiBuilder};
@@ -108,7 +111,7 @@ impl Play {
         } else if resp.clicked() {
             acts.push(if locked { Act::Moves } else { Act::Card(key, Of::Flow, !resp.clicked_by(PointerButton::Primary)) });
         }
-        let choices = || if locked { Vec::new() } else { flow_menu(whole.is_ok()) };
+        let choices = || if locked { Vec::new() } else { flow_menu(whole.is_ok(), self.store) };
         let picked = popup::context_menu(ui, &resp, "play-flow-menu", choices, |(_, name, glyph)| {
             let item = Item::new(name).icon(glyph);
             if *glyph == icons::TRASH { item.danger() } else { item }
@@ -117,12 +120,15 @@ impl Play {
             Some(0) => acts.push(Act::Card(key, Of::Flow, false)),
             Some(1) => acts.push(Act::Try(key)),
             Some(2) => acts.push(Act::Duplicate(key)),
+            Some(4) => acts.push(Act::Leave { key, at: r, to: To::File }),
+            Some(5) => acts.push(Act::Leave { key, at: r, to: To::Friends }),
+            Some(6) => acts.push(Act::Leave { key, at: r, to: To::Store }),
             Some(_) => acts.push(Act::Remove(key)),
             None => {}
         }
         resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, now_s, false);
+        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, feel_fields::of_row(cx.snap, &row.flow), now_s, false);
         let (says, ink) = match (row, whole) {
             _ if ask => (tr("Waits for your yes").to_string(), theme::accent()),
             (Some(row), _) if locked => (of_row(row), theme::WARN),
@@ -131,7 +137,11 @@ impl Play {
             (Some(_), Ok(())) if waits => (tr("Still runs as it was").to_string(), theme::fg_2()),
             (_, Err(why)) => (why.to_string(), theme::WARN),
             (Some(row), _) if as_kept => (of_row(row), if failed(&row.flow) { theme::DANGER } else { theme::fg_3() }),
-            _ => (tr("Off").to_string(), theme::fg_3()),
+            // Not kept yet: its switch opens the microphone all the same.
+            _ => {
+                let opens = self.flow_of(s).ok().and_then(|f| feel_fields::of_row(cx.snap, &Flow { on: false, ..f }));
+                (opens.map_or_else(|| tr("Off").to_string(), |l| l.says), theme::fg_3())
+            }
         };
         let says_txt = Txt::new(&says, letters(12.0, h)).color(ink);
         widgets::text_truncated(&p, pos2(left, second), Align2::LEFT_CENTER, &says_txt, x2 - left);
@@ -193,7 +203,7 @@ impl Play {
             [one] => Some(one),
             _ => None,
         };
-        let chosen = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).map(|s| self.flow_of(s).map(|_| s.key));
+        let chosen = self.sel.and_then(|k| self.doc.stack_of(k)).or(only).filter(|s| s.mine.is_none()).map(|s| self.flow_of(s).map(|_| s.key));
         let able = chosen.and_then(Result::ok);
         let try_b = Button::new(tr("Try it now")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).enabled(able.is_some()).id_salt("play-try");
         let try_w = try_b.desired_width(ui);
@@ -264,7 +274,8 @@ impl Play {
     }
 
     /// The card beside a block, and the one that goes back into its own.
-    pub(super) fn cards(&mut self, ui: &Ui, cx: &Cx, cam: &Cam, area: Rect, sight: Rect, now: f64) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cards(&mut self, ui: &Ui, cx: &Cx, cam: &Cam, area: Rect, sight: Rect, now: f64, acts: &mut Vec<Act>) {
         if let Some(mut card) = self.closing.take() {
             if self.card_shown(ui, cx, cam, area, sight, &mut card) {
                 self.closing = Some(card);
@@ -272,6 +283,7 @@ impl Play {
         }
         if let Some(mut card) = self.card.take() {
             let stays = self.card_shown(ui, cx, cam, area, sight, &mut card);
+            acts.extend(card.wants.take().map(|w| Act::Does(card.key, w)));
             self.card = Some(card);
             self.write_back(now);
             if !stays {
@@ -288,7 +300,12 @@ impl Play {
         let z = cam.view.zoom;
         // The value it changes, or the stack's name.
         let anchor = match card.of {
-            Of::Flow => {
+            Of::Mine if self.doc.block(card.key).is_some() => {
+                let laid = self.laid(ui, key, None);
+                let Some(l) = laid.of(card.key) else { return false };
+                Rect::from_min_size(at + l.rect.min.to_vec2() * z, vec2(l.rect.width(), l.head) * z)
+            }
+            Of::Flow | Of::Mine => {
                 let h = 46.0 * z.clamp(0.72, 1.1);
                 Rect::from_min_size(at - vec2(0.0, h), vec2(W * z, h - 6.0))
             }
@@ -351,6 +368,7 @@ impl Play {
                         }
                         self.card_note(ui, card, of);
                     }
+                    Of::Mine => done = self.mine_card(ui, card),
                     Of::Flow => {
                         let old = match of {
                             Some(Own::Rule(id)) => Some(Old::Rule(id)),
@@ -399,19 +417,19 @@ fn runs(ctx: &egui::Context, run: &Running, now_s: i64) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Pill {
+pub(super) enum Pill {
     Quiet,
     Go,
     Stop,
 }
 
-fn pill_width(ui: &Ui, label: &str, glyph: bool, h: f32) -> f32 {
+pub(super) fn pill_width(ui: &Ui, label: &str, glyph: bool, h: f32) -> f32 {
     widgets::text_size(ui, &Txt::new(label, letters(12.0, h)).weight(weight::SEMIBOLD)).x + (22.0 + if glyph { 16.0 } else { 0.0 }) * h
 }
 
 /// A small button over a stack, as large as the stack is seen.
 #[allow(clippy::too_many_arguments)]
-fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str>, kind: Pill, able: bool, h: f32) -> bool {
+pub(super) fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str>, kind: Pill, able: bool, h: f32) -> bool {
     let resp = ui.interact(r, id, if able { Sense::click() } else { Sense::hover() });
     widgets::note_control(ui.ctx(), label, r, able);
     let hover = anim::toggle(ui.ctx(), id.with("hover"), able && (resp.hovered() || resp.has_focus()), Spring::SNAPPY).clamp(0.0, 1.0);
@@ -460,20 +478,26 @@ fn switch(ui: &mut Ui, id: Id, r: Rect, on: bool, able: bool) -> bool {
     pressed
 }
 
-fn flow_menu(whole: bool) -> Vec<(u8, &'static str, &'static str)> {
+fn flow_menu(whole: bool, store: bool) -> Vec<(u8, &'static str, &'static str)> {
     let mut all = vec![(0, tr("Name and history"), icons::PENCIL_SIMPLE)];
     if whole {
         all.push((1, tr("Try it now"), icons::PLAY));
     }
-    all.extend([(2, tr("Duplicate"), icons::COPY), (3, tr("Delete the flow"), icons::TRASH)]);
+    all.extend([(2, tr("Duplicate"), icons::COPY), (5, tr("Share…"), icons::PAPER_PLANE_TILT)]);
+    if store {
+        all.push((6, tr("Publish in the store…"), icons::STOREFRONT));
+    }
+    all.extend([(4, tr("Save to a file…"), icons::FLOPPY_DISK), (3, tr("Delete the flow"), icons::TRASH)]);
     all
 }
 
-/// The questions that wait for a yes, and what runs for a while, over the surface.
-pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: Rect, now_s: i64, auto_invite: Option<&AutoInviteStatus>, todo: &mut Vec<Do>) {
+/// The questions that wait for a yes, what runs for a while and what a friend has just shared, over the surface.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: Rect, now_s: i64, auto_invite: Option<&AutoInviteStatus>, arrived: Option<&Automations>, todo: &mut Vec<Do>) {
     let status = &cx.snap.automations;
     let asks: Vec<&Ask> = status.asks.iter().filter(|a| a.until > now_s).collect();
-    if asks.is_empty() && auto_invite.is_none() {
+    let arrived = arrived.and_then(|a| Some((a.latest, a.newest.as_ref()?)));
+    if asks.is_empty() && auto_invite.is_none() && arrived.is_none() {
         return;
     }
     let w = sight.width().min(640.0);
@@ -494,9 +518,41 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
         au.add_space(if asks.is_empty() { 0.0 } else { 10.0 });
         crate::social_notice_ui::auto_invite_banner(&mut au, cx.ctl, running);
     }
+    if let Some((grant, newest)) = arrived {
+        au.add_space(if asks.is_empty() && auto_invite.is_none() { 0.0 } else { 10.0 });
+        arrival(&mut au, grant, newest, todo);
+    }
     au.add_space(12.0);
     let r = at.with_max_y(au.min_rect().bottom());
     ui.ctx().data_mut(|d| d.insert_temp(id, r.height()));
     let ppp = ui.ctx().pixels_per_point();
     ui.painter().set(ground, egui::Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(20.0), theme::surface_strong(), 1.0 / ppp)));
+}
+
+/// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.
+fn arrival(ui: &mut Ui, grant: u64, newest: &Newest, todo: &mut Vec<Do>) {
+    let look = Button::new(tr("Take a look")).variant(Variant::Primary).id_salt("automation-arrived-look");
+    let later = Button::new(tr("Not now")).variant(Variant::Secondary).id_salt("automation-arrived-later");
+    let (look_w, later_w) = (look.desired_width(ui), later.desired_width(ui));
+    let room = ui.available_width() - look_w - 8.0 - later_w - 16.0 - 54.0;
+    let says = match newest.title.as_str() {
+        "" => orbiters_i18n::tr!("{name} shared an automation with you", name = newest.by),
+        title => orbiters_i18n::tr!("{name} shared “{title}” with you", name = newest.by, title = title),
+    };
+    let g = ui.painter().layout_job(Txt::new(says, 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(room));
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (g.size().y + 24.0).max(44.0)), Sense::hover());
+    let tile = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0));
+    draw::tile(ui.painter(), tile, icons::PAPER_PLANE_TILT, draw::Tint::Accent);
+    let look_r = Rect::from_min_size(pos2(r.right() - look_w, r.center().y - 20.0), vec2(look_w, 40.0));
+    let later_r = Rect::from_min_size(pos2(look_r.left() - 8.0 - later_w, look_r.top()), vec2(later_w, 40.0));
+    let top = pos2(r.left() + 54.0, r.center().y - (g.size().y + 22.0) * 0.5);
+    let under = top + vec2(0.0, g.size().y + 12.0);
+    ui.painter().galley(top, g, theme::fg());
+    widgets::text_truncated(ui.painter(), under, Align2::LEFT_CENTER, &Txt::new(tr("Nothing is added before you have seen it"), 12.5).color(theme::fg_3()), room);
+    if widgets::activated_fresh(&look.show_at(ui, look_r)) {
+        todo.push(Do::LookAt { item: newest.item, grant, at: tile });
+    }
+    if widgets::activated_fresh(&later.show_at(ui, later_r)) {
+        todo.push(Do::NotNow(grant));
+    }
 }

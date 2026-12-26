@@ -108,6 +108,8 @@ impl Signalling for MemorySignalling {
 #[derive(Default)]
 pub struct MemorySource {
     files: Mutex<HashMap<[u8; 32], PathBuf>>,
+    /// Somebody plays on this device.
+    pub playing: AtomicBool,
 }
 
 impl MemorySource {
@@ -131,6 +133,10 @@ impl MemorySource {
 impl BlobSource for MemorySource {
     fn path_of(&self, hash: &[u8; 32]) -> Option<PathBuf> {
         locked(&self.files).get(hash).cloned()
+    }
+
+    fn gently(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
     }
 }
 

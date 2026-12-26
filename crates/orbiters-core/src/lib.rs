@@ -7,6 +7,7 @@ pub mod account;
 pub mod app_log;
 pub mod appearance;
 pub mod assets;
+pub mod automations_shared;
 pub mod avatar_history;
 pub mod avatar_search;
 pub mod bundle;

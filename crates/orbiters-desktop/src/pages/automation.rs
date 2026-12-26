@@ -10,20 +10,29 @@ pub mod card;
 mod chatgpt;
 mod draw;
 mod editor;
+mod exchange;
+mod feel_fields;
 mod learn;
+pub mod look;
 pub mod osc;
 mod osc_editor;
+mod osc_fields;
 pub mod play;
+pub mod share;
+pub mod store;
+pub mod travel;
 mod undo;
 pub mod vrcnext;
 
 use super::Cx;
-use crate::automations_view::{Ask, ChatGpt, Command, Moving, Old};
+use crate::automations_view::{Ask, Command, Moving, Old, Own};
+use crate::controller::automations::signed_in;
 use crate::controller::friend_watch;
 use draw::Tint;
+use share::{Sharing, To};
 use editor::Editor;
 use egui::{pos2, vec2, Align2, Rect, Sense, Ui, UiBuilder};
-use orbiters_core::launcher::{Source, Status};
+use orbiters_core::launcher::Status;
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{Condition, Rule, SetBy};
 use orbiters_n4n0_core::flows::moves::{Stage, Way};
@@ -35,6 +44,7 @@ use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
 use std::collections::HashMap;
+use travel::Here;
 
 /// The page's own state (what the window keeps between frames).
 #[derive(Default)]
@@ -45,6 +55,12 @@ pub struct State {
     gone: Option<undo::Gone>,
     /// Which of its tabs is on show, where there is more than the flows.
     tab: Tab,
+    pub files: travel::Files,
+    /// The window that shares, writes to a file or publishes, while there is one.
+    pub share: Option<Sharing>,
+    pub shared: exchange::Lists,
+    pub store: store::Tab,
+    follow: super::AccountFollow,
     vrcnext: vrcnext::Tab,
     osc: osc::Tab,
     /// The OSC tab was asked for: it is there with no route too.
@@ -59,6 +75,7 @@ enum Tab {
     #[default]
     Play,
     Flows,
+    Store,
     ChatGpt,
     Osc,
     Vrcnext,
@@ -89,6 +106,12 @@ impl State {
         }
     }
 
+    /// The store on show (screenshots, tests).
+    pub fn stage_store(&mut self) -> &mut store::Tab {
+        self.tab = Tab::Store;
+        &mut self.store
+    }
+
     /// The ChatGPT tab on show (screenshots, tests).
     pub fn stage_chatgpt(&mut self) {
         self.tab = Tab::ChatGpt;
@@ -113,7 +136,7 @@ impl State {
 
 /// How many of the account's run now (Home's card, the page's head).
 pub fn on(snap: &crate::state::Snapshot) -> usize {
-    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return 0 };
+    let Some(user_id) = signed_in(snap) else { return 0 };
     let ms = crate::controller::unix_ms();
     let now = (ms / 1000) as i64;
     let st = &snap.automations;
@@ -154,6 +177,14 @@ enum Do {
     Edit(usize, Rect),
     On(usize, bool),
     Copy(usize),
+    /// To friends, to a file or into the store, from where it was asked.
+    ShareOf { flow: Box<Flow>, own: Option<Own>, at: Rect, to: To },
+    /// One on Orbiters is looked at before anything of it is added.
+    Look { document: String, at: Rect },
+    LookAt { item: u64, grant: u64, at: Rect },
+    NotNow(u64),
+    /// One the member shares: who has it.
+    Mine { document: String, at: Rect },
     Run(usize),
     Delete(usize),
     DeleteNewer(u64, String),
@@ -194,8 +225,8 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-/// `whole`: with what the playground shows as blocks.
-fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64, whole: bool) -> String {
+/// `whole`: with what the playground shows as blocks; `feels`: what is said of what it feels ([`feel_fields::of_row`]).
+fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, whole: bool) -> String {
     let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
@@ -213,6 +244,9 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
             return osc::not_heard(&d.name, d.held);
         }
     }
+    if let Some(why) = osc_fields::not_heard(flow, &st.deaf) {
+        return why;
+    }
     let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
     // What went wrong stands alone: the rest is in the flow.
     if let Some(l) = flow.last.as_ref().filter(|_| failed(flow)) {
@@ -223,6 +257,11 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
         if !flow.on {
             return parts.join(" · ");
         }
+    }
+    match feels {
+        Some(line) if line.alone => return line.says,
+        Some(line) => parts.push(line.says),
+        None => {}
     }
     if whole {
         parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
@@ -320,12 +359,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let snap = cx.snap;
     let now = crate::controller::unix_ms() as i64 / 1000;
     let status = &snap.automations;
-    let account = match &snap.launcher.source {
-        Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
-        _ => None,
-    };
+    let account = signed_in(snap);
     let signed_in = account.is_some();
+    // The computer VRChat is used through: automations are set there.
+    let there = snap.vrchat_login.through.as_ref().map(|t| t.name.as_str()).filter(|_| !signed_in);
     let list = account.map(|a| rows(snap, a)).unwrap_or_default();
+    if list.iter().any(|r| feel_fields::by_frames(&r.flow)) {
+        feel_fields::look(&ctx, cx);
+    }
     let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
     let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
 
@@ -348,6 +389,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if signed_in && state.chatgpt_asked != Some(cx.visit) {
         state.chatgpt_asked = Some(cx.visit);
         cx.ctl.automations(Command::ChatGpt);
+        state.files.look();
+    }
+    let seen = state.follow.see(&snap.account, snap.settings.development);
+    if seen.changed {
+        state.share = None;
+    }
+    let owner = seen.owner;
+    let has_store = signed_in && state.store.allowed(&ctx, cx, &owner);
+    state.play.store = has_store;
+    if state.tab == Tab::Store && !has_store {
+        state.tab = Tab::Flows;
     }
     let tab = state.tab;
     if tab != Tab::Vrcnext {
@@ -360,13 +412,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         Tab::Osc => osc::says(snap),
         Tab::Vrcnext => tr("Each flow runs in one app only").to_string(),
         Tab::ChatGpt => chatgpt::says(&status.chatgpt, &list),
+        Tab::Store => tr("Made by other members, for you to add").to_string(),
         Tab::Play | Tab::Flows if signed_in => on_says(on(snap)),
-        Tab::Play | Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
+        Tab::Play | Tab::Flows => there.map_or_else(|| tr("Sign in to VRChat to set automations").to_string(), |device| tr!("Automations are set on {device}", device = device)),
     };
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
-        Tab::Vrcnext => Vec::new(),
-        Tab::Play | Tab::Flows | Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::Vrcnext | Tab::Store => Vec::new(),
+        Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::Play | Tab::Flows => vec![
+            super::header::Action::new("open", tr("Open a file"), icons::FOLDER_OPEN).icon_only().enabled(signed_in),
+            super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in),
+        ],
     };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let mut placed = header.place(ui, page, cx);
@@ -379,6 +436,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         options.push(widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "List")));
     } else if has_osc {
         options.push(widgets::SegOption::new(Tab::Play, tr_ctx("automation tab", "Flows")));
+    }
+    if has_store {
+        options.push(widgets::SegOption::new(Tab::Store, tr("Store")));
     }
     if has_chatgpt {
         options.push(widgets::SegOption::new(Tab::ChatGpt, chatgpt::NAME));
@@ -404,13 +464,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if let (Tab::Play, Some(account), None) = (tab, account, &status.problem) {
         let area = Rect::from_min_max(pos2(page.left() + 8.0, top + under - 8.0), page.max - vec2(8.0, 12.0));
         state.play.show(ui, cx, launcher, area, &list, account, now, running, &mut todo);
-        if header.show(ui, cx, &placed, None) == Some("new") {
-            state.play.begin();
+        match header.show(ui, cx, &placed, None) {
+            Some("new") => state.play.begin(),
+            Some("open") => state.files.choose(&ctx, placed.actions[0], account),
+            _ => {}
         }
         tab_row(ui, tabs, tab, &options, &mut todo);
         for d in todo {
-            carry_out(cx, state, &list, d, false);
+            carry_out(&ctx, cx, state, &list, d, false);
         }
+        over(ui, cx, launcher, state, &owner, &list, page, account);
         return;
     }
     let from = orbiters_ui::blur::next_shape(ui);
@@ -425,14 +488,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                 tab_row(ui, Some(Rect::from_min_size(pos2(tabs.left(), r.top()), tabs.size())), tab, &options, &mut todo);
                 ui.add_space(16.0);
+            } else {
+                // As far under the header as the playground stands.
+                ui.add_space(12.0);
             }
             if tab == Tab::Osc {
                 osc::show(ui, cx, index, &mut state.osc, &mut state.gone);
                 return;
             }
             if !signed_in {
-                super::section(ui, cx, index, icons::SIGN_IN, tr("Sign in to VRChat first"), None, |ui| {
-                    super::auto_accept::para(ui, tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it."), 13.0, theme::fg_3());
+                let (title, says) = match there {
+                    None => (tr("Sign in to VRChat first").to_string(), tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it.").to_string()),
+                    Some(device) => (
+                        tr!("Automations are set on {device}", device = device),
+                        tr!("{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.", device = device),
+                    ),
+                };
+                super::section(ui, cx, index, if there.is_some() { icons::DESKTOP } else { icons::SIGN_IN }, &title, None, |ui| {
+                    super::auto_accept::para(ui, &says, 13.0, theme::fg_3());
                     ui.add_space(14.0);
                     let b = Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Primary).id_salt("automation-sign-in");
                     let w = b.desired_width(ui);
@@ -462,7 +535,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 index += 1;
             }
             if tab == Tab::ChatGpt {
-                chatgpt::show(ui, cx, launcher, index, &list, status, now, &mut todo);
+                chatgpt::show(ui, cx, launcher, index, &list, status, now, has_store, &mut todo);
                 return;
             }
             if let Some(running) = running {
@@ -471,16 +544,22 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 });
                 index += 1;
             }
+            let here = Here { list: &list, came: &status.came, drafts: state.play.drafts(&list), lying: state.play.lying() };
+            if tab == Tab::Store {
+                state.store.show(ui, cx, launcher, &owner, &here);
+                return;
+            }
             if list.is_empty() && newer.is_empty() {
                 if status.problem.is_none() {
                     starters(ui, cx, index, default_who(snap), &mut todo);
                 }
+                state.shared.show(ui, cx, &owner, index + 1, &here, &mut todo);
                 return;
             }
             super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                 ui.add_space(-12.0);
                 for (i, row) in list.iter().enumerate() {
-                    entry(ui, &ctx, launcher, i, row, status, now, &mut todo);
+                    entry(ui, &ctx, launcher, i, row, status, feel_fields::of_row(snap, &row.flow), now, has_store, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
                     let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
@@ -490,19 +569,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 }
                 ui.add_space(-8.0);
             });
+            state.shared.show(ui, cx, &owner, index + 1, &here, &mut todo);
         });
     }).state.clamped_offset().y;
     super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
     match header.show(ui, cx, &placed, None) {
         Some("new") if tab == Tab::Osc => osc::new(&mut state.osc, placed.actions.last().copied().unwrap_or(page)),
-        Some("new") => todo.push(Do::New(placed.actions[0])),
+        Some("new") => todo.push(Do::New(placed.actions.last().copied().unwrap_or(page))),
+        Some("open") => state.files.choose(&ctx, placed.actions[0], account.unwrap_or_default()),
         Some("mute-all") => cx.ctl.osc_routes(crate::osc_routes_view::Command::MuteAll(!snap.osc_routes.all_muted)),
         _ => {}
     }
     tab_row(ui, tabs.filter(|_| beside), tab, &options, &mut todo);
     let by_key = !todo.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     for d in todo {
-        carry_out(cx, state, &list, d, by_key);
+        carry_out(&ctx, cx, state, &list, d, by_key);
     }
     if let Some(gone) = state.gone.as_mut() {
         if !gone.show(ui, cx, page, account) {
@@ -515,6 +596,58 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         }
     }
     osc::editor(ui, cx, &mut state.osc);
+    if let Some(account) = account.filter(|_| matches!(state.tab, Tab::Play | Tab::Flows | Tab::Store)) {
+        over(ui, cx, launcher, state, &owner, &list, page, account);
+    }
+}
+
+/// The windows over the page: what is shared, what was opened, dropped on the page or found in the store. What is added lies on the
+/// playground.
+#[allow(clippy::too_many_arguments)]
+fn over(ui: &mut Ui, cx: &mut Cx, launcher: &mut super::launcher::State, state: &mut State, owner: &super::Owner, list: &[Row], page: Rect, account: &str) {
+    let ctx = ui.ctx().clone();
+    let snap = cx.snap;
+    if let Some(sharing) = state.share.as_mut() {
+        if !sharing.show(ui, cx, launcher, owner) {
+            state.share = None;
+            state.shared.again();
+        }
+    }
+    let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| travel::is_one(p)).collect());
+    state.files.open(&ctx, Rect::from_center_size(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(page.center()), vec2(40.0, 40.0)), dropped, account);
+    state.files.opened(&ctx, page, account, share::server(cx));
+    let here = Here { list, came: &snap.automations.came, drafts: state.play.drafts(list), lying: state.play.lying() };
+    let mut added = state.files.show(ui, launcher, page, &here);
+    // One of the store's that a link names: known once Orbiters said whether this member sees the store.
+    if state.files.store.is_some() && (owner.account.is_empty() || !state.store.asking()) {
+        if let Some(asset) = state.files.store.take() {
+            if state.store.allowed(&ctx, cx, owner) {
+                state.tab = Tab::Store;
+                state.store.open(&ctx, cx, owner, Rect::from_center_size(page.center(), vec2(40.0, 40.0)), orbiters_core::automations_shared::Card { id: asset, ..Default::default() });
+            } else {
+                let why = if owner.account.is_empty() { tr("Sign in to Orbiters in Settings first.") } else { tr("The automation store is not open to you yet.") };
+                cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, why);
+            }
+        }
+    }
+    added.extend(state.store.window(ui, cx, launcher, owner, &here, account));
+    own_blocks(cx, &mut added);
+    // A new version of one that was left as it came takes its place; the rest is laid down.
+    for a in added.extract_if(.., |a| a.instead.is_some()) {
+        let Some(id) = a.instead else { continue };
+        cx.ctl.automations(Command::SaveFlow { flow: Box::new(a.flow), instead_of: None, token: 0 });
+        if let Some(came) = a.came {
+            cx.ctl.automations(Command::Came { came: crate::automations_view::Came { own: Own::Flow(id), ..*came } });
+        }
+        state.play.look_at(Kept::Flow(id));
+        cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Updated, and turned off until you turn it on"));
+    }
+    if !added.is_empty() {
+        state.play.take_in(added);
+        if state.tab != Tab::Play {
+            carry_out(&ctx, cx, state, &[], Do::Tab(Tab::Play), false);
+        }
+    }
 }
 
 /// The page's tabs in `at`.
@@ -529,12 +662,12 @@ fn tab_row(ui: &mut Ui, at: Option<Rect>, tab: Tab, options: &[widgets::SegOptio
 
 /// Its Undo comes in place of the one before.
 fn gone(state: &mut State, what: undo::What, title: String, cx: &Cx, by_key: bool) {
-    if let Source::SignedIn { user_id, .. } = &cx.snap.launcher.source {
-        state.gone = Some(undo::Gone::new(what, title, user_id.clone(), state.serial, by_key));
+    if let Some(account) = signed_in(cx.snap) {
+        state.gone = Some(undo::Gone::new(what, title, account.into(), state.serial, by_key));
     }
 }
 
-fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) {
+fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) {
     let old = |kept: Kept| match kept {
         Kept::Flow(_) => None,
         Kept::Rule(id) => Some(Old::Rule(id)),
@@ -547,7 +680,7 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
         Do::ReadyAsked(i, at) => state.editor = Some(Editor::of(state.serial, at, Flow { on: false, ..chatgpt::ready_made().swap_remove(i).2 }, None, None)),
         Do::Ready(i, at) => state.editor = Some(Editor::ready_made(state.serial, at, ready_made(default_who(cx.snap)).swap_remove(i).2)),
         // Blocks that hold others are changed where they are seen to.
-        Do::Edit(i, _) if list[i].flow.steps.iter().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Stop)) => {
+        Do::Edit(i, _) if list[i].flow.steps.iter().any(|s| matches!(s, Step::Loop { .. } | Step::If { .. } | Step::Group { .. } | Step::Stop)) => {
             state.tab = Tab::Play;
             state.play.look_at(list[i].kept);
         }
@@ -575,6 +708,31 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
         Do::Copy(i) => {
             let flow = Flow { id: 0, on: false, stopped: false, ran: 0, last: None, ..list[i].flow.clone() };
             cx.ctl.automations(Command::SaveFlow { flow: Box::new(flow), instead_of: None, token: 0 });
+        }
+        Do::ShareOf { flow, own, at, to } => {
+            let came = own.and_then(|o| cx.snap.automations.came.iter().find(|c| c.own == o).cloned());
+            match Sharing::new(state.serial, at, &flow, own, came, to) {
+                Ok(sharing) => state.share = Some(sharing),
+                Err(why) => {
+                    cx.toasts.push(ctx, orbiters_ui::toast::Kind::Error, why);
+                }
+            }
+        }
+        Do::Look { document, at } => look_there(ctx, cx, state, document, at),
+        Do::LookAt { item, grant, at } => {
+            state.play.pass(cx, grant);
+            if let Some(account) = signed_in(cx.snap) {
+                state.files.arrived(ctx, at, item, account, share::server(cx));
+            }
+        }
+        Do::NotNow(grant) => state.play.pass(cx, grant),
+        Do::Mine { document, at } => {
+            let own = cx.snap.automations.came.iter().find(|c| c.mine && c.document == document).map(|c| c.own);
+            match own.and_then(|o| list.iter().find(|r| play::own(r.kept) == o)) {
+                Some(row) => carry_out(ctx, cx, state, list, Do::ShareOf { flow: Box::new(row.flow.clone()), own, at, to: To::Friends }, by_key),
+                // Not on this computer: looked at as whoever has it sees it.
+                None => look_there(ctx, cx, state, document, at),
+            }
         }
         Do::Run(i) => {
             if let Kept::Flow(id) = list[i].kept {
@@ -618,6 +776,39 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
     }
 }
 
+/// The blocks of their own that what arrives came with, as this person's. In a new version of one that is here, a block it had already is that
+/// one, changed, when no other flow uses it.
+fn own_blocks(cx: &Cx, added: &mut [travel::Adding]) {
+    use orbiters_n4n0_core::flows::mine;
+    let st = &cx.snap.automations;
+    let mut flows: Vec<Flow> = added.iter().map(|a| a.flow.clone()).collect();
+    let mut new = Vec::new();
+    mine::taken_in(&mut flows, &st.mine, &mut || {
+        new.push(uuid::Uuid::new_v4().simple().to_string());
+        new.last().cloned().unwrap_or_default()
+    });
+    for (a, flow) in added.iter_mut().zip(flows) {
+        a.flow = flow;
+        let Some(old) = a.instead.and_then(|id| st.flows.iter().find(|f| f.id == id)) else { continue };
+        let had = [mine::held(&old.steps), mine::held(&old.otherwise)].concat();
+        let has = [mine::held(&a.flow.steps), mine::held(&a.flow.otherwise)].concat();
+        for one in has.iter().filter(|m| new.contains(&m.id)) {
+            let alone = |id: &str| !st.flows.iter().any(|f| f.id != old.id && mine::uses(f, id)) && !st.mine.iter().any(|m| mine::holds(&m.steps, id));
+            let Some(was) = had.iter().find(|h| h.name == one.name && alone(&h.id) && !has.iter().any(|m| m.id == h.id)) else { continue };
+            for list in [&mut a.flow.steps, &mut a.flow.otherwise] {
+                mine::each(list, &mut |id, _, _| if *id == one.id { id.clone_from(&was.id) });
+            }
+            cx.ctl.automations(Command::Mine { mine: mine::Mine { id: was.id.clone(), ..one.clone() } });
+        }
+    }
+}
+
+fn look_there(ctx: &egui::Context, cx: &Cx, state: &mut State, document: String, at: Rect) {
+    if let Some(account) = signed_in(cx.snap) {
+        state.files.link(ctx, at, document, account, share::server(cx));
+    }
+}
+
 /// Room at the end of a row: its switch and its menu.
 const CONTROLS_W: f32 = 112.0;
 const TEXT_X: f32 = draw::PAIR_W + 16.0;
@@ -629,7 +820,7 @@ fn run_button(kept: Kept) -> Button<'static> {
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
 #[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, now: i64, todo: &mut Vec<Do>) {
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, store: bool, todo: &mut Vec<Do>) {
     let moves = &st.moves;
     let flow = &row.flow;
     let width = ui.available_width();
@@ -638,7 +829,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, feels, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -700,10 +891,19 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
             todo.push(Do::On(i, is_on));
         }
     }
-    let items = [Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Delete")).icon(icons::TRASH).danger()];
-    match popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items) {
+    let to = |to: To| Do::ShareOf { flow: Box::new(flow.clone()), own: Some(play::own(row.kept)), at: menu, to };
+    let mut items = vec![Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Share…")).icon(icons::PAPER_PLANE_TILT)];
+    if store {
+        items.push(Item::new(tr("Publish in the store…")).icon(icons::STOREFRONT));
+    }
+    items.extend([Item::new(tr("Save to a file…")).icon(icons::FLOPPY_DISK), Item::new(tr("Delete")).icon(icons::TRASH).danger()]);
+    let picked = popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items);
+    match picked.map(|n| if !store && n > 2 { n + 1 } else { n }) {
         Some(0) => todo.push(Do::Edit(i, r)),
         Some(1) => todo.push(Do::Copy(i)),
+        Some(2) => todo.push(to(To::Friends)),
+        Some(3) => todo.push(to(To::Store)),
+        Some(4) => todo.push(to(To::File)),
         Some(_) => todo.push(Do::Delete(i)),
         None => {}
     }

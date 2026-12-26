@@ -10,7 +10,7 @@
 //! Ping: VRChat's own number is the way to its room's server. Its log names neither that server nor its ping, and its anti-cheat is not to be
 //! touched, so it is not to be had. What is measured is the way from this computer to VRChat's nearest address, and it is called "my connection".
 
-use crate::flows::{lasts, marked};
+use crate::flows::{lasts, marked, plain_name};
 use orbiters_i18n::{tr, tr_n};
 use phrases::{known_script, words, LETTERS_MOST, WAYS_MOST};
 use poses::{Pose, Poses, Stance};
@@ -162,7 +162,7 @@ impl Feel {
         }
     }
 
-    /// "VRChat runs under [15 frames a second]", as a check says it; empty for what only happens.
+    /// "my connection's ping is over [150 ms]", as a check says it; empty for what only happens.
     pub fn checks(&self) -> String {
         match self {
             Feel::Level { of, side, limit, .. } => {
@@ -170,12 +170,25 @@ impl Feel {
                 match (of, side) {
                     (Measure::Frames, Side::Under) => tr!("VRChat runs under {number}", number = limit),
                     (Measure::Frames, Side::Over) => tr!("VRChat runs over {number}", number = limit),
-                    (Measure::Ping, Side::Under) => tr!("My connection's ping is under {number}", number = limit),
-                    (Measure::Ping, Side::Over) => tr!("My connection's ping is over {number}", number = limit),
+                    (Measure::Ping, Side::Under) => tr!("my connection's ping is under {number}", number = limit),
+                    (Measure::Ping, Side::Over) => tr!("my connection's ping is over {number}", number = limit),
                 }
             }
-            Feel::Stall { .. } => tr("My connection does not answer").into(),
+            Feel::Stall { .. } => tr("my connection does not answer").into(),
             Feel::Pose { pose } => pose.checks(),
+            _ => String::new(),
+        }
+    }
+
+    /// The same said of its not being so; of a number, that is its other side.
+    pub fn checks_not(&self) -> String {
+        match self {
+            Feel::Level { of, side, limit, seconds } => {
+                let side = if *side == Side::Under { Side::Over } else { Side::Under };
+                Feel::Level { of: *of, side, limit: *limit, seconds: *seconds }.checks()
+            }
+            Feel::Stall { .. } => tr("my connection answers").into(),
+            Feel::Pose { pose } => pose.checks_not(),
             _ => String::new(),
         }
     }
@@ -192,7 +205,7 @@ impl Measure {
 }
 
 /// "0.5 s", "2 s".
-fn short(ms: u32) -> String {
+pub fn short(ms: u32) -> String {
     if ms % 1_000 == 0 {
         return lasts(ms / 1_000);
     }
@@ -200,10 +213,6 @@ fn short(ms: u32) -> String {
     tr!("{count} s", count = format!("{}.{}", tenths / 10, tenths % 10))
 }
 
-/// An avatar's parameter without the number VRCFury puts before it, another at each upload.
-pub fn plain_name(name: &str) -> &str {
-    crate::locomotion::strip_vrcfury_prefix(name).unwrap_or(name)
-}
 
 /// How far back over its limit something goes before it can be felt again.
 pub fn margin(of: Measure, limit: u32) -> f64 {

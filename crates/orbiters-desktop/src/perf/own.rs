@@ -19,16 +19,17 @@ pub struct Own {
 }
 
 /// This process's memory on the graphics cards' own chips, all cards together, in MB: Task Manager's "Dedicated GPU memory",
-/// as DXGI counts it. The adapters are found once a thread (a factory costs milliseconds; the query microseconds).
+/// as DXGI counts it. The adapters are found once a thread (a factory costs milliseconds; the query microseconds)
+/// and never let go: a main thread's are dropped while the process ends, where DXGI raises 0x87A in place of the exit code.
 #[cfg(windows)]
 pub fn graphics_memory() -> Option<f32> {
     use windows::core::Interface;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
     thread_local! {
-        static ADAPTERS: Vec<IDXGIAdapter3> = {
+        static ADAPTERS: std::mem::ManuallyDrop<Vec<IDXGIAdapter3>> = {
             // SAFETY: plain DXGI factory and adapter queries.
             let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
-            factory.map_or_else(Vec::new, |f| (0..).map_while(|i| unsafe { f.EnumAdapters1(i) }.ok()).filter_map(|a| a.cast().ok()).collect())
+            std::mem::ManuallyDrop::new(factory.map_or_else(Vec::new, |f| (0..).map_while(|i| unsafe { f.EnumAdapters1(i) }.ok()).filter_map(|a| a.cast().ok()).collect()))
         };
     }
     ADAPTERS.with(|adapters| {

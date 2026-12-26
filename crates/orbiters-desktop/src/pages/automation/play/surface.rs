@@ -2,6 +2,7 @@
 
 use super::super::draw::{self, Tint};
 use super::super::editor::{start_bits, step_bits, step_note, Bit, Field};
+use super::super::share::To;
 use super::super::{Do, Row, Tab};
 use super::layout::{self, Head, Laid, What, GAP, HEAD, TILE, TOP, W};
 use super::*;
@@ -24,7 +25,7 @@ const ROUND: f32 = 62.0;
 
 /// A stack of nothing.
 pub(super) fn empty() -> Laid<Piece> {
-    let nothing = Stack { key: 0, at: [0.0, 0.0], start: None, blocks: Vec::new(), of: None, name: String::new(), once: false, until: None, rest: 0 };
+    let nothing = Stack { key: 0, at: [0.0, 0.0], start: None, blocks: Vec::new(), of: None, mine: None, name: String::new(), once: false, until: None, rest: 0 };
     layout::lay(&nothing, None, &mut |_, _| Head { h: HEAD, pieces: Vec::new() })
 }
 
@@ -112,22 +113,24 @@ pub(super) fn letters(size: f32, zoom: f32) -> f32 {
 }
 
 /// How a stack is drawn.
-struct Look<'a> {
-    cam: Cam,
+pub(super) struct Look<'a> {
+    pub(super) cam: Cam,
     /// Its corner on the screen.
-    at: Pos2,
+    pub(super) at: Pos2,
     /// Where the run is, on its blocks.
-    marks: HashMap<Key, Mark>,
+    pub(super) marks: HashMap<Key, Mark>,
     /// The flow as it runs.
-    flow: Option<&'a Flow>,
+    pub(super) flow: Option<&'a Flow>,
     /// It hangs on nothing, so it never runs.
-    loose: bool,
+    pub(super) loose: bool,
     /// It is in the hand.
-    ghost: bool,
+    pub(super) ghost: bool,
+    /// What its blanks are called: whoever adds it chooses those.
+    pub(super) blanks: &'a [String],
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Mark {
+pub(super) enum Mark {
     /// The run is at it now.
     Now,
     Failed,
@@ -149,7 +152,16 @@ pub(super) enum Act {
     AsKept(Key),
     Try(Key),
     Moves,
+    /// To friends, to a file or into the store, from where it was asked.
+    Leave { key: Key, at: Rect, to: To },
     Lift { key: Key, rest: bool },
+    /// Shift and a press: from the block chosen to this one.
+    Reach(Key),
+    /// Several blocks become one of the person's own; one of those opened; one asked to go, from where; what its card or its menu asks.
+    MakeOne(Key),
+    OpenMine(String),
+    LetGo { id: String, from: Rect },
+    Does(Key, mine::Wants),
 }
 
 impl Play {
@@ -182,6 +194,9 @@ impl Play {
             (self.sel, self.focus) = (Some(key), Some(key));
             self.reveal(&su, key, sight);
         }
+        if ready && !self.incoming.is_empty() {
+            self.lay_in(&su, sight, now);
+        }
         self.moves(&su, &ground, area, |p| area.contains(p) && !palette.contains(p));
         let view = self.seen(&ctx).unwrap_or(View { at: Vec2::ZERO, zoom: 1.0 });
         let cam = Cam { from: area.min, view };
@@ -205,11 +220,13 @@ impl Play {
             self.nothing_yet(&mut su, cx, sight, now);
         }
 
-        self.palette(&mut su, cx, palette, &cam, sight, now);
+        self.palette(&mut su, cx, palette, &cam, sight, now, &mut acts);
         self.bin(&su, palette);
         self.bar(&mut su, cx, area, sight, now);
-        around::asks(&mut su, launcher, cx, sight, now_s, auto_invite, todo);
-        self.cards(ui, cx, &cam, area, sight, now);
+        let arrived = Some(&cx.snap.shared_inbox.automations).filter(|a| a.latest != self.passed);
+        around::asks(&mut su, launcher, cx, sight, now_s, auto_invite, arrived, todo);
+        self.cards(ui, cx, &cam, area, sight, now, &mut acts);
+        self.going(&ctx, cx, now);
 
         for act in acts {
             let flow = |s: &Self, key: Key| match s.doc.stack(key).and_then(|s| s.of) {
@@ -238,10 +255,24 @@ impl Play {
                     }
                 }
                 Act::Turn(key, on) => self.turn(cx, key, on, now),
+                Act::Update(key) if self.doc.stack(key).is_some_and(|s| s.mine.is_some()) => self.update_mine(cx, key, now),
                 Act::Update(key) => self.save(cx, key, true, now),
+                Act::AsKept(key) if self.doc.stack(key).is_some_and(|s| s.mine.is_some()) => self.mine_as_kept(key, now),
                 Act::AsKept(key) => self.as_kept(key, now),
+                Act::Reach(key) => self.reach(key),
+                Act::MakeOne(key) => self.make_one(cx, key, now),
+                Act::OpenMine(id) => self.open_mine(ui, &id, None, sight, now),
+                Act::LetGo { id, from } => self.asks_to_go(id, from),
+                Act::Does(key, wants) => self.does(ui, key, wants, sight, now),
                 Act::Try(key) => self.try_it(cx, key),
                 Act::Moves => todo.push(Do::Tab(Tab::Vrcnext)),
+                Act::Leave { key, at, to } => {
+                    // As it is drawn, also while something of it is missing.
+                    if let Some(flow) = self.doc.stack(key).and_then(|s| s.drawn().onto(&Flow::new(Start::Press, Vec::new()))) {
+                        let own = self.doc.stack(key).and_then(|s| s.of);
+                        todo.push(Do::ShareOf { flow: Box::new(flow), own, at, to });
+                    }
+                }
                 Act::Lift { key, rest } => self.lift(&cam, &ctx, key, rest),
             }
         }
@@ -363,6 +394,17 @@ impl Play {
             self.find = true;
         }
         let Some(sel) = self.sel.filter(|k| self.doc.stack_of(*k).is_some()) else { return };
+        // Shift and an arrow: one more, or one less, of the blocks chosen together.
+        for (key, by) in [(Code::ArrowDown, 1), (Code::ArrowUp, -1)] {
+            if press(Modifiers::SHIFT, key) {
+                let to = self.upto.filter(|(from, _)| *from == sel).map_or(sel, |(_, to)| to);
+                let next = self.doc.spot_of(to).and_then(|s| self.doc.list(s.holder, s.other)?.get(s.at.checked_add_signed(by)?).map(|b| b.key));
+                if let Some(next) = next {
+                    self.upto = Some((sel, next));
+                }
+                return;
+            }
+        }
         if press(Modifiers::NONE, Code::Delete) || press(Modifiers::NONE, Code::Backspace) {
             self.remove(cx, sel, now);
         } else if press(command, Code::D) {
@@ -396,7 +438,7 @@ impl Play {
         let Some(from) = ctx.input(|i| i.pointer.press_origin()).map(|p| cam.surface(p)) else { return };
         let Some(s) = self.doc.stack_of(key) else { return };
         let (stack, at) = (s.key, pos2(s.at[0], s.at[1]));
-        let first = s.start.is_none() && s.of.is_none() && s.blocks.first().is_some_and(|b| b.key == key) && (rest || s.blocks.len() == 1);
+        let first = s.start.is_none() && s.of.is_none() && s.mine.is_none() && s.blocks.first().is_some_and(|b| b.key == key) && (rest || s.blocks.len() == 1);
         let whole = key == stack || s.start.as_ref().is_some_and(|b| b.0 == key) || first;
         self.sel = Some(if key == stack { s.head() } else { key });
         let before = self.doc.stacks.clone();
@@ -448,6 +490,10 @@ impl Play {
                 let hole = hole.filter(|(s, _)| self.doc.stack_of(s.holder).is_some_and(|t| t.key == key));
                 let laid = self.laid(ui, key, hole);
                 let Some(spot) = laid.spot((p - at).to_pos2()) else { continue };
+                // A block of the person's own starts nothing, and does not hold itself.
+                if d.start.is_some() && self.doc.stack(key).is_some_and(|s| s.mine.is_some()) || self.holds_itself(key, &d.blocks) {
+                    continue;
+                }
                 if d.start.is_some() {
                     d.onto = Some(key);
                 } else {
@@ -557,9 +603,9 @@ impl Play {
         }
         // The block under it shows through.
         p.multiply_opacity(0.86);
-        let look = Look { cam: *cam, at, marks: HashMap::new(), flow: None, loose: false, ghost: true };
+        let look = Look { cam: *cam, at, marks: HashMap::new(), flow: None, loose: false, ghost: true, blanks: &[] };
         for l in laid.lines.iter().filter(|l| !matches!(l.what, What::Add(_) | What::AddOtherwise)) {
-            self.paint(ui, &p, launcher, &stack, l, l.rect, &look, 0.0, false);
+            paint_line(&p, launcher, &stack, l, l.rect, &look, 0.0, false, false);
         }
     }
 
@@ -587,7 +633,7 @@ impl Play {
         let ctx = ui.ctx().clone();
         let hole = hole.filter(|(s, _)| self.doc.stack_of(s.holder).is_some_and(|t| t.key == key));
         let laid = self.laid(ui, key, hole);
-        let focus = self.focus;
+        let (focus, hint) = (self.focus, self.place.is_some() && self.drag.is_none());
         let Some(stack) = self.doc.stack(key) else { return };
         let z = cam.view.zoom;
         let row = stack.of.and_then(|o| list.iter().find(|r| own(r.kept) == o));
@@ -598,8 +644,9 @@ impl Play {
             at: cam.screen(pos2(stack.at[0], stack.at[1])),
             marks: row.filter(|_| as_kept).map(|r| marks(stack, &r.flow, running(cx, stack.of))).unwrap_or_default(),
             flow: row.map(|r| &r.flow),
-            loose: stack.start.is_none(),
+            loose: stack.start.is_none() && stack.mine.is_none(),
             ghost: false,
+            blanks: &[],
         };
         let whole = Rect::from_min_size(look.at - vec2(0.0, TOP * z), vec2(W, laid.size.y + TOP) * z).expand(8.0);
         let visible = whole.intersects(ui.clip_rect());
@@ -649,7 +696,8 @@ impl Play {
                         acts.push(Act::Lift { key: if locked { key } else { l.key }, rest: ctx.input(|i| i.modifiers.shift) });
                     } else if resp.clicked_by(PointerButton::Primary) {
                         resp.request_focus();
-                        acts.push(if locked { Act::Moves } else { Act::Select(l.key) });
+                        let shift = ctx.input(|i| i.modifiers.shift) && l.what == What::Block;
+                        acts.push(if locked { Act::Moves } else if shift { Act::Reach(l.key) } else { Act::Select(l.key) });
                     } else if resp.clicked() {
                         // By key: what it holds opens.
                         acts.push(match first {
@@ -659,7 +707,9 @@ impl Play {
                     }
                     let block = stack.block(l.key);
                     let splits = block.is_some() && self.doc.spot_of(l.key).is_some_and(|s| s.at > 0 || s.holder != key || stack.start.is_some());
-                    let choices = || if locked { Vec::new() } else { menu(block.is_some(), splits, first.is_some()) };
+                    let own = block.is_some_and(|b| matches!(b.step, Step::Group { .. }));
+                    let together = self.chosen_together().is_some() && self.is_among(l.key);
+                    let choices = || if locked { Vec::new() } else { menu(block.is_some(), splits, first.is_some(), own, together) };
                     let picked = popup::context_menu(ui, &resp, "play-menu", choices, |(_, name, glyph)| {
                         let item = Item::new(name).icon(glyph);
                         if *glyph == icons::TRASH { item.danger() } else { item }
@@ -668,6 +718,9 @@ impl Play {
                         Some(0) => acts.extend(first.map(|f| Act::Card(l.key, of(f), false))),
                         Some(1) => acts.push(Act::Duplicate(l.key)),
                         Some(2) => acts.push(Act::Split(l.key)),
+                        Some(4) => acts.push(Act::MakeOne(l.key)),
+                        Some(5) => acts.push(Act::Does(l.key, mine::Wants::Open)),
+                        Some(6) => acts.push(Act::Does(l.key, mine::Wants::Apart)),
                         Some(_) => acts.push(Act::Remove(l.key)),
                         None => {}
                     }
@@ -676,7 +729,7 @@ impl Play {
                     }
                     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered() && self.drag.is_none(), Spring::SNAPPY).clamp(0.0, 1.0);
                     let r = if comes(l.key) { r.translate(from) } else { *r };
-                    self.paint(ui, &p, launcher, stack, l, r, &look, hover, locked);
+                    paint_line(&p, launcher, stack, l, r, &look, hover, locked, false);
                     // Its values.
                     for (i, piece) in l.pieces.iter().enumerate() {
                         let Some(field) = piece.field else { continue };
@@ -696,7 +749,7 @@ impl Play {
                         let mark = Rect::from_center_size(pos2(head.right() - 15.0 * z, head.top() + HEAD * 0.5 * z), vec2(24.0, 24.0) * z);
                         ui.interact(mark, id.with("note"), Sense::hover()).on_hover_text(says);
                     }
-                    let sel = anim::toggle(&ctx, id.with("sel"), self.sel == Some(l.key), Spring::SNAPPY).clamp(0.0, 1.0);
+                    let sel = anim::toggle(&ctx, id.with("sel"), self.sel == Some(l.key) || self.is_among(l.key), Spring::SNAPPY).clamp(0.0, 1.0);
                     if sel > 0.01 {
                         let ring = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
                         p.rect_stroke(ring, theme::radius(16.0 * z), Stroke::new(1.5, theme::white(0.62 * sel)), egui::StrokeKind::Inside);
@@ -720,7 +773,7 @@ impl Play {
                         acts.push(Act::Place(spot));
                     }
                 }
-                _ if visible => self.paint(ui, &p, launcher, stack, l, *r, &look, 0.0, locked),
+                _ if visible => paint_line(&p, launcher, stack, l, *r, &look, 0.0, locked, hint),
                 _ => {}
             }
         }
@@ -732,100 +785,106 @@ impl Play {
                 let on = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
                 p.rect_stroke(on, theme::radius(16.0 * z), Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
             }
-            self.over_stack(ui, cx, cam, sight, key, row, as_kept, locked, now_s, acts);
+            if stack.mine.is_some() {
+                self.over_mine(ui, cam, sight, key, acts);
+            } else {
+                self.over_stack(ui, cx, cam, sight, key, row, as_kept, locked, now_s, acts);
+            }
         }
         if focus.is_some_and(|k| laid.of(k).is_some()) {
             self.focus = None;
         }
     }
+}
 
-    /// The ground, the tile and the words of one line of a stack, at `r` from its corner.
-    #[allow(clippy::too_many_arguments)]
-    fn paint(&self, ui: &Ui, p: &Painter, launcher: &mut launcher::State, stack: &Stack, l: &layout::Line<Piece>, r: Rect, look: &Look<'_>, hover: f32, dim: bool) {
-        let z = look.cam.view.zoom;
-        let on = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
-        if !on.expand(4.0).intersects(p.clip_rect()) {
-            return;
+/// The ground, the tile and the words of one line of a stack, at `r` from its corner. `hint`: what to do with the place that is chosen is said in it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_line(p: &Painter, launcher: &mut launcher::State, stack: &Stack, l: &layout::Line<Piece>, r: Rect, look: &Look<'_>, hover: f32, dim: bool, hint: bool) {
+    let z = look.cam.view.zoom;
+    let on = Rect::from_min_size(look.at + r.min.to_vec2() * z, r.size() * z);
+    if !on.expand(4.0).intersects(p.clip_rect()) {
+        return;
+    }
+    if l.joined && !look.ghost && matches!(l.what, What::Hole | What::Start | What::Block) {
+        let x = on.left() + (8.0 + TILE * 0.5) * z;
+        p.rect_filled(Rect::from_min_max(pos2(x - z.max(0.5), on.top() - (GAP + 1.0) * z), pos2(x + z.max(0.5), on.top() + 1.0)), 0.0, theme::white(0.16));
+    }
+    let radius = theme::radius(16.0 * z);
+    match l.what {
+        What::Ground(_) => {
+            p.rect_filled(on, theme::radius(14.0 * z), theme::alpha(theme::ink_950(), 0.62));
         }
-        if l.joined && !look.ghost && matches!(l.what, What::Hole | What::Start | What::Block) {
-            let x = on.left() + (8.0 + TILE * 0.5) * z;
-            p.rect_filled(Rect::from_min_max(pos2(x - z.max(0.5), on.top() - (GAP + 1.0) * z), pos2(x + z.max(0.5), on.top() + 1.0)), 0.0, theme::white(0.16));
+        What::Otherwise => {
+            widgets::text(p, pos2(on.left() + 18.0 * z, on.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Otherwise"), letters(12.5, z)).weight(weight::MEDIUM).color(theme::fg_3()));
         }
-        let radius = theme::radius(16.0 * z);
-        match l.what {
-            What::Ground(_) => {
-                p.rect_filled(on, theme::radius(14.0 * z), theme::alpha(theme::ink_950(), 0.62));
+        What::Hole => {
+            p.rect_filled(on, radius, theme::alpha(theme::accent(), 0.09));
+            p.rect_stroke(on, radius, Stroke::new(1.5, theme::alpha(theme::accent(), 0.7)), egui::StrokeKind::Inside);
+            if hint {
+                widgets::text_truncated(p, on.center(), Align2::CENTER_CENTER, &Txt::new(tr("Choose a block on the left"), letters(12.5, z)).color(theme::fg_2()), on.width() - 16.0);
             }
-            What::Otherwise => {
-                widgets::text(p, pos2(on.left() + 18.0 * z, on.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Otherwise"), letters(12.5, z)).weight(weight::MEDIUM).color(theme::fg_3()));
+        }
+        What::Start | What::Block => {
+            let block = stack.block(l.key);
+            let start = l.what == What::Start;
+            let quiet = look.loose && !look.ghost || dim;
+            let mark = look.marks.get(&l.key);
+            let ground = match (start, quiet) {
+                (true, _) => theme::mix(theme::ink_800(), theme::accent(), 0.085),
+                (_, true) => theme::mix(theme::ink_800(), theme::ink_850(), 0.7),
+                _ => theme::ink_800(),
+            };
+            p.rect_filled(on, radius, theme::mix(ground, theme::ink_700(), 0.45 * hover));
+            if let Some(Mark::Now | Mark::Round(_)) = mark {
+                let strong = if mark == Some(&Mark::Now) { 0.95 } else { 0.35 };
+                p.rect_stroke(on, radius, Stroke::new(1.5, theme::alpha(theme::accent(), strong)), egui::StrokeKind::Inside);
             }
-            What::Hole => {
-                p.rect_filled(on, radius, theme::alpha(theme::accent(), 0.09));
-                p.rect_stroke(on, radius, Stroke::new(1.5, theme::alpha(theme::accent(), 0.7)), egui::StrokeKind::Inside);
-                if self.place.is_some() && self.drag.is_none() {
-                    widgets::text_truncated(p, on.center(), Align2::CENTER_CENTER, &Txt::new(tr("Choose a block on the left"), letters(12.5, z)).color(theme::fg_2()), on.width() - 16.0);
-                }
-            }
-            What::Start | What::Block => {
-                let block = stack.block(l.key);
-                let start = l.what == What::Start;
-                let quiet = look.loose && !look.ghost || dim;
-                let mark = look.marks.get(&l.key);
-                let ground = match (start, quiet) {
-                    (true, _) => theme::mix(theme::ink_800(), theme::accent(), 0.085),
-                    (_, true) => theme::mix(theme::ink_800(), theme::ink_850(), 0.7),
-                    _ => theme::ink_800(),
+            let tile = Rect::from_min_size(on.min + vec2(8.0, 8.0) * z, vec2(TILE, TILE) * z);
+            // Who it is about, when it is someone in particular: one who is still to be chosen has no face.
+            let who = stack.start.as_ref().filter(|_| start).and_then(|s| s.1.who());
+            let people: Vec<(&str, &str)> = who.map(|w| w.people().iter().filter(|p| !document::is_blank(&p.id)).map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
+            if !people.is_empty() {
+                launcher::people_picture(p, tile, launcher, &people, icons::USERS, !quiet);
+            } else {
+                let (glyph, tint) = match (&stack.start, block) {
+                    (Some((_, s)), _) if start => (draw::start_glyph(s), Tint::Accent),
+                    (_, Some(b)) if mark == Some(&Mark::Failed) => (draw::step_glyph(&b.step), Tint::Failed),
+                    (_, Some(b)) => (draw::step_glyph(&b.step), draw::step_tint(&b.step)),
+                    _ => (icons::PLUS, Tint::Plain),
                 };
-                p.rect_filled(on, radius, theme::mix(ground, theme::ink_700(), 0.45 * hover));
-                if let Some(Mark::Now | Mark::Round(_)) = mark {
-                    let strong = if mark == Some(&Mark::Now) { 0.95 } else { 0.35 };
-                    p.rect_stroke(on, radius, Stroke::new(1.5, theme::alpha(theme::accent(), strong)), egui::StrokeKind::Inside);
-                }
-                let tile = Rect::from_min_size(on.min + vec2(8.0, 8.0) * z, vec2(TILE, TILE) * z);
-                // Who it is about, when it is someone in particular.
-                let who = stack.start.as_ref().filter(|_| start).and_then(|s| s.1.who());
-                let people: Vec<(&str, &str)> = who.map(|w| w.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
-                if !people.is_empty() {
-                    launcher::people_picture(p, tile, launcher, &people, icons::USERS, !quiet);
-                } else {
-                    let (glyph, tint) = match (&stack.start, block) {
-                        (Some((_, s)), _) if start => (draw::start_glyph(s), Tint::Accent),
-                        (_, Some(b)) if mark == Some(&Mark::Failed) => (draw::step_glyph(&b.step), Tint::Failed),
-                        (_, Some(b)) => (draw::step_glyph(&b.step), draw::step_tint(&b.step)),
-                        _ => (icons::PLUS, Tint::Plain),
-                    };
-                    draw::tile(p, tile, glyph, tint);
-                }
-                let ink = if quiet { theme::fg_2() } else { theme::fg() };
-                for piece in &l.pieces {
-                    let at = Rect::from_min_size(on.min + piece.rect.min.to_vec2() * z, piece.rect.size() * z);
-                    match piece.field {
-                        None => {
-                            widgets::text(p, pos2(at.left(), at.center().y), Align2::LEFT_CENTER, &Txt::new(&piece.text, letters(WORDS, z)).weight(weight::MEDIUM).color(ink));
-                        }
-                        Some(Field::More) => {
-                            p.circle_filled(at.center(), at.height() * 0.42, theme::white(0.07));
-                            widgets::icon(p, at.center(), icons::PLUS, 11.0 * z, theme::fg_2());
-                        }
-                        Some(_) => {
-                            p.rect_filled(at, theme::radius(at.height() * 0.5), theme::white(0.085));
-                            // (A little more room than was measured: letters come in halves at any zoom.)
-                            widgets::text_truncated(p, at.center(), Align2::CENTER_CENTER, &Txt::new(&piece.text, letters(VALUE, z)).weight(weight::SEMIBOLD).color(ink), at.width() - 12.0 * z);
-                        }
+                draw::tile(p, tile, glyph, tint);
+            }
+            let ink = if quiet { theme::fg_2() } else { theme::fg() };
+            for piece in &l.pieces {
+                let at = Rect::from_min_size(on.min + piece.rect.min.to_vec2() * z, piece.rect.size() * z);
+                match piece.field {
+                    None => {
+                        widgets::text(p, pos2(at.left(), at.center().y), Align2::LEFT_CENTER, &Txt::new(&piece.text, letters(WORDS, z)).weight(weight::MEDIUM).color(ink));
+                    }
+                    Some(Field::More) => {
+                        p.circle_filled(at.center(), at.height() * 0.42, theme::white(0.07));
+                        widgets::icon(p, at.center(), icons::PLUS, 11.0 * z, theme::fg_2());
+                    }
+                    Some(_) => {
+                        let blank = look.blanks.contains(&piece.text);
+                        let ink = if blank { theme::accent() } else { ink };
+                        p.rect_filled(at, theme::radius(at.height() * 0.5), if blank { theme::alpha(theme::accent(), 0.16) } else { theme::white(0.085) });
+                        // (A little more room than was measured: letters come in halves at any zoom.)
+                        widgets::text_truncated(p, at.center(), Align2::CENTER_CENTER, &Txt::new(&piece.text, letters(VALUE, z)).weight(weight::SEMIBOLD).color(ink), at.width() - 12.0 * z);
                     }
                 }
-                let y = on.top() + HEAD * 0.5 * z;
-                if let Some(Mark::Round(says)) = mark {
-                    widgets::text(p, pos2(on.right() - 14.0 * z, y), Align2::RIGHT_CENTER, &Txt::new(says, letters(12.0, z)).weight(weight::SEMIBOLD).color(theme::accent()));
-                } else if let Some((glyph, _)) = block.zip(look.flow).and_then(|(b, f)| step_note(f, &b.step)) {
-                    widgets::icon(p, pos2(on.right() - 15.0 * z, y), glyph, 13.0 * z, theme::fg_3());
-                }
             }
-            What::Add(_) | What::AddOtherwise => {}
+            let y = on.top() + HEAD * 0.5 * z;
+            if let Some(Mark::Round(says)) = mark {
+                widgets::text(p, pos2(on.right() - 14.0 * z, y), Align2::RIGHT_CENTER, &Txt::new(says, letters(12.0, z)).weight(weight::SEMIBOLD).color(theme::accent()));
+            } else if let Some((glyph, _)) = block.zip(look.flow).and_then(|(b, f)| step_note(f, &b.step)) {
+                widgets::icon(p, pos2(on.right() - 15.0 * z, y), glyph, 13.0 * z, theme::fg_3());
+            }
         }
-        let _ = ui;
+        What::Add(_) | What::AddOtherwise => {}
     }
 }
+
 
 /// Whether what is in the hand lay on the surface before, rather than in the palette.
 fn lay_before(d: &Drag) -> bool {
@@ -834,7 +893,7 @@ fn lay_before(d: &Drag) -> bool {
 
 /// What is in the hand, as a stack of its own.
 fn held(d: &Drag) -> Option<Stack> {
-    d.stack.is_none().then(|| Stack { key: Key::MAX, at: [0.0, 0.0], start: d.start.clone(), blocks: d.blocks.clone(), of: None, name: String::new(), once: false, until: None, rest: 0 })
+    d.stack.is_none().then(|| Stack { key: Key::MAX, at: [0.0, 0.0], start: d.start.clone(), blocks: d.blocks.clone(), of: None, mine: None, name: String::new(), once: false, until: None, rest: 0 })
 }
 
 /// Where a run is, on the blocks: the one it is at, the rounds, and the one that failed last.
@@ -902,7 +961,7 @@ fn add(ui: &mut Ui, at: Rect, z: f32, salt: (Key, bool), text: &str, dragging: b
     pressed
 }
 
-fn menu(held: bool, splits: bool, values: bool) -> Vec<(u8, &'static str, &'static str)> {
+fn menu(held: bool, splits: bool, values: bool, own: bool, together: bool) -> Vec<(u8, &'static str, &'static str)> {
     let mut all = Vec::new();
     if values {
         all.push((0, tr("Edit"), icons::PENCIL_SIMPLE));
@@ -910,6 +969,12 @@ fn menu(held: bool, splits: bool, values: bool) -> Vec<(u8, &'static str, &'stat
     all.push((1, tr("Duplicate"), icons::COPY));
     if splits {
         all.push((2, tr("Split from here"), icons::SCISSORS));
+    }
+    if own {
+        all.extend([(5, tr("See its blocks"), icons::STACK), (6, tr("Put its blocks here"), icons::ROWS)]);
+    }
+    if held {
+        all.push((4, if together { tr("Make one block of these") } else { tr("Make one block from here on") }, icons::STACK));
     }
     all.push((3, if held { tr("Remove") } else { tr("Delete the flow") }, icons::TRASH));
     all

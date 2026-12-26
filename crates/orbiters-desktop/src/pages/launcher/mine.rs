@@ -293,8 +293,24 @@ pub(super) fn settle(state: &mut State, clock: f64) {
     }
 }
 
+/// Why nothing of the account is changed from here: it is signed in on another of the member's computers (batch 1239).
+fn not_here(state: &State) -> Option<&'static str> {
+    state.data.elsewhere.then(|| tr("Change your profile on the computer that is signed in to VRChat."))
+}
+
+/// `resp` with what a press of it does, or why it does nothing.
+fn hinted(resp: egui::Response, not_here: Option<&str>, cursor: CursorIcon, does: &str) {
+    match not_here {
+        Some(why) => resp.on_hover_text(why),
+        None => resp.on_hover_cursor(cursor).on_hover_text(does),
+    };
+}
+
 /// Sends a change the person pressed, shown at once.
 pub(super) fn send(state: &mut State, cx: &Cx, clock: f64, edit: ProfileEdit) {
+    if state.data.elsewhere {
+        return;
+    }
     let Some(action) = bound(state, edit.clone()) else {
         // Typed on an account no longer on show: dropped.
         state.mine = Mine { account: signed_in(state), ..Mine::default() };
@@ -416,11 +432,20 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
     paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
 
+    // Changed on another computer: read here, greyed, and said once on the banner.
+    let not_here = not_here(state);
+    let sense = if not_here.is_some() { Sense::hover() } else { Sense::click() };
+    let faded = if not_here.is_some() { 0.5 } else { 1.0 };
+    if not_here.is_some() {
+        state.mine.editing = None;
+        state.mine.picker = None;
+    }
+
     // The banner, pressed to choose another.
     let banner = Rect::from_min_size(rect.min, vec2(rect.width(), BANNER_H));
     let banner_id = Id::unique("mine-banner");
-    let banner_resp = ui.interact(banner, banner_id, Sense::click());
-    let banner_hover = anim::toggle(&ctx, banner_id.with("hover"), banner_resp.hovered(), Spring::SNAPPY);
+    let banner_resp = ui.interact(banner, banner_id, sense);
+    let banner_hover = anim::toggle(&ctx, banner_id.with("hover"), not_here.is_none() && banner_resp.hovered(), Spring::SNAPPY);
     let (choice, colour, custom) = match pending_of(state, ProfilePart::Banner) {
         Some(ProfileEdit::Banner { choice, colour, custom }) => (choice.clone(), colour.or(mine.banner_colour), custom.clone()),
         _ => (mine.banner.clone(), mine.banner_colour.or(me.look.banner_colour), mine.banner_custom.clone()),
@@ -448,12 +473,12 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     // A veil at its foot, so the picture and the name read over any banner (in the banner's shape: its top corners are the
     // card's, and pointed at, the veil darkens them too).
     paint::fill_convex(&p, &paint::squircle_points_corners(banner, radii), |at| theme::black(0.32 * ((at.y - banner.top()) / banner.height()).powi(2) + 0.12 * banner_hover));
-    let change = Txt::new(tr("Change banner"), 12.0).weight(weight::MEDIUM).color(theme::fg());
-    let cw = widgets::text_size(ui, &change).x + 36.0;
+    let change = Txt::new(not_here.unwrap_or_else(|| tr("Change banner")), 12.0).weight(weight::MEDIUM).color(theme::fg());
+    let cw = (widgets::text_size(ui, &change).x + 36.0).min(banner.width() - 24.0);
     let change_rect = Rect::from_min_size(pos2(banner.right() - 12.0 - cw, banner.top() + 12.0), vec2(cw, 26.0));
     p.rect_filled(change_rect, theme::radius(13.0), theme::black(0.45 + 0.2 * banner_hover));
-    widgets::icon(&p, pos2(change_rect.left() + 14.0, change_rect.center().y), icons::IMAGE, 13.0, theme::fg());
-    widgets::text(&p, pos2(change_rect.left() + 26.0, change_rect.center().y), Align2::LEFT_CENTER, &change);
+    widgets::icon(&p, pos2(change_rect.left() + 14.0, change_rect.center().y), if not_here.is_some() { icons::INFO } else { icons::IMAGE }, 13.0, theme::fg());
+    widgets::text_truncated(&p, pos2(change_rect.left() + 26.0, change_rect.center().y), Align2::LEFT_CENTER, &change, change_rect.width() - 34.0);
     if widgets::activated(&banner_resp) {
         state.mine.picker = Some((Picker::Banner, change_rect, clock));
     }
@@ -463,14 +488,14 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
         Some((Picker::Picture, anchor, _)) => *anchor = Rect::from_min_size(pos2(rect.left() + PAD, banner.bottom() - ICON * 0.5), vec2(ICON, ICON)),
         None => {}
     }
-    banner_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Choose your banner: a colour, your avatar's picture or one of your gallery"));
+    hinted(banner_resp, not_here, CursorIcon::PointingHand, tr("Choose your banner: a colour, your avatar's picture or one of your gallery"));
     // (The member's Explorer points moved to the window's top bar, b1216/shell [4]: `points::top_bar`.)
 
     // The picture, over the banner's edge, pressed to choose another.
     let pic = Rect::from_min_size(pos2(rect.left() + PAD, banner.bottom() - ICON * 0.5), vec2(ICON, ICON));
     let pic_id = Id::unique("mine-picture");
-    let pic_resp = ui.interact(pic.expand(3.0), pic_id, Sense::click());
-    let pic_hover = anim::toggle(&ctx, pic_id.with("hover"), pic_resp.hovered(), Spring::SNAPPY);
+    let pic_resp = ui.interact(pic.expand(3.0), pic_id, sense);
+    let pic_hover = anim::toggle(&ctx, pic_id.with("hover"), not_here.is_none() && pic_resp.hovered(), Spring::SNAPPY);
     let icon_url = match pending_of(state, ProfilePart::Picture) {
         Some(ProfileEdit::Picture(url)) if url.is_empty() => mine.avatar_picture.clone(),
         Some(ProfileEdit::Picture(url)) => url.clone(),
@@ -496,7 +521,7 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     if widgets::activated(&pic_resp) {
         state.mine.picker = Some((Picker::Picture, pic, clock));
     }
-    pic_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Choose your profile picture"));
+    hinted(pic_resp, not_here, CursorIcon::PointingHand, tr("Choose your profile picture"));
 
     // The name, the status (pressed to choose), what is being saved.
     let x = pic.right() + 16.0;
@@ -509,13 +534,15 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     let sw = widgets::text_size(ui, &st).x + 48.0;
     let status_rect = Rect::from_min_size(pos2(name_r.right() + 12.0, name_y - 14.0), vec2(sw, 28.0));
     let status_id = Id::unique("mine-status");
-    let status_resp = ui.interact(status_rect, status_id, Sense::click());
-    let sh = anim::toggle(&ctx, status_id.with("hover"), status_resp.hovered() || popup::is_open(&ctx, status_list_id()), Spring::SNAPPY);
-    p.rect_filled(status_rect, theme::radius(14.0), theme::mix(theme::alpha(status_color(status), 0.14), theme::alpha(status_color(status), 0.26), sh));
-    p.circle_filled(pos2(status_rect.left() + 15.0, status_rect.center().y), 4.5, status_color(status));
-    widgets::text(&p, pos2(status_rect.left() + 26.0, status_rect.center().y), Align2::LEFT_CENTER, &st);
-    widgets::icon(&p, pos2(status_rect.right() - 13.0, status_rect.center().y), icons::CARET_DOWN, 11.0, theme::fg_2());
-    widgets::note_control(&ctx, status_label, status_rect, true);
+    let status_resp = ui.interact(status_rect, status_id, sense);
+    let sh = anim::toggle(&ctx, status_id.with("hover"), not_here.is_none() && status_resp.hovered() || popup::is_open(&ctx, status_list_id()), Spring::SNAPPY);
+    let mut sp = p.clone();
+    sp.multiply_opacity(faded);
+    sp.rect_filled(status_rect, theme::radius(14.0), theme::mix(theme::alpha(status_color(status), 0.14), theme::alpha(status_color(status), 0.26), sh));
+    sp.circle_filled(pos2(status_rect.left() + 15.0, status_rect.center().y), 4.5, status_color(status));
+    widgets::text(&sp, pos2(status_rect.left() + 26.0, status_rect.center().y), Align2::LEFT_CENTER, &st);
+    widgets::icon(&sp, pos2(status_rect.right() - 13.0, status_rect.center().y), icons::CARET_DOWN, 11.0, theme::fg_2());
+    widgets::note_control(&ctx, status_label, status_rect, not_here.is_none());
     let items = status_items();
     let selected = SETTABLE_STATUSES.iter().position(|s| *s == status);
     let pressed = widgets::activated(&status_resp);
@@ -525,7 +552,7 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
             send(state, cx, clock, ProfileEdit::Status(chosen));
         }
     }
-    status_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Choose your status"));
+    hinted(status_resp, not_here, CursorIcon::PointingHand, tr("Choose your status"));
     saving_line(ui, state, mine, Rect::from_min_max(pos2(status_rect.right() + 12.0, name_y - 14.0), pos2(right, name_y + 14.0)), cx, clock);
 
     // The status text, pressed to type another.
@@ -552,7 +579,10 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
         _ => {
             let placeholder = shown_text.trim().is_empty();
             let line = if placeholder { tr("Add a status text").to_string() } else { shown_text.clone() };
-            if editable(ui, Id::unique("mine-status-text-idle"), text_rect, &Txt::new(line, 13.5).color(if placeholder { theme::fg_4() } else { theme::fg_2() }), tr("Change your status text")) {
+            if not_here.is_some() {
+                let line = Txt::new(shown_text.trim(), 13.5).color(theme::fg_3());
+                widgets::text_truncated(&p, pos2(text_rect.left() + 8.0, text_rect.center().y), Align2::LEFT_CENTER, &line, text_rect.width() - 16.0);
+            } else if editable(ui, Id::unique("mine-status-text-idle"), text_rect, &Txt::new(line, 13.5).color(if placeholder { theme::fg_4() } else { theme::fg_2() }), tr("Change your status text")) {
                 state.mine.editing = Some(Editing::StatusText(shown_text));
             }
         }
@@ -593,16 +623,19 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
                 _ => state.mine.editing = Some(Editing::Bio(draft)),
             }
         }
-        // As it was last read, shown while it is read again: not changed from here meanwhile.
-        _ if !mine.loaded && !shown_bio.trim().is_empty() => {
+        // As it was last read, shown while it is read again: not changed from here meanwhile. Nor through another computer.
+        _ if (!mine.loaded || not_here.is_some()) && !shown_bio.trim().is_empty() => {
             let mut job = Txt::new(shown_bio.trim(), 13.0).color(theme::fg_2()).line_height(BIO_LINE).job(bio_rect.width() - 16.0 - 24.0);
             job.wrap.max_rows = BIO_ROWS_IDLE;
             let galley = ui.painter().layout_job(job);
             p.galley(bio_rect.min + vec2(8.0, 6.0), galley, theme::fg_2());
-            let mut hp = p.clone();
-            hp.multiply_opacity(0.35);
-            widgets::icon(&hp, pos2(bio_rect.right() - 14.0, bio_rect.top() + 16.0), icons::PENCIL_SIMPLE, 14.0, theme::fg_3());
+            if not_here.is_none() {
+                let mut hp = p.clone();
+                hp.multiply_opacity(0.35);
+                widgets::icon(&hp, pos2(bio_rect.right() - 14.0, bio_rect.top() + 16.0), icons::PENCIL_SIMPLE, 14.0, theme::fg_3());
+            }
         }
+        _ if mine.loaded && not_here.is_some() => {}
         _ if !mine.loaded => {
             // Not read yet (or the read failed): its bio is not known, so it is not offered for editing.
             let line = Txt::new(tr("Your bio shows once your profile is read. Read again in the friends list asks VRChat now."), 13.0).color(theme::fg_4());
@@ -766,7 +799,7 @@ pub(super) fn own_bio_height(ui: &Ui, state: &State, width: f32, read: &str) -> 
 pub(super) fn own_bio(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, read: &str, clock: f64) {
     sync_account(state);
     settle(state, clock);
-    let can = signed_in(state).is_some() && !state.held();
+    let can = signed_in(state).is_some() && !state.held() && !state.data.elsewhere;
     let (data, none) = (state.data.clone(), MyProfile::default());
     let mine = data.mine.as_ref().unwrap_or(&none);
     let p = ui.painter().clone();
@@ -862,11 +895,11 @@ pub(super) fn status_popover(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     };
     let none = MyProfile::default();
     let mine = data.mine.as_ref().unwrap_or(&none);
-    let can = signed_in(state).is_some() && !state.held();
+    let can = signed_in(state).is_some() && !state.held() && !state.data.elsewhere;
     let status = shown_status(state, me);
     let text_now = shown_text(state, me);
     let recent: Vec<String> = mine.recent_texts.iter().filter(|t| **t != text_now).take(4).cloned().collect();
-    let why = failed(state).or_else(|| (!can).then(|| tr("Sign in to VRChat in N4N0 to change your status.").to_string()));
+    let why = failed(state).or_else(|| not_here(state).map(str::to_string)).or_else(|| (!can).then(|| tr("Sign in to VRChat in N4N0 to change your status.").to_string()));
     const W: f32 = 340.0;
     const ROW: f32 = 44.0;
     let h = 16.0 + 26.0 + 8.0 + ROW * 4.0 + 14.0 + 18.0 + 6.0 + 36.0 + if recent.is_empty() { 0.0 } else { 10.0 + 28.0 } + if why.is_some() { 10.0 + 34.0 } else { 0.0 } + 16.0;

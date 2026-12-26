@@ -1,6 +1,6 @@
 use super::*;
 use crate::flows::also::Hook;
-use crate::flows::{Clock, Last, More, Run, Start, Turn, Cause, KIND};
+use crate::flows::{Clock, Last, More, Run, Start, Turn, Cause};
 
 fn tell(text: &str) -> Step {
     Step::Tell { text: text.into() }
@@ -181,15 +181,15 @@ fn it_is_known_how_often_a_step_may_come() {
 #[test]
 fn a_flow_with_blocks_that_hold_others_is_of_the_sixth_kind() {
     let f = flow(vec![times(3, vec![tell("a"), wait(5)]), tell("b")]);
-    assert_eq!((f.valid(), f.needs(), f.repeats()), (Ok(()), KIND, true));
+    assert_eq!((f.valid(), f.needs(), f.repeats()), (Ok(()), 6, true));
     let back: Flow = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
     assert_eq!(back, f);
     for steps in [vec![only_if("A", vec![tell("a")], vec![])], vec![tell("a"); 9]] {
-        assert_eq!((flow(steps.clone()).valid(), flow(steps).needs()), (Ok(()), KIND));
+        assert_eq!((flow(steps.clone()).valid(), flow(steps).needs()), (Ok(()), 6));
     }
     assert_eq!(flow(vec![tell("a"); 8]).needs(), 2, "as one with a Run button always was");
     let stopped = Flow { last: Some(Last { at: 1, went: Went::Stopped { closed: true } }), ..flow(vec![tell("a")]) };
-    assert_eq!(stopped.needs(), KIND, "an older program cannot read it");
+    assert_eq!(stopped.needs(), 6, "an older program cannot read it");
 }
 
 #[test]

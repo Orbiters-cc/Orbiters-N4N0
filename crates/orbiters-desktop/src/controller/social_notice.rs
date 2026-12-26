@@ -483,7 +483,7 @@ impl Controller {
             rt.alloc_id()
         };
         let snap = self.view();
-        let can_invite = matches!(snap.launcher.source, Source::SignedIn { .. }) && super::social::own_instance(&snap).is_some();
+        let can_invite = matches!(snap.launcher.source, Source::SignedIn { .. }) && !snap.launcher.elsewhere && super::social::own_instance(&snap).is_some();
         let card = WantToPlayCard {
             id: card_id,
             from_id,

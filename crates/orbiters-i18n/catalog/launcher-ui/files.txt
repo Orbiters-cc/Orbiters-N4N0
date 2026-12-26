@@ -5,3 +5,4 @@ crates/orbiters-desktop/src/pages/launcher/states.rs
 crates/orbiters-desktop/src/pages/launcher/row.rs
 crates/orbiters-desktop/src/pages/launcher/hero.rs
 crates/orbiters-desktop/src/pages/launcher/modal.rs
+crates/orbiters-desktop/src/pages/launcher/person_card.rs

@@ -2802,7 +2802,7 @@ fn self_id(serial: u64) -> Id {
 }
 
 fn signed_in(cx: &Cx) -> bool {
-    matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::SignedIn { .. })
+    crate::controller::automations::signed_in(cx.snap).is_some()
 }
 
 /// The account's friends, by name.

@@ -20,7 +20,7 @@ use orbiters_ui::{feedback, icons};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The most files opened at once.
 const FILES_MOST: usize = 20;
@@ -244,9 +244,7 @@ fn fetch(member: Option<(Api, String)>, server: Server, id: &str, account: &str)
     }
 }
 
-pub fn is_one(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(document::EXTENSION))
-}
+pub use crate::automation_open::is_one;
 
 impl Files {
     fn show_now(&mut self, origin: Rect, found: Vec<Found>) {
@@ -559,7 +557,7 @@ mod tests {
         assert_eq!(file_name("Tell me: when Kira / Moss comes?"), "Tell me when Kira Moss comes.automation");
         assert_eq!(file_name(" ... "), "Automation.automation");
         assert!(file_name(&"é".repeat(300)).chars().count() < 80);
-        assert!(is_one(Path::new("C:/a/B.AUTOMATION")) && !is_one(Path::new("C:/a/b.json")));
+        assert!(is_one(std::path::Path::new("C:/a/B.AUTOMATION")) && !is_one(std::path::Path::new("C:/a/b.json")));
     }
 
     #[test]

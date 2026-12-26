@@ -411,6 +411,9 @@ fn a_flow_from_a_file_comes_off_and_asks_once_for_each_thing() {
     assert!(saves(&w.said()).is_empty(), "something of it is open still");
     w.click(w.at("the friend you choose").center());
     assert!(w.state.play.card.is_some());
+    w.click(w.at("Add a friend").center());
+    w.frame(vec![Event::Text(friend.name.clone())]);
+    w.settle();
     w.click(w.at(&friend.name).center());
     press(&mut w, Code::Escape, Modifiers::NONE);
     let whole = w.state.play.doc.stacks[0].drawn().onto(&Flow::new(Start::Press, vec![])).unwrap();

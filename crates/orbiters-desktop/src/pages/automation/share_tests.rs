@@ -54,6 +54,8 @@ fn who_it_is_about_stays_here() {
     let text = s.text();
     assert!(!text.contains(KIRA) && text.matches("Kira").count() == 1, "in the text that was written alone: {text}");
     assert_eq!(s.look.texts.iter().filter(|t| t.names.is_some()).count(), 1, "and that one is pointed out");
+    let read = Document::read(text.as_bytes()).unwrap();
+    assert!(!read.title.contains("Kira") && read.title.contains("friend"), "nor in the title it gets by itself: {}", read.title);
     assert!(!s.refused());
     s.stage_blank(0, "the host");
     s.now.name = "The host is here".into();

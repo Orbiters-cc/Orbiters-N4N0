@@ -1207,5 +1207,7 @@
   "flow\u0004Send": "送信",
   "flow\u0004Close": "閉じる",
   "When I press a MIDI pad": "MIDIのパッドを押したら",
-  "When I let go of a MIDI pad": "MIDIのパッドを離したら"
+  "When I let go of a MIDI pad": "MIDIのパッドを離したら",
+  "Automations are set on {device}": "オートメーションは{device}で設定します",
+  "{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.": "{device}がVRChatにサインインしているため、オートメーションの設定と実行はそちらで行われます。このパソコンでも動かすには、ここでもVRChatにサインインしてください。"
 }

@@ -810,7 +810,7 @@ pub(crate) struct Favorites<'a> {
 
 impl<'a> Favorites<'a> {
     pub(crate) fn of(snap: &'a crate::state::Snapshot) -> Self {
-        let user = snap.vrchat_login.user.as_ref().map(|u| u.id.clone());
+        let user = snap.vrchat_login.own_user().map(|u| u.id.clone());
         Favorites { user, status: &snap.world_favorites }
     }
 }

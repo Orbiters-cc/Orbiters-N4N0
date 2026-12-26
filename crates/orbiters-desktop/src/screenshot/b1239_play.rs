@@ -31,10 +31,10 @@ use orbiters_n4n0_core::senses::poses::Pose;
 use orbiters_n4n0_core::senses::Feel;
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 26] = [
+const SCENES: [&str; 27] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
     "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
-    "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
+    "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one", "b1239-elsewhere",
     "b1239-mine", "b1239-mine-look",
     "b1239-play-feels", "b1239-feel-frames", "b1239-feel-refused", "b1239-feel-pose", "b1239-feel-said", "b1239-feel-check", "b1239-feel-look",
 ];
@@ -191,6 +191,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "b1239-arrived" => arrived.clone(),
             "b1239-mine" => owns(&empty),
             _ if name.contains("-feel") => felt(&empty, *name == "b1239-feel-refused"),
+            "b1239-elsewhere" => {
+                let mut there = others.clone();
+                there.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true });
+                there
+            }
             _ => others.clone(),
         }));
     }

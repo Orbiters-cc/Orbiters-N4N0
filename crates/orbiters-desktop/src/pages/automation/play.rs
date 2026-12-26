@@ -231,8 +231,17 @@ impl Play {
         self.stamp += 1;
     }
 
+    /// Whether a stack is drawn as its flow is kept. A block of the person's own that was sent and not answered yet is already so in every
+    /// flow: the service changes them all, and none waits for its own Update meanwhile.
     fn drawn_as_kept(&self, s: &Stack) -> bool {
-        s.of.and_then(|o| self.based.get(&o)).is_some_and(|b| s.drawn() == Drawn::of(b))
+        s.of.and_then(|o| self.based.get(&o)).is_some_and(|b| {
+            let drawn = s.drawn();
+            let on_its_way = || {
+                let mut soon = b.clone();
+                !self.fresh.is_empty() && orbiters_n4n0_core::flows::mine::agree(&mut soon, &self.mine) && drawn == Drawn::of(&soon)
+            };
+            drawn == Drawn::of(b) || on_its_way()
+        })
     }
 
     /// Whether a stack is of a flow that is on, and drawn otherwise than it runs.

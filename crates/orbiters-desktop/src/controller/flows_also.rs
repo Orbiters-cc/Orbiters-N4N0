@@ -450,7 +450,7 @@ impl Controller {
             Mouth::Program { program } => {
                 let at = osc::program_at(&program.id).ok_or_else(|| tr("Choose a port, or an address of your network").to_string())?;
                 let packet = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: address.into(), args: values })).map_err(|e| e.to_string())?;
-                let from = if at.ip().is_loopback() { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED };
+                let from = if at.ip().is_loopback() || orbiters_core::osc::no_network_listening() { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED };
                 let sent = std::net::UdpSocket::bind((from, 0)).and_then(|s| s.send_to(&packet, at));
                 sent.map(drop).map_err(|e| tr!("{program} could not be reached: {error}", program = to.says(), error = e))
             }

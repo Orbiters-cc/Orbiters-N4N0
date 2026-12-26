@@ -616,11 +616,12 @@ impl Controller {
             Some(false) => return false,
             None => {}
         }
-        // On a Mac the card is no more than a sound: its notification is the system's.
-        if self.notify_sound_with(cue, None, card()) && cfg!(windows) {
+        // On a Mac the card is no more than a sound: its notification is the system's, silent when ours played, and opens this page.
+        let sounded = self.notify_sound_with(cue, None, card());
+        if sounded && cfg!(windows) {
             return true;
         }
-        let shown = crate::system_notice::told("flows", words, tr(super::friend_watch::FROM_FLOW));
+        let shown = crate::system_notice::told_on("flows", words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION, sounded);
         if !shown {
             self.notify(NoticeKind::Info, words.to_string());
         }

@@ -995,6 +995,92 @@ fn a_session_taken_while_its_taker_s_account_changes_is_not_kept() {
     adoption_cut(|b| b.ctl.sign_in_for_test("79"));
 }
 
+/// The rows of `d` say this of the last hand-over.
+fn not_taken(d: &Dev) -> Option<crate::devices::HandOver> {
+    d.status().devices.iter().find_map(|x| x.hand_over)
+}
+
+/// A made-up VRChat for the taker: `here` answers each look at the given session; `None`: the network gives way.
+fn takers(here: Arc<Mutex<Option<(u16, serde_json::Value)>>>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
+    Arc::new(move |s: &Sent| match here.lock().unwrap().clone() {
+        Some((status, body)) if s.url.ends_with("/auth/user") => Routed::Answer(status, body),
+        Some(_) => Routed::Answer(404, json!({})),
+        None => Routed::Drop,
+    })
+}
+
+/// Batch 1239, the night's fault: VRChat takes the giver's sign-in there and not here. Both computers say so; nothing but the
+/// one look was sent with it, the giver's own session is neither looked at again nor touched, and it is not tried again by
+/// itself; a press tries it again.
+#[test]
+fn a_sign_in_vrchat_refuses_here_is_said_on_both_and_costs_the_giver_nothing() {
+    use crate::devices::{HandOver, NotTaken};
+    for (answer, why) in [
+        ((401, json!({ "error": { "message": "Missing Credentials" } })), NotTaken::Refused),
+        ((200, json!({ "requiresTwoFactorAuth": ["totp", "otp"] })), NotTaken::SecondStep),
+    ] {
+        let srv = MemServer::default();
+        let (mut a, mut b) = linked(&srv);
+        let who = Arc::new(Mutex::new(Some(VRCHAT)));
+        let a_sent = signed_in(&a, &who);
+        let here = Arc::new(Mutex::new(Some(answer)));
+        let b_sent = signed_out_with(&b, VRCHAT, takers(here.clone()));
+        let b_id = b.actor.engine.id().to_string();
+        until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+        let version = a.ctl.vrchat_session_version();
+        answer_always(&mut a);
+        until(&mut a, &mut b, "both say it", |a, b| not_taken(a) == Some(HandOver { here: false, why }) && not_taken(b) == Some(HandOver { here: true, why }));
+        let looks = hand_outs(&a_sent);
+        never(&mut a, &mut b, Duration::from_secs(4), "tried again by itself", |_, _| hand_outs(&b_sent) > 1);
+        assert!(b_sent.lock().unwrap().iter().all(|s| s.method == "GET" && s.url.ends_with("/auth/user")), "nothing else was sent with it");
+        assert_eq!((user_of(&a).as_deref(), a.ctl.vrchat_session_version(), hand_outs(&a_sent)), (Some(VRCHAT), version, looks), "the giver's session stays, not doubted");
+        assert!(!a_sent.lock().unwrap().iter().any(|s| s.url.ends_with("/logout")));
+        // Pressed: tried again, and taken now that VRChat takes it.
+        *here.lock().unwrap() = Some((200, json!({ "id": VRCHAT, "displayName": "Pebble" })));
+        let a_id = a.actor.engine.id().to_string();
+        b.press(Action::VrchatTryAgain(a_id));
+        until(&mut a, &mut b, "taken after the press", |_, b| user_of(b).is_some());
+        until(&mut a, &mut b, "nothing more to say", |a, b| not_taken(a).is_none() && not_taken(b).is_none());
+    }
+}
+
+/// Batch 1239: the network gave way under the one look (a computer just back on it). It was tried again half an hour later.
+#[test]
+fn a_look_the_network_cut_is_tried_again_by_itself() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    let here = Arc::new(Mutex::new(None));
+    let b_sent = signed_out_with(&b, VRCHAT, takers(here.clone()));
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    answer_always(&mut a);
+    until(&mut a, &mut b, "it is said as passing", |_, b| not_taken(b) == Some(crate::devices::HandOver { here: true, why: crate::devices::NotTaken::Passing }));
+    assert!(b_sent.lock().unwrap().len() >= 3, "looked again at once first");
+    *here.lock().unwrap() = Some((200, json!({ "id": VRCHAT, "displayName": "Pebble" })));
+    until(&mut a, &mut b, "signed in by itself", |_, b| user_of(b).is_some());
+}
+
+/// A result nobody waits for (another request, a stranger's words) says and changes nothing.
+#[test]
+fn a_result_for_another_request_is_not_believed() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let a_id = a.actor.engine.id();
+    let body = serde_json::to_vec(&json!({ "v": 1, "request": "0".repeat(32), "taken": false, "class": "unauthorized", "at": "look", "status": 401 })).unwrap();
+    let reply = b.ctl.devices_share().unwrap().call_for_tests(&a_id, orbiters_link::wire::SESSION_RESULT, &body);
+    assert!(matches!(reply, Some(orbiters_link::Reply::Ok(r)) if r.as_ref() == br#"{"ok":false}"#));
+    never(&mut a, &mut b, Duration::from_millis(500), "believed", |a, _| not_taken(a).is_some());
+}
+
+fn answer_always(d: &mut Dev) {
+    answer(d, Consent::Always);
+}
+
 /// S08: a sign-out pressed on a session that was replaced since does nothing (VRChat not told, nothing forgotten) and says so.
 #[test]
 fn a_sign_out_pressed_on_a_session_since_replaced_does_nothing() {

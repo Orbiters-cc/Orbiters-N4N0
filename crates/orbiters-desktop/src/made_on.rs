@@ -211,10 +211,17 @@ impl Snapshot {
         self.vrchat.runs_here() || !orbiters_core::osc::VRCHAT_RUNS_HERE && matches!(self.launcher.game, orbiters_core::launcher::Game::Running(_))
     }
 
-    /// Whether a share pressed now says what it may cost the game: its files are made on this computer first. Only for somebody with another
-    /// computer: for everybody else the shares look as they did.
+    /// The person plays on this computer: VRChat runs here, or they are in VR, in whatever it is. The one answer for all that keeps off the
+    /// graphics card and the line meanwhile: what is lent to their other computers, what moves between them, what is prepared for a share.
+    /// The workers pace themselves by the same two programs (`orbiters_reconstruct::priority::GAMES`). `on_break`: the headset has been off a
+    /// minute (`Controller::headset_on_break`), which ends VR and not a VRChat that still runs.
+    pub fn playing(&self, on_break: bool) -> bool {
+        self.steamvr.running && !on_break || self.game_here()
+    }
+
+    /// Whether a share pressed now says what it may cost the game: its files are made on this computer first, at once.
     pub fn share_costs(&self) -> bool {
-        self.game_here() && self.remote_3d().is_some_and(|r| !r.computers.is_empty())
+        self.playing(false)
     }
 
     /// Why it could not start here at once, as far as that still holds.

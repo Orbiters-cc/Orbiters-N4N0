@@ -377,7 +377,9 @@ fn what_is_told_names_everyone_and_then_counts() {
 #[test]
 fn a_flow_reads_as_a_sentence() {
     let mut f = flow(1, comes(only(&[KIRA, MOSS]), When::Online), vec![Step::Tell { text: String::new() }, Step::Invite]);
-    assert_eq!(plain(&f.sentence()), "When Kira or Moss comes online, tell me in VR, then invite them here");
+    // A Mac has no VR.
+    let tell = if cfg!(target_os = "macos") { "tell me" } else { "tell me in VR" };
+    assert_eq!(plain(&f.sentence()), format!("When Kira or Moss comes online, {tell}, then invite them here"));
     assert_eq!(pieces(&f.sentence())[1], ("Kira or Moss".to_string(), true));
     f.only_if = vec![Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] }), Check::There(Condition::FewerThan { players: 12 })];
     assert_eq!(plain(&f.checks_say().unwrap()), "Only if my status is Join me and fewer than 12 people are here");

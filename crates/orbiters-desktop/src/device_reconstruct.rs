@@ -63,6 +63,14 @@ fn class() -> Class {
     Class::Standard
 }
 fn battery() -> bool {
+    // Whatever the computer that runs the tests has: on its battery everything lent would hold, and a test of the other reasons proves nothing.
+    #[cfg(test)]
+    return false;
+    #[cfg(not(test))]
+    on_battery()
+}
+#[cfg_attr(test, allow(dead_code))]
+fn on_battery() -> bool {
     #[cfg(target_os = "macos")]
     {
         !crate::mac_display::on_power()
@@ -98,7 +106,7 @@ impl Controller {
             || s.reconstruct_queue.iter().any(|d| d != dir && !self.held(d))
             || !devices.sync
             || !devices.accept_reconstruction
-            || ((s.vrchat.runs_here() || self.game_on_this_mac())
+            || (self.playing()
                 && (!devices.accept_during_play || s.settings.reconstruct_while_playing == WhilePlaying::AfterVrchat))
     }
 }
@@ -108,11 +116,11 @@ impl Queue for Desktop {
     }
     fn activity(&self) -> (bool, bool) {
         let s = self.ctl.view();
-        (s.vrchat.runs_here() || self.ctl.game_on_this_mac(), recording(&s))
+        (self.ctl.playing(), recording(&s))
     }
     fn transfer_held(&self) -> bool {
         let s = self.ctl.view();
-        recording(&s) || ((s.vrchat.runs_here() || self.ctl.game_on_this_mac()) && !s.settings.devices.accept_during_play)
+        recording(&s) || (self.ctl.playing() && !s.settings.devices.accept_during_play)
     }
     fn local_hold(&self, dir: &Path) -> Option<Reason> {
         if self.ctl.held(dir) || (self.ctl.game_on_this_mac() && self.ctl.view().settings.reconstruct_while_playing == WhilePlaying::AfterVrchat) {
@@ -167,7 +175,7 @@ impl Queue for Desktop {
             class: *self.class.get_or_init(class),
             measured_ms: self.speed(),
             queue: s.reconstruct_queue.len() as u32 + u32::from(running),
-            playing: s.vrchat.runs_here() || self.ctl.game_on_this_mac(),
+            playing: self.ctl.playing(),
             allowed_playing: setting.accept_during_play && s.settings.reconstruct_while_playing != WhilePlaying::AfterVrchat,
             off: !setting.accept_reconstruction || !setting.sync,
             battery: battery(),
@@ -203,7 +211,8 @@ impl Queue for Desktop {
         if let Some(j) = s.reconstruction.as_ref().filter(|j| j.session_dir == dir) {
             if j.paused && !self.ctl.held(dir) {
                 self.ctl.next_reconstruction();
-            } else if self.ctl.borrowed_held(dir) && !j.paused {
+            } else if !j.paused {
+                // Held, or allowed beside play and on the integrated GPU then: nothing else looks when VR starts without VRChat.
                 self.ctl.follow_while_playing()
             }
             return Ok(Progress { permille: (reconstruction_overall_progress(j) * 1000.) as u16, first: j.first, paused: j.paused, ..Default::default() });
@@ -335,18 +344,8 @@ mod review_remote_3d {
         ctl.change_queue(|q| q.retain(|d| d != &own));
         assert_eq!(ctl.held(&borrowed), battery());
     }
-    /// More training of a finished view while nobody is here (improve_ctl) does not count as work, and gives way to a view for another computer.
-    #[test]
-    fn more_training_gives_way_to_another_computer() {
-        let (ctl, _) = setup();
-        ctl.borrowed_reconstruction.locked().take();
-        let own = ctl.settings().sessions_dir.join("improved");
-        let lent = ctl.settings().sessions_dir.join("in-private-lent-id");
-        ctl.update(|s| {
-            let mut job = ReconstructionJob::new(own.clone(), false);
-            job.improve = true;
-            s.reconstruction = Some(job);
-        });
+    /// A stand-in worker on `dir` that pauses when it is asked to.
+    fn worker(ctl: &Shared, dir: &Path, improve: bool) {
         #[cfg(unix)]
         let cmd = {
             let mut cmd = std::process::Command::new("/bin/sh");
@@ -363,7 +362,7 @@ mod review_remote_3d {
         let handle = ReconstructHandle::spawn_command(cmd, move |e| events.on_reconstruct_event(e), |_| {}, move || exit.on_reconstruct_exit()).unwrap();
         *ctl.reconstruction.locked() = Some(Reconstruction {
             handle,
-            dir: own.clone(),
+            dir: dir.to_path_buf(),
             told: false,
             integrated: false,
             pausing: None,
@@ -373,8 +372,59 @@ mod review_remote_3d {
             paused_at: None,
             last_progress: Instant::now(),
             stopped: false,
-            improve: true,
+            improve,
         });
+    }
+    /// In VR without VRChat (another game, SteamVR's own room) the graphics card and the line are as much the person's: what is lent takes
+    /// nothing, moves nothing and trains nothing, until the headset has been off a minute.
+    #[test]
+    fn a1_vr_without_vrchat_counts_as_play() {
+        let (ctl, borrowed) = setup();
+        let desktop = Desktop { ctl: ctl.clone(), speed: borrowed.join("speed"), last: Mutex::default(), class: Default::default() };
+        let seen = || [desktop.activity().0, desktop.transfer_held(), desktop.capacity().playing, ctl.borrowed_held(&borrowed)];
+        assert_eq!(seen(), [false; 4]);
+        ctl.update(|s| s.steamvr.running = true);
+        assert_eq!(seen(), [true; 4]);
+        *ctl.headset_off_since.locked() = Some(Instant::now() - reconstruct_ctl::HEADSET_BREAK * 2);
+        assert_eq!(seen(), [false; 4]);
+        *ctl.headset_off_since.locked() = None;
+        // Allowed beside play: it goes on, and the other computer still knows that somebody plays here.
+        ctl.update(|s| s.settings.devices.accept_during_play = true);
+        assert_eq!(seen(), [true, false, true, false]);
+    }
+    /// SteamVR starts while a lent view trains here: it leaves the graphics card, for good or for the integrated GPU as the settings say.
+    #[test]
+    fn a1_vr_takes_the_graphics_card_from_lent_work() {
+        for beside in [false, true] {
+            let (ctl, borrowed) = setup();
+            let desktop = Desktop { ctl: ctl.clone(), speed: borrowed.join("speed"), last: Mutex::default(), class: Default::default() };
+            ctl.update(|s| {
+                s.settings.devices.accept_during_play = beside;
+                s.settings.reconstruct_while_playing = WhilePlaying::IntegratedGpu;
+                s.reconstruction = Some(ReconstructionJob::new(borrowed.clone(), false));
+            });
+            worker(&ctl, &borrowed, false);
+            desktop.progress(&borrowed).unwrap();
+            let paused = || ctl.view().reconstruction.as_ref().is_some_and(|j| j.paused);
+            assert!(!paused());
+            ctl.update(|s| s.steamvr.running = true);
+            desktop.progress(&borrowed).unwrap();
+            assert!(paused(), "allowed beside play: {beside}");
+        }
+    }
+    /// More training of a finished view while nobody is here (improve_ctl) does not count as work, and gives way to a view for another computer.
+    #[test]
+    fn more_training_gives_way_to_another_computer() {
+        let (ctl, _) = setup();
+        ctl.borrowed_reconstruction.locked().take();
+        let own = ctl.settings().sessions_dir.join("improved");
+        let lent = ctl.settings().sessions_dir.join("in-private-lent-id");
+        ctl.update(|s| {
+            let mut job = ReconstructionJob::new(own.clone(), false);
+            job.improve = true;
+            s.reconstruction = Some(job);
+        });
+        worker(&ctl, &own, true);
         // (What is lent stays in line: nothing real is started here.)
         ctl.update(|s| s.capture.state = CaptureState::Recording);
         let desktop = Desktop { ctl: ctl.clone(), speed: lent.join("speed"), last: Mutex::default(), class: Default::default() };
@@ -489,10 +539,18 @@ mod review_remote_3d {
     fn a2_a_view_made_here_is_prepared_beside_vr() {
         let (ctl, _) = setup();
         let (root, here, _) = two_views();
-        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, false), (false, false, true, false), (true, false, false, orbiters_core::osc::VRCHAT_RUNS_HERE), (true, true, false, false)] {
+        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, false), (false, false, true, false), (true, false, false, true), (true, true, false, false)] {
             ctl.update(|s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running) = (vrchat, remote, steamvr));
             assert_eq!(ctl.preparing_waits()(&here), waits, "VRChat {vrchat}, elsewhere {remote}, SteamVR {steamvr}");
             assert!(!ctl.not_ahead(&here));
+        }
+        // A Mac knows the VRChat it started before it hears from it: the same graphics card, and no frame timing to pace by.
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+            ctl.update(|s| {
+                (s.vrchat.running, s.vrchat.remote) = (false, false);
+                s.launcher.game = orbiters_core::launcher::Game::Running(orbiters_core::launcher::LaunchMode::Desktop);
+            });
+            assert!(ctl.preparing_waits()(&here));
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -501,7 +559,7 @@ mod review_remote_3d {
     fn a2_a_view_made_on_another_computer_waits_for_the_end_of_the_game() {
         let (ctl, _) = setup();
         let (root, _, there) = two_views();
-        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, true), (false, false, true, true), (true, false, false, orbiters_core::osc::VRCHAT_RUNS_HERE), (true, true, false, false)] {
+        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, true), (false, false, true, true), (true, false, false, true), (true, true, false, false)] {
             ctl.update(|s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running) = (vrchat, remote, steamvr));
             assert_eq!(ctl.preparing_waits()(&there), waits, "VRChat {vrchat}, elsewhere {remote}, SteamVR {steamvr}");
             assert_eq!(ctl.not_ahead(&there), waits);

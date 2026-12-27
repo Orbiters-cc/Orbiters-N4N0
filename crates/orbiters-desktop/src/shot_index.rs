@@ -7,7 +7,7 @@
 //! the folders) puts another file there, and that one is read.
 //!
 //! What stays in memory is this one copy, about 0.4 KB a picture (16 MB for 40,000), the same one the
-//! pages' list ([`super::LIVE_PICTURES`]) and the thumbnails' dates ([`super::picture_cache`]) hold, which each had their own.
+//! pages' list (`worlds`) and the thumbnails' dates (`worlds::picture_cache`) hold, which each had their own.
 
 use orbiters_core::locks::*;
 use orbiters_core::visited::ShotIndex;
@@ -27,7 +27,7 @@ static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 /// What the index file holds now: parsed only when it is not the file this process read or wrote last. An index that is not
 /// there, cannot be read or is damaged is an empty one, and is tried again the next time.
-pub(super) fn read(file: &Path) -> Arc<ShotIndex> {
+pub(crate) fn read(file: &Path) -> Arc<ShotIndex> {
     let mut kept = KEPT.locked();
     // Asked before the file is read: one put in its place in between is read, and read again the next time.
     let stamp = FileStamp::of(file);
@@ -45,7 +45,7 @@ pub(super) fn read(file: &Path) -> Arc<ShotIndex> {
 }
 
 /// [`read`] for a single question (N4N0's assistant): what this process has if it is up to date, else read and not kept.
-pub(super) fn look(file: &Path) -> Arc<ShotIndex> {
+pub(crate) fn look(file: &Path) -> Arc<ShotIndex> {
     let kept = KEPT.locked().iter().find(|k| k.file == file).map(|k| (k.stamp, k.index.clone()));
     match kept {
         Some((stamp, index)) if FileStamp::of(file) == Some(stamp) => index,
@@ -55,7 +55,7 @@ pub(super) fn look(file: &Path) -> Arc<ShotIndex> {
 
 /// Writes `index` to its file, and keeps it as what the file holds. One that could not be written is not: what it has more
 /// than the file is found again by the next walk, which tries again.
-pub(super) fn save(file: &Path, index: &Arc<ShotIndex>) {
+pub(crate) fn save(file: &Path, index: &Arc<ShotIndex>) {
     let Ok(Some(stamp)) = index.save_stamped(file) else { return };
     let mut kept = KEPT.locked();
     kept.retain(|k| k.file != file);
@@ -64,7 +64,7 @@ pub(super) fn save(file: &Path, index: &Arc<ShotIndex>) {
 
 /// What this process keeps of the index at `file` goes, as at another start (tests).
 #[cfg(test)]
-pub(super) fn forget(file: &Path) {
+pub(crate) fn forget(file: &Path) {
     KEPT.locked().retain(|k| k.file != file);
 }
 
@@ -74,6 +74,6 @@ static PARSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// How many times this process parsed the index at `file` (tests).
 #[cfg(test)]
-pub(super) fn parses(file: &Path) -> usize {
+pub(crate) fn parses(file: &Path) -> usize {
     PARSED.locked().iter().filter(|f| *f == file).count()
 }

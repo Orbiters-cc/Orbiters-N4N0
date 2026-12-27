@@ -366,4 +366,19 @@ mod tests {
         assert_eq!(runs(&g.joins, &g.lines[0].values), vec![0..1, 3..4, 4..5]);
         assert_eq!((said_at(&g, 0, 1), said_at(&g, 0, 0)), (tr("no frame").to_string(), "1.0 ms".into()));
     }
+    /// Points thirty seconds apart (a closed app on a Mac) are one line, also where the window opens and they come every three seconds, and
+    /// where it closes again. Only what was not recorded is a gap: the computer asleep for five minutes.
+    #[test]
+    fn a_closed_app_s_points_are_one_line_and_only_sleep_is_a_gap() {
+        let mut points: VecDeque<LivePoint> = VecDeque::new();
+        let mut add = |at_s: u64, every_s: u64| {
+            let seq = points.len() as u64 + 1;
+            points.push_back(LivePoint { seq, at_ms: 1_000_000 + at_s * 1000, every_ms: every_s as u32 * 1000, n4n0_ms: Some(1.0), ..Default::default() });
+        };
+        for (at_s, every_s) in [(0, 30), (30, 30), (60, 30), (88, 3), (91, 3), (94, 3), (124, 30), (154, 30), (454, 30), (484, 30)] {
+            add(at_s, every_s);
+        }
+        let joins = live_joins(&points, false);
+        assert_eq!(runs(&joins, &points.iter().map(|p| p.n4n0_ms).collect::<Vec<_>>()), vec![0..8, 8..10]);
+    }
 }

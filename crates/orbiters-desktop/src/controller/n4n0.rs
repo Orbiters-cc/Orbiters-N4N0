@@ -567,15 +567,19 @@ impl Controller {
     /// The watchers looked at the processes, and no page shows the figures (their own loop records then): a point of the recording
     /// rides on that look when one is due (`crate::perf::recorder`).
     pub(super) fn record_unwatched(&self) {
-        use crate::perf::recorder::{AT_REST, BESIDE};
-        if resources_watched() {
-            return;
+        if !resources_watched() {
+            self.record(self.unwatched_every());
         }
+    }
+
+    /// How often a point is recorded while nobody looks at the figures.
+    pub(super) fn unwatched_every(&self) -> Duration {
+        use crate::perf::recorder::{AT_REST, BESIDE};
         let beside = {
             let snap = self.view();
             snap.vrchat.running || snap.steamvr.running
         } || self.shown();
-        self.record(if self.game_on_this_mac() { ON_A_PLAYING_MAC } else if beside { BESIDE } else { AT_REST });
+        if self.game_on_this_mac() { ON_A_PLAYING_MAC } else if beside { BESIDE } else { AT_REST }
     }
 
     /// A point of the recording when one is due at a cadence of `every`: the processes, the whole computer, the graphics card and the
@@ -1054,5 +1058,18 @@ mod footprint_tests {
         assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
         let rows = super::footprint(used.iter().map(Seen::from), std::process::id(), &[], None).rows;
         assert_eq!(rows[0].memory_mb, mine.private_working_mb);
+    }
+    /// Every three seconds while VRChat runs or the window is open, also with nobody on the graphs; rarely only when neither is there.
+    #[test]
+    fn the_recording_is_slow_only_with_the_window_closed_and_no_vrchat() {
+        use crate::perf::recorder::{AT_REST, BESIDE};
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        assert_eq!(c.unwatched_every(), AT_REST);
+        c.update(|s| s.vrchat.running = true);
+        assert_eq!(c.unwatched_every(), BESIDE);
+        c.update(|s| s.vrchat.running = false);
+        let window = crate::mailbox::Mailbox::new(true);
+        c.subscribe(window.clone());
+        assert_eq!(c.unwatched_every(), BESIDE);
     }
 }

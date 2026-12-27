@@ -1163,7 +1163,7 @@ pub fn cover_uv(size: egui::Vec2, target: egui::Vec2) -> Rect {
 /// A person's round picture with their status dot at its foot (hollow while they are on the website), ringed by
 /// `ring` so it reads over anything.
 pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::TextureHandle>, frame: Option<&egui::TextureHandle>, friend: &Friend, ring: Color32) {
-    widgets::avatar(p, rect, picture, &friend.name);
+    orbiters_ui::retro::face(frame.is_some(), || widgets::avatar(p, rect, picture, &friend.name));
     // Their icon frame (a VRChat decoration) around it.
     if let Some(frame) = frame {
         let around = rect.expand(rect.width() * 0.16);

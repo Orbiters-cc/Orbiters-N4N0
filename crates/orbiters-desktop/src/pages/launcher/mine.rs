@@ -371,7 +371,7 @@ fn sign_in(ui: &mut Ui, rect: Rect, ask: SignIn) -> Option<SignIn> {
     let button = button.map(|b| b.size(widgets::Size::Sm).id_salt(("mine-sign-in", ask as u8)));
     let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
     let room = rect.right() - PAD - bw - 16.0 - x;
-    widgets::text_truncated(&p, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Your VRChat profile"), 15.0).weight(weight::SEMIBOLD), room);
+    widgets::text_truncated(&p, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Your VRChat profile")), 15.0).weight(weight::SEMIBOLD), room);
     widgets::text_truncated(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), room);
     let pressed = button.is_some_and(|b| b.show_at(ui, Rect::from_min_size(pos2(rect.right() - PAD - bw, rect.center().y - 16.0), vec2(bw, 32.0))).clicked());
     pressed.then_some(ask)

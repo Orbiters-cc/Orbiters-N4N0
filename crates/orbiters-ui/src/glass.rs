@@ -452,6 +452,11 @@ impl Pane {
             Pane::Plain { fill, .. } => *fill,
             Pane::Glass(_) => theme::surface_strong(),
         };
+        if crate::retro::on() && !crate::retro::cuts_round() {
+            let points: Vec<Pos2> = (0..48).map(|i| centre + egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 48.0) * radius).collect();
+            paint::fill_convex(painter, &points, |_| ink);
+            return;
+        }
         painter.circle_filled(centre, radius, ink);
     }
 

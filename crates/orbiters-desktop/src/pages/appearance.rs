@@ -102,9 +102,15 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let orbit = &mut draft.orbit;
     let a = &mut draft.appearance;
     card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
-    card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
-    card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
-    card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
+    // Retro has its colours, letters and ground of its own: what is chosen for Normal is kept, and shown again with it.
+    let normal = a.theme() == orbiters_core::appearance::WindowTheme::Normal;
+    if normal {
+        card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
+        card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
+        card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
+    } else {
+        card(ui, 3, FONT, icons::TEXT_T, tr(looks::SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
+    }
     let can = !a.is_orbiters() || orbit.has_own_accent();
     let mut asked = false;
     card(ui, 5, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The theme, the colors, the font, the size and the background, as they were."), &mut |ui| {
@@ -476,6 +482,12 @@ fn font(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> bool {
         changed = true;
     }
     widgets::separator(ui);
+    changed | size(ui, a)
+}
+
+/// How large the window's words and everything else in it are.
+fn size(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
+    let mut changed = false;
     let sizes = [SegOption::new(InterfaceSize::Small, tr_ctx("size", "Small")), SegOption::new(InterfaceSize::Default, tr_ctx("size", "Default")), SegOption::new(InterfaceSize::Large, tr_ctx("size", "Large"))];
     widgets::field(ui, tr("Size"), Some(tr("Of the text and everything in the window.")), 260.0, |ui| {
         changed |= widgets::segmented(ui, "appearance-size", &mut a.size, &sizes, true);

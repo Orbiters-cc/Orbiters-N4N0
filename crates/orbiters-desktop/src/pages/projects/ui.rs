@@ -241,7 +241,7 @@ pub(super) fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub:
     let h = if sub.is_some() { 54.0 } else { 36.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
-    let title_end = widgets::text(p, pos2(r.left(), r.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD));
+    let title_end = widgets::text(p, pos2(r.left(), r.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 16.0).weight(weight::SEMIBOLD));
     if let Some(n) = count {
         widgets::pill_at(p, ui, pos2(title_end.right() + 8.0, title_end.center().y), None, &n.to_string());
     }

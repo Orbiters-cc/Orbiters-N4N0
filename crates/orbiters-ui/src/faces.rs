@@ -45,7 +45,9 @@ fn retro() -> Option<Chosen> {
         Some(font) if weights(font.as_ref().as_ref()) => {
             let bytes = font.as_ref().as_ref();
             let scale = fit(bytes, 0);
-            Some(Chosen { key: RETRO.into(), sans: Sans::Variable(with_lines(bytes, 0, scale)?, 0), scale })
+            // (Its capitals are lower than the default's: raised by half of what they lack, they stand in the middle of a button.)
+            let raise = 0.5 * (CAPITALS - capitals(bytes)? * scale).max(0.0);
+            Some(Chosen { key: RETRO.into(), sans: Sans::Variable(with_lines(bytes, 0, scale, raise)?, 0), scale })
         }
         // (A computer without one that has weights.)
         _ => Some(Chosen { key: RETRO.into(), ..BUNDLED.iter().find(|b| b.id == "jetbrains-mono")?.load()? }),
@@ -170,7 +172,7 @@ fn in_chosen<R>(font: Option<Chosen>, f: impl FnOnce() -> R) -> R {
 impl Bundled {
     fn load(&self) -> Option<Chosen> {
         let scale = fit(self.bytes, 0);
-        Some(Chosen { key: self.id.into(), sans: Sans::Variable(with_lines(self.bytes, 0, scale)?, 0), scale })
+        Some(Chosen { key: self.id.into(), sans: Sans::Variable(with_lines(self.bytes, 0, scale, 0.0)?, 0), scale })
     }
 
     /// Its file, for a specimen of it.
@@ -195,7 +197,7 @@ impl Installed {
         let regular = self.nearest(400)?;
         let bytes = read(&regular.path)?;
         let scale = fit(bytes.as_ref().as_ref(), regular.index);
-        let lined = |f: &File| Some((with_lines(read(&f.path)?.as_ref().as_ref(), f.index, scale)?, f.index));
+        let lined = |f: &File| Some((with_lines(read(&f.path)?.as_ref().as_ref(), f.index, scale, 0.0)?, f.index));
         let sans = if regular.variable {
             let (blob, index) = lined(regular)?;
             Sans::Variable(blob, index)
@@ -293,13 +295,21 @@ fn fit(bytes: &[u8], index: u32) -> f32 {
 /// The default's line: Segoe UI's ascent and descent, as shares of the em.
 const LINE: (f32, f32) = (2210.0 / 2048.0, 514.0 / 2048.0);
 
-/// A copy of a font with the default's line heights once drawn at `scale`: its horizontal header and its OS/2 metrics
-/// rewritten, nothing else.
-fn with_lines(bytes: &[u8], index: u32, scale: f32) -> Option<Blob> {
+/// How tall the default's capitals are, as a share of the em.
+const CAPITALS: f32 = 0.727;
+
+fn capitals(bytes: &[u8]) -> Option<f32> {
+    let m = FontRef::from_index(bytes, 0).ok()?.metrics(Size::unscaled(), LocationRef::default());
+    Some(m.cap_height.filter(|c| *c > 0.0)? / f32::from(m.units_per_em).max(1.0))
+}
+
+/// A copy of a font with the default's line heights once drawn at `scale`, its letters `raise` higher in them (a share of the
+/// size): its horizontal header and its OS/2 metrics rewritten, nothing else.
+fn with_lines(bytes: &[u8], index: u32, scale: f32, raise: f32) -> Option<Blob> {
     let font = FontRef::from_index(bytes, index).ok()?;
     let em = f32::from(font.head().ok()?.units_per_em());
-    let up = (LINE.0 * em / scale).round().clamp(1.0, 32000.0) as i16;
-    let down = (LINE.1 * em / scale).round().clamp(1.0, 32000.0) as i16;
+    let up = ((LINE.0 - raise) * em / scale).round().clamp(1.0, 32000.0) as i16;
+    let down = ((LINE.1 + raise) * em / scale).round().clamp(1.0, 32000.0) as i16;
     let at = |tag: &[u8; 4]| {
         let record = font.table_directory().table_records().iter().find(|r| r.tag() == Tag::new(tag))?;
         Some((record.offset() as usize, record.length() as usize))

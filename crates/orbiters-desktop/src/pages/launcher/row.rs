@@ -70,7 +70,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
         None => {
             p.circle_filled(pic.center(), 21.0, theme::control());
             widgets::icon(&p, pic.center(), icons::USER, 19.0, theme::fg_3());
-            widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(tr("Friends"), 15.0).weight(weight::SEMIBOLD));
+            widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Friends")), 15.0).weight(weight::SEMIBOLD));
             let line = if state.data.loading { tr("Reading your friends…").to_string() } else { through_line(ui.ctx(), state).unwrap_or_else(|| "VRChat".into()) };
             widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), max_w);
         }
@@ -454,7 +454,7 @@ pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach:
 }
 
 fn pill_content(p: &egui::Painter, r: Rect, glyph: &str, label: &str, color: Color32) {
-    let txt = Txt::new(label, 12.5).weight(weight::SEMIBOLD).color(color);
+    let txt = Txt::new(orbiters_ui::retro::caps(label), 12.5).weight(weight::SEMIBOLD).color(color);
     let w = p.layout_job(txt.job(f32::INFINITY)).size().x + 20.0;
     let x = r.center().x - w * 0.5;
     widgets::icon(p, pos2(x + 7.0, r.center().y), glyph, 14.0, color);
@@ -463,7 +463,7 @@ fn pill_content(p: &egui::Painter, r: Rect, glyph: &str, label: &str, color: Col
 
 /// How wide a pill with this label is.
 fn pill_width(ui: &Ui, label: &str) -> f32 {
-    widgets::text_size(ui, &Txt::new(label, 12.5).weight(weight::SEMIBOLD)).x + 20.0 + 26.0
+    widgets::text_size(ui, &Txt::new(orbiters_ui::retro::caps(label), 12.5).weight(weight::SEMIBOLD)).x + 20.0 + 26.0
 }
 
 /// The round boop button: one press boops; its hand waves and little hearts burst from it.

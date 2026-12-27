@@ -101,7 +101,7 @@ pub(super) fn photo(ui: &mut Ui, cx: &Cx, menu: &Menu, blocked: Option<&str>, ac
         p.rect_filled(chip, theme::radius(16.0), theme::alpha(tint, 0.18));
         widgets::icon(&p, chip.center(), glyph, 26.0, tint);
         let x = chip.right() + 18.0;
-        widgets::text_truncated(&p, pos2(x, r.center().y - 12.0), Align2::LEFT_CENTER, &Txt::new(tr(title), 19.0).weight(weight::SEMIBOLD), r.right() - x - 16.0);
+        widgets::text_truncated(&p, pos2(x, r.center().y - 12.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr(title)), 19.0).weight(weight::SEMIBOLD), r.right() - x - 16.0);
         widgets::text_truncated(&p, pos2(x, r.center().y + 14.0), Align2::LEFT_CENTER, &Txt::new(tr(note), 13.5).color(theme::fg_2()), r.right() - x - 16.0);
     }
     if let Some(warning) = warning {

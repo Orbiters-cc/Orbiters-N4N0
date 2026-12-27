@@ -255,7 +255,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
         }),
         // Little is known of them: what there is starts beside the ×.
         Who::Met | Who::Known => entrance.at(ui, doing, &mut |ui, r| {
-            widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 15.0).weight(weight::SEMIBOLD), r.width());
+            widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Instances together")), 15.0).weight(weight::SEMIBOLD), r.width());
         }),
     }
     let mut top = head.bottom() + if who.stranger() { 0.0 } else { 10.0 };
@@ -492,7 +492,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         _ => None,
     };
     let join_label = tr("Join");
-    let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(join_label, 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
+    let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(orbiters_ui::retro::caps(join_label), 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     let title = Txt::new(title, 16.0).weight(weight::SEMIBOLD);
@@ -623,7 +623,7 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         _ => tr("Boop").to_string(),
     };
     let color = if reach == Reach::Sent { theme::OK } else { theme::fg() };
-    let wr = widgets::text(&p, pos2(c.x + 32.0, c.y), Align2::LEFT_CENTER, &Txt::new(word, 14.0).weight(weight::SEMIBOLD).color(color));
+    let wr = widgets::text(&p, pos2(c.x + 32.0, c.y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(&word), 14.0).weight(weight::SEMIBOLD).color(color));
     // The emojis: one press, the same boop with it.
     if reach.pressable() && !state.data.boop_emojis.is_empty() {
         let with = widgets::text(&p, pos2(wr.right() + 18.0, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_3()));
@@ -671,7 +671,7 @@ fn own_row(ui: &mut Ui, state: &mut State, r: Rect, clock: f64) {
 
 fn emoji_tint(id: &str) -> Color32 {
     let palette = [theme::WARN, theme::REC, theme::CYAN, theme::VIOLET, theme::accent()];
-    palette[id.bytes().map(usize::from).sum::<usize>() % palette.len()]
+    orbiters_ui::retro::kind(palette[id.bytes().map(usize::from).sum::<usize>() % palette.len()])
 }
 
 fn shimmer(ui: &mut Ui, r: Rect) {

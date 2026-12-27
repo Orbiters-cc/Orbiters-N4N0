@@ -781,7 +781,7 @@ pub(super) fn job_rows(ui: &mut Ui, state: &mut State) {
     }
     ui.add_space(28.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    widgets::text(ui.painter(), pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Unity 6 trials"), 16.0).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Unity 6 trials")), 16.0).weight(weight::SEMIBOLD));
     ui.add_space(6.0);
     for (job, status) in jobs {
         let w = ui.available_width();
@@ -887,7 +887,7 @@ pub(super) fn copy_rows(ui: &mut Ui, state: &mut State) {
     }
     ui.add_space(28.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    widgets::text(ui.painter(), pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Copies to look at"), 16.0).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Copies to look at")), 16.0).weight(weight::SEMIBOLD));
     ui.add_space(6.0);
     for (copy, status) in rows {
         let w = ui.available_width();

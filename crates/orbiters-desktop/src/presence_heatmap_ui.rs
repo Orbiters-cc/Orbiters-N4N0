@@ -504,7 +504,7 @@ pub fn show_modal_card(
     let mut picked = None;
 
     // 1. Line 1: "Activity" title on the left, app's segmented period selector on the right.
-    let title_txt = Txt::new(tr("Activity"), 15.0).weight(weight::SEMIBOLD).color(theme::fg());
+    let title_txt = Txt::new(orbiters_ui::retro::caps(tr("Activity")), 15.0).weight(weight::SEMIBOLD).color(theme::fg());
     let title_r = widgets::text(&p, pos2(inner.left(), y + HEAD_H * 0.5), Align2::LEFT_CENTER, &title_txt);
 
     let seg_opts: [SegOption<'_, Period>; 6] = Period::ALL.map(|per| SegOption::new(per, period_short(per)).hint(period_long(per)));
@@ -607,7 +607,7 @@ pub fn show_modal_card(
         &p,
         pos2(inner.left(), ov_cy),
         Align2::LEFT_CENTER,
-        &Txt::new(tr("Common presence"), 15.0).weight(weight::SEMIBOLD).color(theme::fg()),
+        &Txt::new(orbiters_ui::retro::caps(tr("Common presence")), 15.0).weight(weight::SEMIBOLD).color(theme::fg()),
     );
     if hm.has_owner_data {
         let pct_str = format!("{}%", hm.overlap_percent);

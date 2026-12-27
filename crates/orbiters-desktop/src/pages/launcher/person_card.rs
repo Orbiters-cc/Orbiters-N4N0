@@ -117,7 +117,7 @@ fn tags(profile: &Profile, who: Who) -> Vec<Tag> {
         out.push(Tag { glyph: None, text: "18+".into(), ink: theme::fg(), fill: theme::white(0.1) }); // i18n: not shown (a mark)
     }
     if look.supporter {
-        out.push(Tag { glyph: None, text: "VRC+".into(), ink: theme::WARN, fill: theme::alpha(theme::WARN, 0.14) });
+        out.push(Tag { glyph: None, text: "VRC+".into(), ink: orbiters_ui::retro::kind(theme::WARN), fill: theme::alpha(orbiters_ui::retro::kind(theme::WARN), 0.14) });
     }
     if let Some((glyph, name)) = platform(profile.friend.platform) {
         out.push(Tag { glyph: Some(glyph), text: name.into(), ink: theme::fg_2(), fill: theme::white(0.06) });
@@ -293,11 +293,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
 
     // Their icon over the picture's corner, in their frame.
     let icon = Rect::from_min_size(pos2(r.left() + PAD, band.bottom() + ICON_DROP - ICON), Vec2::splat(ICON));
-    state.modal.as_ref().map_or_else(orbiters_ui::glass::Pane::default, |m| m.pane.clone()).disc(&p, icon.center(), ICON * 0.5 + 4.0);
     let face = (who != Who::Met).then(|| state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id))).flatten();
-    widgets::avatar(&p, icon, face.as_ref(), &friend.name);
     let ring = icon.expand(ICON * FRAME);
-    if let Some(frame) = worn(state, &profile.worn.icon_frame, ring.size()).or_else(|| state.picture(&friend.look.icon_frame)) {
+    let frame = worn(state, &profile.worn.icon_frame, ring.size()).or_else(|| state.picture(&friend.look.icon_frame));
+    orbiters_ui::retro::face(frame.is_some(), || {
+        state.modal.as_ref().map_or_else(orbiters_ui::glass::Pane::default, |m| m.pane.clone()).disc(&p, icon.center(), ICON * 0.5 + 4.0);
+        widgets::avatar(&p, icon, face.as_ref(), &friend.name);
+    });
+    if let Some(frame) = frame {
         p.image(frame.id(), ring, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     }
 
@@ -376,8 +379,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     if let Some(g) = &plan.note {
         y += 12.0;
         let nr = Rect::from_min_size(pos2(x, y), vec2(inner, 24.0 + g.size().y + 8.0));
-        widgets::frame(&p, nr, 10.0, theme::alpha(theme::WARN, 0.08));
-        widgets::icon(&p, pos2(nr.left() + 17.0, nr.top() + 14.0), icons::NOTE, 13.0, theme::WARN);
+        widgets::frame(&p, nr, 10.0, theme::alpha(orbiters_ui::retro::kind(theme::WARN), 0.08));
+        widgets::icon(&p, pos2(nr.left() + 17.0, nr.top() + 14.0), icons::NOTE, 13.0, orbiters_ui::retro::kind(theme::WARN));
         widgets::text_truncated(&p, pos2(nr.left() + 28.0, nr.top() + 14.0), Align2::LEFT_CENTER, &Txt::caps(tr("Your note")), inner - 40.0);
         p.galley(pos2(nr.left() + 12.0, nr.top() + 24.0), g.clone(), theme::fg());
         if g.elided {

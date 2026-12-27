@@ -379,7 +379,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         back = true;
     }
     let title_y = area.top() + 56.0;
-    widgets::text(&p, pos2(area.left(), title_y), Align2::LEFT_CENTER, &Txt::new(tr("Explore groups"), 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
+    widgets::text(&p, pos2(area.left(), title_y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Explore groups")), 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
     let options = [widgets::SegOption::new(View::Friends, tr("Friends' groups")), widgets::SegOption::new(View::Time, tr("Time spent"))];
     let seg_w = widgets::segmented_width(ui, &options, false);
     let seg = Rect::from_min_size(pos2(area.right() - seg_w, title_y - 20.0), vec2(seg_w, 40.0));

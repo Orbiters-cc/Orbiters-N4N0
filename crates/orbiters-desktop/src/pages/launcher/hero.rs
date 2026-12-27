@@ -733,7 +733,7 @@ fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) -> bool {
     }
     let x = card.right() + 20.0;
     let room = rect.right() - 16.0 - x;
-    widgets::text_truncated(&p, pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, &Txt::new(tr("Sign in to Steam"), 18.0).weight(weight::SEMIBOLD), room);
+    widgets::text_truncated(&p, pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Sign in to Steam")), 18.0).weight(weight::SEMIBOLD), room);
     let lines = [
         tr("VRChat is downloaded with your Steam account."),
         tr("1. Open the Steam app on your phone."),

@@ -594,7 +594,7 @@ fn side_list(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching:
             widgets::text(ui.painter(), badge.center(), Align2::CENTER_CENTER, &t);
             room -= badge.width() + 8.0;
         }
-        widgets::text_truncated(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(group.title(), 13.5).weight(weight::MEDIUM).color(fg), room);
+        widgets::text_truncated(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.0 + 0.5 * f32::from(!orbiters_ui::retro::on())).weight(weight::MEDIUM).color(fg), room);
     }
     picked
 }
@@ -608,7 +608,7 @@ fn tab_row(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching: b
     let icon_w = 40.0;
     let others = groups.len().saturating_sub(1) as f32;
     // The shown tab gets what its name needs, up to what the others leave.
-    let name = Txt::new(shown.title(), 13.5).weight(weight::MEDIUM);
+    let name = Txt::new(orbiters_ui::retro::caps(shown.title()), 13.5).weight(weight::MEDIUM);
     let room = (rect.width() - others * (icon_w + gap)).max(icon_w);
     let wanted = (widgets::text_size(ui, &name).x + 58.0).min(room);
     let mut x = rect.left();
@@ -631,7 +631,7 @@ fn tab_row(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching: b
         } else {
             p.rect_filled(r, theme::radius(12.0), theme::white(0.03 + 0.04 * lit + 0.03 * hover));
         }
-        if lit > 0.01 {
+        if lit > 0.01 && !orbiters_ui::retro::on() {
             p.rect_filled(Rect::from_center_size(pos2(r.center().x, r.bottom() - 1.5), vec2(18.0, 3.0)), theme::radius(1.5), theme::alpha(theme::accent(), lit));
         }
         let c = if on { theme::accent() } else if resp.hovered() { theme::fg_2() } else { theme::fg_3() };
@@ -643,7 +643,7 @@ fn tab_row(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching: b
         }
         if *group == shown && w > icon_w + 12.0 {
             let fg = if on { egui::Color32::WHITE } else { theme::fg_2() };
-            widgets::text_truncated(p, pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(group.title(), 13.5).weight(weight::MEDIUM).color(fg), w - 50.0);
+            widgets::text_truncated(p, pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 13.5).weight(weight::MEDIUM).color(fg), w - 50.0);
         }
         let count = counts.get(i).copied().unwrap_or(0);
         if searching && count > 0 {
@@ -2746,7 +2746,7 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
             }
             let x = card.right() + 20.0;
             let room = (rect.right() - 16.0 - x).max(120.0);
-            widgets::text_truncated(&p, pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Scan to sign in"), 17.0).weight(weight::SEMIBOLD), room);
+            widgets::text_truncated(&p, pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Scan to sign in")), 17.0).weight(weight::SEMIBOLD), room);
             let job = Txt::new(tr("Scan with a phone signed in to VRChat, then approve the sign-in."), 13.0).color(theme::fg_2()).line_height(19.0).job(room);
             let g = p.layout_job(job);
             p.galley(pos2(x, rect.top() + 54.0), g, theme::fg_2());
@@ -2846,7 +2846,7 @@ pub(super) fn source_chip(ui: &mut Ui, key: &str, label: &str, active: bool) -> 
     let press = anim::toggle(ui.ctx(), resp.id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
     let rr = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.05 * press));
     let bg = if active { theme::ink_600() } else { theme::mix(theme::control(), theme::ink_600(), 0.5 * hover) };
-    ui.painter().rect_filled(rr, theme::radius(15.0), bg);
+    ui.painter().rect_filled(rr, theme::radius(15.0), orbiters_ui::retro::chosen(bg, f32::from(active)));
     widgets::text(ui.painter(), rr.center(), Align2::CENTER_CENTER, &t);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

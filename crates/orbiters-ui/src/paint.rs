@@ -340,7 +340,7 @@ pub fn squircle_texture(painter: &Painter, rect: Rect, radii: [f32; 4], texture:
 /// A texture (its `uv` part) in the circle inscribed in `rect` (people's pictures), anti-aliased at the edge.
 pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5);
-    if crate::retro::on() {
+    if crate::retro::cuts_round() {
         let square = Rect::from_center_size(c, Vec2::splat(r * 2.0));
         texture_in(painter, &crate::retro::cut_points(square, [crate::retro::round_cut(r); 4]), rect, texture, uv, tint);
         return;

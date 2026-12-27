@@ -102,7 +102,7 @@ impl VrcWorld {
         // Title, with the credit VRC Search asks for as a link.
         let (title, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
         let p = ui.painter().clone();
-        widgets::text(&p, pos2(title.left(), title.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Themes and numbers"), 18.0).weight(weight::SEMIBOLD));
+        widgets::text(&p, pos2(title.left(), title.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Themes and numbers")), 18.0).weight(weight::SEMIBOLD));
         let credit = tr("Data from VRC Search");
         let cw = widgets::text_size(ui, &Txt::new(credit, 12.5)).x;
         let cr = Rect::from_min_size(pos2(title.left(), title.top() + 26.0), vec2(cw, 18.0));

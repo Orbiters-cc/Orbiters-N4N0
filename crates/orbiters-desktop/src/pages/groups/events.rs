@@ -507,7 +507,7 @@ impl State {
 
 fn heading(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(text, 15.5).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(text), 15.5).weight(weight::SEMIBOLD));
 }
 
 fn access_text(e: &CalendarEvent, roles: &HashMap<String, String>) -> Option<String> {

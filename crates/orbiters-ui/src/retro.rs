@@ -154,6 +154,33 @@ pub fn chosen(usual: Color32, amount: f32) -> Color32 {
     }
 }
 
+/// A colour that says what something is (a brand, a paid badge, a note), not how it is: beside a warning's or a danger's own it
+/// would be drawn as one.
+pub fn kind(c: Color32) -> Color32 {
+    if on() {
+        theme::accent()
+    } else {
+        c
+    }
+}
+
+thread_local! {
+    static ROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws a face in `f`; it stays round when `framed`: the frame people wear round theirs in VRChat is a ring.
+pub fn face<R>(framed: bool, f: impl FnOnce() -> R) -> R {
+    let before = ROUND.with(|r| r.replace(framed));
+    let out = f();
+    ROUND.with(|r| r.set(before));
+    out
+}
+
+/// Whether what is round becomes a cut square here.
+pub(crate) fn cuts_round() -> bool {
+    on() && !ROUND.with(|r| r.get())
+}
+
 /// What stands for a colour of the theme that is no token.
 pub fn hot() -> Color32 {
     theme::caret()
@@ -237,20 +264,26 @@ impl All {
         let off = 3 + 140 / i32::from(a);
         let step = self.ramp.step(k.l);
         let t = &self.tokens;
-        let on_ramp = apart(whole, self.ramp.at(step)) <= off + 1 || [t.fg_2, t.fg_3, t.accent].iter().any(|v| apart(whole, *v) <= off);
+        // The nearest of the theme's own colours, looked for near its step too: what is lost of a faint colour moves the step, and a
+        // light yellow's steps lie close together with a blue that differs a lot from one to the next.
+        let near = (-12..=12).map(|i| apart(whole, self.ramp.at(step + i as f32 * 0.0025)) - 1).chain([t.fg_2, t.fg_3, t.accent].map(|v| apart(whole, v))).min().unwrap_or(255);
+        // What means something is told from it by which is nearer (amber's steps pass close to a warning).
+        let (far, meant) = [(theme::DANGER, Sign::Danger), (theme::WARN, Sign::Warn), (theme::REC, Sign::Rec)].map(|(m, sign)| (apart(whole, m), sign)).into_iter().min_by_key(|m| m.0).unwrap_or((255, Sign::None));
+        let on_ramp = near <= off && near < far;
         let sign = if on_ramp {
             Sign::None
-        } else if apart(whole, theme::DANGER) <= off {
-            Sign::Danger
-        } else if apart(whole, theme::WARN) <= off {
-            Sign::Warn
-        } else if apart(whole, theme::REC) <= off {
-            Sign::Rec
+        } else if far <= off {
+            meant
         } else if apart(whole, theme::OK) <= off {
             Sign::Ok
         } else {
             Sign::None
         };
+        // White has no hue, and the pages draw boxes, lines and words with a little or much of it: the theme's light instead.
+        if self.ramp.strength > 0.05 && k.c < 0.012 && k.l > 0.97 {
+            let to = if a > 200 { self.ramp.at(HOT) } else { self.ramp.at(LINE).gamma_multiply((f32::from(a) / 255.0 * 1.15).min(1.0)) };
+            return Seen { to, sign: Sign::None, dot: Sign::None, step: 1.0 };
+        }
         let vivid = k.c > 0.08 && k.l > 0.45;
         let dot = match sign {
             Sign::None if !on_ramp && vivid => match k.h {
@@ -695,8 +728,9 @@ impl Pass<'_> {
             }
         }
         if m.texture_id == TextureId::default() && m.vertices.len() <= 128 {
-            let solid = m.vertices.iter().find(|v| v.color.a() > 200).map(|v| v.color);
-            if solid.is_some_and(|c| self.all.see(c).step > 0.6) {
+            // (All of it: words at the dark end of a gradient are read on that. The soft edge has no colour.)
+            let mut solid = m.vertices.iter().filter(|v| v.color.a() > 0).peekable();
+            if solid.peek().is_some() && solid.all(|v| v.color.a() > 200 && self.all.see(v.color).step > 0.6) {
                 self.lit(m.calc_bounds(), true);
             }
         }
@@ -841,7 +875,7 @@ impl Pass<'_> {
                 Sign::Warn | Sign::Danger | Sign::Rec if !solid => Some(self.at(LINE, opacity * 7.0)),
                 _ if solid && seen.step < 0.42 => Some(self.at(EDGE, opacity)),
                 _ if !solid && seen.step > QUIET && seen.step < 0.84 && opacity > 0.07 => Some(self.at(0.6, opacity * 8.0)),
-                _ if !solid && seen.step > QUIET && opacity > 0.045 && side <= 26.0 => Some(self.at(EDGE, opacity * 16.0)),
+                _ if !solid && seen.step > QUIET && opacity > if side <= 26.0 { 0.045 } else { 0.025 } => Some(self.at(EDGE, opacity * 16.0)),
                 _ => None,
             };
             if let Some(color) = lined {
@@ -869,7 +903,8 @@ impl Pass<'_> {
             points.push(points[0]);
             parts.push(Shape::Vec(Shape::dashed_line(&points, Stroke::new(whole(1.0, self.ppp), stroke.color), 5.0, 3.0)));
         }
-        if matches!(said, Sign::Danger | Sign::Rec) && side >= 6.0 {
+        // (What is live is no danger: its disc says it.)
+        if said == Sign::Danger && side >= 6.0 {
             let inner = snapped(r.rect, self.ppp).shrink(if solid { 0.0 } else { 3.0 });
             let wide = inner.width() > 60.0;
             let color = if solid { self.ink } else { self.at(if wide { DIM } else { 0.32 }, opacity * 7.0) };
@@ -987,7 +1022,6 @@ mod tests {
         }
     }
 
-    /// Going back to the usual theme leaves nothing: what a page draws is what it drew before.
     /// A photo being edited, larger than what it is cut to: not in the one colour, as the picture beside it is.
     #[test]
     fn a_picture_being_made_keeps_its_colours_and_the_next_one_does_not() {
@@ -1003,6 +1037,7 @@ mod tests {
         assert!(kept.contains(&made) && !kept.contains(&shown), "{kept:?}");
     }
 
+    /// Going back to the usual theme leaves nothing: what a page draws is what it drew before.
     #[test]
     fn the_usual_look_is_as_it_was_after_the_retro_one() {
         let page = |p: &Painter| {

@@ -1381,7 +1381,7 @@ impl Window {
             ui.painter(),
             pos2(r.left(), r.center().y),
             Align2::LEFT_CENTER,
-            &Txt::new(if single { tr("Where we meet") } else { tr("Program") }, 17.0).weight(weight::SEMIBOLD),
+            &Txt::new(orbiters_ui::retro::caps(if single { tr("Where we meet") } else { tr("Program") }), 17.0).weight(weight::SEMIBOLD),
         );
         ui.add_space(10.0);
         for (i, s) in o.steps.iter().enumerate() {
@@ -1398,7 +1398,7 @@ impl Window {
             ui.add_space(26.0);
             let (r, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
             let p = ui.painter().clone();
-            widgets::text(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Pictures from this event"), 17.0).weight(weight::SEMIBOLD));
+            widgets::text(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Pictures from this event")), 17.0).weight(weight::SEMIBOLD));
             widgets::text(&p, pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr("Also in Photos & captures"), 12.0).color(theme::fg_3()));
             ui.add_space(10.0);
             let n = self.pictures.len().min(if width < 600.0 { 3 } else { 4 });

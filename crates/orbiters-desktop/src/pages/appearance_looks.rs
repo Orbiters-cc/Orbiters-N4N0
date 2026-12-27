@@ -18,6 +18,7 @@ pub const FRAMES: &str = mark("Windows and side panels");
 pub const ELEMENTS: &str = mark("Cards, buttons and fields");
 pub const RETRO: &str = mark("Retro's color");
 pub const ANY_COLOR: &str = mark("Any color");
+pub const SIZE_ABOUT: &str = mark("Retro has its own letters. How large everything is stays your choice.");
 pub const PICTURES: &str = mark("Pictures in Retro");
 
 pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.");

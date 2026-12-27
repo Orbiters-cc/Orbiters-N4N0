@@ -487,17 +487,19 @@ impl Play {
 
     /// A stack laid out, with room for `hole`.
     fn laid(&mut self, ui: &Ui, key: Key, hole: Option<(Spot, f32)>) -> Rc<Laid<Piece>> {
+        // (Its words were measured in the font of then.)
+        let measured = self.stamp << 20 | u64::from(orbiters_ui::faces::generation());
         if let Some((stamp, laid)) = self.laid.get(&key).filter(|_| hole.is_none()) {
-            if *stamp == self.stamp {
+            if *stamp == measured {
                 return laid.clone();
             }
         }
         let Some(stack) = self.doc.stack(key) else { return Rc::new(surface::empty()) };
         let laid = Rc::new(layout::lay(stack, hole, &mut |of, w| surface::line(ui, &of, w)));
         if hole.is_none() {
-            self.laid.insert(key, (self.stamp, laid.clone()));
+            self.laid.insert(key, (measured, laid.clone()));
             if self.laid.len() > 2 * self.doc.stacks.len() + 8 {
-                let (now, stacks) = (self.stamp, &self.doc.stacks);
+                let (now, stacks) = (measured, &self.doc.stacks);
                 self.laid.retain(|k, (s, _)| *s == now && stacks.iter().any(|t| t.key == *k));
             }
         }

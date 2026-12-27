@@ -223,7 +223,7 @@ fn list(ui: &mut Ui, cx: &Cx, launcher: &mut super::launcher::State) {
         let inner = pop.rect.shrink(18.0);
         let p = ui.painter().clone();
         let on = friend_watch::pending(snap);
-        widgets::text(&p, pos2(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Notifications"), 16.0).weight(weight::SEMIBOLD));
+        widgets::text(&p, pos2(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Notifications")), 16.0).weight(weight::SEMIBOLD));
         let sub = if watches.is_empty() { tr("None yet: right-click a friend, Notify when…").to_string() } else { tr_n("{count} on", "{count} on", on as u64) };
         widgets::text_truncated(&p, pos2(inner.left(), inner.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), inner.width() - 40.0);
         let close = Rect::from_center_size(pos2(inner.right() - 14.0, inner.top() + 14.0), vec2(30.0, 30.0));

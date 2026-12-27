@@ -182,7 +182,7 @@ fn who(item: &Item) -> String {
 
 fn title(ui: &mut Ui, says: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    widgets::text(ui.painter(), pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(says, 16.0).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(says), 16.0).weight(weight::SEMIBOLD));
 }
 
 /// One of them: its name, whose it is or who has it, and `state` at the right with `room` kept for a menu. Where it is, and whether it was

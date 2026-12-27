@@ -165,6 +165,8 @@ struct Reader<'a> {
     values: usize,
     /// The files pointers name (their GUIDs), when reading an object.
     externals: &'a [String],
+    /// For an avatar mesh, keep the large shape vertex array in the input buffer.
+    shape_range: Option<std::ops::Range<usize>>,
 }
 
 /// The most values one object is read into: a mesh of four million vertices, its blend shapes and bones make a few
@@ -247,7 +249,7 @@ impl SerializedFile {
     /// How many of a file's first bytes hold its metadata (`head` is at least its first [`Self::HEAD`] bytes).
     pub fn head_size(head: &[u8]) -> anyhow::Result<u64> {
         ensure!(is_serialized(head), "{}", tr("not a Unity serialized file"));
-        let mut h = Reader { b: head, at: 0, big: true, values: 0, externals: &[] };
+        let mut h = Reader { b: head, at: 0, big: true, values: 0, shape_range: None, externals: &[] };
         let _meta_size = h.u32()?;
         let _file_size = h.u32()?;
         let version = h.u32()?;
@@ -264,7 +266,7 @@ impl SerializedFile {
     /// Reads the metadata of a file from its first bytes (`b`, at least [`Self::head_size`] of them).
     pub fn parse(b: &[u8]) -> anyhow::Result<Self> {
         ensure!(is_serialized(b), "{}", tr("not a Unity serialized file"));
-        let mut h = Reader { b, at: 0, big: true, values: 0, externals: &[] };
+        let mut h = Reader { b, at: 0, big: true, values: 0, shape_range: None, externals: &[] };
         let _meta_size = h.u32()?;
         let _file_size = h.u32()?;
         let version = h.u32()?;
@@ -278,7 +280,7 @@ impl SerializedFile {
             data_offset = h.u64()?;
             h.u64()?;
         }
-        let mut r = Reader { b, at: h.at, big, values: 0, externals: &[] };
+        let mut r = Reader { b, at: h.at, big, values: 0, shape_range: None, externals: &[] };
         let _unity = r.cstr()?;
         let _platform = r.u32()?;
         let trees = r.u8()? != 0;
@@ -309,11 +311,18 @@ impl SerializedFile {
         &self.objects
     }
 
+    pub(crate) fn mesh_fields<'a>(&self, info: &ObjectInfo, data: &'a [u8]) -> anyhow::Result<(Value, &'a [u8])> {
+        let t = self.types.get(info.ty).with_context(|| tr("an object of an unknown type"))?;
+        let mut d = Reader { b: data, at: 0, big: self.big, values: 0, shape_range: Some(0..0), externals: &self.externals };
+        let value = read(&t.nodes, 0, &mut d, 0)?.0;
+        Ok((value, &data[d.shape_range.unwrap_or_default()]))
+    }
+
     /// An object's fields from its bytes. Pointers read as a text file writes them: `{fileID: <its ID in the other
     /// file>, guid: <that file's GUID>}`, or only the ID for an object of this file.
     pub fn value(&self, info: &ObjectInfo, data: &[u8]) -> anyhow::Result<Value> {
         let t = self.types.get(info.ty).with_context(|| tr("an object of an unknown type"))?;
-        let mut d = Reader { b: data, at: 0, big: self.big, values: 0, externals: &self.externals };
+        let mut d = Reader { b: data, at: 0, big: self.big, values: 0, shape_range: None, externals: &self.externals };
         Ok(read(&t.nodes, 0, &mut d, 0)?.0)
     }
 }
@@ -341,7 +350,7 @@ fn read_type(r: &mut Reader, version: u32, big: bool) -> anyhow::Result<Type> {
     };
     let mut nodes = Vec::with_capacity(nodes_n as usize);
     for k in 0..nodes_n as usize {
-        let mut n = Reader { b: &raw[k * node_size..(k + 1) * node_size], at: 0, big, values: 0, externals: &[] };
+        let mut n = Reader { b: &raw[k * node_size..(k + 1) * node_size], at: 0, big, values: 0, shape_range: None, externals: &[] };
         let _v = n.u16()?;
         let level = n.u8()?;
         let flags = n.u8()?;
@@ -481,6 +490,12 @@ fn read(nodes: &[Node], i: usize, r: &mut Reader, depth: usize) -> anyhow::Resul
         let plain = plain_size(nodes, element);
         // Bytes, and long runs of plain records, as they are.
         let v = match plain {
+            Some(40) if nodes[element].ty == "BlendShapeVertex" && r.shape_range.is_some() => {
+                let start = r.at;
+                r.take(40usize.checked_mul(n as usize).with_context(|| tr("cut short"))?)?;
+                r.shape_range = Some(start..r.at);
+                Value::Bytes(Vec::new())
+            }
             Some(size) if size == 1 || n > 4096 => Value::Bytes(r.take(size.checked_mul(n as usize).with_context(|| tr("cut short"))?)?.to_vec()),
             _ => {
                 let mut items = Vec::with_capacity((n as usize).min(1 << 16));

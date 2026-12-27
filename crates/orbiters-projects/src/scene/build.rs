@@ -694,7 +694,7 @@ impl<'g> World<'g> {
     }
 }
 
-fn resolve_mesh(loader: &mut Loader, source: &MeshSource) -> anyhow::Result<Arc<ModelMesh>> {
+pub(crate) fn resolve_mesh(loader: &mut Loader, source: &MeshSource) -> anyhow::Result<Arc<ModelMesh>> {
     match source {
         MeshSource::None => anyhow::bail!("{}", tr("no mesh")),
         MeshSource::Model { guid, mesh } => {
@@ -780,7 +780,7 @@ pub fn material_of_slot(loader: &mut Loader, src: &MatSource, shader_names: &mut
 }
 
 /// A material slot's look.
-fn resolve_material(loader: &mut Loader, src: &MatSource, shader_names: &mut HashMap<String, String>) -> anyhow::Result<Look> {
+pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_names: &mut HashMap<String, String>) -> anyhow::Result<Look> {
     match src {
         MatSource::None => {
             Ok(Look { material: file::Material { name: "None".into(), color: [0.75, 0.75, 0.75, 1.0], ..Default::default() }, ..Default::default() }) // i18n: not shown (a stored name or detail of the scene file)
@@ -840,12 +840,18 @@ fn shader_name_of(loader: &mut Loader, shader: Option<super::yaml::Ref>, shader_
                         .assets
                         .path(&g)
                         .and_then(|p| {
+                            if loader.character { loader.files.push(p.clone()); }
                             let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
                             if ext == "shader" {
                                 let mut head = vec![0u8; 8192];
                                 use std::io::Read as _;
                                 let n = std::fs::File::open(p).ok()?.read(&mut head).ok()?;
-                                material::shader_name(&String::from_utf8_lossy(&head[..n]))
+                                let text = String::from_utf8_lossy(&head[..n]);
+                                let name = material::shader_name(&text);
+                                if loader.character && text.contains("_ScreenParams") && text.contains("ZTest Always") && text.contains("ZWrite Off") {
+                                    if let Some(name) = &name { loader.screen_shaders.insert(name.clone()); }
+                                }
+                                name
                             } else {
                                 // A Shader Graph or an Amplify file: its name is the file's.
                                 Some(p.file_stem()?.to_string_lossy().to_ascii_lowercase())
@@ -1134,7 +1140,7 @@ fn lighting_of(graph: &Graph, world: &World, sky_ambient: Option<[[f32; 3]; 3]>,
 }
 
 /// `f` on each of `jobs` on several threads below normal priority when the build is: results in the same order.
-fn in_parallel<T: Sync, R: Send>(jobs: &[T], limits: &Limits, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn in_parallel<T: Sync, R: Send>(jobs: &[T], limits: &Limits, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, limits.threads.max(1)).min(jobs.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<R>>> = jobs.iter().map(|_| std::sync::Mutex::new(None)).collect();

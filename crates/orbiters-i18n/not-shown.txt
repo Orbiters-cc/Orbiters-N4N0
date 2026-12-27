@@ -266,3 +266,7 @@ crates/orbiters-core/src/social/as_before.rs
 crates/orbiters-core/examples/history_refresh.rs
 crates/orbiters-desktop/src/pages/history/refresh_bench.rs
 crates/orbiters-desktop/src/worlds/shrink/tests.rs
+
+# Character conversion reports go to the log and the command-line exporter only.
+crates/orbiters-projects/src/character
+crates/orbiters-character/src/format.rs

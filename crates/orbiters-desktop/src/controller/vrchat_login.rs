@@ -2307,13 +2307,15 @@ mod tests {
     /// known from the last run stays meanwhile, and after a refusal.
     #[test]
     fn the_friends_come_while_the_own_picture_does_not() {
+        // (a real id: an account whose answer names none is nobody's list)
+        const ME: &str = "usr_00000000-0000-4000-8000-0000000000ee";
         let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (answer, waits) = std::sync::mpsc::channel::<()>();
         let (waits, told) = (Mutex::new(waits), asked.clone());
         let c = launch(
             move |_, url| {
                 if url.ends_with("/auth/user") {
-                    (200, serde_json::json!({"id": "usr_test", "displayName": "Tester", "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}))
+                    (200, serde_json::json!({"id": ME, "displayName": "Tester", "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}))
                 } else if url.contains("/file/") {
                     told.store(true, std::sync::atomic::Ordering::Release);
                     let _ = waits.lock().unwrap().recv_timeout(Duration::from_secs(20));
@@ -2332,10 +2334,15 @@ mod tests {
         let path = test_cache("friends-first");
         c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
         let last_run = Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255].into() };
-        c.update(|s| s.vrchat_login.picture = Some(last_run.clone()));
+        let user = serde_json::from_value(serde_json::json!({"id": ME, "displayName": "Tester"})).unwrap();
+        write_account_cache(&path, &user, Some(&last_run), &owner_now(&c).unwrap());
         account_read(&c);
+        let network = c.scheduler.hold();
         c.start_vrchat_login();
         c.start_launcher();
+        // (written again once the picture was answered)
+        std::fs::remove_file(&path).unwrap();
+        drop(network);
         let until = |what: &str, pred: &dyn Fn() -> bool| {
             let from = Instant::now();
             while !pred() {

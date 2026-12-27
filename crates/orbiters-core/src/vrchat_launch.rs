@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 pub use crate::launcher::LaunchMode;
 
-/// Whether this computer can play in VR. A Mac has no SteamVR: VRChat there (through Obelisk, [`crate::obelisk`]) is
-/// the desktop game, and the Play buttons are one.
+/// Whether this computer plays in VR through SteamVR, as a PC does. A Mac does not: VRChat there runs through Obelisk
+/// ([`crate::obelisk`]), and whether it can be played in a headset is asked of [`crate::here::play_vr`].
 pub const VR_HERE: bool = crate::here::HERE.play_vr;
 
 /// Whether VRChats run side by side on this computer, each on its own profile. On a Mac the engine runs one game at a
@@ -324,6 +324,8 @@ pub struct LaunchSettings {
     /// The default that was when these were saved: a file that says none was saved while it was 58 %, and its 58 was that
     /// default as far as can be told (not a setting).
     pub mac_render_default: u32,
+    /// On a Mac: Home offers VR where the engine does (experimental, off by default: [`crate::mac_vr`]).
+    pub mac_vr: bool,
     /// Home's Options, per VRChat profile, those that differ from the defaults alone, by profile. A list, not a map: a
     /// window's change of it replaces it whole (`Settings::patched` changes the keys a map already has, and adds none).
     pub options: Vec<ProfileOptions>,
@@ -353,6 +355,7 @@ impl Default for LaunchSettings {
             profiles: std::collections::BTreeMap::new(),
             mac_render_percent: crate::obelisk::DEFAULT_RENDER_PERCENT,
             mac_render_default: crate::obelisk::DEFAULT_RENDER_PERCENT,
+            mac_vr: false,
             options: Vec::new(),
         }
     }

@@ -2125,6 +2125,17 @@ case "$1 $2" in
     if [ -e "$root/after" ]; then mv "$root/after" "$root/options"; fi
     if [ -e "$root/repairs" ]; then echo '{"event":"engine_repaired","voile":"v1","keyboard_layout":"mac","engine_files":[]}'; exit 0; fi
     echo '{"event":"error","code":"voile_failed","message":"m","key":null}'; exit 1 ;;
+"vr status")
+    is() { [ -e "$root/$1" ] && echo true || echo false; }
+    echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"running\":false}" ;;
+"vr install")
+    echo '{"event":"progress","phase":"vr","done":30,"total":60}'
+    while [ -e "$root/pause-vr" ]; do sleep 0.02; done
+    touch "$root/vr-parts"; echo '{"event":"done"}' ;;
+"vr headset")
+    if [ -e "$root/vr-full" ]; then echo '{"event":"error","code":"no_space","message":"m"}'; exit 1; fi
+    if [ "$3" = install ]; then touch "$root/vr-app"; else rm "$root/vr-app"; fi
+    echo '{"event":"done"}' ;;
 "steam quit") touch "$root/stop-$5"; while [ -e "$root/stop-$5" ]; do sleep 0.05; done; echo '{"event":"quit_requested","app_id":438100,"forced":false}' ;;
 "steam play")
     if [ -e "$root/refuses" ]; then
@@ -2133,6 +2144,12 @@ case "$1 $2" in
     if [ -e "$root/switch" ]; then echo 78 > "$root/account"; fi
     if [ "$4" = --steam-id ] && [ "$5" != "$(cat "$root/account")" ]; then
         echo '{"event":"error","code":"other_account","message":"m","key":null}'; exit 1
+    fi
+    if [[ "$*" == *" --vr "* ]]; then
+        if [ -e "$root/vr-lacks" ]; then echo "{\"event\":\"error\",\"code\":\"$(cat "$root/vr-lacks")\",\"message\":\"m\"}"; exit 1; fi
+        echo '{"event":"vr","state":"open_the_app"}'
+        while [ -e "$root/pause-vr" ]; do sleep 0.02; done
+        echo '{"event":"vr","state":"connected","fps":36,"rate":72}'
     fi
     n=$(($(cat "$root/count" 2>/dev/null || echo 0) + 1)); echo $n > "$root/count"; session="5e551011-0000-4000-8000-00000000000$n"
     record() { echo "{\"version\":2,\"id\":\"$session\",\"account_id\":77,\"phase\":\"$1\",\"game\":{\"pid\":LAUNCHER,\"birth_seconds\":SECONDS_BORN,\"birth_microseconds\":MICROS_BORN},\"store\":{\"app_id\":438100},\"played\":{\"seconds\":400,\"frames\":{\"count\":1000,\"measured\":true}},\"revision\":1}" > "$root/writing" && mv "$root/writing" "$root/library/SteamSessions/$session.v2.json"; }
@@ -2166,7 +2183,117 @@ esac
         host_options: Mutex::default(),
         restarting: Mutex::default(),
         repairing: std::sync::atomic::AtomicBool::new(false),
+        vr_refused: Default::default(),
     }
+}
+
+/// A controller on a stand-in program that plays in a headset, VRChat installed, with the switch in Settings as `on`.
+#[cfg(target_os = "macos")]
+fn with_a_headset(name: &str, on: bool) -> (std::path::PathBuf, Arc<MacMachine>, Shared) {
+    let root = std::env::temp_dir().join(format!("orbiters-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let machine = Arc::new(pretend_program(&root));
+    std::fs::write(root.join("options"), r#","play_options":["--steam-id","--render-percent","--no-saved-arguments","--vr"]"#).unwrap();
+    std::fs::write(root.join("VRChat.exe"), "").unwrap();
+    std::fs::write(root.join("library/steam-installations-77.json"), json!([{"appId":438100,"directory":root}]).to_string()).unwrap();
+    let mut settings = Settings::default();
+    settings.launch.mac_vr = on;
+    let c = Controller::new(settings);
+    c.launcher_machine(machine.clone());
+    c.update(|state| state.launcher.possible.play = true);
+    c.launcher_game(machine.as_ref());
+    assert!(c.view().launcher.vr.offered, "the engine names it");
+    (root, machine, c)
+}
+
+/// Play in VR on a Mac, from the press to the quit: what the engine is asked, what Home shows of the headset, a start given up while the headset is waited for, one
+/// refused because something lacks; and with the switch off, a desktop start, in the whole screen although VRChat saved the tiny window.
+#[test]
+#[cfg(target_os = "macos")]
+fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_whole() {
+    use orbiters_core::mac_vr::Stage;
+    let (root, machine, c) = with_a_headset("play-in-vr", true);
+    let look = || c.launcher_game(machine.as_ref());
+    let play = || c.launcher_play(Errand::plain(LaunchMode::Vr, Some(2)));
+    let asked = || std::fs::read_to_string(root.join("asked")).unwrap().lines().rfind(|l| l.starts_with("steam play")).unwrap().to_owned();
+
+    // The headset is waited for: said, and given up without a failure or a wait after it.
+    std::fs::write(root.join("pause-vr"), "").unwrap();
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.vr_run.is_some()));
+    look();
+    let l = c.view().launcher.clone();
+    assert_eq!((l.game.clone(), l.vr.run.map(|r| r.state), l.vr.waits), (Game::Starting(LaunchMode::Vr), Some(Stage::OpenTheApp), true));
+    assert_eq!(c.launcher_do(Action::StopVrStart), None);
+    assert_eq!((c.view().launcher.game.clone(), machine.start_failure()), (Game::NotRunning, None));
+    std::fs::remove_file(root.join("pause-vr")).unwrap();
+
+    // It lacks something: nothing runs, and the setup is asked for.
+    std::fs::write(root.join("vr-lacks"), "headset_app_missing").unwrap();
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.attached().is_none());
+    look();
+    assert_eq!((c.view().launcher.vr.refused, c.view().launcher.game.clone()), (1, Game::NotRunning));
+    std::fs::remove_file(root.join("vr-lacks")).unwrap();
+
+    // It plays: the eyes' size untouched by the picture detail, the tiny window, no `--no-vr`; and Home's Close finds it.
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    look();
+    let l = c.view().launcher.clone();
+    assert_eq!((l.game.clone(), l.vr.run.and_then(|r| r.fps), l.vr.waits), (Game::Running(LaunchMode::Vr), Some(36.0), false));
+    assert_eq!(asked(), "steam play 438100 --render-percent 100 --no-saved-arguments --vr -- -screen-fullscreen 0 -screen-width 100 -screen-height 100 --profile=2");
+    assert!(l.desktop_game.and_then(|pid| machine.home_session(pid)).is_some());
+    let gone = |n: u32| {
+        std::fs::write(root.join(format!("stop-5e551011-0000-4000-8000-00000000000{n}")), "").unwrap();
+        eventually(|| machine.play.attached().is_none());
+        look();
+    };
+    gone(1);
+
+    // Turned off again: the same press is a desktop start, said the size of the screen since the saved one is the tiny window's.
+    let registry = orbiters_core::obelisk::vrchat_registry(&root.join("library"));
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let saved = "[Software\\\\VRChat\\\\VRChat] 1\n\"Screenmanager Resolution Width_h182942802\"=dword:00000064\n\"Screenmanager Resolution Height_h2627697771\"=dword:00000064\n";
+    std::fs::write(registry, saved).unwrap();
+    c.update_settings(|s| s.launch.mac_vr = false);
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
+    look();
+    assert_eq!(c.view().launcher.game, Game::Running(LaunchMode::Desktop));
+    let line = asked();
+    assert!(!line.contains("--vr") && line.contains("-- -screen-width ") && !line.contains("-screen-width 100 ") && line.contains("-screen-fullscreen 1"), "{line}");
+    gone(2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The setup's jobs: how far, how it failed in the person's words, and what is there read again before the job is over.
+#[test]
+#[cfg(target_os = "macos")]
+fn what_vr_lacks_is_put_there_by_the_engine_and_read_again() {
+    use orbiters_core::mac_vr::{Need, VrJob};
+    let (root, _machine, c) = with_a_headset("vr-setup", true);
+    let vr = || c.view().launcher.vr.clone();
+    let lacks = || vr().status.map(|s| s.lacks());
+    c.launcher_do(Action::LookVr);
+    eventually(|| lacks() == Some(Some(Need::Parts)));
+    std::fs::write(root.join("pause-vr"), "").unwrap();
+    c.launcher_do(Action::VrJob(VrJob::Install));
+    eventually(|| vr().percent == Some(50));
+    c.launcher_do(Action::VrJob(VrJob::InstallApp));
+    assert_eq!(vr().job, Some(VrJob::Install), "one at a time");
+    std::fs::remove_file(root.join("pause-vr")).unwrap();
+    eventually(|| vr().job.is_none());
+    assert_eq!((lacks(), vr().failed), (Some(Some(Need::App)), None));
+    std::fs::write(root.join("vr-full"), "").unwrap();
+    c.launcher_do(Action::VrJob(VrJob::InstallApp));
+    eventually(|| vr().job.is_none());
+    assert_eq!(vr().failed, Some((VrJob::InstallApp, super::super::obelisk_cli::words("no_space", ""))));
+    std::fs::remove_file(root.join("vr-full")).unwrap();
+    c.launcher_do(Action::VrJob(VrJob::InstallApp));
+    eventually(|| vr().job.is_none());
+    assert_eq!((lacks(), vr().failed), (Some(None), None));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(target_os = "macos")]

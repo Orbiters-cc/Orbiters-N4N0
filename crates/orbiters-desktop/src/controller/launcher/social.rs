@@ -185,7 +185,7 @@ impl Controller {
                         *with_it.locked() = None;
                         let Some(place) = launch.place() else { return Ok(launch.args.clone()) };
                         let profile = orbiters_core::vrchat_launch::profile_of(&launch.args);
-                        let errand = Errand { bound: launch.bound, asked: asked.clone(), pressed, ..Errand::plain(LaunchMode::Desktop, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
+                        let errand = Errand { bound: launch.bound, asked: asked.clone(), pressed, ..Errand::plain(if launch.vr { LaunchMode::Vr } else { LaunchMode::Desktop }, Some(profile)).to(Some(place.clone()), launch.account.as_deref()) };
                         let mut args = launch.without_place();
                         match ctl.launcher_start_way(machine.as_ref(), &errand, profile) {
                             Way::Direct => {
@@ -210,7 +210,8 @@ impl Controller {
                             }
                             *ctl.launcher_started.locked() = Some(Instant::now());
                             let profile = machine.newest_profile().unwrap_or(0);
-                            ctl.publish_machine(|m| starting_on(m, profile, LaunchMode::Desktop));
+                            let mode = if machine.as_mac().is_some_and(MacMachine::newest_in_headset) { LaunchMode::Vr } else { LaunchMode::Desktop };
+                            ctl.publish_machine(|m| starting_on(m, profile, mode));
                             ctl.notify(super::super::NoticeKind::Success, tr("VRChat is starting again.").to_string());
                         }
                         Err(why) => ctl.launcher_notice(asked.as_ref(), Notice::Error(why)),
@@ -248,6 +249,18 @@ impl Controller {
                         Err(why) => ctl.launcher_notice(asked.as_ref(), Notice::Error(why)),
                     }
                 }).or_log("a thread could not be started");
+                None
+            }
+            Action::LookVr => {
+                self.launcher_look_vr();
+                None
+            }
+            Action::VrJob(job) => {
+                self.launcher_vr_job(job);
+                None
+            }
+            Action::StopVrStart => {
+                self.launcher_stop_vr_start();
                 None
             }
             Action::SetAsideRecord { file } => {

@@ -1,0 +1,95 @@
+//! Play in VR on a Mac (batch 1253), appended at the end of `scenarios`, on a Mac alone (`--appearance retro` draws them in the other look; `small` in a narrow window): Home's two Play
+//! buttons, each step of the setup, what the line under them says of the headset, and Settings' switch with what it can take off again. No engine and no
+//! headset is asked: what they would say is in each scene.
+
+use super::{Page, Scenario};
+use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
+use orbiters_core::mac_vr::{App, Headset, HeadsetSeen, MacVr, Pack, Stage, Tools, VrJob, VrRun, VrStatus};
+
+const NAMES: [&str; 16] = [
+    "mac-b1253-vr-buttons", "mac-b1253-vr-step-parts", "mac-b1253-vr-step-downloading", "mac-b1253-vr-step-plug", "mac-b1253-vr-step-developer", "mac-b1253-vr-step-allow",
+    "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-step-ready", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
+    "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off",
+];
+
+fn part(name: &str) -> &str {
+    name.trim_start_matches("mac-b1253-vr-").trim_start_matches("small-")
+}
+
+fn vr(part: &str) -> MacVr {
+    let there = !matches!(part, "step-parts" | "step-downloading");
+    let state = match part {
+        "step-parts" | "step-downloading" | "step-plug" | "step-developer" => Headset::None,
+        "step-allow" => Headset::Unauthorized,
+        _ => Headset::Ready,
+    };
+    let ready = state == Headset::Ready;
+    let installed = ready && !matches!(part, "step-app" | "step-app-failed");
+    MacVr {
+        offered: true,
+        status: Some(VrStatus {
+            pack: Pack { installed: there, version: there.then(|| "0.1.17".into()), update: false, bytes: 61_000_000 },
+            tools: Tools { installed: there },
+            headset: HeadsetSeen { state, model: ready.then(|| "Quest Pro".into()), battery: ready.then_some(80) },
+            app: ready.then(|| App { installed, version: installed.then(|| "1.3.0".into()), known: installed.then_some(true) }),
+            running: false,
+        }),
+        looks: 1,
+        job: (part == "step-downloading").then_some(VrJob::Install),
+        percent: (part == "step-downloading").then_some(43),
+        failed: (part == "step-app-failed").then(|| (VrJob::InstallApp, crate::controller::engine_words("no_space"))),
+        run: match part {
+            "run-open" => Some(VrRun { state: Stage::OpenTheApp, fps: None, rate: None }),
+            "run-connected" => Some(VrRun { state: Stage::Connected, fps: Some(36.0), rate: Some(72.0) }),
+            "run-lost" => Some(VrRun { state: Stage::Lost, fps: None, rate: None }),
+            _ => None,
+        },
+        waits: part == "run-open",
+        ..Default::default()
+    }
+}
+
+pub(super) fn append(scenarios: &mut Vec<Scenario>) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let mut base = scenarios[0].snapshot.clone();
+    *base.launcher = super::launcher::data("launcher-where");
+    for name in NAMES {
+        let part = part(name);
+        let mut snapshot = base.clone();
+        snapshot.launcher.vr = vr(part);
+        snapshot.settings.launch.mac_vr = part != "settings-off";
+        let run = |running, starting| vec![GameProfile { profile: 0, account: Some("Sample Me".into()), running, starting, assistant: false }];
+        match part {
+            "run-open" => {
+                snapshot.launcher.game = Game::Starting(LaunchMode::Vr);
+                snapshot.launcher.profiles = run(None, Some(LaunchMode::Vr));
+            }
+            "run-connected" | "run-lost" => {
+                snapshot.launcher.game = Game::Running(LaunchMode::Vr);
+                snapshot.launcher.profiles = run(Some(LaunchMode::Vr), None);
+                snapshot.launcher.desktop_game = Some(42);
+            }
+            _ => {}
+        }
+        let page = if part.starts_with("settings") { Page::Settings } else { Page::Home };
+        scenarios.push(Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+}
+
+/// Only these scenes have an engine that plays in a headset: said on every scene's first frame. Then the scene's dialog, or its card in Settings.
+pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
+    if !cfg!(target_os = "macos") || f != 0 {
+        return;
+    }
+    let ours = NAMES.contains(&name);
+    orbiters_core::here::engine_plays_vr(ours && part(name) != "settings-off");
+    crate::pages::launcher::mac_vr::unstage();
+    if ours && part(name).starts_with("step-") {
+        crate::pages::launcher::mac_vr::stage(part(name) == "step-developer");
+    }
+    if ours && part(name).starts_with("settings") {
+        app.open_settings("vrchat.mac-vr", now);
+    }
+}

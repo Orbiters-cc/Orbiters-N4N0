@@ -66,6 +66,15 @@ pub fn words(code: &str, message: &str) -> String {
         "keychain_unavailable" => tr("The Mac's keychain did not give the Steam sign-in.").into(),
         "already_running" | "another_game_running" | "busy" => tr("VRChat is already running.").into(),
         "cloud_conflict" | "cloud_sync_failed" => tr("Steam Cloud could not be checked, and VRChat was not started.").into(),
+        "vr_not_installed" => tr("The parts for the headset are not on this Mac yet.").into(),
+        "no_headset" => tr("No headset answers on the USB cable. Plug it in, wake it and try again.").into(),
+        "unauthorized" => tr("The headset asks whether this Mac may use USB debugging: put it on and allow it.").into(),
+        "several_headsets" => tr("Several devices are plugged in: leave only the headset.").into(),
+        "unsupported_headset" => tr("VRChat cannot be sent to the device that is plugged in: it is no Quest headset N4N0 knows.").into(),
+        "headset_app_missing" => tr("The streaming app is not on the headset yet.").into(),
+        "vr_busy" => tr("The headset is still used by the last start. Wait a moment and try again.").into(),
+        "no_space" => tr("The headset has no room left for the app: free some space on it and try again.").into(),
+        "refused_by_headset" => tr("The headset did not let the app be installed or removed. Wake it, look inside for a question, and try again.").into(),
         _ if message.is_empty() => code.to_string(),
         _ => message.to_string(),
     }
@@ -199,12 +208,40 @@ pub(crate) fn read_lines_until(out: impl std::io::Read, stop: &AtomicBool, mut e
     }
 }
 
-/// What the program takes of [`obelisk::host_options`], by its own word (`status`); an error is no answer, not a "nothing".
-pub fn host_options(program: &Path) -> Result<(Vec<&'static str>, obelisk::EngineRepair), String> {
+/// What VR there has and lacks (`vr status`): quick, and never a question on a screen.
+pub fn vr_status(program: &Path) -> Result<orbiters_core::mac_vr::VrStatus, String> {
+    let mut answer = None;
+    let ran = run_for(program, &["vr", "status"], Duration::from_secs(10), |line| match obelisk::event(line) {
+        Some(Event::VrStatus(status)) => answer = Some(Ok(status)),
+        Some(Event::Error { code, message, .. }) => answer = Some(Err(words(&code, &message))),
+        _ => {}
+    });
+    answer.unwrap_or_else(|| Err(ran.err().unwrap_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").into())))
+}
+
+/// Puts VR's parts somewhere, or takes them off; `progress` hears how far a download is.
+pub fn vr_job(program: &Path, job: orbiters_core::mac_vr::VrJob, stop: &AtomicBool, progress: &dyn Fn(Option<u8>)) -> Result<(), String> {
+    let done = run(program, job.command(), stop, |event| {
+        if let Event::VrProgress { fraction } = event {
+            progress(fraction.map(|f| (f * 100.0).round() as u8));
+        }
+    });
+    done.map_err(|failure| match failure.code.as_str() {
+        // (Steam's words are not this download's.)
+        "network" => tr("The download did not finish. Check the connection and try again.").into(),
+        "busy" => tr("VRChat runs in the headset: quit it first.").into(),
+        _ => failure.words,
+    })
+}
+
+/// What the program takes of [`obelisk::host_options`], and whether it plays in a headset ([`orbiters_core::mac_vr::VR`]), by its own word (`status`); an error is no
+/// answer, not a "nothing".
+pub fn host_options(program: &Path) -> Result<(Vec<&'static str>, bool, obelisk::EngineRepair), String> {
     let mut options = None;
     run_for(program, &["status"], Duration::from_secs(5), |line| {
         if let Some(Event::Status { play_options, repair, .. }) = obelisk::event(line) {
-            options = Some((obelisk::host_options(&play_options), repair));
+            let vr = play_options.iter().any(|option| option == orbiters_core::mac_vr::VR);
+            options = Some((obelisk::host_options(&play_options), vr, repair));
         }
     })?;
     options.ok_or_else(|| tr("What runs VRChat on this Mac stopped without saying why.").to_string())
@@ -384,6 +421,9 @@ struct Home {
     pid: u32,
     birth: (u64, u32),
     profile: u32,
+    /// In the headset: a N4N0 started again beside it says so too.
+    #[serde(default)]
+    vr: bool,
 }
 
 impl InFlight {
@@ -459,12 +499,15 @@ const RESERVED_FOR: Duration = Duration::from_secs(150);
 const SLOT_WAIT: Duration = Duration::from_millis(300);
 
 /// What became of one start, as the program said it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Launch {
     #[cfg(target_os = "macos")]
     home: bool,
     pub id: u64,
     pub host_features: obelisk::HostFeatures,
+    /// Started in the headset, and where that is.
+    pub vr: bool,
+    pub vr_run: Option<orbiters_core::mac_vr::VrRun>,
     /// The VRChat profile it was made on (0: the default, no `--profile`).
     pub profile: u32,
     /// The engine's launcher of the game, and its Game session (from 0.1.3 the program says it; before, the engine's
@@ -906,7 +949,7 @@ impl Play {
             || record.game_birth != Some(home.birth) || !there((home.pid, home.birth)) {
             return None;
         }
-        Some(super::mac_game::Game { session: record.id, pid: home.pid, birth: home.birth, profile: home.profile })
+        Some(super::mac_game::Game { session: record.id, pid: home.pid, birth: home.birth, profile: home.profile, vr: home.vr })
     }
 
     /// The start shared by Home and the add-on, keeping its boot-relative deadline in `gate_file`.
@@ -1310,6 +1353,7 @@ impl Play {
         now.program = Some(child.id());
         now.launches.push(Launch {
             id, profile: orbiters_core::vrchat_launch::profile_of(args),
+            vr: host.contains(&orbiters_core::mac_vr::VR),
             #[cfg(target_os = "macos")]
             home,
             ..Default::default()
@@ -1505,6 +1549,11 @@ impl Play {
                     launch.host_features = features;
                 }
             }
+            Event::Vr(run) => {
+                if let Some(launch) = now.launch(id).filter(|launch| launch.vr) {
+                    launch.vr_run = Some(run);
+                }
+            }
             // Admitted as that session, before its game runs: said at once, for whoever takes the slot if this N4N0 is gone by then.
             Event::Starting { session: Some(session) } => {
                 if let Some(launch) = now.launch(id) {
@@ -1525,7 +1574,7 @@ impl Play {
                 #[cfg(target_os = "macos")]
                 let home = now.launch(id).filter(|l| l.home && (session.is_some() || l.session.is_some())).and_then(|launch| {
                     let (pid, birth) = named(pid?)?;
-                    Some(Home { pid, birth, profile: launch.profile })
+                    Some(Home { pid, birth, profile: launch.profile, vr: launch.vr })
                 });
                 // Before 0.1.3 the program does not name the session: the engine's record of the game does. One said before stays.
                 let session = session.or_else(|| now.launch(id).and_then(|l| l.session.clone())).or_else(|| {
@@ -1725,6 +1774,27 @@ impl Play {
     pub fn starting(&self) -> bool {
         let now = self.now.locked();
         now.attached && now.running.is_none() && now.program.is_some_and(alive)
+    }
+
+    /// The start in the headset that can still be given up: its game is not there yet (no Game session holds it).
+    pub fn vr_waits(&self) -> bool {
+        let now = self.now.locked();
+        now.attached && now.running.is_none() && now.program.is_some_and(alive) && now.launches.last().is_some_and(|l| l.vr && l.session.is_none() && !l.over)
+    }
+
+    /// Gives that start up: its program is asked to end, which ends what it started for the headset. No failure, and no wait after it.
+    #[cfg(unix)]
+    pub fn stop_vr_start(&self) -> bool {
+        if !self.vr_waits() {
+            return false;
+        }
+        let mut now = self.now.locked();
+        let Some(program) = now.program.and_then(|pid| i32::try_from(pid).ok()) else { return false };
+        let Some(launch) = now.launches.last_mut().filter(|l| l.vr && l.session.is_none() && !l.over) else { return false };
+        launch.failure = Some(Failure::new("cancelled", tr("Stopped.")));
+        launch.told = true;
+        // SAFETY: a signal to a child of ours that its owner has not waited for (`vr_waits` saw it alive).
+        unsafe { libc::kill(program, libc::SIGTERM) == 0 }
     }
 
     /// The process the program said the game runs under, while it does and the program is there to say so.

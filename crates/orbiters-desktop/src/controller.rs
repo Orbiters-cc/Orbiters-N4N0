@@ -519,6 +519,10 @@ pub mod notice_switch;
 pub mod public_avatars;
 pub mod avatar_cache;
 pub use account::open_url;
+/// What a person reads for a failure of a Mac's engine (a picture's).
+pub(crate) fn engine_words(code: &str) -> String {
+    obelisk_cli::words(code, "")
+}
 pub(crate) use maps::{prepare as prepare_upload, prepare_noting as prepare_upload_noting, Prepared};
 
 impl Controller {

@@ -97,6 +97,7 @@ pub(super) struct MachineParts {
     pub(super) desktop_game: Option<u32>,
     pub(super) camera: bool,
     pub(super) home_features: Option<orbiters_core::obelisk::HostFeatures>,
+    pub(super) vr: orbiters_core::mac_vr::MacVr,
     pub(super) engine_trouble: Option<EngineTrouble>,
     pub(super) engine_setup: Option<EngineSetup>,
     pub(super) several_profiles: bool,
@@ -115,6 +116,7 @@ impl MachineParts {
             desktop_game: l.desktop_game,
             camera: l.camera,
             home_features: l.home_features,
+            vr: l.vr.clone(),
             engine_trouble: l.engine_trouble.clone(),
             engine_setup: l.engine_setup.clone(),
             several_profiles: l.several_profiles,
@@ -132,6 +134,7 @@ impl MachineParts {
         l.desktop_game = self.desktop_game;
         l.camera = self.camera;
         l.home_features = self.home_features;
+        l.vr = self.vr;
         l.engine_trouble = self.engine_trouble;
         l.engine_setup = self.engine_setup;
         l.several_profiles = self.several_profiles;

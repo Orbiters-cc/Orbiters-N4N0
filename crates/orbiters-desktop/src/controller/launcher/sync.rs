@@ -503,6 +503,10 @@ impl Controller {
         machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
         let (camera, home_features) = if here { machine.camera(desktop_game) } else { (false, None) };
         orbiters_core::here::engine_gives_camera(camera);
+        // (Not asked anew beside a game that runs.)
+        let mac = machine.as_mac().filter(|_| here);
+        let vr_offered = mac.is_some_and(|mac| if running.is_empty() { mac.vr_offered() } else { view.launcher.vr.offered });
+        orbiters_core::here::engine_plays_vr(vr_offered && view.settings.launch.mac_vr);
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -522,6 +526,9 @@ impl Controller {
                 ctl.launcher_notice_over(asked.as_ref(), &notice);
             }).or_log("a thread could not be started");
         }
+        let vr_refused = mac.map_or(0, |mac| mac.vr_refused.load(Ordering::Relaxed));
+        let vr_run = mac.and_then(|mac| mac.play().newest()).filter(|launch| launch.vr && !launch.over && failed.is_none());
+        let vr_waits = mac.is_some_and(|mac| mac.play().vr_waits());
         let game = match running.first() {
             Some((_, desktop)) => Game::Running(if *desktop { LaunchMode::Desktop } else { LaunchMode::Vr }),
             None if !here => Game::NotRunning,
@@ -594,6 +601,10 @@ impl Controller {
             m.desktop_game = desktop_game;
             m.camera = camera;
             m.home_features = home_features;
+            m.vr.offered = vr_offered;
+            m.vr.refused = vr_refused;
+            m.vr.run = vr_run.and_then(|launch| launch.vr_run);
+            m.vr.waits = vr_waits;
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;
             m.start_trouble = trouble;

@@ -539,7 +539,8 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
                 Action::Play { mode: cx.snap.settings.launch.last_mode, destination: Some(place) }
             } else {
                 let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
-                Action::PlayAt { mode: orbiters_core::launcher::LaunchMode::Desktop, profile, destination: place }
+                let mode = if orbiters_core::here::play_vr() { cx.snap.settings.launch.last_mode } else { orbiters_core::launcher::LaunchMode::Desktop };
+                Action::PlayAt { mode, profile, destination: place }
             };
             // (A list that went stale in this very frame sends nothing of it, whatever its action is.)
             // Nor does one last on show before its account is back: where its people are is not known now.

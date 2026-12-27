@@ -251,6 +251,7 @@ mod pages;
 mod person;
 mod social;
 mod sync;
+mod vr;
 
 pub use errand::Errand;
 #[allow(unused_imports)]
@@ -329,6 +330,8 @@ pub(super) struct Runtime {
     queued: Option<(Errand, Instant)>,
     /// What the Mac's engine is made of is being installed again: how far, when known.
     repairing: Option<Option<u8>>,
+    /// `vr status` is being asked.
+    looking_vr: bool,
     /// Starts under way, by profile (Home's Play and profile choice, Go there, an agent's): each claims its
     /// profile from before the start until a VRChat on it is seen, or [`PROFILE_HELD`] passed (REQUEST15 fix B4).
     starting: Vec<Claim>,
@@ -486,6 +489,7 @@ impl Default for Runtime {
             play_when_ready: None,
             queued: None,
             repairing: None,
+            looking_vr: false,
             starting: Vec::new(),
             claims_made: 0,
             mine_next: None,

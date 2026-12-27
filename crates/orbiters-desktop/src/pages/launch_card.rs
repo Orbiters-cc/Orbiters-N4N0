@@ -49,6 +49,9 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
                     }
                 },
             );
+            if cx.snap.launcher.vr.offered {
+                apply |= super::launcher::mac_vr::settings(ui, cx, launch);
+            }
             return;
         }
         widgets::field(

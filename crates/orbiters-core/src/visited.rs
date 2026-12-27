@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Visits kept per world (the newest).
 const MAX_VISITS: usize = 200;
@@ -559,6 +560,8 @@ fn png_texts(path: &Path) -> Option<PngTexts> {
 
 /// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
 pub fn read_shot(path: &Path) -> Option<ShotInfo> {
+    #[cfg(test)]
+    tests::SHOTS_READ.with(|n| n.set(n.get() + 1));
     let PngTexts { width, height, xmp, vrcx } = png_texts(path)?;
     let mut info = ShotInfo { width, height, ..Default::default() };
     if let Some(x) = &xmp {
@@ -775,11 +778,33 @@ pub struct Shot {
 /// `screenshots.json` in the cache folder: what each screenshot said, by path, re-read when its size or date changes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ShotIndex {
+    #[serde(deserialize_with = "files_in_order")]
     files: BTreeMap<PathBuf, ShotEntry>,
     /// One more each time a walk replaced or removed a picture of the index (W56-verify B5): hashes asked before are
     /// not put in ([`ShotIndex::put_hashes`]), whatever the size and date at that path are by then.
     #[serde(default)]
     generation: u64,
+}
+
+/// The index's pictures, made into the map at once: they are saved in the map's own order. Put in one by one, each path was
+/// compared with some fifteen others, part by part, which was much of what reading a library of 40,000 pictures cost.
+fn files_in_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<PathBuf, ShotEntry>, D::Error> {
+    struct Files;
+    impl<'de> serde::de::Visitor<'de> for Files {
+        type Value = Vec<(PathBuf, ShotEntry)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("the pictures by path") // i18n: not shown (a cache that is made again; only logged)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut files = Vec::new();
+            while let Some(file) = map.next_entry()? {
+                files.push(file);
+            }
+            Ok(files)
+        }
+    }
+    // (Another order is sorted first, and of a path given twice the last is kept, as when put in one by one.)
+    Ok(d.deserialize_map(Files)?.into_iter().collect())
 }
 
 pub fn shot_index_file() -> PathBuf {
@@ -794,17 +819,28 @@ fn legacy_shot_index_file() -> PathBuf {
 impl ShotIndex {
     /// The index as saved; one that cannot be read is made again (it is a cache: the pictures are read again).
     pub fn load(path: &Path) -> Self {
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// [`ShotIndex::load`], with none for an index that is not there, cannot be read now or is damaged: the empty one used
+    /// instead says nothing of the file, and is not to be remembered as what it holds.
+    pub fn read(path: &Path) -> Option<Self> {
         let legacy = (!path.exists() && path == shot_index_file()).then(legacy_shot_index_file);
-        let Ok(Some(text)) = crate::read_text(legacy.as_deref().unwrap_or(path)) else { return Self::default() };
-        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).unwrap_or_else(|e| {
-            eprintln!("screenshots index: {}: {e}; reading the pictures again", path.display());
-            Self::default()
-        })
+        let text = crate::read_text(legacy.as_deref().unwrap_or(path)).ok()??;
+        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))
+            .map_err(|e| eprintln!("screenshots index: {}: {e}; reading the pictures again", path.display()))
+            .ok()
     }
 
     /// Written whole, through a temporary file of its own ([`crate::write_atomic`]): two windows saving at once each
     /// leave a whole index.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        self.save_stamped(path).map(|_| ())
+    }
+
+    /// [`ShotIndex::save`], with the stamp of the file it wrote: the file at `path` holds this index for as long as it
+    /// has that stamp.
+    pub fn save_stamped(&self, path: &Path) -> anyhow::Result<Option<crate::FileStamp>> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -816,8 +852,7 @@ impl ShotIndex {
             generation: u64,
         }
         let files = self.files.iter().filter(|(p, _)| p.to_str().is_some()).map(|(p, e)| (p.as_path(), e)).collect();
-        crate::write_atomic(path, &serde_json::to_vec(&Saved { files, generation: self.generation })?)?;
-        Ok(())
+        Ok(crate::write_atomic_stamped(path, &serde_json::to_vec(&Saved { files, generation: self.generation })?)?)
     }
 
     /// Walks `dirs` (VRChat sorts pictures in month folders) and reads the new or changed PNGs; returns whether the
@@ -826,11 +861,30 @@ impl ShotIndex {
         self.refresh_progress(dirs, |_| {})
     }
 
-    /// Publishes discoveries during traversal; pruning happens only after every folder was checked.
+    /// [`ShotIndex::refresh_shared`] of an index nobody else holds.
     pub fn refresh_progress(&mut self, dirs: &[PathBuf], mut publish: impl FnMut(&Self)) -> bool {
+        let mut shared = Arc::new(std::mem::take(self));
+        let changed = Self::refresh_shared(&mut shared, dirs, |index| publish(index));
+        *self = Arc::unwrap_or_clone(shared);
+        changed
+    }
+
+    /// Walks `dirs` as [`ShotIndex::refresh`] does. Publishes discoveries during traversal; pruning happens only after every
+    /// folder was checked. The index others hold too is copied only once something is found to have changed: a walk of a
+    /// library that stayed as it was lists its folders and leaves `index` the very same.
+    pub fn refresh_shared(index: &mut Arc<Self>, dirs: &[PathBuf], mut publish: impl FnMut(&Arc<Self>)) -> bool {
+        /// A picture the index knew when the walk began.
+        struct Known {
+            size: u64,
+            modified: u64,
+            seen: bool,
+        }
+        // Looked up once for each picture found: the sorted map compares some fifteen paths, part by part, each time.
+        let before = index.clone();
+        let mut known: std::collections::HashMap<&Path, Known> =
+            before.files.iter().map(|(p, e)| (p.as_path(), Known { size: e.size, modified: e.modified, seen: false })).collect();
         let mut published = false;
         let mut last_publish = std::time::Instant::now();
-        let mut seen = std::collections::BTreeSet::new();
         let mut changed = false;
         let mut unavailable = Vec::new();
         let mut walked = std::collections::BTreeSet::new();
@@ -844,7 +898,8 @@ impl ShotIndex {
             }).collect();
             // VRChat names months and pictures chronologically. Read newest pictures first;
             // push directories oldest first so the traversal stack visits the newest next.
-            entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+            // (Each name asked once: it is made anew each time, twice for every comparison before.)
+            entries.sort_by_cached_key(|e| std::cmp::Reverse(e.file_name()));
             let mut children = Vec::new();
             for e in entries {
                 let Ok(meta) = e.metadata() else { unavailable.push(e.path()); continue };
@@ -860,21 +915,23 @@ impl ShotIndex {
                     continue;
                 }
                 let (size, modified) = file_stamp(&meta);
-                seen.insert(path.clone());
-                if self.files.get(&path).is_some_and(|f| f.size == size && f.modified == modified) {
-                    continue;
-                }
-                // What the file that was there said is not what this one says: while this one cannot be read (being written,
-                // or no picture), the path has none.
-                if self.files.remove(&path).is_some() {
+                if let Some(k) = known.get_mut(path.as_path()) {
+                    k.seen = true;
+                    if k.size == size && k.modified == modified {
+                        continue;
+                    }
+                    // What the file that was there said is not what this one says: while this one cannot be read (being
+                    // written, or no picture), the path has none.
+                    let index = Arc::make_mut(index);
+                    index.files.remove(&path);
+                    index.generation += 1;
                     changed = true;
-                    self.generation += 1;
                 }
                 if let Some(info) = read_shot(&path) {
-                    self.files.insert(path, ShotEntry { size, modified, info, sha256: None, clean_sha256: None });
+                    Arc::make_mut(index).files.insert(path, ShotEntry { size, modified, info, sha256: None, clean_sha256: None });
                     changed = true;
                     if !published || last_publish.elapsed() >= std::time::Duration::from_millis(100) {
-                        publish(self);
+                        publish(index);
                         published = true;
                         last_publish = std::time::Instant::now();
                     }
@@ -882,17 +939,28 @@ impl ShotIndex {
             }
             stack.extend(children.into_iter().rev());
         }
-        let before = self.files.len();
-        self.files.retain(|p, _| seen.contains(p) || (dirs.iter().any(|d| p.starts_with(d)) && unavailable.iter().any(|d| p.starts_with(d))));
-        if self.files.len() != before {
-            self.generation += 1;
+        // A picture not found is gone, unless what it is in could not be read now.
+        let remembered = |p: &Path| dirs.iter().any(|d| p.starts_with(d)) && unavailable.iter().any(|d| p.starts_with(d));
+        let gone: Vec<&Path> = known.iter().filter(|(p, k)| !k.seen && !remembered(p)).map(|(p, _)| *p).collect();
+        if !gone.is_empty() {
+            let index = Arc::make_mut(index);
+            for path in gone {
+                index.files.remove(path);
+            }
+            index.generation += 1;
+            changed = true;
         }
-        changed | (self.files.len() != before)
+        changed
     }
 
     /// File identities already checked by the folder scan, so thumbnail readers need not wake an archive drive.
     pub fn fingerprints(&self) -> impl Iterator<Item = (&Path, u64, u64)> {
         self.files.iter().map(|(path, e)| (path.as_path(), e.size, e.modified))
+    }
+
+    /// [`ShotIndex::fingerprints`] of one picture.
+    pub fn fingerprint(&self, path: &Path) -> Option<(u64, u64)> {
+        self.files.get(path).map(|e| (e.size, e.modified))
     }
 
     /// Every screenshot with a world, newest first.
@@ -1038,6 +1106,82 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many pictures this thread opened to read what they say.
+        pub(super) static SHOTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A walk costs what changed: a library that stayed as it was opens no picture and leaves the index others hold the very
+    /// same one (nothing copied); a picture added, written again, moved or deleted is the only one opened, and an index held
+    /// by somebody else keeps what it said.
+    #[test]
+    fn a_walk_opens_and_copies_only_for_what_changed() {
+        let root = std::env::temp_dir().join(format!("orbiters-walk-cost-{}", uuid::Uuid::new_v4()));
+        let month = root.join("2026-12");
+        std::fs::create_dir_all(&month).unwrap();
+        let at = |n: usize| month.join(format!("VRChat_2026-12-01_10-00-{n:02}.000_1920x1080.png"));
+        for n in 0..20 {
+            std::fs::write(at(n), png_with_xmp("<x/>")).unwrap();
+        }
+        let dirs = [root.clone()];
+        let opened = || SHOTS_READ.with(|n| n.replace(0));
+        let listed = |i: &ShotIndex| i.files.keys().cloned().collect::<Vec<_>>();
+        opened();
+        let mut index = Arc::new(ShotIndex::default());
+        assert!(ShotIndex::refresh_shared(&mut index, &dirs, |_| {}));
+        assert_eq!((opened(), index.files.len()), (20, 20));
+        let held = index.clone();
+        assert!(!ShotIndex::refresh_shared(&mut index, &dirs, |_| panic!("nothing to publish")));
+        assert_eq!(opened(), 0, "nothing changed: no picture opened");
+        assert!(Arc::ptr_eq(&held, &index), "nor the index copied");
+        // Added, written again (longer), moved, deleted.
+        std::fs::write(at(20), png_with_xmp("<x/>")).unwrap();
+        std::fs::write(at(1), png_with_xmp("<x>longer</x>")).unwrap();
+        std::fs::rename(at(2), at(30)).unwrap();
+        std::fs::remove_file(at(3)).unwrap();
+        assert!(ShotIndex::refresh_shared(&mut index, &dirs, |_| {}));
+        assert_eq!(opened(), 3, "the one added, the one written again and the one moved");
+        let mut wanted: Vec<_> = (0..=20).filter(|n| ![2, 3].contains(n)).chain([30]).map(at).collect();
+        wanted.sort();
+        assert_eq!(listed(&index), wanted);
+        assert_ne!(index.files[&at(1)].size, held.files[&at(1)].size);
+        assert_eq!((held.files.len(), held.files.contains_key(&at(3))), (20, true), "who holds the index of before keeps it");
+        assert!(index.generation() > held.generation(), "hashes asked before are asked again");
+        // Written again as no picture: the path has none, and it is looked at again at each walk, as it may be being written.
+        std::fs::write(at(4), b"half").unwrap();
+        assert!(ShotIndex::refresh_shared(&mut index, &dirs, |_| {}));
+        assert!(!index.files.contains_key(&at(4)));
+        opened();
+        assert!(!ShotIndex::refresh_shared(&mut index, &dirs, |_| {}));
+        assert_eq!(opened(), 1);
+        // The whole folder away (a disk unplugged): remembered; the folder no longer listed: gone.
+        std::fs::rename(&root, root.with_extension("away")).unwrap();
+        let held = index.clone();
+        assert!(!ShotIndex::refresh_shared(&mut index, &dirs, |_| {}));
+        assert!(Arc::ptr_eq(&held, &index));
+        assert!(ShotIndex::refresh_shared(&mut index, &[], |_| {}));
+        assert!(index.files.is_empty() && !held.files.is_empty());
+        let _ = std::fs::remove_dir_all(root.with_extension("away"));
+    }
+
+    /// The index reads whatever order its pictures are in, and of a path given twice the last, as before it was made at once.
+    #[test]
+    fn an_index_in_another_order_reads_the_same() {
+        let file = std::env::temp_dir().join(format!("orbiters-index-order-{}.json", uuid::Uuid::new_v4()));
+        let entry = |size: u64| format!(r#"{{"size":{size},"modified":1,"info":{{"world_id":null,"world_name":null,"taken":1,"width":1,"height":1}}}}"#);
+        std::fs::write(&file, format!(r#"{{"files":{{"c.png":{},"a.png":{},"b.png":{},"a.png":{}}}}}"#, entry(1), entry(2), entry(3), entry(4))).unwrap();
+        let index = ShotIndex::read(&file).unwrap();
+        assert_eq!(index.files.iter().map(|(p, e)| (p.to_str().unwrap(), e.size)).collect::<Vec<_>>(), [("a.png", 4), ("b.png", 3), ("c.png", 1)]);
+        // Damaged, half written, without its pictures, not there: none, and an empty one to go on with.
+        for text in ["{\"files\":{\"a.png\":{\"size\":1", "[]", "{\"generation\":3}", ""] {
+            std::fs::write(&file, text).unwrap();
+            assert!(ShotIndex::read(&file).is_none(), "{text}");
+            assert!(ShotIndex::load(&file).files.is_empty());
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(ShotIndex::read(&file).is_none());
+    }
 
     /// CORE-17 (a): one picture whose name is not Unicode no longer keeps the whole index from being saved.
     #[cfg(windows)]

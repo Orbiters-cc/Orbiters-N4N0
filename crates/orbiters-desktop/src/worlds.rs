@@ -22,6 +22,7 @@ use orbiters_core::bundle::{self, SessionSummary};
 use orbiters_core::maps::WorldPage;
 use orbiters_core::visited::{self, Shot};
 use orbiters_i18n::tr;
+use crate::shot_index;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -210,29 +211,30 @@ pub fn load(sessions_dir: &Path) -> Vec<VisitedWorld> {
     let file = visited::shot_index_file();
     let index = {
         let _one = shot_index_lock();
-        let mut index = visited::ShotIndex::load(&file);
-        if index.refresh(&visited::screenshot_dirs()) { let _ = index.save(&file); }
+        let mut index = shot_index::read(&file);
+        if visited::ShotIndex::refresh_shared(&mut index, &visited::screenshot_dirs(), |_| {}) { shot_index::save(&file, &index); }
         index
     };
     picture_cache::set_index(&index);
-    from_index(sessions_dir, index, false)
+    from_index(sessions_dir, &index, &visited::History::load(&visited::history_file()), false)
 }
 
 /// Photos & captures can show the cached listing while an archive is being checked, including pictures with no world.
 pub fn load_gallery(sessions_dir: &Path, folders: &[PathBuf]) -> Vec<VisitedWorld> {
-    from_index(sessions_dir, picture_index(&visited::shot_index_file(), visited::screenshot_dirs_with(folders)), true)
+    load_gallery_with(sessions_dir, folders, &visited::History::load(&visited::history_file()))
+}
+
+/// [`load_gallery`] with the visit history its caller read (and needs too: it was parsed once for each).
+pub fn load_gallery_with(sessions_dir: &Path, folders: &[PathBuf], history: &visited::History) -> Vec<VisitedWorld> {
+    from_index(sessions_dir, &picture_index(&visited::shot_index_file(), visited::screenshot_dirs_with(folders)), history, true)
 }
 
 /// [`load_gallery`] from a pictures' index and a visit history handed over, not read from where the app keeps them.
 pub fn gallery_from(sessions_dir: &Path, index: visited::ShotIndex, history: &visited::History) -> Vec<VisitedWorld> {
-    from_index_with(sessions_dir, index, history, true)
+    from_index(sessions_dir, &index, history, true)
 }
 
-fn from_index(sessions_dir: &Path, index: visited::ShotIndex, unplaced: bool) -> Vec<VisitedWorld> {
-    from_index_with(sessions_dir, index, &visited::History::load(&visited::history_file()), unplaced)
-}
-
-fn from_index_with(sessions_dir: &Path, index: visited::ShotIndex, history: &visited::History, unplaced: bool) -> Vec<VisitedWorld> {
+fn from_index(sessions_dir: &Path, index: &visited::ShotIndex, history: &visited::History, unplaced: bool) -> Vec<VisitedWorld> {
     let mut worlds: BTreeMap<String, VisitedWorld> = BTreeMap::new();
     fn entry<'a>(worlds: &'a mut BTreeMap<String, VisitedWorld>, id: &str) -> &'a mut VisitedWorld {
         worlds.entry(id.to_string()).or_insert_with(|| VisitedWorld {
@@ -396,7 +398,7 @@ pub fn picture_revision() -> u64 {
 static PICTURE_REVISION: news::Counts = news::Counts::new();
 
 /// What the last walk of this process that found something knew, and the file it keeps it in.
-static LIVE_PICTURES: Mutex<Option<(PathBuf, visited::ShotIndex)>> = Mutex::new(None);
+static LIVE_PICTURES: Mutex<Option<(PathBuf, Arc<visited::ShotIndex>)>> = Mutex::new(None);
 
 /// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's, with their news scope.
 static PICTURE_WAKE: Mutex<Vec<(egui::Context, u64)>> = Mutex::new(Vec::new());
@@ -421,7 +423,7 @@ fn wake_pictures_of(scopes: &[u64]) {
 }
 
 /// What the scan found so far, for the pages: the index, a new revision, and a frame to show it.
-fn publish_pictures(file: &Path, index: &visited::ShotIndex) {
+fn publish_pictures(file: &Path, index: &Arc<visited::ShotIndex>) {
     *LIVE_PICTURES.locked() = Some((file.to_path_buf(), index.clone()));
     pictures_changed();
 }
@@ -433,9 +435,11 @@ fn pictures_changed() {
     wake_pictures_of(&[scope]);
 }
 
-fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> visited::ShotIndex {
-    let index = LIVE_PICTURES.locked().as_ref().map(|(_, index)| index.clone())
-        .unwrap_or_else(|| visited::ShotIndex::load(file));
+fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> Arc<visited::ShotIndex> {
+    // (Let go before the file is read: a walk that found something waits for it to say so.)
+    // (Of this file: the tests walk others beside it, and one listed another's pictures.)
+    let live = LIVE_PICTURES.locked().as_ref().filter(|(of, _)| of == file).map(|(_, index)| index.clone());
+    let index = live.unwrap_or_else(|| shot_index::read(file));
     picture_cache::set_index(&index);
     scan_pictures(file, dirs);
     index
@@ -542,9 +546,9 @@ fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
     let file = file.to_path_buf();
     one_at_a_time(&SCANNING, "picture-scan", move || {
         let _one = shot_index_lock();
-        let mut current = visited::ShotIndex::load(&file);
-        if current.refresh_progress(&dirs, |index| publish_pictures(&file, index)) {
-            let _ = current.save(&file);
+        let mut current = shot_index::read(&file);
+        if visited::ShotIndex::refresh_shared(&mut current, &dirs, |index| publish_pictures(&file, index)) {
+            shot_index::save(&file, &current);
             publish_pictures(&file, &current);
         } else if behind(LIVE_PICTURES.locked().as_ref(), &file, &current) {
             publish_pictures(&file, &current);
@@ -555,8 +559,17 @@ fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
 /// Whether this process still lists other pictures than `current`, which its walk of `file` just found nothing to add to: the window and the service
 /// each keep a list, and the first to walk writes what it found to the file. The other's walk then found nothing new and it listed its old
 /// pictures for good (batch 1237: a picture taken while Photos & captures was open never reached the member's other devices).
-fn behind(live: Option<&(PathBuf, visited::ShotIndex)>, file: &Path, current: &visited::ShotIndex) -> bool {
-    live.is_some_and(|(of, live)| of == file && !live.fingerprints().eq(current.fingerprints()))
+fn behind(live: Option<&(PathBuf, Arc<visited::ShotIndex>)>, file: &Path, current: &Arc<visited::ShotIndex>) -> bool {
+    live.is_some_and(|(of, live)| of == file && !Arc::ptr_eq(live, current) && !live.fingerprints().eq(current.fingerprints()))
+}
+
+/// The pages' list and the thumbnails' dates hold `now` where they held `was`: the same pictures, with hashes read since. Not
+/// news (nothing shows differently), but two copies of the index otherwise stay in memory until the next picture.
+fn hold_instead(was: &Arc<visited::ShotIndex>, now: &Arc<visited::ShotIndex>) {
+    if let Some((_, live)) = LIVE_PICTURES.locked().as_mut().filter(|(_, live)| Arc::ptr_eq(live, was)) {
+        *live = now.clone();
+    }
+    picture_cache::hold_instead(was, now);
 }
 
 /// Runs `work` on a thread named `name` unless one started with the same `running` flag still runs; says whether it
@@ -601,7 +614,7 @@ pub fn hashes(paths: Vec<PathBuf>) -> HashMap<PathBuf, String> {
 /// lock is held to see what is missing, and again to put what was read into the index as it is by then and save it.
 /// Held over the reading, it kept the folder scan, Visited worlds and Photos & captures waiting behind every byte of
 /// every picture of a world.
-fn hashed_index(file: &Path, paths: &[PathBuf]) -> visited::ShotIndex {
+fn hashed_index(file: &Path, paths: &[PathBuf]) -> Arc<visited::ShotIndex> {
     // A walk that replaced or removed a picture meanwhile makes what was read not to be put in (W56-verify B5): asked
     // once more then, with what the index is by then.
     let mut attempts = 0;
@@ -609,7 +622,7 @@ fn hashed_index(file: &Path, paths: &[PathBuf]) -> visited::ShotIndex {
         attempts += 1;
         let (todo, asked) = {
             let _one = shot_index_lock();
-            let index = visited::ShotIndex::load(file);
+            let index = shot_index::read(file);
             let todo = index.unhashed(paths);
             if todo.is_empty() {
                 return index;
@@ -622,9 +635,11 @@ fn hashed_index(file: &Path, paths: &[PathBuf]) -> visited::ShotIndex {
         #[cfg(test)]
         tests::hash_pause(file);
         let _one = shot_index_lock();
-        let mut index = visited::ShotIndex::load(file);
-        if index.put_hashes(hashed) {
-            let _ = index.save(file);
+        let was = shot_index::read(file);
+        let mut index = was.clone();
+        if Arc::make_mut(&mut index).put_hashes(hashed) {
+            shot_index::save(file, &index);
+            hold_instead(&was, &index);
         }
         if index.generation() == asked || attempts == 2 {
             return index;
@@ -2136,6 +2151,15 @@ pub(crate) mod tests {
         /// What one look of the page lists: a walk of `dirs` into the index at `index`, once it ended. (One look at a
         /// time over these tests: a walk asked while another runs is not started.)
         fn look(index: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
+            look_only(index, dirs);
+            // (Off the disk, not what this process keeps of it.)
+            let mut listed: Vec<PathBuf> = visited::ShotIndex::load(index).every_shot().into_iter().map(|s| s.path).collect();
+            listed.sort();
+            listed
+        }
+
+        /// The walk of [`look`].
+        fn look_only(index: &Path, dirs: &[PathBuf]) {
             static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             // What the walk finds is this test's news, not every page's of the process (`news`).
@@ -2148,11 +2172,11 @@ pub(crate) mod tests {
                 }
             };
             idle();
-            scan_pictures(index, dirs.to_vec());
+            // (Another test's page may start one in between: this one is asked until it is taken.)
+            while !scan_pictures(index, dirs.to_vec()) {
+                idle();
+            }
             idle();
-            let mut listed: Vec<PathBuf> = visited::ShotIndex::load(index).every_shot().into_iter().map(|s| s.path).collect();
-            listed.sort();
-            listed
         }
 
         /// The window and the service each keep a list over one index file: what the first to walk found and saved is new to the other, whose own
@@ -2165,8 +2189,8 @@ pub(crate) mod tests {
             let mut here = visited::ShotIndex::load(&file);
             assert!(here.refresh_progress(&photos, |_| {}));
             here.save(&file).unwrap();
-            let live = (file.clone(), here);
-            assert!(!behind(Some(&live), &file, &visited::ShotIndex::load(&file)), "nothing new: no page looks again");
+            let live = (file.clone(), Arc::new(here));
+            assert!(!behind(Some(&live), &file, &Arc::new(visited::ShotIndex::load(&file))), "nothing new: no page looks again");
             // The other process.
             fs::write(r.join("two.png"), png(2)).unwrap();
             let mut other = visited::ShotIndex::load(&file);
@@ -2175,9 +2199,137 @@ pub(crate) mod tests {
             // This one's walk, after it.
             let mut current = visited::ShotIndex::load(&file);
             assert!(!current.refresh_progress(&photos, |_| {}));
+            let current = Arc::new(current);
             assert!(behind(Some(&live), &file, &current));
             assert!(!behind(Some(&live), &r.join("another.json"), &current));
             assert!(!behind(None, &file, &current));
+            let _ = fs::remove_dir_all(r);
+        }
+
+        /// A visit of the page: what it lists, at once and once its walk of the folders ended.
+        fn visit(index: &Path, dirs: &[PathBuf]) -> (usize, Vec<PathBuf>) {
+            let at_once = shot_index::read(index).every_shot().len();
+            (at_once, look(index, dirs))
+        }
+
+        /// The index is parsed once by a process, then only when another one wrote it; and what a picture added, written again,
+        /// moved or deleted between two visits, or while the page is closed, comes to is listed all the same.
+        #[test]
+        fn a_visit_parses_the_index_only_when_another_process_wrote_it() {
+            let r = root();
+            let (pics, index) = (r.join("pics"), r.join("screenshots.json"));
+            fs::create_dir(&pics).unwrap();
+            let (a, b, c, moved) = (pics.join("a.png"), pics.join("b.png"), pics.join("c.png"), pics.join("moved.png"));
+            let dirs = [pics.clone()];
+            // An empty library: nothing to parse, nothing listed, no file made.
+            assert_eq!(visit(&index, &dirs), (0, vec![]));
+            assert!(!index.exists());
+            for (p, n) in [(&a, 1), (&b, 2)] {
+                fs::write(p, png(n)).unwrap();
+            }
+            assert_eq!(visit(&index, &dirs).1, [a.clone(), b.clone()]);
+            // As after a start: the first visit parses the file, its walk and the visits after it do not.
+            shot_index::forget(&index);
+            let before = shot_index::parses(&index);
+            for _ in 0..4 {
+                assert_eq!(visit(&index, &dirs), (2, vec![a.clone(), b.clone()]));
+            }
+            assert_eq!(shot_index::parses(&index), before + 1, "once for four visits and their walks");
+            // Added, moved, deleted, written again: found by the walk, written by it, and not parsed again.
+            fs::write(&c, png(3)).unwrap();
+            assert_eq!(visit(&index, &dirs), (2, vec![a.clone(), b.clone(), c.clone()]));
+            fs::rename(&b, &moved).unwrap();
+            fs::remove_file(&a).unwrap();
+            assert_eq!(visit(&index, &dirs), (3, vec![c.clone(), moved.clone()]));
+            let mut longer = png(4);
+            longer.extend([0; 9]);
+            let size = longer.len() as u64;
+            fs::write(&c, longer).unwrap();
+            visit(&index, &dirs);
+            assert_eq!(shot_index::read(&index).every_shot().iter().find(|s| s.path == c).unwrap().size, size);
+            assert_eq!(shot_index::parses(&index), before + 1);
+            // The other process (the service) found one first and wrote it: read again, once.
+            fs::write(&a, png(5)).unwrap();
+            let mut other = visited::ShotIndex::load(&index);
+            assert!(other.refresh(&dirs));
+            other.save(&index).unwrap();
+            assert_eq!(visit(&index, &dirs), (3, vec![a.clone(), c.clone(), moved.clone()]));
+            assert_eq!(visit(&index, &dirs).0, 3);
+            assert_eq!(shot_index::parses(&index), before + 2);
+            // Damaged from outside: an empty list at once, as ever, and the walk makes it whole again.
+            fs::write(&index, b"{\"files\":{\"half").unwrap();
+            assert_eq!(visit(&index, &dirs), (0, vec![a.clone(), c.clone(), moved.clone()]));
+            assert_eq!(visited::ShotIndex::load(&index).every_shot().len(), 3, "whole on the disk too");
+            assert_eq!(visit(&index, &dirs).0, 3);
+            // Taken away: the same.
+            fs::remove_file(&index).unwrap();
+            assert_eq!(visit(&index, &dirs), (0, vec![a, c, moved]));
+            assert!(index.exists());
+            let _ = fs::remove_dir_all(r);
+        }
+
+        /// Two parts of the app at the index at once, a walk that finds pictures and hashes being read: neither loses what the
+        /// other put in, in memory or in the file.
+        #[test]
+        fn a_walk_and_hashes_at_once_lose_nothing_of_each_other() {
+            let r = root();
+            let (pics, index) = (r.join("pics"), r.join("screenshots.json"));
+            fs::create_dir(&pics).unwrap();
+            let at = |n: u8| pics.join(format!("{n:03}.png"));
+            for n in 0..12 {
+                fs::write(at(n), png(n)).unwrap();
+            }
+            let dirs = [pics.clone()];
+            look(&index, &dirs);
+            let hashers: Vec<_> = (0..3u8)
+                .map(|t| {
+                    let (index, mine) = (index.clone(), (0..4).map(|n| at(t * 4 + n)).collect::<Vec<_>>());
+                    thread::spawn(move || mine.iter().for_each(|p| drop(hashed_index(&index, std::slice::from_ref(p)))))
+                })
+                .collect();
+            // Only added meanwhile: hashes asked before a picture was replaced or removed are asked again, twice at most.
+            for n in 12..20 {
+                fs::write(at(n), png(n)).unwrap();
+                look(&index, &dirs);
+            }
+            hashers.into_iter().for_each(|h| h.join().unwrap());
+            for (which, i) in [("in memory", shot_index::read(&index)), ("in the file", Arc::new(visited::ShotIndex::load(&index)))] {
+                assert_eq!(i.every_shot().len(), 20, "{which}");
+                for n in 0..12 {
+                    assert_eq!(i.hashes_of(&at(n)).0, Some(visited::sha256_file(&at(n)).unwrap().as_str()), "{which}: {n}");
+                }
+            }
+            let _ = fs::remove_dir_all(r);
+        }
+
+        /// 40,000 pictures (their disk unplugged, so that none has to be made here): parsed once for five visits and their
+        /// walks, asked for by several at once as the page and its walk do; and one copy in memory, shared.
+        #[test]
+        fn forty_thousand_pictures_are_parsed_once() {
+            let r = root();
+            let (away, index) = (r.join("away"), r.join("screenshots.json"));
+            let files: serde_json::Map<String, serde_json::Value> = (0..40_000)
+                .map(|n| {
+                    let path = away.join(format!("2026-{:02}", n % 12 + 1)).join(format!("VRChat_2026-01-01_00-00-00.000_{n:05}x1080.png"));
+                    let info = serde_json::json!({ "world_id": null, "world_name": null, "taken": 1_700_000_000 + n, "width": 1920, "height": 1080 });
+                    (path.to_string_lossy().into_owned(), serde_json::json!({ "size": 1, "modified": 1, "info": info }))
+                })
+                .collect();
+            fs::write(&index, serde_json::json!({ "files": files }).to_string()).unwrap();
+            let dirs = [away];
+            for _ in 0..5 {
+                let reader = |_| {
+                    let index = index.clone();
+                    thread::spawn(move || shot_index::read(&index))
+                };
+                let readers: Vec<_> = (0..3).map(reader).collect();
+                look_only(&index, &dirs);
+                let mut held: Vec<_> = readers.into_iter().map(|t| t.join().unwrap()).collect();
+                held.push(shot_index::read(&index));
+                assert!(held.windows(2).all(|w| Arc::ptr_eq(&w[0], &w[1])), "one copy for all");
+                assert_eq!(held[0].fingerprints().count(), 40_000, "remembered while their disk is away");
+            }
+            assert_eq!(shot_index::parses(&index), 1);
             let _ = fs::remove_dir_all(r);
         }
 
@@ -2326,7 +2478,7 @@ pub(crate) mod tests {
         let saved = root.join("benchmark-index.json");
         index.save(&saved).unwrap();
         let start = std::time::Instant::now();
-        let index = visited::ShotIndex::load(&saved);
+        let index = shot_index::read(&saved);
         picture_cache::set_index(&index);
         println!("cached listing: {:?}", start.elapsed());
         let pictures: Vec<_> = index.every_shot().into_iter().take(8)

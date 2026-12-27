@@ -103,3 +103,10 @@ CREATE TABLE IF NOT EXISTS flow_log (
     key TEXT PRIMARY KEY, at INTEGER NOT NULL, flow INTEGER NOT NULL, entry TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS flow_log_at ON flow_log (at);
+-- Store version 10 (b1241/presence-writes): N4N0's own `sessions` that are still open, one row each, written when somebody comes on and taken
+-- away when they go off. They all end where the row (0, 0) says: the one row that a save moves, in place of the end of every session. What
+-- `sessions` itself says of an open one is up to history_store::CARRY_EVERY_SECS old. This computer's own: device sync does not send it.
+CREATE TABLE IF NOT EXISTS open_now (
+    user_idx INTEGER NOT NULL, start_at INTEGER NOT NULL, seen_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_idx, start_at)
+) WITHOUT ROWID;

@@ -5043,7 +5043,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-Used by mdns-sd 0.21.6:
+Used by mdns-sd 0.23.1:
 
 ```text
 MIT License

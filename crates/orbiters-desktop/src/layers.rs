@@ -37,6 +37,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "away",
         // The driver's cleared block given back after a new device (std, Windows and `threads`).
         "cleared_memory",
+        // The pictures' index as this process last read it (std and the core), for the service, the window and the menus.
+        "shot_index",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -101,7 +103,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/assistant.rs", "pages", 2),
     ("controller/camera_tools.rs", "qr", 1),
     ("controller/launcher/launch.rs", "pages", 1),
-    ("controller/launcher/sync.rs", "worlds", 2),
     ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
     ("controller/shares.rs", "worlds", 6),

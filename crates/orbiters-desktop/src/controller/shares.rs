@@ -704,8 +704,8 @@ pub fn picture_entries(root: &Path, server: Server, folders: &[PathBuf]) -> Vec<
 }
 
 fn local_entries_of(root: &Path, server: Server, folders: &[PathBuf], videos_dir: Option<&Path>) -> Vec<Entry> {
-    let worlds = crate::worlds::load_gallery(root, folders);
     let history = visited::History::load(&visited::history_file());
+    let worlds = crate::worlds::load_gallery_with(root, folders, &history);
     let records = records_path(server).ok().map(|p| read_records(&p)).unwrap_or_default();
     let mut entries = entries_of(worlds, &history, &records);
     if let Some(videos_dir) = videos_dir {
@@ -778,11 +778,17 @@ pub fn local_entries_at(root: &Path, index: visited::ShotIndex, history: &Path, 
 /// where its own record does not say, and what was uploaded of each from the upload records.
 fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::History, records: &[Record]) -> Vec<Entry> {
     let mut entries = Vec::new();
+    // The first record of each path. Each picture and each of its layers looked through all of them: every upload ever made,
+    // times every picture of the library.
+    let mut uploaded: std::collections::HashMap<&Path, &Record> = std::collections::HashMap::with_capacity(records.len());
+    for r in records {
+        uploaded.entry(r.path.as_path()).or_insert(r);
+    }
     for w in worlds {
         for s in &w.sessions {
             let taken = unix(&s.manifest.created_utc);
             let local = Local::Session(s.dir.clone());
-            let record = records.iter().find(|r| r.path == s.dir);
+            let record = uploaded.get(s.dir.as_path());
             let remote = record.and_then(|r| r.item.clone()).map(Box::new);
             // What its outputs leave out now, against what its upload was made with (its window offers to update it).
             let edits = s
@@ -815,18 +821,24 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 uploaded_edits,
             });
         }
+        // When each capture was being made (its date was read again for every picture of its world).
+        let during: Vec<_> = w
+            .sessions
+            .iter()
+            .map(|s| {
+                let start = unix(&s.manifest.created_utc);
+                (start..=start + s.manifest.stats.duration_s.ceil() as u64, &s.dir)
+            })
+            .collect();
         for shot in &w.shots {
             let mut content = Content::default();
-            for s in &w.sessions {
-                let start = unix(&s.manifest.created_utc);
-                if shot.info.taken >= start && shot.info.taken <= start + s.manifest.stats.duration_s.ceil() as u64 {
-                    content.merge(&Content::read(&s.dir));
-                }
+            for (_, dir) in during.iter().filter(|(during, _)| during.contains(&shot.info.taken)) {
+                content.merge(&Content::read(dir));
             }
-            let remote = records.iter().find(|r| r.path == shot.path).and_then(|r| r.item.clone());
+            let remote = uploaded.get(shot.path.as_path()).and_then(|r| r.item.clone());
             let mut layers = w.layers.get(&shot.path).cloned().unwrap_or_default();
             for l in &mut layers {
-                l.shared = records.iter().find(|r| r.path == l.path).and_then(|r| r.item.clone());
+                l.shared = uploaded.get(l.path.as_path()).and_then(|r| r.item.clone());
             }
             // A layer alone (its picture deleted) shows with its transparency.
             let face = layers.iter().find(|l| l.path == shot.path);

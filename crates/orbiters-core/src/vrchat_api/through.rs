@@ -668,9 +668,13 @@ mod tests {
     fn nothing_is_done_while_another_process_has_the_list() {
         use std::io::{BufRead, Read};
         const THEIRS: &str = "ORBITERS_TEST_HAS_THE_LIST";
+        const SETTINGS: &str = "ORBITERS_TEST_SETTINGS";
         let boop = || deed::Deed::Boop { user: YOU.into(), emoji: None }.digest(ME, None);
         let start = crate::diagnostics::now_ms() as i64;
         if let Some(dir) = std::env::var_os(THEIRS).map(PathBuf::from) {
+            // The same settings as the other one's, as two starts of one app have: on a Mac and on Linux the key of the seal is there.
+            let config = PathBuf::from(std::env::var_os(SETTINGS).unwrap());
+            crate::paths::set_roots(crate::paths::Roots { config, local_data: dir.join("local"), cache: dir.join("cache"), documents: dir.join("documents") }).unwrap();
             let mut ledger = Ledger::with(Some(dir.join("acts.bin")), Some(dir.join("acts.lock")));
             let id = deed_id(ledger.next("pc").unwrap()).unwrap();
             assert_eq!(ledger.begin("pc", &id, boop(), start), Turn::Go);
@@ -685,6 +689,7 @@ mod tests {
         let mut other = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "vrchat_api::through::tests::nothing_is_done_while_another_process_has_the_list", "--nocapture"])
             .env(THEIRS, &dir)
+            .env(SETTINGS, crate::paths::config_dir())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

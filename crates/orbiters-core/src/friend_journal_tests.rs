@@ -22,7 +22,9 @@ fn friend(n: u8, w: Whereabouts) -> Friend {
 }
 
 fn list(friends: Vec<Friend>) -> LauncherState {
-    LauncherState { friends, ..Default::default() }
+    let mut list = LauncherState { friends, ..Default::default() };
+    list.set_unnamed_apart();
+    list
 }
 
 fn store() -> Connection {
@@ -125,4 +127,28 @@ fn nothing_is_kept_when_nobody_would_read_it() {
     assert!(!wanted(&c, false) && wanted(&c, true));
     c.execute_batch("CREATE TABLE device_stream (x)").unwrap();
     assert!(wanted(&c, false));
+}
+
+/// A friend no page of the list gave, whom the account lists: neither lost nor made, and no move, for as long as it takes.
+#[test]
+fn a_friend_known_only_to_be_one_is_no_news() {
+    let mut o = Observer::default();
+    let (one, two) = (friend(1, place("a")), friend(2, place("b")));
+    let listed = |n: u8, known: Option<Friend>| crate::launcher_feed::listed_only(&id(n), "online", known);
+    // 3 was on no page of the very first list either: not known at all.
+    o.observe(ME, &list(vec![one.clone(), two.clone(), listed(3, None)]), 0);
+    for at in [60_000, 200_000, 900_000] {
+        assert_eq!(o.observe(ME, &list(vec![one.clone(), listed(2, Some(two.clone())), listed(3, None)]), at), []);
+    }
+    assert_eq!(o.observe(ME, &list(vec![one.clone(), two.clone(), friend(3, place("c"))]), 1_000_000), [], "where they were all along");
+    // Off the game by the account's own word: that is said.
+    let left = o.observe(ME, &list(vec![one.clone(), crate::launcher_feed::listed_only(&id(2), "offline", Some(two)), friend(3, place("c"))]), 1_100_000);
+    assert_eq!(left.iter().map(|e| (e.user_id.clone(), e.kind)).collect::<Vec<_>>(), [(id(2), Kind::Offline)]);
+    // A new friend is told of once it is known who they are.
+    let two = friend(2, Whereabouts::Offline);
+    let with = |four: Friend| list(vec![one.clone(), two.clone(), friend(3, place("c")), four]);
+    o.observe(ME, &with(listed(4, None)), 1_200_000);
+    assert_eq!(o.observe(ME, &with(listed(4, None)), 1_500_000), []);
+    let new = o.observe(ME, &with(friend(4, place("d"))), 1_600_000);
+    assert_eq!(new.iter().map(|e| (e.name.as_str(), e.kind, e.at)).collect::<Vec<_>>(), [("Friend 4", Kind::Added, 1_200_000)]);
 }

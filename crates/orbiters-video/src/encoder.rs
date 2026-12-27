@@ -364,7 +364,7 @@ impl MfEncoder {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 8).context("MFCreateAttributes")?; // i18n: not shown
             let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
-            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, card_may_encode())?;
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             if fragmented {
                 attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
@@ -462,6 +462,11 @@ impl MfEncoder {
 
     pub fn fragmented(&self) -> bool {
         self.fragmented
+    }
+
+    /// Where its sound goes, for one that writes it beside the pictures.
+    pub(crate) fn sound_stream(&self) -> Option<(IMFSinkWriter, u32)> {
+        self.audio_stream.map(|stream| (self.writer.clone(), stream))
     }
 
     pub fn video_frames(&self) -> u64 {
@@ -680,6 +685,36 @@ impl Drop for MfEncoder {
             self.add_fragment_start_times();
         }
     }
+}
+
+/// Tells the writer, twice a second, that the sound has ended before the pictures: it waits a whole second at every picture that is more than
+/// two seconds ahead of the sound it knows of. (Should it refuse to be told, the clip is as right, only slow.)
+pub(crate) fn tell_no_sound(writer: &IMFSinkWriter, stream: u32, known: &mut i64, until: i64) {
+    if until - *known > 5_000_000 && unsafe { writer.SendStreamTick(stream, until) }.is_ok() {
+        *known = until;
+    }
+}
+
+/// Whether the graphics card's own encoder is asked for. A test can take Windows' on its thread, which is what a person gets once the card's
+/// are all taken.
+pub(crate) fn card_may_encode() -> u32 {
+    #[cfg(test)]
+    if WINDOWS_ENCODER.get() {
+        return 0;
+    }
+    1
+}
+
+#[cfg(test)]
+pub(crate) fn note_lead(ahead: i64) {
+    LEAD.set(LEAD.get().max(ahead));
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WINDOWS_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How far the pictures were ahead of what the writer knew of the sound, at most (100 ns).
+    pub(crate) static LEAD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32) -> bool {

@@ -12,6 +12,8 @@ pub use macos_watch::{local_folder, subscribe_tree, Subscription};
 #[cfg(target_os = "linux")]
 pub use linux_watch::{subscribe_tree, Subscription};
 #[cfg(windows)]
+pub(crate) use windows_watch::information;
+#[cfg(windows)]
 pub use windows_watch::{subscribe_tree, Subscription};
 
 /// Calls `changed` whenever a file or folder is made, written, renamed or removed in one of `folders`, for as long as the
@@ -113,6 +115,12 @@ mod windows_watch {
     }
 
     fn identity(path: &Path) -> Option<Identity> {
+        let info = information(path)?;
+        Some((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+    }
+
+    /// What Windows says of the file or folder at `path` ([`crate::FileStamp`] too).
+    pub(crate) fn information(path: &Path) -> Option<BY_HANDLE_FILE_INFORMATION> {
         let path = wide(path);
         // SAFETY: a path ending in zero, alive for the call; asks for no access (attributes only), shares everything.
         let file = unsafe { CreateFileW(PCWSTR(path.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) }.ok()?;
@@ -121,7 +129,7 @@ mod windows_watch {
         let read = unsafe { GetFileInformationByHandle(file, &mut info) };
         let _ = unsafe { CloseHandle(file) };
         read.ok()?;
-        Some((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+        Some(info)
     }
 
     fn notice(folder: &Path, what: FILE_NOTIFY_CHANGE, tree: bool) -> Option<HANDLE> {

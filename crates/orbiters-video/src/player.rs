@@ -1657,6 +1657,10 @@ mod mf {
         /// `sound`: whether its sound is going to be read. One left selected and never read piles up in the source reader, all that
         /// was played of it, for as long as the picture plays.
         pub(super) fn open(path: &Path, sound: bool) -> anyhow::Result<Self> {
+            // Windows now and then takes ten seconds and more to say that it cannot read a file with nothing in it.
+            if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+                return Err(anyhow!("{}", orbiters_i18n::tr("This video has no playable frames.")));
+            }
             // The simple converter avoids both the device startup cost and
             // the GPU chroma filtering visible in low-resolution edits. At
             // headset resolution it managed about 60 Mpix/s under load. Keep

@@ -10,6 +10,8 @@ const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
 
 #[path = "launcher_person_tests.rs"]
 mod person;
+#[path = "launcher_pages_tests.rs"]
+mod pages_tests;
 
 #[derive(Default)]
 struct Pretend {
@@ -139,10 +141,10 @@ fn one_read_gives_sections_groups_invites_and_boops() {
         gate,
         vec![
             (200, json!([{"id": A, "displayName": "Nova", "status": "join me", "location": format!("{W}:1~region(eu)"), "platform": "standalonewindows", "tags": [], "userIcon": "https://api.vrchat.cloud/a", "nameplateEffect": "invt_1"}])),
-            (200, json!([{"id": B, "displayName": "Kite", "status": "offline", "location": "offline", "platform": "", "tags": []}])),
-            (200, json!({"id": "usr_00000000-0000-4000-8000-0000000000ff", "displayName": "Me", "status": "ask me", "statusDescription": "hi", "tags": []})),
             (200, json!([{"name": "group_0", "displayName": "best", "type": "friend"}])),
             (200, json!([{"type": "friend", "favoriteId": B, "tags": ["group_0"]}])),
+            (200, json!([{"id": B, "displayName": "Kite", "status": "offline", "location": "offline", "platform": "", "tags": []}])),
+            (200, json!({"id": "usr_00000000-0000-4000-8000-0000000000ff", "displayName": "Me", "status": "ask me", "statusDescription": "hi", "tags": []})),
             (200, json!([{"id": "not_1", "type": "invite", "senderUserId": A, "senderUsername": "Nova", "created_at": "2026-11-18T09:00:00Z", "details": {"worldId": format!("{W}:1~region(eu)"), "worldName": "Lounge"}}])),
             (200, json!([{"id": "not_2", "type": "boop", "senderUserId": A, "createdAt": "2026-11-18T09:01:00Z", "details": {"emojiId": "default_heart"}, "data": {"boopingUserDisplayName": "Nova"}}])),
         ],
@@ -158,7 +160,8 @@ fn one_read_gives_sections_groups_invites_and_boops() {
     assert_eq!(worn[A].nameplate.as_deref(), Some("invt_1"));
     let paths: Vec<String> = calls.lock().unwrap().iter().map(|(m, u)| format!("{m} {}", u.trim_start_matches("https://api.vrchat.cloud/api/1"))).collect();
     assert_eq!(paths[0], "GET /auth/user/friends?offline=false&n=100&offset=0");
-    assert_eq!(paths[1], "GET /auth/user/friends?offline=true&n=100&offset=0");
+    // (Who is online and who is a favourite before those who are offline: what is looked at first.)
+    assert_eq!(paths[3], "GET /auth/user/friends?offline=true&n=100&offset=0");
     assert_eq!(paths.len(), 7, "{paths:?}");
 }
 
@@ -326,7 +329,7 @@ fn only_an_ended_session_stops_the_pipeline() {
 #[test]
 fn a_first_read_that_fails_is_not_asked_again_at_every_look() {
     let c = controller(Arc::new(Pretend::default()));
-    // Both friend lists answer, then the account itself fails: one round of requests, then a wait.
+    // The online friends and the favourite groups answer, then who is in them fails: one round of requests, then a wait.
     let (_, calls) = c.test_vrchat(vec![(200, json!([])), (200, json!([])), (503, json!({}))]);
     for _ in 0..4 {
         c.launcher_tick();
@@ -3747,9 +3750,9 @@ fn full_read(in_game: &[&str], website: &[&str]) -> Vec<(u16, serde_json::Value)
             {"id": B, "displayName": "Kite", "status": "ask me", "location": "private", "platform": "standalonewindows", "tags": []},
         ])),
         (200, json!([])),
+        (200, json!([])),
+        (200, json!([])),
         (200, json!({"id": ME, "displayName": "Me", "status": "active", "tags": [], "onlineFriends": in_game, "activeFriends": website, "offlineFriends": []})),
-        (200, json!([])),
-        (200, json!([])),
         (200, json!([])),
         (200, json!([])),
     ]
@@ -3804,8 +3807,9 @@ fn a_list_waiting_for_orbiters_says_so_and_follows_vrchat_once_it_answers() {
     assert_eq!((presence_of(&c, A), presence_of(&c, B)), (Some(Presence::Website), Some(Presence::InGame)), "as VRChat says now");
 }
 
-/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read at once
-/// when the pipeline is up again (not ten minutes later), with what changed meanwhile.
+/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read once VRChat's
+/// own "out of service" had its time, with what changed meanwhile. (With no answer at all it is read as soon as the pipeline is up
+/// again: `pages_tests::a_connection_brings_forward_only_a_try_the_network_put_off`.)
 #[test]
 fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_network_returns() {
     let c = controller(Arc::new(Pretend::default()));
@@ -3840,10 +3844,13 @@ fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_
     assert!(matches!(c.view().launcher.behind.clone().map(|b| b.why), Some(BehindWhy::Vrchat(_))));
     let wait = c.launcher.lock().unwrap().retry_at.unwrap().saturating_duration_since(Instant::now());
     assert!(wait > Duration::from_secs(20), "the next try waits: {wait:?}");
-    // The network is back: the pipeline is up again, and the list is read at once.
+    // The pipeline is up again: that says nothing against what VRChat answered, so the next try keeps its time.
     c.launcher_pipeline_says(&pipeline, true);
     c.launcher_tick();
-    assert_eq!(calls.lock().unwrap().len(), 15, "read again at once");
+    assert_eq!(calls.lock().unwrap().len(), 8, "not sooner");
+    c.launcher.lock().unwrap().retry_at = Some(Instant::now());
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 15, "read again");
     assert_eq!(c.view().launcher.behind, None);
     assert_eq!(presence_of(&c, A), Some(Presence::InGame), "what changed while it was down");
 }
@@ -4381,4 +4388,126 @@ fn a_restarted_home_rejects_reuse_and_names_a_damaged_record() {
     let trouble = trouble.expect("Home must show Set aside");
     assert_eq!(trouble.file, file.display().to_string());
     assert!(trouble.blocks && trouble.set_aside_in.is_some());
+}
+
+/// Between the first hundred friends and the next, someone of the first hundred leaves the game: everyone after them moves up one, and
+/// one friend is on neither page, while the account itself lists all of them.
+struct Slips {
+    c: Shared,
+    /// Who is out of the game: at the first page of a read, and from its second one on.
+    away: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
+    journal: orbiters_core::friend_journal::Observer,
+    recorder: orbiters_core::presence_history::PresenceTracker,
+}
+
+fn nth(n: usize) -> String {
+    format!("usr_00000000-0000-4000-8000-{n:012}")
+}
+
+impl Slips {
+    /// The list read, `before` out of the game at its first page and `after` from its second one on.
+    fn read(&self, before: &[usize], after: &[usize]) {
+        *self.away.lock().unwrap() = (before.to_vec(), after.to_vec());
+        self.c.launcher_due_for_tests();
+        self.c.launcher_tick();
+        assert_eq!(self.c.view().launcher.everyone().count(), 150, "as many as the account has");
+    }
+    /// What the log of friends says of 100 at `at`, and since when they are recorded in the game. (The recorder is told at least
+    /// every two minutes, as the app tells it.)
+    fn told(&mut self, at: i64) -> (Vec<orbiters_core::friend_journal::Event>, Option<i64>) {
+        let list = self.c.view().launcher.clone();
+        let there: Vec<(String, bool)> = list.everyone().map(|f| (f.id.clone(), f.presence == Presence::InGame)).collect();
+        let spans = self.recorder.observe(ME, at, &there, false, false);
+        let since = spans.iter().find(|s| s.user_id == nth(100) && s.kind == orbiters_core::presence_history::SPAN_ONLINE).map(|s| s.start_at);
+        (self.journal.observe(ME, &list, at * 1000).into_iter().filter(|e| e.user_id == nth(100)).collect(), since)
+    }
+    /// Whether 100 has a row, and the numbers over the list: in the game, on the website, altogether.
+    fn on_screen(&self) -> (bool, (usize, usize, usize)) {
+        use crate::pages::launcher::list;
+        let state = self.c.view().launcher.clone();
+        let row = list::rows(&state, "", &Default::default()).iter().any(|r| r.key(&state).ends_with(&nth(100)));
+        (row, list::counts(&state))
+    }
+}
+
+fn pages_that_slip() -> Slips {
+    use orbiters_core::vrchat_api::{Routed, Sent};
+    let id = nth;
+    let c = controller(Arc::new(Pretend::default()));
+    c.test_account();
+    let away: Arc<Mutex<(Vec<usize>, Vec<usize>)>> = Arc::default();
+    let now_away: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let (plan, out) = (away.clone(), now_away);
+    let route = move |sent: &Sent| {
+        let path = sent.url.split("/api/1").nth(1).unwrap_or_default();
+        let person = |n: usize, online: bool| json!({"id": id(n), "displayName": format!("Friend {n}"), "status": if online { "active" } else { "offline" }, "location": if online { format!("{W}:{n}~region(eu)") } else { "offline".into() }, "platform": if online { "standalonewindows" } else { "" }, "tags": []});
+        let mut out = out.lock().unwrap();
+        if path.starts_with("/auth/user/friends") {
+            let offset: usize = path.split("offset=").nth(1).and_then(|o| o.parse().ok()).unwrap();
+            let offline = path.contains("offline=true");
+            if !offline && offset == 0 {
+                *out = plan.lock().unwrap().0.clone();
+            }
+            let page: Vec<_> = (0..150).filter(|n| out.contains(n) == offline).skip(offset).take(100).map(|n| person(n, !offline)).collect();
+            if !offline && offset == 0 {
+                *out = plan.lock().unwrap().1.clone();
+            }
+            return Routed::Answer(200, json!(page));
+        }
+        let of = |offline: bool| (0..150).filter(|n| out.contains(n) == offline).map(id).collect::<Vec<_>>();
+        match path.split('?').next().unwrap() {
+            "/auth/user" => Routed::Answer(200, json!({"id": ME, "displayName": "Me", "status": "active", "tags": [], "onlineFriends": of(false), "offlineFriends": of(true)})),
+            "/favorite/groups" | "/favorites" | "/auth/user/notifications" | "/notifications" => Routed::Answer(200, json!([])),
+            _ => Routed::Answer(404, json!({})),
+        }
+    };
+    c.test_vrchat_for_member(Some(ME), Arc::new(route));
+    Slips { c, away, journal: Default::default(), recorder: Default::default() }
+}
+
+/// Twice in a row the same one: they stay a friend for the list on screen, by their name, for the log of friends and for their
+/// recorded time in the game. Only where they are is not known any more.
+#[test]
+fn a_friend_who_slips_between_two_pages_twice_is_never_lost() {
+    let mut s = pages_that_slip();
+    s.read(&[], &[]);
+    assert!(matches!(s.c.view().launcher.friend(&nth(100)).unwrap().whereabouts, Whereabouts::World(_)));
+    assert_eq!(s.told(0), (vec![], Some(0)));
+    // 3 leaves between the pages: 100 is on neither. Then 3 is back and 5 leaves: 100 again.
+    for (after, at) in [(3, 60), (5, 150)] {
+        s.read(&[], &[after]);
+        let slipped = s.c.view().launcher.friend(&nth(100)).cloned().expect("still a friend by the account's own word");
+        assert_eq!((slipped.name.as_str(), slipped.presence, &slipped.whereabouts), ("Friend 100", Presence::InGame, &Whereabouts::Unknown), "in the game; not where they were a read ago");
+        assert_eq!(s.on_screen(), (true, (149, 0, 150)));
+        for at in [at, at + 30, at + 60] {
+            assert_eq!(s.told(at), (vec![], Some(0)), "no news, and their time in the game goes on");
+        }
+    }
+}
+
+/// The same one from the very first read on, so that nobody here ever had their name: no row and in no number, but a friend, with
+/// nothing said of them and their time in the game recorded. The first message that names them gives them their row.
+#[test]
+fn a_friend_nobody_can_name_shows_once_somebody_can() {
+    let mut s = pages_that_slip();
+    for (after, at) in [(3, 0), (5, 90)] {
+        s.read(&[], &[after]);
+        assert_eq!(s.on_screen(), (false, (148, 0, 149)));
+        assert!(s.c.view().launcher.is_friend(&nth(100)));
+        for at in [at, at + 60] {
+            assert_eq!(s.told(at), (vec![], Some(0)));
+        }
+    }
+    let content = json!({"userId": nth(100), "user": {"id": nth(100), "displayName": "Friend 100", "status": "active", "tags": []}});
+    s.c.launcher_message(&json!({"type": "friend-update", "content": content.to_string()}).to_string());
+    assert_eq!(s.on_screen(), (true, (149, 0, 150)));
+    assert_eq!(s.c.view().launcher.friend(&nth(100)).unwrap().name, "Friend 100");
+    // Not new to the log either, however long after.
+    for at in [210, 300, 390, 480] {
+        assert_eq!(s.told(at), (vec![], Some(0)));
+    }
+    // Their page is there again: where they are, and still no news.
+    s.read(&[], &[]);
+    assert!(matches!(s.c.view().launcher.friend(&nth(100)).unwrap().whereabouts, Whereabouts::World(_)));
+    assert_eq!(s.told(570), (vec![], Some(0)));
 }

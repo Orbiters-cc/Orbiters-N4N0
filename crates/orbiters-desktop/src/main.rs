@@ -108,6 +108,7 @@ mod remove_data;
 mod restart_ask;
 mod screenshot;
 mod service;
+mod shot_index;
 mod single;
 mod splat_export;
 mod start_shots;

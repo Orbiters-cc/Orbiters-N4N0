@@ -5,6 +5,7 @@
 //! an account switch, a removal, a crash and a link that went away in the middle of these.
 
 use super::*;
+use crate::controller::vrchat_devices::through::WhyNot;
 use crate::controller::vrchat_devices::Role;
 use crate::controller::vrchat_login::Acts;
 use crate::devices::Consent;
@@ -2669,7 +2670,7 @@ fn no_file_here_holds_what_was_read_through_another_computer() {
     for place in ["avatar-thumbnails", "world-thumbnails", "/worlds/", "/avatars/", "/pictures/", "state.sqlite3", "/social/history-"] {
         assert!(kept.iter().any(|f| f.replace('\\', "/").contains(place)), "{place} in {kept:?}");
     }
-    assert!(kept.iter().any(|f| f.contains("social") && f.ends_with(".json")), "where friends were, in {kept:?}");
+    assert!(kept.iter().any(|f| f.contains("social") && (f.ends_with(".json") || f.ends_with(".journal"))), "where friends were, in {kept:?}");
     store::forget(&store::root(), Some(VRCHAT));
     for f in files_marked(&root) {
         let _ = std::fs::remove_file(root.join(f));
@@ -2756,6 +2757,13 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             assert_eq!(through(&b), Some(true), "for a moment, not for good");
             a.pump();
             assert_eq!(read(), Ok(()));
+            // Nor what a says before it has read which devices there are, as in the moment after its start.
+            share.just_started_for_tests();
+            assert!(read().is_err());
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(through(&b), Some(true), "for a moment, not for good");
+            a.pump();
+            assert_eq!(read(), Ok(()));
             // A change asked by its path, as an older version may: only what has a name is done.
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};
@@ -2832,6 +2840,72 @@ fn after_a_sign_out_here_only_a_press_goes_through_and_a_sign_in_here_ends_it() 
     until(&mut a, &mut b, "its own sign-in", |_, b| b.ctl.view().vrchat_login.own_user().is_some());
     assert!(through(&b).is_none() && b.ctl.vrchat_through_held().is_none());
     assert!(!b.ctl.vrchat_session().unwrap().client.lock().unwrap().goes_through());
+}
+
+fn offer_of(d: &Dev) -> Option<crate::controller::vrchat_login::ThroughOffer> {
+    d.ctl.view().vrchat_login.through_offer.clone()
+}
+
+fn why_of(d: &Dev) -> Option<WhyNot> {
+    d.ctl.devices.locked().through_why
+}
+
+/// a's link goes or comes, as its N4N0 is closed or started; what it said of its sign-in stays with b.
+fn runs(d: &mut Dev, on: bool) {
+    d.ctl.update(|s| s.settings.devices.sync = on);
+    d.pump();
+    assert!(on || d.actor.direct.is_none());
+}
+
+/// No direct way to the computer that is signed in: said, but not at once, and gone by itself with the way, also where what was
+/// known through it stays on show.
+#[test]
+fn no_direct_way_is_said_once_it_lasts_and_goes_by_itself() {
+    use crate::controller::vrchat_login::ThroughOffer;
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    b.ctl.devices.locked().through = false;
+    until(&mut a, &mut b, "a says it is signed in", |_, b| b.ctl.devices_share().is_some_and(|s| s.others.locked().values().any(|o| o.0)));
+    runs(&mut a, false);
+    b.ctl.devices.locked().through = true;
+    for held in [false, true] {
+        until(&mut a, &mut b, "no way to a", |_, b| why_of(b) == Some(WhyNot::NoWay));
+        assert_eq!(offer_of(&b), None, "not at once (held: {held})");
+        until(&mut a, &mut b, "it is said", |_, b| matches!(offer_of(b), Some(ThroughOffer::NoWay(_))));
+        assert_eq!(through(&b), held.then_some(false));
+        runs(&mut a, true);
+        until(&mut a, &mut b, "by itself through a", |_, b| through(b) == Some(true));
+        assert_eq!((offer_of(&b), why_of(&b)), (None, None));
+        runs(&mut a, false);
+    }
+}
+
+/// The other computer's N4N0 is from before this: said, also once there is no way to it any more, until it is updated.
+#[test]
+fn an_older_n4n0_there_is_said_until_it_is_updated() {
+    use crate::controller::vrchat_login::ThroughOffer;
+    let srv = MemServer::default();
+    let (mut a, mut b, ..) = borrowing(&srv, VRCHAT);
+    b.ctl.devices.locked().through = false;
+    runs(&mut a, false);
+    a.ctl.devices.locked().before_through = true;
+    runs(&mut a, true);
+    b.ctl.devices.locked().through = true;
+    let older = |b: &Dev| matches!(offer_of(b), Some(ThroughOffer::Update(_)));
+    until(&mut a, &mut b, "a is too old", |_, b| older(b) && why_of(b) == Some(WhyNot::Older));
+    runs(&mut a, false);
+    until(&mut a, &mut b, "a is gone", |_, b| b.status().devices.iter().all(|d| d.link != Some(crate::device_link_view::LinkLine::Lan)));
+    never(&mut a, &mut b, Duration::from_secs(4), "something else said", |_, b| !older(b));
+    // With nothing remembered, its record alone, which does not say that it can, is no proof that it cannot.
+    let record = |b: &Dev| b.actor.engine.st.slots.iter().filter(|(k, _)| k.starts_with("vrcstate/")).filter_map(|(_, s)| s.record.clone()).find(|r| r.source != b.actor.engine.id().to_string()).unwrap().body;
+    assert_eq!((record(&b)["in"].as_bool(), record(&b).get("through")), (Some(true), None));
+    runs(&mut b, false);
+    runs(&mut b, true);
+    until(&mut a, &mut b, "not known: no direct way", |_, b| matches!(offer_of(b), Some(ThroughOffer::NoWay(_))));
+    a.ctl.devices.locked().before_through = false;
+    runs(&mut a, true);
+    until(&mut a, &mut b, "by itself through a", |_, b| through(b) == Some(true));
+    assert_eq!((offer_of(&b), why_of(&b)), (None, None));
 }
 
 #[test]

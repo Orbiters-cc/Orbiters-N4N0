@@ -80,6 +80,85 @@ pub struct VideoEditResult {
     pub bitrate_bps: u32,
 }
 
+/// Whether pictures made with one H.264 header (SPS and PPS, Annex B) can be read with the other: the same but for what is only told about
+/// them (level, colours, timing). False for what is not understood.
+fn same_pictures(a: &[u8], b: &[u8]) -> bool {
+    /// What the pictures are read by: the numbers of the SPS up to its picture's edges, and the PPS as they are.
+    fn read_by(header: &[u8]) -> Option<(Vec<u32>, Vec<Vec<u8>>)> {
+        let starts: Vec<usize> = (0..header.len().saturating_sub(3)).filter(|&i| header[i..i + 3] == [0, 0, 1]).map(|i| i + 3).collect();
+        let (mut sps, mut pps) = (None, Vec::new());
+        for (n, &at) in starts.iter().enumerate() {
+            let mut unit = &header[at..starts.get(n + 1).map_or(header.len(), |next| next - 3)];
+            while let [rest @ .., 0] = unit {
+                unit = rest;
+            }
+            match unit.first()? & 0x1F {
+                7 if sps.is_none() => sps = Some(numbers(unit.get(1..)?)?),
+                8 => pps.push(unit.to_vec()),
+                _ => return None,
+            }
+        }
+        sps.filter(|_| !pps.is_empty()).map(|sps| (sps, pps))
+    }
+    fn numbers(unit: &[u8]) -> Option<Vec<u32>> {
+        // A 3 after two zeros is only there so that no start is seen in the middle.
+        let mut bytes = Vec::with_capacity(unit.len());
+        for &b in unit {
+            if !(b == 3 && bytes.ends_with(&[0, 0])) {
+                bytes.push(b);
+            }
+        }
+        let mut at = 24; // the profile, its limits, the level
+        let mut bit = || {
+            let b = bytes.get(at / 8)? >> (7 - at % 8) & 1;
+            at += 1;
+            Some(u32::from(b))
+        };
+        let mut out = vec![u32::from(*unit.first()?)];
+        let mut number = |bit: &mut dyn FnMut() -> Option<u32>| {
+            let mut zeros = 0;
+            while bit()? == 0 {
+                zeros += 1;
+                if zeros > 31 {
+                    return None;
+                }
+            }
+            (0..zeros).try_fold(1u32, |v, _| Some(v << 1 | bit()?)).map(|v| v - 1)
+        };
+        out.push(number(&mut bit)?); // its own number
+        match out[0] {
+            66 | 77 | 88 => {}
+            100 | 110 | 122 => {
+                let colours = number(&mut bit)?;
+                out.extend([colours, number(&mut bit)?, number(&mut bit)?, bit()?]);
+                // Tables of its own, or three planes apart: not read here.
+                if colours == 3 || bit()? == 1 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        out.push(number(&mut bit)?); // the length of a picture's number
+        let order = number(&mut bit)?;
+        out.push(order);
+        match order {
+            0 => out.push(number(&mut bit)?),
+            2 => {}
+            _ => return None,
+        }
+        out.extend([number(&mut bit)?, bit()?, number(&mut bit)?, number(&mut bit)?]); // pictures kept, gaps, width, height
+        let whole = bit()?;
+        out.extend([whole, if whole == 0 { bit()? } else { 0 }, bit()?]);
+        if bit()? == 1 {
+            for _ in 0..4 {
+                out.push(number(&mut bit)?);
+            }
+        }
+        Some(out)
+    }
+    !a.is_empty() && (a == b || read_by(a).is_some_and(|a| read_by(b) == Some(a)))
+}
+
 #[inline]
 fn round_even(v: u32) -> u32 {
     (v & !1).max(2)
@@ -962,7 +1041,7 @@ mod imp {
             MFCreateAttributes(&mut w_attrs, 3)?;
             let w_attrs = w_attrs.ok_or_else(|| anyhow!("MFCreateAttributes writer None"))?; // i18n: not shown
             w_attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
-            let _ = w_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+            let _ = w_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, crate::encoder::card_may_encode());
             let dst_url = HSTRING::from(dest.as_os_str());
             let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&w_attrs)).context("open NV12 lead writer")?; // i18n: not shown
 
@@ -1166,6 +1245,7 @@ mod imp {
             let mut audio = out_a;
             let mut audio_end = 0i64;
             let mut last_audio_ts: Option<i64> = None;
+            let mut sound_known = 0i64;
             let mut video_end = max_end_100ns;
             let mut video_done = false;
             while !video_done || audio.is_some() {
@@ -1206,6 +1286,12 @@ mod imp {
                 let new_ts = (ts - first_ts).max(0);
                 let dur = sample.GetSampleDuration().unwrap_or(0);
                 sample.SetSampleTime(new_ts)?;
+                if let Some(out_a) = out_a {
+                    sound_known = sound_known.max(audio_end);
+                    crate::encoder::tell_no_sound(&writer, out_a, &mut sound_known, new_ts);
+                    #[cfg(test)]
+                    crate::encoder::note_lead(new_ts - sound_known);
+                }
                 writer.WriteSample(out_v, &sample)?;
                 frames += 1;
                 video_end = new_ts + dur;
@@ -1360,6 +1446,12 @@ mod imp {
                 let lr = MFCreateSourceReaderFromURL(&l_url, None).context("open lead reader")?; // i18n: not shown
                 let lnv = lr.GetNativeMediaType(v_stream, 0).context("lead native video")?; // i18n: not shown
                 let lseq = read_seq_header(&lnv).unwrap_or_default();
+                // The file has one header for all its pictures (Windows' writer drops those put before a picture): made by another encoder than
+                // the source, the beginning would be shown black. Then the whole clip is encoded anew.
+                if !super::same_pictures(&lseq, &src_seq_header) {
+                    orbiters_core::log_info!("video edit: made by another encoder, the clip is encoded whole"); // i18n: not shown (log)
+                    return Ok(StreamCopyOutcome::NotAligned);
+                }
                 (Some(lr), lseq)
             } else {
                 (None, Vec::new())
@@ -1395,11 +1487,13 @@ mod imp {
             let mut max_video_end_100ns = 0i64;
             let mut video_end = 0i64;
             let mut audio_end = 0i64;
-            let mut last_a_pts = -1i64;
             let mut a_pkt_idx = 0usize;
             let mut video_done = false;
-            let mut audio = out_a;
+            // Copied as it is, or read, cut to the sample and encoded.
+            let mut audio = out_a.filter(|_| passthrough_audio);
+            let mut sound = src_a_reader.clone().zip(out_a).filter(|_| !passthrough_audio).map(|(reader, to)| Sound::new(reader, (writer.clone(), to)));
             let mut lead_first = true;
+            let mut sound_known = 0i64;
             let mut body_started = false;
             let mut body_retried = body_kf == 0;
 
@@ -1429,42 +1523,27 @@ mod imp {
                         anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
                     }
                     a_pkt_idx += 1;
-                    if passthrough_audio {
-                        let dur = sample.GetSampleDuration().unwrap_or(0);
-                        if ts >= audio_win_end {
-                            audio = None;
-                            continue;
-                        }
-                        let new_ts = (ts - cut_start).max(0);
-                        sample.SetSampleTime(new_ts)?;
-                        writer.WriteSample(a_idx, &sample).context("WriteSample smart passthrough audio")?; // i18n: not shown
-                        audio_end = new_ts + dur;
-                    } else {
-                        if ts >= audio_win_end {
-                            audio = None;
-                            continue;
-                        }
-                        let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer smart audio")?; // i18n: not shown
-                        let mut ptr = std::ptr::null_mut();
-                        let mut cur_len = 0u32;
-                        buffer.Lock(&mut ptr, None, Some(&mut cur_len)).context("Lock smart audio")?; // i18n: not shown
-                        let write_res = (|| -> anyhow::Result<()> {
-                            let pcm = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
-                            if let Some((sliced, mut pts, dur)) = clip_pcm_packet(pcm, ts, cut_start, audio_win_end) {
-                                if pts <= last_a_pts {
-                                    pts = last_a_pts + 1;
-                                }
-                                last_a_pts = pts;
-                                let out_s = make_pcm_sample(sliced, pts, dur)?;
-                                writer.WriteSample(a_idx, &out_s).context("WriteSample smart PCM audio")?; // i18n: not shown
-                                audio_end = pts + dur;
-                            }
-                            Ok(())
-                        })();
-                        let _ = buffer.Unlock();
-                        write_res?;
+                    let dur = sample.GetSampleDuration().unwrap_or(0);
+                    if ts >= audio_win_end {
+                        audio = None;
+                        continue;
                     }
+                    let new_ts = (ts - cut_start).max(0);
+                    sample.SetSampleTime(new_ts)?;
+                    writer.WriteSample(a_idx, &sample).context("WriteSample smart passthrough audio")?; // i18n: not shown
+                    audio_end = new_ts + dur;
                     continue;
+                }
+
+                if let Some(sound) = &mut sound {
+                    sound.write_until(cut_start, cut_start + video_end, false, hooks, cancel)?;
+                    #[cfg(test)]
+                    crate::encoder::note_lead(video_end - sound.known);
+                } else if let Some(out_a) = out_a {
+                    sound_known = sound_known.max(audio_end);
+                    crate::encoder::tell_no_sound(&writer, out_a, &mut sound_known, video_end);
+                    #[cfg(test)]
+                    crate::encoder::note_lead(video_end - sound_known);
                 }
 
                 // Video step: drain Phase A (leading re-encoded GOP), then Phase B (stream-copied body).
@@ -1570,6 +1649,9 @@ mod imp {
                 on_progress((base_prog + (((ts - start_100ns).max(0) as f32) / span_100ns) * body_prog_span).clamp(0.0, 0.88));
             }
 
+            if let Some(sound) = &mut sound {
+                sound.write_until(cut_start, (cut_start + max_video_end_100ns).min(end_100ns.max(cut_start + 1)), true, hooks, cancel)?;
+            }
             check_cancelled(cancel)?;
             on_progress(0.92);
             writer.Finalize().context("Finalize smart copy")?; // i18n: not shown
@@ -1587,6 +1669,97 @@ mod imp {
             duration_s: max_video_end_100ns as f64 / 10_000_000.0,
             full_stream_copy: !is_smart_split,
         })
+    }
+
+    /// The sound of a clip that is encoded anew, given to the writer as far as the pictures are. Windows' writer waits a whole second at every
+    /// picture that is more than two seconds ahead of the sound: with the pictures first and the sound after, ten seconds of film took more
+    /// than four minutes.
+    struct Sound {
+        reader: IMFSourceReader,
+        writer: IMFSinkWriter,
+        stream: u32,
+        /// Read, not written yet: when it begins in the source, and its samples.
+        next: Option<(i64, Vec<u8>)>,
+        begun: bool,
+        packets: usize,
+        /// Up to where the writer has it (the clip's time).
+        known: i64,
+        /// In a hole of the source, which is written as silence.
+        hole: bool,
+    }
+
+    impl Sound {
+        fn new(reader: IMFSourceReader, (writer, stream): (IMFSinkWriter, u32)) -> Self {
+            Self { reader, writer, stream, next: None, begun: false, packets: 0, known: 0, hole: false }
+        }
+
+        /// Writes what is heard from `base` to `until` (the source's times). Before the `last` call only whole packets.
+        fn write_until(&mut self, base: i64, until: i64, last: bool, hooks: &TestHooks, cancel: Option<&AtomicBool>) -> anyhow::Result<()> {
+            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            unsafe {
+                if !std::mem::replace(&mut self.begun, true) {
+                    let var = PROPVARIANT::from((base - 5_000_000).max(0));
+                    self.reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek audio")?; // i18n: not shown
+                }
+                loop {
+                    check_cancelled(cancel)?;
+                    if self.next.is_none() {
+                        let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+                        self.reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).context("ReadSample audio")?; // i18n: not shown
+                        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                            self.next = Some((i64::MAX, Vec::new()));
+                        }
+                        let Some(sample) = sample else { continue };
+                        if hooks.fail_audio_packet_index == Some(self.packets) {
+                            anyhow::bail!("simulated audio packet failure at {}", self.packets); // i18n: not shown
+                        }
+                        self.packets += 1;
+                        let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer audio")?; // i18n: not shown
+                        let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+                        buffer.Lock(&mut ptr, None, Some(&mut len)).context("Lock audio buffer")?; // i18n: not shown
+                        self.next = Some((ts, std::slice::from_raw_parts(ptr as *const u8, len as usize).to_vec()));
+                        let _ = buffer.Unlock();
+                    }
+                    let Some((ts, pcm)) = self.next.take() else { continue };
+                    let heard = (pcm.len() / (CHANNELS as usize * 2)) as i64 * 10_000_000 / SAMPLE_RATE as i64;
+                    if ts >= until || (!last && ts + heard >= until) {
+                        if ts < i64::MAX {
+                            self.silence((ts.min(until) - base).max(0))?;
+                        } else if !last {
+                            crate::encoder::tell_no_sound(&self.writer, self.stream, &mut self.known, until - base);
+                        }
+                        self.next = Some((ts, pcm));
+                        return Ok(());
+                    }
+                    if let Some((sliced, pts, dur)) = clip_pcm_packet(&pcm, ts, base, until) {
+                        self.silence(pts)?;
+                        self.hole = false;
+                        self.write(sliced, pts.max(self.known), dur)?;
+                    }
+                }
+            }
+        }
+
+        unsafe fn write(&mut self, pcm: &[u8], pts: i64, dur: i64) -> anyhow::Result<()> {
+            let sample = make_pcm_sample(pcm, pts, dur)?;
+            self.writer.WriteSample(self.stream, &sample).context("WriteSample audio")?; // i18n: not shown
+            self.known = pts + dur;
+            Ok(())
+        }
+
+        /// Windows' sound encoder leaves a hole out: all that is heard after it would come too early. (Under 50 ms is no hole, only how the
+        /// source counts.)
+        unsafe fn silence(&mut self, until: i64) -> anyhow::Result<()> {
+            self.hole |= until - self.known > 500_000;
+            while self.hole && until > self.known {
+                let frames = ((until - self.known).min(1_000_000) * SAMPLE_RATE as i64 + 5_000_000) / 10_000_000;
+                if frames == 0 {
+                    break;
+                }
+                self.write(&vec![0; frames as usize * CHANNELS as usize * 2], self.known, frames * 10_000_000 / SAMPLE_RATE as i64)?;
+            }
+            Ok(())
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1648,7 +1821,11 @@ mod imp {
             let mut bottom_up = default_stride < 0;
             let mut row_stride = default_stride.unsigned_abs() as usize;
 
-            let has_audio = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
+            let _ = reader.SetStreamSelection(a_stream, false);
+            let sound = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
+                // Read on its own, beside the pictures: they are written together.
+                let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for re-encode")?; // i18n: not shown
+                let _ = reader.SetStreamSelection(v_stream, false);
                 let dec_a = MFCreateMediaType()?;
                 dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -1658,10 +1835,9 @@ mod imp {
                 dec_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
                 dec_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
                 reader.SetCurrentMediaType(a_stream, None, &dec_a).context("configure PCM audio decoder")?; // i18n: not shown
-                true
+                Some(reader)
             } else {
-                let _ = reader.SetStreamSelection(a_stream, false);
-                false
+                None
             };
 
             let (crop_rect, out_w, out_h) = match crop {
@@ -1683,12 +1859,13 @@ mod imp {
                     out_height: out_h,
                     fps,
                     bitrate_bps,
-                    with_audio: has_audio,
+                    with_audio: sound.is_some(),
                     fragmented,
                 },
                 d3d.clone(),
             )?;
 
+            let mut sound = sound.zip(enc.sound_stream()).map(|(reader, to)| Sound::new(reader, to));
             let span_100ns = (end_100ns - start_100ns).max(1) as f32;
             let default_dur = 10_000_000i64 / fps.max(1) as i64;
 
@@ -1767,6 +1944,11 @@ mod imp {
                     pts = last_pts + 1;
                 }
                 last_pts = pts;
+                if let Some(sound) = &mut sound {
+                    sound.write_until(base, base + pts, false, hooks, cancel)?;
+                    #[cfg(test)]
+                    crate::encoder::note_lead(pts - sound.known);
+                }
                 let raw_dur = sample.GetSampleDuration().unwrap_or(default_dur).max(1);
                 let dur = raw_dur.min((end_100ns - ts).max(1));
 
@@ -1817,48 +1999,8 @@ mod imp {
             let actual_base = first_ts.ok_or_else(|| anyhow!("{}", orbiters_i18n::tr("No video frames found in the selected range.")))?;
             let audio_win_end = (actual_base + max_video_end_100ns).min(end_100ns.max(actual_base + 1));
 
-            if has_audio {
-                let seek_a = (actual_base - 5_000_000).max(0);
-                let var = PROPVARIANT::from(seek_a);
-                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek re-encode audio")?; // i18n: not shown
-                let mut last_a_pts = -1i64;
-                let mut a_pkt_idx = 0usize;
-                loop {
-                    check_cancelled(cancel)?;
-                    let mut flags = 0u32;
-                    let mut ts = 0i64;
-                    let mut sample = None;
-                    reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
-                        .context("ReadSample re-encode audio")?; // i18n: not shown
-                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                        break;
-                    }
-                    let Some(sample) = sample else { continue };
-                    if hooks.fail_audio_packet_index == Some(a_pkt_idx) {
-                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
-                    }
-                    a_pkt_idx += 1;
-                    if ts >= audio_win_end {
-                        break;
-                    }
-                    let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer audio")?; // i18n: not shown
-                    let mut ptr = std::ptr::null_mut();
-                    let mut cur_len = 0u32;
-                    buffer.Lock(&mut ptr, None, Some(&mut cur_len)).context("Lock audio buffer")?; // i18n: not shown
-                    let write_res = (|| -> anyhow::Result<()> {
-                        let pcm = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
-                        if let Some((sliced, mut pts, dur)) = clip_pcm_packet(pcm, ts, actual_base, audio_win_end) {
-                            if pts <= last_a_pts {
-                                pts = last_a_pts + 1;
-                            }
-                            last_a_pts = pts;
-                            enc.write_audio_pcm(sliced, pts, dur).context("write_audio_pcm")?; // i18n: not shown
-                        }
-                        Ok(())
-                    })();
-                    let _ = buffer.Unlock();
-                    write_res?;
-                }
+            if let Some(sound) = &mut sound {
+                sound.write_until(actual_base, audio_win_end, true, hooks, cancel)?;
             }
 
             check_cancelled(cancel)?;
@@ -1892,6 +2034,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A trim's beginning, made anew, was shown black once the source came from another encoder (batch 1242): the file has one header for both.
+    #[test]
+    fn two_encoders_pictures_do_not_go_under_one_header() {
+        let unit = |hex: &str| [vec![0, 0, 1], (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()].concat();
+        let header = |sps: &str, pps: &str| [unit(sps), unit(pps)].concat();
+        // The graphics card's encoder, asked with and without colours: only what is told of the pictures differs.
+        let (card, plain) = (header("674d401e95a0280bfe5c05a808080a000007d00001d4c01e384d40", "68ee3c80"), header("674d401e95a0280bfe5c04400000fa00003a9803c709a8", "68ee3c80"));
+        assert_ne!(card, plain);
+        assert!(same_pictures(&card, &card) && same_pictures(&card, &plain) && same_pictures(&plain, &card));
+        // Windows' own encoder (the picture's numbers written in another way), another size, nothing, half a header.
+        assert!(!same_pictures(&card, &header("674d401e95a0280bfe5c04400000fa00003a9803c709a8", "68ce3c80")));
+        assert!(!same_pictures(&card, &header("674d401f95a014016ec05a808080a000007d00001d4c01e38554", "68ee3c80")));
+        assert!(!same_pictures(&[], &[]) && !same_pictures(&card, &[]) && !same_pictures(&card, &card[..12]) && !same_pictures(&card[..9], &card[..11]));
     }
 
     #[test]
@@ -2135,13 +2292,14 @@ mod tests {
         /// A clip with frames at `pts` (100 ns; each lasting until the next, the last `last_dur`) and bursts on the
         /// frames `bursts`.
         fn make_clip(path: &Path, w: u32, h: u32, fps: u32, pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>) -> Clip {
-            let (enc, clip) = write_clip(path, w, h, fps, pts, last_dur, bursts);
+            let (enc, clip) = write_clip(path, (w, h, fps), pts, last_dur, bursts, i64::MAX);
             enc.finalize().unwrap();
             clip
         }
 
-        /// The same, its file still to be ended.
-        fn write_clip(path: &Path, w: u32, h: u32, fps: u32, pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>) -> (MfEncoder, Clip) {
+        /// The same with sound up to `heard` (100 ns), its file still to be ended.
+        fn write_clip(path: &Path, (w, h, fps): (u32, u32, u32), pts: Vec<i64>, last_dur: i64, bursts: Vec<usize>, heard: i64) -> (MfEncoder, Clip) {
+            let mut known = heard;
             let end = pts.last().unwrap() + last_dur;
             let total = (end as i128 * 48_000 / 10_000_000) as usize;
             let mut pcm = vec![0i16; total * 2];
@@ -2163,12 +2321,16 @@ mod tests {
             let crop = CropRect { x: 0, y: 0, width: w, height: h };
             let mut chunk = 0usize;
             let chunks = total.div_ceil(960);
-            let write_audio_until = |enc: &mut MfEncoder, until: i64, chunk: &mut usize| {
+            let mut write_audio_until = |enc: &mut MfEncoder, until: i64, chunk: &mut usize| {
                 while *chunk < chunks && (*chunk as i64) * 200_000 <= until {
                     let a = *chunk * 960;
                     let b = (a + 960).min(total);
                     let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
-                    enc.write_audio_pcm(&bytes, (*chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
+                    if *chunk as i64 * 200_000 < heard {
+                        enc.write_audio_pcm(&bytes, (*chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
+                    } else if let Some((writer, stream)) = enc.sound_stream() {
+                        crate::encoder::tell_no_sound(&writer, stream, &mut known, *chunk as i64 * 200_000);
+                    }
                     *chunk += 1;
                 }
             };
@@ -2637,6 +2799,102 @@ mod tests {
             }
         }
 
+        /// A clip of one encoder trimmed while another is given: the beginning (made anew) and the rest (copied) are both seen, every picture in
+        /// its place. The beginning was black before (batch 1242).
+        #[test]
+        fn a_trim_with_another_encoder_than_the_recordings_is_exact() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-two-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, recorded, trimmed) in [("card", false, true), ("windows", true, false), ("both-windows", true, true)] {
+                crate::encoder::WINDOWS_ENCODER.set(recorded);
+                let clip = make_clip(&dir.join(format!("{name}.mp4")), 640, 360, 30, (0..150).map(|i| i * 10_000_000 / 30).collect(), 333_333, vec![50, 101]);
+                crate::encoder::WINDOWS_ENCODER.set(trimmed);
+                crate::encoder::LEAD.set(0);
+                let r = export(&clip.path, clip.pts[13], clip.pts[140], FramingGuide::None, true);
+                eprintln!("{name}: smart {}", r.smart_trimmed);
+                check_trim(&clip, &r.path, 13, 140, name);
+                // More than two seconds, and Windows' writer waits a second at every picture.
+                let lead = crate::encoder::LEAD.get();
+                assert!(lead < 5_000_000, "{name}: the pictures were {} ms ahead of the sound", lead / 10_000);
+            }
+            crate::encoder::WINDOWS_ENCODER.set(false);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// `from`, packet by packet, without the sound that begins between `start` and `end`.
+        fn without_sound(from: &Path, to: &Path, start: i64, end: i64) {
+            let _mf = MfGuard::init().unwrap();
+            unsafe {
+                let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).unwrap();
+                let streams = [MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32].map(|stream| {
+                    let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).unwrap();
+                    let kind = reader.GetNativeMediaType(stream, 0).unwrap();
+                    let out = writer.AddStream(&kind).unwrap();
+                    writer.SetInputMediaType(out, &kind, None).unwrap();
+                    let mut packets = std::collections::VecDeque::new();
+                    loop {
+                        let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+                        reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).unwrap();
+                        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                            break;
+                        }
+                        packets.extend(sample.map(|s| (ts, s)));
+                    }
+                    (out, packets)
+                });
+                writer.BeginWriting().unwrap();
+                let [(video, mut pictures), (audio, mut sound)] = streams;
+                let mut known = 0;
+                while let Some((ts, picture)) = pictures.pop_front() {
+                    while sound.front().is_some_and(|(at, _)| *at <= ts) {
+                        let (at, packet) = sound.pop_front().unwrap();
+                        if (start..end).contains(&at) {
+                            crate::encoder::tell_no_sound(&writer, audio, &mut known, at);
+                        } else {
+                            writer.WriteSample(audio, &packet).unwrap();
+                            known = at;
+                        }
+                    }
+                    writer.WriteSample(video, &picture).unwrap();
+                }
+                writer.Finalize().unwrap();
+            }
+        }
+
+        /// Sound that ends long before the pictures, and sound with a hole in it. Windows' writer, not told, waits a second at every picture (10 s
+        /// of film took minutes), and its sound encoder leaves a hole out: what is heard after it must stay with its picture.
+        #[test]
+        fn sound_that_ends_early_or_has_a_hole_holds_nothing_back() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-hole-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let pts: Vec<i64> = (0..150).map(|i| i * 10_000_000 / 30).collect();
+            let lead_of = |label: &str| {
+                let lead = crate::encoder::LEAD.replace(0);
+                assert!((1..=6_000_000).contains(&lead), "{label}: the pictures were {} ms ahead of the sound", lead / 10_000);
+            };
+            crate::encoder::LEAD.set(0);
+            // The copy made when a recording ends.
+            let (enc, _) = write_clip(&dir.join("recorded.mp4"), (320, 180, 30), pts.clone(), 333_333, vec![20], 10_000_000);
+            assert!(!enc.finish_recording().unwrap().fragmented);
+            lead_of("recording ended");
+            for (name, bursts, end) in [("ends", vec![20usize], i64::MAX), ("hole", vec![20, 130], 40_000_000)] {
+                // Compared with the clip that has all its sound.
+                let clip = make_clip(&dir.join(format!("{name}-whole.mp4")), 320, 180, 30, pts.clone(), 333_333, bursts);
+                let src = dir.join(format!("{name}.mp4"));
+                without_sound(&clip.path, &src, 10_000_000, end);
+                for (what, a, quick) in [("quick trim", 13, true), ("copied whole", 0, true), ("full encode", 13, false)] {
+                    crate::encoder::LEAD.set(0);
+                    let label = format!("{name}, {what}");
+                    let r = export(&src, clip.pts[a], clip.end, FramingGuide::None, quick);
+                    check_trim(&clip, &r.path, a, 150, &label);
+                    lead_of(&label);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// A width that is not a multiple of 16 (the decoder pads its rows, and says so only once decoding has begun):
         /// a re-encoded copy (a trim inside a group of frames) is the same picture, not slanted, and starts on its frame.
         #[test]
@@ -2646,16 +2904,22 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let (w, h) = (642u32, 362u32);
             let clip = make_clip(&dir.join("odd.mp4"), w, h, 30, (0..60).map(|i| i * 333_333).collect(), 333_333, vec![]);
+            // With the graphics card's encoder and with Windows', which comes once the card's are all taken.
+            for windows in [false, true] {
+                crate::encoder::WINDOWS_ENCODER.set(windows);
             let r = export(&clip.path, clip.pts[13], clip.pts[40], FramingGuide::None, true);
+                crate::encoder::WINDOWS_ENCODER.set(false);
             assert!(!r.stream_copied, "a trim inside a group of frames is re-encoded");
             let (ow, oh, rgba) = shown_first(&r.path);
             assert_eq!((ow, oh), (w, h));
             assert_eq!(read_tag(ow, oh, &rgba), 13, "first frame");
-            // Below the bars green follows the row only: the same across a whole row.
+            // Below the bars red begins anew every 42 pixels: at the same place in every row (a row that starts one pixel off is seen).
             for y in (h * 6 / 10 + 4..h - 4).step_by(7) {
-                let g: Vec<i32> = (4..w - 4).map(|x| rgba[((y * ow + x) * 4 + 1) as usize] as i32).collect();
-                let spread = g.iter().max().unwrap() - g.iter().min().unwrap();
-                assert!(spread <= 12, "row {y} is slanted: green spans {spread}");
+                let red = |x: u32| rgba[((y * ow + x) * 4) as usize] as i32;
+                for x in (42..w - 6).step_by(42) {
+                    assert!(red(x - 4) - red(x + 4) > 100, "row {y} is slanted at {x}: {} and {} (Windows' encoder: {windows})", red(x - 4), red(x + 4));
+                }
+            }
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -2672,7 +2936,7 @@ mod tests {
 
             // 1. Create a 6-second 640x360 @ 30fps multi-GOP recording and finalize it cleanly via `finish_recording`.
             let pts: Vec<i64> = (0..180).map(|i| i * 10_000_000 / 30).collect();
-            let (enc, clip) = write_clip(&dir.join("rec.mp4"), 640, 360, 30, pts, 333_333, vec![45, 95, 145]);
+            let (enc, clip) = write_clip(&dir.join("rec.mp4"), (640, 360, 30), pts, 333_333, vec![45, 95, 145], i64::MAX);
             let stats = enc.finish_recording().expect("finish_recording");
             assert!(!stats.fragmented, "finalized recording must be de-fragmented");
             let rec_cmp = crate::mp4_edit::inspect_compliance(&clip.path).expect("inspect finalized recording");
@@ -2855,7 +3119,9 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("orbiters-edit-guides-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            for (w, h) in [(1280u32, 720u32), (642, 362)] {
+            // The last with Windows' encoder, for clip and crops: what a person gets once the graphics card's are all taken.
+            for (w, h, windows) in [(1280u32, 720u32, false), (642, 362, false), (642, 362, true)] {
+                crate::encoder::WINDOWS_ENCODER.set(windows);
                 let clip = make_clip(&dir.join(format!("g{w}.mp4")), w, h, 30, (0..12).map(|i| i * 333_333).collect(), 333_333, vec![]);
                 keep(&keep_dir, &clip.path, &format!("src-g{w}.mp4"));
                 let source = shown_first(&clip.path);
@@ -2870,10 +3136,16 @@ mod tests {
                     let (ow, oh, rgba) = &shown_first(&r.path);
                     eprintln!("{guide:?} on {w}x{h}: want {want:?}, decoded {ow}x{oh}");
                     assert!(*ow >= want.width && *oh >= want.height, "{guide:?}: decoded {ow}x{oh}");
-                    // Compared with the source as the same decoder shows it (encoding shifts colours a little, so
-                    // absolute values say nothing about position): the red pattern of a row finds the horizontal
+                    // Compared with the source as the same decoder shows it: the red pattern of a row finds the horizontal
                     // offset, the green pattern of a column the vertical one, each searched within 20 pixels of the
-                    // guide (the patterns repeat every 42). Both must be the guide's, to the pixel.
+                    // guide (the patterns repeat every 42). Both must be the guide's, to the pixel. An encoder may shift all
+                    // colours of a copy, so it is where they rise and fall that is compared, not how high they are.
+                    let alike = |a: Vec<i64>, b: Vec<i64>| {
+                        let mean = |v: &[i64]| v.iter().sum::<i64>() as f64 / v.len() as f64;
+                        let (ma, mb) = (mean(&a), mean(&b));
+                        let sum = |f: &dyn Fn(f64, f64) -> f64| a.iter().zip(&b).map(|(&a, &b)| f(a as f64 - ma, b as f64 - mb)).sum::<f64>();
+                        sum(&|a, b| a * b) / (sum(&|a, _| a * a) * sum(&|_, b| b * b)).sqrt().max(1.0)
+                    };
                     let (sw, _, s) = &source;
                     let red = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4) as usize] as i64;
                     let green = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4 + 1) as usize] as i64;
@@ -2881,7 +3153,9 @@ mod tests {
                     let src_y = (h * 8 / 10).clamp(want.y.max(ramp_top), want.y + want.height - 3);
                     let out_y = src_y - want.y;
                     let best_x = (want.x.saturating_sub(20)..=(want.x + 20).min(w - want.width))
-                        .min_by_key(|&dx| (0..want.width).map(|x| (red(s, *sw, dx + x, src_y) - red(rgba, *ow, x, out_y)).abs()).sum::<i64>())
+                        .map(|dx| (dx, alike((0..want.width).map(|x| red(s, *sw, dx + x, src_y)).collect(), (0..want.width).map(|x| red(rgba, *ow, x, out_y)).collect())))
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(dx, _)| dx)
                         .unwrap();
                     if best_x != want.x {
                         wrong.push(format!("{guide:?} on {w}x{h}: column {best_x}, guide {}", want.x));
@@ -2890,13 +3164,19 @@ mod tests {
                     let col = want.width / 2;
                     let best_y = (want.y.saturating_sub(20)..=(want.y + 20).min(h - want.height))
                         .filter(|&dy| rows.iter().all(|&y| y - want.y + dy >= ramp_top))
-                        .min_by_key(|&dy| rows.iter().map(|&y| (green(s, *sw, want.x + col, y - want.y + dy) - green(rgba, *ow, col, y - want.y)).abs()).sum::<i64>())
+                        .map(|dy| {
+                            let of = |f: &dyn Fn(u32) -> i64| rows.iter().map(|&y| f(y - want.y)).collect();
+                            (dy, alike(of(&|y| green(s, *sw, want.x + col, y + dy)), of(&|y| green(rgba, *ow, col, y))))
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(dy, _)| dy)
                         .unwrap();
                     if best_y != want.y {
                         wrong.push(format!("{guide:?} on {w}x{h}: row {best_y}, guide {}", want.y));
                     }
                 }
             }
+            crate::encoder::WINDOWS_ENCODER.set(false);
             eprintln!("crop offsets: {wrong:#?}");
             assert!(wrong.is_empty(), "crops away from their guide: {wrong:#?}");
             let _ = std::fs::remove_dir_all(&dir);

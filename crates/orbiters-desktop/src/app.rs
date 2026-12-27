@@ -666,7 +666,7 @@ impl App {
             let woken = ctx.clone();
             crate::appearance::follow_looks(&snap.settings);
             if optimized {
-                crate::appearance::follow(&snap.settings, None, move || woken.request_repaint());
+                crate::appearance::follow_in_plain_window(&snap.settings, move || woken.request_repaint());
             } else {
                 crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
             }
@@ -715,7 +715,11 @@ impl App {
         if full.width() < 640.0 || full.height() < 400.0 {
             return;
         }
-        if optimized {
+        if orbiters_ui::retro::on() {
+            // The retro theme's ground: no background, no glow, and the picture of the person's own given back.
+            self.wallpaper.release_picture_texture();
+            orbiters_ui::retro::ground(ui.painter(), full);
+        } else if optimized {
             // Optimized: a plain background, no shader passes, no glow, no picture.
             ui.painter().rect_filled(full, 0.0, theme::ink_950());
         } else {
@@ -1226,7 +1230,9 @@ impl App {
         let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active.unwrap_or(last)).top() - nav_top) as f32, Spring::BOUNCY);
         let p = ui.painter();
         for (pill, alpha) in [(Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0)), in_list), (settings_rect, 1.0 - in_list)] {
-            if alpha > 0.01 {
+            if alpha > 0.01 && orbiters_ui::retro::on() {
+                p.rect_filled(pill, theme::radius(14.0), theme::alpha(theme::accent(), alpha));
+            } else if alpha > 0.01 {
                 p.rect_filled(pill, theme::radius(14.0), theme::white(0.07 * alpha));
                 let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
                 p.rect_filled(bar, theme::radius(1.5), theme::alpha(theme::accent(), alpha));
@@ -1573,7 +1579,7 @@ impl App {
     /// (or never will be, or the window draws none: optimized, offscreen).
     fn background_ahead(&self, ctx: &egui::Context, snap: &Snapshot) -> bool {
         let Some(gpu) = self.gpu.as_ref() else { return true };
-        if snap.settings.orbit.rendering.is_optimized() {
+        if snap.settings.orbit.rendering.is_optimized() || crate::appearance::retro_of(&snap.settings.appearance).is_some() {
             return true;
         }
         let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
@@ -1770,7 +1776,7 @@ fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyp
     } else {
         widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
     }
-    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), if orbiters_ui::retro::on() { 13.0 } else { 14.0 }).weight(weight::MEDIUM).color(fg));
     (resp, p, x, r, label_rect)
 }
 

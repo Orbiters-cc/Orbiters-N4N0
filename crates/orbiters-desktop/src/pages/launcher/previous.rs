@@ -715,7 +715,7 @@ fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit
     let picked = (selection.destination().visit() == Some(v)).then(|| (selection.verified().clone(), selection.instance().is_none()));
     let chosen = picked.is_some() && selection.proven(state.places.desk.asker());
     let p = ui.painter().clone();
-    let fill = if chosen { theme::alpha(theme::accent(), 0.10) } else { theme::white(0.03 + 0.04 * hover) };
+    let fill = orbiters_ui::retro::chosen(if chosen { theme::alpha(theme::accent(), 0.10) } else { theme::white(0.03 + 0.04 * hover) }, f32::from(chosen));
     p.rect_filled(r, theme::radius(RADIUS + 2.0), fill);
     if chosen {
         p.rect_stroke(r, theme::radius(RADIUS + 2.0), egui::Stroke::new(1.5, theme::alpha(theme::accent(), 0.8)), egui::StrokeKind::Inside);

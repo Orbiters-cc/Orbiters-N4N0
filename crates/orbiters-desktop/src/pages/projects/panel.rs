@@ -757,7 +757,7 @@ fn info_button(ui: &mut Ui, id: Id, r: Rect, open: bool) -> bool {
     let c = r.center();
     let radius = 16.0 * (1.0 - 0.06 * press);
     let bg = theme::mix(theme::mix(theme::control(), theme::ink_750(), hover), theme::alpha(theme::accent(), 0.16), o.clamp(0.0, 1.0));
-    p.circle_filled(c, radius, bg);
+    p.circle_filled(c, radius, orbiters_ui::retro::chosen(bg, o));
     // The two glyphs cross: the "i" shrinks and fades as the close mark grows in, both turning a quarter.
     let a = o.clamp(0.0, 1.0);
     let fg = theme::mix(theme::mix(theme::fg_2(), theme::fg(), hover), theme::accent(), a);

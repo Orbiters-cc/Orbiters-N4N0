@@ -1,7 +1,9 @@
 {
+  "Any color": "好きな色",
   "Cards, buttons and fields": "カード、ボタン、入力欄",
   "Corners": "角の形",
   "Drawn in that one color too, or as they are.": "画像も同じ 1 色で描くか、そのままの色にします。",
+  "Everything is drawn in it. One too dark to read is drawn a little lighter.": "すべてがこの色で描かれます。読むには暗すぎる色は、少し明るくして使われます。",
   "How everything in the window is drawn": "ウィンドウ内のすべての描き方です",
   "In their colors": "元の色のまま",
   "Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.": "「標準」では角の形と面の素材を選べます。「レトロ」では古い端末のように、すべてを 1 色で描きます。",
@@ -11,7 +13,6 @@
   "Retro's color": "レトロの色",
   "Shown with the Normal theme": "テーマが「標準」のときに表示されます",
   "Shown with the Retro theme": "テーマが「レトロ」のときに表示されます",
-  "The one color everything is drawn in.": "すべてを描く 1 つの色です。",
   "The theme, the colors, the font and the background of Orbiters - N4N0.": "Orbiters - N4N0 のテーマ、色、フォント、背景です。",
   "The theme, the colors, the font, the size and the background, as they were.": "テーマ、色、フォント、サイズ、背景を元どおりにします。",
   "This computer's graphics are too slow for Translucent and Glass: they are drawn as Plain.": "このコンピューターのグラフィックスでは「半透明」と「ガラス」が重すぎるため、「無地」で描かれます。",

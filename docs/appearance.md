@@ -151,8 +151,28 @@ pages, the setup) keeps `Looks::ORBITERS`. `looks::with` says it for a thread, f
   build an outline by hand.
 - A circle stays one (a face, a dot, a knob), and so does a round mark up to 20 points tall (a count, a slider's track, a
   label), as the website leaves its small things round. A larger pill is a control and takes the corner: in *sharp* it is a rectangle.
-- With Retro, corners and surfaces are the theme's own: `looks::now()` gives squircles and today's fills whatever was chosen
+- With Retro, corners and surfaces are the theme's own: `looks::now()` gives cut corners and today's fills whatever was chosen
   for Normal, which stays kept.
+
+## The Retro theme
+
+`orbiters_ui::retro` (batch 1247) draws the whole window as N4N0's retro menu, at a desk's size: one colour in lightness steps,
+fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: the menus in VRChat have their own retro look
+(`overlay::menu_retro`), and the setup and SteamVR's tab stay as they are.
+
+- **Colours** come from `retro::tokens(colour)`, set once as the theme's own (`theme::set_retro`), so a page that draws with
+  `theme::` is right without knowing. A colour too dark to read is lifted. Words are at 4.5:1 on every surface; a test holds it
+  for sixteen colours.
+- **The pass.** `retro::finish` goes over the shapes when a frame ends and turns what is left into the theme: a colour of its own
+  becomes a step of the one hue, shadows go, corners are cut, a small round mark becomes a sign. It runs only in frames egui
+  draws anyway and asks for none.
+- **Meaning is a form.** Amber gets dashes and red gets tape and teeth from the pass, since both would come out in the one hue.
+  A new state told apart by its colour alone needs a form, a glyph or a word of its own.
+- **Pictures** are put in the one colour by the painter (`mono`, in `vendor/egui-wgpu`), unless they keep theirs. Whatever must
+  keep its colours always (a colour being chosen, a QR code) says `retro::keep(painter, rect)`.
+- **Capitals** (`retro::caps`) for controls, tabs, titles and badges; never for names, messages or sentences.
+
+`--appearance retro[:<#rrggbb>[:pictures]]` draws any screenshot scene in it; the last word keeps the pictures' colours.
 
 ## Frames and elements
 

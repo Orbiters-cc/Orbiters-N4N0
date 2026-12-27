@@ -1,7 +1,9 @@
 {
+  "Any color": "원하는 색",
   "Cards, buttons and fields": "카드, 버튼, 입력란",
   "Corners": "모서리",
   "Drawn in that one color too, or as they are.": "이미지도 그 한 가지 색으로 그리거나 원래대로 둡니다.",
+  "Everything is drawn in it. One too dark to read is drawn a little lighter.": "모든 것이 이 색으로 그려집니다. 읽기에 너무 어두운 색은 조금 더 밝게 그려집니다.",
   "How everything in the window is drawn": "창 안의 모든 것을 그리는 방식입니다",
   "In their colors": "원래 색으로",
   "Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.": "기본은 모서리와 표면을 고를 수 있고, 레트로는 오래된 터미널처럼 모든 것을 한 가지 색으로 그립니다.",
@@ -11,7 +13,6 @@
   "Retro's color": "레트로 색",
   "Shown with the Normal theme": "기본 테마에서 표시됩니다",
   "Shown with the Retro theme": "레트로 테마에서 표시됩니다",
-  "The one color everything is drawn in.": "모든 것을 그리는 한 가지 색입니다.",
   "The theme, the colors, the font and the background of Orbiters - N4N0.": "Orbiters - N4N0의 테마, 색, 글꼴, 배경입니다.",
   "The theme, the colors, the font, the size and the background, as they were.": "테마, 색, 글꼴, 크기, 배경을 원래대로 되돌립니다.",
   "This computer's graphics are too slow for Translucent and Glass: they are drawn as Plain.": "이 컴퓨터의 그래픽이 반투명과 유리에는 너무 느려 단색으로 그려집니다.",

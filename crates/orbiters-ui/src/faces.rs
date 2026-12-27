@@ -36,6 +36,22 @@ pub static BUNDLED: [Bundled; 6] = [
     Bundled { id: "jetbrains-mono", name: "JetBrains Mono", bytes: include_bytes!("../assets/faces/JetBrainsMono/JetBrainsMono.ttf") },
 ];
 
+/// The retro theme's letters ([`crate::retro`]): the fixed-width font of the app's codes, for every word.
+pub const RETRO: &str = "retro:";
+
+fn retro() -> Option<Chosen> {
+    let weights = |b: &[u8]| FontRef::from_index(b, 0).is_ok_and(|f| f.axes().iter().any(|a| a.tag() == Tag::new(b"wght") && a.max_value() >= 600.0));
+    match crate::fonts::fixed_width() {
+        Some(font) if weights(font.as_ref().as_ref()) => {
+            let bytes = font.as_ref().as_ref();
+            let scale = fit(bytes, 0);
+            Some(Chosen { key: RETRO.into(), sans: Sans::Variable(with_lines(bytes, 0, scale)?, 0), scale })
+        }
+        // (A computer without one that has weights.)
+        _ => Some(Chosen { key: RETRO.into(), ..BUNDLED.iter().find(|b| b.id == "jetbrains-mono")?.load()? }),
+    }
+}
+
 /// How an installed font is written in the settings, before its family's name.
 pub const INSTALLED: &str = "installed:";
 
@@ -118,6 +134,9 @@ pub fn choose(key: &str, changed: impl FnOnce() + Send + 'static) {
             }
         };
         let _ = std::thread::Builder::new().name("interface font".into()).spawn(read); // i18n: not shown (a thread's name)
+    } else if key == RETRO {
+        set(retro());
+        changed();
     } else {
         set(BUNDLED.iter().find(|b| b.id == key).and_then(Bundled::load));
         changed();
@@ -131,6 +150,9 @@ fn set(font: Option<Chosen>) {
 
 /// Runs `f` with the bundled font `id` (empty: the default) chosen on this thread alone: contexts made in it draw with it.
 pub fn in_face<R>(id: &str, f: impl FnOnce() -> R) -> R {
+    if id == RETRO {
+        return in_chosen(retro(), f);
+    }
     in_chosen(BUNDLED.iter().find(|b| b.id == id).and_then(Bundled::load), f)
 }
 

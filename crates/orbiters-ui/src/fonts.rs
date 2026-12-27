@@ -105,6 +105,11 @@ pub fn glyph_font() -> Option<Blob> {
     system_file("consola.ttf").or_else(|| found().mono.clone())
 }
 
+/// The app's fixed-width font.
+pub(crate) fn fixed_width() -> Option<Blob> {
+    found().mono.clone()
+}
+
 /// The sizes `measure` finds of the default text font (its regular weight): what a chosen font is fitted to.
 pub(crate) fn default_sizes<T>(measure: impl Fn(&[u8], u32) -> Option<T>) -> Option<T> {
     match found().sans.as_ref()? {

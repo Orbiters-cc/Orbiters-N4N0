@@ -505,7 +505,7 @@ fn legend(ui: &mut Ui, e: &mut Explore, row: Rect) -> f32 {
         let resp = ui.interact(rect, ui.scope_id().with(("explore-community", i)), Sense::click());
         let on = e.focus == Some(i as u32);
         let fill = if on { theme::alpha(theme::accent(), 0.2) } else if resp.hovered() { theme::alpha(theme::fg_3(), 0.24) } else { theme::alpha(theme::fg_3(), 0.14) };
-        p.rect_filled(rect, 14.0, fill);
+        p.rect_filled(rect, 14.0, orbiters_ui::retro::chosen(fill, f32::from(on)));
         p.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 5.0, community_color(i as u32));
         widgets::text_truncated(&p, pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(&label, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2()), w - 34.0);
         if resp.clicked() {

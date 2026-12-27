@@ -213,7 +213,7 @@ pub(super) fn row_frame(ui: &mut Ui, id: Id, r: Rect, selected: bool, sense: Sen
     let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let chosen = anim::toggle(ui.ctx(), id.with("chosen"), selected, Spring::SOFT);
     let p = ui.painter();
-    p.rect_filled(r, theme::radius(12.0), theme::mix(theme::white(0.035 * hover), theme::alpha(theme::accent(), 0.13), chosen));
+    p.rect_filled(r, theme::radius(12.0), orbiters_ui::retro::chosen(theme::mix(theme::white(0.035 * hover), theme::alpha(theme::accent(), 0.13), chosen), chosen));
     if chosen > 0.01 {
         p.rect_stroke(r, theme::radius(12.0), egui::Stroke::new(1.0, theme::alpha(theme::accent(), 0.45 * chosen)), egui::StrokeKind::Inside);
     }

@@ -1,8 +1,8 @@
 //! Appearance's first card: the window's theme, and in the usual one its corners and what its frames and elements are made of.
 //! Each choice is a tile drawn by what draws the window itself.
 
-use super::appearance::{choice, grid, heading, hue_bar, ink_on, named, STRIP};
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
+use super::appearance::{choice, grid, heading, hue_bar, ink_on, named, strip, strip_color};
+use egui::{pos2, vec2, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, Ui};
 use orbiters_core::appearance::{AppearanceSettings, Corners, Fill, WindowTheme, RETRO_COLOR};
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::look::{self, Oklch};
@@ -10,29 +10,29 @@ use orbiters_ui::looks;
 use orbiters_ui::surface::{self, Scene};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, SegOption};
-use orbiters_ui::{icons, paint};
-use std::sync::OnceLock;
+use orbiters_ui::{icons, paint, retro};
 
 pub const THEME: &str = mark("Theme");
 pub const CORNERS: &str = mark("Corners");
 pub const FRAMES: &str = mark("Windows and side panels");
 pub const ELEMENTS: &str = mark("Cards, buttons and fields");
 pub const RETRO: &str = mark("Retro's color");
+pub const ANY_COLOR: &str = mark("Any color");
 pub const PICTURES: &str = mark("Pictures in Retro");
 
 pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.");
 pub const CORNERS_ABOUT: &str = mark("Of everything with corners: windows, cards, buttons, pictures.");
 pub const FRAMES_ABOUT: &str = mark("What opens over a page, your friends list, Automation's elements and a Unity project's panel.");
 pub const ELEMENTS_ABOUT: &str = mark("What lies on the pages and in the windows.");
-pub const RETRO_ABOUT: &str = mark("The one color everything is drawn in.");
+pub const RETRO_ABOUT: &str = mark("Everything is drawn in it. One too dark to read is drawn a little lighter.");
 pub const PICTURES_ABOUT: &str = mark("Drawn in that one color too, or as they are.");
 
 /// Said where a choice cannot be drawn as chosen.
 const NOT_OPTIMIZED: &str = mark("Optimized rendering is on: Translucent and Glass are drawn as Plain.");
 const NOT_HERE: &str = mark("This computer's graphics are too slow for Translucent and Glass: they are drawn as Plain.");
 
-/// The colours Retro has to press: the first is its own.
-const RETRO_COLORS: [[u8; 3]; 6] = [RETRO_COLOR, [0xff, 0xb0, 0x3a], [0x4f, 0xd8, 0xff], [0xff, 0x7a, 0xc8], [0xb8, 0x9c, 0xff], [0xe8, 0xee, 0xe6]];
+/// The colours Retro has to press: N4N0's green, those old screens had, and Orbiters' own violet.
+const RETRO_COLORS: [[u8; 3]; 6] = [RETRO_COLOR, [0xff, 0xb0, 0x00], [0x35, 0xc8, 0xff], [0xff, 0x5a, 0x4f], [0xb7, 0x8a, 0xff], [0xe6, 0xe6, 0xe6]];
 
 /// A tile's drawing, and the tile with its name.
 const ART: f32 = 92.0;
@@ -44,6 +44,8 @@ pub struct State {
     scene: Option<(u32, Scene)>,
     /// The hue held on Retro's strip (greys have none).
     hue: Option<f32>,
+    /// Its colour as typed, until it is one or left.
+    code: Option<String>,
 }
 
 impl State {
@@ -67,7 +69,10 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
         let art = art(r);
         let (_, pressed) = choice(ui, "appearance-theme", i, art, 14.0, chosen, name);
         surface::drawing(ui.painter(), art.expand(1.0));
+        // (Each in its own colours, whichever is the window's.)
+        retro::keep(ui.painter(), art);
         match theme {
+            WindowTheme::Normal if retro::on() => theme::in_tokens(&look::Tokens::of(&crate::appearance::look(a)), || super::appearance::palette_art(ui.painter(), art)),
             WindowTheme::Normal => super::appearance::palette_art(ui.painter(), art),
             WindowTheme::Retro => retro_art(ui.painter(), art, a.retro_color()),
         }
@@ -80,7 +85,7 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
     ui.add_space(12.0);
     widgets::separator(ui);
     if a.theme() == WindowTheme::Retro {
-        return changed | retro(ui, state, a);
+        return changed | retro_rows(ui, state, a);
     }
 
     heading(ui, tr(CORNERS), Some(tr(CORNERS_ABOUT)));
@@ -264,45 +269,51 @@ fn retro_art(p: &Painter, art: Rect, color: [u8; 3]) {
     p.rect_stroke(art, theme::radius(14.0), Stroke::new(1.0, theme::white(0.1)), StrokeKind::Inside);
 }
 
-fn strip() -> &'static [Color32; STRIP] {
-    static COLORS: OnceLock<[Color32; STRIP]> = OnceLock::new();
-    COLORS.get_or_init(|| std::array::from_fn(|i| retro_hue(i as f32 / STRIP as f32 * 360.0)))
-}
-
-/// Retro's colour at `h` degrees, as light as the one it comes with.
-fn retro_hue(h: f32) -> Color32 {
-    Oklch { l: 0.81, c: 0.17, h }.color()
-}
-
 /// Its colour, and whether pictures keep theirs.
-fn retro(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> bool {
+fn retro_rows(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> bool {
     let mut changed = false;
     let now = a.retro_color();
-    let wide = RETRO_COLORS.len() as f32 * 38.0 + 12.0 + 180.0;
+    let used = Color32::from_rgb(now[0], now[1], now[2]);
+    let wide = RETRO_COLORS.len() as f32 * 38.0;
     widgets::field(ui, tr(RETRO), Some(tr(RETRO_ABOUT)), wide, |ui| {
-        ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
-        let (r, _) = ui.allocate_exact_size(vec2(RETRO_COLORS.len() as f32 * 38.0, 36.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(wide, 36.0), Sense::hover());
         for (i, c) in RETRO_COLORS.into_iter().enumerate() {
             let dot = Rect::from_center_size(pos2(r.left() + 19.0 + i as f32 * 38.0, r.center().y), vec2(26.0, 26.0));
             let color = Color32::from_rgb(c[0], c[1], c[2]);
             let name = look::hex(color);
             let (resp, pressed) = choice(ui, "appearance-retro", i, dot, 13.0, now == c, &name);
-            resp.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand);
+            resp.on_hover_text(name);
+            retro::keep(ui.painter(), dot);
             ui.painter().circle_filled(dot.center(), 13.0, color);
             if now == c {
                 widgets::icon(ui.painter(), dot.center(), icons::CHECK, 13.0, ink_on(color));
             }
             if pressed {
                 a.retro_color = Some(c);
-                state.hue = None;
+                (state.hue, state.code) = (None, None);
                 changed = true;
             }
         }
-        let used = Color32::from_rgb(now[0], now[1], now[2]);
+    });
+    widgets::field(ui, tr(ANY_COLOR), Some(tr("Drag along the colors, or type a code.")), 344.0, |ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+        let mut typed = state.code.clone().unwrap_or_else(|| look::hex(used));
+        let resp = widgets::text_field(ui, "appearance-retro-code", &mut typed, "#2be36a", 104.0, true);
+        if resp.changed() {
+            if let Some(c) = look::parse_hex(&typed) {
+                a.retro_color = Some([c.r(), c.g(), c.b()]);
+                state.hue = None;
+                changed = true;
+            }
+            state.code = Some(typed);
+        } else if !resp.has_focus() {
+            state.code = None;
+        }
+        ui.add_space(12.0);
         let mut hue = state.hue.unwrap_or_else(|| Oklch::of(used).h);
-        if hue_bar(ui, "appearance-retro-hue", tr(RETRO), 180.0, strip(), used, &mut hue) {
-            state.hue = Some(hue);
-            let c = retro_hue(hue);
+        if hue_bar(ui, "appearance-retro-hue", tr(RETRO), 216.0, strip(), used, &mut hue) {
+            (state.hue, state.code) = (Some(hue), None);
+            let c = strip_color(hue);
             let c = [c.r(), c.g(), c.b()];
             changed |= now != c;
             a.retro_color = Some(c);

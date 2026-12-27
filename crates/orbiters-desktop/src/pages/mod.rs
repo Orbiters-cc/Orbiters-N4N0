@@ -295,9 +295,9 @@ pub fn under_top_in(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::Sh
     let rest = Rect::from_x_y_ranges(column, top..=bottom + shown);
     let id = Id::unique(("orbiters-page-top", name));
     let _ = ui.interact(rest, id, Sense::click());
-    let band = if orbiters_ui::is_optimized() { rest } else { top_band(column, top, bottom, scrolled, shown, more) };
+    let band = if orbiters_ui::is_plain() { rest } else { top_band(column, top, bottom, scrolled, shown, more) };
     if let Some(gpu) = cx.gpu {
-        let band = if orbiters_ui::is_optimized() { band } else { band.with_min_x(band.left() - spill) };
+        let band = if orbiters_ui::is_plain() { band } else { band.with_min_x(band.left() - spill) };
         blur::under(ui, id, &gpu.textures, from, band);
     }
     band.bottom()
@@ -585,7 +585,7 @@ pub fn heading(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>) {
 pub fn heading_in(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>, room: f32) {
     let p = ui.painter();
     let title_y = if sub.is_some() { rect.top() + 18.0 } else { rect.center().y };
-    widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
+    widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &header::title_text(title));
     if let Some(sub) = sub {
         widgets::text_truncated(p, pos2(rect.left(), rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
     }

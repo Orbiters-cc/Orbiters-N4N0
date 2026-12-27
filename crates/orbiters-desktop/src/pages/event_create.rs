@@ -1502,7 +1502,7 @@ impl Creator {
                     let chosen = world.id == current;
                     let thumb = Rect::from_min_size(r.min, vec2(tile_w, tile_w * 9.0 / 16.0));
                     if resp.hovered() || chosen {
-                        ui.painter().rect_filled(r.expand(4.0), theme::radius(14.0), if chosen { theme::alpha(theme::accent(), 0.16) } else { theme::ink_700() });
+                        ui.painter().rect_filled(r.expand(4.0), theme::radius(14.0), orbiters_ui::retro::chosen(if chosen { theme::alpha(theme::accent(), 0.16) } else { theme::ink_700() }, f32::from(chosen)));
                     }
                     self.paint_world(ui, thumb, world);
                     if chosen {

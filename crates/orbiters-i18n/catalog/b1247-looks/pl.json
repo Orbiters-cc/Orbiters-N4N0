@@ -1,7 +1,9 @@
 {
+  "Any color": "Dowolny kolor",
   "Cards, buttons and fields": "Karty, przyciski i pola",
   "Corners": "Rogi",
   "Drawn in that one color too, or as they are.": "Też w tym jednym kolorze albo takie, jakie są.",
+  "Everything is drawn in it. One too dark to read is drawn a little lighter.": "Wszystko jest w nim rysowane. Jeśli jest zbyt ciemny, by dało się czytać, zostaje nieco rozjaśniony.",
   "How everything in the window is drawn": "Jak rysowane jest wszystko w oknie",
   "In their colors": "W swoich kolorach",
   "Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.": "Normalny, z rogami i powierzchniami do wyboru, albo Retro: wszystko w jednym kolorze, jak stary terminal.",
@@ -11,7 +13,6 @@
   "Retro's color": "Kolor Retro",
   "Shown with the Normal theme": "Widoczne w motywie Normalnym",
   "Shown with the Retro theme": "Widoczne w motywie Retro",
-  "The one color everything is drawn in.": "Jedyny kolor, w którym wszystko jest rysowane.",
   "The theme, the colors, the font and the background of Orbiters - N4N0.": "Motyw, kolory, czcionka i tło Orbiters - N4N0.",
   "The theme, the colors, the font, the size and the background, as they were.": "Motyw, kolory, czcionka, rozmiar i tło, tak jak były.",
   "This computer's graphics are too slow for Translucent and Glass: they are drawn as Plain.": "Grafika tego komputera jest za wolna na Półprzezroczyste i Szkło: są rysowane jak Gładkie.",

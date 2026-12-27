@@ -2756,7 +2756,7 @@ pub(super) fn choices(ui: &mut Ui, choices: &[&Choice], columns: usize, current:
         let r = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.03 * press));
         let p = ui.painter();
         let ground = theme::mix(theme::ink_700(), theme::ink_600(), hover);
-        widgets::frame(p, r, 14.0, if on { theme::mix(ground, theme::accent(), 0.14) } else { ground });
+        widgets::frame(p, r, 14.0, orbiters_ui::retro::chosen(if on { theme::mix(ground, theme::accent(), 0.14) } else { ground }, f32::from(on)));
         let tile = Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), vec2(32.0, 32.0));
         draw::tile(p, tile, c.glyph, if on { Tint::Accent } else { Tint::Plain });
         let x = tile.right() + 12.0;

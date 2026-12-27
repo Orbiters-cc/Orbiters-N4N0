@@ -106,6 +106,8 @@ fn picture(ed: &mut Editor, ui: &mut Ui, rect: Rect, full: (u32, u32)) {
     let stage = ed.stage();
     let (fw, fh) = render::full_size(&ed.doc, full, stage);
     let frame = viewer::contain(rect.shrink(28.0), fw as f32 / fh.max(1) as f32);
+    // (Its own colours in the retro theme too: this is what is saved.)
+    orbiters_ui::retro::keep(&p, frame);
     let transparent = !ed.doc.sources.is_empty() || stage == Stage::Uncropped;
     if transparent {
         let id = checker(&ctx, &mut ed.canvas);

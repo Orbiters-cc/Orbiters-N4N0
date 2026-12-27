@@ -696,6 +696,8 @@ fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) {
     widgets::frame(&p, rect, 16.0, theme::surface_soft());
     let side = rect.height() - 32.0;
     let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 16.0), vec2(side, side));
+    // (Black on white whatever the theme: a camera reads it.)
+    orbiters_ui::retro::keep(&p, card);
     p.rect_filled(card, theme::radius(12.0), egui::Color32::WHITE);
     // The code's modules, kept from one frame to the next for the same address.
     let id = Id::unique("launcher-steam-qr");

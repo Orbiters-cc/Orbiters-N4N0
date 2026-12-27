@@ -38,6 +38,7 @@ pub mod paint;
 pub mod photo;
 pub mod popup;
 pub mod record;
+pub mod retro;
 pub mod scrollbars;
 pub mod software;
 pub mod steps;
@@ -69,6 +70,11 @@ thread_local! {
 #[inline]
 pub fn set_optimized(on: bool) {
     OPTIMIZED_MODE.store(on, Ordering::Relaxed);
+}
+
+/// Whether a page's head is a plain band: Optimized mode, or the retro theme.
+pub fn is_plain() -> bool {
+    is_optimized() || retro::on()
 }
 
 /// Whether `orbiters-ui` is currently drawing in Optimized rendering mode.

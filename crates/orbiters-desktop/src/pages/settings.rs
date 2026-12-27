@@ -559,8 +559,12 @@ fn side_list(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching:
     let y = anim::value(&ctx, id.with("pill"), item(active).top() - rect.top(), Spring::BOUNCY);
     let pill = Rect::from_min_size(pos2(rect.left(), rect.top() + y), vec2(rect.width(), SIDE_ITEM));
     let p = ui.painter();
-    p.rect_filled(pill, theme::radius(12.0), theme::white(0.07 * lit));
-    p.rect_filled(Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 18.0)), theme::radius(1.5), theme::alpha(theme::accent(), lit));
+    if orbiters_ui::retro::on() {
+        p.rect_filled(pill, theme::radius(12.0), theme::alpha(theme::accent(), lit));
+    } else {
+        p.rect_filled(pill, theme::radius(12.0), theme::white(0.07 * lit));
+        p.rect_filled(Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 18.0)), theme::radius(1.5), theme::alpha(theme::accent(), lit));
+    }
     let mut picked = None;
     for (i, group) in groups.iter().enumerate() {
         let r = item(i);
@@ -622,7 +626,11 @@ fn tab_row(ui: &mut Ui, rect: Rect, groups: &[Group], shown: Group, searching: b
         let hover = anim::toggle(&ctx, id.with(("hover", i)), resp.hovered(), Spring::SNAPPY);
         let lit = anim::toggle(&ctx, id.with(("lit", i)), on, Spring::SOFT);
         let p = ui.painter();
-        p.rect_filled(r, theme::radius(12.0), theme::white(0.03 + 0.04 * lit + 0.03 * hover));
+        if orbiters_ui::retro::on() {
+            p.rect_filled(r, theme::radius(12.0), theme::mix(theme::ink_850(), theme::accent(), lit));
+        } else {
+            p.rect_filled(r, theme::radius(12.0), theme::white(0.03 + 0.04 * lit + 0.03 * hover));
+        }
         if lit > 0.01 {
             p.rect_filled(Rect::from_center_size(pos2(r.center().x, r.bottom() - 1.5), vec2(18.0, 3.0)), theme::radius(1.5), theme::alpha(theme::accent(), lit));
         }
@@ -811,7 +819,7 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     let group = state.group;
     super::block(ui, cx, 0, 48.0, |ui, r| {
         let p = ui.painter();
-        widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(group.title(), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        widgets::text(p, pos2(r.left() + 2.0, r.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(group.title()), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
         widgets::text_truncated(p, pos2(r.left() + 2.0, r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(group.about(), 12.5).color(theme::fg_3()), r.width() - 4.0);
     });
     // A link to a setting hidden until another allows it lands on that one.
@@ -2702,6 +2710,8 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
             widgets::frame(&p, rect, 16.0, theme::surface_soft());
             let side = rect.height() - 32.0;
             let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 16.0), vec2(side, side));
+            // (Black on white whatever the theme: a camera reads it.)
+            orbiters_ui::retro::keep(&p, card);
             p.rect_filled(card, theme::radius(12.0), egui::Color32::WHITE);
             let id = Id::unique("vrchat-login-qr");
             let kept: Option<(String, usize, std::sync::Arc<Vec<bool>>)> = ui.ctx().data(|d| d.get_temp(id));

@@ -285,13 +285,13 @@ fn tint_tokens() -> &'static [look::Tokens] {
 }
 
 /// The hue strip's colour at `h` degrees, one of those that can be read on every surface.
-fn strip_color(h: f32) -> Color32 {
+pub(super) fn strip_color(h: f32) -> Color32 {
     Oklch { l: 0.8, c: 0.145, h }.color()
 }
 
 pub(super) const STRIP: usize = 48;
 
-fn strip() -> &'static [Color32; STRIP] {
+pub(super) fn strip() -> &'static [Color32; STRIP] {
     static STRIP_COLORS: OnceLock<[Color32; STRIP]> = OnceLock::new();
     STRIP_COLORS.get_or_init(|| std::array::from_fn(|i| strip_color(i as f32 / STRIP as f32 * 360.0)))
 }
@@ -382,6 +382,8 @@ pub(super) fn hue_bar(ui: &mut Ui, key: &'static str, name: &str, width: f32, co
     widgets::mark_control(key, "slider", bar);
     resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*hue), name));
     let track = Rect::from_center_size(bar.center(), vec2(bar.width(), 16.0));
+    // (The colours themselves, in the retro theme too.)
+    orbiters_ui::retro::keep(ui.painter(), track.expand(6.0));
     for (x, i) in [(track.left() + 8.0, 0), (track.right() - 8.0, 0)] {
         ui.painter().circle_filled(pos2(x, track.center().y), 8.0, colors[i]);
     }

@@ -250,6 +250,11 @@ pub fn pane(painter: &Painter, rect: Rect, radius: f32, usual: Color32) -> Pane 
 pub fn pane_at(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, usual: Color32) -> Pane {
     let fill = looks::now().frames;
     let ctx = painter.ctx();
+    if crate::retro::on() {
+        // (A box, whose corners and line are said where the pass ends.)
+        painter.set(at, Shape::rect_filled(rect, theme::radius(radius), usual));
+        return Pane::Plain { fill: usual, lined: false };
+    }
     let behind = matches!(fill, Fill::Glass | Fill::Translucent).then(|| behind(ctx)).flatten();
     let plain = match fill {
         Fill::Transparent => usual,
@@ -269,7 +274,7 @@ pub fn pane_at(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, usual: 
     }
     match behind {
         Some(behind) => Pane::Behind { behind, glass: fill == Fill::Glass, material: glass::studied().material.unwrap_or(Material::PANEL) },
-        None => Pane::Plain { fill: plain },
+        None => Pane::Plain { fill: plain, lined: false },
     }
 }
 

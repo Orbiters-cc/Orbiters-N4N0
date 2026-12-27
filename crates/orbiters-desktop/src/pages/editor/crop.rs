@@ -615,6 +615,7 @@ fn paint_picture(ed: &mut Editor, ui: &mut Ui, frame: Rect, clip: Rect, c: Crop)
         live.slot = Some(super::Slot { layer: p.layer_id(), clip: p.clip_rect(), shape: p.add(Shape::Noop), frame, stage: Stage::Uncropped });
         return;
     }
+    orbiters_ui::retro::keep(&p, frame);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let shown = ed.shown.as_ref().map(|a| a.stage);
     match (&ed.texture, shown) {

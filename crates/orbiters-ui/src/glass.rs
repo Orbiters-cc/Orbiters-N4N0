@@ -226,8 +226,8 @@ pub(crate) fn ground_every() -> Duration {
 /// A frame as it was drawn in this pass, to draw more of the same over what lies in it.
 #[derive(Clone)]
 pub enum Pane {
-    /// One colour.
-    Plain { fill: Color32 },
+    /// One colour; `lined`: its outline is drawn already.
+    Plain { fill: Color32, lined: bool },
     /// Of the page behind it, copied for it alone.
     Glass(Arc<Lit>),
     /// Of the window's background ([`surface::pane`]).
@@ -236,7 +236,7 @@ pub enum Pane {
 
 impl Default for Pane {
     fn default() -> Self {
-        Pane::Plain { fill: theme::surface_strong() }
+        Pane::Plain { fill: theme::surface_strong(), lined: false }
     }
 }
 
@@ -329,9 +329,14 @@ impl Page {
         let alpha = alpha.clamp(0.0, 1.0);
         let Some((material, area)) = self.of.filter(|_| rect.is_positive()) else {
             let fill = if self.fill == Fill::Transparent { usual } else { surface::opaque(usual) };
-            widgets::frame(painter, rect, radius, fill.gamma_multiply(alpha));
+            let retro = crate::retro::on();
+            if retro {
+                crate::retro::window(painter, rect, radius, fill.gamma_multiply(alpha));
+            } else {
+                widgets::frame(painter, rect, radius, fill.gamma_multiply(alpha));
+            }
             surface::note_frame(painter, rect);
-            return Pane::Plain { fill };
+            return Pane::Plain { fill, lined: retro };
         };
         let ppp = ctx.pixels_per_point();
         let study = studied();
@@ -362,7 +367,7 @@ impl Page {
         if !self.is_glass() {
             widgets::panel(painter, rect, radius);
             surface::note_frame(painter, rect);
-            return Pane::Plain { fill: theme::surface_strong() };
+            return Pane::Plain { fill: theme::surface_strong(), lined: true };
         }
         paint::shadow(painter, rect, radius, vec2(0.0, 24.0), 60.0, -10.0, theme::black(0.6));
         let pane = self.panel(painter, rect, radius, theme::surface_strong(), 1.0);
@@ -401,7 +406,7 @@ impl Pane {
     /// What a row in the frame is filled with: nothing of its own but where it is `lit` (0 to 1: under the pointer, open).
     pub fn row(&self, lit: f32) -> Color32 {
         match self {
-            Pane::Plain { fill } => theme::mix(*fill, theme::ink_800(), lit),
+            Pane::Plain { fill, .. } => theme::mix(*fill, theme::ink_800(), lit),
             _ => theme::white(0.075 * lit.clamp(0.0, 1.0)),
         }
     }
@@ -429,7 +434,7 @@ impl Pane {
                 painter.add(behind.fade(points, |y| strength * ((y - from) / (to - from)).clamp(0.0, 1.0)));
                 return;
             }
-            Pane::Plain { fill } => *fill,
+            Pane::Plain { fill, .. } => *fill,
             Pane::Glass(_) => theme::surface_strong(),
         };
         paint::fill_convex(painter, points, |at| theme::alpha(ink, strength * ((at.y - from) / (to - from)).clamp(0.0, 1.0)));
@@ -444,16 +449,16 @@ impl Pane {
                 painter.add(behind.fade(&points, |_| 1.0));
                 return;
             }
-            Pane::Plain { fill } => *fill,
+            Pane::Plain { fill, .. } => *fill,
             Pane::Glass(_) => theme::surface_strong(),
         };
         painter.circle_filled(centre, radius, ink);
     }
 
-    /// The line along the outline of a frame without a rim, over what lies in it (`radius` as [`paint::stroke_squircle`]'s).
+    /// The line along the outline of a frame that has none yet, over what lies in it (`radius` as [`paint::stroke_squircle`]'s).
     pub fn outline(&self, painter: &Painter, rect: Rect, radius: f32) {
         let rim = match self {
-            Pane::Plain { .. } => false,
+            Pane::Plain { lined, .. } => *lined,
             Pane::Glass(lit) => lit.rim,
             Pane::Behind { glass, .. } => *glass,
         };

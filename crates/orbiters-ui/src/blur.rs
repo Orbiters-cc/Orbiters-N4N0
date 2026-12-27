@@ -109,7 +109,7 @@ pub struct Tinted {
 /// columns it goes from the one's to the other's, so that bands of different heights side by side show no edge.
 pub fn tint(ui: &Ui, top: f32, columns: &[Tinted]) {
     use egui::epaint::{Mesh, Vertex, WHITE_UV};
-    if crate::is_optimized() || columns.len() < 2 {
+    if crate::is_plain() || columns.len() < 2 {
         return;
     }
     // (Straight between these rows in every column.)
@@ -146,8 +146,8 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
     if band.width() < 1.0 || band.height() < 1.0 {
         return;
     }
-    if crate::is_optimized() {
-        // Optimized mode: skip offscreen GPU render + multi-pass Gaussian blur pyramid completely.
+    if crate::is_plain() {
+        // Optimized mode (and the retro theme, where nothing is blurred): skip offscreen GPU render + multi-pass Gaussian blur pyramid completely.
         // Clip scrolled content cleanly at the header bottom and draw a lightweight translucent header bar.
         ctx.graphics_mut(|g| {
             let list = g.entry(ui.layer_id());

@@ -76,7 +76,7 @@ impl Looks {
     fn drawn(self) -> Self {
         match self.theme {
             Theme::Normal => self,
-            Theme::Retro { .. } => Looks { corners: Corners::Squircle, elements: Fill::Transparent, frames: Fill::Transparent, ..self },
+            Theme::Retro { .. } => Looks { corners: Corners::Bevel, elements: Fill::Transparent, frames: Fill::Transparent, ..self },
         }
     }
 }
@@ -132,6 +132,7 @@ pub const SMALL: f32 = 20.0;
 pub(crate) fn reach(corners: Corners, radius: f32, limit: f32) -> f32 {
     match corners {
         Corners::Rounded | Corners::Squircle => radius.min(limit),
+        Corners::Bevel if crate::retro::on() => crate::retro::cut(radius, limit * 2.0),
         Corners::Bevel => radius.min(limit * 0.62),
         Corners::Rabbet => (radius * (2.0 / 3.0)).min(limit * 0.4),
         Corners::Sharp => 0.0,
@@ -195,6 +196,10 @@ pub fn install(ctx: &Context) {
 }
 
 fn finish(ctx: &Context) {
+    crate::retro::finish(ctx);
+    if crate::retro::on() {
+        return;
+    }
     let mut layers: Vec<LayerId> = Vec::new();
     if now().elements != Fill::Transparent || !matches!(corners(), Corners::Squircle | Corners::Rounded) {
         layers = ctx.memory(|m| m.layer_ids().collect());
@@ -398,7 +403,7 @@ mod tests {
     fn the_retro_theme_has_its_own_corners_and_surfaces_and_a_thread_can_draw_in_others() {
         let retro = Looks { theme: Theme::Retro { color: Color32::GREEN, pictures: false }, corners: Corners::Sharp, elements: Fill::Glass, frames: Fill::Glass };
         with(retro, || {
-            assert_eq!((now().corners, now().elements, now().frames), (Corners::Squircle, Fill::Transparent, Fill::Transparent));
+            assert_eq!((now().corners, now().elements, now().frames), (Corners::Bevel, Fill::Transparent, Fill::Transparent));
             with(looks(Corners::Bevel), || assert_eq!(corners(), Corners::Bevel));
             assert_eq!(now().theme, retro.theme);
         });

@@ -63,6 +63,15 @@ impl<'a> Action<'a> {
     }
 }
 
+/// A page's name.
+pub(super) fn title_text(title: &str) -> Txt {
+    if orbiters_ui::retro::on() {
+        // (Capitals are as tall as the usual title's.)
+        return Txt::new(orbiters_ui::retro::caps(title), 28.0).weight(weight::BOLD);
+    }
+    Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015)
+}
+
 /// A page's header.
 pub struct Header<'a> {
     pub title: &'a str,
@@ -96,7 +105,7 @@ const SEARCH_COMPACT_W: f32 = 200.0;
 
 impl Header<'_> {
     pub(super) fn title_width(&self, ui: &Ui) -> f32 {
-        let title = widgets::text_size(ui, &Txt::new(self.title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015)).x;
+        let title = widgets::text_size(ui, &title_text(self.title)).x;
         let sub = widgets::text_size(ui, &Txt::new(self.sub, 13.0)).x + if self.busy { 22.0 } else { 0.0 };
         title.max(sub.min(300.0))
     }
@@ -158,7 +167,7 @@ impl Header<'_> {
         let p = ui.painter().clone();
         let mut hp = p.clone();
         hp.multiply_opacity(alpha);
-        widgets::text(&hp, pos2(head.left(), head.top() + 18.0), Align2::LEFT_CENTER, &Txt::new(self.title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
+        widgets::text(&hp, pos2(head.left(), head.top() + 18.0), Align2::LEFT_CENTER, &title_text(self.title));
         // The line under the title stops short of the toolbar.
         let toolbar_left = match placed.fit {
             Fit::Below => head.right(),

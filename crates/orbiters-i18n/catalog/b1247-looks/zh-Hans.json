@@ -1,7 +1,9 @@
 {
+  "Any color": "任意颜色",
   "Cards, buttons and fields": "卡片、按钮和输入框",
   "Corners": "边角",
   "Drawn in that one color too, or as they are.": "图片也用这一种颜色，或保持原样。",
+  "Everything is drawn in it. One too dark to read is drawn a little lighter.": "所有内容都用这种颜色绘制。太暗而看不清的颜色会稍微调亮。",
   "How everything in the window is drawn": "窗口中一切内容的绘制方式",
   "In their colors": "保持原色",
   "Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.": "“标准”可选择边角和表面；“复古”像老式终端一样，用一种颜色绘制一切。",
@@ -11,7 +13,6 @@
   "Retro's color": "复古的颜色",
   "Shown with the Normal theme": "使用“标准”主题时显示",
   "Shown with the Retro theme": "使用“复古”主题时显示",
-  "The one color everything is drawn in.": "绘制一切所用的唯一颜色。",
   "The theme, the colors, the font and the background of Orbiters - N4N0.": "Orbiters - N4N0 的主题、颜色、字体和背景。",
   "The theme, the colors, the font, the size and the background, as they were.": "主题、颜色、字体、大小和背景，恢复原样。",
   "This computer's graphics are too slow for Translucent and Glass: they are drawn as Plain.": "这台电脑的显卡对“半透明”和“玻璃”来说太慢：它们按“纯色”绘制。",

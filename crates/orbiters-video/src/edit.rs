@@ -1674,6 +1674,62 @@ mod imp {
         })
     }
 
+    /// The sound of a clip that is encoded anew, given to the writer as far as the pictures are. Windows' writer waits a whole second at every
+    /// picture that is more than two seconds ahead of the sound: with the pictures first and the sound after, ten seconds of film took more
+    /// than four minutes.
+    struct Sound {
+        reader: IMFSourceReader,
+        /// Read, not written yet: when it begins in the source, and its samples.
+        next: Option<(i64, Vec<u8>)>,
+        begun: bool,
+        packets: usize,
+        last_pts: i64,
+    }
+
+    impl Sound {
+        /// Writes what is heard from `base` to `until` (the source's times). Before the `last` call only whole packets.
+        fn write_until(&mut self, enc: &mut MfEncoder, base: i64, until: i64, last: bool, hooks: &TestHooks, cancel: Option<&AtomicBool>) -> anyhow::Result<()> {
+            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            unsafe {
+                if !std::mem::replace(&mut self.begun, true) {
+                    let var = PROPVARIANT::from((base - 5_000_000).max(0));
+                    self.reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek re-encode audio")?; // i18n: not shown
+                }
+                loop {
+                    check_cancelled(cancel)?;
+                    if self.next.is_none() {
+                        let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+                        self.reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).context("ReadSample re-encode audio")?; // i18n: not shown
+                        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                            self.next = Some((i64::MAX, Vec::new()));
+                            return Ok(());
+                        }
+                        let Some(sample) = sample else { continue };
+                        if hooks.fail_audio_packet_index == Some(self.packets) {
+                            anyhow::bail!("simulated audio packet failure at {}", self.packets); // i18n: not shown
+                        }
+                        self.packets += 1;
+                        let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer audio")?; // i18n: not shown
+                        let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+                        buffer.Lock(&mut ptr, None, Some(&mut len)).context("Lock audio buffer")?; // i18n: not shown
+                        self.next = Some((ts, std::slice::from_raw_parts(ptr as *const u8, len as usize).to_vec()));
+                        let _ = buffer.Unlock();
+                    }
+                    let Some((ts, pcm)) = &self.next else { continue };
+                    let heard = (pcm.len() / (CHANNELS as usize * 2)) as i64 * 10_000_000 / SAMPLE_RATE as i64;
+                    if *ts >= until || (!last && *ts + heard >= until) {
+                        return Ok(());
+                    }
+                    if let Some((sliced, pts, dur)) = clip_pcm_packet(pcm, *ts, base, until) {
+                        self.last_pts = pts.max(self.last_pts + 1);
+                        enc.write_audio_pcm(sliced, self.last_pts, dur).context("write_audio_pcm")?; // i18n: not shown
+                    }
+                    self.next = None;
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn export_reencode(
         source: &Path,
@@ -1733,7 +1789,11 @@ mod imp {
             let mut bottom_up = default_stride < 0;
             let mut row_stride = default_stride.unsigned_abs() as usize;
 
-            let has_audio = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
+            let _ = reader.SetStreamSelection(a_stream, false);
+            let mut sound = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
+                // Read on its own, beside the pictures: they are written together.
+                let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for re-encode")?; // i18n: not shown
+                let _ = reader.SetStreamSelection(v_stream, false);
                 let dec_a = MFCreateMediaType()?;
                 dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -1743,10 +1803,9 @@ mod imp {
                 dec_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
                 dec_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
                 reader.SetCurrentMediaType(a_stream, None, &dec_a).context("configure PCM audio decoder")?; // i18n: not shown
-                true
+                Some(Sound { reader, next: None, begun: false, packets: 0, last_pts: -1 })
             } else {
-                let _ = reader.SetStreamSelection(a_stream, false);
-                false
+                None
             };
 
             let (crop_rect, out_w, out_h) = match crop {
@@ -1768,7 +1827,7 @@ mod imp {
                     out_height: out_h,
                     fps,
                     bitrate_bps,
-                    with_audio: has_audio,
+                    with_audio: sound.is_some(),
                     fragmented,
                 },
                 d3d.clone(),
@@ -1852,6 +1911,11 @@ mod imp {
                     pts = last_pts + 1;
                 }
                 last_pts = pts;
+                if let Some(sound) = &mut sound {
+                    sound.write_until(&mut enc, base, base + pts, false, hooks, cancel)?;
+                }
+                #[cfg(test)]
+                enc.note_lead(pts);
                 let raw_dur = sample.GetSampleDuration().unwrap_or(default_dur).max(1);
                 let dur = raw_dur.min((end_100ns - ts).max(1));
 
@@ -1902,48 +1966,8 @@ mod imp {
             let actual_base = first_ts.ok_or_else(|| anyhow!("{}", orbiters_i18n::tr("No video frames found in the selected range.")))?;
             let audio_win_end = (actual_base + max_video_end_100ns).min(end_100ns.max(actual_base + 1));
 
-            if has_audio {
-                let seek_a = (actual_base - 5_000_000).max(0);
-                let var = PROPVARIANT::from(seek_a);
-                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek re-encode audio")?; // i18n: not shown
-                let mut last_a_pts = -1i64;
-                let mut a_pkt_idx = 0usize;
-                loop {
-                    check_cancelled(cancel)?;
-                    let mut flags = 0u32;
-                    let mut ts = 0i64;
-                    let mut sample = None;
-                    reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
-                        .context("ReadSample re-encode audio")?; // i18n: not shown
-                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                        break;
-                    }
-                    let Some(sample) = sample else { continue };
-                    if hooks.fail_audio_packet_index == Some(a_pkt_idx) {
-                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
-                    }
-                    a_pkt_idx += 1;
-                    if ts >= audio_win_end {
-                        break;
-                    }
-                    let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer audio")?; // i18n: not shown
-                    let mut ptr = std::ptr::null_mut();
-                    let mut cur_len = 0u32;
-                    buffer.Lock(&mut ptr, None, Some(&mut cur_len)).context("Lock audio buffer")?; // i18n: not shown
-                    let write_res = (|| -> anyhow::Result<()> {
-                        let pcm = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
-                        if let Some((sliced, mut pts, dur)) = clip_pcm_packet(pcm, ts, actual_base, audio_win_end) {
-                            if pts <= last_a_pts {
-                                pts = last_a_pts + 1;
-                            }
-                            last_a_pts = pts;
-                            enc.write_audio_pcm(sliced, pts, dur).context("write_audio_pcm")?; // i18n: not shown
-                        }
-                        Ok(())
-                    })();
-                    let _ = buffer.Unlock();
-                    write_res?;
-                }
+            if let Some(sound) = &mut sound {
+                sound.write_until(&mut enc, actual_base, audio_win_end, true, hooks, cancel)?;
             }
 
             check_cancelled(cancel)?;
@@ -2790,9 +2814,13 @@ mod tests {
                 crate::encoder::WINDOWS_ENCODER.set(recorded);
                 let clip = make_clip(&dir.join(format!("{name}.mp4")), 640, 360, 30, (0..150).map(|i| i * 10_000_000 / 30).collect(), 333_333, vec![50, 101]);
                 crate::encoder::WINDOWS_ENCODER.set(trimmed);
+                crate::encoder::LEAD.set(0);
                 let r = export(&clip.path, clip.pts[13], clip.pts[140], FramingGuide::None, true);
                 eprintln!("{name}: smart {}", r.smart_trimmed);
                 check_trim(&clip, &r.path, 13, 140, name);
+                // More than two seconds, and Windows' writer waits a second at every picture.
+                let lead = crate::encoder::LEAD.get();
+                assert!(lead < 5_000_000, "{name}: the pictures were {} ms ahead of the sound", lead / 10_000);
             }
             crate::encoder::WINDOWS_ENCODER.set(false);
             let _ = std::fs::remove_dir_all(&dir);

@@ -464,6 +464,13 @@ impl MfEncoder {
         self.fragmented
     }
 
+    #[cfg(test)]
+    pub(crate) fn note_lead(&self, pts: i64) {
+        if self.audio_stream.is_some() {
+            LEAD.set(LEAD.get().max(pts - (self.audio_samples * 10_000_000 / SAMPLE_RATE as u64) as i64));
+        }
+    }
+
     pub fn video_frames(&self) -> u64 {
         self.video_frames
     }
@@ -695,6 +702,8 @@ pub(crate) fn card_may_encode() -> u32 {
 #[cfg(test)]
 thread_local! {
     pub(crate) static WINDOWS_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How far the pictures of a full encode were ahead of its sound at most (100 ns).
+    pub(crate) static LEAD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32) -> bool {

@@ -8,7 +8,7 @@
 //! themselves (3D views turn and pan with it) say so each frame with [`keep_middle`]: a press there is theirs.
 //! [`paint`] draws the mark and sets the pointer's arrow.
 
-use crate::theme;
+use crate::{retro, theme};
 use egui::{vec2, Context, CursorIcon, Event, Id, LayerId, Modifiers, Order, PointerButton, Pos2, RawInput, Rect, Shape, Stroke, Vec2};
 
 /// Around the origin, a circle where the pointer scrolls nothing (points).
@@ -190,7 +190,13 @@ pub fn paint(ctx: &Context) {
         let tip = c + dir * 11.0;
         let side = vec2(-dir.y, dir.x) * 3.6;
         let base = c + dir * 6.5;
-        let color = if on { theme::accent() } else { theme::white(0.8) };
+        let color = match on {
+            // (There white is lighter than the accent: the way it goes was the dimmer one.)
+            true if retro::on() => retro::hot(),
+            false if retro::on() => retro::dim(),
+            true => theme::accent(),
+            false => theme::white(0.8),
+        };
         p.add(Shape::convex_polygon(vec![tip, base + side, base - side], color, Stroke::NONE));
     }
     ctx.set_cursor_icon(cursor(going));

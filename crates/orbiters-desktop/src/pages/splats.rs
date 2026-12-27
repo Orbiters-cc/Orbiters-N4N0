@@ -1411,6 +1411,7 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
 const BLIT: &str = r#"
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var image_sampler: sampler;
+/// Whether the target encodes to sRGB itself, then the one colour of `fs_mono` (gamma).
 @group(0) @binding(2) var<uniform> params: vec4<f32>;
 
 struct V {
@@ -1427,20 +1428,36 @@ fn vs_main(@builtin(vertex_index) i: u32) -> V {
     return v;
 }
 
-@fragment
-fn fs_main(v: V) -> @location(0) vec4<f32> {
-    var c = textureSample(image, image_sampler, v.uv).rgb;
-    // The image holds encoded sRGB; an sRGB target encodes again.
+/// The image holds encoded sRGB; an sRGB target encodes again.
+fn put(c: vec3<f32>) -> vec4<f32> {
     if (params.x > 0.5) {
-        c = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+        return vec4<f32>(select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045)), 1.0);
     }
     return vec4<f32>(c, 1.0);
+}
+
+@fragment
+fn fs_main(v: V) -> @location(0) vec4<f32> {
+    return put(textureSample(image, image_sampler, v.uv).rgb);
+}
+
+/// In Retro's one colour, as the pictures beside it are (`in_mono` of the painter's `mono.wgsl`).
+@fragment
+fn fs_mono(v: V) -> @location(0) vec4<f32> {
+    let c = textureSample(image, image_sampler, v.uv).rgb;
+    let light = pow(clamp(dot(c, vec3<f32>(0.299, 0.587, 0.114)), 0.0, 1.0), 0.8);
+    let full = params.yzw;
+    let low = mix(full * 0.06, full, pow(min(light / 0.55, 1.0), 1.7));
+    return put(mix(low, full + (vec3<f32>(1.0) - full) * 0.72, max((light - 0.55) / 0.45, 0.0)));
 }
 "#;
 
 /// The blit pipeline for the renderer's target (created on first use, kept in its callback resources).
 pub(super) struct Blit {
     pipeline: wgpu::RenderPipeline,
+    /// The one of Retro's one colour, made when it is first asked for.
+    mono: std::sync::OnceLock<wgpu::RenderPipeline>,
+    target: orbiters_ui::RenderTarget,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
@@ -1448,7 +1465,6 @@ pub(super) struct Blit {
 
 impl Blit {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("splat blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) }); // i18n: not shown
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("splat blit"), // i18n: not shown
             entries: &[
@@ -1476,27 +1492,7 @@ impl Blit {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("splat blit"), // i18n: not shown
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("splat blit"), // i18n: not shown
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState { count: target.msaa_samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState { format: target.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = Self::pipeline(device, &layout, target, "fs_main"); // i18n: not shown
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("splat blit"), // i18n: not shown
             mag_filter: wgpu::FilterMode::Linear,
@@ -1507,9 +1503,43 @@ impl Blit {
         let params = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("splat blit"), // i18n: not shown
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        Self { pipeline, layout, sampler, params }
+        Self { pipeline, mono: Default::default(), target, layout, sampler, params }
+    }
+
+    fn pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target: orbiters_ui::RenderTarget, entry: &str) -> wgpu::RenderPipeline {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("splat blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) }); // i18n: not shown
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("splat blit"), // i18n: not shown
+            bind_group_layouts: &[Some(layout)],
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("splat blit"), // i18n: not shown
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: target.msaa_samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState { format: target.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Before it draws: the one colour pictures are in now, if they are.
+    pub(super) fn follow(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(mono) = egui_wgpu::mono::now() else { return };
+        self.mono.get_or_init(|| Self::pipeline(device, &self.layout, self.target, "fs_mono")); // i18n: not shown
+        let [r, g, b] = mono.color.map(|v| f32::from(v) / 255.0);
+        let linear = if self.target.format.is_srgb() { 1.0f32 } else { 0.0 };
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[linear, r, g, b]));
     }
 
     /// The window's, made on first use.
@@ -1535,7 +1565,8 @@ impl Blit {
     }
 
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'static>, bind_group: &wgpu::BindGroup) {
-        pass.set_pipeline(&self.pipeline);
+        let mono = self.mono.get().filter(|_| egui_wgpu::mono::now().is_some());
+        pass.set_pipeline(mono.unwrap_or(&self.pipeline));
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -1559,12 +1590,13 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
     fn prepare(
         &self,
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         _screen: &egui_wgpu::ScreenDescriptor,
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
+        blit.follow(device, queue);
         let mut r = self.renderer.locked();
         let size = (self.camera.width, self.camera.height);
         if r.target.as_ref().is_none_or(|t| t.size != size) {

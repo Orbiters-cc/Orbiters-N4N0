@@ -116,13 +116,21 @@ impl RecordButton {
         }
 
         // Outer orbit: a faint ring and its dot; inner orbit: a dotted ring and a smaller dot, the other way.
+        // (In Retro the rings are cut squares: what goes round them follows their sides.)
+        let square = crate::retro::cuts_round();
+        let round = |radius: f32, angle: f32| if square { crate::retro::on_ring(p, c, radius, angle) } else { c + Vec2::angled(angle) * radius };
         let r_a = 118.0 * s;
         paint::ring(p, c, r_a, 1.0, theme::white(0.06));
-        let dot_a = c + Vec2::angled(spin.orbit_a - FRAC_PI_2) * r_a;
+        let dot_a = round(r_a, spin.orbit_a - FRAC_PI_2);
         p.circle_filled(dot_a, 4.0 * s, theme::mix(theme::fg_3(), theme::REC, rec_k));
         let r_b = 100.0 * s;
-        paint::dashed_circle(p, c, r_b, [2.0 * s, 7.0 * s], 1.0, theme::white(0.05), spin.orbit_b);
-        let dot_b = c + Vec2::angled(spin.orbit_b) * r_b;
+        let dashes = [2.0 * s, 7.0 * s];
+        if square {
+            crate::retro::dashed_ring(p, c, r_b, dashes, egui::Stroke::new(1.0, theme::white(0.05)), spin.orbit_b);
+        } else {
+            paint::dashed_circle(p, c, r_b, dashes, 1.0, theme::white(0.05), spin.orbit_b);
+        }
+        let dot_b = round(r_b, spin.orbit_b);
         p.circle_filled(dot_b, 3.0 * s, theme::mix(theme::fg_4(), theme::alpha(theme::REC, 0.6), rec_k));
 
         // Decode health arc.

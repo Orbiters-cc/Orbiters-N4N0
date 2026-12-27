@@ -1201,7 +1201,7 @@ fn under_way(ui: &mut Ui, cx: &mut Cx) {
         let paused = c.state == CaptureState::Paused;
         let pause = Button::new(if paused { tr("Resume") } else { tr("Pause") }).icon(if paused { icons::PLAY } else { icons::PAUSE }).size(Size::Sm);
         let folder = c.session_dir.as_ref().map(|d| (d.clone(), format::folder_name(d)));
-        let folder_btn = folder.as_ref().map(|(_, name)| Button::new(name).icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm));
+        let folder_btn = folder.as_ref().map(|(_, name)| Button::new(name).named().icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm));
         let pw = pause.desired_width(&ui);
         let y = rect.bottom() - 46.0;
         if pause.show_at(&mut ui, Rect::from_min_size(pos2(x, y), vec2(pw, 32.0))).clicked() {

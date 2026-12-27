@@ -226,9 +226,36 @@ pub(super) fn draw_tab(p: &Painter, rect: Rect, view: Option<LiveView>, on: bool
     draw_segmented_option(p, rect, tab_label(view), look::font(16.0, weight::SEMIBOLD), on, hovered);
 }
 
+/// A line's colour in this look. The retro one has a single colour, in which N4N0's blue and VRChat's orange are the same: VRChat's
+/// line is quieter there and carries diamonds, as in the window's ([`diamond`]).
+fn ink(color: Color32) -> Color32 {
+    match color {
+        _ if !look::retro() => color,
+        graph::N4N0 => look::label(),
+        graph::VRCHAT => look::accent(),
+        _ => look::muted(),
+    }
+}
+
+/// VRChat's diamond on its lines, in the retro look: hollow on a dashed one.
+fn diamond(p: &Painter, c: Pos2, r: f32, stroke: Stroke2) {
+    let points = vec![c - vec2(0.0, r), c + vec2(r, 0.0), c + vec2(0.0, r), c - vec2(r, 0.0)];
+    let fill = if stroke == Stroke2::Dashed { look::opaque() } else { look::accent() };
+    p.add(Shape::convex_polygon(points, fill, Stroke::new(2.0, look::accent())));
+}
+
+/// How far apart the diamonds are.
+const BEADS: f32 = 84.0;
+
 /// A legend's mark, centred on `c`.
 fn mark_at(p: &Painter, c: Pos2, color: Color32, stroke: Stroke2) {
+    let of_vrchat = look::retro() && color == graph::VRCHAT;
+    let color = ink(color);
     match stroke {
+        // (There a line's mark is a piece of it.)
+        Stroke2::Solid if look::retro() => {
+            p.line_segment([c - vec2(9.0, 0.0), c + vec2(9.0, 0.0)], Stroke::new(if of_vrchat { 2.0 } else { 4.0 }, color));
+        }
         Stroke2::Solid => {
             p.circle_filled(c, 6.0, color);
         }
@@ -237,6 +264,9 @@ fn mark_at(p: &Painter, c: Pos2, color: Color32, stroke: Stroke2) {
         Stroke2::Shade => {
             p.rect_filled(Rect::from_center_size(c, vec2(16.0, 16.0)), 0.0, theme::alpha(look::label(), 2.0 * REST_SHADE));
         }
+    }
+    if of_vrchat {
+        diamond(p, c, 5.5, stroke);
     }
 }
 
@@ -293,18 +323,24 @@ fn draw_graph(p: &Painter, view: LiveView, minutes: &Shown) {
         p.text(pos2(plot.left() + 8.0, y - 13.0), Align2::LEFT_CENTER, graph::guide_words(*level), small, look::label());
     }
     for line in &g.lines {
+        let (color, of_vrchat) = (ink(line.color), look::retro() && line.color == graph::VRCHAT);
         for run in graph::runs(&g.joins, &line.values) {
             let at: Vec<Pos2> = run.filter_map(|i| line.values[i].map(|v| pos2(x_of(g.times[i]), y_of(v)))).collect();
+            let along = if of_vrchat { graph::beads(&at, plot.left(), BEADS) } else { Vec::new() };
             match (at.len(), line.stroke) {
                 (0, _) | (_, Stroke2::Shade) => {}
+                (1, _) if of_vrchat => {}
                 (1, _) => {
-                    clip.circle_filled(at[0], 2.5, line.color);
+                    clip.circle_filled(at[0], 2.5, color);
                 }
                 (_, Stroke2::Solid) => {
-                    clip.add(Shape::line(at, Stroke::new(3.0, line.color)));
+                    clip.add(Shape::line(at, Stroke::new(if of_vrchat { 2.0 } else { 3.0 }, color)));
                 }
-                (_, Stroke2::Dashed) => clip.extend(Shape::dashed_line(&at, Stroke::new(2.5, line.color), 7.0, 5.0)),
-                (_, Stroke2::Dotted) => clip.extend(Shape::dashed_line(&at, Stroke::new(2.0, line.color), 2.5, 4.0)),
+                (_, Stroke2::Dashed) => clip.extend(Shape::dashed_line(&at, Stroke::new(2.5, color), 7.0, 5.0)),
+                (_, Stroke2::Dotted) => clip.extend(Shape::dashed_line(&at, Stroke::new(2.0, color), 2.5, 4.0)),
+            }
+            for at in along {
+                diamond(&clip, at, 5.5, line.stroke);
             }
         }
     }

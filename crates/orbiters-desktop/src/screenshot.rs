@@ -4271,6 +4271,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
+            gallery_layouts::hand(&ctx, sc.name, f, &mut input);
             b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);

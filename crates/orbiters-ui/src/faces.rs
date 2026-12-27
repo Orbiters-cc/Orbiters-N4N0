@@ -364,6 +364,11 @@ pub fn specimen(bytes: &[u8], index: u32, text: &str, px: f32) -> Option<egui::C
     Some(egui::ColorImage::new([w, h], pixels))
 }
 
+/// [`specimen`] in the app's own font, whichever is drawn with now: Retro has a face of its own.
+pub fn own_specimen(text: &str, px: f32) -> Option<egui::ColorImage> {
+    crate::fonts::default_sizes(|bytes, index| specimen(bytes, index, text, px))
+}
+
 struct Pen {
     path: tiny_skia::PathBuilder,
     x: f32,

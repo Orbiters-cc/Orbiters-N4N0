@@ -401,6 +401,7 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
+        blit.follow(device, queue);
         let Some((frame, of)) = self.shared.state.locked().frame.take() else { return Vec::new() };
         let mut shown = self.shown.locked();
         let (w, h) = frame.size;

@@ -832,11 +832,26 @@ pub struct Button<'a> {
     width: Option<f32>,
     hint: Option<&'a str>,
     id_salt: Option<IdSalt>,
+    named: bool,
 }
 
 impl<'a> Button<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, icon: None, variant: Variant::Secondary, size: Size::Md, enabled: true, width: None, hint: None, id_salt: None }
+        Self { label, icon: None, variant: Variant::Secondary, size: Size::Md, enabled: true, width: None, hint: None, id_salt: None, named: false }
+    }
+
+    /// Its words are a name (a folder's, a session's): written as it was given in Retro too, which has its buttons in capitals.
+    pub fn named(mut self) -> Self {
+        self.named = true;
+        self
+    }
+
+    fn words(&self) -> std::borrow::Cow<'a, str> {
+        if self.named {
+            self.label.into()
+        } else {
+            retro::caps(self.label)
+        }
     }
 
     /// [`Button::show`] for what is hard to take back or reaches someone else: true on a press of the person's own
@@ -910,7 +925,7 @@ impl<'a> Button<'a> {
 
     pub fn desired_width(&self, ui: &Ui) -> f32 {
         let (_, pad, size, gap, icon_size) = self.metrics();
-        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &Txt::new(retro::caps(self.label), size).weight(weight::MEDIUM)).x };
+        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &Txt::new(self.words(), size).weight(weight::MEDIUM)).x };
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
         self.width.unwrap_or(text_w + icon_w + pad * 2.0)
     }
@@ -1006,7 +1021,7 @@ impl<'a> Button<'a> {
         let label_galley = if self.label.is_empty() {
             None
         } else {
-            let txt = Txt::new(retro::caps(self.label), size).weight(weight::MEDIUM).color(fg);
+            let txt = Txt::new(self.words(), size).weight(weight::MEDIUM).color(fg);
             Some(layout_placeholder(&painter, &txt, f32::INFINITY, false))
         };
         let text_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);

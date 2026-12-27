@@ -386,20 +386,54 @@ pub fn box_shape(rect: Rect, cuts: [f32; 4], fill: Color32, stroke: Stroke, ppp:
     Shape::Path(PathShape { points, closed: true, fill, stroke: if width > 0.0 { Stroke::new(width, stroke.color).into() } else { egui::epaint::PathStroke::NONE } })
 }
 
+/// The way round the cut square a ring of `radius` is drawn as, from the middle of its top back to it, and how long it is.
+fn way_round(painter: &Painter, center: Pos2, radius: f32, width: f32) -> (Vec<Pos2>, f32) {
+    let rect = snapped(Rect::from_center_size(center, Vec2::splat(radius * 2.0 + width)), painter.ctx().pixels_per_point()).shrink(width * 0.5);
+    let cut = round_cut(radius);
+    let mut points = cut_points(rect, [cut; 4]);
+    points.rotate_left(usize::from(cut >= 0.5) + 1);
+    points.insert(0, rect.center_top());
+    points.push(rect.center_top());
+    let long = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+    (points, long)
+}
+
+/// `share` of the way along `points`, which are `long`.
+fn on_way(points: &[Pos2], long: f32, share: f32) -> Pos2 {
+    let mut left = share.rem_euclid(1.0) * long;
+    for p in points.windows(2) {
+        let side = p[0].distance(p[1]);
+        if left <= side {
+            return p[0].lerp(p[1], left / side.max(1e-3));
+        }
+        left -= side;
+    }
+    points.last().copied().unwrap_or_default()
+}
+
+/// Where what goes round a ring of `radius` is at `angle`: on the cut square the ring is here.
+pub(crate) fn on_ring(painter: &Painter, center: Pos2, radius: f32, angle: f32) -> Pos2 {
+    let (points, long) = way_round(painter, center, radius, whole(1.0, painter.ctx().pixels_per_point()));
+    on_way(&points, long, (angle + std::f32::consts::FRAC_PI_2) / std::f32::consts::TAU)
+}
+
+/// [`crate::paint::dashed_circle`] along the cut square a ring is here.
+pub(crate) fn dashed_ring(painter: &Painter, center: Pos2, radius: f32, [dash, gap]: [f32; 2], stroke: Stroke, rotation: f32) {
+    let (points, long) = way_round(painter, center, radius, whole(stroke.width, painter.ctx().pixels_per_point()));
+    // Whole dashes, so that none is cut where the way closes.
+    let count = (long / (dash + gap).max(1.0)).round().clamp(1.0, 4096.0);
+    let from = rotation / std::f32::consts::TAU;
+    painter.extend((0..count as usize).map(|i| {
+        let at = |of: f32| on_way(&points, long, from + of / count);
+        Shape::line_segment([at(i as f32), at(i as f32 + dash / (dash + gap))], stroke)
+    }));
+}
+
 /// An arc's part of the cut square its ring is drawn as: from the angle `start` (0 at the right, clockwise) over `sweep`.
 pub(crate) fn along_box(painter: &Painter, center: Pos2, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
     use std::f32::consts::{FRAC_PI_2, TAU};
-    let ppp = painter.ctx().pixels_per_point();
-    let width = whole(stroke.width, ppp);
-    let rect = snapped(Rect::from_center_size(center, Vec2::splat(radius * 2.0 + width)), ppp).shrink(width * 0.5);
-    let cut = round_cut(radius);
-    let mut points = cut_points(rect, [cut; 4]);
-    // From the middle of the top round to it.
-    let first = usize::from(cut >= 0.5) + 1;
-    points.rotate_left(first);
-    points.insert(0, rect.center_top());
-    points.push(rect.center_top());
-    let whole_way: f32 = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let width = whole(stroke.width, painter.ctx().pixels_per_point());
+    let (points, whole_way) = way_round(painter, center, radius, width);
     let (from, long) = if sweep < 0.0 { (start + sweep, -sweep) } else { (start, sweep) };
     let from = ((from + FRAC_PI_2) / TAU).rem_euclid(1.0) * whole_way;
     let to = from + (long / TAU).min(1.0) * whole_way;
@@ -1067,6 +1101,18 @@ mod tests {
     use super::*;
     use crate::look::contrast;
     use crate::looks::{Looks, Theme};
+
+    /// What goes round a ring is on the square the ring is here, where it would be on the circle: a quarter turn is a quarter of the way.
+    #[test]
+    fn what_goes_round_a_ring_follows_its_square() {
+        let p = Painter::new(Context::default(), LayerId::background(), Rect::EVERYTHING);
+        let c = pos2(200.0, 200.0);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        for (turns, to) in [(0.0, vec2(1.0, 0.0)), (1.0, vec2(0.0, 1.0)), (2.0, vec2(-1.0, 0.0)), (-1.0, vec2(0.0, -1.0)), (5.0, vec2(0.0, 1.0))] {
+            let at = on_ring(&p, c, 100.0, turns * quarter);
+            assert!(at.distance(c + to * 100.0) < 1.5, "{turns} quarters: {at:?}");
+        }
+    }
 
     /// N4N0's, the menus' other colours, and what somebody may pick to see what happens.
     const COLORS: [u32; 16] = [0x2be36a, 0xffb000, 0x35c8ff, 0xff5a4f, 0xb78aff, 0xffffff, 0x000000, 0x0000ff, 0xff0000, 0xffff00, 0x123456, 0x7f7f7f, 0xff6b7a, 0xf5b74f, 0xff4d6d, 0x00da6d];

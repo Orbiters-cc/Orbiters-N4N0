@@ -1270,16 +1270,17 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 /// `--only b1246-graphs`: the footprint sheet's tabs and its graphs over five made-up minutes, in a headset (90 Hz) and on the desktop
-/// (120 Hz, moments with no frame), in English and French, and open before its first point.
+/// (120 Hz, moments with no frame), in English and French, and open before its first point; then in the menus' retro look.
 pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
     use crate::live_graph::LiveView;
+    use orbiters_core::settings::{MenuLook, OrbitSettings};
     use panels::footprint_sheet::{FootprintFacts, Shown};
     use panels::Sheet;
     let hd = vec2(1280.0, 720.0);
+    let base = |desktop: bool| Facts { recent: recent(), timer: 3, n4n0: true, desktop, vr_close: !desktop, beside_wing: !desktop, ..Default::default() };
     let minutes = |vr: bool, seconds: u64| Shown { points: std::sync::Arc::new(super::usage_live::points(vr, seconds, 0).into()), every_ms: 2000 };
     for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
         orbiters_i18n::set_language(lang);
-        let base = |desktop: bool| Facts { recent: recent(), timer: 3, n4n0: true, desktop, vr_close: !desktop, beside_wing: !desktop, ..Default::default() };
         let scenes = [
             ("vr-frame", false, Some(LiveView::FrameTime), 300),
             ("vr-processor", false, Some(LiveView::Processor), 300),
@@ -1299,6 +1300,15 @@ pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    // One colour: N4N0's line and VRChat's are told apart by their form.
+    let orbit = OrbitSettings { theme: MenuLook::Retro, ..Default::default() };
+    panels::set_style(&orbit);
+    for (name, desktop, view) in [("vr-frame", false, LiveView::FrameTime), ("vr-processor", false, LiveView::Processor), ("vr-memory", false, LiveView::Memory), ("desk-frame", true, LiveView::FrameTime)] {
+        let footprint = FootprintFacts { view: Some(view), minutes: minutes(!desktop, 300), ..Default::default() };
+        let facts = Facts { orbit, sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint, ..base(desktop) };
+        qm_scene(&format!("b1246-graphs-{name}-retro"), out, hd, &facts, None, Some(Sheet::Footprint))?;
+    }
+    panels::set_style(&OrbitSettings::default());
     Ok(())
 }
 

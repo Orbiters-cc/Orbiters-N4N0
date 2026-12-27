@@ -571,8 +571,11 @@ fn specimen_tile(ui: &mut Ui, state: &mut State, control: &'static str, n: usize
     let (_, pressed) = choice(ui, control, n, r, 12.0, chosen, name);
     let p = ui.painter().clone();
     p.rect_filled(r, theme::radius(12.0), theme::surface_soft());
+    // (Retro writes everything in a face of its own: the default is shown as the others are, by a picture of it.)
+    let own = key.is_empty() && orbiters_ui::retro::on();
+    let key = if own { "own" } else { key };
     if !state.specimens.contains_key(key) {
-        let made = if key.is_empty() { None } else { BUNDLED.iter().find(|b| b.id == key).and_then(|b| faces::specimen(b.bytes(), 0, SPECIMEN, 40.0)) };
+        let made = if own { faces::own_specimen(SPECIMEN, 40.0) } else if key.is_empty() { None } else { BUNDLED.iter().find(|b| b.id == key).and_then(|b| faces::specimen(b.bytes(), 0, SPECIMEN, 40.0)) };
         let made = made.map_or(Specimen::None, |image| Specimen::Ready(ui.ctx().load_texture(format!("specimen-{key}"), image, egui::TextureOptions::LINEAR)));
         state.specimens.insert(key.to_string(), made);
     }

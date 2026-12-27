@@ -119,7 +119,7 @@ fn reason(state: &TileState) -> Option<String> {
 }
 
 /// Words wrapped in `width`, as large as fit `high` (from `size` down to `least`).
-fn wrapped(p: &Painter, s: &str, size: f32, w: f32, width: f32, high: f32, least: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn wrapped(p: &Painter, s: &str, size: f32, w: f32, width: f32, high: f32, least: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
     let mut at = size;
     loop {
         let galley = p.layout(s.to_string(), look::font(at, w), color, width);

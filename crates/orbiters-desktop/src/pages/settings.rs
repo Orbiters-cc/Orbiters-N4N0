@@ -1633,8 +1633,8 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
             apply |= widgets::segmented(ui, "video-quality", &mut draft.video.quality, &qual_opts, true);
         });
         widgets::separator(ui);
-        widgets::field(ui, tr("Record microphone"), Some(tr("Mix your microphone into recorded videos alongside VRChat's sound.")), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "video-mic", &mut draft.video.record_mic);
+        widgets::field(ui, tr("Record microphone"), Some(tr("Your microphone, as a second sound track beside VRChat's. Most players play only VRChat's sound; a video editor shows both.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-mic", &mut draft.video.microphone);
         });
         widgets::separator(ui);
         widgets::field(ui, tr("Crop video to guide"), Some(tr("When a framing guide is active, crop the recorded video to it instead of keeping the full frame.")), 48.0, |ui| {

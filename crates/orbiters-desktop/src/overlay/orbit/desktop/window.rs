@@ -28,10 +28,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 thread_local! {
+    /// Where on the screen the pointer was as the last press came.
+    static PRESSED_AT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
     /// What the panels' windows heard: a button going down or up, and which window.
     pub(super) static MOUSE: RefCell<Vec<(bool, isize)>> = const { RefCell::new(Vec::new()) };
     /// Whether newly created overlay `PanelWindow`s start excluded from Windows Graphics Capture (`WDA_EXCLUDEFROMCAPTURE`).
     pub(super) static EXCLUDE_OVERLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn pressed_at() -> (i32, i32) {
+    PRESSED_AT.get()
 }
 
 /// Fast check to skip draining `MOUSE` across 9 card/widget buckets when no clicks arrived this turn.
@@ -98,6 +104,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         }
         WM_LBUTTONDOWN => {
             MOUSE.with(|m| m.borrow_mut().push((true, hwnd.0 as isize)));
+            PRESSED_AT.set(super::input::cursor_at());
             LRESULT(0)
         }
         WM_LBUTTONUP => {

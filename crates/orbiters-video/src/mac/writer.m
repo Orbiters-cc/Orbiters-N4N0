@@ -7,6 +7,7 @@
     AVAssetWriter *writer;
     AVAssetWriterInput *video;
     AVAssetWriterInput *audio;
+    AVAssetWriterInput *voice;
     CVPixelBufferPoolRef pool;
     CVPixelBufferRef pending;
     CMAudioFormatDescriptionRef pcm;
@@ -38,7 +39,7 @@ bool orbit_video_available(void) {
 }
 
 void *orbit_movie_open(const char *path, uint32_t width, uint32_t height, uint32_t fps,
-                      uint32_t bitrate, bool sound, bool fragmented) {
+                      uint32_t bitrate, uint32_t sounds, bool fragmented) {
     OrbitMovieWriter *movie = [OrbitMovieWriter new];
     NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     AVAssetWriter *writer = [[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:nil];
@@ -68,7 +69,7 @@ void *orbit_movie_open(const char *path, uint32_t width, uint32_t height, uint32
         (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height),
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
     if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &movie->pool)) return NULL;
-    if (sound) {
+    if (sounds) {
         AudioStreamBasicDescription format = {48000, kAudioFormatLinearPCM,
             kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, 4, 1, 4, 2, 16, 0};
         if (CMAudioFormatDescriptionCreate(NULL, &format, 0, NULL, 0, NULL, NULL, &movie->pcm)) return NULL;
@@ -78,6 +79,12 @@ void *orbit_movie_open(const char *path, uint32_t width, uint32_t height, uint32
         movie->audio.expectsMediaDataInRealTime = YES;
         if (![writer canAddInput:movie->audio]) return NULL;
         [writer addInput:movie->audio];
+        if (sounds > 1) {
+            movie->voice = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:aac sourceFormatHint:movie->pcm];
+            movie->voice.expectsMediaDataInRealTime = YES;
+            if (![writer canAddInput:movie->voice]) return NULL;
+            [writer addInput:movie->voice];
+        }
     }
     if (![writer startWriting]) return NULL;
     [writer startSessionAtSourceTime:kCMTimeZero];
@@ -147,7 +154,7 @@ int orbit_movie_submit(OrbitMovieWriter *movie, int64_t pts, int64_t duration) {
     return status;
 }
 
-int orbit_movie_audio(OrbitMovieWriter *movie, const uint8_t *bytes, size_t length, int64_t pts) {
+int orbit_movie_audio(OrbitMovieWriter *movie, bool voice, const uint8_t *bytes, size_t length, int64_t pts) {
     CMBlockBufferRef block = NULL;
     int status = CMBlockBufferCreateWithMemoryBlock(NULL, NULL, length, NULL, NULL, 0, length, 0, &block);
     if (status) return status;
@@ -157,7 +164,7 @@ int orbit_movie_audio(OrbitMovieWriter *movie, const uint8_t *bytes, size_t leng
         length / 4, CMTimeMake(pts, 10000000), NULL, &sample);
     CFRelease(block);
     if (status) return status;
-    status = append(movie, movie->audio, sample);
+    status = append(movie, voice ? movie->voice : movie->audio, sample);
     CFRelease(sample);
     return status;
 }
@@ -168,6 +175,7 @@ int orbit_movie_finish(OrbitMovieWriter *movie, int64_t end) {
     [writer endSessionAtSourceTime:CMTimeMake(end, 10000000)];
     [movie->video markAsFinished];
     [movie->audio markAsFinished];
+    [movie->voice markAsFinished];
     dispatch_semaphore_t finished = dispatch_semaphore_create(0);
     [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(finished); }];
     if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC))) return -1;

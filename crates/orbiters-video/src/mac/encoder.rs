@@ -28,10 +28,10 @@ impl Rect {
 
 unsafe extern "C" {
     fn orbit_video_available() -> bool;
-    fn orbit_movie_open(path: *const c_char, width: u32, height: u32, fps: u32, bitrate: u32, sound: bool, fragmented: bool) -> *mut AnyObject;
+    fn orbit_movie_open(path: *const c_char, width: u32, height: u32, fps: u32, bitrate: u32, sounds: u32, fragmented: bool) -> *mut AnyObject;
     fn orbit_movie_prepare(movie: &AnyObject, pixels: *const u8, stride: usize, bgra: bool, crop: Rect, dest: Rect) -> i32;
     fn orbit_movie_submit(movie: &AnyObject, pts: i64, duration: i64) -> i32;
-    fn orbit_movie_audio(movie: &AnyObject, bytes: *const u8, length: usize, pts: i64) -> i32;
+    fn orbit_movie_audio(movie: &AnyObject, voice: bool, bytes: *const u8, length: usize, pts: i64) -> i32;
     fn orbit_movie_finish(movie: &AnyObject, end: i64) -> i32;
 }
 
@@ -48,6 +48,7 @@ fn check(status: i32) -> Result<()> {
 pub struct AvEncoder {
     handle: Retained<AnyObject>,
     config: EncoderConfig,
+    voice: bool,
     video_frames: u64,
     audio_samples: u64,
     finished: bool,
@@ -55,7 +56,13 @@ pub struct AvEncoder {
 }
 
 impl AvEncoder {
-    pub fn open(mut config: EncoderConfig) -> Result<Self> {
+    pub fn open(config: EncoderConfig) -> Result<Self> {
+        Self::with_voice(config, false)
+    }
+
+    /// `voice`: with a second sound track, written by [`AvEncoder::write_voice_pcm`].
+    pub(crate) fn with_voice(mut config: EncoderConfig, voice: bool) -> Result<Self> {
+        let voice = voice && config.with_audio;
         config.out_width &= !1;
         config.out_height &= !1;
         ensure!(
@@ -81,12 +88,12 @@ impl AvEncoder {
                 config.out_height,
                 config.fps,
                 config.bitrate_bps,
-                config.with_audio,
+                u32::from(config.with_audio) + u32::from(voice),
                 config.fragmented,
             ))
         })
         .ok_or_else(|| anyhow::anyhow!("{} ({})", tr("Video recording stopped unexpectedly."), config.path.display()))?;
-        Ok(Self { handle, config, video_frames: 0, audio_samples: 0, end: 0, finished: false })
+        Ok(Self { handle, config, voice, video_frames: 0, audio_samples: 0, end: 0, finished: false })
     }
 
     pub fn hardware_encoder(&self) -> bool {
@@ -168,9 +175,17 @@ impl AvEncoder {
             return Ok(());
         }
         ensure!(pcm_bytes.len() % 4 == 0 && pts_100ns >= 0, "{}", tr("Video recording stopped unexpectedly."));
-        autoreleasepool(|_| unsafe { check(orbit_movie_audio(&self.handle, pcm_bytes.as_ptr(), pcm_bytes.len(), pts_100ns)) })?;
+        autoreleasepool(|_| unsafe { check(orbit_movie_audio(&self.handle, false, pcm_bytes.as_ptr(), pcm_bytes.len(), pts_100ns)) })?;
         self.audio_samples += (pcm_bytes.len() / 4) as u64;
         Ok(())
+    }
+
+    pub(crate) fn write_voice_pcm(&mut self, pcm_bytes: &[u8], pts_100ns: i64) -> Result<()> {
+        if !self.voice || pcm_bytes.is_empty() {
+            return Ok(());
+        }
+        ensure!(pcm_bytes.len() % 4 == 0 && pts_100ns >= 0, "{}", tr("Video recording stopped unexpectedly."));
+        autoreleasepool(|_| unsafe { check(orbit_movie_audio(&self.handle, true, pcm_bytes.as_ptr(), pcm_bytes.len(), pts_100ns)) })
     }
 
     pub fn finalize(mut self) -> Result<EncodeStats> {

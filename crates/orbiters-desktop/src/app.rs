@@ -1253,14 +1253,25 @@ impl App {
             if page == Page::Sessions && capturing {
                 let tone = if snap.capture.state == CaptureState::Importing { widgets::Tone::Info } else { widgets::Tone::Rec };
                 let at = pos2(x + 18.0, r.center().y - 8.0);
-                p.circle_filled(at, 5.5, theme::ink_950());
-                widgets::status_dot(&p, at, tone, true);
+                if orbiters_ui::retro::on() && page == self.page {
+                    lit_ground(&p, at, 5.5);
+                    let sign = if tone == widgets::Tone::Info { orbiters_ui::retro::Sign::Kind } else { orbiters_ui::retro::Sign::Rec };
+                    p.add(orbiters_ui::retro::sign(at, 4.0, sign, theme::on_accent()));
+                } else {
+                    p.circle_filled(at, 5.5, theme::ink_950());
+                    widgets::status_dot(&p, at, tone, true);
+                }
             }
             // Automation: the microphone is open for a flow's phrases (batch 1239).
             if page == Page::Automation && crate::senses_view::listens(snap) {
                 let at = pos2(x + 18.0, r.center().y - 8.0);
-                p.circle_filled(at, 8.0, theme::ink_950());
-                widgets::icon(&p, at, icons::MICROPHONE, 12.0, theme::accent());
+                let lit = orbiters_ui::retro::on() && page == self.page;
+                if lit {
+                    lit_ground(&p, at, 7.0);
+                } else {
+                    p.circle_filled(at, 8.0, theme::ink_950());
+                }
+                widgets::icon(&p, at, icons::MICROPHONE, 12.0, if lit { theme::on_accent() } else { theme::accent() });
                 resp.on_hover_text(tr("N4N0 listens to your microphone"));
             }
             // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
@@ -1789,6 +1800,14 @@ fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyp
     }
     let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), if orbiters_ui::retro::on() { 13.0 } else { 14.0 }).weight(weight::MEDIUM).color(fg));
     (resp, p, x, r, label_rect)
+}
+
+/// What a mark over the icon of the page's own row lies on in Retro, which lights the whole row: the row's colour. The dark it lies on
+/// elsewhere was a hole in it.
+fn lit_ground(p: &egui::Painter, at: egui::Pos2, half: f32) {
+    let ground = Rect::from_center_size(at, egui::Vec2::splat(half * 2.0));
+    orbiters_ui::retro::keep(p, ground);
+    p.rect_filled(ground, 0.0, theme::accent());
 }
 
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) -> Rect {

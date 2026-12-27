@@ -24,6 +24,7 @@ mod space_chip;
 pub(crate) mod presented;
 pub mod eye_picture;
 pub mod floating;
+pub(crate) mod mic_line;
 mod frame_news;
 mod frames;
 mod pace;

@@ -1,18 +1,18 @@
 #[cfg(test)]
 #[path = "capture_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 #[path = "window.rs"]
 mod window;
 
 use crate::encoder::{AvEncoder, EncoderConfig};
-use crate::mixer::{AudioMixer, AudioPacket, SAMPLE_RATE};
+use crate::mic::Mic;
+use crate::mixer::AudioMixer;
 use crate::pacing::{FramePacer, PacedStep};
 use crate::{
     RecordConfig, RecordProgress, RecordResult, RecordSource, RecordingCancelledError, RecordingControl, StartConditionError, StopReason, VideoTarget,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use objc2::rc::autoreleasepool;
-use orbiters_audio::{AudioSource, Options};
 use orbiters_core::clock::now_ns;
 use orbiters_core::video::{camera_sender, output_dimensions, target_bitrate_bps, VideoSettings};
 use orbiters_i18n::tr;
@@ -42,53 +42,14 @@ pub struct RecordingOptions {
 struct Audio {
     game: Option<GameAudio>,
     receiving: Arc<AtomicBool>,
-    mic: Option<std::thread::JoinHandle<()>>,
-    stopped: Arc<AtomicBool>,
-    dropped: Arc<AtomicBool>,
-    packets: crossbeam_channel::Receiver<AudioPacket>,
-    mic_received: bool,
     incomplete: bool,
 }
 
 impl Audio {
-    fn open(config: &RecordConfig, options: &RecordingOptions) -> Result<Self> {
+    fn open(config: &RecordConfig, options: &RecordingOptions) -> Self {
         options.receiving_game_audio.store(false, Ordering::Release);
         let game = GameAudio::open(options.game_audio_pid.unwrap_or(config.vrchat_pid));
-        let (sender, packets) = crossbeam_channel::bounded(64);
-        let dropped = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let mic = if config.settings.record_mic {
-            let source = AudioSource::Mic(config.mic_id.clone());
-            let stop = stopped.clone();
-            let lost = dropped.clone();
-            Some(std::thread::Builder::new().name("record-mic".into()).spawn(move || {
-                let options = Options { rate: Some(SAMPLE_RATE), pro_audio: true, ..Default::default() };
-                let _ = orbiters_audio::capture_packets(
-                    &source,
-                    &options,
-                    &stop,
-                    |_, _| Ok(()),
-                    |packet| {
-                        let sent = sender.try_send(AudioPacket {
-                            at_ns: packet.at_ns,
-                            frames: packet.frames,
-                            channels: 1,
-                            samples: packet.samples.unwrap_or_default().to_vec(),
-                        });
-                        if sent.is_err() || packet.discontinuity || packet.timestamp_error {
-                            lost.store(true, Ordering::Release);
-                        }
-                        Ok(())
-                    },
-                );
-                if !stop.load(Ordering::Acquire) {
-                    lost.store(true, Ordering::Release);
-                }
-            })?)
-        } else {
-            None
-        };
-        Ok(Self { game, receiving: options.receiving_game_audio.clone(), mic, stopped, dropped, packets, mic_received: false, incomplete: false })
+        Self { game, receiving: options.receiving_game_audio.clone(), incomplete: false }
     }
 
     fn mix(&mut self, mixer: &mut AudioMixer) {
@@ -103,23 +64,6 @@ impl Audio {
                 }
             }
         }
-        for packet in self.packets.try_iter().take(64) {
-            mixer.push(&packet, 1.0);
-            self.mic_received = true;
-        }
-    }
-
-    fn stop_mic(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        if let Some(worker) = self.mic.take() {
-            self.incomplete |= worker.join().is_err();
-        }
-    }
-}
-
-impl Drop for Audio {
-    fn drop(&mut self) {
-        self.stop_mic();
     }
 }
 
@@ -243,6 +187,8 @@ struct Recording {
     // Keep recovery scans out, even during a long stall or while finishing.
     _lock: std::fs::File,
     mixer: AudioMixer,
+    /// The second sound track, where the microphone is recorded.
+    mic: Option<Mic>,
     pacer: FramePacer,
     epoch: u64,
     width: u32,
@@ -253,7 +199,7 @@ struct Recording {
 impl Recording {
     fn start(settings: &VideoSettings, path: PathBuf, first: &Picture<'_>, sound: bool, clock: impl FnOnce() -> u64) -> Result<Self> {
         let (_, width, height) = output_dimensions(first.width, first.height, settings.resolution, settings.framing, settings.crop_to_guide);
-        let writer = AvEncoder::open(EncoderConfig {
+        let writer = AvEncoder::with_voice(EncoderConfig {
             path: path.clone(),
             out_width: width,
             out_height: height,
@@ -261,11 +207,11 @@ impl Recording {
             bitrate_bps: target_bitrate_bps(width, height, settings.fps, settings.quality),
             with_audio: sound,
             fragmented: true,
-        })?;
+        }, settings.microphone)?;
         let lock = std::fs::File::open(path)?;
         lock.try_lock()?;
         let epoch = clock();
-        Ok(Self { writer, _lock: lock, epoch, mixer: AudioMixer::new(epoch), pacer: FramePacer::new(settings.fps, epoch), width, height, sound })
+        Ok(Self { writer, _lock: lock, epoch, mixer: AudioMixer::new(epoch), mic: None, pacer: FramePacer::new(settings.fps, epoch), width, height, sound })
     }
 
     fn step(&mut self, settings: &VideoSettings, now: u64, fresh: Option<Picture<'_>>) -> Result<()> {
@@ -303,6 +249,9 @@ impl Recording {
     fn drain(&mut self, now: u64, margin: u64) -> Result<()> {
         for chunk in self.mixer.drain_until(now, margin) {
             self.writer.write_audio_pcm(&chunk.bytes, chunk.pts_100ns, chunk.duration_100ns)?;
+        }
+        for chunk in self.mic.as_mut().map(|mic| mic.chunks(now, margin)).unwrap_or_default() {
+            self.writer.write_voice_pcm(&chunk.bytes, chunk.pts_100ns)?;
         }
         Ok(())
     }
@@ -353,11 +302,13 @@ fn publish(partial: &Path, base: &str) -> Result<PathBuf> {
         partial.to_owned()
     };
     crate::probe::index_recording(&source, &indexed)?;
+    crate::voice::behind(&indexed)?;
     std::fs::rename(indexed, partial)?;
     publish_indexed(partial, base)
 }
 
 pub(crate) fn recover(dir: &Path) -> Vec<PathBuf> {
+    crate::remove_half_joined(dir, Duration::from_secs(30));
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()
@@ -417,8 +368,9 @@ pub fn record_with_options(
     if !control.visible(now_ns()) {
         return Err(RecordingCancelledError.into());
     }
-    let mut audio = Audio::open(&config, &options)?;
-    let sound = audio.game.is_some() || audio.mic.is_some();
+    let mut audio = Audio::open(&config, &options);
+    // The first track is the game's whatever comes of it: the microphone is always the second.
+    let sound = audio.game.is_some() || config.settings.microphone;
     let base = crate::video_base(&config.world_name);
     let partial = dir.join(format!("{}{base}.mp4", crate::RECORDING_PREFIX));
     let partial = if partial.exists() { dir.join(format!("{}{base}-{}.mp4", crate::RECORDING_PREFIX, now_ns())) } else { partial };
@@ -455,10 +407,11 @@ pub fn record_with_options(
                 let current = match recording.as_mut() {
                     Some(current) => current,
                     None => {
-                        let movie = Recording::start(&config.settings, partial.clone(), &frame, sound, now_ns)?;
+                        let mut movie = Recording::start(&config.settings, partial.clone(), &frame, sound, now_ns)?;
                         if !control.visible(movie.epoch) {
                             return Err(RecordingCancelledError.into());
                         }
+                        movie.mic = config.settings.microphone.then(|| Mic::new(movie.epoch, control.clone(), crate::mic::microphone(config.mic_id.clone())));
                         recording.insert(movie)
                     }
                 };
@@ -512,12 +465,16 @@ pub fn record_with_options(
     let stop = now_ns();
     drop(source);
     let mut current = recording.ok_or(RecordingCancelledError)?;
-    audio.stop_mic();
+    if let Some(mic) = &mut current.mic {
+        mic.stop();
+    }
     audio.mix(&mut current.mixer);
-    let tracks = u32::from(audio.receiving.load(Ordering::Acquire)) + u32::from(audio.mic_received);
-    let incomplete = audio.incomplete || audio.dropped.load(Ordering::Acquire) || tracks < 1 + u32::from(config.settings.record_mic);
+    let game = audio.receiving.load(Ordering::Acquire);
+    // (What came of the microphone was said while it recorded.)
+    let incomplete = audio.incomplete || !game;
     drop(audio);
     current.finish(stop)?;
+    let tracks = u32::from(game) + u32::from(current.mic.as_ref().is_some_and(|mic| mic.heard));
     let duration_s = current.writer.end as f64 / 10_000_000.;
     let stats = current.writer.finalize().with_context(|| partial.display().to_string())?;
     let path = publish(&partial, &base).with_context(|| partial.display().to_string())?;

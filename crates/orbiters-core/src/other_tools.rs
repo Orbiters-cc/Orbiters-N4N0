@@ -826,7 +826,7 @@ fn watched<T: Send>(db: &mut Connection, stop: impl Fn() -> Result<(), Why>, wor
 }
 
 /// This thread below normal priority: Windows does not hand down its parent's.
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // SAFETY: the calling thread's own pseudo handle.
     unsafe {

@@ -1,6 +1,7 @@
 //! Records VRChat's Stream Camera (Spout) or, on desktop with no camera open, VRChat's single window
 //! client area (Windows Graphics Capture), with VRChat per-process WASAPI audio (guarded fallback to
-//! default output only when per-process loopback is unsupported on this Windows version) and optional mic.
+//! default output only when per-process loopback is unsupported on this Windows version); the microphone is recorded beside it
+//! ([`crate::mic_file`]).
 
 use crate::encoder::{create_video_device, enable_multithread, EncoderConfig, MfEncoder};
 use crate::mixer::{AudioMixer, AudioPacket, SAMPLE_RATE};
@@ -118,7 +119,6 @@ impl Audio {
         // sound: the whole system's output (a call, music, other apps) is never recorded in its place (REC-04).
         let no_game_sound = audio.no_game_sound.clone();
         {
-            let tx = tx.clone();
             let stop = audio.stop.clone();
             let dropped = audio.dropped_packets.clone();
             let control = control.clone();
@@ -148,33 +148,6 @@ impl Audio {
                     }
                     other => other,
                 }?;
-                match ended {
-                    orbiters_audio::Ended::Lost(why) | orbiters_audio::Ended::Refused(why) => anyhow::bail!("{why}"),
-                    _ => Ok(()),
-                }
-            })?);
-        }
-
-        if let Some(mic) = config.settings.record_mic.then(|| AudioSource::Mic(config.mic_id.clone())) {
-            let tx = tx.clone();
-            let stop = audio.stop.clone();
-            let dropped = audio.dropped_packets.clone();
-            let control = control.clone();
-            audio.workers.push(std::thread::Builder::new().name("video-audio-mic".into()).spawn(move || {
-                let opts = AudioOptions { rate: Some(SAMPLE_RATE), ..Default::default() };
-                let (_, ended) = orbiters_audio::capture_packets(
-                    &mic,
-                    &opts,
-                    &stop,
-                    |_, _| Ok(()),
-                    |p| {
-                        if !control.visible(now_ns()) {
-                            return Ok(());
-                        }
-                        queue_audio(&tx, &dropped, p, 1);
-                        Ok(())
-                    },
-                )?;
                 match ended {
                     orbiters_audio::Ended::Lost(why) | orbiters_audio::Ended::Refused(why) => anyhow::bail!("{why}"),
                     _ => Ok(()),
@@ -878,6 +851,7 @@ fn record_sender(
         }
         let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
+        let mut voice = crate::mic_file::Voice::open(config, control, &path, epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
         let mut last_tex: Option<ID3D11Texture2D> = None;
@@ -1020,6 +994,9 @@ fn record_sender(
                 audio_count -= 1;
                 lost_audio = true;
             }
+            if let Some(voice) = &mut voice {
+                voice.step(now, 60_000_000);
+            }
             for packet in audio.packets.try_iter().take(32) {
                 mixer.push(&packet, 1.0);
             }
@@ -1074,6 +1051,10 @@ fn record_sender(
                 break;
             }
         }
+        let heard = voice.as_ref().is_some_and(|v| v.heard());
+        if let Some(voice) = voice {
+            lost_audio |= !voice.finish(last_end);
+        }
         let frames = encoder.video_frames();
         if frames == 0 {
             match reason {
@@ -1083,8 +1064,10 @@ fn record_sender(
             }
         }
         let stats = encoder.finish_recording()?;
+        crate::mic_file::join(&path);
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
+        crate::mic_file::keep(&path, &published);
         Ok(RecordResult {
             path: published,
             source: RecordSource::Spout(name.to_owned()),
@@ -1094,7 +1077,7 @@ fn record_sender(
             height: h,
             bytes,
             hardware_encoder: stats.hardware_encoder,
-            audio_tracks: audio_count,
+            audio_tracks: audio_count + u32::from(heard),
             stopped_reason: reason,
             audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
             no_game_sound: audio.no_game_sound.load(Ordering::Acquire),
@@ -1103,6 +1086,7 @@ fn record_sender(
     })();
     if result.is_err() && !submitted {
         let _ = std::fs::remove_file(&path);
+        crate::mic_file::Voice::discard(&path);
     }
     result.with_context(|| path.display().to_string())
 }
@@ -1189,6 +1173,7 @@ fn record_window(
         }
         let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
+        let mut voice = crate::mic_file::Voice::open(config, control, &path, epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
         let mut last_valid: Option<(ID3D11Texture2D, CropRect, CropRect)> = None;
@@ -1349,6 +1334,9 @@ fn record_window(
                 audio_count -= 1;
                 lost_audio = true;
             }
+            if let Some(voice) = &mut voice {
+                voice.step(now, 60_000_000);
+            }
             for packet in audio.packets.try_iter().take(32) {
                 mixer.push(&packet, 1.0);
             }
@@ -1390,6 +1378,10 @@ fn record_window(
                 break;
             }
         }
+        let heard = voice.as_ref().is_some_and(|v| v.heard());
+        if let Some(voice) = voice {
+            lost_audio |= !voice.finish(last_end);
+        }
         let frames = encoder.video_frames();
         if frames == 0 {
             match reason {
@@ -1405,8 +1397,10 @@ fn record_window(
             lost_audio || audio.dropped_packets.load(Ordering::Acquire), matches!(reason, StopReason::User)
         );
         let stats = encoder.finish_recording()?;
+        crate::mic_file::join(&path);
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
+        crate::mic_file::keep(&path, &published);
         Ok(RecordResult {
             path: published,
             source: RecordSource::Window(source_name.to_owned()),
@@ -1416,7 +1410,7 @@ fn record_window(
             height: h,
             bytes,
             hardware_encoder: stats.hardware_encoder,
-            audio_tracks: audio_count,
+            audio_tracks: audio_count + u32::from(heard),
             stopped_reason: reason,
             audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
             no_game_sound: audio.no_game_sound.load(Ordering::Acquire),
@@ -1425,6 +1419,7 @@ fn record_window(
     })();
     if result.is_err() && !submitted {
         let _ = std::fs::remove_file(&path);
+        crate::mic_file::Voice::discard(&path);
     }
     result.with_context(|| path.display().to_string())
 }
@@ -1500,7 +1495,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let config = RecordConfig {
             world_name: "SourceRate".into(),
-            settings: VideoSettings { dir: dir.clone(), fps: VideoFps::Source, ..Default::default() },
+            settings: VideoSettings { dir: dir.clone(), fps: VideoFps::Source, microphone: false, ..Default::default() },
             vrchat_pid: std::process::id(),
             spout_sender: name.clone(),
             mic_id: None,
@@ -1663,7 +1658,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{name}-{}", now_ns()));
         let config = RecordConfig {
             world_name: "Test/Camera".into(),
-            settings: VideoSettings { dir: dir.clone(), crop_to_guide: true, framing: FramingGuide::Ratio1x1, fps: VideoFps::Fps30, ..Default::default() },
+            settings: VideoSettings { dir: dir.clone(), crop_to_guide: true, framing: FramingGuide::Ratio1x1, fps: VideoFps::Fps30, microphone: false, ..Default::default() },
             vrchat_pid: game.as_ref().map_or_else(std::process::id, |c| c.id()),
             spout_sender: name.clone(),
             mic_id: None,
@@ -1857,6 +1852,7 @@ mod tests {
             world_name: "WgcTest".into(),
             settings: VideoSettings {
                 dir: dir.clone(),
+                microphone: false,
                 resolution: VideoResolution::Source,
                 fps: VideoFps::Fps30,
                 framing: FramingGuide::None,
@@ -2021,7 +2017,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("orbiters-wgc-screen-{}-{}-{screen}", std::process::id(), now_ns()));
             let config = RecordConfig {
                 world_name: "ScreenTest".into(),
-                settings: VideoSettings { dir: dir.clone(), resolution: VideoResolution::Source, fps: VideoFps::Fps30, ..Default::default() },
+                settings: VideoSettings { dir: dir.clone(), resolution: VideoResolution::Source, fps: VideoFps::Fps30, microphone: false, ..Default::default() },
                 vrchat_pid: std::process::id(),
                 spout_sender: String::new(),
                 mic_id: None,

@@ -58,6 +58,8 @@ enum Scenario {
 static OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    // As the window lists them (window.rs).
+    orbiters_core::bundle::listed_for_a_person();
     // (`--sandbox <folder>` is taken before anything is read: harness.rs.)
     let mut args = args.to_vec();
     if let Some(at) = args.iter().position(|a| a == "--sandbox") {

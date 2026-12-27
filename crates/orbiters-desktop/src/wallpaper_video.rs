@@ -326,12 +326,26 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    /// The test video under a name of its own, with stills of its own: a few bytes more at the end, which a player passes over. (Kept at the same
+    /// moment by two tests, one file would be moved from under the other.)
+    fn own(test: &str) -> String {
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let dir = orbiters_core::paths::stand_ins().join(test);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = std::fs::read(&dusk).unwrap();
+        bytes.extend_from_slice(&(8 + test.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        bytes.extend_from_slice(test.as_bytes());
+        let own = dir.join("own.mp4");
+        std::fs::write(&own, bytes).unwrap();
+        wallpaper_picture::keep_any(&own).unwrap()
+    }
+
     /// Batch 1232: the video plays only while the window says it may move, and pauses within the heartbeat once it stops
     /// saying so (hidden, at rest): no picture comes then.
     #[test]
     fn a_video_plays_only_while_the_window_moves_and_pauses_when_it_rests() {
-        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
-        let name = wallpaper_picture::keep_any(&dusk).unwrap();
+        let name = own("wallpaper-moves");
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
         let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, move || {
@@ -378,15 +392,7 @@ mod tests {
     /// given back meanwhile.
     #[test]
     fn a_paused_video_keeps_its_last_picture_gives_its_decoder_back_and_goes_on_from_there() {
-        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
-        let dir = orbiters_core::paths::stand_ins().join("wallpaper-paused");
-        std::fs::create_dir_all(&dir).unwrap();
-        // Its own file, so that no other test's stills are this one's: a few bytes more at the end, which a player passes over.
-        let mut bytes = std::fs::read(&dusk).unwrap();
-        bytes.extend_from_slice(&[0, 0, 0, 12, b'f', b'r', b'e', b'e', 1, 2, 3, 5]);
-        let own = dir.join("own.mp4");
-        std::fs::write(&own, bytes).unwrap();
-        let name = wallpaper_picture::keep_any(&own).unwrap();
+        let name = own("wallpaper-paused");
         let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, || {}).unwrap();
         // Shorter than the app's, so that nobody waits for it here.
         let closes_after = Duration::from_millis(500);
@@ -416,8 +422,7 @@ mod tests {
         let (from, to) = (Seen::from_raw(4, 4, a.as_raw()).unwrap(), Seen::from_raw(4, 4, b.as_raw()).unwrap());
         assert_eq!(between(&from, &to, 0.5).get_pixel(1, 1).0, [100, 100, 100, 255]);
         assert_eq!((between(&from, &to, 0.0), between(&from, &to, 1.0)), (a.clone(), b.clone()));
-        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
-        let name = wallpaper_picture::keep_any(&dusk).unwrap();
+        let name = own("wallpaper-slow");
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
         let live = LiveVideo::start(&name, CustomLook { speed: 0.25, ..Default::default() }, Color32::BLACK, 0.0, move || {

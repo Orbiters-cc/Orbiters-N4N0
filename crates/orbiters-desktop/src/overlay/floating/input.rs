@@ -177,6 +177,8 @@ pub struct Outcome {
     /// A laser on "Stop translating", and a trigger pulled there.
     pub stop_hover: bool,
     pub stop_press: bool,
+    /// Where on it that trigger was pulled.
+    pub stop_at: Option<[f32; 2]>,
     /// A laser or a fingertip on the computer screen's button, and a trigger pulled there.
     pub screen_hover: bool,
     pub screen_press: bool,
@@ -375,7 +377,7 @@ impl Interaction {
                     self.prompt_down = Some(i);
                 }
                 Some((Target::Strip, hit)) => out.strip_press = Some(hit.uv),
-                Some((Target::Stop, _)) => out.stop_press = true,
+                Some((Target::Stop, hit)) => (out.stop_press, out.stop_at) = (true, Some(hit.uv)),
                 Some((Target::Screen, _)) => out.screen_press = true,
                 Some((Target::Code(c), _)) => out.code_press = Some(c),
                 Some((Target::Bar, hit)) => match (targets.handle, targets.carried(PANEL)) {

@@ -420,33 +420,7 @@ impl MfEncoder {
             video_in.SetUINT32(&MF_MT_DEFAULT_STRIDE, config.out_width)?;
             writer.SetInputMediaType(video_stream, &video_in, None).context("SetInputMediaType NV12")?; // i18n: not shown
 
-            // Optional AAC audio stream (48 kHz stereo, 192 kbps)
-            let audio_stream = if config.with_audio {
-                let audio_out = MFCreateMediaType()?;
-                audio_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                audio_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-                audio_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                audio_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
-                audio_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
-                audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
-                audio_out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
-                audio_out.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
-                let idx = writer.AddStream(&audio_out).context("AddStream AAC")?; // i18n: not shown
-
-                let audio_in = MFCreateMediaType()?;
-                audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                audio_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-                audio_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                audio_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
-                audio_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
-                audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
-                audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
-                audio_in.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                writer.SetInputMediaType(idx, &audio_in, None).context("SetInputMediaType PCM")?; // i18n: not shown
-                Some(idx)
-            } else {
-                None
-            };
+            let audio_stream = if config.with_audio { Some(add_aac(&writer)?) } else { None };
 
             writer.BeginWriting().context("BeginWriting")?; // i18n: not shown
 
@@ -717,6 +691,115 @@ thread_local! {
     pub(crate) static OTHER_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How far the pictures were ahead of what the writer knew of the sound, at most (100 ns).
     pub(crate) static LEAD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// An AAC sound stream on `writer` (48 kHz stereo, 192 kbps), given 16-bit PCM.
+unsafe fn add_aac(writer: &IMFSinkWriter) -> anyhow::Result<u32> {
+    unsafe {
+        let audio_out = MFCreateMediaType()?;
+        audio_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        audio_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+        audio_out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+        audio_out.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
+        let idx = writer.AddStream(&audio_out).context("AddStream AAC")?; // i18n: not shown
+
+        let audio_in = MFCreateMediaType()?;
+        audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        audio_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
+        audio_in.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+        writer.SetInputMediaType(idx, &audio_in, None).context("SetInputMediaType PCM")?; // i18n: not shown
+        Ok(idx)
+    }
+}
+
+/// Keeps `reader` from reading any sound but the first (batch 1246): a video's second one is the microphone, which nothing here plays or
+/// decodes, and a stream that is read by nobody would be kept in memory whole.
+pub(crate) fn first_sound_only(reader: &IMFSourceReader) {
+    let mut sounds = 0;
+    for stream in 0..64 {
+        let Ok(kind) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { break };
+        if unsafe { kind.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|major| major == MFMediaType_Audio) {
+            sounds += 1;
+            if sounds > 1 {
+                let _ = unsafe { reader.SetStreamSelection(stream, false) };
+            }
+        }
+    }
+}
+
+/// The microphone of a video, in a file of its own beside it until the video is saved: Windows' MP4 writer takes one sound track only. AAC as it
+/// is streamed (ADTS), whole to its last packet when the recording is interrupted.
+pub(crate) struct VoiceFile {
+    writer: IMFSinkWriter,
+    stream: u32,
+    path: std::path::PathBuf,
+    /// Written so far, in samples: the file has no times, so what is missing is written as silence.
+    written: u64,
+    _mf: MfGuard, // Drop after the writer.
+}
+
+impl VoiceFile {
+    pub(crate) fn beside(video: &Path) -> std::path::PathBuf {
+        video.with_extension("aac")
+    }
+
+    pub(crate) fn open(video: &Path) -> anyhow::Result<Self> {
+        let mf = MfGuard::init()?;
+        let path = Self::beside(video);
+        unsafe {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_ADTS)?;
+            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, Some(&attrs)).context("MFCreateSinkWriterFromURL ADTS")?; // i18n: not shown
+            let stream = add_aac(&writer)?;
+            writer.BeginWriting().context("BeginWriting ADTS")?; // i18n: not shown
+            Ok(Self { writer, stream, path, written: 0, _mf: mf })
+        }
+    }
+
+    pub(crate) fn write(&mut self, pcm: &[u8], pts_100ns: i64) -> anyhow::Result<()> {
+        let at = pts_100ns.max(0) as u64 * u64::from(SAMPLE_RATE) / 10_000_000;
+        while at > self.written {
+            let missing = (at - self.written).min(u64::from(SAMPLE_RATE));
+            self.append(&vec![0; missing as usize * 4])?;
+        }
+        self.append(pcm)
+    }
+
+    fn append(&mut self, pcm: &[u8]) -> anyhow::Result<()> {
+        let time = |samples: u64| (samples * 10_000_000 / u64::from(SAMPLE_RATE)) as i64;
+        let samples = pcm.len() as u64 / 4;
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(pcm.len() as u32)?;
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None)?;
+            std::ptr::copy_nonoverlapping(pcm.as_ptr(), ptr, pcm.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(pcm.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(time(self.written))?;
+            sample.SetSampleDuration(time(samples))?;
+            self.writer.WriteSample(self.stream, &sample).context("WriteSample ADTS")?; // i18n: not shown
+        }
+        self.written += samples;
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> anyhow::Result<std::path::PathBuf> {
+        unsafe { self.writer.Finalize() }.context("Finalize ADTS")?; // i18n: not shown
+        Ok(self.path)
+    }
 }
 
 fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32) -> bool {

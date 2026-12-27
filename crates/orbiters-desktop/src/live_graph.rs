@@ -325,6 +325,24 @@ pub fn graph(view: LiveView, points: &VecDeque<LivePoint>, now_ms: u64, facts: &
     graph
 }
 
+/// Where a line's marks are, for a look of one colour, along `points`, left to right, `apart` from each other: at the same places
+/// across the graph whatever moves under them, and at its end when it is too short to pass one.
+pub fn beads(points: &[egui::Pos2], left: f32, apart: f32) -> Vec<egui::Pos2> {
+    let mut out = Vec::new();
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut k = ((a.x - left) / apart).floor() + 1.0;
+        while left + k * apart <= b.x {
+            out.push(a.lerp(b, (left + k * apart - a.x) / (b.x - a.x).max(1e-3)));
+            k += 1.0;
+        }
+    }
+    if out.is_empty() {
+        out.extend(points.last().copied());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,3 @@
+# Batch 1246: the microphone as a video's own sound track, on in every record control. What says it is in files of other areas.
+crates/orbiters-video/src/mic.rs
+crates/orbiters-desktop/src/overlay/mic_line.rs

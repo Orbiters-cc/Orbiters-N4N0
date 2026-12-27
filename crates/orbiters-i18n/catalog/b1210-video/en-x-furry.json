@@ -9,7 +9,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "Frames per second for recorded videos. Source follows the camera or window rate, up to 120 fps.",
   "Higher quality looks sharper and makes larger files.": "Higher quality looks crisper and makes bigger files.",
   "Record microphone": "Record mic",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "Mix your mic into recorded videos alongside VRChat's sound.",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "When a framing guide is on, crop the recorded video to it instead of keeping the whole frame.",
   "video mp4 folder directory save": "video mp4 folder directory save stash",
   "Video saved ({seconds} s).": "Video stashed ({seconds} s).",

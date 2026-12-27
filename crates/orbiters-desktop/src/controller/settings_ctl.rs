@@ -116,6 +116,8 @@ impl Controller {
             // A copy: whole or not at all, should `f` panic halfway.
             let mut next = previous.clone();
             f(&mut next);
+            // Who turns the videos' microphone knows of it.
+            next.video.microphone_told |= next.video.microphone != previous.video.microphone;
             // The camera's Translate tile and the page's Translation switch: one truth, in this same change (batch 1207).
             let camera_step = self.camera_translate.locked().settle(&previous.translate, &mut next.translate);
             if next == previous {
@@ -184,6 +186,9 @@ impl Controller {
     fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo, camera_step }: SettingsChange) {
         if previous.other_tools != settings.other_tools {
             self.other_tools_switched();
+        }
+        if previous.video.microphone != settings.video.microphone {
+            self.video_microphone(settings.video.microphone);
         }
         // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
         if camera_step.is_some() {

@@ -8,6 +8,7 @@
 
 use super::space::{self, Follow, Quad, V3};
 use crate::overlay::{Canvas, Presenter, SharedCtx};
+use crate::state::VideoMic;
 use egui::{pos2, vec2, Align2, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
@@ -23,6 +24,8 @@ pub const WORDS: &str = orbiters_i18n::mark("Stop translating");
 /// Its size in the play space and its picture's: about 11° wide at its distance, a laser's easy mark.
 pub const WIDTH_M: f32 = 0.22;
 pub const PX: [u32; 2] = [440, 96];
+/// With the line about the microphone under it ([`crate::overlay::mic_line`]).
+const LINE_PX: [u32; 2] = [440, 272];
 /// How far before the eyes, and how far over their line (radians): near the top of a headset's view, clear of its edge.
 pub const DISTANCE_M: f32 = 1.1;
 pub const ABOVE: f32 = 24.0 * std::f32::consts::PI / 180.0;
@@ -40,7 +43,7 @@ const STILL_M: f32 = 0.001;
 const STILL_TURN: f32 = 0.0002;
 
 pub fn height_m() -> f32 {
-    WIDTH_M * PX[1] as f32 / PX[0] as f32
+    Face::Translating.height_m()
 }
 
 /// The heading (0 looking down −Z, positive to the right) and the pitch (positive up) of where `head` looks.
@@ -113,8 +116,58 @@ pub enum Face {
     Translating,
     /// `no_sound`: the video has no game sound (no per-app sound on this Windows), said beside the time (REC-04).
     /// `hidden`: VRChat is not in view (the dashboard, another application): the video is black meanwhile (REC-03).
-    Recording { seconds: u64, no_sound: bool, hidden: bool },
-    ViewRestored { seconds: u64, no_sound: bool },
+    /// `mic`: the video's microphone, at its right end: a pull there turns it on or off, the rest of it stops the video (batch 1246).
+    /// `line`: the person is told under it that their microphone is recorded, with its Turn off.
+    Recording { seconds: u64, no_sound: bool, hidden: bool, mic: Option<VideoMic>, line: bool },
+    ViewRestored { seconds: u64, no_sound: bool, mic: Option<VideoMic> },
+}
+
+/// From where along the capsule (0 to 1) its microphone is.
+const MIC_FROM: f32 = 0.79;
+
+impl Face {
+    fn mic(self) -> Option<VideoMic> {
+        match self {
+            Face::Translating => None,
+            Face::Recording { mic, .. } | Face::ViewRestored { mic, .. } => mic,
+        }
+    }
+
+    fn line(self) -> bool {
+        matches!(self, Face::Recording { line: true, .. })
+    }
+
+    /// Its picture's size.
+    pub fn px(self) -> [u32; 2] {
+        if self.line() { LINE_PX } else { PX }
+    }
+
+    pub fn height_m(self) -> f32 {
+        WIDTH_M * self.px()[1] as f32 / self.px()[0] as f32
+    }
+
+    /// What a pull at `uv` (0 to 1 from its picture's top left) does while it says a recording: the capsule stops the video but for its microphone's
+    /// end, and beside the line's own button nothing happens.
+    pub fn press(self, uv: [f32; 2]) -> Option<Press> {
+        let [w, h] = self.px().map(|n| n as f32);
+        let at = pos2(uv[0] * w, uv[1] * h);
+        if at.y > PX[1] as f32 {
+            return crate::overlay::mic_line::button(line_row(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)))).contains(at).then_some(Press::Mic(VideoMic::On));
+        }
+        Some(self.mic().filter(|_| uv[0] >= MIC_FROM).map_or(Press::Stop, Press::Mic))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Stop,
+    Mic(VideoMic),
+}
+
+/// Where the line is in the capsule's picture `all`.
+fn line_row(all: Rect) -> Rect {
+    let k = all.width() / LINE_PX[0] as f32;
+    Rect::from_min_max(pos2(all.left() + 6.0 * k, all.top() + (PX[1] as f32 - 6.0) * k), pos2(all.right() - 6.0 * k, all.bottom() - 12.0 * k))
 }
 
 pub struct Stop {
@@ -184,7 +237,7 @@ impl Stop {
             self.alpha = REST_ALPHA;
             self.visible = overlay.show(self.handle).is_ok();
         }
-        Some(Quad { transform: at, width: WIDTH_M, height: height_m() })
+        Some(Quad { transform: at, width: WIDTH_M, height: self.face.height_m() })
     }
 
     /// Its picture with a laser on it or not (`pointed`), painted when that changed; its alpha with it.
@@ -195,13 +248,18 @@ impl Stop {
             }
             return;
         }
-        let alpha = if pointed { POINTED_ALPHA } else { REST_ALPHA };
+        let px = self.face.px();
+        if self.drawn.is_some_and(|(_, _, face)| face.px() != px) {
+            self.evict(presenter);
+        }
+        // (What is to be read is plain at once.)
+        let alpha = if pointed || self.face.line() { POINTED_ALPHA } else { REST_ALPHA };
         if self.alpha != alpha && overlay.set_alpha(self.handle, alpha).is_ok() {
             self.alpha = alpha;
         }
         if let Some(canvas) = self.canvas.as_ref() {
             if !canvas.pixels().is_empty() {
-                self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
+                self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), px[0], px[1], r));
             }
         }
         let look = (pointed, orbiters_i18n::language(), self.face);
@@ -210,12 +268,12 @@ impl Stop {
         }
         let face = self.face;
         let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
-        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, PX[0], PX[1], 1.0));
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, px[0], px[1], 1.0));
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            canvas.paint(0.0, |p| paint_face(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32)), pointed, face));
+            canvas.paint(0.0, |p| paint_face(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(px[0] as f32, px[1] as f32)), pointed, face));
         }
-        let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { canvas.damage() };
-        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
+        let changed = if self.drawn.is_none() { Some([0, 0, px[0], px[1]]) } else { canvas.damage() };
+        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), px[0], px[1], r));
         self.drawn = Some(look);
     }
 
@@ -250,14 +308,18 @@ pub fn paint_in(p: &egui::Painter, all: Rect, pointed: bool) {
 pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
     let (seconds, no_sound, hidden) = match face {
         Face::Translating => return paint_translating(p, all, pointed),
-        Face::Recording { seconds, no_sound, hidden } => (seconds, no_sound, hidden),
-        Face::ViewRestored { seconds, no_sound } => (seconds, no_sound, false),
+        Face::Recording { seconds, no_sound, hidden, .. } => (seconds, no_sound, hidden),
+        Face::ViewRestored { seconds, no_sound, .. } => (seconds, no_sound, false),
     };
-    let k = all.height() / PX[1] as f32;
-    let r = all.shrink(6.0 * k);
-    let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), 0.78) };
-    p.rect_filled(r, r.height() / 2.0, fill);
-    let ink = if pointed { theme::fg() } else { theme::fg_2() };
+    let k = all.height() / face.px()[1] as f32;
+    let whole = all.shrink(6.0 * k);
+    let r = Rect::from_min_size(whole.min, vec2(whole.width(), (PX[1] as f32 - 12.0) * k));
+    let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), if face.line() { 0.92 } else { 0.78 }) };
+    p.rect_filled(whole, r.height() / 2.0, fill);
+    if face.line() {
+        crate::overlay::mic_line::paint(p, line_row(all), 27.0 * k, theme::fg());
+    }
+    let ink = if pointed || face.line() { theme::fg() } else { theme::fg_2() };
     let time = orbiters_ui::format::duration(seconds as f64);
     let mut words = if matches!(face, Face::ViewRestored { .. }) {
         orbiters_i18n::tr!("View restored · {time}", time = time)
@@ -268,6 +330,20 @@ pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
         words = format!("{words} · {}", orbiters_i18n::tr("VRChat not in view"));
     } else if no_sound {
         words = format!("{words} · {}", orbiters_i18n::tr("No game sound"));
+    }
+    // The microphone's own part at the right end, as a second button.
+    let mut r = r;
+    if let Some(mic) = face.mic() {
+        let from = all.left() + all.width() * MIC_FROM;
+        let end = Rect::from_min_max(pos2(from, r.top() + 8.0 * k), pos2(r.right() - 8.0 * k, r.bottom() - 8.0 * k));
+        let lit = match mic {
+            VideoMic::On => theme::fg(),
+            VideoMic::Off => theme::fg_3(),
+            VideoMic::Missing => theme::WARN,
+        };
+        p.rect_filled(end, end.height() / 2.0, theme::alpha(theme::fg(), if mic == VideoMic::On { 0.2 } else { 0.08 }));
+        widgets::icon(p, end.center(), mic.icon(), end.height() * 0.55, lit);
+        r.max.x = from;
     }
     let mark = r.height() * 0.3;
     let room = r.width() - r.height() * 0.5 - mark - 30.0 * k;
@@ -393,5 +469,15 @@ mod tests {
         let head = looking(deg(-45.0), deg(5.0));
         let (right, up) = seen(&lazy.step(&head, 0.011, true), &head);
         assert!(right.abs() < 0.1 && (up - ABOVE.to_degrees()).abs() < 0.1);
+    }
+
+    #[test]
+    fn beside_the_lines_button_a_pull_does_nothing() {
+        let face = Face::Recording { seconds: 1, no_sound: false, hidden: false, mic: None, line: true };
+        let [w, h] = face.px().map(|n| n as f32);
+        let at = crate::overlay::mic_line::button(line_row(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)))).center();
+        assert_eq!(face.press([at.x / w, at.y / h]), Some(Press::Mic(VideoMic::On)));
+        assert_eq!(face.press([0.2, at.y / h]), None, "on its words");
+        assert_eq!(face.press([0.9, 0.2]), Some(Press::Stop));
     }
 }

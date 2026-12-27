@@ -17,7 +17,7 @@
 //! The person's Hide closes it again until something new comes. It is part of the page's flow, not a box that scrolls.
 
 use super::{block, entering, Cx};
-use crate::state::{CaptureState, VrchatDriverShown, VrchatRunShown};
+use crate::state::{CaptureState, VideoMic, VrchatDriverShown, VrchatRunShown};
 use egui::{pos2, vec2, Align, Align2, Id, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
 use orbiters_contracts::manifest::{CaptureMode, StorageQuality};
 use orbiters_core::picture::Left;
@@ -864,8 +864,8 @@ pub(crate) fn view_card(snap: &crate::state::Snapshot, vrchat: bool) -> ViewCard
     }
 }
 
-/// The fourth big action: one press records what the player sees, one press stops; its switch keeps N4N0's menus in the video
-/// or out of it, for the next recording (not while one records).
+/// The fourth big action: one press records what the player sees, one press stops. Its first switch keeps N4N0's menus in the video
+/// or out of it, for the next recording (not while one records); the second is the microphone, before a video and during it.
 fn view_video_card(ui: &mut Ui, cx: &mut Cx, rect: Rect, vrchat: bool) {
     let card = view_card(cx.snap, vrchat);
     let action = BigAction {
@@ -885,20 +885,31 @@ fn view_video_card(ui: &mut Ui, cx: &mut Cx, rect: Rect, vrchat: bool) {
             cx.ctl.view_video(false);
         }
     }
-    // "N4N0 menus" and its switch, at the card's top right, level with its icon; on top of the card, so a press on it is its own.
-    let label = Txt::new(tr("N4N0 menus"), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
-    let label_w = widgets::text_size(ui, &label).x;
-    let switch = Rect::from_min_size(pos2(rect.right() - 18.0 - 48.0, rect.top() + 22.0 + 8.0), vec2(48.0, 28.0));
-    let mut on = cx.snap.settings.video.first_person_menus;
-    let mut cu = ui.new_child(UiBuilder::new().max_rect(switch).id_salt("capture-view-menus"));
-    if card.recording || !cx.snap.video_recording() {
-        cu.disable();
-    }
-    if widgets::toggle(&mut cu, "first-person-menus", &mut on) {
+    // Each with its name, at the card's top right beside its icon; on top of the card, so a press on one is its own.
+    let mut switch = |row: f32, id: &'static str, name: &'static str, enabled: bool, mut on: bool| {
+        let label = Txt::new(name, 12.5).weight(weight::MEDIUM).color(theme::fg_2());
+        let label_w = widgets::text_size(ui, &label).x;
+        let at = Rect::from_min_size(pos2(rect.right() - 18.0 - 48.0, rect.top() + 18.0 + row * 33.0), vec2(48.0, 28.0));
+        let mut cu = ui.new_child(UiBuilder::new().max_rect(at).id_salt(id));
+        if !enabled {
+            cu.disable();
+        }
+        let pressed = widgets::toggle(&mut cu, id, &mut on);
+        let room = at.left() - 8.0 - (rect.left() + 22.0 + 48.0 + 10.0);
+        widgets::text_truncated(ui.painter(), pos2(at.left() - 8.0, at.center().y), Align2::RIGHT_CENTER, &label, room.min(label_w + 1.0));
+        pressed.then_some(on)
+    };
+    let video = &cx.snap.settings.video;
+    if let Some(on) = switch(0.0, "first-person-menus", tr("N4N0 menus"), !card.recording && cx.snap.video_recording(), video.first_person_menus) {
         cx.ctl.patch_settings(serde_json::json!({ "video": { "first_person_menus": on } }));
     }
-    let room = switch.left() - 8.0 - (rect.left() + 22.0 + 48.0 + 10.0);
-    widgets::text_truncated(ui.painter(), pos2(switch.left() - 8.0, switch.center().y), Align2::RIGHT_CENTER, &label, room.min(label_w + 1.0));
+    let mic = cx.snap.video_rec.microphone(video.microphone);
+    let name = if mic == Some(VideoMic::Missing) { VideoMic::Missing.says() } else { tr("Microphone") };
+    if switch(1.0, "video-microphone", name, mic.is_some() && cx.snap.video_recording(), mic.is_some_and(|m| m != VideoMic::Off)).is_some() {
+        if let Some(mic) = mic {
+            cx.ctl.patch_settings(mic.press());
+        }
+    }
 }
 
 /// In place of the three big actions where VRChat does not run: they all fly or read its camera. The test pattern stays, and
@@ -1201,7 +1212,7 @@ fn under_way(ui: &mut Ui, cx: &mut Cx) {
         let paused = c.state == CaptureState::Paused;
         let pause = Button::new(if paused { tr("Resume") } else { tr("Pause") }).icon(if paused { icons::PLAY } else { icons::PAUSE }).size(Size::Sm);
         let folder = c.session_dir.as_ref().map(|d| (d.clone(), format::folder_name(d)));
-        let folder_btn = folder.as_ref().map(|(_, name)| Button::new(name).icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm));
+        let folder_btn = folder.as_ref().map(|(_, name)| Button::new(name).named().icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm));
         let pw = pause.desired_width(&ui);
         let y = rect.bottom() - 46.0;
         if pause.show_at(&mut ui, Rect::from_min_size(pos2(x, y), vec2(pw, 32.0))).clicked() {

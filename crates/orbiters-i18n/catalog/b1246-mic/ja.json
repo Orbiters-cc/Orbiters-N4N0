@@ -1,0 +1,11 @@
+{
+  "Your microphone, as a second sound track beside VRChat's. Most players play only VRChat's sound; a video editor shows both.": "マイクの音声を、VRChatの音声とは別の2つ目の音声トラックとして録音します。ほとんどのプレーヤーではVRChatの音声だけが再生され、動画編集ソフトでは両方が表示されます。",
+  "Mic off": "マイクオフ",
+  "No mic": "マイクなし",
+  "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "マイクが録音されていません。動画はVRChatの音声で録画を続けます：{error}",
+  "Your microphone is not heard. The video goes on with VRChat's sound.": "マイクの音声が届いていません。動画はVRChatの音声で録画を続けます。",
+  "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "自分の声が、専用の音声トラックとして動画に録音されます。押すとオフになります。",
+  "Your voice is not recorded in your videos. Press to turn it on.": "自分の声は動画に録音されません。押すとオンになります。",
+  "Your microphone will be recorded in your videos from now on.": "これから、あなたのマイクの音声が動画に録音されます。",
+  "Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}": "この動画に自分の声を追加できませんでした。ディスクの空きが少ないためかもしれません。声は動画の横に保存されています：{path}"
+}

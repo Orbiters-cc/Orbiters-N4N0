@@ -11,6 +11,7 @@ use egui::epaint::{Mesh, RectShape, Vertex, WHITE_UV};
 #[allow(unused_imports)]
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2};
 #[allow(unused_imports)]
+use crate::state::VideoMic;
 use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings, VrMotion};
 #[allow(unused_imports)]
 use orbiters_i18n::{mark, tr, tr_ctx, tr_latin};
@@ -120,10 +121,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraFirstPerson => match (facts.camera.other_video(true), facts.camera.video_of(true)) {
             (Some(why), _) => (tr("Record 1st person video").into(), why.into()),
             // The microphone is said here: under this small button only the time has room.
-            (_, crate::state::VideoRecState::Recording) => (if facts.camera.video_mic { format!("{} · {}", tr("Stop video"), tr("Mic on")) } else { tr("Stop video").into() }, tr("Saves your video to your Videos folder.").into()),
+            (_, crate::state::VideoRecState::Recording) => (if facts.camera.video_mic() { format!("{} · {}", tr("Stop video"), tr("Mic on")) } else { tr("Stop video").into() }, tr("Saves your video to your Videos folder.").into()),
             (_, crate::state::VideoRecState::Starting) => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             (_, crate::state::VideoRecState::Stopping) => (tr("Stopping…").into(), tr("Saving your video.").into()),
-            (_, crate::state::VideoRecState::Idle) => return caption(Action::RecordView, &Facts { corner: Default::default(), ..facts.clone() }),
+            (_, crate::state::VideoRecState::Idle) => {
+                let (title, words) = caption(Action::RecordView, &Facts { corner: Default::default(), ..facts.clone() })?;
+                (facts.camera.mic.map_or(title.clone(), |mic| format!("{title} · {}", mic.says())), words)
+            }
         },
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
@@ -349,6 +353,11 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::FootprintView(view) => (footprint_sheet::tab_label(view).into(), tr(footprint_sheet::tab_why(view)).into()),
         Action::FootprintOff(off) => (off.label().into(), off.says().into()),
+        Action::VideoMic => match facts.camera.mic.or(facts.corner.record.and_then(|r| r.mic)) {
+            Some(mic @ VideoMic::Missing) => (mic.says().into(), tr("Your microphone is not heard. The video goes on with VRChat's sound.").into()),
+            Some(mic @ VideoMic::On) => (mic.says().into(), tr("Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.").into()),
+            _ => (VideoMic::Off.says().into(), tr("Your voice is not recorded in your videos. Press to turn it on.").into()),
+        },
         Action::RecordView if facts.corner.record.is_some_and(|r| r.recording) => (
             tr("Stop recording").into(),
             tr!("Recording · {time}", time = clock(facts.corner.record.map_or(0, |r| r.seconds) as u32)),

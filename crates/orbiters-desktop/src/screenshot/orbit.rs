@@ -1270,16 +1270,17 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 /// `--only b1246-graphs`: the footprint sheet's tabs and its graphs over five made-up minutes, in a headset (90 Hz) and on the desktop
-/// (120 Hz, moments with no frame), in English and French, and open before its first point.
+/// (120 Hz, moments with no frame), in English and French, and open before its first point; then in the menus' retro look.
 pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
     use crate::live_graph::LiveView;
+    use orbiters_core::settings::{MenuLook, OrbitSettings};
     use panels::footprint_sheet::{FootprintFacts, Shown};
     use panels::Sheet;
     let hd = vec2(1280.0, 720.0);
+    let base = |desktop: bool| Facts { recent: recent(), timer: 3, n4n0: true, desktop, vr_close: !desktop, beside_wing: !desktop, ..Default::default() };
     let minutes = |vr: bool, seconds: u64| Shown { points: std::sync::Arc::new(super::usage_live::points(vr, seconds, 0).into()), every_ms: 2000 };
     for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
         orbiters_i18n::set_language(lang);
-        let base = |desktop: bool| Facts { recent: recent(), timer: 3, n4n0: true, desktop, vr_close: !desktop, beside_wing: !desktop, ..Default::default() };
         let scenes = [
             ("vr-frame", false, Some(LiveView::FrameTime), 300),
             ("vr-processor", false, Some(LiveView::Processor), 300),
@@ -1299,6 +1300,15 @@ pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    // One colour: N4N0's line and VRChat's are told apart by their form.
+    let orbit = OrbitSettings { theme: MenuLook::Retro, ..Default::default() };
+    panels::set_style(&orbit);
+    for (name, desktop, view) in [("vr-frame", false, LiveView::FrameTime), ("vr-processor", false, LiveView::Processor), ("vr-memory", false, LiveView::Memory), ("desk-frame", true, LiveView::FrameTime)] {
+        let footprint = FootprintFacts { view: Some(view), minutes: minutes(!desktop, 300), ..Default::default() };
+        let facts = Facts { orbit, sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint, ..base(desktop) };
+        qm_scene(&format!("b1246-graphs-{name}-retro"), out, hd, &facts, None, Some(Sheet::Footprint))?;
+    }
+    panels::set_style(&OrbitSettings::default());
     Ok(())
 }
 
@@ -5259,7 +5269,10 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 n4n0: true,
                 desktop,
                 vr_close: !desktop,
-                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+                // (A Mac shows the video's buttons where the engine gives the game's picture.)
+                mac: cfg!(target_os = "macos"),
+                mac_camera: cfg!(target_os = "macos"),
+                camera: CameraNow { kit: Some(true), engine_video: cfg!(target_os = "macos"), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, mic: Some(crate::state::VideoMic::On), ..Default::default() },
                 ..Default::default()
             };
             let video = |first_person: bool| CameraNow { video_state: VideoRecState::Recording, video_first_person: first_person, video_seconds: 78, ..rest.camera.clone() };
@@ -5268,7 +5281,9 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 ("rest", rest.clone()),
                 ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
                 ("recording", Facts { camera: video(true), ..rest.clone() }),
-                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { video_mic: true, ..video(true) }, ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::VideoMic), camera: video(false), ..rest.clone() }),
+                ("recording-mic-off", Facts { pointed: Some(Action::VideoMic), camera: CameraNow { mic: Some(crate::state::VideoMic::Off), ..video(false) }, ..rest.clone() }),
+                ("recording-mic-missing", Facts { pointed: Some(Action::VideoMic), camera: CameraNow { mic: Some(crate::state::VideoMic::Missing), ..video(false) }, ..rest.clone() }),
                 ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
                 ("refused", Facts { note: Some(refused), ..rest.clone() }),
             ] {
@@ -5316,7 +5331,7 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
     for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
         orbiters_i18n::set_language(lang);
         for (desktop, place) in [(true, "desktop"), (false, "vr")] {
-            for (pill, state) in [(RecordPill { recording: false, seconds: 0 }, "rest"), (RecordPill { recording: true, seconds: 75 }, "recording")] {
+            for (pill, state) in [(RecordPill { recording: false, seconds: 0, mic: Some(crate::state::VideoMic::On) }, "rest"), (RecordPill { recording: true, seconds: 75, mic: Some(crate::state::VideoMic::On) }, "recording")] {
                 let mut facts = Facts { desktop, vr_close: !desktop, ..base.clone() };
                 facts.corner.record = Some(pill);
                 qm_scene(&format!("b1214-record-{place}-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures))?;
@@ -5333,11 +5348,41 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
             let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
             let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
             for _ in 0..2 {
-                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false }));
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false, mic: Some(crate::state::VideoMic::On), line: false }));
             }
             let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
             eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
             eye.save(out, &format!("b1214-vr-capsule-recording-{state}-{tag}"))?;
+        }
+    }
+    // The line about the microphone (batch 1246), once a person: under the capsule in the headset, under the badge over the game on the desktop.
+    let face = stop::Face::Recording { seconds: 2, no_sound: false, hidden: false, mic: None, line: true };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ru, "ru")] {
+        orbiters_i18n::set_language(lang);
+        let px = face.px();
+        let mut canvas = Canvas::new(px[0], px[1]);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| stop::paint_face(p, egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(px[0] as f32, px[1] as f32)), false, face));
+        }
+        let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+        eye.quad(&Quad { transform: stop::Lazy::default().step(&head, 0.011, true), width: stop::WIDTH_M, height: face.height_m() }, canvas.pixels(), px, stop::POINTED_ALPHA);
+        eye.save(out, &format!("b1246-mic-line-vr-{tag}"))?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            use crate::overlay::orbit::desk_shared::{badge_size, video_badge};
+            let status = crate::state::VideoRecStatus { state: crate::state::VideoRecState::Recording, seconds: 2, mic: true, mic_track: true, mic_line: true, mic_waits: true, ..Default::default() };
+            let (zoom, mut picture) = (1.4_f32, ground_rgb.clone());
+            let size = (badge_size(&status) * zoom).ceil();
+            let mut canvas = Canvas::zoomed(size.x as u32, size.y as u32, zoom);
+            video_badge(&mut canvas, &status);
+            let from = [(1920 - size.x as u32) / 2, 20];
+            for (i, c) in video_badge(&mut canvas, &status).chunks_exact(4).enumerate() {
+                let under = picture.get_pixel_mut(from[0] + i as u32 % size.x as u32, from[1] + i as u32 / size.x as u32);
+                for n in 0..3 {
+                    under.0[n] = c[n].saturating_add((u16::from(under.0[n]) * (255 - u16::from(c[3])) / 255) as u8);
+                }
+            }
+            picture.save(out.join(format!("b1246-mic-line-desktop-{tag}.png")))?;
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);

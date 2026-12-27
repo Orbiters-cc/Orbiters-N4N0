@@ -719,11 +719,14 @@ impl ChatBar {
         if let Bar::Icon(_) = bar {
             panel::n4n0_face(&p, rect.center(), 9.0);
             if unread {
-                if orbiters_ui::retro::on() {
-                    p.circle_filled(rect.center() + vec2(8.0, -7.0), 5.0, theme::ink_900());
+                // (In Retro the face is as bright as the dot: it is cut out of it, at its corner, clear of the eye.)
+                let retro = orbiters_ui::retro::on();
+                let at = rect.center() + if retro { vec2(10.0, -9.5) } else { vec2(8.0, -7.0) };
+                if retro {
+                    p.circle_filled(at, 5.0, theme::ink_900());
                 }
-                p.circle_filled(rect.center() + vec2(8.0, -7.0), 3.5, theme::accent());
-                p.circle_stroke(rect.center() + vec2(8.0, -7.0), 3.5, egui::Stroke::new(1.5, theme::ink_900()));
+                p.circle_filled(at, 3.5, theme::accent());
+                p.circle_stroke(at, 3.5, egui::Stroke::new(1.5, theme::ink_900()));
             }
             let _ = shape.clone().on_hover_text(tr!("Talk to N4N0 ({shortcut})", shortcut = shortcut_text())).on_hover_cursor(CursorIcon::PointingHand);
             return;
@@ -732,9 +735,10 @@ impl ChatBar {
             panel::n4n0_face(&p, pos2(rect.left() + 15.0, rect.center().y), 8.0);
         }
         if unread {
-            let at = pos2(rect.left() + 21.0, rect.center().y - 6.5);
-            if orbiters_ui::retro::on() {
-                // (The face is as bright as the dot: it is cut out of it.)
+            let retro = orbiters_ui::retro::on();
+            let at = pos2(rect.left(), rect.center().y) + if retro { vec2(23.5, -8.0) } else { vec2(21.0, -6.5) };
+            if retro {
+                // (The face is as bright as the dot: it is cut out of it, at its corner, clear of the eye.)
                 p.circle_filled(at, 4.5, theme::ink_900());
             }
             p.circle_filled(at, 3.0, theme::accent());

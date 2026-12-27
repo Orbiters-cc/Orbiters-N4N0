@@ -410,6 +410,30 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::
     }
 }
 
+/// The interrupted recording at `path` is made whole when its microphone waits beside it, and is given it (batch 1246). It stays as it is where
+/// that fails.
+#[cfg(windows)]
+pub(crate) fn index_with_voice(path: &Path) {
+    if !crate::encoder::VoiceFile::beside(path).is_file() {
+        return;
+    }
+    let Ok(info) = crate::probe_mp4(path) else { return };
+    let stats = crate::encoding::EncodeStats {
+        path: path.into(),
+        video_frames: info.video_frames,
+        audio_samples: 0,
+        out_width: info.width,
+        out_height: info.height,
+        hardware_encoder: false,
+        fragmented: true,
+        seek_degraded: false,
+    };
+    // (One that has it already was stopped between getting it and letting its file go.)
+    if crate::voice::has(path) || imp::index_recording(&stats).is_ok() {
+        crate::mic_file::join(path);
+    }
+}
+
 /// How far the lengths of one recording may be apart: a small offset of the first picture, trailing AAC packets.
 #[cfg(any(windows, test))]
 const INDEX_DURATION_TOLERANCE_S: f64 = 0.25;
@@ -738,6 +762,7 @@ mod imp {
                     if hooks.fail_publish {
                         anyhow::bail!("simulated publish failure"); // i18n: not shown
                     }
+                    crate::voice::carry(source, guard.path(), end_s - duration_s, end_s);
                     let path = publish_video(guard.path(), &base)?;
                     let _ = guard.disarm();
                     on_progress(1.0);
@@ -800,6 +825,7 @@ mod imp {
         )?;
         check_cancelled(cancel)?;
         rewrite_faststart_with_edits(raw_reencode.path(), guard.path(), TrackEdits::default()).context("faststart re-encode")?; // i18n: not shown
+        crate::voice::carry(source, guard.path(), end_s - duration_s, end_s);
         drop(raw_reencode);
         if let Some(c) = &hooks.cancel_before_publish {
             c.store(true, Ordering::Release);
@@ -847,11 +873,13 @@ mod imp {
         let header = probe_mp4_header(path).map_err(|_| IndexFailure::ProbeSource)?;
         crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))
             .map_err(|_| IndexFailure::DiskSpace)?;
+        // The microphone beside it goes in with the same pass: no second copy for it.
+        let voice = crate::mic_file::beside(path);
         let guard = WorkingFileGuard::new(reserve_export(dir, "index").map_err(|_| IndexFailure::ReserveTemp)?);
         // No trim. Include the last whole AAC packet even when the advertised
         // duration ends at the video boundary.
         let end = header.duration_s + super::INDEX_LONGER_S;
-        let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
+        let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64, voice.as_ref())?;
         let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns, video_ms, audio_ms } = copied else {
             let first_ts_ms = match copied {
                 IndexCopyOutcome::NotAligned { first_ts_100ns } => first_ts_100ns / 10_000,
@@ -871,7 +899,7 @@ mod imp {
                 expected_h: stats.out_height,
             });
         }
-        if indexed.has_audio != header.has_audio {
+        if indexed.has_audio != (header.has_audio || crate::voice::has(guard.path())) {
             return Err(IndexFailure::AudioMismatch {
                 indexed_has_audio: indexed.has_audio,
                 source_has_audio: header.has_audio,
@@ -925,6 +953,7 @@ mod imp {
         let src_url = HSTRING::from(source.as_os_str());
         let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open reader for keyframe scan")?; // i18n: not shown
         let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        crate::encoder::first_sound_only(&reader);
         let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
 
         if start_100ns > 0 {
@@ -996,6 +1025,7 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let reader = MFCreateSourceReaderFromURL(&src_url, Some(&r_attrs)).context("open NV12 lead reader")?; // i18n: not shown
+            crate::encoder::first_sound_only(&reader);
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
 
@@ -1182,7 +1212,7 @@ mod imp {
     /// Pure packet-passthrough MP4 remuxer used by [`index_recording`] to turn a finished fragmented recording into a
     /// standard faststart MP4 with zero video or audio re-encoding. Uses independent video and audio readers so
     /// Media Foundation's fragmented MP4 source never stalls or truncates either stream.
-    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64) -> Result<IndexCopyOutcome, super::IndexFailure> {
+    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64, voice: Option<&crate::voice::Sound>) -> Result<IndexCopyOutcome, super::IndexFailure> {
         use super::IndexFailure;
         let _mf = MfGuard::init().map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         let raw_guard = WorkingFileGuard::new(dest.with_extension("mp4.raw"));
@@ -1311,7 +1341,9 @@ mod imp {
         })();
         let outcome = copy_res.map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         if let IndexCopyOutcome::Copied { .. } = outcome {
-            rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default())
+            // A microphone that cannot go in stays beside it, the video whole without it.
+            crate::mp4_edit::rewrite_with_voice(raw_guard.path(), dest, TrackEdits::default(), voice)
+                .or_else(|e| if voice.is_some() { rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()) } else { Err(e) })
                 .map_err(|e| IndexFailure::Faststart { os_code: e.raw_os_error() })?;
         }
         Ok(outcome)
@@ -1418,10 +1450,12 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let src_v_reader = MFCreateSourceReaderFromURL(&src_url, None).context("open video reader for smart copy")?; // i18n: not shown
+            crate::encoder::first_sound_only(&src_v_reader);
             let _ = src_v_reader.SetStreamSelection(a_stream, false);
 
             let src_a_reader = if has_audio {
                 let r = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for smart copy")?; // i18n: not shown
+                crate::encoder::first_sound_only(&r);
                 let _ = r.SetStreamSelection(v_stream, false);
                 if !passthrough_audio {
                     let dec_a = MFCreateMediaType()?;
@@ -1792,6 +1826,7 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let reader = MFCreateSourceReaderFromURL(&src_url, Some(&attrs)).context("open reader for re-encode")?; // i18n: not shown
+            crate::encoder::first_sound_only(&reader);
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
@@ -1830,6 +1865,7 @@ mod imp {
             let sound = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
                 // Read on its own, beside the pictures: they are written together.
                 let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for re-encode")?; // i18n: not shown
+                crate::encoder::first_sound_only(&reader);
                 let _ = reader.SetStreamSelection(v_stream, false);
                 let dec_a = MFCreateMediaType()?;
                 dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;

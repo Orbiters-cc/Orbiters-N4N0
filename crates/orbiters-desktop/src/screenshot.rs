@@ -131,7 +131,7 @@ fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
     use crate::pages::capture::Part;
     if name.starts_with("capture-vrchats") {
         Some(Part::Vrchats)
-    } else if name.starts_with("capture-") {
+    } else if name.starts_with("capture-") || matches!(name, "b1246-mic-off" | "b1246-mic-missing") {
         Some(Part::Actions)
     } else if name.starts_with("projects-avatars") || matches!(name, "projects-choice" | "projects-ready" | "projects-capture") {
         Some(Part::Needs)
@@ -4063,6 +4063,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_settings("capture.video-folder", t);
             }
             // Batch 1214: the Video recording card's 1st person switches.
+            if sc.name == "b1246-mic-settings" {
+                app.open_settings("capture.video-mic", t);
+            }
             if sc.name == "settings-fpv" {
                 app.open_settings("capture.video-overlay-record", t);
             }
@@ -4271,6 +4274,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
+            gallery_layouts::hand(&ctx, sc.name, f, &mut input);
             b1215_misc::stage_gallery(gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
             device_pictures::stage(&ctx, gallery, sc.name, f);

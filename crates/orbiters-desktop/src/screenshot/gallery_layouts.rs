@@ -5,14 +5,15 @@
 //! `gallery-masonry` (`-hover` with the pointer on a picture, `-scrolled` down to the items shared with you),
 //! `gallery-rows` (the default), `gallery-grid`; `gallery-layers-window` (the multi-layer picture's
 //! window, its strip of layers), `gallery-layer-chosen` (the Player layer alone over the checkerboard), `gallery-layers-stack`
-//! (the Player and UI layers stacked, the world hidden).
+//! (the Player and UI layers stacked, the world hidden); `gallery-band` (pictures being chosen with the band, the button still down),
+//! `gallery-autoscroll` (the wheel's button held and moved down: its mark, the page on its way).
 use super::{Page, Scenario};
 use crate::controller::shares::{remote_entry, Entry, Layer, Local};
 use crate::worlds::Picture;
 use orbiters_core::settings::GalleryLayout;
 use std::path::{Path, PathBuf};
 
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 10] = [
     "gallery-masonry",
     "gallery-masonry-hover",
     "gallery-masonry-scrolled",
@@ -21,6 +22,8 @@ const NAMES: [&str; 8] = [
     "gallery-layers-window",
     "gallery-layer-chosen",
     "gallery-layers-stack",
+    "gallery-band",
+    "gallery-autoscroll",
 ];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -68,6 +71,26 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
             "gallery-layers-stack" => gallery.stage_layer(Some(1), &[2]),
             _ => {}
         }
+    }
+}
+
+/// The hand's part on frame `f`: a button pressed, then moved away and held until the picture is taken.
+pub(super) fn hand(ctx: &egui::Context, name: &str, f: u32, input: &mut egui::RawInput) {
+    let (button, from, to) = match name {
+        // From the gap between two columns.
+        "gallery-band" => (egui::PointerButton::Primary, egui::pos2(506.0, 440.0), egui::pos2(900.0, 690.0)),
+        "gallery-autoscroll" => (egui::PointerButton::Middle, egui::pos2(640.0, 520.0), egui::pos2(660.0, 575.0)),
+        _ => return,
+    };
+    match f {
+        99 => input.events.push(egui::Event::PointerMoved(from)),
+        100 => input.events.push(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers: egui::Modifiers::NONE }),
+        101..=110 => input.events.push(egui::Event::PointerMoved(from.lerp(to, (f - 100) as f32 / 10.0))),
+        _ => {}
+    }
+    if button == egui::PointerButton::Middle {
+        // (The window's own input goes through it: `App::raw_input_hook`.)
+        orbiters_ui::autoscroll::raw_input(ctx, input);
     }
 }
 

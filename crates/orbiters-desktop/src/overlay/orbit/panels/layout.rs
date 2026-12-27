@@ -354,6 +354,8 @@ pub enum Look {
     ProblemKey(char),
     /// The first-person video's button left of Free space ([`RecordPill`]).
     RecordPill,
+    /// The videos' microphone (batch 1246): on the camera's Video tile, and beside the record button above the pages.
+    VideoMic,
     /// Controls inside [`Sheet::FreeSpace`].
     FreeSpaceTab(FreeSpaceTab),
     FreeSpaceButton(FreeSpaceBtn),
@@ -559,7 +561,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
         Zone::CameraVideo => {
             let action = if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
-            vec![Item { action, rect: whole, look: Look::CameraVideo }]
+            let mut out = vec![Item { action, rect: whole, look: Look::CameraVideo }];
+            if facts.camera.mic.is_some() {
+                out.push(Item { action: Action::VideoMic, rect: mic_chip(whole), look: Look::VideoMic });
+            }
+            out
         }
         Zone::CameraFirstPerson => {
             let action = if facts.camera.video_of(true) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraFirstPerson };
@@ -769,6 +775,9 @@ pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, 
         // (And the bug's, which is always there.)
         if used + wide + CORNER_GAP + h <= max_width + 0.5 {
             out.push((Action::RecordView, Look::RecordPill, wide));
+            if pill.mic.is_some() && used + wide + (CORNER_GAP + h) * 2.0 <= max_width + 0.5 {
+                out.push((Action::VideoMic, Look::VideoMic, h));
+            }
         }
     }
     // The bug, leftmost and always there: a page whose bug is gone is the one that cannot be told of.

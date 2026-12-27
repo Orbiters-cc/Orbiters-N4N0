@@ -48,6 +48,8 @@ fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
+    // Whoever opened a page waits for its captures.
+    orbiters_core::bundle::listed_for_a_person();
     // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2). Not when it told the ground too: the
     // window then shows first and the device comes right after it (below). Side by side, the graphics driver's loading held the
     // window's creation up on a busy computer, until the device was made (750 ms once, batch 1236).

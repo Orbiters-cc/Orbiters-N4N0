@@ -1,0 +1,11 @@
+{
+  "Your microphone, as a second sound track beside VRChat's. Most players play only VRChat's sound; a video editor shows both.": "Tu micrófono, como segunda pista de sonido junto a la de VRChat. La mayoría de los reproductores solo reproducen el sonido de VRChat; un editor de vídeo muestra las dos.",
+  "Mic off": "Micro apagado",
+  "No mic": "Sin micro",
+  "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "Tu micrófono no se graba, el vídeo sigue con el sonido de VRChat: {error}",
+  "Your microphone is not heard. The video goes on with VRChat's sound.": "Tu micrófono no se oye. El vídeo sigue con el sonido de VRChat.",
+  "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "Tu voz se graba en tus vídeos, en su propia pista de sonido. Pulsa para apagarla.",
+  "Your voice is not recorded in your videos. Press to turn it on.": "Tu voz no se graba en tus vídeos. Pulsa para activarla.",
+  "Your microphone will be recorded in your videos from now on.": "A partir de ahora, tu micrófono se grabará en tus vídeos.",
+  "Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}": "No se ha podido añadir tu voz a este vídeo, quizá porque el disco está casi lleno. Está guardada junto al vídeo: {path}"
+}

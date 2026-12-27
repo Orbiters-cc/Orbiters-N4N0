@@ -45,24 +45,6 @@ fn diamond(p: &egui::Painter, c: egui::Pos2, r: f32, stroke: Stroke2) {
 /// How far apart the diamonds are.
 const BEADS: f32 = 56.0;
 
-/// Where they are on a line through `points`, left to right: at the same places across the graph whatever moves under them, and at
-/// its end when it is too short to pass one.
-fn beads(points: &[egui::Pos2], left: f32) -> Vec<egui::Pos2> {
-    let mut out = Vec::new();
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let mut k = ((a.x - left) / BEADS).floor() + 1.0;
-        while left + k * BEADS <= b.x {
-            out.push(a.lerp(b, (left + k * BEADS - a.x) / (b.x - a.x).max(1e-3)));
-            k += 1.0;
-        }
-    }
-    if out.is_empty() {
-        out.extend(points.last().copied());
-    }
-    out
-}
-
 /// How strongly a stretch with no frame is shaded.
 const REST_SHADE: f32 = 0.08;
 
@@ -204,7 +186,7 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
         let (color, of_vrchat) = (ink(line.color), retro::on() && line.color == VRCHAT);
         for run in runs(&graph.joins, &line.values) {
             let points: Vec<egui::Pos2> = run.filter(|i| shown(*i)).filter_map(|i| line.values[i].map(|v| pos2(x_of(graph.times[i]), y_of(v)))).collect();
-            let along = if of_vrchat { beads(&points, plot.left()) } else { Vec::new() };
+            let along = if of_vrchat { beads(&points, plot.left(), BEADS) } else { Vec::new() };
             match (points.len(), line.stroke) {
                 (1, _) if of_vrchat => {}
                 (0, _) => {}
@@ -312,12 +294,12 @@ mod tests {
     #[test]
     fn every_line_of_vrchat_carries_its_mark() {
         let line = |from: f32, n: usize| (0..n).map(|k| pos2(from + 10.0 * k as f32, 100.0 + from + 10.0 * k as f32)).collect::<Vec<_>>();
-        let seen = beads(&line(3.0, 30), 0.0);
+        let seen = beads(&line(3.0, 30), 0.0, BEADS);
         assert_eq!(seen.iter().map(|p| p.x.round()).collect::<Vec<_>>(), vec![56.0, 112.0, 168.0, 224.0, 280.0]);
         assert!(seen.iter().all(|p| (p.y - p.x - 100.0).abs() < 1e-2), "{seen:?}");
-        assert_eq!(beads(&line(60.0, 3), 0.0), vec![pos2(80.0, 180.0)]);
-        assert_eq!(beads(&line(60.0, 1), 0.0).len(), 1);
-        assert!(beads(&[], 0.0).is_empty());
+        assert_eq!(beads(&line(60.0, 3), 0.0, BEADS), vec![pos2(80.0, 180.0)]);
+        assert_eq!(beads(&line(60.0, 1), 0.0, BEADS).len(), 1);
+        assert!(beads(&[], 0.0, BEADS).is_empty());
     }
 
     fn joins_of(points: &[(u64, u64)]) -> Vec<bool> {

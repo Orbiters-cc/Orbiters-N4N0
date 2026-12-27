@@ -68,3 +68,26 @@ fn a_refusal_is_said_where_it_was_asked() {
         assert_eq!(person.panels.facts.note.take().map(|n| n.1).as_deref(), Some("Video recording needs a single running VRChat game."));
     }
 }
+
+/// Batch 1246: the videos' microphone is turned with one press by the camera, before a video and during it; there is nothing to press where the
+/// video recording was started without it.
+#[test]
+fn the_microphone_is_one_press_away_before_and_during_a_video() {
+    let (mut person, heard) = camera();
+    let wanted = |heard: &Heard| std::mem::take(&mut *heard.patches.lock().unwrap());
+    let to = |on: bool| [serde_json::json!({ "video": { "microphone": on } })];
+    person.press(Action::VideoMic);
+    assert_eq!(wanted(&heard), to(false), "on by default, before a video");
+    Arc::make_mut(&mut person.snap).video_rec.mic_track = true;
+    records(&mut person, false, VideoRecState::Recording, 7);
+    person.press(Action::VideoMic);
+    assert_eq!(wanted(&heard), to(true), "off in this video");
+    Arc::make_mut(&mut person.snap).video_rec.mic = true;
+    person.turns(2);
+    person.press(Action::VideoMic);
+    assert_eq!(wanted(&heard), to(false));
+    assert!(asked(&heard).is_empty(), "the video goes on");
+    Arc::make_mut(&mut person.snap).video_rec.mic_track = false;
+    person.turns(2);
+    assert!(person.find(Action::VideoMic).is_none());
+}

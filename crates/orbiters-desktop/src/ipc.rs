@@ -2053,6 +2053,10 @@ pub(crate) mod tests {
             capsule: true,
             picture_hidden: true,
             view_restored_until_s: 15,
+            mic_track: true,
+            mic_missing: true,
+            mic_line: true,
+            mic_waits: true,
         };
         // The OSC routes (batch 1237): one that runs, one kept for a newer build, and a value passing.
         {

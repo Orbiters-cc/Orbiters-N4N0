@@ -3,6 +3,7 @@
 
 use super::input::alt_held;
 use super::window::{stack, PanelWindow};
+use super::super::desk_shared;
 use super::super::detect::{Seen, Watcher};
 use super::super::zones::{self, Around, Zone};
 use crate::state::Snapshot;
@@ -555,12 +556,14 @@ pub(super) struct VideoBadge {
     pub(super) window: Option<PanelWindow>,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
-    rendered: Option<(u64, crate::state::VideoRecState, u64, bool, bool, bool)>,
+    rendered: Option<desk_shared::BadgeLook>,
     pub(super) displayed: Option<(u64, bool, crate::state::VideoRecState)>,
+    status: crate::state::VideoRecStatus,
+    zoom: f32,
 }
 
 impl VideoBadge {
-    const SIZE: Vec2 = vec2(264.0, 42.0);
+    const SIZE: Vec2 = desk_shared::BADGE_SIZE;
     const TOP: f32 = 14.0;
 
     pub(super) fn owns(&self, id: isize) -> bool {
@@ -600,18 +603,26 @@ impl VideoBadge {
         let s = &snap.video_rec;
         self.displayed == Some((s.session, s.mic, s.state))
             && self.window.as_ref().is_some_and(|w| {
-                let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + w.size.cy / 2 };
+                // (In its first row: under it is the line about the microphone, or nothing.)
+                let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + (Self::SIZE.y / 2.0 * self.zoom) as i32 };
                 let timer = POINT { x: w.at.x + w.size.cx / 4, y: stop.y };
                 w.presented() && [stop, timer].into_iter().all(|p| unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p) } == w.hwnd)
             })
     }
 
+    /// What a press with the pointer at `at` (the screen's pixels) does: the microphone's chip turns it, all the rest of its row stops the video,
+    /// and beside the line's own button nothing happens.
+    pub(super) fn pressed(&self, at: (i32, i32)) -> Option<desk_shared::BadgePress> {
+        let Some(window) = self.window.as_ref() else { return Some(desk_shared::BadgePress::Stop) };
+        let local = pos2((at.0 - window.at.x) as f32, (at.1 - window.at.y) as f32) / self.zoom.max(0.1);
+        desk_shared::badge_press(&self.status, local).or((local.y < Self::SIZE.y).then_some(desk_shared::BadgePress::Stop))
+    }
+
     pub(super) fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>, ctx: &mut WidgetCtx) {
-        use crate::state::VideoRecState;
-        use orbiters_ui::theme::{self, weight};
         let s = &snap.video_rec;
         let zoom = game_rect.map_or(1.0, |(_, client)| (client.y / 720.0).clamp(0.75, 1.4));
-        let px = [(Self::SIZE.x * zoom).ceil() as u32, (Self::SIZE.y * zoom).ceil() as u32];
+        let size = desk_shared::badge_size(s) * zoom;
+        let px = [size.x.ceil() as u32, size.y.ceil() as u32];
         if self.px != px || self.window.is_none() || self.canvas.is_none() {
             if self.px != px || self.window.is_none() {
                 self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("video badge window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
@@ -622,57 +633,13 @@ impl VideoBadge {
             self.displayed = None;
         }
         let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
-        let key = (s.session, s.state, s.seconds, s.mic, s.no_game_sound, s.picture_hidden);
+        let key = desk_shared::badge_look(s);
         if self.rendered != Some(key) {
-            let secs = s.seconds as u32;
-            let label = match s.state {
-                VideoRecState::Starting => orbiters_i18n::tr("Starting…").to_string(),
-                VideoRecState::Stopping => orbiters_i18n::tr("Stopping…").to_string(),
-                VideoRecState::Recording => format!("{:02}:{:02}", secs / 60, secs % 60),
-                VideoRecState::Idle => String::new(),
-            };
-            let mic_tag = s.mic && matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
-            let no_sound_tag = s.no_game_sound && s.state == VideoRecState::Recording;
-            let hidden_tag = s.picture_hidden && s.state == VideoRecState::Recording;
-            let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
-            let can_stop = matches!(s.state, VideoRecState::Starting | VideoRecState::Recording);
-            let pixels = canvas.paint(0.0, |p| {
-                let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), Self::SIZE).shrink(2.0);
-                let r = rect.height() / 2.0;
-                p.rect_filled(rect, r, theme::mix(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
-                p.rect_stroke(rect, r, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
-                let cy = rect.center().y;
-                p.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
-                let text = if hidden_tag {
-                    format!("{label} · {}", orbiters_i18n::tr("VRChat not in view"))
-                } else if no_sound_tag {
-                    format!("{label} · {}", orbiters_i18n::tr("No game sound"))
-                } else if mic_tag {
-                    format!("{label} · {}", orbiters_i18n::tr("Mic on"))
-                } else {
-                    label.clone()
-                };
-                p.text(
-                    pos2(rect.left() + 32.0, cy),
-                    egui::Align2::LEFT_CENTER,
-                    text,
-                    super::super::panels::look::font(if no_sound_tag || hidden_tag { 12.0 } else { 13.5 }, weight::BOLD),
-                    egui::Color32::WHITE,
-                );
-                if can_stop {
-                    let chip = egui::Rect::from_min_max(pos2(rect.right() - 74.0, rect.top() + 5.0), pos2(rect.right() - 6.0, rect.bottom() - 5.0));
-                    p.rect_filled(chip, chip.height() / 2.0, theme::REC);
-                    p.text(
-                        chip.center(),
-                        egui::Align2::CENTER_CENTER,
-                        stop_word.clone(),
-                        super::super::panels::look::font(12.5, weight::BOLD),
-                        egui::Color32::WHITE,
-                    );
-                }
-            });
+            let pixels = desk_shared::video_badge(canvas, s);
             window.picture(pixels, [0, 0, px[0], px[1]]);
             self.rendered = Some(key);
+            self.status = s.clone();
+            self.zoom = zoom;
         }
         let at = match game_rect {
             Some((origin, client)) => POINT {

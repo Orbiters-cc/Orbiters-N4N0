@@ -133,6 +133,26 @@ pub fn length_chip(tile: Rect) -> Rect {
     Rect::from_min_max(pos2(tile.left() + tile.width() * 0.52, tile.top()), pos2(tile.right(), tile.top() + tile.height() * 0.62))
 }
 
+/// Where the Video tile has the microphone of the videos (batch 1246), pressed apart from it: its top right corner.
+pub fn mic_chip(tile: Rect) -> Rect {
+    Rect::from_min_size(pos2(tile.right() - 24.0, tile.top()), vec2(24.0, 24.0))
+}
+
+/// That chip: lit while the voice is recorded, or will be.
+pub(super) fn draw_mic_chip(p: &Painter, rect: Rect, mic: crate::state::VideoMic, hovered: bool, pressed: bool) {
+    use crate::state::VideoMic;
+    let ink = match mic {
+        VideoMic::On => Color32::WHITE,
+        VideoMic::Off => look::muted(),
+        VideoMic::Missing => theme::WARN,
+    };
+    let tint = if mic == VideoMic::On { theme::REC } else { Color32::WHITE };
+    let (c, r) = (rect.center(), rect.width().min(rect.height()) / 2.0 - 2.0);
+    p.circle_filled(c, r, theme::mix(look::tile(), tint, if pressed { 0.45 } else if hovered { 0.34 } else if mic == VideoMic::On { 0.24 } else { 0.06 }));
+    p.circle_stroke(c, r - 0.5, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(ink, if hovered { 0.95 } else { 0.5 })));
+    widgets::icon(p, c, mic.icon(), r * 1.15, ink);
+}
+
 /// The Links tile on a screen (batch 1215), as the QR code's over it: lit while it reads or its links show, the reader's share while it
 /// comes the first time, a warning when the camera gave no picture. What it found or missed is said under the tiles ([`camera_words`]).
 pub(super) fn draw_links_tile(p: &Painter, rect: Rect, links: &CameraLinks, hovered: bool, pressed: bool) {

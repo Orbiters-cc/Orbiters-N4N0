@@ -11,19 +11,88 @@ use egui::{Pos2, Vec2};
 use orbiters_i18n::mark;
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
-pub(super) const BADGE_SIZE: Vec2 = egui::vec2(264.0, 42.0);
+/// The floating badge of a video being recorded: its size, before the window's zoom.
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) const BADGE_SIZE: Vec2 = egui::vec2(330.0, 42.0);
 
-#[cfg(target_os = "macos")]
-pub(super) fn badge_stop() -> egui::Rect {
-    let rect = egui::Rect::from_min_size(Pos2::ZERO, BADGE_SIZE).shrink(2.0);
-    egui::Rect::from_min_max(egui::pos2(rect.right() - 74.0, rect.top() + 5.0), egui::pos2(rect.right() - 6.0, rect.bottom() - 5.0))
+/// With the line about the microphone under it ([`crate::overlay::mic_line`]).
+#[cfg(any(windows, target_os = "macos"))]
+const BADGE_LINE_SIZE: Vec2 = egui::vec2(330.0, 118.0);
+
+/// The badge's size for the whole of a video: its window is never made again during one.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn badge_size(status: &crate::state::VideoRecStatus) -> Vec2 {
+    if status.mic_line { BADGE_LINE_SIZE } else { BADGE_SIZE }
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
-    use crate::state::VideoRecState;
-    use egui::pos2;
+#[cfg(any(windows, target_os = "macos"))]
+fn badge_line() -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(2.0, BADGE_SIZE.y - 2.0), (BADGE_LINE_SIZE - egui::vec2(2.0, 6.0)).to_pos2())
+}
+
+/// What a press on the badge does.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BadgePress {
+    Stop,
+    Mic(crate::state::VideoMic),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn badge_part(from_right: f32, width: f32) -> egui::Rect {
+    let rect = egui::Rect::from_min_size(Pos2::ZERO, BADGE_SIZE).shrink(2.0);
+    egui::Rect::from_min_max(egui::pos2(rect.right() - from_right - width, rect.top() + 5.0), egui::pos2(rect.right() - from_right, rect.bottom() - 5.0))
+}
+
+/// Its chips and what each does, as it shows `status`.
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn badge_chips(status: &crate::state::VideoRecStatus) -> Vec<(BadgePress, egui::Rect)> {
+    if !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+        return Vec::new();
+    }
+    let mut chips = vec![(BadgePress::Stop, badge_part(6.0, 68.0))];
+    if let Some(mic) = status.microphone(false) {
+        // Its mark alone where the badge has something else to say.
+        chips.push((BadgePress::Mic(mic), badge_part(80.0, if badge_tag(status).is_some() { 40.0 } else { 104.0 })));
+    }
+    chips
+}
+
+/// What a press at `at` (the badge's own units) does.
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn badge_press(status: &crate::state::VideoRecStatus, at: Pos2) -> Option<BadgePress> {
+    let line = status.mic_waits.then(|| (BadgePress::Mic(crate::state::VideoMic::On), crate::overlay::mic_line::button(badge_line())));
+    badge_chips(status).into_iter().chain(line).find(|(_, chip)| {
+        let radius = chip.height() / 2.0;
+        at.distance_sq(chip.shrink(radius).clamp(at)) <= radius * radius
+    }).map(|(press, _)| press)
+}
+
+/// What the badge says beside the time: what is wrong with the video.
+#[cfg(any(windows, target_os = "macos"))]
+fn badge_tag(status: &crate::state::VideoRecStatus) -> Option<&'static str> {
+    if status.state != crate::state::VideoRecState::Recording {
+        None
+    } else if status.picture_hidden {
+        Some(orbiters_i18n::tr("VRChat not in view"))
+    } else {
+        status.no_game_sound.then(|| orbiters_i18n::tr("No game sound"))
+    }
+}
+
+/// What the badge's picture is made of: painted again when it changes.
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) type BadgeLook = (u64, crate::state::VideoRecState, u64, Option<crate::state::VideoMic>, Option<&'static str>, bool);
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn badge_look(status: &crate::state::VideoRecStatus) -> BadgeLook {
+    (status.session, status.state, status.seconds, status.microphone(false), badge_tag(status), status.mic_waits)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
+    use crate::state::{VideoMic, VideoRecState};
+    use egui::{pos2, Align2, Color32};
     use orbiters_ui::theme::{self, weight};
     let secs = status.seconds as u32;
     let label = match status.state {
@@ -32,34 +101,50 @@ pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, 
         VideoRecState::Recording => format!("{:02}:{:02}", secs / 60, secs % 60),
         VideoRecState::Idle => String::new(),
     };
-    let mic_tag = status.mic && matches!(status.state, VideoRecState::Starting | VideoRecState::Recording);
-    let stop_word = orbiters_i18n::tr_ctx("stop recording", "Stop").to_string();
-    let can_stop = matches!(status.state, VideoRecState::Starting | VideoRecState::Recording);
+    let tag = badge_tag(status);
+    let text = tag.map_or_else(|| label.clone(), |tag| format!("{label} · {tag}"));
+    let chips = badge_chips(status);
     canvas.paint(0.0, |painter| {
-        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), BADGE_SIZE).shrink(2.0);
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, BADGE_SIZE).shrink(2.0);
         let radius = rect.height() / 2.0;
-        painter.rect_filled(rect, radius, theme::mix(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
-        painter.rect_stroke(rect, radius, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
+        let whole = if status.mic_waits { egui::Rect::from_min_size(Pos2::ZERO, BADGE_LINE_SIZE).shrink(2.0) } else { rect };
+        painter.rect_filled(whole, radius, theme::mix(Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
+        if status.mic_waits {
+            crate::overlay::mic_line::paint(painter, badge_line(), 13.5, Color32::WHITE);
+        }
+        painter.rect_stroke(whole, radius, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
         let cy = rect.center().y;
         painter.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
-        let text = if mic_tag { format!("{label} · {}", orbiters_i18n::tr("Mic on")) } else { label.clone() };
-        painter.text(
-            pos2(rect.left() + 32.0, cy),
-            egui::Align2::LEFT_CENTER,
-            text,
-            super::panels::look::font(13.5, weight::BOLD),
-            egui::Color32::WHITE,
-        );
-        if can_stop {
-            let chip = badge_stop();
-            painter.rect_filled(chip, chip.height() / 2.0, theme::REC);
-            painter.text(
-                chip.center(),
-                egui::Align2::CENTER_CENTER,
-                stop_word.clone(),
-                super::panels::look::font(12.5, weight::BOLD),
-                egui::Color32::WHITE,
-            );
+        let left = rect.left() + 32.0;
+        let room = chips.iter().map(|(_, chip)| chip.left() - 8.0).fold(rect.right() - 12.0, f32::min) - left;
+        let font = super::panels::look::font(if tag.is_some() { 12.0 } else { 13.5 }, weight::BOLD);
+        painter.text(pos2(left, cy), Align2::LEFT_CENTER, super::panels::fit(painter, &text, &font, room), font, Color32::WHITE);
+        for (press, chip) in &chips {
+            let round = chip.height() / 2.0;
+            let font = super::panels::look::font(12.5, weight::BOLD);
+            match press {
+                BadgePress::Stop => {
+                    painter.rect_filled(*chip, round, theme::REC);
+                    painter.text(chip.center(), Align2::CENTER_CENTER, orbiters_i18n::tr_ctx("stop recording", "Stop"), font, Color32::WHITE);
+                }
+                BadgePress::Mic(mic) => {
+                    let ink = match mic {
+                        VideoMic::On => Color32::WHITE,
+                        VideoMic::Off => theme::alpha(Color32::WHITE, 0.6),
+                        VideoMic::Missing => theme::WARN,
+                    };
+                    painter.rect_filled(*chip, round, theme::alpha(Color32::WHITE, if *mic == VideoMic::On { 0.2 } else { 0.08 }));
+                    if tag.is_some() {
+                        orbiters_ui::widgets::icon(painter, chip.center(), mic.icon(), 15.0, ink);
+                        continue;
+                    }
+                    let words = super::panels::fit(painter, mic.says(), &font, chip.width() - 38.0);
+                    let wide = painter.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+                    let from = chip.center().x - (wide + 19.0) / 2.0;
+                    orbiters_ui::widgets::icon(painter, pos2(from + 7.0, cy), mic.icon(), 14.0, ink);
+                    painter.text(pos2(from + 19.0, cy), Align2::LEFT_CENTER, words, font, ink);
+                }
+            }
         }
     })
 }

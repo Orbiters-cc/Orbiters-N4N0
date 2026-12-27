@@ -347,37 +347,98 @@ pub fn folder_size(dir: &Path) -> u64 {
 /// Sessions under `root`, newest first. A folder with a manifest of another program's format is not a session; one
 /// whose manifest cannot be read at all is listed as [`SessionSummary::damaged`].
 pub fn list_sessions(root: &Path) -> Vec<SessionSummary> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(root) else { return out };
-    for e in entries.flatten() {
-        let dir = e.path();
-        let manifest_file = dir.join(manifest::MANIFEST_FILE);
-        if !dir.is_dir() || !manifest_file.is_file() {
-            continue;
-        }
-        let (manifest, damaged) = match read_manifest(&dir) {
-            Ok(manifest) if manifest.format == manifest::MANIFEST_FORMAT => (manifest, None),
-            Ok(_) => continue,
-            Err(e) => (SessionManifest { format: manifest::MANIFEST_FORMAT.into(), ..Default::default() }, Some(format!("{e:#}"))),
-        };
-        let changed = fs::metadata(&manifest_file).and_then(|m| m.modified()).or_else(|_| fs::metadata(&dir).and_then(|m| m.modified()));
-        let modified = changed.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-        let sizes = session_sizes(&dir, manifest.capture.video.as_deref());
-        out.push(SessionSummary {
-            has_thumbnail: dir.join(manifest::THUMBNAIL_FILE).is_file(),
-            size_bytes: sizes.total,
-            capture_bytes: sizes.capture,
-            trimmed: crate::cleanup::trimmed(&dir),
-            picture: crate::picture::Picture::read(&dir),
-            reconstruction: crate::reconstruction::read_report(&dir),
-            dir,
-            manifest,
-            modified,
-            damaged,
-        });
-    }
+    let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
+    let folders: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let waited_for = WAITED_FOR.load(std::sync::atomic::Ordering::Relaxed);
+    // (The disk is asked only when its answer counts.)
+    let seeks = if waited_for && folders.len() >= 2 * EACH_READER { crate::disk::seeks(root) } else { None };
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut out: Vec<SessionSummary> = each_beside(&folders, readers(folders.len(), waited_for, seeks, processors), |dir| summary(dir)).into_iter().flatten().collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.modified));
     out
+}
+
+/// A folder of the library as a session, when it is one.
+fn summary(dir: &Path) -> Option<SessionSummary> {
+    let manifest_file = dir.join(manifest::MANIFEST_FILE);
+    if !dir.is_dir() || !manifest_file.is_file() {
+        return None;
+    }
+    let (manifest, damaged) = match read_manifest(dir) {
+        Ok(manifest) if manifest.format == manifest::MANIFEST_FORMAT => (manifest, None),
+        Ok(_) => return None,
+        Err(e) => (SessionManifest { format: manifest::MANIFEST_FORMAT.into(), ..Default::default() }, Some(format!("{e:#}"))),
+    };
+    let changed = fs::metadata(&manifest_file).and_then(|m| m.modified()).or_else(|_| fs::metadata(dir).and_then(|m| m.modified()));
+    let modified = changed.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let sizes = session_sizes(dir, manifest.capture.video.as_deref());
+    Some(SessionSummary {
+        has_thumbnail: dir.join(manifest::THUMBNAIL_FILE).is_file(),
+        size_bytes: sizes.total,
+        capture_bytes: sizes.capture,
+        trimmed: crate::cleanup::trimmed(dir),
+        picture: crate::picture::Picture::read(dir),
+        reconstruction: crate::reconstruction::read_report(dir),
+        dir: dir.to_path_buf(),
+        manifest,
+        modified,
+        damaged,
+    })
+}
+
+/// How many sessions are read at once at most, and how many there are for each reader.
+const READERS: usize = 8;
+const EACH_READER: usize = 8;
+
+/// Whether this process lists the library for a person who waits for it ([`listed_for_a_person`]).
+static WAITED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process is the window: its libraries are read several sessions at once ([`readers`]). The service and the overlay list them beside
+/// VRChat with nobody waiting, and go on with one after the other.
+pub fn listed_for_a_person() {
+    WAITED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many sessions of `count` are read at once. Several only from a disk that says it does not seek: eight at once send a hard
+/// disk's head to and fro, and no hard disk was measured, so one of those, or a disk that says nothing, is read as it always
+/// was. Half the processors at most, so that the other half is left to a game even while every reader computes.
+fn readers(count: usize, waited_for: bool, seeks: Option<bool>, processors: usize) -> usize {
+    if !waited_for || seeks != Some(false) {
+        return 1;
+    }
+    READERS.min(count / EACH_READER).min(processors / 2).max(1)
+}
+
+/// `f` of every item, in their order, `readers` at once: a session is some seventy questions to the disk, each of which
+/// waits for the system, its first reading above all. 1,000 sessions nothing had read yet: 3.6 s one after the other, 1.3 s with eight
+/// readers, on an SSD (medians of five, batch 1241); 0.4 and 0.1 s when they had just been read. All of it is done on this thread when no other can be had.
+fn each_beside<T: Sync, R: Send>(items: &[T], readers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut done = Vec::new();
+        while let Some((i, item)) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).and_then(|i| Some((i, items.get(i)?))) {
+            done.push((i, f(item)));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        // The others give way to a game (a thread does not take its parent's priority on Windows).
+        let gives_way = || {
+            crate::other_tools::lower_priority();
+            read()
+        };
+        let beside: Vec<_> = (1..readers)
+            .map_while(|_| std::thread::Builder::new().name("sessions".into()).spawn_scoped(scope, gives_way).ok()) // i18n: not shown (a thread's name)
+            .collect();
+        let mut done = read();
+        for reader in beside {
+            // A panic in one is this call's, as it was when it read alone.
+            done.extend(reader.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 /// The frame records of a bundle that read as records ([`read_records_counted`]).
@@ -570,6 +631,66 @@ mod tests {
         fs::write(root.join("other").join(manifest::MANIFEST_FILE), r#"{"format":"something.else"}"#).unwrap();
         assert_eq!(list_sessions(&root).len(), 1);
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// Read several at once, the library is what it was read one by one: every session once, newest first, those of one second
+    /// in the folder's order, and what is no session left out.
+    #[test]
+    fn a_library_read_several_at_once_is_the_same_library() {
+        let root = std::env::temp_dir().join(format!("orbiters-bundle-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for i in 0..100u64 {
+            let dir = root.join(format!("s{i:03}"));
+            fs::create_dir_all(dir.join(manifest::KEYFRAMES_DIR)).unwrap();
+            let file = dir.join(manifest::MANIFEST_FILE);
+            let text = match i % 10 {
+                7 => "not json".to_string(),
+                8 => r#"{"format":"something.else"}"#.to_string(),
+                _ => serde_json::to_string(&SessionManifest::new(format!("id-{i}"), crate::now_utc_iso(), "0.1.0")).unwrap(),
+            };
+            fs::write(&file, text).unwrap();
+            fs::write(dir.join(manifest::KEYFRAMES_DIR).join(keyframe_file(0)), vec![0u8; i as usize]).unwrap();
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i / 5);
+            fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        }
+        fs::write(root.join("a file.txt"), "x").unwrap();
+        let mut alone: Vec<SessionSummary> = fs::read_dir(&root).unwrap().flatten().filter_map(|e| summary(&e.path())).collect();
+        alone.sort_by_key(|s| std::cmp::Reverse(s.modified));
+        assert_eq!(alone.len(), 90);
+        assert_eq!(alone.iter().filter(|s| s.damaged.is_some()).count(), 10);
+        let json = |list: &[SessionSummary]| serde_json::to_string(list).unwrap();
+        assert_eq!(json(&list_sessions(&root)), json(&alone));
+        // As the window lists it, and with all its readers whatever this disk is.
+        listed_for_a_person();
+        assert_eq!(json(&list_sessions(&root)), json(&alone));
+        let folders: Vec<PathBuf> = fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).collect();
+        let mut together: Vec<SessionSummary> = each_beside(&folders, READERS, |dir| summary(dir)).into_iter().flatten().collect();
+        together.sort_by_key(|s| std::cmp::Reverse(s.modified));
+        assert_eq!(json(&together), json(&alone));
+        fs::remove_dir_all(&root).ok();
+        assert!(list_sessions(&root).is_empty());
+    }
+
+    /// Several at once only for a person who waits, from a disk that says it does not seek, and beside half the processors.
+    #[test]
+    fn a_hard_disk_and_the_service_have_one_reader() {
+        assert_eq!(readers(1000, true, Some(false), 20), 8);
+        assert_eq!((readers(1000, true, Some(true), 20), readers(1000, true, None, 20), readers(1000, false, Some(false), 20)), (1, 1, 1));
+        assert_eq!((readers(1000, true, Some(false), 8), readers(1000, true, Some(false), 1)), (4, 1));
+        assert_eq!((readers(0, true, Some(false), 20), readers(15, true, Some(false), 20), readers(24, true, Some(false), 20)), (1, 1, 3));
+    }
+
+    #[test]
+    fn the_readers_give_everything_back_in_order_and_pass_a_panic_on() {
+        for n in [0usize, 1, 15, 16, 64, 1000] {
+            let items: Vec<usize> = (0..n).collect();
+            assert_eq!(each_beside(&items, READERS, |i| i * 2), items.iter().map(|i| i * 2).collect::<Vec<_>>(), "{n}");
+        }
+        // Several at once: two of them wait for each other.
+        let (meet, first) = (std::sync::Barrier::new(2), std::sync::atomic::AtomicUsize::new(0));
+        each_beside(&[(); 16], 2, |()| if first.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 { meet.wait(); });
+        let items: Vec<usize> = (0..64).collect();
+        assert!(std::panic::catch_unwind(|| each_beside(&items, READERS, |i| assert_ne!(*i, 40))).is_err());
     }
 
     #[test]

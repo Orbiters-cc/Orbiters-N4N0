@@ -1631,6 +1631,7 @@ impl Settings {
             Ok(None) => {
                 let mut settings = Self::default();
                 settings.devices.sync &= !off;
+                settings.microphone_told_beside(path);
                 known_until_unreadable(path, &settings);
                 return settings;
             }
@@ -1653,6 +1654,7 @@ impl Settings {
             }
         }
         settings.devices.sync &= !off;
+        settings.microphone_told_beside(path);
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
@@ -1665,6 +1667,14 @@ impl Settings {
             }
         }
         settings
+    }
+
+    /// An older version writes the settings without what the person was told of their videos' microphone and what they chose then: both are kept
+    /// beside, so that it is not told again and an off stays off.
+    fn microphone_told_beside(&mut self, path: &Path) {
+        if let (false, Ok(Some(kept))) = (self.video.microphone_told, crate::read_text(&path.with_extension(MICROPHONE_TOLD))) {
+            (self.video.microphone_told, self.video.microphone) = (true, kept.trim() == "on");
+        }
     }
 
     pub fn load() -> Self {
@@ -1687,6 +1697,9 @@ impl Settings {
         }
         if dropped.iter().any(|d| d == "devices" || d == "devices.automatic_sync" || d == "(not JSON)") {
             settings.devices.sync = false;
+        }
+        if dropped.iter().any(|d| d == "video" || d == "video.microphone" || d == "(not JSON)") {
+            settings.video.microphone = false;
         }
         (settings, dropped, migrated)
     }
@@ -1737,6 +1750,12 @@ impl Settings {
         } else {
             self
         };
+        if settings.video.microphone_told {
+            let (beside, now) = (path.with_extension(MICROPHONE_TOLD), if settings.video.microphone { "on" } else { "off" });
+            if crate::read_text(&beside).ok().flatten().as_deref() != Some(now) {
+                crate::write_atomic(&beside, now.as_bytes())?;
+            }
+        }
         let opt_out = path.with_extension("device-sync-off");
         if !settings.devices.sync && !opt_out.try_exists()? {
             crate::write_atomic(&opt_out, b"off")?;
@@ -1762,6 +1781,7 @@ impl Settings {
         s.usage.enabled = false;
         s.diagnostics.enabled = false;
         s.devices.sync = false;
+        s.video.microphone = false;
         s
     }
 
@@ -1929,7 +1949,23 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
     let grab = fields.get_mut("orbit").is_some_and(earlier_grab_reposition);
     let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
-    moved || rendered || held || grab || look
+    let mic = fields.get_mut("video").is_some_and(earlier_microphone);
+    moved || rendered || held || grab || look || mic
+}
+
+/// Beside the settings: the person was told of their videos' microphone, and has it `on` or `off`.
+const MICROPHONE_TOLD: &str = "video-mic-told";
+
+/// The videos' microphone turned on while it was off by default (`record_mic`): only a person did that, who needs no telling. An off says nothing:
+/// every file had it.
+fn earlier_microphone(video: &mut serde_json::Value) -> bool {
+    let Some(video) = video.as_object_mut() else { return false };
+    let chosen = !video.contains_key("microphone") && video.get("record_mic").and_then(serde_json::Value::as_bool) == Some(true);
+    if chosen {
+        video.insert("microphone".into(), true.into());
+        video.insert("microphone_told".into(), true.into());
+    }
+    chosen
 }
 
 /// Reposition on grab saved while it was off by default (before batch 1213, no `camera_grab_reposition_default`): today's default, on, once,
@@ -2362,8 +2398,8 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(
             loaded,
-            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, ..Default::default() },
-            "unreadable: the defaults for now, statistics, diagnostics reports and the sync of devices off"
+            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, video: crate::video::VideoSettings { microphone: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, statistics, diagnostics reports, the sync of devices and the videos' microphone off"
         );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
@@ -2672,5 +2708,35 @@ mod page_size_tests {
         assert!(MenuRendering::Optimized.is_optimized() && !MenuRendering::Optimized.is_best());
         assert!(!MenuRendering::Normal.is_optimized() && !MenuRendering::Normal.is_best());
         assert!(!MenuRendering::BestLook.is_optimized() && MenuRendering::BestLook.is_best());
+    }
+    /// Batch 1246: nobody's voice is in a video before they were told, once, and an off of theirs stays off through an older version, which writes
+    /// the whole file without either.
+    #[test]
+    fn who_was_told_of_the_microphone_is_not_told_again_and_their_off_stays() {
+        use super::Settings;
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-mic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mic = |s: &Settings| (s.video.microphone, s.video.microphone_told);
+        let older = |on: bool| {
+            let mut file = serde_json::to_value(Settings::default()).unwrap();
+            let video = file["video"].as_object_mut().unwrap();
+            video.retain(|name, _| !name.starts_with("microphone"));
+            video.insert("record_mic".into(), on.into());
+            std::fs::write(&path, file.to_string()).unwrap();
+        };
+        older(false);
+        let mut read = Settings::load_from(&path);
+        assert_eq!(mic(&read), (true, false), "its off is everyone's: told first");
+        (read.video.microphone, read.video.microphone_told) = (false, true);
+        read.save_to(&path).unwrap();
+        older(false);
+        assert_eq!(mic(&Settings::load_from(&path)), (false, true));
+        // Turned on in the older version: they chose it.
+        older(true);
+        assert_eq!(mic(&Settings::load_from(&path)), (true, true));
+        // A choice that cannot be read is not taken for a yes.
+        assert!(!Settings::parse(r#"{"video": {"microphone": "maybe"}}"#).0.video.microphone);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

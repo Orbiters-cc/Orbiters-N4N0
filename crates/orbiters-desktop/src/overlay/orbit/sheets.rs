@@ -962,7 +962,7 @@ impl Panels {
             video_state: snap.video_rec.state,
             video_first_person: snap.video_rec.first_person,
             video_seconds: snap.video_rec.seconds,
-            video_mic: snap.video_rec.mic,
+            mic: snap.video_rec.microphone(snap.settings.video.microphone),
             video_window_mode: snap.video_rec.window_mode,
             video_switched_stream: snap.video_rec.switched_stream,
             video_audio_fallback: snap.video_rec.no_game_sound,

@@ -115,7 +115,7 @@ fn same_pictures(a: &[u8], b: &[u8]) -> bool {
             Some(u32::from(b))
         };
         let mut out = vec![u32::from(*unit.first()?)];
-        let mut number = |bit: &mut dyn FnMut() -> Option<u32>| {
+        let number = |bit: &mut dyn FnMut() -> Option<u32>| {
             let mut zeros = 0;
             while bit()? == 0 {
                 zeros += 1;

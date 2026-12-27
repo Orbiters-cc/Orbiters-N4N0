@@ -4397,7 +4397,7 @@ struct Slips {
     /// Who is out of the game: at the first page of a read, and from its second one on.
     away: Arc<Mutex<(Vec<usize>, Vec<usize>)>>,
     journal: orbiters_core::friend_journal::Observer,
-    recorder: orbiters_core::presence_history::PresenceTracker,
+    recorder: orbiters_core::history_store::LiveRecorder,
 }
 
 fn nth(n: usize) -> String {
@@ -4417,8 +4417,7 @@ impl Slips {
     fn told(&mut self, at: i64) -> (Vec<orbiters_core::friend_journal::Event>, Option<i64>) {
         let list = self.c.view().launcher.clone();
         let there: Vec<(String, bool)> = list.everyone().map(|f| (f.id.clone(), f.presence == Presence::InGame)).collect();
-        let spans = self.recorder.observe(ME, at, &there, false, false);
-        let since = spans.iter().find(|s| s.user_id == nth(100) && s.kind == orbiters_core::presence_history::SPAN_ONLINE).map(|s| s.start_at);
+        let since = self.recorder.observe(ME, at, &there, false, false).online.iter().find(|o| o.0 == nth(100)).map(|o| o.1);
         (self.journal.observe(ME, &list, at * 1000).into_iter().filter(|e| e.user_id == nth(100)).collect(), since)
     }
     /// Whether 100 has a row, and the numbers over the list: in the game, on the website, altogether.

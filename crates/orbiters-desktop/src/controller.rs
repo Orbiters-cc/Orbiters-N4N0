@@ -269,6 +269,8 @@ pub struct Controller {
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
     flow_writes: Mutex<()>,
+    /// Held while the automations of another account are opened (`automations_book.rs`).
+    automations_opening: Mutex<()>,
     /// ChatGPT's requests of the person's flows (controller/chatgpt.rs).
     chatgpt: Mutex<chatgpt::Runtime>,
     /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
@@ -416,6 +418,7 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+mod automations_book;
 mod midi;
 pub mod osc_routes;
 mod senses;
@@ -650,6 +653,7 @@ impl Controller {
             midi: midi::Hub::new(),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
+            automations_opening: Mutex::new(()),
             chatgpt: Mutex::new(chatgpt::Runtime::default()),
             flows_listen: std::sync::atomic::AtomicBool::new(false),
             senses_hear: std::sync::atomic::AtomicBool::new(false),
@@ -797,6 +801,7 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.automations_serve();
         self.start_flows();
         self.start_senses();
         self.osc_routes_start();

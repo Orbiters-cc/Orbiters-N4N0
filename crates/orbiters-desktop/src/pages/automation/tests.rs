@@ -48,8 +48,9 @@ fn one_list_of_all_three_with_what_went_wrong_first() {
 fn a_rows_line_says_how_it_went() {
     let ctx = egui::Context::default();
     let now = 1_766_650_000;
-    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &Default::default(), None, now, true);
-    let base = flow(1, "me");
+    let (snap, me) = signed_in();
+    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &snap, now, true);
+    let base = flow(1, &me);
     assert_eq!(says(base.clone()), "Has not run yet");
     assert_eq!(says(Flow { on: false, ..base.clone() }), "Off");
     assert_eq!(says(Flow { stopped: true, on: false, ..base.clone() }), "Turned itself off: it ran more than 30 times in a minute");

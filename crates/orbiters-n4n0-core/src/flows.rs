@@ -18,6 +18,7 @@ pub mod form;
 pub mod mine;
 pub mod moves;
 pub mod osc;
+pub mod signed;
 pub mod vrcnext;
 pub mod walk;
 
@@ -631,7 +632,8 @@ pub struct Flow {
     #[serde(default = "first_kind")]
     pub kind: u32,
     pub id: u64,
-    /// The VRChat account it belongs to (`usr_…`): it runs only for that account.
+    /// The VRChat account it belongs to (`usr_…`): it runs only for that account, unless nothing of it needs one ([`Flow::needs_vrchat`]).
+    /// Empty: made before any signed in.
     pub account: String,
     /// The person's name for it; empty: its sentence.
     #[serde(default)]
@@ -1858,7 +1860,10 @@ pub fn plain_name(name: &str) -> &str {
 /// What the flows of one account need between two looks; empty, and holding nothing, while no flow needs it.
 #[derive(Default)]
 pub struct Engine {
+    /// The VRChat account signed in; empty: none.
     account: String,
+    /// Since when it is, or none is: what a flow of its own would have run at before that is not made up.
+    signed: i64,
     seen: HashMap<String, Seen>,
     mine: Option<String>,
     /// The friends list is not followed since then: longer than [`LATE_S`], and what it says next is where it starts afresh.
@@ -1895,13 +1900,20 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Another account, or none: nothing of the one before is kept, but how much VRChat was asked. Whether
-    /// it is another.
-    pub fn account(&mut self, account: Option<&str>) -> bool {
+    /// Other flows, with `account` signed in or none: nothing of those before is kept, but how much VRChat was asked.
+    pub fn account(&mut self, account: Option<&str>) {
+        let requests = std::mem::take(&mut self.requests);
+        *self = Engine { account: account.unwrap_or_default().to_string(), requests, ..Engine::default() };
+    }
+
+    /// The same flows, and `account` signed in or none is now: what was seen of the account before is forgotten, what the flows that need none
+    /// go by stays. Whether it is another.
+    pub fn signed(&mut self, account: Option<&str>, now: i64) -> bool {
         let other = self.account != account.unwrap_or_default();
         if other {
-            let requests = std::mem::take(&mut self.requests);
-            *self = Engine { account: account.unwrap_or_default().to_string(), requests, ..Engine::default() };
+            (self.account, self.signed) = (account.unwrap_or_default().to_string(), now);
+            (self.seen, self.mine, self.away) = Default::default();
+            (self.room, self.leaving, self.status) = Default::default();
         }
         other
     }
@@ -1914,7 +1926,7 @@ impl Engine {
     /// The friends list as it is now, followed: the flows it starts, in the flows' order; friends who come together start one
     /// run together. The first look only takes note.
     pub fn look(&mut self, flows: &[Flow], friends: &[Friend], mine: Option<&str>, now: i64) -> Vec<Run> {
-        let wanted: Vec<&Flow> = flows.iter().filter(|f| f.live(now) && f.account == self.account && matches!(f.start, Start::Friend { .. })).collect();
+        let wanted: Vec<&Flow> = flows.iter().filter(|f| f.live(now) && f.runs_for(&self.account) && matches!(f.start, Start::Friend { .. })).collect();
         if wanted.is_empty() {
             self.seen = HashMap::new();
             self.mine = None;
@@ -1961,9 +1973,9 @@ impl Engine {
         runs
     }
 
-    /// The account's flows that are on.
+    /// The flows that are on and may run with the account there is.
     fn on<'f>(&self, flows: &'f [Flow], now: i64) -> Vec<&'f Flow> {
-        flows.iter().filter(|f| f.live(now) && f.account == self.account).collect()
+        flows.iter().filter(|f| f.live(now) && f.runs_for(&self.account)).collect()
     }
 
     /// Where the person is now (none: between two worlds, out of the game, or who is there is not known): the flows their arriving
@@ -2178,9 +2190,8 @@ impl Engine {
 
     /// The flows an invite request of `from` starts, in the flows' order.
     pub fn request(&self, flows: &[Flow], id: &str, from: &Person, favourite: bool, now: i64) -> Vec<Run> {
-        flows
-            .iter()
-            .filter(|f| f.live(now) && f.account == self.account)
+        self.on(flows, now)
+            .into_iter()
             .filter(|f| matches!(&f.start, Start::InviteRequest { who } if who.is(&from.id, Some(favourite))))
             .map(|f| Run::new(f.id, now, vec![from.clone()], Cause::Request { id: id.to_string() }))
             .collect()
@@ -2189,7 +2200,7 @@ impl Engine {
     /// The flows whose time has come since the clock was last looked at, and those whose time passed too long ago (they are
     /// only written down): `(flow, when it was due)`. The first look only takes note, so does one after the clock was set back.
     pub fn clock(&mut self, flows: &[Flow], now: i64, offset: Offset<'_>) -> (Vec<Run>, Vec<(u64, i64)>) {
-        let wanted: Vec<&Flow> = flows.iter().filter(|f| f.live(now) && f.account == self.account && f.start.by_clock()).collect();
+        let wanted: Vec<&Flow> = self.on(flows, now).into_iter().filter(|f| f.start.by_clock()).collect();
         if wanted.is_empty() {
             self.checked = None;
             return Default::default();
@@ -2198,8 +2209,8 @@ impl Engine {
         let (mut runs, mut missed) = (Vec::new(), Vec::new());
         for f in wanted {
             let Some((due, _)) = f.start.due(f.since, now, offset) else { continue };
-            // Nothing from before it was turned on; nothing already looked at.
-            if due <= from || due <= f.since {
+            // Nothing from before it was turned on, or before its account signed in; nothing already looked at.
+            if due <= from || due <= f.since || (due <= self.signed && f.needs_vrchat()) {
                 continue;
             }
             if now - due > LATE_S {

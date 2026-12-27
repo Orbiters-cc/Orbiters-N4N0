@@ -206,11 +206,13 @@ pub fn free(others: &[(Pos2, Vec2)], columns: usize) -> Pos2 {
         .unwrap_or_default()
 }
 
-/// The least zoom at which the blocks' words are still read: the playground opens no smaller.
-pub const READS: f32 = 0.65;
+/// How many columns are side by side at 100 % in a sight so wide.
+pub fn beside_each_other(sight: f32) -> usize {
+    (((sight + BESIDE) / (W + BESIDE)) as usize).clamp(1, 12)
+}
 
-/// Where stacks of these sizes lie when none has a place yet: in as many columns as show them the largest in `sight`, or, where that would
-/// be too small to read, as many as are read side by side.
+/// Where stacks of these sizes lie when none has a place yet, seen at 100 %, as the playground opens: all of them in `sight` where that can
+/// be, else in as many columns as stand side by side in it.
 pub fn arrange(sizes: &[Vec2], sight: Vec2) -> Vec<Pos2> {
     let wide = |columns: usize| columns as f32 * (W + BESIDE) - BESIDE;
     let lie = |columns: usize| {
@@ -229,9 +231,8 @@ pub fn arrange(sizes: &[Vec2], sight: Vec2) -> Vec<Pos2> {
             best = next;
         }
     }
-    if best.0 < READS {
-        let beside = (1..=12).take_while(|c| *c == 1 || wide(*c) * READS <= sight.x).last().unwrap_or(1);
-        best = lie(beside);
+    if best.0 < 1.0 {
+        best = lie(beside_each_other(sight.x));
     }
     best.1.into_iter().map(|(at, _)| at).collect()
 }
@@ -329,12 +330,12 @@ mod tests {
     fn flows_without_a_place_use_the_room_there_is() {
         let across = |sizes: &[Vec2], sight: Vec2| arrange(sizes, sight).iter().map(|p| p.x + W).fold(0.0, f32::max);
         let tall = [vec2(W, 640.0), vec2(W, 620.0), vec2(W, 400.0)];
-        assert_eq!(across(&tall, vec2(770.0, 600.0)), 3.0 * (W + BESIDE) - BESIDE, "side by side, not two and one under them");
+        assert_eq!(across(&tall, vec2(770.0, 600.0)), 2.0 * W + BESIDE, "two in sight at 100 %, one under them");
         assert_eq!(across(&[vec2(W, 200.0); 2], vec2(770.0, 600.0)), 2.0 * W + BESIDE);
         let many = [vec2(W, 500.0); 20];
         for sight in [vec2(540.0, 500.0), vec2(770.0, 600.0), vec2(2_000.0, 1_100.0)] {
-            let wide = across(&many, sight) * READS;
-            assert!(wide <= sight.x && wide + (W + BESIDE) * READS > sight.x, "{sight:?}: {wide}");
+            let wide = across(&many, sight);
+            assert!(wide <= sight.x && wide + W + BESIDE > sight.x, "{sight:?}: {wide}");
         }
     }
 

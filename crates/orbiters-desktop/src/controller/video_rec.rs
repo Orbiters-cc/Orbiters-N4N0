@@ -1250,7 +1250,7 @@ impl Controller {
                             let switch_started = Instant::now();
                             let mut reasserted = false;
                             while switch_started.elapsed() < Duration::from_secs(4) && !has_live_spout_camera(&preferred_spout) {
-                                if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
+                                if control.stopped() {
                                     return Ok(());
                                 }
                                 if !reasserted && switch_started.elapsed() >= Duration::from_millis(1_200) {
@@ -1271,9 +1271,7 @@ impl Controller {
                     }
                 }
 
-                if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
-                    return Ok(());
-                }
+                control.wait_shown(orbiters_video::MARK_WAIT)?;
                 if !game.current(&ctl, &ctl.view()) {
                     return Err(anyhow::Error::new(orbiters_video::StartConditionError(
                         tr("Video recording needs a single running VRChat game.").into(),

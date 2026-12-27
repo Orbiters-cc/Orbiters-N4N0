@@ -43,7 +43,6 @@
   "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).": "Espaço livre insuficiente no disco para gravar vídeo ({have} MB livres, pelo menos {need} MB necessários).",
   "Video recording did not start in time.": "A gravação de vídeo não começou a tempo.",
   "Video recording stopped unexpectedly.": "A gravação de vídeo parou inesperadamente.",
-  "Video recording already stopped.": "A gravação de vídeo já parou.",
   "Video probing is only available on Windows for now.": "A inspeção de vídeos está disponível apenas no Windows por enquanto.",
   "Video thumbnails are only available on Windows for now.": "As miniaturas de vídeos estão disponíveis apenas no Windows por enquanto.",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "A janela do VRChat não enviou nenhum quadro. Verifique se ela não está minimizada.",

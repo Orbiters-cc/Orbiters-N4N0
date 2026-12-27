@@ -845,10 +845,8 @@ fn record_sender(
     let mut submitted = false;
     let result = (|| {
         let mut encoder = encoder?;
+        control.wait_shown(crate::MARK_WAIT)?;
         let epoch = now_ns();
-        if !control.visible(epoch) {
-            return Err(anyhow::Error::new(crate::RecordingCancelledError));
-        }
         let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut voice = crate::mic_file::Voice::open(config, control, &path, epoch);
@@ -867,7 +865,12 @@ fn record_sender(
         let mut reason = loop {
             let now = now_ns();
             if !control.visible(now) {
-                break StopReason::User;
+                if submitted || control.stopped() {
+                    break StopReason::User;
+                }
+                control.wait_shown(crate::MARK_WAIT)?;
+                last_frame_ns += now_ns() - now;
+                continue;
             }
             if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT {
                 break StopReason::VrchatClosed;
@@ -1122,7 +1125,7 @@ fn record_window(
                 Some(raw) => verify_target_window(HWND(raw as *mut _), config.vrchat_pid)?,
                 None => find_vrchat_window(config.vrchat_pid)?,
             };
-            anyhow::ensure!(control.visible(now_ns()), "{}", tr("Video recording already stopped."));
+            control.wait_shown(crate::MARK_WAIT)?;
             let mut init_client = RECT::default();
             if unsafe { IsIconic(hwnd) }.as_bool() || unsafe { GetClientRect(hwnd, &mut init_client) }.is_err() {
                 anyhow::bail!("{}", no_frame);
@@ -1135,7 +1138,7 @@ fn record_window(
             (FrameSource::Window { wgc, hwnd }, device, context, init_w, init_h)
         }
         Frames::Eye => {
-            anyhow::ensure!(control.visible(now_ns()), "{}", tr("Video recording already stopped."));
+            control.wait_shown(crate::MARK_WAIT)?;
             let eye = EyeCapture::open(config.vrchat_pid)?;
             let (eye_w, eye_h) = eye.size()?;
             anyhow::ensure!(eye_w >= 16 && eye_h >= 16, "{}", no_frame);
@@ -1167,10 +1170,8 @@ fn record_window(
     }
     let result = (|| {
         let mut encoder = encoder?;
+        control.wait_shown(crate::MARK_WAIT)?;
         let epoch = now_ns();
-        if !control.visible(epoch) {
-            return Err(anyhow::Error::new(crate::RecordingCancelledError));
-        }
         let mut audio = Audio::open(config, control, warn_no_game_sound)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut voice = crate::mic_file::Voice::open(config, control, &path, epoch);
@@ -1222,7 +1223,12 @@ fn record_window(
         let mut reason = loop {
             let now = now_ns();
             if !control.visible(now) {
-                break StopReason::User;
+                if submitted || control.stopped() {
+                    break StopReason::User;
+                }
+                control.wait_shown(crate::MARK_WAIT)?;
+                first_deadline += Duration::from_nanos(now_ns() - now);
+                continue;
             }
             let window_gone = match &source {
                 FrameSource::Window { wgc, hwnd } => wgc.closed.load(Ordering::Acquire) || verify_target_window(*hwnd, config.vrchat_pid).is_err(),
@@ -1630,15 +1636,21 @@ mod tests {
 
     #[test]
     fn lost_indicator_finalizes_the_published_clip_with_a_paused_odd_sized_camera() {
-        verify_interrupted_recording(false);
+        verify_interrupted_recording(false, Duration::ZERO);
+    }
+
+    /// The mark comes a second after everything else: the recording begins then (it was gone without a word).
+    #[test]
+    fn a_recording_whose_mark_is_drawn_late_is_not_lost() {
+        verify_interrupted_recording(false, Duration::from_secs(1));
     }
 
     #[test]
     fn closing_the_recorded_process_finalizes_while_the_sender_and_indicator_stay_up() {
-        verify_interrupted_recording(true);
+        verify_interrupted_recording(true, Duration::ZERO);
     }
 
-    fn verify_interrupted_recording(close_process: bool) {
+    fn verify_interrupted_recording(close_process: bool, mark_late: Duration) {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         // A private child waits on its own input. Closing the pipe exits it normally.
@@ -1671,20 +1683,21 @@ mod tests {
             let beat = &control;
             let done = &delivered;
             let refresh = scope.spawn(move || {
+                std::thread::sleep(mark_late);
                 let until = Instant::now() + Duration::from_secs(20);
                 while !done.load(Ordering::Acquire) && Instant::now() < until {
                     beat.shown(now_ns());
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            control.shown(now_ns());
             let result = record_sender(&config, &control, &name, |p| {
                 assert!(!crate::is_finished_video(p.path));
                 if let Some(game) = game.as_mut() {
                     if p.seconds >= 1 {
                         drop(game.stdin.take());
                     }
-                } else {
+                } else if p.seconds >= 1 {
+                    // (Not at the first picture: one that is not written yet is no recording yet, and the mark would be waited for.)
                     delivered.store(true, Ordering::Release);
                 }
             }, || {});
@@ -1793,6 +1806,8 @@ mod tests {
         let resize_now = Arc::new(AtomicBool::new(false));
         let stop_ui_t = stop_ui.clone();
         let resize_t = resize_now.clone();
+        let resized = Arc::new(AtomicBool::new(false));
+        let resized_t = resized.clone();
 
         let ui_thread = std::thread::spawn(move || {
             // Target window: standard top-level window (WS_OVERLAPPEDWINDOW + WS_EX_APPWINDOW, shown via
@@ -1821,11 +1836,9 @@ mod tests {
             }
             let _ = ready_tx.send((target.0 as isize, overlay.0 as isize));
 
-            let mut resized = false;
             while !stop_ui_t.load(Ordering::Acquire) {
                 painted::pump();
-                if !resized && resize_t.load(Ordering::Acquire) {
-                    resized = true;
+                if !resized_t.load(Ordering::Acquire) && resize_t.load(Ordering::Acquire) {
                     // Resize target to narrower client aspect (180x240) mid-recording -> must keep 320x240 output with pillarbox.
                     let (width, height) = painted::around(180, 240, WS_EX_APPWINDOW);
                     unsafe {
@@ -1833,6 +1846,7 @@ mod tests {
                         let _ = SetWindowPos(target, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                         let _ = InvalidateRect(Some(target), None, true);
                     }
+                    resized_t.store(true, Ordering::Release);
                 }
                 // Repaint periodically so WGC delivers fresh frames after resize too.
                 unsafe {
@@ -1866,12 +1880,14 @@ mod tests {
         };
         let control = Arc::new(RecordingControl::default());
         let first_frame_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        // When a picture was written again after the resize: a busy computer shows none for a second then.
+        let flowed_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let result = std::thread::scope(|scope| {
             let beat = &control;
             let done = Arc::new(AtomicBool::new(false));
             let done_t = done.clone();
             let resize_trigger = resize_now.clone();
-            let first_t = first_frame_at.clone();
+            let (first_t, flowed_t) = (first_frame_at.clone(), flowed_at.clone());
             let started = Instant::now();
             let refresh = scope.spawn(move || {
                 while !done_t.load(Ordering::Acquire) {
@@ -1880,11 +1896,8 @@ mod tests {
                         if t0.elapsed() >= Duration::from_millis(300) {
                             resize_trigger.store(true, Ordering::Release);
                         }
-                        if t0.elapsed() >= Duration::from_millis(900) {
-                            beat.stop();
-                            break;
-                        }
-                    } else if started.elapsed() >= Duration::from_secs(30) {
+                    }
+                    if flowed_t.lock().unwrap().is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) || started.elapsed() >= Duration::from_secs(30) {
                         beat.stop();
                         break;
                     }
@@ -1895,6 +1908,9 @@ mod tests {
             let r = record_window(&config, &control, Frames::Window { hwnd: Some(target_raw), screen: false }, |_| {
                 let mut g = first_frame_at.lock().unwrap();
                 g.get_or_insert_with(Instant::now);
+                if resized.load(Ordering::Acquire) {
+                    flowed_at.lock().unwrap().get_or_insert_with(Instant::now);
+                }
             }, || {});
             done.store(true, Ordering::Release);
             refresh.join().unwrap();

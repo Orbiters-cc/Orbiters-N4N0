@@ -43,7 +43,6 @@
   "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).": "영상을 녹화할 디스크 여유 공간이 부족해요(여유 {have} MB, 최소 {need} MB 필요).",
   "Video recording did not start in time.": "영상 녹화가 제때 시작되지 않았어요.",
   "Video recording stopped unexpectedly.": "영상 녹화가 예기치 않게 중지됐어요.",
-  "Video recording already stopped.": "영상 녹화가 이미 중지됐어요.",
   "Video probing is only available on Windows for now.": "영상 분석은 지금 Windows에서만 쓸 수 있어요.",
   "Video thumbnails are only available on Windows for now.": "영상 썸네일은 지금 Windows에서만 쓸 수 있어요.",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "VRChat 창에서 프레임이 오지 않았어요. 최소화되어 있지 않은지 확인하세요.",

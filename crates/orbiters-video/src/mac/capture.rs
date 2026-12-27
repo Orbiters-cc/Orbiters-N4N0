@@ -345,9 +345,7 @@ pub fn record_with_options(
     options: RecordingOptions,
 ) -> Result<RecordResult> {
     let dir = &config.settings.dir;
-    if !control.visible(now_ns()) {
-        return Err(RecordingCancelledError.into());
-    }
+    control.wait_shown(crate::MARK_WAIT)?;
     std::fs::create_dir_all(dir)?;
     crate::check_disk_space(dir)?;
     let mut source = autoreleasepool(|_| -> Result<Source> {
@@ -365,9 +363,7 @@ pub fn record_with_options(
         Source::Camera(camera) => (camera.name.clone(), RecordSource::Spout(camera.name.clone())),
         Source::Window(_) => ("VRChat".to_owned(), RecordSource::Window("VRChat".into())),
     };
-    if !control.visible(now_ns()) {
-        return Err(RecordingCancelledError.into());
-    }
+    control.wait_shown(crate::MARK_WAIT)?;
     let mut audio = Audio::open(&config, &options);
     // The first track is the game's whatever comes of it: the microphone is always the second.
     let sound = audio.game.is_some() || config.settings.microphone;
@@ -377,13 +373,18 @@ pub fn record_with_options(
     let mut recording = None::<Recording>;
     let timer = FrameTimer::new()?;
     let mut checked = Instant::now();
-    let started = checked;
+    let mut started = checked;
     let mut reported = None;
     let mut next = 0;
     let reason = loop {
         let now = now_ns();
         if !control.visible(now) {
-            break StopReason::User;
+            if recording.is_some() || control.stopped() {
+                break StopReason::User;
+            }
+            control.wait_shown(crate::MARK_WAIT)?;
+            started += Duration::from_nanos(now_ns() - now);
+            continue;
         }
         if checked.elapsed() >= Duration::from_secs(2) {
             checked = Instant::now();
@@ -402,15 +403,14 @@ pub fn record_with_options(
         let result = autoreleasepool(|_| -> Result<()> {
             let fresh = source.poll(|frame| {
                 if !control.visible(now_ns()) {
-                    return Err(RecordingCancelledError.into());
+                    // (Nothing recorded yet: this picture is not taken, the mark is waited for above.)
+                    return if recording.is_some() || control.stopped() { Err(RecordingCancelledError.into()) } else { Ok(()) };
                 }
                 let current = match recording.as_mut() {
                     Some(current) => current,
                     None => {
                         let mut movie = Recording::start(&config.settings, partial.clone(), &frame, sound, now_ns)?;
-                        if !control.visible(movie.epoch) {
-                            return Err(RecordingCancelledError.into());
-                        }
+                        control.wait_shown(crate::MARK_WAIT)?;
                         movie.mic = config.settings.microphone.then(|| Mic::new(movie.epoch, control.clone(), crate::mic::microphone(config.mic_id.clone())));
                         recording.insert(movie)
                     }

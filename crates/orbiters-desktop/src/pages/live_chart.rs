@@ -89,7 +89,7 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter().clone();
     let label = |t: String| Txt::new(t, 11.0).color(theme::fg_3()).mono();
-    let scale = Scale::of(graph, height - 36.0, 18.0);
+    let scale = Scale::of(graph);
     // Room for the scale's numbers on the left, the times under it.
     let left_room = scale.ticks.iter().map(|v| p.layout_job(label(tick(*v, scale.step)).job(f32::INFINITY)).size().x).fold(0.0f32, f32::max) + 10.0;
     let plot = Rect::from_min_max(pos2(outer.left() + left_room, outer.top() + 16.0), pos2(outer.right() - 4.0, outer.bottom() - 20.0));
@@ -296,7 +296,6 @@ mod tests {
             extra_tip: None,
             hint: None,
             resting: Vec::new(),
-            root: false,
         };
         let items = legend_items(&graph);
         assert_eq!(items.len(), 3);

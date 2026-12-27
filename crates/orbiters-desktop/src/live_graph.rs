@@ -60,9 +60,6 @@ pub struct Graph<'a> {
     /// Each point at which N4N0 drew no frame at all, and how long that point stands for, ms: no work and no missing reading. Its
     /// stretch is shaded. Empty in the views it says nothing of.
     pub resting: Vec<Option<u64>>,
-    /// The scale widens towards its foot (heights go by the square root): a loop of a millisecond and the most a frame may take
-    /// are both read on it.
-    pub root: bool,
 }
 
 /// The longest time between two joined points, for a cadence.
@@ -126,44 +123,29 @@ pub struct Scale {
     pub top: f32,
     pub ticks: Vec<f32>,
     pub step: f32,
-    root: bool,
 }
 
 impl Scale {
-    /// `height`: the plot's, and `apart` the least room between two written values, in points.
-    pub fn of(graph: &Graph, height: f32, apart: f32) -> Self {
+    /// From 0, even all the way up: a height read is a share of what the line at the top allows.
+    pub fn of(graph: &Graph) -> Self {
         let guide = graph.guide.as_ref().map(|g| g.0);
         let measured = graph.lines.iter().flat_map(|l| l.values.iter().flatten().copied()).fold(0.0f32, f32::max);
-        if graph.root {
-            // The guide with room for its words above it.
-            let top = (measured * 1.1).max(guide.unwrap_or(0.0) * 1.3).max(graph.floor);
-            let mut scale = Self { top, ticks: Vec::new(), step: 1.0, root: true };
-            let mut last = f32::INFINITY;
-            for v in [0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0f32] {
-                let y = height * (1.0 - scale.at(v));
-                if v <= top && last - y >= apart {
-                    scale.ticks.push(v);
-                    last = y;
-                }
-            }
-            if scale.ticks.contains(&0.5) {
-                scale.step = 0.5;
-            }
-            return scale;
-        }
         let highest = measured.max(guide.unwrap_or(0.0));
         let (mut top, mut step) = scale(highest, graph.floor);
         if graph.unit == "%" && highest <= 100.0 && top > 100.0 {
             (top, step) = (100.0, 25.0);
         }
+        // With a line, only a little over it (room for its words), or over what was measured.
+        if let Some(guide) = guide {
+            top = (guide * 1.2).max(measured * 1.08).max(graph.floor);
+        }
         let ticks = (0..=(top / step + 0.01) as usize).map(|k| k as f32 * step).collect();
-        Self { top, ticks, step, root: false }
+        Self { top, ticks, step }
     }
 
     /// Where `v` stands: 0 at the foot, 1 at the top.
     pub fn at(&self, v: f32) -> f32 {
-        let share = (v / self.top).clamp(0.0, 1.0);
-        if self.root { share.sqrt() } else { share }
+        (v / self.top).clamp(0.0, 1.0)
     }
 }
 
@@ -308,13 +290,11 @@ pub fn graph(view: LiveView, points: &VecDeque<LivePoint>, now_ms: u64, facts: &
         extra_tip: None,
         hint: None,
         resting: Vec::new(),
-        root: false,
     };
     match view {
         LiveView::FrameTime => {
             graph.unit = "ms"; // i18n: not shown (a unit)
             graph.floor = 5.0;
-            graph.root = std::env::var_os("ORBITERS_GRAPH_ROOT").is_some(); // COMPARISON ONLY
             graph.hint = Some(tr("Lower is better"));
             graph.lines = vec![solid("N4N0", N4N0, of(&|p| p.n4n0_ms))];
             graph.resting = points.iter().map(|p| p.n4n0_ms.is_none().then(|| point_every(p))).collect();
@@ -353,19 +333,20 @@ mod tests {
         ms.iter().enumerate().map(|(i, ms)| LivePoint { seq: i as u64 + 1, at_ms: 1_000_000 + i as u64 * 1000, n4n0_ms: *ms, refresh_hz: hz, every_ms: 1000, ..Default::default() }).collect()
     }
 
-    /// The line of the screen's refresh is in view on every screen, and a light loop's curve is not flattened under it: a
-    /// millisecond beside the 16.7 ms of a 60 Hz screen, a tenth of the height on an even scale, stands well over it.
+    /// The line of the screen's refresh is in view on every screen, near the top and not on it, and so is a frame that took longer.
     #[test]
-    fn the_refresh_line_and_a_light_curve_are_both_read() {
+    fn the_refresh_line_and_what_goes_over_it_are_in_view() {
         for hz in [60.0, 120.0, 360.0] {
             let points = drawn(&[Some(0.9), Some(1.3)], Some(hz));
             let facts = live_facts(&points, 1_001_500, 1000);
             let g = graph(LiveView::FrameTime, &points, 1_001_500, &facts, Color32::GRAY, None);
             let level = g.guide.as_ref().expect("a rate gives a line").0;
             assert!((level - 1000.0 / hz).abs() < 0.01);
-            let scale = Scale::of(&g, 160.0, 18.0);
+            let scale = Scale::of(&g);
             assert!((0.5..0.95).contains(&scale.at(level)), "{hz}: the line at {}", scale.at(level));
-            assert!(scale.at(1.3) > 0.2, "{hz}: the curve at {}", scale.at(1.3));
+            let points = drawn(&[Some(2.0 * level)], Some(hz));
+            let over = Scale::of(&graph(LiveView::FrameTime, &points, 1_000_500, &live_facts(&points, 1_000_500, 1000), Color32::GRAY, None));
+            assert!(over.at(level) < over.at(2.0 * level) && over.at(2.0 * level) < 1.0, "{hz}: a slow frame is cut off");
         }
         // The screen looked at counts before the one the loop said; no rate known, no line.
         let points = drawn(&[Some(1.0)], None);

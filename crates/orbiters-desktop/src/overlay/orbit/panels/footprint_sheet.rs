@@ -265,16 +265,16 @@ fn draw_graph(p: &Painter, view: LiveView, minutes: &Shown) {
         p.text(pos2(x + lead, y), Align2::LEFT_CENTER, words, font.clone(), ink);
         x += wide + 26.0;
     }
-    let plot = Rect::from_min_max(pos2(X + 54.0, y + 28.0), pos2(1024.0 - X, 576.0 - 34.0));
+    let plot = Rect::from_min_max(pos2(X + 54.0, y + 36.0), pos2(1024.0 - X, 576.0 - 34.0));
     let small = look::font(14.0, weight::MEDIUM);
-    let scale = graph::Scale::of(&g, plot.height(), 26.0);
+    let scale = graph::Scale::of(&g);
     let y_of = |v: f32| plot.bottom() - scale.at(v) * plot.height();
     for v in &scale.ticks {
         let y = y_of(*v);
         p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, theme::alpha(look::label(), 0.11)));
         p.text(pos2(plot.left() - 10.0, y), Align2::RIGHT_CENTER, graph::tick(*v, scale.step), small.clone(), look::muted());
     }
-    p.text(pos2(plot.left() - 10.0, plot.top() - 14.0), Align2::RIGHT_CENTER, g.unit, small.clone(), look::muted());
+    p.text(pos2(plot.left() - 10.0, plot.top() - 17.0), Align2::RIGHT_CENTER, g.unit, small.clone(), look::muted());
     let x_of = |t: u64| plot.right() - now.saturating_sub(t) as f32 / g.span_ms as f32 * plot.width();
     let foot = plot.bottom() + 18.0;
     p.text(pos2(plot.left(), foot), Align2::LEFT_CENTER, tr!("{minutes} min ago", minutes = g.span_ms / 60_000), small.clone(), look::muted());

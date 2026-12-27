@@ -112,6 +112,7 @@ crates/orbiters-core/src/search.rs
 crates/orbiters-core/src/launcher.rs
 crates/orbiters-core/src/launcher_feed.rs
 crates/orbiters-core/src/launcher_feed_tests.rs
+crates/orbiters-core/src/launcher_reading_tests.rs
 crates/orbiters-core/src/launcher_local.rs
 crates/orbiters-core/src/pipeline.rs
 crates/orbiters-core/src/vrchat_launch.rs

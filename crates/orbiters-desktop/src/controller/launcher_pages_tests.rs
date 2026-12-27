@@ -378,6 +378,28 @@ fn an_account_switch_or_a_sign_out_drops_the_pages_at_once() {
     }
 }
 
+/// The very first page fails while another tool's copy of the account's friends is on show: the copy stays, as ever, and no empty list
+/// of the account's takes its place. The first page that comes does.
+#[test]
+fn a_first_page_that_fails_takes_nobody_away() {
+    let c = controller(Arc::new(Pretend::default()));
+    let world = World::new(3, 101);
+    *world.fails.lock().unwrap() = Some(("offline=false", Fails::With(503)));
+    let sent = world.signs_in(&c);
+    c.update(|s| {
+        s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: true, account: ME.into() };
+        s.launcher.friends = vec![launcher_feed::friend(&person(1, true), true).unwrap()];
+    });
+    c.launcher_tick();
+    let view = c.view();
+    assert_eq!(list_calls(&sent).len(), 1);
+    assert!(view.friends_coming.is_none(), "{:?}", view.friends_coming);
+    assert_eq!(view.launcher.friends.len(), 1, "the copy");
+    *world.fails.lock().unwrap() = Some(("/favorite/groups", Fails::With(503)));
+    try_again(&c);
+    assert_eq!(c.view().friends_coming.as_ref().map(|c| c.friends.len()), Some(3), "the first page");
+}
+
 /// The account changes while VRChat is answering: the answer is nobody's, and nothing more is asked for the one that left.
 #[test]
 fn an_account_switch_while_an_answer_is_on_its_way_ends_the_read() {

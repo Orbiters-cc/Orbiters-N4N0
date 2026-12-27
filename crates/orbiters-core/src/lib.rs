@@ -63,6 +63,7 @@ pub mod obelisk;
 pub mod origin;
 pub mod relay;
 pub mod osc;
+pub mod picture_log;
 pub mod picture_sources;
 pub mod pipeline;
 pub mod panic_log;

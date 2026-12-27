@@ -1911,6 +1911,17 @@ pub(crate) mod tests {
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });
         s.perf.set(crate::perf::PerfView { hint: Some(crate::perf::Hint { key: "overlay_cpu".into(), part: None }), report: None });
         s.launcher.set(orbiters_core::launcher::sample());
+        s.friends_coming.set(Some(orbiters_core::launcher_reading::Coming {
+            user_id: "usr_me".into(),
+            name: "Me".into(),
+            verified_for: Some(Default::default()),
+            friends: orbiters_core::launcher::sample().friends,
+            gone: vec!["usr_gone".into()],
+            favourites: Some(vec![("group_0".into(), "Close friends".into())]),
+            possible: orbiters_core::launcher::Possible { boop: true, ..Default::default() },
+            boop_emojis: orbiters_core::launcher::sample().boop_emojis,
+            failed: Some("VRChat did not answer".into()),
+        }));
         s.launcher_looked = true;
         let o = &mut s.n4n0;
         o.face = N4n0Face::Happy;

@@ -203,8 +203,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if let Some((session, _, _)) = video_badge.displayed {
                 clicks.play();
                 match video_badge.pressed(pressed_at()) {
-                    desk_shared::BadgePress::Stop => backend.video_indicator(session, 0),
-                    desk_shared::BadgePress::Mic(mic) => backend.patch_settings(mic.press()),
+                    super::desk_shared::BadgePress::Stop => backend.video_indicator(session, 0),
+                    super::desk_shared::BadgePress::Mic(mic) => backend.patch_settings(mic.press()),
                 }
             }
         }

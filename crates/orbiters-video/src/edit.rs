@@ -2835,16 +2835,22 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let (w, h) = (642u32, 362u32);
             let clip = make_clip(&dir.join("odd.mp4"), w, h, 30, (0..60).map(|i| i * 333_333).collect(), 333_333, vec![]);
+            // With the graphics card's encoder and with Windows', which comes once the card's are all taken.
+            for windows in [false, true] {
+                crate::encoder::WINDOWS_ENCODER.set(windows);
             let r = export(&clip.path, clip.pts[13], clip.pts[40], FramingGuide::None, true);
+                crate::encoder::WINDOWS_ENCODER.set(false);
             assert!(!r.stream_copied, "a trim inside a group of frames is re-encoded");
             let (ow, oh, rgba) = shown_first(&r.path);
             assert_eq!((ow, oh), (w, h));
             assert_eq!(read_tag(ow, oh, &rgba), 13, "first frame");
-            // Below the bars green follows the row only: the same across a whole row.
+            // Below the bars red begins anew every 42 pixels: at the same place in every row (a row that starts one pixel off is seen).
             for y in (h * 6 / 10 + 4..h - 4).step_by(7) {
-                let g: Vec<i32> = (4..w - 4).map(|x| rgba[((y * ow + x) * 4 + 1) as usize] as i32).collect();
-                let spread = g.iter().max().unwrap() - g.iter().min().unwrap();
-                assert!(spread <= 12, "row {y} is slanted: green spans {spread}");
+                let red = |x: u32| rgba[((y * ow + x) * 4) as usize] as i32;
+                for x in (42..w - 6).step_by(42) {
+                    assert!(red(x - 4) - red(x + 4) > 100, "row {y} is slanted at {x}: {} and {} (Windows' encoder: {windows})", red(x - 4), red(x + 4));
+                }
+            }
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -3181,7 +3187,9 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("orbiters-edit-guides-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            for (w, h) in [(1280u32, 720u32), (642, 362)] {
+            // The last with Windows' encoder, for clip and crops: what a person gets once the graphics card's are all taken.
+            for (w, h, windows) in [(1280u32, 720u32, false), (642, 362, false), (642, 362, true)] {
+                crate::encoder::WINDOWS_ENCODER.set(windows);
                 let clip = make_clip(&dir.join(format!("g{w}.mp4")), w, h, 30, (0..12).map(|i| i * 333_333).collect(), 333_333, vec![]);
                 keep(&keep_dir, &clip.path, &format!("src-g{w}.mp4"));
                 let source = shown_first(&clip.path);
@@ -3196,10 +3204,16 @@ mod tests {
                     let (ow, oh, rgba) = &shown_first(&r.path);
                     eprintln!("{guide:?} on {w}x{h}: want {want:?}, decoded {ow}x{oh}");
                     assert!(*ow >= want.width && *oh >= want.height, "{guide:?}: decoded {ow}x{oh}");
-                    // Compared with the source as the same decoder shows it (encoding shifts colours a little, so
-                    // absolute values say nothing about position): the red pattern of a row finds the horizontal
+                    // Compared with the source as the same decoder shows it: the red pattern of a row finds the horizontal
                     // offset, the green pattern of a column the vertical one, each searched within 20 pixels of the
-                    // guide (the patterns repeat every 42). Both must be the guide's, to the pixel.
+                    // guide (the patterns repeat every 42). Both must be the guide's, to the pixel. An encoder may shift all
+                    // colours of a copy, so it is where they rise and fall that is compared, not how high they are.
+                    let alike = |a: Vec<i64>, b: Vec<i64>| {
+                        let mean = |v: &[i64]| v.iter().sum::<i64>() as f64 / v.len() as f64;
+                        let (ma, mb) = (mean(&a), mean(&b));
+                        let sum = |f: &dyn Fn(f64, f64) -> f64| a.iter().zip(&b).map(|(&a, &b)| f(a as f64 - ma, b as f64 - mb)).sum::<f64>();
+                        sum(&|a, b| a * b) / (sum(&|a, _| a * a) * sum(&|_, b| b * b)).sqrt().max(1.0)
+                    };
                     let (sw, _, s) = &source;
                     let red = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4) as usize] as i64;
                     let green = |buf: &[u8], stride: u32, x: u32, y: u32| buf[((y * stride + x) * 4 + 1) as usize] as i64;
@@ -3207,7 +3221,9 @@ mod tests {
                     let src_y = (h * 8 / 10).clamp(want.y.max(ramp_top), want.y + want.height - 3);
                     let out_y = src_y - want.y;
                     let best_x = (want.x.saturating_sub(20)..=(want.x + 20).min(w - want.width))
-                        .min_by_key(|&dx| (0..want.width).map(|x| (red(s, *sw, dx + x, src_y) - red(rgba, *ow, x, out_y)).abs()).sum::<i64>())
+                        .map(|dx| (dx, alike((0..want.width).map(|x| red(s, *sw, dx + x, src_y)).collect(), (0..want.width).map(|x| red(rgba, *ow, x, out_y)).collect())))
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(dx, _)| dx)
                         .unwrap();
                     if best_x != want.x {
                         wrong.push(format!("{guide:?} on {w}x{h}: column {best_x}, guide {}", want.x));
@@ -3216,13 +3232,19 @@ mod tests {
                     let col = want.width / 2;
                     let best_y = (want.y.saturating_sub(20)..=(want.y + 20).min(h - want.height))
                         .filter(|&dy| rows.iter().all(|&y| y - want.y + dy >= ramp_top))
-                        .min_by_key(|&dy| rows.iter().map(|&y| (green(s, *sw, want.x + col, y - want.y + dy) - green(rgba, *ow, col, y - want.y)).abs()).sum::<i64>())
+                        .map(|dy| {
+                            let of = |f: &dyn Fn(u32) -> i64| rows.iter().map(|&y| f(y - want.y)).collect();
+                            (dy, alike(of(&|y| green(s, *sw, want.x + col, y + dy)), of(&|y| green(rgba, *ow, col, y))))
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(dy, _)| dy)
                         .unwrap();
                     if best_y != want.y {
                         wrong.push(format!("{guide:?} on {w}x{h}: row {best_y}, guide {}", want.y));
                     }
                 }
             }
+            crate::encoder::WINDOWS_ENCODER.set(false);
             eprintln!("crop offsets: {wrong:#?}");
             assert!(wrong.is_empty(), "crops away from their guide: {wrong:#?}");
             let _ = std::fs::remove_dir_all(&dir);

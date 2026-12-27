@@ -2009,7 +2009,12 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
                     ctl.updates(UpdateAction::Restart { now: false });
                 }
             }
-            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Restarting { .. } => {
+            UpdateState::Downloading { .. } => {
+                if Button::new(tr("Stop")).icon(icons::X).size(Size::Sm).id_salt("update-stop").show(ui).clicked() {
+                    ctl.stop_download(crate::controller::downloads::UPDATE);
+                }
+            }
+            UpdateState::Checking | UpdateState::Restarting { .. } => {
                 Button::new(tr("Look now")).size(Size::Sm).enabled(false).show(ui);
             }
             UpdateState::Idle | UpdateState::Failed { .. } => {

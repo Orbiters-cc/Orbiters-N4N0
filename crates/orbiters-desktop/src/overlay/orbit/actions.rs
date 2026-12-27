@@ -303,9 +303,14 @@ impl Panels {
                 return out;
             }
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::INSTALL_HIT) => {
-                if panels::history_sheet::on_search(&self.stage.host.menu) && snap.video_cacher.can_install() {
-                    self.backend.install_video_cacher();
-                    out.clicked = true;
+                if panels::history_sheet::on_search(&self.stage.host.menu) {
+                    if snap.video_cacher.can_install() {
+                        self.backend.install_video_cacher();
+                        out.clicked = true;
+                    } else if snap.video_cacher.can_stop() {
+                        self.backend.stop_download(crate::controller::downloads::VIDEO_CACHER);
+                        out.clicked = true;
+                    }
                 }
                 return out;
             }

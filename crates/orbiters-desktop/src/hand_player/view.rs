@@ -171,6 +171,13 @@ impl View {
             let at = pos2(centre.x, centre.y + 6.0);
             let retry_y = at.y + galley.size().y + 26.;
             painter.galley(at, galley, theme::fg());
+            if matches!(phase, Phase::Readying { .. }) {
+                let stop = widgets::Button::new(tr("Stop")).icon(icons::X).size(widgets::Size::Sm).id_salt("hand-player-stop");
+                let w = stop.desired_width(ui);
+                if stop.show_at(ui, Rect::from_center_size(pos2(centre.x, retry_y), vec2(w, 32.))).clicked() {
+                    super::tools::stop();
+                }
+            }
             if !busy {
                 let retry = widgets::Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).size(widgets::Size::Sm).id_salt("hand-player-retry");
                 let button = Rect::from_center_size(pos2(centre.x, retry_y), vec2(150., 32.));

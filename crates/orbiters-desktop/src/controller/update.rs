@@ -15,6 +15,7 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::downloads;
 use super::{Controller, NoticeKind, Shared};
 use crate::ipc::UpdateAction;
 use crate::state::UpdateState;
@@ -55,6 +56,8 @@ pub(super) struct UpdateRuntime {
     record: Option<InstallRecord>,
     /// Whether a manual check was asked for since the last look.
     asked: bool,
+    /// The version whose download the person stopped: not begun again by itself in this run, only by Look now.
+    stopped: Option<String>,
     restarter: Option<Restarter>,
 }
 
@@ -749,6 +752,9 @@ impl Controller {
                 return Step::Done;
             }
             let asked = std::mem::replace(&mut c.updates.locked().asked, false);
+            if asked {
+                c.updates.locked().stopped = None;
+            }
             if asked || Instant::now() >= next {
                 let looked = c.look_for_update();
                 let after = next_look(looked, orbiters_update::development());
@@ -1060,6 +1066,10 @@ impl Controller {
         let same = matches!(&self.view().update.state, UpdateState::Ready { version, .. } if *version == release.version);
         if !same {
             let Some(signed) = signed_of(&release) else { return looked };
+            if self.updates.locked().stopped.as_deref() == Some(release.version.as_str()) {
+                self.say_stopped(&release.version);
+                return looked;
+            }
             // Its notes are kept now: shown at its first start, also when a newer download replaces it before a restart.
             self.keep_release_notes([&release]);
             orbiters_core::diagnostics::event("update check: a newer version found, downloading", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
@@ -1097,6 +1107,17 @@ impl Controller {
                 was
             });
         }
+    }
+
+    fn say_stopped(self: &Shared, version: &str) {
+        let message = tr!("The download of version {version} was stopped. Look now starts it again.", version = version);
+        self.update_if(|s| {
+            let mine = !another_ready(&s.update.state, version);
+            if mine {
+                s.update.state = UpdateState::Failed { message };
+            }
+            mine
+        });
     }
 
     /// Downloads a release's setup (going on from an earlier try), notes it with its signed release, and tells the person
@@ -1144,6 +1165,8 @@ impl Controller {
             let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
             let started = std::time::Instant::now();
             let mut transfer = orbiters_update::net::Transfer::default();
+            let stop = downloads::begin(downloads::UPDATE);
+            stop.fetch_or(self.quitting.load(Ordering::Relaxed), Ordering::Relaxed);
             let downloaded = orbiters_update::net::download_traced(
                 &release.installer,
                 &setup,
@@ -1158,11 +1181,20 @@ impl Controller {
                         });
                     }
                 },
-                &self.quitting,
+                &stop,
                 &mut step,
                 &mut transfer,
             );
+            downloads::ended(downloads::UPDATE);
             if let Err(e) = downloaded {
+                // The person's own Stop: nothing of it stays, and this version is not begun again by itself in this run.
+                if stop.load(Ordering::Relaxed) && !self.quitting.load(Ordering::Relaxed) {
+                    log_info!("updates: the download of {version} was stopped by the person", version = version); // i18n: not shown (a log's line)
+                    let _ = std::fs::remove_file(orbiters_update::net::part_of(&setup));
+                    self.updates.locked().stopped = Some(version.clone());
+                    self.say_stopped(&version);
+                    return;
+                }
                 // Stopped as the app quits: no failure (batch 1214, production 545: "updates: an error of words alone").
                 if self.quitting.load(Ordering::Relaxed) || step == orbiters_update::net::STOPPED {
                     log_info!("updates: the download of {version} stopped", version = version); // i18n: not shown (a log's line)

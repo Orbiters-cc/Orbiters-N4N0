@@ -104,6 +104,13 @@ fn url(pin: &Pin) -> String {
     format!("{}/{}", feed.trim_end_matches('/'), pin.file)
 }
 
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stops the download under way: nothing of it stays, and it can be asked again.
+pub fn stop_install() {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Downloads and installs the player in the background (once at a time); `repaint` is called as it goes.
 pub fn start_install(repaint: impl Fn() + Send + Sync + 'static) {
     {
@@ -112,10 +119,11 @@ pub fn start_install(repaint: impl Fn() + Send + Sync + 'static) {
             return;
         }
         *state = Install::Downloading { read: 0, total: pin().bytes };
+        STOP.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     let _ = std::thread::Builder::new().name("studio-player-install".into()).spawn(move || {
         let pin = pin();
-        let result = install(&players_dir(), &pin, &url(&pin), &|read, total| {
+        let result = install(&players_dir(), &pin, &url(&pin), &STOP, &|read, total| {
             if let Install::Downloading { read: r, total: t } = &mut *install_state().locked() {
                 (*r, *t) = (read, total);
             }
@@ -124,6 +132,8 @@ pub fn start_install(repaint: impl Fn() + Send + Sync + 'static) {
         forget_exe();
         *install_state().locked() = match result {
             Ok(()) => Install::Ready,
+            // (Stopped: as before it was asked.)
+            Err(_) if STOP.load(std::sync::atomic::Ordering::Relaxed) => Install::Idle,
             Err(e) => Install::Failed(e),
         };
         repaint();
@@ -132,7 +142,7 @@ pub fn start_install(repaint: impl Fn() + Send + Sync + 'static) {
 
 /// The player fetched from `from` (an `http(s)` address or a local file), checked against `pin`, unpacked into
 /// `root/<version>`; other versions go.
-fn install(root: &Path, pin: &Pin, from: &str, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+fn install(root: &Path, pin: &Pin, from: &str, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     use orbiters_i18n::tr;
     let failed = |e: &dyn std::fmt::Display| tr!("The studio could not be downloaded: {why}", why = e);
     std::fs::create_dir_all(root).map_err(|e| failed(&e))?;
@@ -151,6 +161,11 @@ fn install(root: &Path, pin: &Pin, from: &str, progress: &dyn Fn(u64, u64)) -> R
         };
         let mut buffer = vec![0u8; 256 * 1024];
         loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                drop(out);
+                let _ = std::fs::remove_file(&zip_path);
+                return Err("stopped".into()); // i18n: not shown (nobody is told of their own stop)
+            }
             let n = input.read(&mut buffer).map_err(|e| failed(&e))?;
             if n == 0 {
                 break;
@@ -577,12 +592,12 @@ mod tests {
         let good = Pin { version: "0.1.0".into(), file: "p.zip".into(), bytes: bytes.len() as u64, sha256: orbiters_update::hex(&Sha256::digest(&bytes)), unity: "2022.3.22f1".into() };
 
         let wrong = Pin { sha256: "0".repeat(64), ..good.clone() };
-        assert!(install(&root, &wrong, zip.to_str().unwrap(), &|_, _| {}).is_err());
+        assert!(install(&root, &wrong, zip.to_str().unwrap(), &Default::default(), &|_, _| {}).is_err());
         assert!(installed(&root, &wrong).is_none() && installed(&root, &good).is_none());
 
         let mut steps = 0;
         let seen = std::cell::Cell::new(0u64);
-        install(&root, &good, zip.to_str().unwrap(), &|read, total| {
+        install(&root, &good, zip.to_str().unwrap(), &Default::default(), &|read, total| {
             seen.set(read);
             assert_eq!(total, good.bytes);
         })
@@ -605,7 +620,7 @@ mod tests {
         std::fs::write(&zip, &bytes).unwrap();
         let root = dir.path().join("players");
         let pin = Pin { version: "0.1.0".into(), file: "p.zip".into(), bytes: bytes.len() as u64, sha256: orbiters_update::hex(&Sha256::digest(&bytes)), unity: String::new() };
-        assert!(install(&root, &pin, zip.to_str().unwrap(), &|_, _| {}).is_err());
+        assert!(install(&root, &pin, zip.to_str().unwrap(), &Default::default(), &|_, _| {}).is_err());
         assert!(!dir.path().join("evil.exe").exists());
     }
 

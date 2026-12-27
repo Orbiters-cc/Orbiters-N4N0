@@ -407,8 +407,7 @@ pub fn answer(video_id: &str, fresh: bool) -> Result<Answer, ResolveError> {
         return Err(ResolveError::NotAVideo);
     }
     cached(cache(), video_id, fresh, || {
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
+        let tools = super::tools::ensure().map_err(ResolveError::Tools)?;
         run_with(video_id, tools)
     })
 }
@@ -437,7 +436,7 @@ fn cached(cache: &Cache, video_id: &str, fresh: bool, run: impl FnOnce() -> Resu
     match &result {
         Err(e) => {
             let reason = orbiters_core::app_log::Word(e.kind());
-            if e.expected_video_state() {
+            if e.expected_video_state() || matches!(e, ResolveError::Tools(why) if why == super::tools::STOPPED) {
                 log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
             } else {
                 log_warn!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)

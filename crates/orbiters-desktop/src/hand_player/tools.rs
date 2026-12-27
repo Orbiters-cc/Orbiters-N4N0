@@ -88,9 +88,19 @@ pub fn readying() -> Readying {
     readying_state().locked().clone()
 }
 
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Stops the download under way: who waits for it is told it did not finish, and Try again starts it anew.
+pub fn stop() {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What a stopped download ends as.
+pub const STOPPED: &str = "stopped"; // i18n: not shown (log detail)
+
 /// Makes sure both programs are there, fetching what is missing (blocking: call it from a worker). One caller fetches at
 /// a time; another waits for it.
-pub fn ensure(stop: &AtomicBool) -> Result<Installed, String> {
+pub fn ensure() -> Result<Installed, String> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.locked();
     let (root, pins) = (root(), pins());
@@ -98,6 +108,8 @@ pub fn ensure(stop: &AtomicBool) -> Result<Installed, String> {
         return Ok(done);
     }
     let total = pins.yt_dlp.bytes + pins.deno.bytes;
+    STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    let stop = &STOP;
     *readying_state().locked() = Readying::Downloading { read: 0, total };
     let result: Result<Installed, String> = (|| {
         let agent = orbiters_core::http_agent(Some(Duration::from_secs(15)), Some(Duration::from_secs(20 * 60)));
@@ -182,7 +194,7 @@ fn install(agent: &ureq::Agent, program_root: &Path, pin: &Pinned, stop: &Atomic
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 drop(out);
                 let _ = std::fs::remove_file(&part);
-                return Err("stopped".into()); // i18n: not shown (log detail)
+                return Err(STOPPED.into());
             }
             let n = input.read(&mut buffer).map_err(|e| failed(&e))?;
             if n == 0 {

@@ -678,6 +678,8 @@ impl Selection {
         // Cancel or Try again takes Select all's place.
         let act = match going {
             Some((r, true)) if r.motion != Motion::Whole => Some(Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-save-cancel")),
+            // A drag ends with the button let go; a copy waits with nothing held.
+            _ if self.copying.as_ref().is_some_and(|c| c.waiting > 0) => Some(Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-copy-cancel")),
             _ if retry => Some(Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).size(Size::Sm).id_salt("gallery-save-again")),
             _ => None,
         };
@@ -770,7 +772,11 @@ impl Selection {
             match (&self.saving, retry) {
                 (_, true) => (self.again, self.said) = (self.failed_save.take(), None),
                 (Some((_, counter, _)), _) => counter.stop(),
-                _ => {}
+                _ => {
+                    self.copying = None;
+                    self.copy_loose = None;
+                    self.fetches.stop();
+                }
             }
         }
         if select_all {
@@ -1374,6 +1380,14 @@ impl Fetches {
         }
     }
 
+    /// Nothing asked for is waited for any more: those under way stop, those in the queue go, and each can be asked again.
+    fn stop(&self) {
+        let mut inner = self.lock();
+        inner.queue.clear();
+        inner.states.retain(|_, s| !matches!(s, Fetch::Waiting));
+        inner.counters.drain().for_each(|(_, c)| c.stop());
+    }
+
     /// Tests: this picture as if fetched to `path`.
     #[cfg(test)]
     fn stage(&self, key: &str, path: PathBuf) {
@@ -1405,10 +1419,13 @@ fn work(shared: &Arc<Mutex<FetchInner>>, ctx: &egui::Context) {
             Err(e) => (Fetch::Failed(e.to_string()), None),
         };
         let mut inner = shared.locked();
-        inner.states.insert(key.clone(), state);
-        inner.counters.remove(&key);
-        if let Some(s) = small {
-            inner.small.insert(key, s);
+        // Stopped, and perhaps asked again since: that one's answer is its own.
+        if inner.counters.get(&key).is_some_and(|c| Arc::ptr_eq(c, &counter)) {
+            inner.states.insert(key.clone(), state);
+            inner.counters.remove(&key);
+            if let Some(s) = small {
+                inner.small.insert(key, s);
+            }
         }
         drop(inner);
         ctx.request_repaint();

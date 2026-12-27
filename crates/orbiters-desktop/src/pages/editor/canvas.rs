@@ -48,7 +48,8 @@ pub(super) fn show(ed: &mut Editor, ui: &mut Ui, rect: Rect) {
     let Some(full) = ed.loaded.as_ref().map(|l| l.full) else {
         match &ed.error {
             Some(e) => {
-                widgets::text_truncated(&p, rect.center(), Align2::CENTER_CENTER, &Txt::new(e, 13.0).color(theme::DANGER), rect.width() - 48.0);
+                let color = if ed.stopped { theme::fg_3() } else { theme::DANGER };
+                widgets::text_truncated(&p, rect.center(), Align2::CENTER_CENTER, &Txt::new(e, 13.0).color(color), rect.width() - 48.0);
                 if ed.source.remote.is_some() && ed.loading.is_none() {
                     let b = Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).size(Size::Sm).id_salt("editor-load-again");
                     let at = Rect::from_center_size(rect.center() + vec2(0.0, 36.0), vec2(b.desired_width(ui), 32.0));
@@ -64,7 +65,9 @@ pub(super) fn show(ed: &mut Editor, ui: &mut Ui, rect: Rect) {
                 if r.shows {
                     let at = Rect::from_center_size(rect.center(), vec2((rect.width() - 48.0).min(460.0), crate::transfer_view::STRIP_H));
                     let mut line = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt("editor-arriving"));
-                    crate::transfer_view::strip(&mut line, &r, crate::transfer_view::Doing { now: tr("Downloading"), then: tr("Opening…") }, false);
+                    if crate::transfer_view::strip(&mut line, &r, crate::transfer_view::Doing { now: tr("Downloading"), then: tr("Opening…") }, true) {
+                        ed.stop_loading();
+                    }
                 }
             }
             None => {

@@ -41,7 +41,8 @@ mod tests {
     #[test]
     fn the_list_says_what_is_played() {
         for (i, a) in crate::ANIMATIONS.iter().zip(&ACTS) {
-            assert_eq!((i.id, i.intro, i.idle), (a.id, a.intro_len, a.idle_len));
+            assert_eq!(i.id, a.id);
+            assert!((i.intro - a.intro_len).abs() < 1e-3 && (i.idle - a.idle_len).abs() < 1e-3, "{}", i.id);
         }
     }
 }

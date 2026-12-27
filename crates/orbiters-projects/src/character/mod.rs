@@ -1,10 +1,25 @@
 //! The worn avatar, from the projects already listed by discovery. Call on a worker.
+pub(crate) mod fields;
 use crate::discovery::Project;
 pub use crate::scene::Limits;
-use orbiters_character::format::Character;
+mod cache;
+mod components;
+mod fx;
+mod mesh;
+mod pictures;
+mod rig;
+use crate::scene::{
+    self, build,
+    prefab::{self, Graph, Loader, Obj},
+    yaml::{self, Value},
+};
+use anyhow::{ensure, Context, Result};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use orbiters_character::format::*;
+use std::collections::HashMap;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub project: PathBuf,
     /// Absolute path.
@@ -20,19 +35,106 @@ pub fn find(avatar_id: &str, projects: &[Project]) -> Option<Source> {
     if !avatar_id.starts_with("avtr_") {
         return None;
     }
-    projects.iter().filter(|p| !p.missing).flat_map(|p| {
-        p.avatars.iter().filter(move |a| a.id == avatar_id).filter_map(move |a| {
-            let path = p.path.join(&a.scene);
-            let modified = path.metadata().ok()?.modified().ok()?;
-            Some((std::cmp::Reverse(modified), path, &a.path, &p.path))
+    projects
+        .iter()
+        .filter(|p| !p.missing)
+        .flat_map(|p| {
+            p.avatars.iter().filter(move |a| a.id == avatar_id).filter_map(move |a| {
+                let path = p.path.join(&a.scene);
+                let modified = path.metadata().ok()?.modified().ok()?;
+                Some((std::cmp::Reverse(modified), path, &a.path, &p.path))
+            })
         })
-    }).min().map(|(_, scene_or_prefab, object, project)| Source {
-        project: project.clone(), scene_or_prefab, object: object.clone(), avatar_id: avatar_id.into(),
-    })
+        .min()
+        .map(|(_, scene_or_prefab, object, project)| Source { project: project.clone(), scene_or_prefab, object: object.clone(), avatar_id: avatar_id.into() })
 }
 
 /// On a dedicated worker. Set limits.cancel to stop an obsolete request.
-pub fn load(_source: &Source, limits: &Limits) -> anyhow::Result<Arc<Character>> {
+pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
+    let limits = Limits { background: true, ..limits.clone() };
+    limits.lower_priority();
     limits.check("reading the avatar")?;
-    anyhow::bail!("The character reader is not ready yet")
+    if let Some(c) = cache::read(source, &limits) {
+        limits.check("reading cached avatar")?;
+        return Ok(Arc::new(c));
+    }
+    limits.check("reading avatar files")?;
+    let started = std::time::SystemTime::now();
+    let dir = scene::cache_dir(&source.project);
+    let mut assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), &limits)?;
+    assets.prefer_imported = true;
+    let mut loader = Loader::new(&assets, &limits);
+    loader.character = true;
+    loader.character_source = Some(source);
+    loader.scene = Some(source.scene_or_prefab.clone());
+    let mut graph = loader.file(&source.scene_or_prefab)?;
+    let (mut c, mut rig) = rig::hierarchy(source, &graph, &loader, false)?;
+    let descriptor = graph
+        .objects
+        .values()
+        .find_map(|obj| {
+            let Obj::Behaviour(b) = obj else { return None };
+            let v = b.properties.as_deref()?;
+            (rig.objects.get(&b.game_object) == Some(&0) && !v.get("ViewPosition").is_null()).then_some(v)
+        })
+        .context("This avatar has no VRChat avatar descriptor")?;
+    ensure!(!descriptor.get("customEyeLookSettings").is_null(), "SDK2 avatars cannot be shown on Home");
+
+    let descriptor = descriptor.clone();
+    fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader)?;
+    let notes = std::mem::take(&mut c.left_out);
+    (c, rig) = rig::hierarchy(source, &graph, &loader, true)?;
+    c.left_out = notes;
+    let mut components: Vec<Component> = graph
+        .objects
+        .iter()
+        .filter_map(|(&k, obj)| {
+            let Obj::Behaviour(b) = obj else { return None };
+            let &o = rig.objects.get(&b.game_object)?;
+            Some((k, o, b.enabled && rig.active[o], b.properties.as_deref()?))
+        })
+        .collect();
+    components.sort_by_key(|x| x.0);
+    rig::humanoid(&mut c, &mut rig, &components, &mut loader)?;
+    rig::attach(&mut c, &mut rig, &mut components)?;
+    components::read(&mut c, &rig, &components, &descriptor);
+    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;
+    ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
+    if assets.missing_imports() {
+        loader.files.push(source.project.join("Library/SourceAssetDB"));
+        c.left_out.push("Some references are absent from Unity's project index".into());
+    }
+    c.left_out.extend(std::mem::take(&mut loader.missing));
+    c.left_out.sort();
+    c.left_out.dedup();
+    c.check()?;
+    limits.check("finishing the avatar")?;
+    if let Err(e) = cache::save(source, &c, loader.files, started, &limits) {
+        c.left_out.push(format!("Could not cache this avatar: {e}"));
+    }
+    limits.check("finishing the avatar")?;
+    Ok(Arc::new(c))
 }
+
+#[derive(Default)]
+struct Rig {
+    transforms: HashMap<i64, usize>,
+    objects: HashMap<i64, usize>,
+    active: Vec<bool>,
+    target: Vec<usize>,
+}
+type Component<'a> = (i64, usize, bool, &'a Value);
+fn id(v: &Value) -> i64 {
+    v.get("fileID").as_i64().unwrap_or_default()
+}
+fn rotation(q: [f32; 4]) -> Quat {
+    let q = Quat::from_array(q);
+    if q.length_squared() > 1e-10 && q.is_finite() {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+#[cfg(test)]
+mod tests;

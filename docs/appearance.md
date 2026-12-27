@@ -154,19 +154,39 @@ pages, the setup) keeps `Looks::ORBITERS`. `looks::with` says it for a thread, f
 - With Retro, corners and surfaces are the theme's own: `looks::now()` gives squircles and today's fills whatever was chosen
   for Normal, which stays kept.
 
-## Glass panels
+## Frames and elements
 
-`orbiters_ui::glass::panel` (batch 1244): a window that opens over a page as a body of glass. The profile's window is the first
-(`pages/launcher/modal.rs`); another takes it with one call and, for what lies in it, the `Pane` it gives back:
+A **frame** is a window that dims the page, the friends list, Automation's elements, a card of a Unity project's panel. An
+**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window has always
+drawn it: the usual for elements), *plain* (nothing shines through), *translucent* (what is behind it, blurred) or *glass* (bent
+at the edge too, and lit along the rim: the usual for frames). What opens beside a button (a menu, a small card) and a notice
+are neither: they stay as they were, and so does the picture in a viewer.
 
-- `Pane::tokens`: the text colours that pass (4.5:1) on the brightest the glass can be; draw the window's words inside
-  `theme::in_tokens(&pane.tokens(), ...)`. The faintest step (`fg_4`) carries no words.
-- `Pane::fade` where what scrolls runs out, `Pane::disc` around a round picture: the glass itself again, never a grey.
-- Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`). `brightest` is the grey nothing in the body passes.
+| What | Draw it with |
+|---|---|
+| a window over the page | `glass::page(...)` for the page around it, then `Page::panel` or `Page::window`; `Dialog` and `viewer` do it for you |
+| a frame that is part of a page | `surface::pane`, or `surface::pane_at` in a place kept for it before its content |
+| a frame other things of its page pass under | `glass::pane_over` |
+| an element | nothing: `widgets::card`, `widgets::frame`, `rect_filled` with the theme's inks; it is found when the pass ends |
+| a drawing of cards that are none (a palette's tile) | `surface::drawing` before it |
 
-What is behind it: every layer under the panel's own, and the moving background's own picture under them. GPU content of its own
-(a 3D view) is not in it: the page under it is. Nothing is drawn again while nothing changes, and all is given back in the first
-frame without the panel. It is the plain surface without a GPU, in Optimized, and where the copy and its blurs take the GPU
-longer than `glass::SLOW` (by its own clock; decided at each opening).
+What lies in a frame is drawn in its colours: `let _words = theme::wear(&pane.tokens());` (`surface::words` where the frame is
+drawn after its content). They pass 4.5:1 on the brightest its surface can be; the faintest step (`fg_4`) carries no words.
+`Pane::row`, `ring`, `hiding`, `fade` and `disc` give a row, a ring around a face, and what hides or fades in it: the surface
+itself again, never a grey.
 
-`--screenshot ... --glass solid|clear|panel|frosted` draws it another way; `--gpu-bench frametime --glass solid/panel` measures it.
+- **One copy for a whole page.** The window's background, all that is drawn before `surface::ground`, is copied once at a quarter
+  of the size and blurred twice; every frame and element of the page is a few triangles of that picture. Ten cost what one does.
+  It is made again only when the background changed, so a still window copies nothing, and it is given back three passes after
+  the last use and when the window is put away. A window over the page has a copy of its own, since the page is behind it.
+- **One level shines through.** An element in a frame or on another element is a faint white step: glass on glass is mud, and
+  the page is already behind it. On a picture everything stays as it is.
+- Without a GPU, in Optimized, and where the copy and its blurs take the GPU longer than `glass::SLOW` (its own clock),
+  translucent and glass are drawn as plain, and the Theme card says so (`surface::shines_through`).
+- GPU content of its own (a 3D view) is not in a copy: the page under it is.
+
+Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`, `TRANSLUCENT`); `brightest` is the grey nothing in the body passes.
+
+`--screenshot ... --looks <corners>:<elements>:<frames>` draws any scene in them (`sharp:glass:plain`), `--glass
+solid|clear|panel|frosted` another material. `--gpu-bench frametime --surfaces glass:transparent/transparent:transparent` measures
+Home with its friends list (frames, then elements); `--glass solid/panel` a person's window.

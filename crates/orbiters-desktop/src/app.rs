@@ -1310,8 +1310,10 @@ impl App {
                 self.set_page(page, now);
             }
         }
-        // The statuses, over it.
+        // The statuses, over it: as many as the window is tall enough to leave clear of the navigation, the lowest first.
         let bottom = settings_rect.top() + 32.0;
+        let nav_bottom = nav_top + items.len() as f32 * 48.0;
+        let fits = |row: egui::Pos2| row.y > nav_bottom + 8.0;
         let osc = &snap.osc;
         // OSC off by the camera tools' rule (batch 1227 round 7): never "OSC ready" then. The row says the state, its tip the how-to; the
         // menus over VRChat carry the line itself.
@@ -1356,10 +1358,13 @@ impl App {
             let (t, tone) = pages::network::sidebar_status(&snap.lan);
             (std::borrow::Cow::Owned(t), tone)
         };
-        let osc_row = side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), osc_text, osc_tone, inner.width());
-        if let Some(off) = osc_off {
-            let (head, line) = crate::overlay::orbit::panels::osc_off_words(off);
-            let _ = ui.interact(osc_row, id.with("osc-off-tip"), Sense::hover()).on_hover_text(format!("{head}\n{line}"));
+        let osc_at = pos2(inner.left(), bottom - 34.0 - 44.0);
+        if fits(osc_at) {
+            let osc_row = side_status(ui, osc_at, tr("Action Menu"), osc_text, osc_tone, inner.width());
+            if let Some(off) = osc_off {
+                let (head, line) = crate::overlay::orbit::panels::osc_off_words(off);
+                let _ = ui.interact(osc_row, id.with("osc-off-tip"), Sense::hover()).on_hover_text(format!("{head}\n{line}"));
+            }
         }
         // Several VRChats on this computer: how many, and the one pictures are taken in (its account, its world); a press
         // opens Photos & captures' capture element on them, where another is chosen.
@@ -1380,7 +1385,7 @@ impl App {
             },
         };
         let vrchat_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 88.0), vec2(inner.width(), 40.0));
-        if several.is_some() {
+        if several.is_some() && fits(vrchat_row.min) {
             let resp = ui.interact(vrchat_row, Id::unique("side-vrchats"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if resp.hovered() {
                 ui.painter().rect_filled(vrchat_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
@@ -1389,7 +1394,9 @@ impl App {
                 self.open_capture(pages::capture::Part::Vrchats, now);
             }
         }
-        side_status(ui, vrchat_row.min, &vrchat_label, &vrchat_text, vrchat_tone, inner.width());
+        if fits(vrchat_row.min) {
+            side_status(ui, vrchat_row.min, &vrchat_label, &vrchat_text, vrchat_tone, inner.width());
+        }
         let (account_text, account_tone): (&str, widgets::Tone) = match &snap.account.state {
             AccountState::SignedIn { username } => (username.as_str(), widgets::Tone::Ok),
             AccountState::Checking { username } | AccountState::Offline { username } => (username.as_deref().unwrap_or(""), widgets::Tone::Warn),
@@ -1397,12 +1404,13 @@ impl App {
             AccountState::SigningIn => (tr("Finishing in your browser"), widgets::Tone::Warn),
             AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in"), widgets::Tone::Off),
         };
-        side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", account_text, account_tone, inner.width());
-        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
-        // it clear of the navigation.
+        let account_at = pos2(inner.left(), bottom - 34.0 - 132.0);
+        if fits(account_at) {
+            side_status(ui, account_at, "Orbiters", account_text, account_tone, inner.width());
+        }
+        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page.
         let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
-        let nav_bottom = nav_top + items.len() as f32 * 48.0;
-        if service_row.top() > nav_bottom + 8.0 {
+        if fits(service_row.min) {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let resp = if !resp.hovered() {

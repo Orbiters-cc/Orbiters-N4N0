@@ -12,6 +12,7 @@ mod pool;
 pub mod profile_pictures;
 #[cfg(test)]
 mod server_tiles;
+mod shrink;
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -1657,10 +1658,7 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
                 return Some(ColorImage::from_rgba_unmultiplied([h.width as usize, h.height as usize], &rgba));
             }
             let before = picture_cache::stamp(path);
-            // A picture file of at most 256 MB, a PNG or (another device's thumbnail) a JPEG, bounded before any allocation.
-            let bytes = read_bounded(path, MAX_PICTURE_FILE)?;
-            let (w, h, rgba) = decode_png(&bytes).or_else(|| decode_image_bounded(&bytes))?;
-            let (tw, th, rgb) = bundle::downscale(&rgba, w, h, *width);
+            let (tw, th, rgb) = shrink::shot(path, *width)?;
             picture_cache::write(picture, path, *width, before, &qoi::encode(&rgb, tw, th, 3));
             Some(ColorImage::from_rgb([tw as usize, th as usize], &rgb))
         }
@@ -1669,8 +1667,7 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
                 return Some(ColorImage::from_rgba_premultiplied([h.width as usize, h.height as usize], &rgba));
             }
             let before = picture_cache::stamp(path);
-            let (w, h, rgba) = decode_png(&std::fs::read(path).ok()?)?;
-            let (tw, th, rgba) = downscale_premultiplied(&rgba, w, h, *width);
+            let (tw, th, rgba) = shrink::layer(path, *width)?;
             if tw == 0 {
                 return None;
             }
@@ -1856,8 +1853,11 @@ pub(crate) fn capture_view(api: &Api, token: Option<&str>, url: &str, large: boo
     Some(if picture.width() > w || picture.height() > h { picture.thumbnail(w, h) } else { picture }.to_rgba8())
 }
 
+/// [`shrink::layer`] of a whole picture, one small pixel after another: what the rows' sums are compared with.
+///
 /// A picture with transparency at most `max_width` wide (a box filter in whole steps, as [`bundle::downscale`]),
 /// premultiplied by its alpha: an edge keeps its colour instead of darkening toward the transparent black around it.
+#[cfg(test)]
 fn downscale_premultiplied(rgba: &[u8], width: u32, height: u32, max_width: u32) -> (u32, u32, Vec<u8>) {
     if width == 0 || height == 0 || (rgba.len() as u64) < u64::from(width) * u64::from(height) * 4 {
         return (0, 0, Vec::new());
@@ -1917,14 +1917,19 @@ pub fn read_bounded(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
 
 /// Any picture format the app reads (JPEG, WebP, PNG…) as RGBA, its size checked against the bounds before decoding.
 pub fn decode_image_bounded(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = decode_bounded(bytes)?.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// [`decode_image_bounded`], as the file has its pixels.
+fn decode_bounded(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_PIXELS * 4);
     reader.limits(limits);
-    let image = reader.decode().ok()?.to_rgba8();
-    Some((image.width(), image.height(), image.into_raw()))
+    reader.decode().ok()
 }
 
 /// A PNG as RGBA; one whose header says more than [`MAX_PIXELS`] (or a side over 16 384) is not decoded (nothing is

@@ -661,8 +661,22 @@ pub fn ground(painter: &Painter, rect: Rect) {
         }
     };
     let step = side as f32 / ctx.pixels_per_point();
-    let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / step);
-    painter.image(texture.id(), rect, uv, ramp_now().at(GRID));
+    painter.add(rows_of_dots(rect, step, [side / 2, dot].map(|v| v as f32 / ctx.pixels_per_point()), texture.id(), ramp_now().at(GRID)));
+}
+
+/// The picture of a dot laid over `rect` every `step`, only where a row of dots is (`[from, high]` in each step): the clear rows
+/// between them are most of a window, and going over them took 0.8 ms of a frame at 2560x1440 on a UHD 770.
+fn rows_of_dots(rect: Rect, step: f32, [from, high]: [f32; 2], texture: TextureId, color: Color32) -> Shape {
+    let mut mesh = Mesh::with_texture(texture);
+    for row in 0..(rect.height() / step).ceil() as usize {
+        let top = row as f32 * step + from;
+        let [top, bottom] = [top, top + high].map(|y| y.min(rect.height()));
+        if bottom > top {
+            let area = Rect::from_min_max(rect.min + vec2(0.0, top), pos2(rect.right(), rect.top() + bottom));
+            mesh.add_rect_with_uv(area, Rect::from_min_max(pos2(0.0, top / step), pos2(rect.width() / step, bottom / step)), color);
+        }
+    }
+    Shape::mesh(mesh)
 }
 
 /// The end of a pass in the retro theme: what its layers hold is drawn as the theme has it, and the painter told of its pictures.

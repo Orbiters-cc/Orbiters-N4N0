@@ -15,7 +15,7 @@ use crate::controller::Controller;
 use crate::pages::Page;
 use crate::screenshot::b1239_person as scene;
 use egui::{vec2, Event, Pos2, RawInput, Rect, ViewportId};
-use orbiters_core::appearance::{Background, Fill};
+use orbiters_core::appearance::{Background, Fill, WindowTheme};
 use orbiters_core::settings::Settings;
 use orbiters_ui::glass::{self, Study};
 use std::sync::Arc;
@@ -32,6 +32,14 @@ pub(super) struct Options {
     pub scale: f32,
     pub rounds: usize,
     pub frames: usize,
+}
+
+/// What [`surfaces`] measures the window in.
+#[derive(Clone, Copy)]
+enum Look {
+    /// The normal theme's frames and elements.
+    Surfaces([Fill; 2]),
+    Retro,
 }
 
 struct Bench<'a> {
@@ -117,10 +125,12 @@ fn staged<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Back
     staged_as(draw, o, scene_name, background, None)
 }
 
-fn staged_as<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Background, surfaces: Option<[Fill; 2]>) -> anyhow::Result<Bench<'a>> {
+fn staged_as<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Background, look: Option<Look>) -> anyhow::Result<Bench<'a>> {
     let mut settings = Settings::default();
-    if let Some([frames, elements]) = surfaces {
-        (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements));
+    match look {
+        Some(Look::Surfaces([frames, elements])) => (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements)),
+        Some(Look::Retro) => settings.appearance.theme = Some(WindowTheme::Retro),
+        None => {}
     }
     settings.appearance.background = background;
     settings.appearance.animate = background != Background::None;
@@ -205,13 +215,16 @@ pub(super) fn run(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
 }
 
 /// `--surfaces <frames>:<elements>/...` (batch 1247), by the settings' names (`transparent:transparent/glass:transparent`): Home
-/// with its friends list, which is there all the time. Nothing moving, its list scrolled, over a background that moves, both at
+/// with its friends list, which is there all the time; `retro` among them is the retro theme. Nothing moving, its list scrolled, over a background that moves, both at
 /// once, and the window resized.
 pub(super) fn surfaces(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
     let fill = |name: &str| serde_json::from_value::<Fill>(name.into()).map_err(|_| anyhow::anyhow!("--surfaces: {name}"));
-    let looks: Vec<(&str, [Fill; 2])> = o.looks.split('/').map(|w| {
+    let looks: Vec<(&str, Look)> = o.looks.split('/').map(|w| {
+        if w == "retro" {
+            return Ok((w, Look::Retro));
+        }
         let (frames, elements) = w.split_once(':').ok_or_else(|| anyhow::anyhow!("--surfaces: {w}"))?;
-        anyhow::Ok((w, [fill(frames)?, fill(elements)?]))
+        anyhow::Ok((w, Look::Surfaces([fill(frames)?, fill(elements)?])))
     }).collect::<Result<_, _>>()?;
     glass::study(Study { always: true, ..Study::default() });
     println!("head,look,how,round,frames,cpu,cpu99,gpu,gpu99,gpu_mean,gpu_before,gpu_pass,copy,blurs,copies,graphics_mb,allocated_mb"); // i18n: not shown (a developer's bench)
@@ -222,10 +235,10 @@ pub(super) fn surfaces(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
         vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, way), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel }]
     };
     for round in 0..=o.rounds {
-        for (how, fills) in &looks {
+        for (how, look) in &looks {
             let n = if round == 0 { 12 } else { o.frames };
             for (background, name) in [(Background::None, "still"), (Background::PatternWaves, "moving")] { // i18n: not shown (the bench)
-                let mut b = staged_as(draw, o, "worn-still", background, Some(*fills))?;
+                let mut b = staged_as(draw, o, "worn-still", background, Some(*look))?;
                 for _ in 0..60 {
                     b.frame(Vec::new())?;
                 }

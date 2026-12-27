@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Rows written in one transaction.
-pub const BATCH: usize = 5_000;
+pub const BATCH: usize = if cfg!(test) { 250 } else { 5_000 };
 /// A database offered again after its import once it is this much larger (a quarter more).
 pub const GREW_NOTABLY: f64 = 1.25;
 /// Free space kept on the history's drive beyond what an import may write (AGENTS.md: never fill a disk).

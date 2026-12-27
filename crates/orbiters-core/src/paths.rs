@@ -44,7 +44,7 @@ pub fn roots() -> Option<&'static Roots> {
 
 /// Test builds: this process's own folders under the system's temporary folder (`orbiters-tests-<pid>`), made at the
 /// first ask. Those of test processes that ended are removed then: each holds a lock on a file in its folder while it
-/// lives. (A folder with no such file goes once it is older than a day.)
+/// lives. (A folder with no such file goes once it is older than an hour.)
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_roots() -> &'static Roots {
     static TEST: OnceLock<Roots> = OnceLock::new();
@@ -53,14 +53,14 @@ pub fn test_roots() -> &'static Roots {
     TEST.get_or_init(|| {
         let temp = std::env::temp_dir();
         if let Ok(entries) = std::fs::read_dir(&temp) {
-            let day = std::time::Duration::from_secs(24 * 3600);
+            let hour = std::time::Duration::from_secs(3600);
             for e in entries.flatten() {
                 if !e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
                     continue;
                 }
                 let ended = match std::fs::File::open(e.path().join(LIVES_FILE)) {
                     Ok(f) => f.try_lock().is_ok(),
-                    Err(_) => e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day),
+                    Err(_) => e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > hour),
                 };
                 if ended {
                     let _ = std::fs::remove_dir_all(e.path());

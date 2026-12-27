@@ -1133,8 +1133,17 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 fn leave_soon() {
     // Tests make links that close: their process stays.
     #[cfg(not(test))]
-    leave_after(LEAVE_AFTER, || std::process::exit(0));
+    leave_after(LEAVE_AFTER, || {
+        // (how a slow Quit is told apart: a window that got no frame, or one held while it lets go of the graphics card)
+        let at = if LEAVING.load(Ordering::Acquire) { "its own state is saved, the graphics card not let go of yet" } else { "its own work is not over" }; // i18n: not shown (the log)
+        log_info!("told to leave {after} s ago and still here: {at}", after = LEAVE_AFTER.as_secs(), at = orbiters_core::app_log::Word(at)); // i18n: not shown (the log)
+        orbiters_core::app_log::flush(Duration::from_millis(100));
+        std::process::exit(0)
+    });
 }
+
+/// The window closed and saved what is its own (`App::on_exit`): only its graphics are left to end.
+pub(crate) static LEAVING: AtomicBool = AtomicBool::new(false);
 
 /// How long a process told to close waits for its frame before it ends: under the service's grace at Quit.
 pub(crate) const LEAVE_AFTER: Duration = Duration::from_secs(3);

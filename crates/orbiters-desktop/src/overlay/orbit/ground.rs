@@ -1502,7 +1502,13 @@ mod tests {
         let record = started.clone();
         let helpers = move |watched: bool| {
             let acts = script.locked().pop_front().unwrap_or(Acts::Well);
-            let (helper, seen) = stand_in::helper(acts, (Duration::from_millis(800), Duration::from_millis(400)));
+            // The app's own limits for one that answers: with 400 ms for a frame, a busy computer had it given up as one that hangs, and the background
+            // at rest for good. Short ones only where it is meant to hang.
+            let limits = match acts {
+                Acts::HangsAfter(_) => (crate::ground_helper::FIRST_ANSWER, Duration::from_secs(1)),
+                _ => (crate::ground_helper::FIRST_ANSWER, crate::ground_helper::ANSWER),
+            };
+            let (helper, seen) = stand_in::helper(acts, limits);
             record.locked().push((watched, seen));
             Ok(helper)
         };

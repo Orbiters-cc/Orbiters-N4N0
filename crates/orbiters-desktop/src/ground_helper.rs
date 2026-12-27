@@ -636,7 +636,8 @@ mod tests {
     #[test]
     fn a_helper_that_answers_is_never_ended() {
         let look = AppearanceSettings::default();
-        let (mut helper, seen) = stand_in::helper(Acts::Well, QUICK);
+        // A second for each answer after the first, less than it is left idle below.
+        let (mut helper, seen) = stand_in::helper(Acts::Well, (FIRST_ANSWER, Duration::from_secs(1)));
         for _ in 0..3 {
             let still = helper.still(&look, Mood::Idle, [8, 5], 1.0).unwrap();
             assert_eq!((still.px, still.rgba[0]), ([8, 5], stand_in::STILL));
@@ -648,7 +649,7 @@ mod tests {
         let frames: Vec<At> = (0..stand_in::FRAMES + 3).map(|n| helper.next(n as f64 * 0.1).unwrap().1).collect();
         assert_eq!(frames, vec![At::Coming, At::Coming, At::Moving, At::Moving, At::Moving, At::Moving], "kept moving once come in");
         // Idle between requests for longer than its time to answer: nothing is due then.
-        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_millis(1300));
         assert!(helper.still(&look, Mood::Idle, [8, 5], 1.0).is_ok());
         drop(helper);
         assert!(!seen.killed.load(std::sync::atomic::Ordering::Relaxed), "ended though it answered");
@@ -664,7 +665,7 @@ mod tests {
         let began = Instant::now();
         assert!(helper.still(&look, Mood::Idle, [8, 5], 1.0).is_err());
         assert!(began.elapsed() < Duration::from_secs(10), "said at once, not at its time's end");
-        let (mut helper, _) = stand_in::helper(Acts::WrongSize, QUICK);
+        let (mut helper, _) = stand_in::helper(Acts::WrongSize, (FIRST_ANSWER, ANSWER));
         let e = helper.still(&look, Mood::Idle, [8, 5], 1.0).err().expect("a picture of 9x5 for 8x5");
         assert!(format!("{e:#}").contains("[9, 5]"), "{e:#}");
         helper.open(&look, Mood::Idle, [8, 5], 1.0).unwrap();

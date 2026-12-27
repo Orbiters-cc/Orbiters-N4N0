@@ -43,9 +43,13 @@ fn real() -> std::sync::Arc<orbiters_character::format::Character> {
 }
 
 /// Before frame `f` of a scene with the renderer: its worker is waited for.
-pub(super) fn wait(app: &mut App, name: &str, f: u32) {
+pub(super) fn wait(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     if name.starts_with("b1252-real") && (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // (It opens beside a character that stands there.)
+    if name == "b1252-real-gallery" && f == 400 {
+        crate::pages::home::figure::open(ctx, true);
     }
 }
 
@@ -104,7 +108,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     if name.starts_with("b1252-real") {
         home.character_mut().give(ctx, real(), if name.ends_with("headphones") { "headphones-on" } else { "stroll-in" });
     }
-    if name == "b1252-lane-gallery" || name == "b1252-real-gallery" {
+    if name == "b1252-lane-gallery" {
         crate::pages::home::figure::open(ctx, true);
     }
 }

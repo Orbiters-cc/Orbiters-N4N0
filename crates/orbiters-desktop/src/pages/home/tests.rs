@@ -1181,7 +1181,14 @@ fn the_vrchat_profile_card_never_sends_to_the_browser_under_vrchat_s_name() {
 }
 
 fn click(h: &mut Harness, label: &str) {
-    let (r, on) = orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
+    let find = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
+    // Under the window's foot: the page is scrolled to it, as a person does.
+    if find(h).0.bottom() > 770.0 {
+        let down = vec2(0.0, 600.0 - find(h).0.bottom());
+        h.frame(vec![Event::PointerMoved(pos2(400.0, 400.0)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: down, phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }]);
+        h.settle();
+    }
+    let (r, on) = find(h);
     assert!(on, "{label} takes a press");
     h.press(r.center());
     h.release(r.center());

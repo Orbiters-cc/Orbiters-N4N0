@@ -217,6 +217,8 @@ mod tests {
         assert_eq!(now(&c), None);
         c.update(|s| s.public_avatars.wears = Some(Wears { user: None, avatar: id(1) }));
         assert_eq!(now(&c), Some(id(1)), "the last one worn on this computer, nobody signed in");
+        // (An account is shown while it is the one of the member signed in to Orbiters.)
+        c.stand_in_vrchat_member("00000000000000000000000000000b29");
         let me = "usr_00000000-0000-4000-8000-0000000w0001";
         c.update(|s| s.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: me.into(), display_name: "Tester".into(), ..Default::default() }));
         orbiters_core::vrchat_api::note_wears(me, &id(2));

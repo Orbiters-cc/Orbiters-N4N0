@@ -103,7 +103,9 @@ pub fn glyph(painter: &Painter, center: egui::Pos2, size: f32, color: Color32) {
     let px = vec2((rect.width() * ppp).round().max(1.0), (rect.height() * ppp).round().max(1.0));
     let min = pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp);
     let shown = Rect::from_min_size(min, px / ppp);
-    draw(painter, shown, shown, Color32::from_rgb(r, g, b), Color32::WHITE.gamma_multiply(a as f32 / 255.0));
+    // (In Retro as N4N0's face: `n4n0_face::paint`.)
+    let (made, tint) = if crate::retro::on() { (Color32::WHITE, color) } else { (Color32::from_rgb(r, g, b), Color32::WHITE.gamma_multiply(a as f32 / 255.0)) };
+    draw(painter, shown, shown, made, tint);
 }
 
 /// The mark rasterised at `raster`'s pixel size in `color`, drawn into `shown` through `tint` (its opacity, without

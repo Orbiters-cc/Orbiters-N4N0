@@ -53,6 +53,7 @@ mod capture_actions;
 mod pause_resume;
 mod first_picture;
 mod language_live;
+mod theme_live;
 mod vrchat_login;
 mod live_cards;
 mod launcher;
@@ -92,6 +93,7 @@ mod b1216_shell;
 mod b1216_issues;
 mod b1223_prod;
 mod b1216_changelog;
+mod b1246_downloads;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
@@ -103,6 +105,7 @@ mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
 mod b1239_play;
+mod b1246_automations;
 mod b1239_toasts;
 mod b1239_download;
 mod b1237_calls;
@@ -282,11 +285,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             }
             // Any scene in a look of Settings, Appearance.
             "--appearance" => settings.appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
+            // And with these corners, elements and frames, by the names the settings have.
+            "--looks" => {
+                let named = it.next().context("--looks <corners>:<elements>:<frames>")?;
+                let mut parts = named.split(':').map(serde_json::Value::from);
+                let mut next = || parts.next().context("--looks <corners>:<elements>:<frames>");
+                let a = &mut settings.appearance;
+                (a.corners, a.elements, a.frames) = (Some(serde_json::from_value(next()?)?), Some(serde_json::from_value(next()?)?), Some(serde_json::from_value(next()?)?));
+            }
             "--optimized" => settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized,
             "--text-report" => {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));
                 orbiters_ui::text_audit::turn_on();
             }
+            "--glass" => orbiters_ui::glass::study(it.next().and_then(|w| orbiters_ui::glass::Study::parse(w)).context("--glass <solid|clear|panel|frosted>[,...]")?),
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -327,6 +339,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("theme-live") {
+        return theme_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("made-on") {
         return made_on::walk(&mut Offscreen::new()?, &out, &settings, scale);
@@ -509,6 +524,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1213-translate") {
         return orbit::b1213_footprint_shots(&out);
+    }
+    if only.as_deref() == Some("b1246-graphs") {
+        return orbit::b1246_graphs_shots(&out);
     }
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
     if only.as_deref() == Some("b1237-qr") {
@@ -3636,6 +3654,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1216_issues::append(&mut scenarios);
     // Batch 1216: release notes in Markdown, What's new at the first start of a new stable version, About's notes.
     b1216_changelog::append(&mut scenarios);
+    b1246_downloads::append(&mut scenarios);
     // Batch 1217 V5-V7: the hand player's light switches in Settings > N4N0.
     b1217_player_light::append(&mut scenarios);
     // Batch 1219 tools-ui: desktop Close all Cancel, Home VRCVideoCacher progress, Unity projects Update all.
@@ -3744,6 +3763,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
     b1239_play::append(&mut scenarios);
+    b1246_automations::append(&mut scenarios);
     b1239_toasts::append(&mut scenarios);
     b1239_download::append(&mut scenarios);
 
@@ -3937,6 +3957,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     b1236_other_tools::before(sc.name);
     b1237_automation::before(&ctl, sc);
     b1239_play::before(&ctl, sc);
+    b1246_automations::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -4107,10 +4128,12 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
+        b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
+        b1246_downloads::stage(&mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });
@@ -5863,7 +5886,9 @@ mod dashboard_tests {
                 let window = line.contains("egui::Window::new(") || line.contains("egui::Modal::new(");
                 // A layer drawn without an area: said in the line before.
                 let layer = line.contains(".layer_id(layer") && !(n > 0 && lines[n - 1].contains("front::layer("));
-                if area || window || layer {
+                // And one that is only painted on.
+                let painted = line.contains("layer_painter(") && line.contains("LayerId::new(");
+                if area || window || layer || painted {
                     wrong.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
                 }
             }

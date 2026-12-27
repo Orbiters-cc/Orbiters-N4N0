@@ -43,6 +43,7 @@ const KEEP: usize = 6;
 /// Paints the logo as an icon of `size` (a Phosphor glyph's font size) centred on `center`, in `color`, on whole
 /// pixels so that it stays sharp at small sizes.
 pub fn glyph(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let color = crate::retro::mapped(color);
     if color.a() == 0 {
         return;
     }

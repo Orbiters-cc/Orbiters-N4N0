@@ -35,7 +35,7 @@ pub(super) fn show(ed: &mut Editor, ui: &mut Ui, rect: Rect, title: &str) {
     let mut pu = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(ed.id.with("layers")));
     pu.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let (head, _) = pu.allocate_exact_size(vec2(inner.width(), 36.0), Sense::hover());
-    widgets::text(pu.painter(), pos2(head.left() + 4.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Layers"), 15.5).weight(weight::SEMIBOLD));
+    widgets::text(pu.painter(), pos2(head.left() + 4.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Layers")), 15.5).weight(weight::SEMIBOLD));
     let add = Button::new(if ed.adding { tr("Done") } else { tr("Add") }).icon(if ed.adding { icons::CHECK } else { icons::PLUS }).size(Size::Sm).id_salt("editor-add");
     let aw = add.desired_width(&pu);
     if super::super::sharing::pressed(add.show_at(&mut pu, Rect::from_min_size(pos2(head.right() - aw, head.center().y - 16.0), vec2(aw, 32.0)))) {
@@ -133,7 +133,9 @@ fn add_grid(ed: &mut Editor, ui: &mut Ui, open: f32, title: &str) {
         p.rect_filled(tile, theme::radius(9.0), theme::alpha(tint(*kind), 0.16));
         widgets::icon(p, tile.center(), glyph(*kind), 15.0, tint(*kind));
         let name = if *kind == Kind::Aberration { tr("Aberration") } else { kind.name() };
-        widgets::text_truncated(p, pos2(tile.right() + 8.0, c.center().y), Align2::LEFT_CENTER, &Txt::new(name, 12.5).weight(weight::MEDIUM), c.right() - tile.right() - 12.0);
+        let room = c.right() - tile.right() - 12.0;
+        let size = orbiters_ui::retro::fit(12.5, widgets::text_size(&gu, &Txt::new(name, 12.5).weight(weight::MEDIUM)).x, room);
+        widgets::text_truncated(p, pos2(tile.right() + 8.0, c.center().y), Align2::LEFT_CENTER, &Txt::new(name, size).weight(weight::MEDIUM), room);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(kind.about());
         if widgets::pressed(&resp) {
             add(ed, *kind, title);
@@ -213,7 +215,7 @@ pub(super) fn row_frame(ui: &mut Ui, id: Id, r: Rect, selected: bool, sense: Sen
     let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let chosen = anim::toggle(ui.ctx(), id.with("chosen"), selected, Spring::SOFT);
     let p = ui.painter();
-    p.rect_filled(r, theme::radius(12.0), theme::mix(theme::white(0.035 * hover), theme::alpha(theme::accent(), 0.13), chosen));
+    p.rect_filled(r, theme::radius(12.0), orbiters_ui::retro::chosen(theme::mix(theme::white(0.035 * hover), theme::alpha(theme::accent(), 0.13), chosen), chosen));
     if chosen > 0.01 {
         p.rect_stroke(r, theme::radius(12.0), egui::Stroke::new(1.0, theme::alpha(theme::accent(), 0.45 * chosen)), egui::StrokeKind::Inside);
     }
@@ -445,7 +447,7 @@ fn stack_rows(ed: &mut Editor, ui: &mut Ui, stack: Option<usize>, indent: f32) {
         let mut lu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(row_id));
         if is_dragged {
             lu.painter().rect_filled(r.translate(vec2(0.0, 4.0)), theme::radius(12.0), theme::black(0.35));
-            lu.painter().rect_filled(r, theme::radius(12.0), theme::ink_750());
+            orbiters_ui::surface::cover_rounded(lu.painter(), r, 12.0, theme::ink_750());
         }
         let resp = row_frame(&mut lu, row_id, r, selected || is_dragged, Sense::click_and_drag());
         let kind = l.effect.kind();

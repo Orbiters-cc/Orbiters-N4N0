@@ -91,6 +91,15 @@ pub(super) fn allowed(gpu: &Handles) -> bool {
     (!gpu.adapter.integrated || cfg!(target_os = "macos")) && !FLAT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What a card's splats are read from.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Source {
+    /// A capture's folder on this computer, made here or fetched from another of the person's.
+    Session(PathBuf),
+    /// The file of one from Orbiters, where it starts and which way it looks, and its picture's shape.
+    Fetched { file: PathBuf, eye: [f32; 3], forward: [f32; 3], shape: f32 },
+}
+
 /// A capture's small set, and the picture it is of.
 struct Small {
     g: Gaussians,
@@ -125,8 +134,19 @@ impl Small {
         Camera::look(eye, forward, self.up, fov, w, h)
     }
 
+    fn make(of: &Source) -> anyhow::Result<Self> {
+        match of {
+            Source::Session(dir) => Self::of_session(dir),
+            Source::Fetched { file, eye, forward, shape } => {
+                let g = orbiters_reconstruct::web::read_splat(&std::fs::read(file)?)?;
+                let v = views::View { position: *eye, forward: *forward, fov_y: crate::pages::splats::SHARED_FOV_Y, time_ns: None, framed: false };
+                Self::seen_from(g, None, v, [0.0, 1.0, 0.0], *shape)
+            }
+        }
+    }
+
     /// Of the reconstructed capture in `dir`, its edits applied.
-    fn make(dir: &Path) -> anyhow::Result<Self> {
+    fn of_session(dir: &Path) -> anyhow::Result<Self> {
         let result = reconstruction::result_dir(dir);
         let (g, _, _) = edit::read_edited(&result.join(reconstruction::PLY_FILE))?;
         let sky = match orbiters_reconstruct::lights::sky_file(&result) {
@@ -136,9 +156,13 @@ impl Small {
         let p = views::pictured(dir).ok_or_else(|| anyhow::anyhow!("no picture of its own"))?; // i18n: not shown
         let (all, _) = views::recorded(dir)?;
         let v = all.get(p.index).copied().ok_or_else(|| anyhow::anyhow!("no such view"))?; // i18n: not shown
-        let depth = views::depth_ahead(&g, &views::View { forward: p.forward, fov_y: p.fov_y, ..v }).min(PIVOT);
-        let shape = shape_of(dir).unwrap_or(16.0 / 9.0);
-        let mut made = Self { g: Gaussians::default(), sky, eye: v.position, forward: p.forward, up: p.up, fov_y: p.fov_y, shape, depth, reach: [0.0; 4] };
+        Self::seen_from(g, sky, views::View { forward: p.forward, fov_y: p.fov_y, ..v }, p.up, shape_of(dir).unwrap_or(16.0 / 9.0))
+    }
+
+    /// What of `g` a picture of shape `shape` from `v` shows, turned as far as a card turns.
+    fn seen_from(g: Gaussians, sky: Option<SkyMap>, v: views::View, up: [f32; 3], shape: f32) -> anyhow::Result<Self> {
+        let depth = views::depth_ahead(&g, &v).min(PIVOT);
+        let mut made = Self { g: Gaussians::default(), sky, eye: v.position, forward: v.forward, up, fov_y: v.fov_y, shape, depth, reach: [0.0; 4] };
         let w = ((MADE_H as f32 * shape) as u32).max(16);
         let look = |across: f32, up: f32| {
             let (eye, forward) = turned(made.eye, made.forward, made.up, made.depth, [across * FURTHEST[0], up * FURTHEST[1]]);
@@ -247,26 +271,35 @@ fn smaller(s: SkyMap) -> SkyMap {
     SkyMap { width: to as u32, rgb }
 }
 
-/// The file of `dir`'s small set, for its reconstruction and edits as they are now.
-fn file_of(dir: &Path, folder: &Path) -> Option<PathBuf> {
+/// The file of a capture's small set, for its reconstruction and edits as they are now.
+fn file_of(of: &Source, folder: &Path) -> Option<PathBuf> {
     use std::hash::{Hash as _, Hasher as _};
-    let result = reconstruction::result_dir(dir);
-    let m = std::fs::metadata(result.join(reconstruction::PLY_FILE)).ok()?;
     let mut h = std::hash::DefaultHasher::new();
-    (dir, m.len(), m.modified().ok()?, edit::generation(&result).ok()?).hash(&mut h);
+    match of {
+        Source::Session(dir) => {
+            let result = reconstruction::result_dir(dir);
+            let m = std::fs::metadata(result.join(reconstruction::PLY_FILE)).ok()?;
+            (dir, m.len(), m.modified().ok()?, edit::generation(&result).ok()?).hash(&mut h);
+        }
+        Source::Fetched { file, eye, forward, shape } => {
+            let m = std::fs::metadata(file).ok()?;
+            let from = [*eye, *forward].concat().into_iter().chain([*shape]).map(f32::to_bits).collect::<Vec<_>>();
+            (file, m.len(), m.modified().ok()?, from).hash(&mut h);
+        }
+    }
     Some(folder.join(format!("{:016x}.bin", h.finish())))
 }
 
-/// The small set of `dir`: the one on the disk, or made now and kept there, the ones used longest ago going.
-fn small_of(dir: &Path, folder: &Path) -> anyhow::Result<Small> {
-    let path = file_of(dir, folder);
+/// The small set of a capture: the one on the disk, or made now and kept there, the ones used longest ago going.
+fn small_of(of: &Source, folder: &Path) -> anyhow::Result<Small> {
+    let path = file_of(of, folder);
     if let Some(s) = path.as_deref().and_then(Small::read) {
         if let Some(f) = path.as_deref().and_then(|p| std::fs::File::options().write(true).open(p).ok()) {
             let _ = f.set_modified(std::time::SystemTime::now());
         }
         return Ok(s);
     }
-    let made = small::calmly(|| Small::make(dir))?;
+    let made = small::calmly(|| Small::make(of))?;
     if let Some(p) = path {
         // Without its file it is made again the next time: nothing else is lost.
         if std::fs::create_dir_all(folder).is_ok() && made.write(&p).is_ok() {
@@ -343,7 +376,7 @@ fn told(off: f32, pointer: Option<[f32; 2]>, reach: [f32; 4]) -> [f32; 2] {
 #[derive(Clone, Debug, PartialEq)]
 struct Ask {
     key: String,
-    dir: PathBuf,
+    of: Source,
     /// Its reconstruction and edits: another word is another set.
     stamp: String,
     size: (u32, u32),
@@ -433,7 +466,7 @@ fn load(shared: &Shared, folder: &Path, window: &(wgpu::Device, wgpu::Queue)) {
                 s = shared.wake.wait_locked(s);
             }
         };
-        let made = small_of(&next.dir, folder);
+        let made = small_of(&next.of, folder);
         if let Err(e) = &made {
             orbiters_core::log_info!("a card of a 3D capture stays flat: {e}", e = format!("{e:#}"));
         }
@@ -443,9 +476,10 @@ fn load(shared: &Shared, folder: &Path, window: &(wgpu::Device, wgpu::Queue)) {
         drop(s);
         shared.wake.notify_all();
         // Its still picture in the same lamps (they were kept, and the capture reconstructed again since): the two never differ for long.
-        if edit::picture_behind(&reconstruction::result_dir(&next.dir)) {
+        let Source::Session(dir) = &next.of else { continue };
+        if edit::picture_behind(&reconstruction::result_dir(dir)) {
             let _working = crate::pages::Working::begin();
-            if let Err(e) = crate::pages::splats::redraw_picture(&next.dir, window.clone()) {
+            if let Err(e) = crate::pages::splats::redraw_picture(dir, window.clone()) {
                 orbiters_core::log_info!("the picture of a 3D capture stays as it is: {e}", e = format!("{e:#}"));
             }
         }
@@ -780,10 +814,10 @@ impl Live {
         self.asks.clear();
     }
 
-    /// The card `key` of the reconstructed capture in `dir` (`stamp`: which reconstruction and edits), its picture in `picture`: asks for it and
+    /// The card `key` of the reconstructed capture `of` (`stamp`: which reconstruction and edits), its picture in `picture`: asks for it and
     /// gives what to paint over its flat picture.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn card(&mut self, ctx: &egui::Context, gpu: &Handles, key: &str, dir: &Path, stamp: String, picture: Rect, has: Held) -> Option<Over> {
+    pub(super) fn card(&mut self, ctx: &egui::Context, gpu: &Handles, key: &str, of: Source, stamp: String, picture: Rect, has: Held) -> Option<Over> {
         let now = Instant::now();
         let half = (0.5 * self.page.height()).max(1.0);
         let off = ((picture.center().y - self.page.center().y) / half).clamp(-1.0, 1.0);
@@ -835,7 +869,7 @@ impl Live {
         }
         let pose = pose.at;
         let frame = picture.width() / picture.height().max(1.0);
-        let ask = Ask { key: key.to_owned(), dir: dir.to_owned(), stamp, size: sized.drawn, frame, pose, pointed: has.pointer.is_some() };
+        let ask = Ask { key: key.to_owned(), of, stamp, size: sized.drawn, frame, pose, pointed: has.pointer.is_some() };
         self.asks.push((off.abs(), ask));
         let n = self.shown.get_mut(key)?;
         n.seen = now;

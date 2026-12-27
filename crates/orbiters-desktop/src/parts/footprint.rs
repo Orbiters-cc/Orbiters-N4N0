@@ -28,7 +28,7 @@ pub struct Machine {
     /// The Live view's last points, newest last (`crate::perf::live::TAIL` of them): the window keeps the five minutes.
     #[serde(default)]
     pub tail: Vec<crate::perf::live::LivePoint>,
-    /// How often the Live view's points come, ms: a second, or 15 s beside a game on a Mac (the sampler's cost kept there).
+    /// How often the Live view's points come, ms: a second, or 3 s beside a game on a Mac (the sampler's cost kept there).
     #[serde(default)]
     pub live_every_ms: u32,
     /// The graphics card `gpu_percent` is of, by name: the one VRChat renders on (a computer may have two, batch 1208).

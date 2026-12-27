@@ -367,6 +367,8 @@ pub(super) struct Runtime {
     restore_again: Option<Instant>,
     /// The saved session is being read back and checked with VRChat now (r21).
     restoring_now: bool,
+    /// Whose own picture is still to be read ([`Controller::vrchat_portrait_tick`]).
+    portrait: Option<Portrait>,
     /// Whom what the status says of a VRChat account is for (verify-r21 Major 2, verify2-r21 M2, verify3-r21 B6), and whom
     /// the list on Home is: shown to that one only ([`super::vrchat_scope::enforce`]).
     pub(super) status_for: Option<Stamp>,
@@ -450,7 +452,7 @@ impl Default for Runtime {
         let ask: Asker = Arc::new(|_: &Api, _: &str| Err(anyhow::anyhow!("tests never reach Orbiters")));
         #[cfg(not(test))]
         let ask: Asker = Arc::new(|api: &Api, token: &str| api.vrchat_login_feature(token));
-        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, coming_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
+        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, portrait: None, status_for: None, list_for: None, coming_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
     }
 }
 impl Runtime {
@@ -569,6 +571,14 @@ impl Runtime {
         self.saved.unwrap_or(false)
     }
 }
+/// The account a saved session was read back for, whose own picture comes after its friends.
+struct Portrait {
+    client: Arc<ClientLock>,
+    user: User,
+    stamp: Stamp,
+    /// [`Runtime::cache_generation`] when the session was read.
+    cache_generation: u64,
+}
 impl Controller {
     /// Where the Orbiters account stands, for VRChat's sign-in: checking it or Orbiters out of reach keeps it (r20: only
     /// "signed in" did, so an Orbiters server that could not be reached signed VRChat out).
@@ -630,6 +640,13 @@ impl Controller {
                 super::scheduler::Step::Wait(ctl.vrchat_feature_rests())
             },
         );
+        self.schedule_with(super::scheduler::Lane::Io, super::scheduler::PORTRAIT, |_| (), false, |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            ctl.vrchat_portrait_tick();
+            super::scheduler::Step::Wait(None)
+        });
     }
     /// How long until the next look: half a second while a window shows the sign-in or something of it is under way, else until
     /// Orbiters is asked again, its last yes is too old or the saved session is read again (looked at now and then all the same:
@@ -783,7 +800,8 @@ impl Controller {
                 }
                 result
             };
-            // Its picture comes after: "signed in" shows as soon as VRChat said who it is (r21).
+            // Its picture comes after: "signed in" shows as soon as VRChat said who it is (r21). And after the friends, in a turn
+            // of its own: read here, it held the thread they waited for as long as VRChat took to give it.
             let signed_in = match &result {
                 Ok(Some(Login::SignedIn(u))) => Some(u.clone()),
                 _ => None,
@@ -810,30 +828,35 @@ impl Controller {
             }
             self.finish_vrchat(generation, id, stamp, result, None);
             if let Some(user) = signed_in {
-                let portrait = if user.picture().is_empty() { None } else { client.detached("login_portrait", |_| Ok(()), |c| c.image(user.picture())).ok().and_then(picture) };
-                #[cfg(test)]
-                self.test_point("portrait");
-                let mut displayed = false;
-                self.publish_login(stamp, |st, _| {
-                    displayed = st.user.as_ref().is_some_and(|u| u.id == user.id);
-                    if displayed && portrait.is_some() {
-                        st.picture = portrait.clone();
-                    }
-                });
-                // Kept only while that account is still the one shown, for the Orbiters account it is shown to, and no
-                // sign-out or change of identity came while the picture was read (verify-r21 Major 3).
-                let owner = stamp.owner.member.clone();
-                let rt = self.vrchat_login.locked();
-                if displayed && rt.cache_generation == cache_generation {
-                    if let Some(path) = rt.cache_path.as_deref() {
-                        write_account_cache(path, &user, portrait.as_ref(), &owner);
-                    }
-                }
-                drop(rt);
+                self.vrchat_login.locked().portrait = Some(Portrait { client, user, stamp: stamp.clone(), cache_generation });
+                self.rests.wake(super::scheduler::PORTRAIT);
             }
         }
         self.settle_vrchat_status(matches!(orbiters, Orbiters::Gone));
         self.vrchat_through_follows_devices();
+    }
+    /// The signed-in account's own picture, read once its saved session was: shown and kept with its name for the next start. One
+    /// that cannot be read leaves the one known before.
+    pub(super) fn vrchat_portrait_tick(self: &Shared) {
+        let Some(Portrait { client, user, stamp, cache_generation }) = self.vrchat_login.locked().portrait.take() else { return };
+        let portrait = if user.picture().is_empty() { None } else { client.detached("login_portrait", |_| Ok(()), |c| c.image(user.picture())).ok().and_then(picture) };
+        #[cfg(test)]
+        self.test_point("portrait");
+        let mut displayed = false;
+        self.publish_login(&stamp, |st, _| {
+            displayed = st.user.as_ref().is_some_and(|u| u.id == user.id);
+            if displayed && (portrait.is_some() || user.picture().is_empty()) {
+                st.picture = portrait.clone();
+            }
+        });
+        // Kept only while that account is still the one shown, for the Orbiters account it is shown to, and no
+        // sign-out or change of identity came while the picture was read (verify-r21 Major 3).
+        let rt = self.vrchat_login.locked();
+        if displayed && rt.cache_generation == cache_generation {
+            if let Some(path) = rt.cache_path.as_deref() {
+                write_account_cache(path, &user, portrait.as_ref(), &stamp.owner.member);
+            }
+        }
     }
     /// The session waits for Orbiters, which was asked and did not answer (out of reach), or whose last yes is too old.
     pub(super) fn vrchat_orbiters_unanswered(&self) -> bool {
@@ -1553,13 +1576,15 @@ impl Controller {
             match result {
                 Ok(Some(Login::SignedIn(u))) => {
                     status.restoring = false;
+                    // The picture kept from the last run stays until the account's own is read: it is the same person's.
+                    let kept = status.picture.take().filter(|_| status.user.as_ref().or(status.known.as_ref()).is_some_and(|k| k.id == u.id));
                     status.user = Some(u);
                     status.shared = rt.gate.shared();
                     status.known = None;
                     status.methods.clear();
                     status.qr = None;
                     status.error = None;
-                    status.picture = picture;
+                    status.picture = picture.or(kept);
                 }
                 Ok(Some(Login::TwoFactor(m))) => {
                     status.methods = m;
@@ -2265,7 +2290,10 @@ mod tests {
         account_read(&c);
         let ticking = {
             let c = c.clone();
-            std::thread::spawn(move || c.vrchat_feature_tick())
+            std::thread::spawn(move || {
+                c.vrchat_feature_tick();
+                c.vrchat_portrait_tick();
+            })
         };
         // Signed in shown, its picture still being read: the Orbiters account changes.
         for _ in 0..400 {
@@ -2278,6 +2306,93 @@ mod tests {
         orbiters_account(&c, Server::current(), "another-token", AccountState::SignedOut);
         ticking.join().unwrap();
         assert!(!path.exists(), "no cache written for an account no longer shown");
+    }
+
+    /// 10WH: the friends do not wait for the account's own picture, which VRChat may give late, not at all or refuse; the picture
+    /// known from the last run stays meanwhile, and after a refusal.
+    #[test]
+    fn the_friends_come_while_the_own_picture_does_not() {
+        // (a real id: an account whose answer names none is nobody's list)
+        const ME: &str = "usr_00000000-0000-4000-8000-0000000000ee";
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (answer, waits) = std::sync::mpsc::channel::<()>();
+        let (waits, told) = (Mutex::new(waits), asked.clone());
+        let c = launch(
+            move |_, url| {
+                if url.ends_with("/auth/user") {
+                    (200, serde_json::json!({"id": ME, "displayName": "Tester", "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}))
+                } else if url.contains("/file/") {
+                    told.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = waits.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                    (404, serde_json::json!({}))
+                } else if url.contains("/auth/user/friends") && url.contains("offline=false") && url.contains("offset=0") {
+                    (200, serde_json::json!([{"id": "usr_00000000-0000-4000-8000-000000000001", "displayName": "Ada", "status": "active", "location": "private", "tags": []}]))
+                } else if url.contains("/auth/user/friends") || url.contains("/favorite") || url.contains("/notifications") {
+                    (200, serde_json::json!([]))
+                } else {
+                    (404, serde_json::json!({}))
+                }
+            },
+            Some(true),
+            true,
+        );
+        let path = test_cache("friends-first");
+        c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
+        let last_run = Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255].into() };
+        let user = serde_json::from_value(serde_json::json!({"id": ME, "displayName": "Tester"})).unwrap();
+        write_account_cache(&path, &user, Some(&last_run), &owner_now(&c).unwrap());
+        account_read(&c);
+        let network = c.scheduler.hold();
+        c.start_vrchat_login();
+        c.start_launcher();
+        // (written again once the picture was answered)
+        std::fs::remove_file(&path).unwrap();
+        drop(network);
+        let until = |what: &str, pred: &dyn Fn() -> bool| {
+            let from = Instant::now();
+            while !pred() {
+                assert!(from.elapsed() < Duration::from_secs(20), "{what}: {:?}", c.view().vrchat_login);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("the friends, with no answer about the picture", &|| c.view().launcher.friends.iter().any(|f| f.name == "Ada"));
+        until("the picture asked for", &|| asked.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!path.exists());
+        assert_eq!(c.view().vrchat_login.picture, Some(last_run.clone()));
+        drop(answer);
+        until("the name kept for the next start", &|| path.exists());
+        assert_eq!(c.view().vrchat_login.picture, Some(last_run.clone()), "refused: the last one stays");
+        c.scheduler.close();
+    }
+
+    /// 10WH: Home's first picture waits for the friends loop's first look: it comes at once, whether VRChat is signed out or
+    /// Orbiters gives no answer, and asks nothing of VRChat.
+    #[test]
+    fn the_first_look_waits_for_no_server() {
+        for (saved, orbiters) in [(false, Some(true)), (true, None)] {
+            let (c, asked) = launch_of(me, orbiters, saved, tester_account());
+            let (answer, waits) = std::sync::mpsc::channel::<()>();
+            let network = c.scheduler.hold();
+            let waits = Arc::new(Mutex::new(waits));
+            for name in ["slow-1", "slow-2"] {
+                let waits = waits.clone();
+                c.schedule(super::super::scheduler::Lane::Io, name, |_| (), move |_| {
+                    let _ = waits.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                    super::super::scheduler::Step::Done
+                });
+            }
+            c.start_vrchat_login();
+            c.start_launcher();
+            drop(network);
+            let from = Instant::now();
+            while !c.view().launcher_looked {
+                assert!(from.elapsed() < Duration::from_secs(10), "saved {saved}: no first look while others wait for a server");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(asked.lock().unwrap().is_empty(), "{:?}", asked.lock().unwrap());
+            drop(answer);
+            c.scheduler.close();
+        }
     }
 
     // --- verify2-r21 M2 and M6. ---

@@ -455,7 +455,10 @@ pub fn reclaim_gpu_and_heap(
         targets_freed = match mode {
             GpuShed::TexturesOnly => 0,
             GpuShed::Unused(pass) => gpu.shed_unused_ui_targets(pass),
-            GpuShed::All => gpu.shed_all_ui_targets(),
+            GpuShed::All => {
+                orbiters_ui::surface::shed(ctx);
+                gpu.shed_all_ui_targets()
+            }
         };
         if tex_count > 0 || targets_freed > 0 {
             let _ = gpu.device.poll(eframe::wgpu::PollType::Poll);

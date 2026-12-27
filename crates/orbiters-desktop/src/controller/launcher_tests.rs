@@ -627,6 +627,8 @@ struct PretendMac {
     got_obelisk: std::sync::atomic::AtomicBool,
     got_vrchat: std::sync::atomic::AtomicBool,
     cannot_install: bool,
+    /// The person presses Stop while it downloads.
+    stopped: bool,
     installs: Mutex<u32>,
     /// A Mac that starts the game itself (the engine without a window): what each start was given, whether one is
     /// still under way, why the last one failed.
@@ -724,9 +726,13 @@ impl Machine for PretendMac {
     fn by_hand(&self) -> bool {
         true
     }
-    fn install_engine(&self, progress: &dyn Fn(EngineSetup), _stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    fn install_engine(&self, progress: &dyn Fn(EngineSetup), stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
         *self.installs.lock().unwrap() += 1;
         progress(EngineSetup::Downloading { percent: 50 });
+        if self.stopped {
+            crate::controller::downloads::stop(crate::controller::downloads::ENGINE);
+            return if stop.load(Ordering::Relaxed) { Err("stopped".into()) } else { Ok(()) };
+        }
         if self.cannot_install {
             return Err("no network".into());
         }
@@ -4630,4 +4636,20 @@ fn a_friend_nobody_can_name_shows_once_somebody_can() {
     s.read(&[], &[]);
     assert!(matches!(s.c.view().launcher.friend(&nth(100)).unwrap().whereabouts, Whereabouts::World(_)));
     assert_eq!(s.told(570), (vec![], Some(0)));
+}
+
+/// Stop while a Mac gets what runs VRChat: Home is as before the press, with no failure said, and nothing plays later by
+/// itself; the next press sets it up.
+#[test]
+fn stopping_the_set_up_of_a_mac_leaves_home_as_before() {
+    let c = mac(Arc::new(PretendMac { direct: true, stopped: true, ..Default::default() }));
+    assert_eq!(c.launcher_do(Action::InstallEngine { profile: 0 }), None);
+    assert_eq!(c.view().launcher.engine_setup, None);
+    let rt = c.launcher.locked();
+    assert!(rt.queued.is_none() && rt.play_when_ready.is_none());
+    drop(rt);
+    let again = Arc::new(PretendMac { direct: true, ..Default::default() });
+    c.launcher_machine(again.clone());
+    assert_eq!(c.launcher_do(Action::InstallEngine { profile: 0 }), None);
+    assert!(again.installed(), "the next press sets it up");
 }

@@ -615,6 +615,9 @@ pub struct Panels {
     hidden_from_snap: Option<HiddenMenus>,
     /// Desktop window client size when placing `Zone::SheetPeek` on screen (`None` in VR).
     peek_client: Option<egui::Vec2>,
+    /// The footprint sheet's tab, and the five minutes its graphs show.
+    footprint_view: Option<crate::live_graph::LiveView>,
+    footprint_minutes: panels::footprint_sheet::Minutes,
     /// Overlay Free space sheet state (batch 1212).
     free_space_tab: panels::FreeSpaceTab,
     free_space_choice: Option<crate::parts::quick_clean::Choice>,
@@ -921,6 +924,8 @@ impl Panels {
             opened_in_browser: Vec::new(),
             hidden_from_snap: None,
             peek_client: None,
+            footprint_view: None,
+            footprint_minutes: Default::default(),
             free_space_tab: panels::FreeSpaceTab::Clean,
             free_space_choice: None,
             free_space_choice_snap: None,

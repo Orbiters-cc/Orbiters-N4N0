@@ -177,7 +177,7 @@ fn end(s: &mut Autoscroll, out: &mut Vec<Event>) {
 /// for the way it scrolls; call it once a frame after the interface.
 pub fn paint(ctx: &Context) {
     let Some(a) = ctx.data(|d| d.get_temp::<Autoscroll>(id())).and_then(|s| s.active) else { return };
-    let p = ctx.layer_painter(LayerId::new(Order::Tooltip, id()));
+    let p = crate::front::painter(ctx, LayerId::new(Order::Tooltip, id()));
     let c = a.origin;
     let r = 15.0;
     p.circle_filled(c, r, theme::black(0.62));

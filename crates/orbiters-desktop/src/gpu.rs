@@ -11,6 +11,7 @@
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetupCreateNew};
 use eframe::wgpu;
+use orbiters_core::locks::*;
 use orbiters_core::settings::WindowGpu;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -29,11 +30,48 @@ fn handle_gpu_error(role: &'static str, oom: &AtomicBool, count: &AtomicU64, e: 
         oom.store(true, Ordering::SeqCst);
     }
     let n = count.fetch_add(1, Ordering::Relaxed);
-    if n < 5 || n.is_multiple_of(100) {
-        // Its kind, in the source's own words: the error's text may name what the person has (it stays on the console).
-        let role = orbiters_core::app_log::Word(role);
-        let kind = orbiters_core::app_log::Word(error_kind(&e));
+    let kind = error_kind(&e);
+    let first = {
+        let mut told = TOLD.locked();
+        !told.contains(&kind) && {
+            told.push(kind);
+            true
+        }
+    };
+    let (role, kind) = (orbiters_core::app_log::Word(role), orbiters_core::app_log::Word(kind));
+    if first {
+        // (Its kind alone told nobody that a buffer was still being read, batch 1247.)
+        log_warn!("{role} GPU error ({}): {kind}: {said}", n + 1, role = role, kind = kind, said = Said::of(&e));
+    } else if n < 5 || n.is_multiple_of(100) {
         log_warn!("{role} GPU error ({}): {kind}: {e}", n + 1, role = role, kind = kind, e = e);
+    }
+}
+
+/// The kinds of error whose text this process's log has.
+static TOLD: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// The beginning of what wgpu says of an error: its own words, the names this source gives its buffers and passes, and numbers.
+/// A folder, an address or an id in a driver's words is taken out ([`orbiters_core::app_log::redacted`]).
+struct Said(String);
+
+impl Said {
+    const MOST: usize = 200;
+
+    fn of(e: &wgpu::Error) -> Self {
+        let text = e.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+        Self(orbiters_core::app_log::redacted(&text).chars().take(Self::MOST).collect())
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl orbiters_core::app_log::Plain for Said {
+    fn plain(&self) -> String {
+        self.0.clone()
     }
 }
 
@@ -196,7 +234,7 @@ impl Handles {
     pub fn shed_all_ui_targets(&self) -> usize {
         let mut renderer = self.textures.write();
         let res = &mut renderer.callback_resources;
-        orbiters_ui::blur::shed_all(res) + orbiters_ui::background::shed_all(res)
+        orbiters_ui::blur::shed_all(res) + orbiters_ui::backdrop::shed_all(res) + orbiters_ui::background::shed_all(res)
     }
 
     /// Releases offscreen blur and background render targets not painted on `current_pass` (page or sub-tab switch).
@@ -392,6 +430,8 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..base };
         wgpu::DeviceDescriptor {
             label: Some("orbiters window"), // i18n: not shown
+            // Its clock, where it has one: panels are glass only where the GPU keeps up (`orbiters_ui::glass::SLOW`).
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: within(limits(base), &gpu),
             memory_hints: WINDOW_MEMORY,
             ..Default::default()
@@ -743,6 +783,17 @@ mod tests {
         super::handle_gpu_error("3D worlds", &oom, &count, wgpu::Error::OutOfMemory { source: dummy() });
         assert!(oom.load(Ordering::SeqCst), "OutOfMemory must flip the OOM flag");
         assert_eq!(count.load(Ordering::Relaxed), 3);
+    }
+
+    /// The log says what the GPU refused, briefly, and nothing of the person's.
+    #[test]
+    fn an_errors_words_are_in_the_log_without_folders() {
+        let said = |text: &str| super::Said::of(&wgpu::Error::Validation { source: Box::new(std::io::Error::other("synthetic")), description: text.into() }).0;
+        let refused = said("Validation Error\n\nCaused by:\n  In Queue::submit\n    Buffer with 'orbiters meter' label is still mapped\n");
+        assert!(refused.contains("In Queue::submit Buffer with 'orbiters meter' label is still mapped"), "{refused}");
+        let folder = said(r"compiling C:\Users\Somebody\AppData\Local\x.hlsl failed");
+        assert!(!folder.contains("Somebody") && folder.contains("failed"), "{folder}");
+        assert!(said(&"a word ".repeat(100)).chars().count() <= super::Said::MOST);
     }
 
     /// N21: window startup error classification names OOM and shader translation with closed-set log words.

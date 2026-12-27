@@ -269,7 +269,7 @@ pub fn paint(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, time: T
     };
     let size = laid.size.unwrap_or(rect.size());
     let opaque = !laid.picture && laid.radius <= 0.5 && laid.fade >= 0.999;
-    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, ctx: ctx.clone() };
+    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, rect, ctx: ctx.clone() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
@@ -364,6 +364,19 @@ pub struct BackgroundResources {
     glow: Option<glow_cache::GlowCache>,
     /// Scenes drawn since the start (tests, the bench).
     drawn: u64,
+    /// What was painted in the pass `painted_in`, in order (`None`: the glow), and where: what [`again`] draws.
+    painted: Vec<(Option<Id>, Rect)>,
+    painted_in: u64,
+}
+
+impl BackgroundResources {
+    fn painted(&mut self, what: Option<Id>, rect: Rect, pass: u64) {
+        if self.painted_in != pass {
+            self.painted.clear();
+            self.painted_in = pass;
+        }
+        self.painted.push((what, rect));
+    }
 }
 
 struct Shown {
@@ -374,6 +387,111 @@ struct Shown {
     last_over: Option<Over>,
     bind: wgpu::BindGroup,
     pass: u64,
+    again: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+/// The pipelines of [`again`].
+pub(crate) struct AgainPipelines {
+    scene: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+}
+
+impl AgainPipelines {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let over = |blend| Some(wgpu::ColorTargetState { format: crate::blur::OFFSCREEN, blend, write_mask: wgpu::ColorWrites::ALL });
+        Self {
+            scene: scenes::pipeline(device, concat!(include_str!("full.wgsl"), include_str!("composite.wgsl")), "vs_full", &[over(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))], 1),
+            glow: scenes::pipeline(device, glow_cache::BLIT_SHADER, "vs_main", &[over(None)], 1),
+        }
+    }
+}
+
+/// A background's picture drawn once more, into a copy of the window ([`crate::backdrop`]): the picture is there already, so
+/// this is one textured triangle.
+pub(crate) struct Again {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+}
+
+impl Again {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'static>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Whether a background fills `area` (the little pictures of the picker do not).
+fn fills(rect: &Rect, area: &Rect) -> bool {
+    (rect.min - area.min).abs().max_elem() < 1.0 && (rect.max - area.max).abs().max_elem() < 1.0
+}
+
+/// Tells the pictures of the backgrounds that fill `area` in this pass apart from those of another moment. 0: none does.
+pub(crate) fn stamp(resources: &egui_wgpu::CallbackResources, area: Rect, pass: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some(res) = resources.get::<BackgroundResources>().filter(|r| r.painted_in == pass) else { return 0 };
+    let mut h = crate::blur::Fingerprint::default();
+    let mut any = false;
+    for (what, _) in res.painted.iter().filter(|(_, r)| fills(r, &area)) {
+        any = true;
+        match what {
+            Some(id) => {
+                let Some(shown) = res.shown.get(id) else { continue };
+                (id, shown.drawn).hash(&mut h);
+                h.write(bytemuck::bytes_of(&shown.last_over.unwrap_or(bytemuck::Zeroable::zeroed())));
+            }
+            None => {
+                if let Some(glow) = &res.glow {
+                    glow.stamp(&mut h);
+                }
+            }
+        }
+    }
+    if any { h.finish().max(1) } else { 0 }
+}
+
+/// The backgrounds that fill `area` in this pass, back to front, to draw into a copy of it ([`crate::blur::OFFSCREEN`]).
+pub(crate) fn again(device: &wgpu::Device, queue: &wgpu::Queue, resources: &mut egui_wgpu::CallbackResources, pipelines: &AgainPipelines, area: Rect, pass: u64) -> Vec<Again> {
+    let Some(res) = resources.get_mut::<BackgroundResources>().filter(|r| r.painted_in == pass) else { return Vec::new() };
+    let mut all = Vec::new();
+    for (what, _) in res.painted.iter().filter(|(_, r)| fills(r, &area)) {
+        match what {
+            Some(id) => {
+                let Some(shown) = res.shown.get_mut(id) else { continue };
+                // The copy holds gamma-encoded colours.
+                let Some(mut over) = shown.last_over else { continue };
+                over.extra[0] = 0.0;
+                let (uniforms, bind) = shown.again.get_or_insert_with(|| again_of(device, &pipelines.scene, bytemuck::bytes_of(&over), &shown.scene.output().create_view(&Default::default()), &res.sampler));
+                queue.write_buffer(uniforms, 0, bytemuck::bytes_of(&over));
+                all.push(Again { pipeline: pipelines.scene.clone(), bind: bind.clone() });
+            }
+            None => {
+                if let Some(bind) = res.glow.as_mut().and_then(|g| g.again(device, queue, &pipelines.glow, &res.sampler)) {
+                    all.push(Again { pipeline: pipelines.glow.clone(), bind });
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The uniforms and the bind group of one picture drawn again.
+fn again_of(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline, uniforms: &[u8], picture: &wgpu::TextureView, sampler: &wgpu::Sampler) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
+        label: Some("orbiters background again"), // i18n: not shown (names a graphics debugger shows)
+        contents: uniforms,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("orbiters background again"), // i18n: not shown (names a graphics debugger shows)
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(picture) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    });
+    (buffer, bind)
 }
 
 /// Passes of the context after which what was not painted is given back.
@@ -404,7 +522,7 @@ pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let onto = Onto { format, samples: msaa_samples };
     let pipelines = Pipelines::new(onto, false);
-    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0 });
+    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0, painted: Vec::new(), painted_in: 0 });
 }
 
 /// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
@@ -486,6 +604,7 @@ struct BackgroundCallback {
     opaque: bool,
     over: Over,
     pass: u64,
+    rect: Rect,
     ctx: egui::Context,
 }
 
@@ -510,7 +629,7 @@ impl BackgroundCallback {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&res.sampler) },
             ],
         });
-        Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass })
+        Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass, again: None })
     }
 }
 
@@ -573,6 +692,9 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
             shown.last_over = Some(over);
         }
         res.shown.insert(self.id, shown);
+        if !self.picture_tile {
+            res.painted(Some(self.id), self.rect, self.pass);
+        }
         drawn
     }
 

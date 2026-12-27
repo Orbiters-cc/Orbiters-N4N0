@@ -44,7 +44,7 @@ impl Window {
         w.settle();
         // Whether this member has ChatGPT's tab is asked once a visit, whatever else is on the page.
         let said = w.said();
-        assert_eq!(said.iter().filter(|s| *s == "ChatGpt").count(), usize::from(crate::controller::automations::signed_in(&w.snap).is_some()), "{said:?}");
+        assert_eq!(said.iter().filter(|s| *s == "ChatGpt").count(), 1, "{said:?}");
         w.recorder.said.lock().unwrap().extend(said.into_iter().filter(|s| s != "ChatGpt"));
         w
     }
@@ -589,17 +589,26 @@ fn the_knob_turned_is_the_one_meant() {
     assert_eq!(r.change.scale.map(|s| (s.from, s.to)), Some(([0.0, 127.0], [0.0, 1.0])));
 }
 
-/// VRChat used through another of the member's computers: its automations are that one's, and nothing can be set here but by signing in.
+/// Nobody signed in: the list is there and works, and what needs VRChat says on its row, and once over the list with the way to sign in, that it
+/// waits. The same where VRChat is used through another of the member's computers.
 #[test]
-fn an_account_signed_in_elsewhere_has_its_automations_there() {
+fn without_vrchat_the_list_works_and_says_what_waits() {
     let (mut snap, me) = signed_in();
-    snap.automations.flows = vec![flow(1, &me)];
+    let free = Flow { id: 2, account: me.clone(), on: true, ..Flow::new(Start::Every { minutes: 60 }, vec![Step::Tell { text: "Stretch".into() }]) };
+    snap.automations.flows = vec![flow(1, &me), free];
     snap.automations.account = Some(me);
-    snap.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true, acts: Default::default() });
-    assert_eq!(on(&snap), 0);
-    let mut w = Window::new(snap);
+    snap.launcher.source = Default::default();
+    let mut w = Window::new(snap.clone());
+    assert_eq!(on(&w.snap), 1, "the one that runs");
+    let waits = |w: &Window| w.texts.iter().filter(|t| t.0.starts_with("Waits")).map(|t| t.0.clone()).collect::<Vec<_>>();
     w.settle();
+    assert_eq!(waits(&w), ["Waits until you sign in to VRChat"]);
     assert!(widgets::control(&w.ctx, "Sign in to VRChat").is_some());
     w.click(w.at("New flow").center());
-    assert!(w.state.editor().is_none() && !w.said().iter().any(|s| s.starts_with("SaveFlow")));
+    assert!(w.state.editor().is_some());
+
+    snap.vrchat_login.through = Some(crate::controller::vrchat_login::Through { device: "d1".into(), name: "Desk".into(), live: true, acts: Default::default() });
+    let mut w = Window::new(snap);
+    w.settle();
+    assert_eq!(waits(&w), ["Waits: VRChat is used through Desk"]);
 }

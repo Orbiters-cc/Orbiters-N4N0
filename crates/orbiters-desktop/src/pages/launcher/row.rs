@@ -17,7 +17,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let data = state.data.clone();
     let me = &data.me;
     if let Some(me) = me {
-        super::backdrop(ui.painter(), rect, 14.0, state, &me.look, column_fill(), 0.15, 0.85);
+        super::backdrop(ui.painter(), rect, 14.0, state, &me.look, state.column.hiding(column_fill()), 0.15, 0.85);
     }
     let pic = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 21.0), vec2(42.0, 42.0));
     let text_x = pic.right() + 12.0;
@@ -45,7 +45,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             let mut shown = me.clone();
             shown.status = super::mine::shown_status(state, me);
             shown.status_text = super::mine::shown_text(state, me);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, column_fill());
+            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, state.column.ring(column_fill()));
             widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
             // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
             let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
@@ -70,7 +70,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
         None => {
             p.circle_filled(pic.center(), 21.0, theme::control());
             widgets::icon(&p, pic.center(), icons::USER, 19.0, theme::fg_3());
-            widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(tr("Friends"), 15.0).weight(weight::SEMIBOLD));
+            widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Friends")), 15.0).weight(weight::SEMIBOLD));
             let line = if state.data.loading { tr("Reading your friends…").to_string() } else { through_line(ui.ctx(), state).unwrap_or_else(|| "VRChat".into()) };
             widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), max_w);
         }
@@ -177,7 +177,7 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         return match &login.through {
             Some(through) if through.live => {
                 let line = orbiters_i18n::tr!("Through {device}", device = through.name);
-                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_4()), inner.width() - 4.0);
+                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_3()), inner.width() - 4.0);
                 y + 20.0
             }
             _ => y,
@@ -306,7 +306,7 @@ fn got_title(ui: &Ui, rect: Rect, count: usize, boops: usize, reserve: f32) {
     let cy = rect.center().y + 1.0;
     widgets::icon(p, pos2(rect.left() + 16.0, cy), icons::HAND_WAVING, 13.0, theme::accent());
     let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0 - reserve);
-    widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
 }
 
 /// One received row at `rect`: who, what and when; Boop back on a boop; its put-away cross.
@@ -454,7 +454,7 @@ pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach:
 }
 
 fn pill_content(p: &egui::Painter, r: Rect, glyph: &str, label: &str, color: Color32) {
-    let txt = Txt::new(label, 12.5).weight(weight::SEMIBOLD).color(color);
+    let txt = Txt::new(orbiters_ui::retro::caps(label), 12.5).weight(weight::SEMIBOLD).color(color);
     let w = p.layout_job(txt.job(f32::INFINITY)).size().x + 20.0;
     let x = r.center().x - w * 0.5;
     widgets::icon(p, pos2(x + 7.0, r.center().y), glyph, 14.0, color);
@@ -462,8 +462,8 @@ fn pill_content(p: &egui::Painter, r: Rect, glyph: &str, label: &str, color: Col
 }
 
 /// How wide a pill with this label is.
-fn pill_width(ui: &Ui, label: &str) -> f32 {
-    widgets::text_size(ui, &Txt::new(label, 12.5).weight(weight::SEMIBOLD)).x + 20.0 + 26.0
+pub(super) fn pill_width(ui: &Ui, label: &str) -> f32 {
+    widgets::text_size(ui, &Txt::new(orbiters_ui::retro::caps(label), 12.5).weight(weight::SEMIBOLD)).x + 20.0 + 26.0
 }
 
 /// The round boop button: one press boops; its hand waves and little hearts burst from it.
@@ -597,7 +597,7 @@ fn play_intent_head(ui: &mut Ui, rect: Rect, count: usize) {
     widgets::icon_fill(p, pos2(x + 5.0, y), icons::GAME_CONTROLLER, 12.5, theme::accent());
     let title = Txt::new(tr(crate::play_intent_ui::SECTION_TITLE), 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
     let t = widgets::text_truncated(p, pos2(x + 17.0, y), Align2::LEFT_CENTER, &title, rect.width() - 60.0);
-    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
 }
 
 /// One row of up to 4 profile pictures in the "Want to play with you" section above the friend list.
@@ -681,7 +681,7 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
         // Status dot at bottom-right of avatar.
         let dot_r = 4.5;
         let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
-        p.circle_filled(dot_c, dot_r + 1.8, column_fill());
+        p.circle_filled(dot_c, dot_r + 1.8, state.column.ring(column_fill()));
         match friend.presence {
             Presence::InGame => {
                 p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
@@ -713,7 +713,7 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
                 let tw = (widgets::text_size(ui, &tip_txt).x + 16.0).min(rect.width() - 12.0);
                 let tx = (x_rect.right() - tw).clamp(rect.left() + 6.0, rect.right() - tw - 6.0);
                 let tip_rect = Rect::from_min_size(pos2(tx, x_rect.bottom() + 4.0), vec2(tw, 22.0));
-                let over_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
+                let over_p = orbiters_ui::front::painter(ui.ctx(), egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
                 over_p.rect_filled(tip_rect, theme::radius(7.0), theme::ink_950());
                 over_p.rect_stroke(tip_rect, theme::radius(7.0), egui::Stroke::new(1.0, theme::white(0.18)), egui::StrokeKind::Inside);
                 widgets::text_truncated(&over_p, tip_rect.center(), Align2::CENTER_CENTER, &tip_txt, tw - 12.0);
@@ -800,7 +800,7 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
     let t = widgets::text_truncated(p, pos2(x, y), Align2::LEFT_CENTER, &title, rect.width() - 90.0);
     // (Friends still coming in: how many is not known.)
     if !state.coming {
-        widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+        widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
     }
     // The caret turns as the section folds.
     let c = pos2(rect.right() - 20.0, y);
@@ -826,9 +826,11 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
     let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
     let p = ui.painter().clone();
-    let fill = theme::mix(column_fill(), theme::ink_800(), hover.max(if open { 1.0 } else { 0.0 }));
+    let fill = state.column.row(hover.max(if open { 1.0 } else { 0.0 }));
     widgets::frame(&p, card, 14.0, fill);
-    super::backdrop(&p, card, 14.0, state, &friend.look, fill, 0.32, 0.9);
+    let hiding = state.column.hiding(fill);
+    super::backdrop(&p, card, 14.0, state, &friend.look, hiding, 0.32, 0.9);
+    let ring = state.column.ring(fill);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
     let picture = state.face(&friend.look.icon, &friend.id);
@@ -837,10 +839,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         faded.multiply_opacity(0.55);
     }
     let frame = state.picture(&friend.look.icon_frame);
-    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, fill);
+    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, ring);
     // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
     if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
-        crate::pages::friend_alerts::row_mark(&p, pic, fill);
+        crate::pages::friend_alerts::row_mark(&p, pic, ring);
     }
 
     // The buttons at the end, on hover: their room comes off the text's.
@@ -975,7 +977,7 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
                 (true, Some(when)) => orbiters_i18n::tr!("Last seen {when}", when = when),
                 (true, None) => status_name(friend.status).to_string(),
             };
-            widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&line).color(theme::fg_4()), room);
+            widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&line).color(theme::fg_3()), room);
         }
     }
     None
@@ -987,8 +989,9 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
     let p = ui.painter().clone();
-    widgets::frame(&p, rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    state.column = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
+    state.column.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&state.column.tokens());
     let online = state.numbers().map_or(0, |(in_game, web, _)| in_game + web);
     let top = Rect::from_center_size(pos2(rect.center().x, rect.top() + 34.0), vec2(44.0, 44.0));
     let id = Id::unique("launcher-rail-open");
@@ -1004,7 +1007,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         || state.data.invites.iter().any(|i| i.kind == InviteKind::Request && !state.dismissed.contains(&i.id));
     if got {
         let c = top.left_bottom() + vec2(6.0, -6.0);
-        p.circle_filled(c, 10.0, column_fill());
+        p.circle_filled(c, 10.0, state.column.ring(column_fill()));
         p.circle_filled(c, 8.0, theme::accent());
         widgets::icon(&p, c, icons::HAND_WAVING, 10.0, theme::on_accent());
     }
@@ -1034,7 +1037,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
         let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
-        person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
+        person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, state.column.ring(column_fill()));
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
             if state.picking {
                 state.picked = Some(friend.id.clone());
@@ -1064,8 +1067,9 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
 /// happened, and nothing of the old list (REQUEST15 third pass, blocker 2).
 pub(super) fn put_away(ui: &mut Ui, state: &State, rect: Rect, side: super::Side) {
     let p = ui.painter().clone();
-    widgets::frame(&p, rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    let pane = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
+    pane.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&pane.tokens());
     let signed_out = matches!(&state.login, Some(None));
     let (glyph, title, body) = if signed_out {
         (icons::SIGN_OUT, tr("Signed out of VRChat"), tr("The friends list was that account's: it is put away. Sign in again to see yours."))

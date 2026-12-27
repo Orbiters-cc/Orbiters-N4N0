@@ -98,10 +98,22 @@ impl Offscreen {
 
     /// An offscreen renderer on `adapter`.
     pub fn on(adapter: wgpu::Adapter) -> anyhow::Result<Self> {
+        Self::with(adapter, wgpu::Features::empty())
+    }
+
+    /// One whose device has the GPU's clock, as the window's has: the glass is timed.
+    #[cfg(test)]
+    pub(crate) fn timed(adapter: wgpu::Adapter) -> anyhow::Result<Self> {
+        let clock = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        Self::with(adapter, clock)
+    }
+
+    fn with(adapter: wgpu::Adapter, required_features: wgpu::Features) -> anyhow::Result<Self> {
         // Small allocator blocks and a small D3D12 view heap: the defaults reserve hundreds of MB up front.
         let limits = wgpu::Limits { max_texture_dimension_2d: 8192, max_non_sampler_bindings: 16_384, ..wgpu::Limits::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("orbiters offscreen"), // i18n: not shown (names a graphics debugger shows)
+            required_features,
             required_limits: limits,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
@@ -111,6 +123,7 @@ impl Offscreen {
         let mut renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions { msaa_samples: 1, dithering: true, ..Default::default() });
         crate::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
         crate::background::at_once(&mut renderer.callback_resources);
+        crate::glass::at_once(&mut renderer.callback_resources);
         Ok(Self { adapter, device, queue, renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)), format })
     }
 

@@ -19,12 +19,16 @@ pub mod first_window;
 pub mod fonts;
 pub mod format;
 pub mod front;
+pub mod glass;
 pub mod glow;
 pub mod icons;
 pub mod layout;
 pub mod logo;
 pub mod look;
+pub mod looks;
+pub mod surface;
 pub mod markdown;
+mod meter;
 pub mod morph;
 pub mod n4n0_face;
 pub mod n4n0_logo;
@@ -34,6 +38,7 @@ pub mod paint;
 pub mod photo;
 pub mod popup;
 pub mod record;
+pub mod retro;
 pub mod scrollbars;
 pub mod software;
 pub mod steps;
@@ -67,6 +72,11 @@ pub fn set_optimized(on: bool) {
     OPTIMIZED_MODE.store(on, Ordering::Relaxed);
 }
 
+/// Whether a page's head is a plain band: Optimized mode, or the retro theme.
+pub fn is_plain() -> bool {
+    is_optimized() || retro::on()
+}
+
 /// Whether `orbiters-ui` is currently drawing in Optimized rendering mode.
 #[inline]
 pub fn is_optimized() -> bool {
@@ -95,6 +105,9 @@ pub fn install(ctx: &egui::Context) {
     fonts::install(ctx);
     theme::apply(ctx);
     scrollbars::install(ctx);
+    // (Before the glass gathers what lies behind it: that is seen in the same corners.)
+    looks::install(ctx);
+    glass::install(ctx);
 }
 
 /// What a renderer draws into, for paint callbacks that build their own pipelines (kept in its callback resources).
@@ -117,6 +130,7 @@ pub fn install_wgpu(device: &egui_wgpu::wgpu::Device, format: egui_wgpu::wgpu::T
     glow::install(device, format, msaa_samples, resources);
     blur::install(device, format, msaa_samples, resources);
     backdrop::install(device, format, msaa_samples, resources);
+    glass::install_wgpu(device, format, msaa_samples, resources);
     background::install(device, format, msaa_samples, resources);
 }
 

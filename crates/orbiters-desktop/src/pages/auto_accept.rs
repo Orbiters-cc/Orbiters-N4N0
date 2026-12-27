@@ -185,7 +185,7 @@ pub(super) fn para(ui: &mut Ui, text: &str, size: f32, color: egui::Color32) {
 pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-    widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(text, 13.5).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(text), 13.5).weight(weight::SEMIBOLD));
     ui.add_space(6.0);
 }
 

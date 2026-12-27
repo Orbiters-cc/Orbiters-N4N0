@@ -1194,7 +1194,18 @@ impl Controller {
             let step = |step: EngineSetup| {
                 self.publish_machine(|m| m.engine_setup = Some(step));
             };
-            if let Err(words) = machine.install_engine(&step, &self.quitting) {
+            use super::super::downloads;
+            let stop = downloads::begin(downloads::ENGINE);
+            stop.fetch_or(self.quitting.load(Ordering::Relaxed), Ordering::Relaxed);
+            let done = machine.install_engine(&step, &stop);
+            downloads::ended(downloads::ENGINE);
+            if let Err(words) = done {
+                // The person's own Stop (or the app quits): as before the press, and nothing plays by itself later.
+                if stop.load(Ordering::Relaxed) {
+                    self.launcher.locked().queued = None;
+                    self.publish_machine(|m| m.engine_setup = None);
+                    return None;
+                }
                 self.publish_machine(|m| m.engine_setup = Some(EngineSetup::Failed(words.clone())));
                 return Some(Notice::Error(tr!("VRChat could not be set up: {reason}", reason = words)));
             }

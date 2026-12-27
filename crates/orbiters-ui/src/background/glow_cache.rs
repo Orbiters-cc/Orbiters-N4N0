@@ -164,6 +164,7 @@ pub(super) struct GlowCache {
     last_field: Option<FieldUniforms>,
     last_blit: Option<BlitUniforms>,
     pass: u64,
+    again: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 impl GlowCache {
@@ -237,6 +238,7 @@ impl GlowCache {
             last_field: None,
             last_blit: None,
             pass: 0,
+            again: None,
         }
     }
 
@@ -244,6 +246,7 @@ impl GlowCache {
         let had = self.target_view.is_some();
         self.target_view = None;
         self.blit_bind = None;
+        self.again = None;
         self.target_size = [0, 0];
         self.last_field = None;
         had
@@ -251,6 +254,21 @@ impl GlowCache {
 
     pub(super) fn pass(&self) -> u64 {
         self.pass
+    }
+
+    /// What tells its picture apart from another moment's.
+    pub(super) fn stamp(&self, h: &mut impl std::hash::Hasher) {
+        h.write(bytemuck::bytes_of(&self.last_field.unwrap_or(bytemuck::Zeroable::zeroed())));
+    }
+
+    /// The bind group to draw it with through `pipeline`, into gamma-encoded colours.
+    pub(super) fn again(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::RenderPipeline, sampler: &wgpu::Sampler) -> Option<wgpu::BindGroup> {
+        let view = self.target_view.as_ref()?;
+        let [dither, seed, _, _] = self.last_blit?.params;
+        let blit = BlitUniforms { params: [dither, seed, 0.0, 0.0] };
+        let (uniforms, bind) = self.again.get_or_insert_with(|| super::again_of(device, pipeline, bytemuck::bytes_of(&blit), view, sampler));
+        queue.write_buffer(uniforms, 0, bytemuck::bytes_of(&blit));
+        Some(bind.clone())
     }
 }
 
@@ -262,6 +280,7 @@ struct CachedGlowCallback {
     field: FieldUniforms,
     quarter_size: [u32; 2],
     pass: u64,
+    rect: Rect,
 }
 
 impl egui_wgpu::CallbackTrait for CachedGlowCallback {
@@ -304,6 +323,7 @@ impl egui_wgpu::CallbackTrait for CachedGlowCallback {
             cache.target_size = qsize;
             cache.target_view = Some(view);
             cache.blit_bind = Some(bind);
+            cache.again = None;
             cache.last_field = None;
         }
         if cache.last_field != Some(self.field) {
@@ -333,6 +353,7 @@ impl egui_wgpu::CallbackTrait for CachedGlowCallback {
             queue.write_buffer(&cache.blit_uniforms, 0, bytemuck::bytes_of(&blit));
             cache.last_blit = Some(blit);
         }
+        res.painted(None, self.rect, self.pass);
         Vec::new()
     }
 
@@ -377,6 +398,6 @@ pub fn paint_glow(painter: &Painter, rect: Rect, mood: Mood) {
     let qh = ((h * ppp / 8.0).round() as u32).max(1);
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
-        CachedGlowCallback { field, quarter_size: [qw, qh], pass: ctx.cumulative_pass_nr() },
+        CachedGlowCallback { field, quarter_size: [qw, qh], pass: ctx.cumulative_pass_nr(), rect },
     ));
 }

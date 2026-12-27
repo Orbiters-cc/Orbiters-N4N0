@@ -530,7 +530,11 @@ pub fn trim_dialog(ui: &mut Ui, d: &mut TrimDialog, over: Rect, capture_bytes: u
     let dialog = Rect::from_center_size(base.center() + vec2(0.0, 16.0 * (1.0 - k)), base.size() * (0.94 + 0.06 * k));
     let mut dp = p.clone();
     dp.multiply_opacity(k.clamp(0.0, 1.0));
-    widgets::panel(&dp, dialog, 24.0);
+    // (What it dims is the session's window it lies in, not the page: glass over that.)
+    orbiters_ui::paint::shadow(&dp, dialog, 24.0, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
+    let pane = orbiters_ui::glass::pane_over(&dp, id.with("glass"), dialog, 24.0, theme::surface_strong());
+    pane.outline(&dp, dialog, theme::squircle(24.0));
+    let _words = theme::wear(&pane.tokens());
     let tile = Rect::from_min_size(dialog.min + vec2(24.0, 24.0), vec2(36.0, 36.0));
     dp.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
     widgets::icon(&dp, tile.center(), icons::BROOM, 18.0, theme::accent());

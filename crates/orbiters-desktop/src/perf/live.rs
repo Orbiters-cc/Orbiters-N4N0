@@ -2,16 +2,15 @@
 //! the comparison of the CPU / GPU live usage of the two in live in a graph"): every second, the last five minutes, N4N0's
 //! frame time beside VRChat's, and the processor and the graphics card each of them takes.
 //!
-//! Nothing new samples anything. While the view shows (it asks every second, [`crate::backend::Ctl::watch_live`]):
-//! - the footprint's own reading of the processes (`controller::n4n0`, the one the Footprint card shows every two seconds)
-//!   reads them every second instead, with the graphics card, and makes each reading a [`LivePoint`];
+//! The points are the service's, recorded from its start whether anyone looks or not (`super::recorder`). While a view shows (it asks
+//! every second, [`crate::backend::Ctl::watch_live`]):
+//! - a point is made every second, and published;
 //! - the overlay's loop (or the desktop panels') already times its turns and already reads VRChat's frames from SteamVR's
 //!   compositor for its ten-second summary ([`super::TurnMeter`]); it also sends its last second ([`LiveTurns`]), and only
-//!   while the view shows ([`crate::parts::footprint::Machine::live`]).
+//!   while the view shows ([`crate::parts::footprint::Machine::live`]). The window sends its own for each second it draws in.
 //!
-//! The service publishes only its last [`TAIL`] points; the window keeps the five minutes ([`Series`]), merging by number,
-//! so that a state it skipped loses nothing. Closed, the view costs nothing: the readings go back to every two or three
-//! seconds (or none), and the loops send nothing more than before.
+//! The service publishes only its last [`TAIL`] points, and all five minutes when a view that opened says it misses some
+//! ([`Series::lacks`]); the view keeps them ([`Series`]), merging by number, so that a state it skipped loses nothing.
 
 use orbiters_booster::frames::{summarize, Frame};
 use serde::{Deserialize, Serialize};
@@ -59,6 +58,8 @@ pub struct LiveTurns {
     pub presents_per_s: f32,
     pub paint_ms: Option<f32>,
     pub vrchat: Option<LiveFrames>,
+    /// The rate of what this loop draws on, as the system said it: the headset (`overlay`), or the screen.
+    pub refresh_hz: Option<f32>,
 }
 
 /// A loop's measure over the current second (inside [`super::TurnMeter`]: the same calls feed both).
@@ -103,6 +104,11 @@ impl LiveMeter {
             refresh_hz: None,
             on: false,
         }
+    }
+
+    /// The rate of the screen this loop draws on (the overlay's comes with VRChat's frames, [`Self::frames`]).
+    pub fn screen(&mut self, refresh_hz: Option<f32>) {
+        self.refresh_hz = display_rate(refresh_hz);
     }
 
     pub fn turn(&mut self, took: Duration) {
@@ -174,6 +180,7 @@ impl LiveMeter {
                 presents_per_s: round2(self.presents as f32 / seconds),
                 paint_ms,
                 vrchat,
+                refresh_hz: self.refresh_hz,
             }
         });
         let hz = self.refresh_hz;
@@ -219,12 +226,15 @@ pub struct LivePoint {
     pub n4n0_window: bool,
     /// VRChat's frames, from SteamVR's compositor (VR only).
     pub vrchat: Option<LiveFrames>,
+    /// The loop of `n4n0_ms` is the overlay's (in VR), and the rate of what it draws on: the headset, or the screen.
+    pub n4n0_vr: bool,
+    pub refresh_hz: Option<f32>,
     /// The card `gpu` is of ([`card_key`] of its `luid_…_phys_0`, 0: none), and whether it is VRChat's: a line of the
     /// graphics card is never joined across two cards (re-check of batch 1208: VRChat starting on the RTX after the window's
     /// Intel card was shown).
     pub card: u32,
     pub card_of_vrchat: bool,
-    /// How often points came when this one was made, ms (a second; 15 s beside a game on a Mac): two points further apart than
+    /// How often points came when this one was made, ms (a second; 3 s beside a game on a Mac or with nobody looking, 30 s at rest there): two points further apart than
     /// [`crate::pages::live_chart::gap_ms`] of it are not joined, and the newest is fresh within it.
     pub every_ms: u32,
 }
@@ -245,18 +255,20 @@ pub fn display_rate(read: Option<f32>) -> Option<f32> {
 pub struct Loops(Vec<(Instant, LiveTurns)>);
 
 impl Loops {
-    pub const fn new() -> Self {
-        Self(Vec::new())
-    }
-
     pub fn note(&mut self, at: Instant, turns: LiveTurns) {
         self.0.retain(|(_, t)| t.process != turns.process);
         self.0.push((at, turns));
     }
 
     /// The freshest loop's second: the overlay's first, then the desktop panels', then the desktop window's.
+    #[cfg(test)]
     pub fn now(&mut self, now: Instant) -> Option<LiveTurns> {
-        self.0.retain(|(at, _)| now.saturating_duration_since(*at) <= TURNS_FRESH);
+        self.within(now, TURNS_FRESH)
+    }
+
+    /// The same, of those sent in the last `fresh`.
+    pub fn within(&mut self, now: Instant, fresh: Duration) -> Option<LiveTurns> {
+        self.0.retain(|(at, _)| now.saturating_duration_since(*at) <= fresh);
         ["overlay", "orbit-desktop", "window"].iter().find_map(|p| self.0.iter().find(|(_, t)| t.process == *p)).map(|(_, t)| t.clone())
     }
 }
@@ -283,6 +295,8 @@ pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage],
         overlay_paint_ms: turns.and_then(|t| t.paint_ms),
         n4n0_window: turns.is_some_and(|t| t.process == "window"),
         vrchat: turns.and_then(|t| t.vrchat).filter(|_| vrchat.is_some()),
+        n4n0_vr: turns.is_some_and(|t| t.process == "overlay"),
+        refresh_hz: turns.and_then(|t| t.refresh_hz),
         card: card.map_or(0, |c| card_key(&c.id)),
         card_of_vrchat: card.is_some_and(|c| c.of_vrchat && vrchat.is_some()),
         every_ms,
@@ -290,6 +304,7 @@ pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage],
 }
 
 /// The last [`TAIL`] points, as the service publishes them.
+#[cfg(test)]
 pub fn push_tail(tail: &mut Vec<LivePoint>, point: LivePoint) {
     tail.push(point);
     if tail.len() > TAIL {
@@ -301,16 +316,36 @@ pub fn push_tail(tail: &mut Vec<LivePoint>, point: LivePoint) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
     points: VecDeque<LivePoint>,
+    /// What was published last did not join what is kept.
+    apart: bool,
 }
 
 impl Series {
     /// Takes in the service's last points: those newer than the last kept, in order. A number that goes back is a service
     /// that started again: what was kept is from before, and goes.
+    ///
+    /// Points that do not follow the last kept are not taken: they would leave a hole. [`Self::lacks`] then says so, and the view
+    /// asks for all of them.
     pub fn merge(&mut self, tail: &[LivePoint]) {
+        // The state read again before the next point.
+        if !self.points.is_empty() && self.points.back() == tail.last() {
+            self.apart = false;
+            return;
+        }
         if let (Some(last), Some(first)) = (self.points.back(), tail.last()) {
             if first.seq < last.seq || first.at_ms + SPAN_S * 1000 < last.at_ms {
                 self.points.clear();
             }
+        }
+        let Some(first) = tail.first() else { return };
+        // All there is (more than the last few, or from the very first point) joins anything.
+        let joins = tail.len() > TAIL || first.seq == 1 || self.points.back().is_some_and(|last| first.seq <= last.seq + 1);
+        self.apart = !joins;
+        if self.apart {
+            return;
+        }
+        if tail.len() > TAIL {
+            self.points.clear();
         }
         for p in tail {
             if self.points.back().is_none_or(|last| p.seq > last.seq) {
@@ -331,7 +366,13 @@ impl Series {
         self.points.back()
     }
 
+    /// Some of the five minutes are missing here: nothing was taken yet, or what came last left a hole.
+    pub fn lacks(&self) -> bool {
+        self.apart || self.points.is_empty()
+    }
+
     pub fn clear(&mut self) {
+        self.apart = false;
         self.points.clear();
     }
 }

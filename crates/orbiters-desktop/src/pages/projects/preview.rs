@@ -963,7 +963,8 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(area.min).fade_in(false).show(&ctx, |ui| {
         ui.set_min_size(area.size());
         let backdrop = ui.interact(area, wid.with("backdrop"), Sense::click());
-        viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
+        // (The window is its 3D view: there is no surface under it.)
+        let _ = viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
         if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
             close = true;
         }
@@ -1041,6 +1042,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.5));
             }
         }
+        orbiters_ui::retro::over_window(ui.painter(), f.rect, f.radius);
     });
     if !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !orbiters_ui::popup::any_open(&ctx) {
         close = true;

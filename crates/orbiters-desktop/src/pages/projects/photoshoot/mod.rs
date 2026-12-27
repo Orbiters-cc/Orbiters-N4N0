@@ -302,6 +302,7 @@ pub(super) enum RouteAsk {
     OpenUnity,
     FromVrchat,
     BackgroundUnity,
+    StopDownload,
 }
 
 /// Where the studio stands in reaching the avatar.
@@ -767,14 +768,18 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             .show(&ctx, |ui| {
                 ui.set_min_size(area.size());
                 let backdrop = ui.interact(area, wid.with("backdrop"), Sense::click());
-                viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
+                let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
                 if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
                     want_close = true;
                 }
 
                 let k = f.t.clamp(0.0, 1.0);
                 paint::shadow(ui.painter(), f.rect, f.radius, vec2(0.0, 24.0 * k), 48.0, -8.0, theme::black(0.55 * k));
-                widgets::frame(ui.painter(), f.rect, f.radius, theme::ink_900());
+                let pane = behind.panel(ui.painter(), f.rect, f.radius, theme::ink_900(), 1.0);
+                if pane.is_glass() {
+                    pane.outline(ui.painter(), f.rect, theme::squircle(f.radius));
+                }
+                let _words = theme::wear(&pane.tokens());
                 let _ = ui.interact(f.rect, wid.with("body-catch"), Sense::click());
 
                 if f.content > 0.05 {
@@ -854,6 +859,11 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 s.start_background_unity(&ctx);
             }
         }
+        Some(RouteAsk::StopDownload) => {
+            if let Some(s) = state.photoshoot.session.as_ref() {
+                cx.ctl.stop_download(&crate::controller::downloads::avatar(&s.avatar.id));
+            }
+        }
         None => {}
     }
 
@@ -872,12 +882,10 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
-/// How far a download the studio waits for is; nothing while it is too short to say.
-fn arriving(ui: &mut Ui, id: Id, read: u64, total: u64, then: &str) {
+/// How far a download the studio waits for is; nothing while it is too short to say. True when Cancel was pressed.
+fn arriving(ui: &mut Ui, id: Id, read: u64, total: u64, then: &str) -> bool {
     let r = crate::transfer_view::follow(ui.ctx(), id, read, total);
-    if r.shows {
-        crate::transfer_view::strip(ui, &r, crate::transfer_view::Doing { now: tr("Downloading"), then }, false);
-    }
+    r.shows && crate::transfer_view::strip(ui, &r, crate::transfer_view::Doing { now: tr("Downloading"), then }, true)
 }
 
 /// Moves the studio on as how it reaches the avatar is decided, installed, downloaded, or Unity opens.
@@ -1859,6 +1867,7 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
     let inner = card.shrink2(vec2(26.0, 24.0));
     let mut cu = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-route-card"));
     let w = inner.width();
+    let mut stopped = false;
     match &s.route {
         Route::Choosing(_) | Route::Started => draw_calm_card(&mut cu, w, &tr!("Getting {avatar} ready…", avatar = s.avatar.name)),
         Route::Installing => {
@@ -1870,14 +1879,20 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
                 _ => None,
             };
             if let Some((read, total)) = going {
-                arriving(&mut cu, Id::unique("ps-studio-download"), read, total, tr("Unpacking…"));
+                if arriving(&mut cu, Id::unique("ps-studio-download"), read, total, tr("Unpacking…")) && !s.fixture {
+                    crate::studio_player::stop_install();
+                    stopped = true;
+                }
             }
         }
         Route::Downloading(_) => {
             draw_calm_card(&mut cu, w, &tr!("Downloading {avatar} from VRChat…", avatar = s.avatar.name));
             cu.add_space(6.0);
             if let Some((read, total)) = s.build_here {
-                arriving(&mut cu, Id::unique(("ps-avatar-download", &s.avatar.id)), read, total, tr("Opening…"));
+                if arriving(&mut cu, Id::unique(("ps-avatar-download", &s.avatar.id)), read, total, tr("Opening…")) && !s.fixture {
+                    *route_ask = Some(RouteAsk::StopDownload);
+                    stopped = true;
+                }
                 cu.add_space(6.0);
             }
             draw_wrapped(&mut cu, w, tr("The Windows version you uploaded, with your VRChat account. Nothing is uploaded."), theme::fg_3());
@@ -1945,6 +1960,10 @@ fn draw_route_body(ui: &mut Ui, ctx: &egui::Context, s: &mut PhotoshootSession, 
             }
         }
     }
+    // The person's own stop: back to what they can choose, the download among it.
+    if stopped {
+        s.route = Route::NoBuild { why: None, old_toolkit: false };
+    }
 }
 
 fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elapsed_secs: u64, attached: bool, first_import: bool) {
@@ -1979,7 +1998,7 @@ fn draw_icon_heading(ui: &mut Ui, glyph: &'static str, color: Color32, title: &s
     let badge = Rect::from_min_size(row.min, vec2(32.0, 32.0));
     ui.painter().rect_filled(badge, theme::radius(10.0), theme::alpha(color, 0.14));
     widgets::icon(ui.painter(), badge.center(), glyph, 16.0, color);
-    widgets::text(ui.painter(), pos2(badge.right() + 12.0, badge.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(badge.right() + 12.0, badge.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 15.0).weight(weight::SEMIBOLD));
     ui.add_space(8.0);
 }
 

@@ -157,7 +157,7 @@ fn in_a_row(m: &Moving, there: &Vrcnext, list: &[Row]) -> bool {
 fn heading(ui: &mut Ui, text: &str, says: &str) {
     let width = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    widgets::text_truncated(ui.painter(), r.left_center(), egui::Align2::LEFT_CENTER, &Txt::new(text, 16.0).weight(weight::SEMIBOLD), width);
+    widgets::text_truncated(ui.painter(), r.left_center(), egui::Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(text), 16.0).weight(weight::SEMIBOLD), width);
     crate::pages::auto_accept::para(ui, says, 13.0, theme::fg_3());
     ui.add_space(8.0);
 }

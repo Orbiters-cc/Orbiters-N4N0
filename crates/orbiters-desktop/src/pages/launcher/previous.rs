@@ -569,7 +569,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     orbiters_ui::front::layer(&ctx, layer, closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
     let scrim = over.interact(page, Id::unique("where-previous-scrim"), Sense::click());
-    over.painter().rect_filled(page, 0.0, theme::black(0.5 * t.clamp(0.0, 1.0)));
+    let behind = orbiters_ui::glass::page(over.painter(), Id::unique("where-previous-glass"), ctx.content_rect(), theme::black(0.5 * t.clamp(0.0, 1.0)), t);
     let area = Rect::from_min_max(pos2(page.left(), page.top() + cx.top), page.max);
     let w = W.min(area.width() - 48.0);
     let h = H.min(area.height() - 40.0);
@@ -579,10 +579,13 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     panel.multiply_opacity(t.clamp(0.0, 1.0));
     panel.set_clip_rect(rect.intersect(ui.clip_rect()));
     paint::shadow(panel.painter(), rect, 22.0, vec2(0.0, 18.0), 44.0, -6.0, theme::black(0.55));
-    // Opaque under its surface: nothing of Home shows through the list.
-    widgets::frame(panel.painter(), rect, 22.0, theme::ink_900());
-    widgets::frame(panel.painter(), rect, 22.0, theme::surface());
-    paint::stroke_squircle(panel.painter(), rect, theme::squircle(22.0), theme::hairline());
+    // Opaque under its surface: nothing of Home shows through the list as it is.
+    let pane = behind.panel(panel.painter(), rect, 22.0, theme::ink_900(), 1.0);
+    if !pane.is_glass() {
+        widgets::frame(panel.painter(), rect, 22.0, theme::surface());
+    }
+    pane.outline(panel.painter(), rect, theme::squircle(22.0));
+    let _words = theme::wear(&pane.tokens());
     let inner = rect.shrink2(vec2(22.0, 20.0));
 
     // The head: its name, what it is, and close.
@@ -712,7 +715,7 @@ fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit
     let picked = (selection.destination().visit() == Some(v)).then(|| (selection.verified().clone(), selection.instance().is_none()));
     let chosen = picked.is_some() && selection.proven(state.places.desk.asker());
     let p = ui.painter().clone();
-    let fill = if chosen { theme::alpha(theme::accent(), 0.10) } else { theme::white(0.03 + 0.04 * hover) };
+    let fill = orbiters_ui::retro::chosen(if chosen { theme::alpha(theme::accent(), 0.10) } else { theme::white(0.03 + 0.04 * hover) }, f32::from(chosen));
     p.rect_filled(r, theme::radius(RADIUS + 2.0), fill);
     if chosen {
         p.rect_stroke(r, theme::radius(RADIUS + 2.0), egui::Stroke::new(1.5, theme::alpha(theme::accent(), 0.8)), egui::StrokeKind::Inside);

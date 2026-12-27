@@ -69,7 +69,7 @@ impl Gone {
         let body = bu.interact(at, id.with("body"), Sense::click());
         let p = bu.painter();
         paint::shadow(p, at, H * 0.5, vec2(0.0, 14.0), 34.0, -6.0, theme::black(0.5));
-        p.rect_filled(at, theme::radius(H * 0.5), theme::surface_strong());
+        orbiters_ui::surface::cover_rounded(p, at, H * 0.5, theme::surface_strong());
         p.rect_stroke(at, theme::radius(H * 0.5), theme::hairline(), egui::StrokeKind::Inside);
         widgets::icon(p, pos2(at.left() + 28.0, at.center().y), icons::TRASH, 15.0, theme::fg_3());
         widgets::text_truncated(p, pos2(at.left() + 48.0, at.center().y), Align2::LEFT_CENTER, &says, at.width() - fixed);

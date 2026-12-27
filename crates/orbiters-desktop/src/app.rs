@@ -118,7 +118,7 @@ pub struct App {
     /// The service asked this window to close (quit, an update): it closes whatever is open (ST04's question is the
     /// person's closes only).
     closing_by_service: bool,
-    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    /// Measures the window's own frame work time, for the graphs of what N4N0 costs (`crate::perf::recorder`).
     live_meter: crate::perf::live::LiveMeter,
     /// Cached `Arc<Settings>` last applied to language/environment/picture-cap hooks (skips redundant per-frame checks).
     last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
@@ -664,8 +664,9 @@ impl App {
         }
         {
             let woken = ctx.clone();
+            crate::appearance::follow_looks(&snap.settings);
             if optimized {
-                crate::appearance::follow(&snap.settings, None, move || woken.request_repaint());
+                crate::appearance::follow_in_plain_window(&snap.settings, move || woken.request_repaint());
             } else {
                 crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
             }
@@ -714,7 +715,11 @@ impl App {
         if full.width() < 640.0 || full.height() < 400.0 {
             return;
         }
-        if optimized {
+        if orbiters_ui::retro::on() {
+            // The retro theme's ground: no background, no glow, and the picture of the person's own given back.
+            self.wallpaper.release_picture_texture();
+            orbiters_ui::retro::ground(ui.painter(), full);
+        } else if optimized {
             // Optimized: a plain background, no shader passes, no glow, no picture.
             ui.painter().rect_filled(full, 0.0, theme::ink_950());
         } else {
@@ -733,6 +738,10 @@ impl App {
                 orbiters_ui::background::paint_glow(ui.painter(), full, mood);
             }
             self.paint_background(ui, &snap, full, focused);
+            if let Some(gpu) = self.gpu.as_ref() {
+                orbiters_ui::surface::set_textures(&ctx, &gpu.textures);
+            }
+            orbiters_ui::surface::ground(ui.painter(), full);
         }
 
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
@@ -1189,7 +1198,10 @@ impl App {
         let title_w = n4n0_r.width();
         let mut name_wide = title_w.max(orb_r.width());
         // The development environment (batch 1215): a chip beside the name, as the Unity tools have one beside the account.
-        if snap.settings.development {
+        // In Retro's wider letters it has no room beside an update's button, which says more.
+        let offered = !matches!(snap.update.state, UpdateState::Idle | UpdateState::Checking) || !snap.update.blocked_parts.is_empty();
+        let cramped = orbiters_ui::retro::on() && offered && inner.right() - (logo_rect.right() + 20.0 + title_w + widgets::text_size(ui, &dev_words()).x + 14.0) < 76.0;
+        if snap.settings.development && !cramped {
             let chip = dev_chip(ui, pos2(logo_rect.right() + 12.0 + title_w + 8.0, logo_rect.center().y - 8.0), id.with("dev"));
             name_wide = name_wide.max(chip.right() - logo_rect.right() - 12.0);
         }
@@ -1221,7 +1233,9 @@ impl App {
         let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active.unwrap_or(last)).top() - nav_top) as f32, Spring::BOUNCY);
         let p = ui.painter();
         for (pill, alpha) in [(Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0)), in_list), (settings_rect, 1.0 - in_list)] {
-            if alpha > 0.01 {
+            if alpha > 0.01 && orbiters_ui::retro::on() {
+                p.rect_filled(pill, theme::radius(14.0), theme::alpha(theme::accent(), alpha));
+            } else if alpha > 0.01 {
                 p.rect_filled(pill, theme::radius(14.0), theme::white(0.07 * alpha));
                 let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
                 p.rect_filled(bar, theme::radius(1.5), theme::alpha(theme::accent(), alpha));
@@ -1299,8 +1313,10 @@ impl App {
                 self.set_page(page, now);
             }
         }
-        // The statuses, over it.
+        // The statuses, over it: as many as the window is tall enough to leave clear of the navigation, the lowest first.
         let bottom = settings_rect.top() + 32.0;
+        let nav_bottom = nav_top + items.len() as f32 * 48.0;
+        let fits = |row: egui::Pos2| row.y > nav_bottom + 8.0;
         let osc = &snap.osc;
         // OSC off by the camera tools' rule (batch 1227 round 7): never "OSC ready" then. The row says the state, its tip the how-to; the
         // menus over VRChat carry the line itself.
@@ -1345,10 +1361,13 @@ impl App {
             let (t, tone) = pages::network::sidebar_status(&snap.lan);
             (std::borrow::Cow::Owned(t), tone)
         };
-        let osc_row = side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), osc_text, osc_tone, inner.width());
-        if let Some(off) = osc_off {
-            let (head, line) = crate::overlay::orbit::panels::osc_off_words(off);
-            let _ = ui.interact(osc_row, id.with("osc-off-tip"), Sense::hover()).on_hover_text(format!("{head}\n{line}"));
+        let osc_at = pos2(inner.left(), bottom - 34.0 - 44.0);
+        if fits(osc_at) {
+            let osc_row = side_status(ui, osc_at, tr("Action Menu"), osc_text, osc_tone, inner.width());
+            if let Some(off) = osc_off {
+                let (head, line) = crate::overlay::orbit::panels::osc_off_words(off);
+                let _ = ui.interact(osc_row, id.with("osc-off-tip"), Sense::hover()).on_hover_text(format!("{head}\n{line}"));
+            }
         }
         // Several VRChats on this computer: how many, and the one pictures are taken in (its account, its world); a press
         // opens Photos & captures' capture element on them, where another is chosen.
@@ -1369,7 +1388,7 @@ impl App {
             },
         };
         let vrchat_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 88.0), vec2(inner.width(), 40.0));
-        if several.is_some() {
+        if several.is_some() && fits(vrchat_row.min) {
             let resp = ui.interact(vrchat_row, Id::unique("side-vrchats"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if resp.hovered() {
                 ui.painter().rect_filled(vrchat_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
@@ -1378,7 +1397,9 @@ impl App {
                 self.open_capture(pages::capture::Part::Vrchats, now);
             }
         }
-        side_status(ui, vrchat_row.min, &vrchat_label, &vrchat_text, vrchat_tone, inner.width());
+        if fits(vrchat_row.min) {
+            side_status(ui, vrchat_row.min, &vrchat_label, &vrchat_text, vrchat_tone, inner.width());
+        }
         let (account_text, account_tone): (&str, widgets::Tone) = match &snap.account.state {
             AccountState::SignedIn { username } => (username.as_str(), widgets::Tone::Ok),
             AccountState::Checking { username } | AccountState::Offline { username } => (username.as_deref().unwrap_or(""), widgets::Tone::Warn),
@@ -1386,12 +1407,13 @@ impl App {
             AccountState::SigningIn => (tr("Finishing in your browser"), widgets::Tone::Warn),
             AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in"), widgets::Tone::Off),
         };
-        side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", account_text, account_tone, inner.width());
-        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
-        // it clear of the navigation.
+        let account_at = pos2(inner.left(), bottom - 34.0 - 132.0);
+        if fits(account_at) {
+            side_status(ui, account_at, "Orbiters", account_text, account_tone, inner.width());
+        }
+        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page.
         let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
-        let nav_bottom = nav_top + items.len() as f32 * 48.0;
-        if service_row.top() > nav_bottom + 8.0 {
+        if fits(service_row.min) {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let resp = if !resp.hovered() {
@@ -1568,7 +1590,7 @@ impl App {
     /// (or never will be, or the window draws none: optimized, offscreen).
     fn background_ahead(&self, ctx: &egui::Context, snap: &Snapshot) -> bool {
         let Some(gpu) = self.gpu.as_ref() else { return true };
-        if snap.settings.orbit.rendering.is_optimized() {
+        if snap.settings.orbit.rendering.is_optimized() || crate::appearance::retro_of(&snap.settings.appearance).is_some() {
             return true;
         }
         let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
@@ -1765,7 +1787,7 @@ fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyp
     } else {
         widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
     }
-    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), if orbiters_ui::retro::on() { 13.0 } else { 14.0 }).weight(weight::MEDIUM).color(fg));
     (resp, p, x, r, label_rect)
 }
 
@@ -1821,16 +1843,21 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
 /// Discord's own colour, for its mark.
 const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2);
 
-/// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
-/// it, and what it means under the pointer. Its rect.
 /// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
 fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
     let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
     tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
 }
 
+/// What that chip says.
+fn dev_words() -> Txt {
+    Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN)
+}
+
+/// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
+/// it, and what it means under the pointer. Its rect.
 fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
-    let txt = Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN);
+    let txt = dev_words();
     let w = widgets::text_size(ui, &txt).x + 14.0;
     let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
     let p = ui.painter();
@@ -2191,7 +2218,8 @@ impl eframe::App for App {
         self.drain_notices(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        crate::screen_rate::follow(ui.ctx(), frame);
         if std::mem::take(&mut self.first_page_waits) {
             self.ready_first_page(ui);
         }
@@ -2222,8 +2250,9 @@ impl eframe::App for App {
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));
-        let live = snap.footprint.live;
-        if let Some(turns) = self.live_meter.take("window", now, || live) {
+        // For the service's recording (`crate::perf::recorder`): a second it drew in, sent with the frame that ends it. A window at rest
+        // draws nothing, sends nothing and is not woken for this.
+        if let Some(turns) = self.live_meter.take("window", now, || true) {
             self.ctl.perf_live(turns);
         }
     }
@@ -2245,6 +2274,7 @@ impl eframe::App for App {
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
+        crate::ipc::LEAVING.store(true, std::sync::atomic::Ordering::Release);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -313,35 +313,16 @@ impl Drop for HighResTimer {
     }
 }
 
-/// Queries the current vertical refresh rate (Hz) of the monitor showing `hwnd` (or the primary monitor).
+/// The vertical refresh rate (Hz) of the monitor showing `hwnd` (or the primary monitor), as a pacer turns by it.
 #[cfg(windows)]
 pub fn monitor_refresh_hz(hwnd: Option<windows::Win32::Foundation::HWND>) -> f32 {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{
-        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
-    };
-    // SAFETY: plain Win32 display queries with initialized struct sizes.
-    unsafe {
-        let monitor = match hwnd {
-            Some(h) if !h.is_invalid() => MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY),
-            _ => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
-        };
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if !GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
-            return 60.0;
-        }
-        let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-        if !EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
-            return 60.0;
-        }
-        let hz = mode.dmDisplayFrequency as f32;
-        if (30.0..=240.0).contains(&hz) {
-            hz
-        } else {
-            60.0
-        }
-    }
+    paced(crate::screen_rate::of_window(hwnd))
+}
+
+/// A screen's rate as a pacer turns by it: 60 where it is not known, or is past what the panels keep up with.
+#[cfg(windows)]
+pub fn paced(rate: Option<f32>) -> f32 {
+    rate.filter(|hz| (30.0..=240.0).contains(hz)).unwrap_or(60.0)
 }
 
 #[cfg(test)]

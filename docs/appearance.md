@@ -134,3 +134,91 @@ Measure with `orbiters-desktop --gpu-bench backgrounds [--gpu integrated|graphic
 lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` on any scene
 (`orbiters:nunito:pattern-waves:accent`); the custom background's scenes are `appearance-custom-*` and
 `appearance-home-custom-*`. Frames at rest: `--idle-frames [--focused] --appearance <look>` or `--video`.
+
+## Theme, corners, elements, frames
+
+`orbiters_ui::looks` (batch 1247) says how things are drawn now, apart from their colours: the window's theme (Normal, or Retro
+with its colour and whether pictures keep theirs), the corners, and what elements and frames are made of. The window alone sets
+it, each frame, from the settings (`crate::appearance::follow_looks`); what draws elsewhere (the menus around VRChat's, N4N0's
+pages, the setup) keeps `Looks::ORBITERS`. `looks::with` says it for a thread, for a while: a choice drawn as what it gives.
+
+- In the settings each is `None` until the person chooses (`AppearanceSettings::frames()` and the like give what holds). What
+  an update makes the usual one then reaches who never chose, and nobody else.
+- **Corners** are the website's five (`CornerStylePicker.jsx`), by its ids and in its geometry. The window has drawn the
+  website's *squircles* all along (radii doubled, `theme::squircle`), so that is the usual choice and changes nothing;
+  *rounded* is the quarter circle. Draw with `paint`'s and `widgets`' helpers, or with egui's `rect_filled(…, theme::radius(…), …)`:
+  the first ask for the corners themselves, the second get them when the pass ends, before the glass copies the page. Never
+  build an outline by hand.
+- A circle stays one (a face, a dot, a knob), and so does a round mark up to 20 points tall (a count, a slider's track, a
+  label), as the website leaves its small things round. A larger pill is a control and takes the corner: in *sharp* it is a rectangle.
+- With Retro, corners and surfaces are the theme's own: `looks::now()` gives cut corners and today's fills whatever was chosen
+  for Normal, which stays kept.
+
+## The Retro theme
+
+`orbiters_ui::retro` (batch 1247) draws the whole window as N4N0's retro menu, at a desk's size: one colour in lightness steps,
+fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: the menus in VRChat have their own retro look
+(`overlay::menu_retro`), and the setup and SteamVR's tab stay as they are.
+
+- **Colours** come from `retro::tokens(colour)`, set once as the theme's own (`theme::set_retro`), so a page that draws with
+  `theme::` is right without knowing. A colour too dark to read is lifted. Words are at 4.5:1 on every surface; a test holds it
+  for sixteen colours.
+- **The pass.** `retro::finish` goes over the shapes when a frame ends and turns what is left into the theme: a colour of its own
+  becomes a step of the one hue, shadows go, corners are cut, a small round mark becomes a sign. It runs only in frames egui
+  draws anyway and asks for none.
+- **Meaning is a form.** Amber gets dashes and red gets tape and teeth from the pass, since both would come out in the one hue.
+  A new state told apart by its colour alone needs a form, a glyph or a word of its own.
+- **Pictures** are put in the one colour by the painter (`mono`, in `vendor/egui-wgpu`), unless they keep theirs. Whatever must
+  keep its colours always (a colour being chosen, a QR code) says `retro::keep(painter, rect)`.
+- **Normal's colors, font and background stay in Settings** while the window is in Retro, wherever panels show beside VRChat's menus
+  (`looks::needs_look`): those panels, and the headset's tab, are still drawn in them. Only the corners, the frames and the elements,
+  which the window alone has, wait for Normal. A color to choose is shown in its own color (`retro::keep`), here and in the editor.
+- **Wider letters**: `retro::fit` makes words a little smaller rather than cut. A space between measured words is measured too.
+- **Capitals** (`retro::caps`) for controls, tabs, badges and headings, by one rule: the headings of a page, of a section and of
+  a card are in capitals on every page; a window or a menu over the page, a row and a tile say theirs as it is written, and so
+  does what is empty or went wrong. Never for names, messages or sentences. What is measured to make room for a word is the word
+  in capitals too, and a measure that is kept is kept with `faces::generation()`: the letters change with the theme.
+- **Words on something bright** are made dark by the pass, by all that lies under them there: a veil over a bright plate, or a
+  picture on it, takes light words again. A picture counts as dark, so a page keeps a veil of its own under words on one.
+- **What the pass cannot know** a page says: `retro::chosen` for what lies under the one chosen among several, `retro::kind` for a
+  colour that says what a thing is and not how it is (a brand, a paid badge: it would be drawn as a warning), `retro::face` for a
+  face in a round frame. What is live is no danger and has a disc, no tape.
+
+`--appearance retro[:<#rrggbb>[:pictures]]` draws any screenshot scene in it; the last word keeps the pictures' colours.
+
+## Frames and elements
+
+A **frame** is a window that dims the page, the friends list, Automation's elements, a card of a Unity project's panel. An
+**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window has always
+drawn it: the usual for elements), *plain* (nothing shines through), *translucent* (what is behind it, blurred) or *glass* (bent
+at the edge too, and lit along the rim: the usual for frames). What opens beside a button (a menu, a small card) and a notice
+are neither: they stay as they were, and so does the picture in a viewer.
+
+| What | Draw it with |
+|---|---|
+| a window over the page | `glass::page(...)` for the page around it, then `Page::panel` or `Page::window`; `Dialog` and `viewer` do it for you |
+| a frame that is part of a page | `surface::pane`, or `surface::pane_at` in a place kept for it before its content |
+| a frame other things of its page pass under | `glass::pane_over` |
+| an element | nothing: `widgets::card`, `widgets::frame`, `rect_filled` with the theme's inks; it is found when the pass ends |
+| a drawing of cards that are none (a palette's tile) | `surface::drawing` before it |
+
+What lies in a frame is drawn in its colours: `let _words = theme::wear(&pane.tokens());` (`surface::words` where the frame is
+drawn after its content). They pass 4.5:1 on the brightest its surface can be; the faintest step (`fg_4`) carries no words.
+`Pane::row`, `ring`, `hiding`, `fade` and `disc` give a row, a ring around a face, and what hides or fades in it: the surface
+itself again, never a grey.
+
+- **One copy for a whole page.** The window's background, all that is drawn before `surface::ground`, is copied once at a quarter
+  of the size and blurred twice; every frame and element of the page is a few triangles of that picture. Ten cost what one does.
+  It is made again only when the background changed, so a still window copies nothing, and it is given back three passes after
+  the last use and when the window is put away. A window over the page has a copy of its own, since the page is behind it.
+- **One level shines through.** An element in a frame or on another element is a faint white step: glass on glass is mud, and
+  the page is already behind it. On a picture everything stays as it is.
+- Without a GPU, in Optimized, and where the copy and its blurs take the GPU longer than `glass::SLOW` (its own clock),
+  translucent and glass are drawn as plain, and the Theme card says so (`surface::shines_through`).
+- GPU content of its own (a 3D view) is not in a copy: the page under it is.
+
+Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`, `TRANSLUCENT`); `brightest` is the grey nothing in the body passes.
+
+`--screenshot ... --looks <corners>:<elements>:<frames>` draws any scene in them (`sharp:glass:plain`), `--glass
+solid|clear|panel|frosted` another material. `--gpu-bench frametime --surfaces glass:transparent/transparent:transparent` measures
+Home with its friends list (frames, then elements); `--glass solid/panel` a person's window.

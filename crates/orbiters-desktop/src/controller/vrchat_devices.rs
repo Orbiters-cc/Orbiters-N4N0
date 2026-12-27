@@ -579,6 +579,17 @@ pub(super) fn batch(at: Option<Position>, term: u64, delivery: u64, seq: u64, re
     }
 }
 
+/// Why [`batch`] has the list read again, for the log.
+fn reread(at: Option<Position>, events: &Events) -> &'static str {
+    match at {
+        None => "the first ones since this device began to listen", // i18n: not shown (the log)
+        Some(p) if p.term != events.term => "the event host began anew", // i18n: not shown (the log)
+        Some(p) if p.delivery != events.delivery => "a new subscription, the one before had lapsed there", // i18n: not shown (the log)
+        Some(p) if events.seq != p.seq + 1 => "a gap in what came", // i18n: not shown (the log)
+        Some(_) => "the event host says that it missed or dropped some", // i18n: not shown (the log)
+    }
+}
+
 /// A follower, as its host's queue keeps it: its own items, and the one batch in flight, whose identity (term, delivery,
 /// sequence) and content are fixed once made and sent again as they are until that very batch is acknowledged (round 5).
 #[derive(Clone, Debug)]
@@ -625,6 +636,7 @@ impl Follower {
         let (m, up, dropped) = take_batch(&mut self.items);
         if dropped {
             self.lost += 1;
+            orbiters_core::log_info!("VRChat events: a message too large for your devices was left out; they read their list again"); // i18n: not shown (the log)
         }
         // Nothing to say and no heartbeat due: nothing.
         if m.is_empty() && up.is_none() && !self.owes() && !feed_down && self.sent_at.elapsed() < HEARTBEAT {
@@ -1526,7 +1538,7 @@ impl Share {
             }
         }
         if resync {
-            orbiters_core::log_info!("VRChat events: messages from the event host may be missing; the list is read again from VRChat"); // i18n: not shown (the log)
+            orbiters_core::log_info!("VRChat events: messages from the event host may be missing ({why}); the list is read again from VRChat", why = orbiters_core::app_log::Word(reread(*p, events))); // i18n: not shown (the log)
             if !ctl.launcher_resync_from_host(&stop) {
                 return None;
             }
@@ -2527,9 +2539,12 @@ impl Controller {
             let hosting = matches!(&*share.role.locked(), Role::Host { user: u, .. } if u == user);
             let mut down = share.feed_down.locked();
             if up || !hosting {
-                *down = None;
-            } else {
-                down.get_or_insert_with(Instant::now);
+                if let Some(since) = down.take().filter(|_| up && hosting) {
+                    orbiters_core::log_info!("VRChat events: VRChat's feed is back after {seconds} s, held for your devices", seconds = since.elapsed().as_secs()); // i18n: not shown (the log)
+                }
+            } else if down.is_none() {
+                *down = Some(Instant::now());
+                orbiters_core::log_info!("VRChat events: VRChat's feed, held for your devices, is down"); // i18n: not shown (the log)
             }
             drop(down);
             share.forward(user, Forward::Up(up));

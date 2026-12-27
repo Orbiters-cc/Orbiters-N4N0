@@ -554,7 +554,7 @@ impl Editor {
         }
         let h = HEAD + inner * t;
         let r = Rect::from_min_size(at.min, vec2(at.width(), h));
-        ui.painter().set(ground, Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(RADIUS + 4.0 * t.min(1.0)), theme::ink_800(), 1.0 / ctx.pixels_per_point())));
+        orbiters_ui::widgets::frame_at(ui.painter(), ground, r, RADIUS + 4.0 * t.min(1.0), theme::ink_800());
         if open && t < 0.98 && !first {
             ui.scroll_to_rect(Rect::from_min_size(at.min, vec2(at.width(), HEAD + inner)), None);
         }

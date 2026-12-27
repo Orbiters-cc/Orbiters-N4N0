@@ -5,7 +5,6 @@
   "Whole card": "整张显卡",
   "VRChat · graphics card": "VRChat · 显卡",
   "VRChat · processor": "VRChat · 处理器",
-  "One refresh of the headset: {ms} ms": "头显一次刷新：{ms} ms",
   "Shares of the whole processor, all its cores together, as Task Manager counts them.": "占整个处理器（所有核心合计）的比例，与任务管理器的统计一致。",
   "Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.": "占显卡的比例：每个程序最忙的引擎，与任务管理器的 GPU 列一致。",
   "Measuring every second…": "每秒测量中…",

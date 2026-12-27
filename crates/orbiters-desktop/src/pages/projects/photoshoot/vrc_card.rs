@@ -78,9 +78,13 @@ pub(super) enum Shown<'a> {
 
 /// The menu's backdrop with the card in the middle of it and the ones beside it, faint, cut by its edges.
 pub(super) fn show(ui: &Ui, stage: Rect, about: &About, shown: Shown<'_>) -> Places {
+    // (VRChat's card, not one of ours.)
+    orbiters_ui::surface::drawing(ui.painter(), stage);
     let at = places(stage);
     let s = at.scale;
     let p = ui.painter();
+    // (VRChat's card, as it will be there: in the retro theme too.)
+    orbiters_ui::retro::keep(p, stage);
     paint::fill_convex(p, &paint::rounded_rect_points(stage, 16.0), |_| BACKDROP);
     let inside = p.with_clip_rect(stage.shrink(1.0).intersect(p.clip_rect()));
     for side in [-1.0, 1.0] {

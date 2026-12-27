@@ -60,7 +60,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: 
     let p = ui.painter().clone();
     let mut y = r.top();
     if titled {
-        widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Instances together")), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
         y += HEAD_H;
     }
     let note = |glyph: &str, text: &str, color: Color32, fill: Color32| {
@@ -148,7 +148,7 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &SharedVisit, i: usize, now: 
     let w = widgets::text_truncated(&p, pos2(x, r.center().y), Align2::LEFT_CENTER, &Txt::new(&when, 12.5).color(theme::fg_2()), room);
     let (length, color) = match v.seconds.filter(|s| *s > 0) {
         Some(s) => (orbiters_i18n::tr!("{length} together", length = crate::pages::history::stay_length(s as u64)), theme::fg_2()),
-        None => (tr("time together not recorded").to_string(), theme::fg_4()),
+        None => (tr("time together not recorded").to_string(), theme::fg_3()),
     };
     if w.right() + 40.0 < x + room {
         widgets::text_truncated(&p, pos2(w.right(), r.center().y), Align2::LEFT_CENTER, &Txt::new(format!(" · {length}"), 12.5).color(color), x + room - w.right());

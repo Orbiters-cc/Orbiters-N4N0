@@ -1121,6 +1121,7 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
         ],
         machine: Some("CPU 23 % of 16 cores · RAM 18.0 GB of 32.0 GB · GPU 61 % · GPU memory 8.8 GB".into()),
         gpu_note: None,
+        ..Default::default()
     };
     let base = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, beside_wing: true, ..Default::default() };
     let sheet = |f: &Facts, sheet: Sheet, title: &str| Facts { sheet: Some(sheet), sheet_title: title.into(), status: status.clone(), footprint: footprint.clone(), ..f.clone() };
@@ -1254,6 +1255,7 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
             ],
             machine: Some("CPU 1 % of 20 cores · RAM 35.6 GB of 63.8 GB · GPU 42 % · GPU memory 9.6 GB".into()),
             gpu_note: None,
+            ..Default::default()
         };
         let base = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, beside_wing: true, ..Default::default() };
         let sheet = |f: &Facts| Facts { sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint: footprint.clone(), ..f.clone() };
@@ -1265,6 +1267,39 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     b1213_stop_shots(out)
+}
+
+/// `--only b1246-graphs`: the footprint sheet's tabs and its graphs over five made-up minutes, in a headset (90 Hz) and on the desktop
+/// (120 Hz, moments with no frame), in English and French, and open before its first point.
+pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::live_graph::LiveView;
+    use panels::footprint_sheet::{FootprintFacts, Shown};
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    let minutes = |vr: bool, seconds: u64| Shown { points: std::sync::Arc::new(super::usage_live::points(vr, seconds, 0).into()), every_ms: 2000 };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let base = |desktop: bool| Facts { recent: recent(), timer: 3, n4n0: true, desktop, vr_close: !desktop, beside_wing: !desktop, ..Default::default() };
+        let scenes = [
+            ("vr-frame", false, Some(LiveView::FrameTime), 300),
+            ("vr-processor", false, Some(LiveView::Processor), 300),
+            ("vr-memory", false, Some(LiveView::Memory), 300),
+            ("vr-first", false, Some(LiveView::FrameTime), 0),
+            ("desk-frame", true, Some(LiveView::FrameTime), 300),
+            ("desk-frame-60", true, Some(LiveView::FrameTime), 300),
+        ];
+        for (name, desktop, view, seconds) in scenes {
+            let mut minutes = minutes(!desktop, seconds);
+            if name.ends_with("-60") {
+                std::sync::Arc::make_mut(&mut minutes.points).iter_mut().for_each(|p| p.refresh_hz = Some(60.0));
+            }
+            let footprint = FootprintFacts { view, minutes, ..Default::default() };
+            let facts = Facts { sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint, ..base(desktop) };
+            qm_scene(&format!("b1246-graphs-{name}-{tag}"), out, hd, &facts, None, Some(Sheet::Footprint))?;
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
 }
 
 /// `--only b1213-translate`, item 2: "Stop translating" while live translation runs with no menu up, over a frame of the game
@@ -6232,7 +6267,7 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
         #[cfg(target_os = "macos")]
         {
             let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));
-            let footprint = panels::footprint_sheet::FootprintFacts::of(&snap);
+            let footprint = panels::footprint_sheet::FootprintFacts::of(&snap, None, Default::default());
             qm_scene("orbit-mac-footprint", &dir, hd, &Facts { footprint, ..sheet(Sheet::Footprint, "Footprint") }, None, Some(Sheet::Footprint))?;
         }
         mac_b1222_captures(&dir, &idle, &camera)?;

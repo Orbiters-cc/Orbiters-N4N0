@@ -15,7 +15,7 @@ use crate::anim::{self, Spring};
 use crate::morph;
 use crate::theme;
 use crate::widgets::{self, IconButton};
-use crate::{icons, paint};
+use crate::{glass, icons, paint};
 use egui::{pos2, vec2, Context, Id, Painter, Rect, Ui, Vec2};
 
 /// A window on its way between its origin and where it opens.
@@ -161,18 +161,23 @@ pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The dimmed window behind an open window (`area`: what it covers).
-pub fn paint_backdrop(painter: &Painter, area: Rect, f: &Frame) {
-    painter.rect_filled(area, 0.0, theme::alpha(theme::ink_950(), 0.72 * f.backdrop));
+/// The dimmed window behind an open window (`area`: what it covers), then the window's surface ([`paint_surface`]) or what else it is.
+pub fn paint_backdrop(painter: &Painter, area: Rect, f: &Frame) -> glass::Page {
+    glass::page(painter, painter.layer_id().id.with("glass"), area, theme::alpha(theme::ink_950(), 0.72 * f.backdrop), f.backdrop)
 }
 
-/// The window's surface and its shadow, which grows in as it opens (both as opaque as the window, [`Frame::shape`]).
-pub fn paint_surface(painter: &Painter, f: &Frame) {
+/// The window's surface and its shadow, which grows in as it opens (both as opaque as the window, [`Frame::shape`]). What is drawn in
+/// it is drawn in [`glass::Pane::tokens`].
+pub fn paint_surface(painter: &Painter, page: glass::Page, f: &Frame) -> glass::Pane {
     let k = f.t.clamp(0.0, 1.0);
     if k > 0.01 {
         paint::shadow(painter, f.rect, f.radius, vec2(0.0, 24.0 * k), 48.0, -8.0, theme::black(0.5 * k * f.shape));
     }
-    widgets::frame(painter, f.rect, f.radius, theme::surface_strong().gamma_multiply(f.shape));
+    let pane = page.panel(painter, f.rect, f.radius, theme::surface_strong(), f.shape);
+    if pane.is_glass() {
+        pane.outline(painter, f.rect, theme::squircle(f.radius));
+    }
+    pane
 }
 
 /// The close button inset in the window's top-right corner: a touch-sized target on a dark round backdrop, so it

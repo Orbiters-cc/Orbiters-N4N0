@@ -830,7 +830,7 @@ fn draw_chips(ui: &mut Ui, cx: &Cx, state: &mut State, chips: &[Chip], origin: e
                 &p,
                 pos2(label.right() + 8.0, r.center().y),
                 Align2::LEFT_CENTER,
-                &Txt::new(n.to_string(), 12.0).color(theme::mix(theme::fg_4(), theme::fg_3(), on)),
+                &Txt::new(n.to_string(), 12.0).color(theme::fg_3()),
             );
         }
     }
@@ -1099,7 +1099,7 @@ fn picker(ctx: &egui::Context, state: &mut State, acts: &mut Vec<Act>) {
                         &Txt::new(name, 13.0).weight(weight::MEDIUM),
                         row.width() - 90.0,
                     );
-                    widgets::text(rp, pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, &Txt::new(count.to_string(), 12.0).color(theme::fg_4()));
+                    widgets::text(rp, pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, &Txt::new(count.to_string(), 12.0).color(theme::fg_3()));
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         acts.push(Act::Toggle(lid.clone(), p.row.clone()));
                     }

@@ -17,6 +17,7 @@ mod actions;
 mod grid;
 mod instance;
 pub(crate) mod live;
+mod fetched;
 mod view;
 #[cfg(test)]
 #[path = "gallery_tests.rs"]
@@ -192,6 +193,8 @@ pub struct State {
     pictures: Option<crate::worlds::Pictures>,
     /// The cards of 3D captures drawn live, while VR is not running ([`live`]).
     live: Option<live::Live>,
+    /// The captures of Orbiters whose 3D view is here.
+    fetched: fetched::Fetched,
     infos: Option<crate::worlds::Infos>,
     kept_faces: KeptFaces<TextureHandle>,
     kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,

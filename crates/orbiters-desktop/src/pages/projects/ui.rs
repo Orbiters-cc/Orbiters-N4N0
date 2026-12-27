@@ -32,6 +32,16 @@ const CARD_BODY: f32 = 96.0;
 /// Projects found on the computer listed before "Show all".
 const FOUND_FIRST: usize = 6;
 
+/// A card of the selected project's panel, a frame of its own (at the place kept `at`): its text is in the frames' colours
+/// ([`orbiters_ui::surface::words`], worn by the whole panel).
+pub(super) fn frame(p: &egui::Painter, at: Option<egui::layers::ShapeIdx>, rect: Rect) {
+    let at = at.unwrap_or_else(|| p.add(egui::Shape::Noop));
+    let pane = orbiters_ui::surface::pane_at(p, at, rect, theme::CARD_RADIUS, theme::surface());
+    if pane.is_glass() {
+        pane.outline(p, rect, theme::squircle(theme::CARD_RADIUS));
+    }
+}
+
 fn now() -> u64 {
     orbiters_projects::discovery::now()
 }
@@ -231,7 +241,7 @@ pub(super) fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub:
     let h = if sub.is_some() { 54.0 } else { 36.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
-    let title_end = widgets::text(p, pos2(r.left(), r.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD));
+    let title_end = widgets::text(p, pos2(r.left(), r.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 16.0).weight(weight::SEMIBOLD));
     if let Some(n) = count {
         widgets::pill_at(p, ui, pos2(title_end.right() + 8.0, title_end.center().y), None, &n.to_string());
     }

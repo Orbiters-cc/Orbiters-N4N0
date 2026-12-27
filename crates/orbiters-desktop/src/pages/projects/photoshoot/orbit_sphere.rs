@@ -12,7 +12,7 @@ use egui::{
 use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets;
+use orbiters_ui::{retro, widgets};
 use std::f32::consts::TAU;
 
 // ---- OrbitSphere (port of Orbiters.Toolkit.Editor.OrbitSphere) ----------------------------------
@@ -491,18 +491,22 @@ pub(super) fn draw_segmented_bar<T: Copy + PartialEq>(
 
     // Measure natural label widths so space is distributed proportionally (keeping French/Japanese readable).
     let font_size = if options.len() >= 6 { 11.5 } else { 12.0 };
-    let naturals: Vec<f32> = options
-        .iter()
-        .map(|o| {
-            let tw = widgets::text_size(ui, &Txt::new(o.label, font_size).weight(weight::MEDIUM)).x;
-            tw + if o.dot { 8.0 } else { 0.0 } + 14.0
-        })
-        .collect();
+    let natural = |size: f32| -> Vec<f32> {
+        let wide = |o: &BarOption<'_, T>| widgets::text_size(ui, &Txt::new(retro::caps(o.label), size).weight(weight::MEDIUM)).x;
+        options.iter().map(|o| wide(o) + if o.dot { 8.0 } else { 0.0 } + 14.0).collect()
+    };
+    let mut naturals = natural(font_size);
+    let beside: f32 = options.iter().map(|o| if o.dot { 22.0 } else { 14.0 }).sum();
+    let fitted = retro::fit(font_size, naturals.iter().sum::<f32>() - beside, inner_w - beside);
+    if fitted != font_size {
+        naturals = natural(fitted);
+    }
+    let font_size = fitted;
     let widths = distribute_widths(&naturals, inner_w);
 
     let p = ui.painter().clone();
     p.rect_filled(rect, theme::radius(10.0), theme::ink_950());
-    p.rect_stroke(rect, theme::radius(10.0), Stroke::new(1.0, theme::white(0.04)), StrokeKind::Inside);
+    p.rect_stroke(rect, theme::radius(10.0), Stroke::new(1.0, if retro::on() { retro::dim() } else { theme::white(0.04) }), StrokeKind::Inside);
 
     let mut rects = Vec::with_capacity(options.len());
     let mut x = rect.left() + pad;
@@ -532,7 +536,7 @@ pub(super) fn draw_segmented_bar<T: Copy + PartialEq>(
         let w = w.clamp(0.0, inner_w);
         let l = l.clamp(pad, (rect.width() - pad - w).max(pad));
         let pill = Rect::from_min_size(pos2(rect.left() + l, r.top()), vec2(w, r.height()));
-        p.rect_filled(pill, theme::radius(8.0), theme::ink_600());
+        p.rect_filled(pill, theme::radius(8.0), retro::chosen(theme::ink_600(), 1.0));
     }
 
     for (i, o) in options.iter().enumerate() {
@@ -546,7 +550,7 @@ pub(super) fn draw_segmented_bar<T: Copy + PartialEq>(
             theme::fg_3()
         };
         let color = anim::color(ui.ctx(), id.with(("c", i)), target, Spring::SNAPPY);
-        let txt = Txt::new(o.label, font_size)
+        let txt = Txt::new(retro::caps(o.label), font_size)
             .weight(if active { weight::SEMIBOLD } else { weight::MEDIUM })
             .color(color);
         let lw = widgets::text_size(ui, &txt).x;
@@ -607,10 +611,14 @@ pub(super) fn draw_compact_toggle(
     if !enabled {
         p.multiply_opacity(0.35);
     }
-    p.rect_filled(sw, theme::radius(sw.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
-    let knob_r = 7.0;
-    let cx = sw.left() + 2.5 + knob_r + k * (sw.width() - 5.0 - knob_r * 2.0);
-    p.circle_filled(pos2(cx, sw.center().y), knob_r, Color32::WHITE);
+    if orbiters_ui::retro::on() {
+        orbiters_ui::retro::switch(&p, sw, k.clamp(0.0, 1.0), fill, resp.hovered());
+    } else {
+        p.rect_filled(sw, theme::radius(sw.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
+        let knob_r = 7.0;
+        let cx = sw.left() + 2.5 + knob_r + k * (sw.width() - 5.0 - knob_r * 2.0);
+        p.circle_filled(pos2(cx, sw.center().y), knob_r, Color32::WHITE);
+    }
     if enabled {
         let _ = resp.on_hover_cursor(CursorIcon::PointingHand);
     }

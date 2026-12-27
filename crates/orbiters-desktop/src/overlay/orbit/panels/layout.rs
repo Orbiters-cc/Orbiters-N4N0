@@ -303,6 +303,8 @@ pub enum Look {
     AvatarGunConnect,
     /// The status sheet's buttons ([`status_sheet`]): Open on your computer, or (true) Retry.
     StatusButton(bool),
+    /// One of the footprint sheet's tabs ([`footprint_sheet`]).
+    FootprintView(Option<crate::live_graph::LiveView>),
     /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`]).
     FootprintOff(crate::footprint_view::TurnOff),
     /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action

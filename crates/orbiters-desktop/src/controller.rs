@@ -269,6 +269,8 @@ pub struct Controller {
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
     flow_writes: Mutex<()>,
+    /// Held while the automations of another account are opened (`automations_book.rs`).
+    automations_opening: Mutex<()>,
     /// ChatGPT's requests of the person's flows (controller/chatgpt.rs).
     chatgpt: Mutex<chatgpt::Runtime>,
     /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
@@ -356,6 +358,8 @@ pub struct Controller {
     quitting: AtomicBool,
     /// The last Performance report made, for Send (`perf`).
     perf_last: Mutex<Option<serde_json::Value>>,
+    /// What N4N0 costs over the last five minutes, for every graph of it (`n4n0::record`).
+    recorder: Mutex<crate::perf::recorder::Recorder>,
 }
 
 
@@ -403,6 +407,7 @@ mod around;
 mod booster;
 pub(crate) use booster::{dev_build as booster_dev_build, restore_at_sign_in as booster_restore_at_sign_in, store as booster_store};
 mod addon_host;
+pub mod downloads;
 mod burst;
 #[cfg(all(test, windows))]
 mod pause_tests;
@@ -416,6 +421,7 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+mod automations_book;
 mod midi;
 pub mod osc_routes;
 mod senses;
@@ -650,6 +656,7 @@ impl Controller {
             midi: midi::Hub::new(),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
+            automations_opening: Mutex::new(()),
             chatgpt: Mutex::new(chatgpt::Runtime::default()),
             flows_listen: std::sync::atomic::AtomicBool::new(false),
             senses_hear: std::sync::atomic::AtomicBool::new(false),
@@ -700,6 +707,7 @@ impl Controller {
             tracking_note: Mutex::new(String::new()),
             quitting: AtomicBool::new(false),
             perf_last: Mutex::new(None),
+            recorder: Default::default(),
         });
         let weak = Arc::downgrade(&ctl);
         ctl.rests.set_waker(Arc::new(move |name| {
@@ -778,6 +786,8 @@ impl Controller {
             watch_dirs.push(dir);
         }
         watch_dirs.push(requests_dir);
+        // The loops that ask the network begin once those the friends wait for are there too (`scheduler::ORDER`).
+        let network = self.scheduler.hold();
         let folders_watched = orbiters_core::folder_watch::watch("ctl-folders", watch_dirs, move || {
             if let Some(ctl) = ctl_weak.upgrade() {
                 ctl.rests.wake("account");
@@ -795,6 +805,7 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.automations_serve();
         self.start_flows();
         self.start_senses();
         self.osc_routes_start();
@@ -809,6 +820,7 @@ impl Controller {
         self.start_groups_explore();
         stage("sign-in loops"); // i18n: not shown (the start trace)
         self.start_launcher();
+        drop(network);
         self.start_n4n0();
         self.start_perf();
         stage("game loops"); // i18n: not shown (the start trace)
@@ -1075,44 +1087,57 @@ impl Controller {
         }
         self.osc_generation.fetch_add(1,Ordering::AcqRel);
         self.stop_bridge();
+        crate::quit_times::step("the bridge"); // i18n: not shown (the log)
         self.pending_start.locked().take();
         self.change_queue(VecDeque::clear);
         self.stop_video_recording_now();
+        crate::quit_times::step("a recording"); // i18n: not shown (the log)
         if let Err(e) = self.stop_capture_now() {
             log_warn!("stopping the capture: {e:#}", e = e);
         }
+        crate::quit_times::step("the capture"); // i18n: not shown (the log)
         self.quitting.store(true, Ordering::Relaxed);
+        downloads::stop_all();
         // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
         // a failure (production 12-18 and 12-19). How far it got is kept.
         crate::upload_prep::pause();
         self.checkpoint_places();
+        crate::quit_times::step("places"); // i18n: not shown (the log)
         self.vrchat_login.locked().qr_bell.ring();
         self.rests.wake_all();
         // The world feedback's local address waits for a connection: it ends, and the port is let go.
         self.wake_feedback_listener();
+        crate::quit_times::step("the loops told"); // i18n: not shown (the log)
         // N4N0's ears and its thread stop, and its screen is closed while OSC can still tell VRChat.
         self.n4n0.shutdown();
+        crate::quit_times::step("the menu"); // i18n: not shown (the log)
         // The friends list as it is, for the next start.
         self.kept_save(true);
+        crate::quit_times::step("the friends list kept"); // i18n: not shown (the log)
         self.calls_stop();
+        crate::quit_times::step("Orbiters told of calls"); // i18n: not shown (the log)
         self.stop_avatar_gun();
         self.stop_devices();
         self.scheduler.close();
+        crate::quit_times::step("the avatar gun and devices"); // i18n: not shown (the log)
         // The camera's Translate tile never outlives a run: VRChat's camera back as it was and Translation too, saved so (finding 5).
         self.camera_translate_ends(false);
         self.await_flight();
         self.put_vrchat_back();
         self.osc_routes_end();
+        crate::quit_times::step("VRChat put back"); // i18n: not shown (the log)
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = {
             let _one = self.osc_starting.locked();
             self.osc.locked().take()
         };
         drop(osc);
+        crate::quit_times::step("OSC"); // i18n: not shown (the log)
         let worker = self.worker.locked().take();
         if let Some(worker) = worker {
             worker.quit();
         }
+        crate::quit_times::step("the capture worker"); // i18n: not shown (the log)
         // A run under way keeps what it has for the next time the app opens (Controller::go_on_with_paused). Past the
         // limit it is killed: the file it was writing goes, whole or not at all.
         if self.pause_reconstruction() {
@@ -1122,8 +1147,11 @@ impl Controller {
             }
         }
         *self.reconstruction.locked() = None;
+        crate::quit_times::step("a reconstruction"); // i18n: not shown (the log)
         self.flush_settings();
+        crate::quit_times::step("the settings"); // i18n: not shown (the log)
         self.other_tools_end();
+        crate::quit_times::step("other tools"); // i18n: not shown (the log)
     }
 
 }

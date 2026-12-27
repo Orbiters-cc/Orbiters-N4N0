@@ -561,6 +561,9 @@ impl Controller {
                     let mut progress = |done: u64, total: u64| {
                         if current(&ctl) {
                             ctl.update(|s| s.camera_tools.links = Links::Downloading { done, total });
+                        } else {
+                            // The Links button pressed again: nobody waits for the text reader any more.
+                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     };
                     crate::camera_links::read(&test_sender(), &stop, &mut progress)

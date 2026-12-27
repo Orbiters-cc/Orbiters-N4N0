@@ -379,7 +379,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         back = true;
     }
     let title_y = area.top() + 56.0;
-    widgets::text(&p, pos2(area.left(), title_y), Align2::LEFT_CENTER, &Txt::new(tr("Explore groups"), 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
+    widgets::text(&p, pos2(area.left(), title_y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Explore groups")), 26.0).weight(weight::SEMIBOLD).tracking(-0.01));
     let options = [widgets::SegOption::new(View::Friends, tr("Friends' groups")), widgets::SegOption::new(View::Time, tr("Time spent"))];
     let seg_w = widgets::segmented_width(ui, &options, false);
     let seg = Rect::from_min_size(pos2(area.right() - seg_w, title_y - 20.0), vec2(seg_w, 40.0));
@@ -505,7 +505,7 @@ fn legend(ui: &mut Ui, e: &mut Explore, row: Rect) -> f32 {
         let resp = ui.interact(rect, ui.scope_id().with(("explore-community", i)), Sense::click());
         let on = e.focus == Some(i as u32);
         let fill = if on { theme::alpha(theme::accent(), 0.2) } else if resp.hovered() { theme::alpha(theme::fg_3(), 0.24) } else { theme::alpha(theme::fg_3(), 0.14) };
-        p.rect_filled(rect, 14.0, fill);
+        p.rect_filled(rect, 14.0, orbiters_ui::retro::chosen(fill, f32::from(on)));
         p.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 5.0, community_color(i as u32));
         widgets::text_truncated(&p, pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(&label, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2()), w - 34.0);
         if resp.clicked() {

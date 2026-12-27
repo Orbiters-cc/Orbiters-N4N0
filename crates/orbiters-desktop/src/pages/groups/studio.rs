@@ -637,6 +637,7 @@ fn framing(ui: &mut Ui, studio: &mut Studio, hovering: bool) {
             if resp.drag_stopped() {
                 studio.remember();
             }
+            orbiters_ui::retro::keep(&p, canvas);
             p.rect_filled(canvas, 0.0, theme::ink_950());
             draw_crop(&p, canvas, loaded, target, crop, Color32::WHITE);
             if studio.show_zones && target != Target::GroupBanner {
@@ -839,6 +840,7 @@ fn previews(ui: &mut Ui, cx: &Cx, studio: &mut Studio) {
         for (i, (world, dark)) in [(LIGHT_WORLD, false), (DARK_WORLD, true)].into_iter().enumerate() {
             let (cx_, cy_) = (i % cols, i / cols);
             let r = Rect::from_min_size(pos2(row.left() + cx_ as f32 * (col_w + gap), row.top() + cy_ as f32 * (plate_h + 26.0)), vec2(col_w, plate_h));
+            orbiters_ui::retro::keep(&p, r);
             // The world behind: a soft gradient, then the art, then what this look hides, painted over in the world's colour.
             paint::fill_convex(&p, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], |at| {
                 let t = ((at.y - r.top()) / r.height()).clamp(0.0, 1.0);

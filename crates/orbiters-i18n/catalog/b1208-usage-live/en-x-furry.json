@@ -5,7 +5,6 @@
   "Whole card": "Whole GPU",
   "VRChat · graphics card": "VRChat · GPU",
   "VRChat · processor": "VRChat · CPU",
-  "One refresh of the headset: {ms} ms": "One beat of your headset: {ms} ms",
   "Shares of the whole processor, all its cores together, as Task Manager counts them.": "Shares of the whole processor, all cores combined, just as Task Manager counts them.",
   "Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.": "Shares of the graphics card: each program's busiest engine, like Task Manager's GPU column.",
   "Measuring every second…": "Sampling every second…",

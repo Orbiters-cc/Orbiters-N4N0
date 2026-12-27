@@ -507,7 +507,7 @@ impl State {
 
 fn heading(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(text, 15.5).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(text), 15.5).weight(weight::SEMIBOLD));
 }
 
 fn access_text(e: &CalendarEvent, roles: &HashMap<String, String>) -> Option<String> {
@@ -624,7 +624,7 @@ fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, columns: &m
     }
     let h = child.min_rect().height() + 32.0;
     let rect = slot.rect(h);
-    ui.painter().set(bg, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
+    orbiters_ui::widgets::frame_at(ui.painter(), bg, rect, theme::CARD_RADIUS, theme::surface());
     columns.drew(&slot, h);
     if let Some(o) = state.open.as_mut() {
         if (o.events.heights.insert(e.id.clone(), h).unwrap_or(0.0) - h).abs() > 0.5 {
@@ -681,7 +681,7 @@ fn added(ui: &mut Ui, e: &CalendarEvent, page: &Overview, invites: Option<&Invit
     p.hline(head.x_range(), head.top(), theme::hairline());
     let y = head.bottom() - 18.0;
     logo::paint(&p, Rect::from_center_size(pos2(head.left() + 10.0, y), logo::size_for_width(20.0)), logo::Look::default());
-    widgets::text(&p, pos2(head.left() + 28.0, y), Align2::LEFT_CENTER, &Txt::new(tr("On Orbiters"), 13.5).weight(weight::SEMIBOLD));
+    widgets::text(&p, pos2(head.left() + 28.0, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("On Orbiters")), 13.5).weight(weight::SEMIBOLD));
     if let Some(url) = orbiters_page(development, page) {
         let b = widgets::Button::new(tr("Open on Orbiters")).icon(icons::ARROW_SQUARE_OUT).size(widgets::Size::Sm).id_salt(("event-orbiters", e.id.as_str()));
         let bw = b.desired_width(ui);

@@ -146,7 +146,7 @@ fn drag(ui: &mut Ui, cx: &Cx) {
         for (i, (name, how)) in texts.into_iter().enumerate() {
             let card = Rect::from_min_size(row.min + vec2(i as f32 * (half + 12.0), 0.0), vec2(half, row.height()));
             let p = ui.painter();
-            p.add(egui::Shape::mesh(widgets::squircle_mesh_fast(card, theme::squircle(16.0), theme::control(), 1.0 / ui.ctx().pixels_per_point())));
+            widgets::frame(p, card, 16.0, theme::control());
             vr_space::paint_gesture(p, Rect::from_min_size(card.min + vec2(0.0, 18.0), vec2(half, 64.0)), gestures[i].0, inks);
             let y = card.top() + 98.0;
             let h = name.size().y;

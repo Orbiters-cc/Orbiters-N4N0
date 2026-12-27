@@ -32,6 +32,11 @@ impl Status {
         matches!(self, Self::Missing | Self::Failed(_))
     }
 
+    /// Its own download can be stopped (one of Steam's is Steam's to stop).
+    pub fn can_stop(self) -> bool {
+        matches!(self, Self::Downloading { .. })
+    }
+
     pub fn percent(self) -> Option<u8> {
         match self {
             Self::Downloading { done, total } if total > 0 => Some(((done.saturating_mul(100)) / total).min(100) as u8),

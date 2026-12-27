@@ -206,9 +206,10 @@ pub fn detail(ctx: &Context, cx: &mut Cx, state: &mut State) {
         if backdrop.clicked() && !rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
             close = true;
         }
-        ui.painter().with_clip_rect(window).rect_filled(window, 0.0, theme::alpha(theme::ink_950(), 0.7 * morph::smoothstep(0.1, 0.6, k)));
+        let dimmed = morph::smoothstep(0.1, 0.6, k);
+        let behind = orbiters_ui::glass::page(&ui.painter().with_clip_rect(window), id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * dimmed), dimmed);
         ui.multiply_opacity(morph::shape_alpha_by(t, 0.2));
-        widgets::panel(ui.painter(), rect, lerp(10.0, 24.0));
+        let _words = theme::wear(&behind.window(ui.painter(), rect, lerp(10.0, 24.0)).tokens());
         if content <= 0.0 {
             return;
         }

@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 /// What the window shows of the automations.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// The VRChat account whose rules these are (signed in here); none: none is.
+    /// The VRChat account whose automations these are: the one signed in here, else the last one that was; empty: none ever was, and they are
+    /// this computer's own. None: not read yet.
     pub account: Option<String>,
+    /// How many automations that are on belong to other accounts that were signed in here: kept, and not run.
+    #[serde(default)]
+    pub others: usize,
     pub rules: Vec<Rule>,
     /// Newest first.
     pub history: Vec<Acted>,

@@ -1,0 +1,14 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "Braucht VRChat: läuft, sobald du angemeldet bist.",
+  "Waits until VRChat is connected": "Wartet, bis VRChat verbunden ist",
+  "Waits until you sign in to VRChat": "Wartet, bis du dich bei VRChat anmeldest",
+  "Waits: VRChat is used through {device}": "Wartet: VRChat läuft über {device}",
+  "You are not signed in to VRChat": "Du bist nicht bei VRChat angemeldet",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "{count} Automatisierung braucht VRChat, das du über {device} nutzt. Sie wartet, bis du dich auch hier anmeldest.",
+  "{count} automation needs VRChat. It waits until you sign in.": "{count} Automatisierung braucht VRChat. Sie wartet, bis du dich anmeldest.",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "{count} Automatisierung eines anderen VRChat-Kontos ist hier gespeichert. Sie läuft, wenn du dich mit diesem Konto anmeldest.",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} Automatisierungen brauchen VRChat, das du über {device} nutzt. Sie warten, bis du dich auch hier anmeldest.",
+  "{count} automations need VRChat. They wait until you sign in.": "{count} Automatisierungen brauchen VRChat. Sie warten, bis du dich anmeldest.",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "{count} Automatisierungen eines anderen VRChat-Kontos sind hier gespeichert. Sie laufen, wenn du dich mit diesem Konto anmeldest.",
+  "{what} Needs VRChat.": "{what} Braucht VRChat."
+}

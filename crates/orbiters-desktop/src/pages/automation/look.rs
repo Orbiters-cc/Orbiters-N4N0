@@ -97,7 +97,7 @@ impl Blocks {
     pub fn show(&mut self, ui: &mut Ui, launcher: &mut launcher::State, key: impl Hash, flows: impl FnOnce() -> Vec<Flow>) {
         let width = ui.available_width();
         let mut hash = DefaultHasher::new();
-        (key, width.to_bits(), ui.ctx().pixels_per_point().to_bits(), orbiters_i18n::language().tag()).hash(&mut hash);
+        (key, width.to_bits(), ui.ctx().pixels_per_point().to_bits(), orbiters_i18n::language().tag(), orbiters_ui::faces::generation()).hash(&mut hash);
         let key = hash.finish();
         if self.key != key || self.all.is_empty() {
             self.key = key;

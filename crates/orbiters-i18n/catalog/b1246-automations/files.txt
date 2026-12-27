@@ -1,0 +1,2 @@
+# Batch 1246: automations with nobody signed in to VRChat (most of its words are in pages/automation*, covered by their own areas).
+crates/orbiters-desktop/src/controller/automations_book.rs

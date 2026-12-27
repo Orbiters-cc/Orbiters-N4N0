@@ -1,0 +1,14 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "VRChatが必要です。サインインすると動作します。",
+  "Waits until VRChat is connected": "VRChatに接続するまで待機中",
+  "Waits until you sign in to VRChat": "VRChatにサインインするまで待機中",
+  "Waits: VRChat is used through {device}": "待機中：VRChatは{device}経由で使用中",
+  "You are not signed in to VRChat": "VRChatにサインインしていません",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "{count}件の自動化には、{device}経由で使っているVRChatが必要です。ここでもサインインするまで待機します。",
+  "{count} automation needs VRChat. It waits until you sign in.": "{count}件の自動化にはVRChatが必要です。サインインするまで待機します。",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "別のVRChatアカウントの自動化が{count}件ここに保存されています。そのアカウントでサインインすると動作します。",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count}件の自動化には、{device}経由で使っているVRChatが必要です。ここでもサインインするまで待機します。",
+  "{count} automations need VRChat. They wait until you sign in.": "{count}件の自動化にはVRChatが必要です。サインインするまで待機します。",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "別のVRChatアカウントの自動化が{count}件ここに保存されています。そのアカウントでサインインすると動作します。",
+  "{what} Needs VRChat.": "{what} VRChatが必要です。"
+}

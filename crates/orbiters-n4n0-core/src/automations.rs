@@ -339,6 +339,8 @@ pub enum Why {
     /// What it feels was not so (`not`: was so), or was not known.
     Feels { feel: Feel, not: bool },
     FeelsUnknown { feel: Feel },
+    /// It needs a VRChat account and none is signed in here: said of a try, and written nowhere (an older version would not read it).
+    SignedOut,
 }
 
 impl Why {
@@ -357,6 +359,7 @@ impl Why {
             Why::PeopleUnknown => tr("Who is in your instance was not known yet").into(),
             Why::OtherAccount => tr("VRChat ran on another account than this rule's").into(),
             Why::Late => tr("The request was too old to answer").into(),
+            Why::SignedOut => tr("You are not signed in to VRChat").into(),
             Why::Failed { text } => text.clone(),
             Why::Hours => tr("It was outside the hours it runs in").into(),
             Why::Day => tr("It does not run on this day").into(),
@@ -504,6 +507,12 @@ pub fn decide<'a>(rules: &'a [Rule], account: &str, from: &str, here: &Here) -> 
     first_unknown.or(first_no)
 }
 
+/// The account that plays on this computer, by the game's log.
+pub fn plays(world: &WorldState) -> Option<&str> {
+    let local = world.local_player.as_deref()?;
+    world.players.iter().find(|(id, name)| name.as_str() == local && id.starts_with("usr_")).map(|(id, _)| id.as_str())
+}
+
 /// The instance the game's log says `account` is in, with everyone in it; or why that is not known. Known only while the
 /// game runs, in a world, arrived (the log said who is local), and the log named the local player's id among the people
 /// it saw join: what it read since the join, for that very account.
@@ -514,9 +523,10 @@ pub fn room_of(world: &WorldState, running: bool, account: &str) -> Result<Room,
     if !world.arrived {
         return Err(Why::PeopleUnknown);
     }
-    let Some(local) = world.local_player.as_deref() else { return Err(Why::PeopleUnknown) };
-    let local_id = world.players.iter().find(|(id, name)| name.as_str() == local && id.starts_with("usr_")).map(|(id, _)| id.as_str());
-    match local_id {
+    if world.local_player.is_none() {
+        return Err(Why::PeopleUnknown);
+    }
+    match plays(world) {
         None => return Err(Why::PeopleUnknown),
         Some(id) if id != account => return Err(Why::OtherAccount),
         Some(_) => {}

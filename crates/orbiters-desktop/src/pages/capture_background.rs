@@ -863,14 +863,14 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
     orbiters_ui::front::area(ctx, Id::unique("capture-background-step"), Order::Foreground, true).fixed_pos(viewport.min).show(ctx, |ui| {
         ui.set_min_size(viewport.size());
         let scrim = ui.interact(viewport, Id::unique("capture-background-scrim"), Sense::click());
-        ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(180));
+        let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("capture-background-glass"), viewport, Color32::from_black_alpha(180), 1.0);
         let panel = Rect::from_center_size(viewport.center(), panel_size);
         // A press beside it closes it when nothing would be lost by it.
         let beside = scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !panel.contains(p)) && step.stops.is_empty();
         if !step.making && (beside || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             close = true;
         }
-        widgets::panel(ui.painter(), panel, 18.0);
+        let _words = theme::wear(&behind.window(ui.painter(), panel, 18.0).tokens());
         // What is in the panel is no press beside it.
         ui.interact(panel, Id::unique("capture-background-panel"), Sense::click());
         let inner = panel.shrink(22.0);

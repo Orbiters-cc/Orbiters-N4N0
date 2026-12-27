@@ -88,7 +88,7 @@ pub(super) fn header(ui: &mut Ui, glyph: &str, color: Color32, title: &str, sub:
     let tile = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(34.0, 34.0));
     p.rect_filled(tile, theme::radius(11.0), theme::alpha(color, 0.16));
     widgets::icon(p, tile.center(), glyph, 17.0, color);
-    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), w - 46.0);
+    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 15.5).weight(weight::SEMIBOLD), w - 46.0);
     p.galley(pos2(tile.right() + 12.0, r.top() + 22.0), galley, theme::fg_3());
     ui.add_space(10.0);
 }
@@ -607,7 +607,7 @@ fn font_list(fonts: &mut Fonts, ui: &mut Ui, id: Id, chosen: &mut String) {
                 let selected = *chosen == f.key;
                 let hover = orbiters_ui::anim::toggle(&ctx, rid.with("hover"), resp.hovered(), orbiters_ui::anim::Spring::SNAPPY);
                 let p = ui.painter();
-                p.rect_filled(r.shrink(1.0), theme::radius(10.0), if selected { theme::alpha(theme::accent(), 0.14) } else { theme::white(0.04 * hover) });
+                p.rect_filled(r.shrink(1.0), theme::radius(10.0), orbiters_ui::retro::chosen(if selected { theme::alpha(theme::accent(), 0.14) } else { theme::white(0.04 * hover) }, f32::from(selected)));
                 // Made a few a frame, so scrolling never waits on many at once.
                 let preview = if fonts.previews.contains_key(&f.key) || made < 4 {
                     made += 1;

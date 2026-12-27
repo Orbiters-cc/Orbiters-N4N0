@@ -310,7 +310,7 @@ fn frame(
     }
     let t = Rect::from_min_size(pos2(head.left(), head.center().y - 16.0), vec2(32.0, 32.0));
     tile(child.painter(), t);
-    let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(title, 14.5).weight(weight::SEMIBOLD));
+    let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 14.5).weight(weight::SEMIBOLD));
     if let Some(c) = count {
         widgets::pill_at(child.painter(), &child, pos2(tr.right() + 8.0, head.center().y), None, &c);
     }
@@ -333,7 +333,7 @@ fn frame(
     }
     let h = child.min_rect().height() + 14.0 + 16.0;
     let rect = Rect::from_min_size(top_left, vec2(width, h));
-    ui.painter().set(bg, Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
+    super::ui::frame(ui.painter(), Some(bg), rect);
     ui.allocate_exact_size(vec2(width, h), Sense::hover());
     pressed
 }

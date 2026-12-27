@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut launcher::State) {
             }
             if !own.is_empty() {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-                widgets::text(ui.painter(), pos2(r.left(), r.center().y + 4.0), Align2::LEFT_CENTER, &Txt::new(tr("Yours"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+                widgets::text(ui.painter(), pos2(r.left(), r.center().y + 4.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Yours")), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
                 if let Some(e) = grid(ui, state, &own, ready, "own") {
                     chosen = Some(Some(e));
                 }

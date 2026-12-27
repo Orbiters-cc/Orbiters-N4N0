@@ -208,7 +208,11 @@ fn low_power(ui: &mut Ui, rect: Rect) {
 /// at, the Steam sign-in's QR code among it.
 fn mac_setup(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, next: u32) {
     if let Some(EngineSetup::SignIn { qr_url }) = state.data.engine_setup.clone() {
-        return super::super::block(ui, cx, index, SIGN_IN_H, |ui, rect| steam_sign_in(ui, rect, &qr_url));
+        return super::super::block(ui, cx, index, SIGN_IN_H, |ui, rect| {
+            if steam_sign_in(ui, rect, &qr_url) {
+                cx.ctl.stop_download(crate::controller::downloads::ENGINE);
+            }
+        });
     }
     super::super::block(ui, cx, index, LINE_H, |ui, rect| {
         let percent_of = |p: Option<u8>| p.map(|p| format!("{p} %")).unwrap_or_else(|| "…".into());
@@ -219,20 +223,24 @@ fn mac_setup(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, next: u3
             Some(EngineSetup::Game { game: true, percent }) => (tr!("Downloading VRChat: {progress}", progress = percent_of(percent)), None),
             Some(EngineSetup::Failed(_)) | None => (tr("VRChat can run on this Mac with your Steam account (about 2 GB).").into(), Some(tr("Install & play VRChat"))),
         };
-        let button = label.map(|label| widgets::Button::new(label).variant(widgets::Variant::Primary).id_salt("launcher-engine"));
-        let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
+        let installs = label.is_some();
+        let button = label.map_or_else(stop_setup, |label| widgets::Button::new(label).variant(widgets::Variant::Primary).id_salt("launcher-engine"));
+        let bw = button.desired_width(ui);
         let at = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
         let p = ui.painter().clone();
         widgets::frame(&p, rect, 16.0, theme::surface_soft());
-        match button {
-            Some(_) => widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::WARNING_CIRCLE, 17.0, theme::WARN),
-            None => {
-                orbiters_ui::feedback::spinner(&p, pos2(rect.left() + 26.0, rect.center().y), 8.0, 2.0, theme::accent());
-            }
+        if installs {
+            widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::WARNING_CIRCLE, 17.0, theme::WARN);
+        } else {
+            orbiters_ui::feedback::spinner(&p, pos2(rect.left() + 26.0, rect.center().y), 8.0, 2.0, theme::accent());
         }
         widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(theme::fg_2()), at.left() - rect.left() - 58.0);
-        if button.is_some_and(|b| b.show_at(ui, at).clicked()) {
-            state.act(cx, anim::time(ui.ctx()), Action::InstallEngine { profile: next });
+        if button.show_at(ui, at).clicked() {
+            if installs {
+                state.act(cx, anim::time(ui.ctx()), Action::InstallEngine { profile: next });
+            } else {
+                cx.ctl.stop_download(crate::controller::downloads::ENGINE);
+            }
         }
     });
 }
@@ -691,11 +699,13 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
 }
 
 /// The Steam sign-in of a Mac's set-up: the address Steam gave as a QR code, and what to do with it.
-fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) {
+fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) -> bool {
     let p = ui.painter().clone();
     widgets::frame(&p, rect, 16.0, theme::surface_soft());
     let side = rect.height() - 32.0;
     let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 16.0), vec2(side, side));
+    // (Black on white whatever the theme: a camera reads it.)
+    orbiters_ui::retro::keep(&p, card);
     p.rect_filled(card, theme::radius(12.0), egui::Color32::WHITE);
     // The code's modules, kept from one frame to the next for the same address.
     let id = Id::unique("launcher-steam-qr");
@@ -723,7 +733,7 @@ fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) {
     }
     let x = card.right() + 20.0;
     let room = rect.right() - 16.0 - x;
-    widgets::text_truncated(&p, pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, &Txt::new(tr("Sign in to Steam"), 18.0).weight(weight::SEMIBOLD), room);
+    widgets::text_truncated(&p, pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Sign in to Steam")), 18.0).weight(weight::SEMIBOLD), room);
     let lines = [
         tr("VRChat is downloaded with your Steam account."),
         tr("1. Open the Steam app on your phone."),
@@ -733,6 +743,14 @@ fn steam_sign_in(ui: &mut Ui, rect: Rect, qr_url: &str) {
     for (i, line) in lines.into_iter().enumerate() {
         widgets::text_truncated(&p, pos2(x, rect.top() + 72.0 + 24.0 * i as f32), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(if i == 0 || i == 3 { theme::fg_3() } else { theme::fg_2() }), room);
     }
+    let stop = stop_setup();
+    let bw = stop.desired_width(ui);
     orbiters_ui::feedback::spinner(&p, pos2(x + 8.0, rect.bottom() - 26.0), 7.0, 2.0, theme::accent());
-    widgets::text_truncated(&p, pos2(x + 24.0, rect.bottom() - 26.0), Align2::LEFT_CENTER, &Txt::new(tr("Waiting for your phone…"), 12.5).color(theme::fg_3()), room - 24.0);
+    widgets::text_truncated(&p, pos2(x + 24.0, rect.bottom() - 26.0), Align2::LEFT_CENTER, &Txt::new(tr("Waiting for your phone…"), 12.5).color(theme::fg_3()), room - 24.0 - bw - 12.0);
+    stop.show_at(ui, Rect::from_min_size(pos2(rect.right() - 16.0 - bw, rect.bottom() - 42.0), vec2(bw, 32.0))).clicked()
+}
+
+/// What gives the set-up up, at any of its steps.
+fn stop_setup() -> widgets::Button<'static> {
+    widgets::Button::new(tr("Stop")).icon(icons::X).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("launcher-engine-stop")
 }

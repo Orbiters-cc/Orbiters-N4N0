@@ -1161,7 +1161,7 @@ pub(crate) fn copy_name(ui: &mut Ui, id: &str, name: &str, at: egui::Pos2) {
 
 fn section_title(ui: &Ui, rect: Rect, title: &str, sub: &str) {
     let p = ui.painter();
-    widgets::text(p, pos2(rect.left(), rect.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(title, 18.0).weight(weight::SEMIBOLD));
+    widgets::text(p, pos2(rect.left(), rect.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 18.0).weight(weight::SEMIBOLD));
     widgets::text_truncated(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), rect.width() - 180.0);
 }
 

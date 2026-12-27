@@ -318,6 +318,8 @@ pub fn swatches(ui: &mut Ui, id: Id, colors: &[[u8; 3]], chosen: [u8; 3]) -> Opt
         let hover = anim::toggle(ui.ctx(), id.with((i, "hover")), resp.hovered(), Spring::SNAPPY);
         let p = ui.painter();
         let color = Color32::from_rgb(c[0], c[1], c[2]);
+        // (A colour to choose stays that colour in any look.)
+        orbiters_ui::retro::keep(p, Rect::from_center_size(cell.center(), vec2(size, size)));
         p.circle_filled(cell.center(), size * 0.5 * (0.86 + 0.06 * hover), color);
         p.circle_stroke(cell.center(), size * 0.5 * (0.86 + 0.06 * hover), egui::Stroke::new(1.0, theme::white(0.18)));
         if *c == chosen {
@@ -345,6 +347,7 @@ pub fn ink_colors(ui: &mut Ui, id: Id, chosen: &mut orbiters_ui::photo::InkColor
         let hover = anim::toggle(ui.ctx(), id.with((i, "hover")), resp.hovered(), Spring::SNAPPY);
         let (ink, paper) = c.colors();
         let p = ui.painter();
+        orbiters_ui::retro::keep(p, cell.expand(1.0));
         p.rect_filled(cell, theme::radius(7.0), rgb(paper));
         p.rect_stroke(cell, theme::radius(7.0), Stroke::new(1.0, theme::white(0.14 + 0.1 * hover)), egui::StrokeKind::Inside);
         let y = cell.center().y;

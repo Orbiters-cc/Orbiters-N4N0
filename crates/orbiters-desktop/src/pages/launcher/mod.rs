@@ -109,6 +109,8 @@ struct Modal {
     from: Rect,
     opened: f64,
     closing: Option<f64>,
+    /// What the window is made of in this frame.
+    pane: orbiters_ui::glass::Pane,
     /// Selected presence heatmap period (defaults to 3 months weighted).
     heatmap_period: orbiters_core::presence_history::Period,
     /// Last `(person_id, period)` requested from the service for this modal.
@@ -158,6 +160,8 @@ pub struct State {
     undo: Option<(Vec<String>, f64)>,
     undo_shown: Option<usize>,
     modal: Option<Modal>,
+    /// What the friends list is drawn on in this frame.
+    column: orbiters_ui::glass::Pane,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     /// Tests: whose picture each row of the Notifications list or of Automation drew, and whether there was one.
@@ -238,6 +242,7 @@ impl Default for State {
             undo: None,
             undo_shown: None,
             modal: None,
+            column: Default::default(),
             drawer: None,
             #[cfg(test)]
             row_faces: Vec::new(),
@@ -600,6 +605,7 @@ impl State {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
         });
@@ -1157,7 +1163,7 @@ pub fn cover_uv(size: egui::Vec2, target: egui::Vec2) -> Rect {
 /// A person's round picture with their status dot at its foot (hollow while they are on the website), ringed by
 /// `ring` so it reads over anything.
 pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::TextureHandle>, frame: Option<&egui::TextureHandle>, friend: &Friend, ring: Color32) {
-    widgets::avatar(p, rect, picture, &friend.name);
+    orbiters_ui::retro::face(frame.is_some(), || widgets::avatar(p, rect, picture, &friend.name));
     // Their icon frame (a VRChat decoration) around it.
     if let Some(frame) = frame {
         let around = rect.expand(rect.width() * 0.16);
@@ -1165,6 +1171,8 @@ pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::Text
     }
     let r = (rect.width() * 0.15).clamp(4.0, 9.0);
     let c = rect.right_bottom() - vec2(r * 0.95, r * 0.95);
+    // In Retro the mark itself says the status, cut out of the picture: on a ring of its own colour it could not be seen.
+    let (r, ring) = if orbiters_ui::retro::on() && ring == status_color(friend.status) { (r.min(7.5), theme::ink_900()) } else { (r, ring) };
     p.circle_filled(c, r + 2.5, ring);
     presence_dot(p, c, r, friend);
 }
@@ -1228,16 +1236,23 @@ pub(in crate::pages) fn people_picture(p: &egui::Painter, rect: Rect, state: &mu
 }
 
 /// A banner behind `rect`, fading into `fill` towards its left (`from`: where it starts to show, 0..1).
+/// A `fill` that hides nothing ([`orbiters_ui::glass::Pane::hiding`]): the picture itself thins out instead.
 pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::TextureHandle, fill: Color32, from: f32, strength: f32) {
     let uv = cover_uv(texture.size_vec2(), rect.size());
-    paint::squircle_texture(p, rect, [radius; 4], texture.id(), uv, theme::white(strength));
     let points = paint::squircle_points(rect, radius);
-    paint::fill_convex(p, &points, |at| {
+    let shows = |at: Pos2| {
         let t = ((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01);
-        let t = t.clamp(0.0, 1.0);
-        // Opaque at the left, a veil at the right so the text stays readable.
-        theme::alpha(fill, 1.0 - 0.62 * anim::ease::in_out(t))
-    });
+        // (Under words all of one colour a picture keeps back.)
+        let most = if orbiters_ui::retro::on() { 0.36 } else { 0.62 };
+        most * anim::ease::in_out(t.clamp(0.0, 1.0))
+    };
+    if fill == Color32::TRANSPARENT {
+        paint::texture_faded(p, &points, rect, texture.id(), uv, |at| theme::white(strength * shows(at)));
+        return;
+    }
+    paint::squircle_texture(p, rect, [radius; 4], texture.id(), uv, theme::white(strength));
+    // Opaque at the left, a veil at the right so the text stays readable.
+    paint::fill_convex(p, &points, |at| theme::alpha(fill, 1.0 - shows(at)));
 }
 
 /// What is behind a person's row or head: their nameplate, else their banner, else their banner's colour as a soft
@@ -1330,7 +1345,7 @@ pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side:
         return row::put_away(ui, state, rect, side);
     }
     match side {
-        Side::Column(_) => column(ui, cx, state, rect, false),
+        Side::Column(_) => column(ui, cx, state, rect, None),
         Side::Rail => row::rail(ui, cx, state, rect),
     }
 }
@@ -1353,12 +1368,12 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         orbiters_ui::front::layer(&ctx, layer, true);
         let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
         let scrim = over.interact(page, Id::unique("launcher-drawer-scrim"), Sense::click());
-        over.painter().rect_filled(page, 0.0, theme::black(0.45 * open.clamp(0.0, 1.0)));
+        let behind = orbiters_ui::glass::page(over.painter(), Id::unique("launcher-drawer-glass"), ctx.content_rect(), theme::black(0.45 * open.clamp(0.0, 1.0)), open);
         let w = COLUMN_MAX.min(page.width() - 48.0);
         let at = Rect::from_min_size(pos2(page.right() - GAP - w + (1.0 - open) * (w + GAP), page.top() + cx.top + 8.0), vec2(w, page.height() - cx.top - 8.0 - GAP));
         let mut panel = over.new_child(UiBuilder::new().max_rect(at));
         paint::shadow(panel.painter(), at, 18.0, vec2(0.0, 16.0), 40.0, -6.0, theme::black(0.5));
-        column(&mut panel, cx, state, at, true);
+        column(&mut panel, cx, state, at, Some(behind));
         let escape = state.modal.is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
         if (scrim.clicked() && !at.contains(ctx.pointer_interact_pos().unwrap_or(Pos2::ZERO))) || escape {
             state.drawer = None;
@@ -1370,8 +1385,9 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 }
 
 /// The friends list: the account, search, counts, what needs the sign-in, received boops and requests, then the
-/// sections. `drawer`: over the page (a close button in its head).
-fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool) {
+/// sections. `over`: a drawer over that page (a close button in its head).
+fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<orbiters_ui::glass::Page>) {
+    let drawer = over.is_some();
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
     // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
@@ -1380,8 +1396,12 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
     ui.set_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
-    widgets::frame(ui.painter(), rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(ui.painter(), rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    state.column = match over {
+        Some(page) => page.panel(ui.painter(), rect, theme::CARD_RADIUS, column_fill(), 1.0),
+        None => orbiters_ui::surface::pane(ui.painter(), rect, theme::CARD_RADIUS, column_fill()),
+    };
+    state.column.outline(ui.painter(), rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&state.column.tokens());
 
     let inner = rect.shrink2(vec2(10.0, 10.0));
     let mut y = inner.top();
@@ -1427,7 +1447,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
             None => numbers.map_or_else(String::new, |(.., all)| orbiters_i18n::tr!("{n} friends", n = all)),
         };
-        widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_4()));
+        widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_3()));
         y += 16.0 + 10.0;
     }
     // How a signed-in account's list follows VRChat when it does not; else the one line about what needs the sign-in.
@@ -1630,6 +1650,7 @@ mod tests {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
+            pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
         });

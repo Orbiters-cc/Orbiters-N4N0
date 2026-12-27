@@ -14,7 +14,7 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
         let bw = b.desired_width(ui);
         let mid = rect.top() + HOME_HEADING_H / 2.0;
         customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, mid - 16.0), vec2(bw, 32.0))).clicked();
-        let title = Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015);
+        let title = super::super::header::title_text(tr("Home"));
         let title_w = widgets::text_size(ui, &title).x;
         let p = ui.painter();
         widgets::text(p, pos2(rect.left(), mid), Align2::LEFT_CENTER, &title);
@@ -231,7 +231,8 @@ pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text,
     let color = match target {
         Target::Light => menu.light.filter(|l| l.on).map(|l| menu_ui::tint(Tint::Light(l.color))),
         _ if switched && !state.on => None,
-        _ => Some(menu_ui::tint(tint)),
+        // (Each tool's own colour: YouTube's red is no danger.)
+        _ => Some(orbiters_ui::retro::kind(menu_ui::tint(tint))),
     };
     let (bg, fg) = match color {
         Some(c) => (theme::alpha(c, 0.12), c),
@@ -331,7 +332,8 @@ pub(super) fn feature_compact(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Ico
     let color = match target {
         Target::Light => menu.light.filter(|l| l.on).map(|l| menu_ui::tint(Tint::Light(l.color))),
         _ if switched && !state.on => None,
-        _ => Some(menu_ui::tint(tint)),
+        // (Each tool's own colour: YouTube's red is no danger.)
+        _ => Some(orbiters_ui::retro::kind(menu_ui::tint(tint))),
     };
     let (bg, fg) = match color {
         Some(c) => (theme::alpha(c, 0.12), c),

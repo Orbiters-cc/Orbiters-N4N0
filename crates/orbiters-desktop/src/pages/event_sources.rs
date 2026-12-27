@@ -483,7 +483,7 @@ pub fn filter_row(ui: &mut Ui, sources: &Sources, counts: &HashMap<Kind, usize>,
     let i = labels.len();
     let r = Rect::from_min_size(row.min + at[i], vec2(credit_w, widgets::CHIP_H));
     let resp = ui.interact(r, Id::unique("events-vrc-search-credit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let color = if resp.hovered() { theme::fg_2() } else { theme::fg_4() };
+    let color = if resp.hovered() { theme::fg_2() } else { theme::fg_3() };
     widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(credit, 12.0).color(color));
     if widgets::pressed(&resp) {
         act = Some(RowAct::Url(es::VRC_SEARCH.to_string()));

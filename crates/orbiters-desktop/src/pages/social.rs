@@ -270,7 +270,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
         launcher::side_panel(&mut lu, cx, launcher, list, side);
     } else {
         let p = ui.painter();
-        widgets::frame(p, list, 18.0, launcher::column_fill());
+        let _words = theme::wear(&orbiters_ui::surface::pane(p, list, 18.0, launcher::column_fill()).tokens());
         // VRCX, VRCX-0 and VRCNext run where VRChat runs as on Windows; a Mac has none of them (batch 1221 UI pass).
         let words = if orbiters_core::here::HERE.vrchat_runs {
             tr("Sign in to VRChat in Settings, or open VRCX, VRCX-0 or VRCNext, to see your friends here.")
@@ -324,8 +324,12 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
         let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), anim::Spring::SNAPPY);
         let lit = state.conv == conv;
         let p = ui.painter();
-        let fill = theme::mix(launcher::column_fill(), theme::ink_800(), hover.max(if lit { 1.0 } else { 0.0 }));
-        widgets::frame(p, r, 14.0, fill);
+        let on = hover.max(if lit { 1.0 } else { 0.0 });
+        let pane = orbiters_ui::surface::pane(p, r, 14.0, theme::mix(launcher::column_fill(), theme::ink_800(), on));
+        if pane.is_glass() {
+            widgets::frame(p, r, 14.0, pane.row(on));
+        }
+        let _words = theme::wear(&pane.tokens());
         let c = pos2(if rail { r.center().x } else { r.left() + 30.0 }, r.center().y);
         match conv {
             Conv::N4n0 => crate::chat_bar::panel::n4n0_face(p, c, 18.0),

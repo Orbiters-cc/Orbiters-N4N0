@@ -1,0 +1,11 @@
+{
+  "Smooth in your headset at {rate} Hz: at most {ms} ms": "Fluido en tu visor a {rate} Hz: como máximo {ms} ms",
+  "Smooth on this screen at {rate} Hz: at most {ms} ms": "Fluido en esta pantalla a {rate} Hz: como máximo {ms} ms",
+  "Lower is better": "Cuanto más bajo, mejor",
+  "At rest: no frame to draw": "En reposo: ningún fotograma que dibujar",
+  "no frame": "sin fotograma",
+  "Above the dashed line, a frame takes longer than this screen waits for one.": "Por encima de la línea discontinua, un fotograma tarda más de lo que esta pantalla lo espera.",
+  "Programs": "Programas",
+  "How long each frame of N4N0 takes to make, over the last five minutes. Lower is better.": "Cuánto tarda N4N0 en hacer cada fotograma, en los últimos cinco minutos. Cuanto más bajo, mejor.",
+  "N4N0 beside VRChat and the whole computer, over the last five minutes.": "N4N0 junto a VRChat y todo el ordenador, en los últimos cinco minutos."
+}

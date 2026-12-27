@@ -1,0 +1,5 @@
+# Batch 2026-12-27: the graphs of what N4N0 costs, shared by Settings and the menus, and what records them. The Footprint sheet and
+# the page are other areas'; their new texts are here.
+crates/orbiters-desktop/src/live_graph.rs
+crates/orbiters-desktop/src/screen_rate.rs
+crates/orbiters-desktop/src/perf/recorder.rs

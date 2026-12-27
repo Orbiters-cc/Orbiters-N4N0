@@ -1042,6 +1042,9 @@ mod imp {
             let w_attrs = w_attrs.ok_or_else(|| anyhow!("MFCreateAttributes writer None"))?; // i18n: not shown
             w_attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             let _ = w_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, crate::encoder::card_may_encode());
+            // As the recordings are made: without it Windows' own encoder orders its pictures in another way, and no beginning of its own ever fits
+            // a recording of its own ([`same_pictures`]).
+            let _ = w_attrs.SetUINT32(&MF_LOW_LATENCY, 1);
             let dst_url = HSTRING::from(dest.as_os_str());
             let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&w_attrs)).context("open NV12 lead writer")?; // i18n: not shown
 
@@ -2815,6 +2818,8 @@ mod tests {
                 crate::encoder::LEAD.set(0);
                 let r = export(&clip.path, clip.pts[13], clip.pts[140], FramingGuide::None, true);
                 eprintln!("{name}: smart {}", r.smart_trimmed);
+                // Windows' encoder is always there for both: its beginning fits its own recording, so the rest is copied.
+                assert!(r.smart_trimmed || name != "both-windows", "a trim with Windows' encoder of its own recording must be quick");
                 check_trim(&clip, &r.path, 13, 140, name);
                 // More than two seconds, and Windows' writer waits a second at every picture.
                 let lead = crate::encoder::LEAD.get();

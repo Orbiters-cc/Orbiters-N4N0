@@ -750,11 +750,20 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         let p = ui.painter();
         orbiters_ui::surface::drawing(p, art.expand(1.0));
         orbiters_ui::retro::keep(p, art.expand(1.0));
-        p.rect_filled(art, theme::radius(14.0), theme::ink_950());
-        if b == Background::None {
+        let bare = |p: &egui::Painter| {
+            p.rect_filled(art, theme::radius(14.0), theme::ink_950());
             glow(p, art);
             p.rect_stroke(art, theme::radius(14.0), Stroke::new(1.0, theme::white(0.1)), StrokeKind::Inside);
+        };
+        if b == Background::None {
+            // (What it is where it shows: in the usual look's colours.)
+            if orbiters_ui::retro::on() {
+                theme::in_tokens(&look::Tokens::of(&appearance::look(a)), || bare(p));
+            } else {
+                bare(p);
+            }
         } else {
+            p.rect_filled(art, theme::radius(14.0), theme::ink_950());
             let drawn = appearance::backdrop_in(appearance::scene(b), a.background_colors, a.accent);
             // A page-wide scene, small.
             let laid = Laid { picture: true, radius: 14.0, size: Some(art.size() * 2.4), ..Laid::PAGE };

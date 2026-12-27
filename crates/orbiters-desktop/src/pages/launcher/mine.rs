@@ -1212,6 +1212,8 @@ fn picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 let resp = over.interact(sw, sid, Sense::click());
                 let hv = anim::toggle(&ctx, sid.with("h"), resp.hovered(), Spring::SNAPPY);
                 let current = mine.banner == BannerChoice::Colour && mine.banner_colour == Some([*r, *g, *b]);
+                // (A colour to choose stays that colour in any look.)
+                orbiters_ui::retro::keep(&p, sw);
                 p.rect_filled(sw.shrink(2.0 * (1.0 - hv)), theme::radius(10.0), Color32::from_rgb(*r, *g, *b));
                 if current {
                     p.rect_stroke(sw.expand(2.0), theme::radius(12.0), egui::Stroke::new(2.0, theme::fg()), egui::StrokeKind::Outside);

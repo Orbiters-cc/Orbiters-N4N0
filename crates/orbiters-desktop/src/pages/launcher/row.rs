@@ -713,7 +713,7 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
                 let tw = (widgets::text_size(ui, &tip_txt).x + 16.0).min(rect.width() - 12.0);
                 let tx = (x_rect.right() - tw).clamp(rect.left() + 6.0, rect.right() - tw - 6.0);
                 let tip_rect = Rect::from_min_size(pos2(tx, x_rect.bottom() + 4.0), vec2(tw, 22.0));
-                let over_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
+                let over_p = orbiters_ui::front::painter(ui.ctx(), egui::LayerId::new(egui::Order::Tooltip, Id::unique("play-grid-tip")));
                 over_p.rect_filled(tip_rect, theme::radius(7.0), theme::ink_950());
                 over_p.rect_stroke(tip_rect, theme::radius(7.0), egui::Stroke::new(1.0, theme::white(0.18)), egui::StrokeKind::Inside);
                 widgets::text_truncated(&over_p, tip_rect.center(), Align2::CENTER_CENTER, &tip_txt, tw - 12.0);

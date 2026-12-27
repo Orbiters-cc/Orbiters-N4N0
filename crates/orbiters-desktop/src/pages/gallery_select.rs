@@ -502,7 +502,7 @@ impl Selection {
                     self.keys.insert(k.clone());
                 }
             }
-            let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Middle, Id::unique("gallery-band")));
+            let p = orbiters_ui::front::painter(ui.ctx(), egui::LayerId::new(Order::Middle, Id::unique("gallery-band")));
             p.rect_filled(band, theme::radius(6.0), theme::alpha(theme::accent(), 0.1));
             p.rect_stroke(band, theme::radius(6.0), Stroke::new(1.0, theme::alpha(theme::accent(), 0.7)), egui::StrokeKind::Inside);
             if !down {

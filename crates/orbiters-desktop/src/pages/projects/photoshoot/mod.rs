@@ -1448,7 +1448,7 @@ fn draw_modal_contents(
             &p,
             pos2(tx, header_r.center().y - 9.0),
             Align2::LEFT_CENTER,
-            &Txt::new(orbiters_ui::retro::caps(tr("Avatar thumbnail")), 15.5).weight(weight::SEMIBOLD),
+            &Txt::new(tr("Avatar thumbnail"), 15.5).weight(weight::SEMIBOLD),
             max_title_w,
         );
         let sub = tr!("{avatar} · {project}", avatar = s.avatar.name, project = s.project.name);

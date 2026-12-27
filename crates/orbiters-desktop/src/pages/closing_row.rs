@@ -114,6 +114,8 @@ fn colour(ui: &mut Ui, state: &mut State, orbit: &mut OrbitSettings) -> bool {
             let color = Color32::from_rgb(c[0], c[1], c[2]);
             let on = orbit.closing_color == c;
             let (_, pressed) = choice(ui, "orbit-closing-color", i, dot, 12.0, on, &orbiters_ui::look::hex(color));
+            // (A colour to choose stays that colour in any look.)
+            orbiters_ui::retro::keep(ui.painter(), dot);
             ui.painter().circle_filled(dot.center(), 12.0, color);
             if on {
                 widgets::icon(ui.painter(), dot.center(), icons::CHECK, 12.0, ink_on(color));

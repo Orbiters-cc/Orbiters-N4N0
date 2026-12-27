@@ -439,6 +439,8 @@ pub(super) fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str
     let (ground, lit, ink) = match kind {
         Pill::Quiet => (theme::ink_700(), theme::ink_600(), theme::fg()),
         Pill::Go => (theme::accent(), theme::accent_hover(), theme::on_accent()),
+        // (There a danger is told by its box, which has to be seen to be of its colour.)
+        Pill::Stop if orbiters_ui::retro::on() => (theme::alpha(theme::DANGER, 0.15), theme::alpha(theme::DANGER, 0.25), theme::DANGER),
         Pill::Stop => (theme::mix(theme::ink_900(), theme::DANGER, 0.22), theme::mix(theme::ink_900(), theme::DANGER, 0.36), theme::DANGER),
     };
     let mut p = ui.painter().clone();

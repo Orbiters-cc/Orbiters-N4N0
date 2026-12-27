@@ -292,7 +292,7 @@ fn reaction_pills(ui: &mut Ui, wid: Id, p: &community::Picture, phase: Option<&P
 fn tooltip(ctx: &egui::Context, id: Id, pill: Rect, k: f32, reaction: Option<&Reaction>, who: &str, with: &str, pictures: &mut Pictures) {
     let max_w = 300.0;
     let lead = if reaction.is_some() { 44.0 } else { 0.0 };
-    let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, id.with("tip")));
+    let painter = orbiters_ui::front::painter(ctx, egui::LayerId::new(Order::Tooltip, id.with("tip")));
     let who_g = painter.layout_job(Txt::new(who, 13.0).weight(weight::SEMIBOLD).line_height(18.0).job(max_w - 28.0 - lead));
     let with_g = painter.layout_job(Txt::new(with, 12.0).color(theme::fg_3()).job(max_w - 28.0 - lead));
     let text_w = who_g.size().x.max(with_g.size().x);

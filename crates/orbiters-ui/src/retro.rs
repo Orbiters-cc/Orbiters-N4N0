@@ -315,6 +315,14 @@ impl All {
 thread_local! {
     static ALL: RefCell<Option<All>> = const { RefCell::new(None) };
     static KEPT: RefCell<Vec<(LayerId, Rect)>> = const { RefCell::new(Vec::new()) };
+    static TOLD: RefCell<Vec<LayerId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A layer egui will not name ([`crate::front::painter`]) is drawn on in this pass.
+pub(crate) fn told(layer: LayerId) {
+    if on() {
+        TOLD.with(|t| t.borrow_mut().push(layer));
+    }
 }
 
 fn seen_by<R>(color: Color32, f: impl FnOnce(&mut All) -> R) -> R {
@@ -620,8 +628,11 @@ pub(crate) fn finish(ctx: &Context) {
     let kept = KEPT.with(|k| std::mem::take(&mut *k.borrow_mut()));
     let ppp = ctx.pixels_per_point();
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
-    if !layers.contains(&LayerId::background()) {
-        layers.push(LayerId::background());
+    // (Each once: what is gone over twice is changed twice.)
+    for layer in TOLD.with(|t| std::mem::take(&mut *t.borrow_mut())).into_iter().chain([LayerId::background()]) {
+        if !layers.contains(&layer) {
+            layers.push(layer);
+        }
     }
     let masks = seen_by(color, |all| {
         let mut pass = Pass { ppp, under: Vec::new(), kept: Vec::new(), said: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
@@ -1159,6 +1170,18 @@ mod tests {
         });
         let kept = egui_wgpu::mono::now().expect("pictures are in the one colour").keep;
         assert!(kept.contains(&made) && !kept.contains(&shown), "{kept:?}");
+    }
+
+    /// What floats on a layer of its own is not left out: egui does not name a layer that no area holds.
+    #[test]
+    fn a_tooltip_on_a_layer_of_its_own_is_gone_over_too() {
+        let blue = |shapes: &[Shape]| shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.fill == theme::BLUE));
+        let page = |p: &Painter| {
+            let over = crate::front::painter(p.ctx(), LayerId::new(egui::Order::Tooltip, egui::Id::unique("tip")));
+            over.rect_filled(Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0)), 0.0, theme::BLUE);
+        };
+        assert!(blue(&drawn(Looks::ORBITERS, page)));
+        assert!(!blue(&drawn(retro(COLORS[0]), page)));
     }
 
     /// Going back to the usual theme leaves nothing: what a page draws is what it drew before.

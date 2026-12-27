@@ -53,6 +53,7 @@ mod capture_actions;
 mod pause_resume;
 mod first_picture;
 mod language_live;
+mod theme_live;
 mod vrchat_login;
 mod live_cards;
 mod launcher;
@@ -338,6 +339,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("theme-live") {
+        return theme_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("made-on") {
         return made_on::walk(&mut Offscreen::new()?, &out, &settings, scale);
@@ -5882,7 +5886,9 @@ mod dashboard_tests {
                 let window = line.contains("egui::Window::new(") || line.contains("egui::Modal::new(");
                 // A layer drawn without an area: said in the line before.
                 let layer = line.contains(".layer_id(layer") && !(n > 0 && lines[n - 1].contains("front::layer("));
-                if area || window || layer {
+                // And one that is only painted on.
+                let painted = line.contains("layer_painter(") && line.contains("LayerId::new(");
+                if area || window || layer || painted {
                     wrong.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
                 }
             }

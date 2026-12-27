@@ -341,7 +341,7 @@ pub(super) fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut Sta
         .map(|(uid, name)| load_person_texture(ctx, state, &scope, cx.snap, &e, uid.as_deref(), name))
         .collect();
     let width = 380.0;
-    let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, id));
+    let painter = orbiters_ui::front::painter(ctx, egui::LayerId::new(Order::Foreground, id));
     let widths: Vec<f32> = people.iter().map(|(_, n)| 34.0 + painter.layout_job(person_txt(n).job(f32::INFINITY)).size().x + 14.0).collect();
     let inner = width - 40.0;
     let (at, people_h) = widgets::flow(&widths, inner, widgets::CHIP_H, 8.0);

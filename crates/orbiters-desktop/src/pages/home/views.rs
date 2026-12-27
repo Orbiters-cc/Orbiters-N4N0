@@ -594,6 +594,8 @@ pub(super) fn swatches(ui: &mut Ui, chosen: u8) -> Option<u8> {
         if ring.a() > 0 {
             p.circle_stroke(center, SWATCH / 2.0 + 4.0, Stroke::new(2.0, ring));
         }
+        // (A colour to choose stays that colour in any look.)
+        orbiters_ui::retro::keep(p, Rect::from_center_size(center, Vec2::splat(SWATCH)));
         p.circle_filled(center, SWATCH / 2.0 * (1.0 - 0.1 * down), Color32::from_rgb(*r, *g, *b));
         resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(strings::LIGHT_COLORS.get(i).map_or("", |&t| menu_text(t)));
     }

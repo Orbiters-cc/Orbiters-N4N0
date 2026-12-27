@@ -115,6 +115,8 @@ pub fn paint(painter: &Painter, rect: Rect, color: Color32) {
     // On whole pixels: the texture's texels fall on the screen's.
     let min = pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp);
     let shown = Rect::from_min_size(min, vec2(size[0] as f32 / ppp, size[1] as f32 / ppp));
+    // In Retro the end of the pass has a word on the colour (dark on a lit row, `retro::finish`), which it cannot in a picture made in it.
+    let (color, tint) = if crate::retro::on() { (Color32::WHITE, color) } else { (color, Color32::WHITE) };
     let key = (size, color.to_array());
     let id = Id::unique("n4n0-face");
     let texture = ctx.data_mut(|d| {
@@ -134,7 +136,7 @@ pub fn paint(painter: &Painter, rect: Rect, color: Color32) {
         });
         t
     });
-    painter.image(texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    painter.image(texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
 }
 
 #[cfg(test)]

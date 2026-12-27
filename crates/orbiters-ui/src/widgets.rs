@@ -681,6 +681,12 @@ pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
     paint::fill_squircle(painter, rect, theme::squircle(radius), fill);
 }
 
+/// [`frame`] in the place kept for it before what lies on it was drawn (`painter.add(Shape::Noop)`), once its size is known.
+pub fn frame_at(painter: &Painter, at: egui::layers::ShapeIdx, rect: Rect, radius: f32, fill: Color32) {
+    painter.set(at, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), fill, 1.0 / painter.ctx().pixels_per_point())));
+    crate::surface::filled(painter, at, rect, radius, fill);
+}
+
 /// A flat card behind `rect`.
 pub fn card(painter: &Painter, rect: Rect, radius: f32) {
     frame(painter, rect, radius, theme::surface());
@@ -1317,7 +1323,8 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
     let press = anim::toggle(ctx, id.with("p"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
     let track = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.08 * press));
     let p = ui.painter();
-    p.rect_filled(track, theme::radius(track.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
+    // (A switch is one whatever the corners and the cards: a mesh, which neither takes.)
+    paint::fill_convex(p, &paint::circular_points_corners(track, [track.height() * 0.5; 4]), |_| theme::mix(theme::ink_600(), theme::accent(), fill));
     let knob_r = 10.0 * (1.0 - 0.08 * press);
     let x = track.left() + 4.0 + knob_r + k * (track.width() - 8.0 - knob_r * 2.0);
     let c = pos2(x, track.center().y);

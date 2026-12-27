@@ -7,6 +7,7 @@ use crate::look::{Look, Tokens};
 use egui::epaint::text::{LayoutJob, TextFormat, VariationCoords};
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, Vec2};
 use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -174,6 +175,43 @@ pub fn in_tokens<R>(tokens: &Tokens, f: impl FnOnce() -> R) -> R {
     let here: &'static [u32; TOKENS] = unsafe { &*(&raw const here) };
     let _restore = Restore(HERE.with(|h| h.replace(Some(here))));
     f()
+}
+
+/// What is drawn on this thread is drawn in `tokens` until this goes: for what fills a frame and leaves in many places
+/// ([`in_tokens`] otherwise). Nothing where they are the colours of now.
+#[must_use]
+pub fn wear(tokens: &Tokens) -> Worn {
+    if *tokens == self::tokens() {
+        return Worn { was: None, of: PhantomData };
+    }
+    // (Kept for good: a window's frames have a handful of colours in all, and so whatever goes first leaves nothing dangling.)
+    static ALL: Mutex<Vec<&'static [u32; TOKENS]>> = Mutex::new(Vec::new());
+    let new = of(tokens);
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = match all.iter().find(|t| ***t == new) {
+        Some(kept) => *kept,
+        None => {
+            let kept: &'static [u32; TOKENS] = Box::leak(Box::new(new));
+            all.push(kept);
+            kept
+        }
+    };
+    Worn { was: Some(HERE.with(|h| h.replace(Some(kept)))), of: PhantomData }
+}
+
+/// [`wear`]'s.
+pub struct Worn {
+    was: Option<Option<&'static [u32; TOKENS]>>,
+    /// (Of this thread.)
+    of: PhantomData<*const ()>,
+}
+
+impl Drop for Worn {
+    fn drop(&mut self) {
+        if let Some(was) = self.was {
+            HERE.with(|h| h.set(was));
+        }
+    }
 }
 
 /// Runs `f` as if a background lay behind the page, or none did, on this thread alone.

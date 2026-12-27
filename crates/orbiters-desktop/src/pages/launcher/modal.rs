@@ -123,7 +123,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     over.set_clip_rect(screen);
     let scrim = over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click());
     let panel_resp = over.interact(rect, Id::unique("launcher-profile-panel"), Sense::click());
-    let pane = glass::panel(over.painter(), Id::unique("launcher-profile-glass"), cx.gpu.map(|g| &g.textures), screen, rect, theme::squircle(RADIUS), t, &glass::Material::PANEL);
+    let pane = glass::panel(over.painter(), Id::unique("launcher-profile-glass"), screen, rect, RADIUS, t);
     if let Some(modal) = state.modal.as_mut() {
         modal.pane = pane.clone();
     }

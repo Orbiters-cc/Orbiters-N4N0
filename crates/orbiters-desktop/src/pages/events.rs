@@ -972,7 +972,7 @@ impl Window {
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
-            viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
+            let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
             if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) && !self.covered {
                 close = true;
             }
@@ -981,7 +981,7 @@ impl Window {
             }
             // No light of the cover's colours round it (batch 1202 round 2: a pale cover made a grey halo): the dimmed page alone.
             let p = ui.painter().clone();
-            viewer::paint_surface(&p, &f);
+            let _words = theme::wear(&viewer::paint_surface(&p, behind, &f).tokens());
             ui.multiply_opacity(f.shape);
             let p = ui.painter().clone();
             let r = f.radius;

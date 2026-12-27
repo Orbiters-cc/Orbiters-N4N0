@@ -23,11 +23,13 @@
 //! `common.wgsl`, commit a78cf8ddbeeaf3081851a874dc2c3fa1b2b5f2d9), Copyright (c) 2026 Mohammad Amara, under the MIT licence
 //! (it is offered under MIT or Apache-2.0); see `THIRD_PARTY_NOTICES.md`.
 
-use crate::backdrop::{self, Backdrop, BackdropCallback, BackdropResources, Composite, Look, Under};
+use crate::backdrop::{self, Backdrop, BackdropCallback, BackdropResources, Composite, Look, StandIn, Under};
 use crate::blur::Textures;
+use crate::looks::{self, Corners, Fill};
+use crate::surface::{self, Behind};
 use crate::{look, paint, theme, widgets};
 use egui::layers::ShapeIdx;
-use egui::{pos2, vec2, Color32, Context, Id, LayerId, Painter, Pos2, Rect, Shape};
+use egui::{pos2, vec2, Color32, Context, Id, LayerId, Painter, Pos2, Rect, Shape, TextureId};
 use egui_wgpu::wgpu;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -98,6 +100,9 @@ impl Material {
     /// Less of it does: closer to the plain surface.
     pub const FROSTED: Material = Material { blur: 48.0, clear: 0.3, high: 0.27, slope: 0.42, saturation: 0.75, tint: 0.4, brightest: 0x2c, page_blur: 6.0, page_dim: 0.5, ..Material::PANEL };
 
+    /// What is behind shines through, blurred: neither bent nor lit ([`Fill::Translucent`]); the page around it is as it is.
+    pub const TRANSLUCENT: Material = Material { refraction: 0.0, outer: 0.0, dispersion: 0.0, clear: 1.0, rim: 0.0, glow: 0.0, page_blur: 0.0, page_dim: PLAIN_DIM, ..Material::PANEL };
+
     /// The luminance (WCAG) nothing in the body exceeds.
     fn ceiling(&self) -> f32 {
         look::luminance(Color32::from_gray(self.brightest))
@@ -109,8 +114,31 @@ impl Material {
         Color32::from_gray(self.brightest.saturating_add(1))
     }
 
+    /// The shader's `held(face(x))`: what `x` behind a body of it looks like.
+    pub(crate) fn toned(&self, x: [f32; 3]) -> [f32; 3] {
+        let part = |c: Color32| [c.r(), c.g(), c.b()].map(|x| f32::from(x) / 255.0);
+        let l = 0.299 * x[0] + 0.587 * x[1] + 0.114 * x[2];
+        let range = (self.high - self.low).max(0.001);
+        let t = if self.slope < range {
+            self.low + self.slope * l + (range - self.slope) * l * l
+        } else {
+            let r = self.slope / range;
+            self.low + self.slope * l / (1.0 + (r * r * r - 1.0) * l * l * l).powf(1.0 / 3.0)
+        };
+        let kept = self.saturation * (1.0 + ((t / l.max(0.02)).min(1.5) - 1.0) * 0.7);
+        let own = part(theme::surface_strong());
+        let face: [f32; 3] = std::array::from_fn(|c| {
+            let through = (t + (x[c] - l) * kept).clamp(0.0, 1.0);
+            through + (own[c] * (0.86 + 0.26 * l) + 0.05 * l - through) * self.tint
+        });
+        let color = Color32::from_rgb((face[0] * 255.0) as u8, (face[1] * 255.0) as u8, (face[2] * 255.0) as u8);
+        let share = (self.ceiling() / look::luminance(color).max(1e-5)).min(1.0);
+        // (In light, not in the bytes: nearly the curve's own power.)
+        face.map(|x| x * share.powf(1.0 / 2.2))
+    }
+
     /// The ground the words' colours are chosen on: that, under the faint white of a cell in it.
-    fn ground(&self) -> Color32 {
+    pub(crate) fn ground(&self) -> Color32 {
         look::over(theme::white(CELL), Color32::from_gray(self.brightest.saturating_add(1)))
     }
 
@@ -124,7 +152,7 @@ impl Material {
 pub const CELL: f32 = 0.035;
 
 /// How far inside the outline its light reaches, in points.
-const GLOW_REACH: f32 = 34.0;
+pub(crate) const GLOW_REACH: f32 = 34.0;
 
 /// Milliseconds the copy and its blurs may take the GPU, for the panel to be glass at its next opening.
 pub const SLOW: f32 = 7.0;
@@ -186,7 +214,7 @@ pub fn study(study: Study) {
     }
 }
 
-fn studied() -> Study {
+pub(crate) fn studied() -> Study {
     STUDY.read().map(|s| *s).unwrap_or_default()
 }
 
@@ -195,12 +223,21 @@ pub(crate) fn ground_every() -> Duration {
     if studied().hold { Duration::MAX } else { GROUND_EVERY }
 }
 
-/// A panel as it was drawn in this pass, to draw more of the same material over what lies in it.
+/// A frame as it was drawn in this pass, to draw more of the same over what lies in it.
 #[derive(Clone)]
 pub enum Pane {
-    /// The plain surface.
-    Solid,
+    /// One colour.
+    Plain { fill: Color32 },
+    /// Of the page behind it, copied for it alone.
     Glass(Arc<Lit>),
+    /// Of the window's background ([`surface::pane`]).
+    Behind { behind: Behind, glass: bool, material: Material },
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Pane::Plain { fill: theme::surface_strong() }
+    }
 }
 
 /// One panel of glass in this pass.
@@ -210,6 +247,8 @@ pub struct Lit {
     body: Body,
     inside: Rect,
     material: Material,
+    /// It has a rim of its own.
+    rim: bool,
     parts: AtomicUsize,
 }
 
@@ -218,6 +257,7 @@ pub struct Lit {
 struct Body {
     rect: Rect,
     radius: f32,
+    corners: Corners,
     ppp: f32,
     /// How much of the lens there is (a panel that is still small has a thinner edge).
     lens: f32,
@@ -226,101 +266,213 @@ struct Body {
 /// What the plain panel dims the page by, and its shadow.
 const PLAIN_DIM: f32 = 0.55;
 
-/// Paints a panel that covers `rect` (squircle corners of `radius`, [`theme::squircle`]) over the page: the page around it in
-/// `area` blurred and darkened, the panel's shadow, the panel. `open` is how far it has opened, 0 to 1 (a spring may go a
-/// little past). `id` keep it stable; `painter` paints on the panel's own layer, over all it lies on.
-///
-/// `textures`: the window's renderer, `None` where nothing is drawn with it.
-#[allow(clippy::too_many_arguments)]
-pub fn panel(painter: &Painter, id: Id, textures: Option<&Textures>, area: Rect, rect: Rect, radius: f32, open: f32, material: &Material) -> Pane {
+/// The page behind a window that opens over it, in this pass: what [`Page::panel`] draws the window's surface on.
+pub struct Page {
+    id: Id,
+    /// Of glass, or translucent: where the page around the window goes, once it is known.
+    of: Option<(Material, Rect)>,
+    fill: Fill,
+}
+
+/// The page in `area` behind a window that opens over it, `shown` how far that is (0 to 1): darkened by `usual`, or, where
+/// frames are of glass, blurred a little and darkened. `id` keep it stable; `painter` paints on the window's own layer, over
+/// all it lies on. Then its shadow, if it has one, then [`Page::panel`].
+pub fn page(painter: &Painter, id: Id, area: Rect, usual: Color32, shown: f32) -> Page {
     let ctx = painter.ctx();
     let study = studied();
-    let material = study.material.unwrap_or(*material);
-    let shown = open.clamp(0.0, 1.0);
+    let fill = looks::now().frames;
     let ppp = ctx.pixels_per_point();
     let snap = |p: Pos2| pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp);
     let area = Rect::from_min_max(snap(area.min), snap(area.max));
-    let glass = textures.filter(|_| area.is_positive() && rect.is_positive()).filter(|t| is_glass(ctx, id, t, area, &study));
-    let shadow = |k: f32| paint::shadow(painter, rect, radius * 0.5, vec2(0.0, 24.0), 60.0, -10.0, theme::black(k * shown));
-    let Some(textures) = glass else {
-        painter.rect_filled(area, 0.0, theme::black(PLAIN_DIM * shown));
-        shadow(0.55);
-        widgets::frame(painter, rect, radius * 0.5, theme::surface_strong());
-        paint::stroke_squircle(painter, rect, radius, theme::hairline());
-        return Pane::Solid;
+    let shown = shown.clamp(0.0, 1.0);
+    let textures = if matches!(fill, Fill::Glass | Fill::Translucent) && area.is_positive() { surface::textures(ctx) } else { None };
+    let Some(textures) = textures.filter(|t| is_glass(ctx, id, t, area, &study)) else {
+        painter.rect_filled(area, 0.0, usual);
+        return Page { id, of: None, fill };
     };
+    Page { id, of: Some(Page::behind(painter, id, textures, area, shown, true)), fill }
+}
 
-    let placeholder = painter.add(Shape::Noop);
-    let body = Body::of(rect, area, radius, ppp, &material);
-    let inside = inside(&body, &material);
-    // It comes out of what was pressed and goes back into it.
-    let alpha = (shown / 0.12).clamp(0.0, 1.0);
-    let page = Look { strength: shown, blur: material.page_blur, dim: material.page_dim, focus: rect, radius: radius * 0.5, reach: 1.0, far: 1.0, base: theme::ink_950() };
-    let hole = if alpha >= 1.0 { inside } else { Rect::NOTHING };
-    with(ctx, |all| {
-        all.wanted.push(Wanted { id, layer: painter.layer_id(), placeholder, clip: painter.clip_rect(), textures: textures.clone(), area, page, hole });
-    });
-    shadow(0.6);
-    let lit = Arc::new(Lit { id, area, body, inside, material, parts: AtomicUsize::new(0) });
-    lit.add(painter, Part::Body { hollow: study.hollow }, alpha);
-    Pane::Glass(lit)
+/// A frame of a page over what else lies on it (the blocks beside a flow, over the flow): [`surface::pane`] where the page itself is
+/// behind it. `id` keep it stable.
+pub fn pane_over(painter: &Painter, id: Id, rect: Rect, radius: f32, usual: Color32) -> Pane {
+    let ctx = painter.ctx();
+    let fill = looks::now().frames;
+    let area = ctx.content_rect();
+    let textures = if matches!(fill, Fill::Glass | Fill::Translucent) { surface::textures(ctx) } else { None };
+    let of = textures.filter(|t| is_glass(ctx, id, t, area, &studied())).map(|t| Page::behind(painter, id, t, area, 0.0, false));
+    Page { id, of, fill }.panel(painter, rect, radius, usual, 1.0)
+}
+
+impl Page {
+    fn behind(painter: &Painter, id: Id, textures: Textures, area: Rect, shown: f32, dims: bool) -> (Material, Rect) {
+        let material = if looks::now().frames == Fill::Translucent { Material::TRANSLUCENT } else { studied().material.unwrap_or(Material::PANEL) };
+        let placeholder = painter.add(Shape::Noop);
+        let layer = painter.layer_id();
+        let (blur, dim) = if dims { (material.page_blur, material.page_dim) } else { (0.0, 0.0) };
+        let page = Look { strength: shown, blur, dim, focus: Rect::NOTHING, radius: 0.0, reach: 1.0, far: 1.0, base: theme::ink_950() };
+        with(painter.ctx(), |all| {
+            all.stand_ins.push(StandIn { layer, at: placeholder.0, shape: Shape::rect_filled(area, 0.0, theme::black(dim * shown)) });
+            all.wanted.push(Wanted { id, layer, placeholder, clip: painter.clip_rect(), textures, area, page, hole: Rect::NOTHING });
+        });
+        (material, area)
+    }
+
+    pub fn is_glass(&self) -> bool {
+        self.of.is_some()
+    }
+
+    /// The window's surface over `rect`, `radius` as for a quarter circle, `alpha` of it: `usual` is its colour where frames are
+    /// drawn as ever. What is drawn in it is drawn in [`Pane::tokens`].
+    pub fn panel(self, painter: &Painter, rect: Rect, radius: f32, usual: Color32, alpha: f32) -> Pane {
+        let ctx = painter.ctx();
+        let alpha = alpha.clamp(0.0, 1.0);
+        let Some((material, area)) = self.of.filter(|_| rect.is_positive()) else {
+            let fill = if self.fill == Fill::Transparent { usual } else { surface::opaque(usual) };
+            widgets::frame(painter, rect, radius, fill.gamma_multiply(alpha));
+            surface::note_frame(painter, rect);
+            return Pane::Plain { fill };
+        };
+        let ppp = ctx.pixels_per_point();
+        let study = studied();
+        let body = Body::of(rect, area, radius, ppp, &material);
+        let inside = inside(&body, &material);
+        let hole = if alpha >= 1.0 && painter.opacity() >= 1.0 { inside } else { Rect::NOTHING };
+        let layer = painter.layer_id();
+        with(ctx, |all| {
+            if let Some(w) = all.wanted.iter_mut().rev().find(|w| w.id == self.id) {
+                (w.page.focus, w.page.radius, w.hole) = (rect, radius, hole);
+            }
+        });
+        let lit = Arc::new(Lit { id: self.id, area, body, inside, material, rim: material.rim > 0.0, parts: AtomicUsize::new(0) });
+        if let Some(at) = lit.add(painter, Part::Body { hollow: study.hollow }, alpha * painter.opacity()) {
+            // (Seen through another panel over it, it is a surface about as bright.)
+            let like = theme::alpha(theme::surface_strong(), 0.9 * alpha * painter.opacity());
+            let shape = Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), like, 1.0 / ppp));
+            with(ctx, |all| all.stand_ins.push(StandIn { layer, at: at.0, shape }));
+        }
+        surface::note_frame(painter, rect);
+        Pane::Glass(lit)
+    }
+}
+
+impl Page {
+    /// [`widgets::panel`] as the window's surface, `alpha` of it.
+    pub fn window(self, painter: &Painter, rect: Rect, radius: f32) -> Pane {
+        if !self.is_glass() {
+            widgets::panel(painter, rect, radius);
+            surface::note_frame(painter, rect);
+            return Pane::Plain { fill: theme::surface_strong() };
+        }
+        paint::shadow(painter, rect, radius, vec2(0.0, 24.0), 60.0, -10.0, theme::black(0.6));
+        let pane = self.panel(painter, rect, radius, theme::surface_strong(), 1.0);
+        pane.outline(painter, rect, theme::squircle(radius));
+        pane
+    }
+}
+
+/// A window over the page in one go: the page around it in `area`, the panel's shadow, the panel. `open` is how far it has
+/// opened, 0 to 1 (a spring may go a little past): it comes out of what was pressed and goes back into it.
+pub fn panel(painter: &Painter, id: Id, area: Rect, rect: Rect, radius: f32, open: f32) -> Pane {
+    let shown = open.clamp(0.0, 1.0);
+    let page = page(painter, id, area, theme::black(PLAIN_DIM * shown), open);
+    let glass = page.is_glass();
+    paint::shadow(painter, rect, radius, vec2(0.0, 24.0), 60.0, -10.0, theme::black(if glass { 0.6 } else { 0.55 } * shown));
+    let pane = page.panel(painter, rect, radius, theme::surface_strong(), if glass { shown / 0.12 } else { 1.0 });
+    pane.outline(painter, rect, theme::squircle(radius));
+    pane
 }
 
 impl Pane {
+    /// The page shines through it.
     pub fn is_glass(&self) -> bool {
-        matches!(self, Pane::Glass(_))
+        !matches!(self, Pane::Plain { .. })
     }
 
-    /// The colours to draw the panel's words with: those that pass on its brightest ground.
+    /// The colours to draw the frame's words with: those that pass on its brightest ground.
     pub fn tokens(&self) -> look::Tokens {
-        let own = theme::tokens();
         match self {
-            Pane::Solid => own,
-            Pane::Glass(lit) => {
-                let ground = lit.material.ground();
-                let mut t = own.over(ground);
-                // (The faintest step carries no words: it keeps its distance from the step above it.)
-                let lift = look::luminance(t.fg_3) / look::luminance(own.fg_3).max(1e-3);
-                if lift > 1.0 {
-                    t.fg_4 = theme::mix(own.fg_4, t.fg_3, ((lift - 1.0) * 0.35).min(0.5));
-                }
-                t
-            }
+            Pane::Plain { .. } => theme::tokens(),
+            Pane::Glass(lit) => words_on(lit.material.ground()),
+            Pane::Behind { material, .. } => words_on(material.ground()),
         }
     }
 
-    /// The panel's own material over what scrolls in `rect`: none of it at the height `from`, all of it at `to`, times
-    /// `strength`. Its outline is the panel's. On the plain surface that is its colour, cut to `points`.
+    /// What a row in the frame is filled with: nothing of its own but where it is `lit` (0 to 1: under the pointer, open).
+    pub fn row(&self, lit: f32) -> Color32 {
+        match self {
+            Pane::Plain { fill } => theme::mix(*fill, theme::ink_800(), lit),
+            _ => theme::white(0.075 * lit.clamp(0.0, 1.0)),
+        }
+    }
+
+    /// `fill` where it hides what is behind it, else nothing: what a picture on the frame fades into.
+    pub fn hiding(&self, fill: Color32) -> Color32 {
+        if self.is_glass() { Color32::TRANSPARENT } else { fill }
+    }
+
+    /// `fill`, or the nearest to it on a frame that has no one colour: the ring that parts a dot from the picture it lies on.
+    pub fn ring(&self, fill: Color32) -> Color32 {
+        if self.is_glass() { theme::ink_750() } else { fill }
+    }
+
+    /// The frame's own material over what scrolls in `rect`: none of it at the height `from`, all of it at `to`, times
+    /// `strength`. Its outline is the frame's. Of one colour, that is it, cut to `points`.
     pub fn fade(&self, painter: &Painter, rect: Rect, from: f32, to: f32, strength: f32, points: &[Pos2]) {
         let strength = strength.clamp(0.0, 1.0);
         if strength <= 0.0 || !rect.is_positive() {
             return;
         }
-        if let Pane::Glass(lit) = self {
-            if lit.add(painter, Part::Band { rect, from, to }, strength * painter.opacity()) {
+        let ink = match self {
+            Pane::Glass(lit) if lit.add(painter, Part::Band { rect, from, to }, strength * painter.opacity()).is_some() => return,
+            Pane::Behind { behind, .. } => {
+                painter.add(behind.fade(points, |y| strength * ((y - from) / (to - from)).clamp(0.0, 1.0)));
                 return;
             }
-        }
-        let ink = theme::surface_strong();
+            Pane::Plain { fill } => *fill,
+            Pane::Glass(_) => theme::surface_strong(),
+        };
         paint::fill_convex(painter, points, |at| theme::alpha(ink, strength * ((at.y - from) / (to - from)).clamp(0.0, 1.0)));
     }
 
-    /// A disc of the panel's material (what separates a round picture from what it lies on).
+    /// A disc of the frame's material (what separates a round picture from what it lies on).
     pub fn disc(&self, painter: &Painter, centre: Pos2, radius: f32) {
-        if let Pane::Glass(lit) = self {
-            if lit.add(painter, Part::Disc { centre, radius }, painter.opacity()) {
+        let ink = match self {
+            Pane::Glass(lit) if lit.add(painter, Part::Disc { centre, radius }, painter.opacity()).is_some() => return,
+            Pane::Behind { behind, .. } => {
+                let points: Vec<Pos2> = (0..32).map(|i| centre + egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 32.0) * radius).collect();
+                painter.add(behind.fade(&points, |_| 1.0));
                 return;
             }
-        }
-        painter.circle_filled(centre, radius, theme::surface_strong());
+            Pane::Plain { fill } => *fill,
+            Pane::Glass(_) => theme::surface_strong(),
+        };
+        painter.circle_filled(centre, radius, ink);
     }
 
-    /// The line along the plain panel's outline, over what lies in it. (Glass has its rim.)
+    /// The line along the outline of a frame without a rim, over what lies in it (`radius` as [`paint::stroke_squircle`]'s).
     pub fn outline(&self, painter: &Painter, rect: Rect, radius: f32) {
-        if !self.is_glass() {
+        let rim = match self {
+            Pane::Plain { .. } => false,
+            Pane::Glass(lit) => lit.rim,
+            Pane::Behind { glass, .. } => *glass,
+        };
+        if !rim {
             paint::stroke_squircle(painter, rect, radius, theme::hairline());
         }
     }
+}
+
+/// The colours of words on a ground as bright as `ground`.
+pub(crate) fn words_on(ground: Color32) -> look::Tokens {
+    let own = theme::tokens();
+    let mut t = own.over(ground);
+    // (The faintest step carries no words: it keeps its distance from the step above it.)
+    let lift = look::luminance(t.fg_3) / look::luminance(own.fg_3).max(1e-3);
+    if lift > 1.0 {
+        t.fg_4 = theme::mix(own.fg_4, t.fg_3, ((lift - 1.0) * 0.35).min(0.5));
+    }
+    t
 }
 
 enum Part {
@@ -330,11 +482,11 @@ enum Part {
 }
 
 impl Lit {
-    /// False when there is no room for another part.
-    fn add(&self, painter: &Painter, part: Part, alpha: f32) -> bool {
+    /// Its shape; none when there is no room for another part.
+    fn add(&self, painter: &Painter, part: Part, alpha: f32) -> Option<ShapeIdx> {
         let slot = self.parts.fetch_add(1, Ordering::Relaxed);
         if slot >= PARTS {
-            return false;
+            return None;
         }
         let ppp = self.body.ppp;
         let px = |p: Pos2| (p - self.area.min) * ppp;
@@ -344,26 +496,31 @@ impl Lit {
             Part::Body { hollow } => if hollow { What::Hollow } else { What::Body },
             Part::Band { rect, from, to } => {
                 uniforms.part = corners(rect);
-                uniforms.ramp = [(from - self.area.top()) * ppp, (to - self.area.top()) * ppp, 0.0, 0.0];
+                (uniforms.ramp[0], uniforms.ramp[1]) = ((from - self.area.top()) * ppp, (to - self.area.top()) * ppp);
                 What::Part
             }
             Part::Disc { centre, radius } => {
                 let r = Rect::from_center_size(centre, egui::Vec2::splat(2.0 * radius));
                 uniforms.part = corners(r.expand(1.0 / ppp));
-                uniforms.ramp = [0.0, 0.0, radius * ppp, 0.0];
+                uniforms.ramp[2] = radius * ppp;
                 What::Part
             }
         };
-        painter.add(egui_wgpu::Callback::new_paint_callback(self.area, GlassCallback { id: self.id, slot, uniforms, what }));
-        true
+        Some(painter.add(egui_wgpu::Callback::new_paint_callback(self.area, GlassCallback { id: self.id, slot, uniforms, what })))
     }
 }
 
 impl Body {
+    /// `radius` as for a quarter circle.
     fn of(rect: Rect, area: Rect, radius: f32, ppp: f32, material: &Material) -> Self {
         let r = rect.translate(-area.min.to_vec2());
         let half = rect.size().min_elem() * 0.5;
-        Self { rect: Rect::from_min_max((r.min.to_vec2() * ppp).to_pos2(), (r.max.to_vec2() * ppp).to_pos2()), radius: radius * ppp, ppp, lens: (half / (material.reach() * 1.6)).clamp(0.05, 1.0) }
+        let corners = looks::corners();
+        let radius = match corners {
+            Corners::Squircle => theme::squircle(radius).min(half),
+            c => looks::reach(c, radius, half),
+        };
+        Self { corners, rect: Rect::from_min_max((r.min.to_vec2() * ppp).to_pos2(), (r.max.to_vec2() * ppp).to_pos2()), radius: radius * ppp, ppp, lens: (half / (material.reach() * 1.6)).clamp(0.05, 1.0) }
     }
 
     /// The signed distance to the outline (as the shader's `outline`).
@@ -372,6 +529,16 @@ impl Body {
         let half = self.rect.size() * 0.5;
         let r = self.radius.min(half.min_elem()).max(0.001);
         let q = (p - self.rect.center()).abs() - (half - egui::Vec2::splat(r));
+        let sides = (q.x - r).max(q.y - r);
+        match self.corners {
+            Corners::Squircle => {}
+            Corners::Rounded if q.x > 0.0 && q.y > 0.0 => return q.length() - r,
+            Corners::Bevel => return sides.max((q.x + q.y - r) * std::f32::consts::FRAC_1_SQRT_2),
+            Corners::Rabbet if q.x > 0.0 && q.y > 0.0 => return q.x.min(q.y),
+            Corners::Rabbet if q.x <= 0.0 && q.y <= 0.0 => return sides.max(-q.length()),
+            Corners::Rabbet => return sides.max(if q.x > 0.0 { q.y } else { q.x }),
+            Corners::Rounded | Corners::Sharp => return sides,
+        }
         if q.x > 0.0 && q.y > 0.0 {
             let u = q / r;
             let c = vec2(u.x.powi(3), u.y.powi(3));
@@ -383,14 +550,26 @@ impl Body {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn distance_of(rect: Rect, area: Rect, radius: f32, p: Pos2) -> f32 {
+    Body::of(rect, area, radius, 1.0, &Material::PANEL).distance(p)
+}
+
 /// The part of the body where it is flat, in whole pixels of the area: nothing of the edge reaches it, corners included.
 /// Empty when the panel is too small to have one.
 fn inside(body: &Body, material: &Material) -> Rect {
     let reach = material.reach() * body.ppp;
     let half = body.rect.size().min_elem() * 0.5;
     let radius = body.radius.min(half);
-    // On the diagonal the outline lies (1 - 2^(-1/4)) of the radius inside its box, on each axis.
-    let corner = radius * (1.0 - 0.5f32.powf(0.25)) + reach * std::f32::consts::FRAC_1_SQRT_2;
+    // How far inside its box the outline lies on the diagonal, on each axis, as a share of the radius.
+    let share = match body.corners {
+        Corners::Squircle => 1.0 - 0.5f32.powf(0.25),
+        Corners::Rounded => 1.0 - std::f32::consts::FRAC_1_SQRT_2,
+        Corners::Bevel => 0.5,
+        Corners::Rabbet => 1.0,
+        Corners::Sharp => 0.0,
+    };
+    let corner = radius * share + reach * std::f32::consts::FRAC_1_SQRT_2;
     let inset = reach.max(corner) + 1.0;
     let r = body.rect.shrink(inset);
     let r = Rect::from_min_max(r.min.ceil(), r.max.floor());
@@ -421,6 +600,8 @@ struct Open {
 struct All {
     wanted: Vec<Wanted>,
     open: Vec<Open>,
+    /// What is seen of the panels of this pass through others over them.
+    stand_ins: Vec<StandIn>,
 }
 
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut All) -> R) -> R {
@@ -441,14 +622,18 @@ fn is_glass(ctx: &Context, id: Id, textures: &Textures, area: Rect, study: &Stud
     if let Some(glass) = known {
         return glass;
     }
-    let glass = !study.solid && crate::looks::now().frames == crate::looks::Fill::Glass && !crate::is_optimized() && hooked(ctx) && ready(textures) && (study.always || !slow(textures, area, ctx.pixels_per_point()));
+    let glass = !study.solid && !crate::is_optimized() && can(ctx, textures) && (study.always || !slow(textures, backdrop::copied(area, ctx.pixels_per_point(), backdrop::DENSITY).0));
     with(ctx, |all| all.open.push(Open { id, glass, textures: textures.clone(), pass }));
     glass
 }
 
-/// Whether the copy of `area` and its blurs would take this GPU too long, by what the last ones took.
-fn slow(textures: &Textures, area: Rect, ppp: f32) -> bool {
-    let ([w, h], _) = backdrop::copied(area, ppp);
+/// Whether there is glass to be had now; it is asked for otherwise.
+pub(crate) fn can(ctx: &Context, textures: &Textures) -> bool {
+    hooked(ctx) && ready(textures)
+}
+
+/// Whether a copy of `w` by `h` pixels and its blurs would take this GPU too long, by what the last ones took.
+pub(crate) fn slow(textures: &Textures, [w, h]: [u32; 2]) -> bool {
     textures.read().callback_resources.get::<BackdropResources>().and_then(|r| r.meter.expected((w * h) as f32)).is_some_and(|ms| ms > SLOW)
 }
 
@@ -472,28 +657,33 @@ pub fn install(ctx: &Context) {
     ctx.on_end_pass("orbiters-glass", Arc::new(|ui: &mut egui::Ui| finish(&ui.ctx().clone())));
 }
 
-/// The layers under `layer`, back to front, whole.
-fn below(ctx: &Context, layer: LayerId) -> Vec<(LayerId, ShapeIdx)> {
-    let whole = |l: LayerId| (l, ShapeIdx(0));
-    let mut all = vec![whole(LayerId::background())];
-    ctx.memory(|m| all.extend(m.layer_ids().take_while(|l| *l != layer).filter(|l| *l != LayerId::background()).map(whole)));
+/// The layers under `layer`, back to front, whole, then what is in it before the shape `at`.
+fn below(ctx: &Context, layer: LayerId, at: ShapeIdx) -> Vec<(LayerId, std::ops::Range<usize>)> {
+    let page = LayerId::background();
+    let mut all = Vec::new();
+    if layer != page {
+        all.push((page, 0..usize::MAX));
+        ctx.memory(|m| all.extend(m.layer_ids().take_while(|l| *l != layer).filter(|l| *l != page).map(|l| (l, 0..usize::MAX))));
+    }
+    all.push((layer, 0..at.0));
     all
 }
 
 fn finish(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();
-    let (wanted, closed) = with(ctx, |all| {
+    surface::finish(ctx);
+    let (wanted, stand_ins, closed) = with(ctx, |all| {
         let closed: Vec<Open> = all.open.extract_if(.., |o| o.pass != pass).collect();
-        (std::mem::take(&mut all.wanted), closed)
+        (std::mem::take(&mut all.wanted), std::mem::take(&mut all.stand_ins), closed)
     });
     for o in closed.into_iter().filter(|o| o.glass) {
         backdrop::release(&o.textures, o.id);
     }
     let ppp = ctx.pixels_per_point();
     for w in wanted {
-        let (size, low) = backdrop::copied(w.area, ppp);
-        let layers = below(ctx, w.layer);
-        let content = Under { layers: &layers, area: w.area, low, size, base: w.page.base, waits: true }.gather_anyway(ctx, &w.textures, w.id);
+        let (size, low) = backdrop::copied(w.area, ppp, backdrop::DENSITY);
+        let layers = below(ctx, w.layer, w.placeholder);
+        let content = Under { layers: &layers, area: w.area, low, size, base: w.page.base, waits: true, stand_ins: &stand_ins }.gather_anyway(ctx, &w.textures, w.id);
         let full = [(w.area.width() * ppp).round(), (w.area.height() * ppp).round()];
         let hole = if w.hole.is_positive() { [w.hole.min.x, w.hole.min.y, w.hole.max.x, w.hole.max.y] } else { [0.0; 4] };
         let composite = Composite::of(&w.page, w.area, ppp, full).around(hole);
@@ -514,6 +704,7 @@ struct GlassResources {
 
 struct Pipelines {
     around: wgpu::RenderPipeline,
+    tone: wgpu::RenderPipeline,
     edge: wgpu::RenderPipeline,
     inside: wgpu::RenderPipeline,
     part: wgpu::RenderPipeline,
@@ -596,7 +787,7 @@ impl Pipelines {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glass"), source: wgpu::ShaderSource::Wgsl(source().into()) }); // i18n: not shown (names a graphics debugger shows)
         let laid = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("orbiters glass"), bind_group_layouts: groups, immediate_size: 0 }); // i18n: not shown (names a graphics debugger shows)
         let (page, whole) = (laid(&[Some(behind)]), laid(&[Some(behind), Some(&layout)]));
-        let pipeline = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str| {
+        let made = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str, format: wgpu::TextureFormat, samples: u32, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("orbiters glass"), // i18n: not shown (names a graphics debugger shows)
                 layout: Some(whole),
@@ -607,14 +798,16 @@ impl Pipelines {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let pipeline = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str| made(whole, vertex, fragment, format, samples, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
         Self {
+            tone: made(&whole, "vs_main", "fs_tone", crate::blur::OFFSCREEN, 1, None),
             around: pipeline(&page, "vs_around", "fs_composite"),
             edge: pipeline(&whole, "vs_edge", "fs_edge"),
             inside: pipeline(&whole, "vs_inside", "fs_inside"),
@@ -623,6 +816,111 @@ impl Pipelines {
             layout,
         }
     }
+}
+
+/// The picture surfaces on the page are drawn with ([`surface`]), in the renderer's resources.
+struct Toned {
+    texture: Option<TextureId>,
+    view: Option<wgpu::TextureView>,
+    size: [u32; 2],
+    version: u64,
+    /// The copy it was made of, and what like.
+    of: Option<(u64, [f32; 2], Material)>,
+    uniforms: Option<Drawn>,
+}
+
+/// Which picture that is now, and how many times it was made.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TonedNow {
+    texture: Option<TextureId>,
+    pub version: u64,
+}
+
+impl TonedNow {
+    /// The texture `id` is that picture, and has not changed since it was drawn as version `seen`.
+    pub(crate) fn same(&self, id: &TextureId, seen: u64) -> bool {
+        self.texture == Some(*id) && self.version == seen
+    }
+}
+
+pub(crate) fn toned_now(resources: &egui_wgpu::CallbackResources) -> TonedNow {
+    resources.get::<Toned>().map_or_else(TonedNow::default, |t| TonedNow { texture: t.texture, version: t.version })
+}
+
+/// A picture of `size`, two of them one over the other, for egui to draw with; in the place of `old`.
+pub(crate) fn toned(textures: &Textures, size: [u32; 2], old: Option<TextureId>) -> Option<TextureId> {
+    let mut renderer = textures.write();
+    let device = renderer.callback_resources.get::<GlassResources>()?.device.clone();
+    let limit = device.limits().max_texture_dimension_2d;
+    let size = [size[0].min(limit), (size[1] * 2).min(limit)];
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("orbiters surfaces"), // i18n: not shown (names a graphics debugger shows)
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::blur::OFFSCREEN,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    if let Some(old) = old {
+        renderer.free_texture(&old);
+    }
+    let id = renderer.register_native_texture(&device, &view, wgpu::FilterMode::Linear);
+    let version = toned_now(&renderer.callback_resources).version + 1;
+    let uniforms = renderer.callback_resources.get_mut::<Toned>().and_then(|t| t.uniforms.take());
+    renderer.callback_resources.insert(Toned { texture: Some(id), view: Some(view), size, version, of: None, uniforms });
+    Some(id)
+}
+
+pub(crate) fn toned_away(textures: &Textures, id: TextureId) {
+    let mut renderer = textures.write();
+    renderer.free_texture(&id);
+    if let Some(t) = renderer.callback_resources.get_mut::<Toned>().filter(|t| t.texture == Some(id)) {
+        (t.texture, t.view, t.of, t.uniforms) = (None, None, None, None);
+    }
+}
+
+pub(crate) fn is_at_once(textures: &Textures) -> bool {
+    textures.read().callback_resources.get::<GlassResources>().is_some_and(|g| g.at_once)
+}
+
+/// Makes that picture from the copy of the background `id`, the `made`th of all copies, where it is of another one: its two blurs
+/// (pixels of the copy) as what comes through glass. True when it is the first in this picture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tone(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources, id: Id, made: u64, blurs: [f32; 2], material: &Material) -> bool {
+    let Some(glass) = resources.get::<GlassResources>().map(|g| g.made.clone()) else { return false };
+    let Some(pipelines) = glass.get() else { return false };
+    let Some(reads) = resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&id)).and_then(Backdrop::reads).cloned() else { return false };
+    let Some(toned) = resources.get_mut::<Toned>() else { return false };
+    let Some(view) = toned.view.clone() else { return false };
+    let of = Some((made, blurs, *material));
+    if toned.of == of {
+        return false;
+    }
+    let first = toned.of.is_none();
+    toned.of = of;
+    toned.version += 1;
+    let drawn = toned.uniforms.get_or_insert_with(|| Drawn::new(device, &pipelines.layout, 2));
+    let half = toned.size[1] / 2;
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(toned.size[0] as f32, half as f32));
+    let body = Body { rect: area, radius: 0.0, corners: Corners::Sharp, ppp: 1.0, lens: 1.0 };
+    for (i, blur) in blurs.into_iter().enumerate() {
+        let mut u = Uniforms::of(&body, material, area, Rect::NOTHING, 1.0);
+        u.outer[2] = blur;
+        queue.write_buffer(&drawn.uniforms, STRIDE * i as u64, bytemuck::bytes_of(&u));
+    }
+    let mut pass = backdrop::begin(encoder, &view, wgpu::Color::BLACK, None);
+    pass.set_pipeline(&pipelines.tone);
+    pass.set_bind_group(0, &reads, &[]);
+    for i in 0..2u32 {
+        pass.set_viewport(0.0, (i * half) as f32, toned.size[0] as f32, half as f32, 0.0, 1.0);
+        pass.set_bind_group(1, &drawn.bind, &[STRIDE as u32 * i]);
+        pass.draw(0..3, 0..1);
+    }
+    first
 }
 
 /// The uniforms of one part (see the shader's `G`).
@@ -655,6 +953,7 @@ impl Uniforms {
             frame: [(area.width() * ppp).round(), (area.height() * ppp).round(), ppp, alpha.clamp(0.0, 1.0)],
             body: [centre.x, centre.y, half.x, half.y],
             lens: [body.radius, m.depth * k, m.refraction * k, m.dispersion],
+            ramp: [0.0, 0.0, 0.0, match body.corners { Corners::Squircle => 0.0, Corners::Rounded => 1.0, Corners::Bevel => 2.0, Corners::Rabbet => 3.0, Corners::Sharp => 4.0 }],
             outer: [m.outer * k, m.outer_depth * k, m.blur * ppp * backdrop::DENSITY, m.clear],
             tone: [m.low, m.high, m.slope, m.saturation],
             tint: [r, g, b, m.tint],
@@ -662,7 +961,6 @@ impl Uniforms {
             light: [light.x, light.y, m.ceiling(), GLOW_REACH * k],
             inside: if inside.is_positive() { [inside.min.x, inside.min.y, inside.max.x, inside.max.y] } else { [0.0; 4] },
             part: [0.0; 4],
-            ramp: [0.0; 4],
         }
     }
 }
@@ -671,6 +969,15 @@ impl Uniforms {
 pub(crate) struct Drawn {
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
+}
+
+impl Drawn {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, parts: u64) -> Self {
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("orbiters glass"), size: STRIDE * parts, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }); // i18n: not shown (names a graphics debugger shows)
+        let one = wgpu::BufferBinding { buffer: &uniforms, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64) };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("orbiters glass"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(one) }] }); // i18n: not shown (names a graphics debugger shows)
+        Drawn { uniforms, bind }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -693,12 +1000,7 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
         let Some(pipelines) = made.get() else { return Vec::new() };
         // (Its page's copy is prepared before it: it lies under it.)
         let Some(backdrop) = resources.get_mut::<BackdropResources>().and_then(|r| r.backdrops.get_mut(&self.id)) else { return Vec::new() };
-        let drawn = backdrop.glass.get_or_insert_with(|| {
-            let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("orbiters glass"), size: STRIDE * PARTS as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }); // i18n: not shown (names a graphics debugger shows)
-            let one = wgpu::BufferBinding { buffer: &uniforms, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64) };
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("orbiters glass"), layout: &pipelines.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(one) }] }); // i18n: not shown (names a graphics debugger shows)
-            Drawn { uniforms, bind }
-        });
+        let drawn = backdrop.glass.get_or_insert_with(|| Drawn::new(device, &pipelines.layout, PARTS as u64));
         queue.write_buffer(&drawn.uniforms, STRIDE * self.slot as u64, bytemuck::bytes_of(&self.uniforms));
         Vec::new()
     }

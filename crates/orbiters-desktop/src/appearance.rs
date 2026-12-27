@@ -185,6 +185,9 @@ pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() +
 pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: impl FnOnce() + Send + 'static) {
     let (b, _, ground) = wallpaper.wanted(&settings.appearance);
     let over = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(&settings.appearance).map(|(_, ground)| ground) };
+    // Elements that let the page shine through hold it at a brightness of their own.
+    let brighter = |a: Color32, b: Color32| if look::luminance(a) >= look::luminance(b) { a } else { b };
+    let over = [over, orbiters_ui::surface::brightest(&looks::now())].into_iter().flatten().reduce(brighter);
     theme::set_look_over(&look(&settings.appearance), over);
     faces::choose(&settings.appearance.font, woken);
 }

@@ -42,6 +42,10 @@ pub enum Corners {
     Sharp,
 }
 
+impl Corners {
+    pub const ALL: [Corners; 5] = [Corners::Rounded, Corners::Squircle, Corners::Bevel, Corners::Rabbet, Corners::Sharp];
+}
+
 /// What a surface is made of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Fill {
@@ -191,16 +195,20 @@ pub fn install(ctx: &Context) {
 }
 
 fn finish(ctx: &Context) {
+    let mut layers: Vec<LayerId> = Vec::new();
+    if now().elements != Fill::Transparent || !matches!(corners(), Corners::Squircle | Corners::Rounded) {
+        layers = ctx.memory(|m| m.layer_ids().collect());
+        if !layers.contains(&LayerId::background()) {
+            layers.push(LayerId::background());
+        }
+    }
+    crate::surface::elements(ctx, &layers);
     // (Drawn as they are: egui's quarter circles are the usual look's, beside its squircles.)
     let corners = corners();
     if matches!(corners, Corners::Squircle | Corners::Rounded) {
         return;
     }
     let ppp = ctx.pixels_per_point();
-    let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
-    if !layers.contains(&LayerId::background()) {
-        layers.push(LayerId::background());
-    }
     ctx.graphics_mut(|g| {
         for layer in layers {
             let Some(list) = g.get_mut(layer) else { continue };

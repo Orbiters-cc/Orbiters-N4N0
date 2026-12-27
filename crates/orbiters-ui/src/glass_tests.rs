@@ -11,14 +11,14 @@ fn layer() -> LayerId {
 
 /// One frame of a page that `page` paints, with a panel over it when `open`; its picture.
 fn frame(gpu: &mut Offscreen, ctx: &Context, size: egui::Vec2, open: Option<(Rect, f32)>, words: bool, page: &dyn Fn(&Painter)) -> ColorImage {
-    let textures = gpu.textures().clone();
+    surface::set_textures(ctx, gpu.textures());
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
     let ui = |ui: &mut egui::Ui| {
         page(ui.painter());
         if let Some((rect, t)) = open {
             crate::front::layer(ui.ctx(), layer(), true);
             let over = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).layer_id(layer()));
-            let pane = panel(over.painter(), Id::unique(ID), Some(&textures), ui.ctx().content_rect(), rect, theme::squircle(24.0), t, &Material::PANEL);
+            let pane = panel(over.painter(), Id::unique(ID), ui.ctx().content_rect(), rect, 24.0, t);
             if words {
                 pane.disc(over.painter(), rect.center(), 30.0);
             }
@@ -49,10 +49,20 @@ fn the_shader_is_valid() {
 #[test]
 fn nothing_of_the_edge_reaches_the_flat_inside() {
     let mut some = 0;
+    for corners in Corners::ALL {
+        crate::looks::with(crate::looks::Looks { corners, ..Default::default() }, || some += flat_insides(corners));
+    }
+    assert!(some > 500, "large panels have a flat inside: {some}");
+    let small = Body::of(Rect::from_min_size(Pos2::ZERO, vec2(306.0, 54.0)), Rect::from_min_size(Pos2::ZERO, SIZE), 24.0, 1.0, &Material::PANEL);
+    assert!(!inside(&small, &Material::PANEL).is_positive(), "a row has none");
+}
+
+fn flat_insides(corners: Corners) -> usize {
+    let mut some = 0;
     for material in [Material::PANEL, Material::CLEAR, Material { depth: 60.0, ..Material::PANEL }] {
         for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
             for (w, h) in [(306.0, 54.0), (120.0, 120.0), (300.0, 220.0), (640.0, 360.0), (1160.0, 840.0), (420.0, 1300.0)] {
-                for radius in [0.0, 24.0, 48.0, 90.0] {
+                for radius in [0.0, 12.0, 24.0, 45.0] {
                     let area = Rect::from_min_size(Pos2::ZERO, vec2(2000.0, 2000.0));
                     let body = Body::of(Rect::from_min_size(pos2(33.3, 71.7), vec2(w, h)), area, radius, ppp, &material);
                     let r = inside(&body, &material);
@@ -62,15 +72,13 @@ fn nothing_of_the_edge_reaches_the_flat_inside() {
                     some += 1;
                     for p in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom(), r.center_top(), r.left_center()] {
                         let deep = -body.distance(p);
-                        assert!(deep >= material.reach() * ppp, "{w}x{h} at {ppp}, radius {radius}: {deep} px at {p:?}");
+                        assert!(deep >= material.reach() * ppp, "{corners:?} {w}x{h} at {ppp}, radius {radius}: {deep} px at {p:?}");
                     }
                 }
             }
         }
     }
-    assert!(some > 100, "large panels have a flat inside: {some}");
-    let small = Body::of(Rect::from_min_size(Pos2::ZERO, vec2(306.0, 54.0)), Rect::from_min_size(Pos2::ZERO, SIZE), 48.0, 1.0, &Material::PANEL);
-    assert!(!inside(&small, &Material::PANEL).is_positive(), "a row has none");
+    some
 }
 
 /// A page that stands still behind an open panel is neither drawn nor blurred again, and nothing asks for a frame; a page that
@@ -156,7 +164,7 @@ fn where_glass_cannot_be_the_panel_is_the_plain_one() {
     let ctx = Context::default();
     crate::install(&ctx);
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        let pane = panel(ui.painter(), Id::unique(ID), None, ui.max_rect(), Rect::from_min_size(pos2(50.0, 50.0), vec2(300.0, 200.0)), 48.0, 1.0, &Material::PANEL);
+        let pane = panel(ui.painter(), Id::unique(ID), ui.max_rect(), Rect::from_min_size(pos2(50.0, 50.0), vec2(300.0, 200.0)), 24.0, 1.0);
         assert!(!pane.is_glass() && pane.tokens() == theme::tokens());
         pane.disc(ui.painter(), pos2(100.0, 100.0), 10.0);
     });
@@ -188,7 +196,7 @@ fn words_are_readable_over_the_brightest_pages() {
             };
             let picture = frame(&mut gpu, &ctx, SIZE, Some((rect, 1.0)), false, &half);
             // (Its rim is a line of light: no word comes within 10 points of the outline, in the corners either.)
-            let body = Body::of(rect, Rect::from_min_size(Pos2::ZERO, SIZE), theme::squircle(24.0), 1.0, &Material::PANEL);
+            let body = Body::of(rect, Rect::from_min_size(Pos2::ZERO, SIZE), 24.0, 1.0, &Material::PANEL);
             for y in rect.top() as usize..rect.bottom() as usize {
                 for x in rect.left() as usize..rect.right() as usize {
                     if body.distance(pos2(x as f32 + 0.5, y as f32 + 0.5)) > -10.0 {

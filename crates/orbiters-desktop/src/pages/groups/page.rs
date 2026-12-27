@@ -1145,7 +1145,7 @@ pub(super) fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut
     ui.allocate_exact_size(rect.size(), Sense::hover());
 }
 fn card_ground(ui: &Ui, ground: egui::layers::ShapeIdx, rect: Rect) {
-    ui.painter().set(ground, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
+    orbiters_ui::widgets::frame_at(ui.painter(), ground, rect, theme::CARD_RADIUS, theme::surface());
 }
 /// What a card holds, and the place of its ground, painted once its height is known (its neighbour's, when that is higher).
 fn card_words(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) -> (egui::layers::ShapeIdx, Rect) {

@@ -767,14 +767,18 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             .show(&ctx, |ui| {
                 ui.set_min_size(area.size());
                 let backdrop = ui.interact(area, wid.with("backdrop"), Sense::click());
-                viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
+                let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(screen), screen, &f);
                 if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
                     want_close = true;
                 }
 
                 let k = f.t.clamp(0.0, 1.0);
                 paint::shadow(ui.painter(), f.rect, f.radius, vec2(0.0, 24.0 * k), 48.0, -8.0, theme::black(0.55 * k));
-                widgets::frame(ui.painter(), f.rect, f.radius, theme::ink_900());
+                let pane = behind.panel(ui.painter(), f.rect, f.radius, theme::ink_900(), 1.0);
+                if pane.is_glass() {
+                    pane.outline(ui.painter(), f.rect, theme::squircle(f.radius));
+                }
+                let _words = theme::wear(&pane.tokens());
                 let _ = ui.interact(f.rect, wid.with("body-catch"), Sense::click());
 
                 if f.content > 0.05 {

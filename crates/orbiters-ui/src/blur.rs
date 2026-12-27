@@ -248,7 +248,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                         && b.targets.is_some()
                         && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), source(&renderer, tid)) {
                             // (One of the app's own may show something else by now.)
-                            (_, Some((Source::Native(_), _))) => false,
+                            (_, Some((Source::Native(_), _))) if !crate::glass::toned_now(&renderer.callback_resources).same(tid, b.toned) => false,
                             (Some((mirrored, _)), Some((cur, _))) => *mirrored == cur,
                             (None, None) => true,
                             _ => false,
@@ -813,6 +813,8 @@ struct Band {
     pass: u64,
     /// How many times its content was blurred.
     blurs: u64,
+    /// Which one of [`crate::surface`]'s pictures it was drawn with.
+    toned: u64,
 }
 
 struct Targets {
@@ -982,7 +984,7 @@ impl Band {
             shows: None,
             shows_shape: None,
             pass: 0,
-            blurs: 0,
+            toned: 0, blurs: 0,
         }
     }
 
@@ -1203,6 +1205,7 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let toned = crate::glass::toned_now(resources);
         let Some(res) = resources.get_mut::<BlurResources>() else { return Vec::new() };
         forget_old(res, self.pass);
         if self.cached {
@@ -1225,7 +1228,7 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         let ppp = self.ppp * k;
         let textures_changed = band.mirror(device, &self.textures);
         band.resize(device, res, size);
-        let redrawn = self.textures.iter().any(|(_, t, _)| matches!(t, Source::Native(_)));
+        let redrawn = self.textures.iter().any(|(id, t, _)| matches!(t, Source::Native(_)) && !toned.same(id, band.toned));
         if !textures_changed && !redrawn && band.shows == Some(self.fingerprint) && band.targets.is_some() {
             // Nothing under the band changed: last frame's blur is still right.
             band.shows_shape = self.shape_fingerprint;
@@ -1295,6 +1298,7 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             band.blurs += 1;
             band.shows = Some(self.fingerprint);
             band.shows_shape = self.shape_fingerprint;
+            band.toned = toned.version;
         }
         res.bands.insert(self.id, band);
         commands

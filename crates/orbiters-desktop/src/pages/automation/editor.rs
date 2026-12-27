@@ -1351,7 +1351,7 @@ impl Editor {
         // (One ground open or closed: the fields in it are of the next grey, and would sink into theirs.)
         let fill = if empty { theme::mix(theme::white(0.02), theme::ink_800(), k) } else { theme::ink_800() };
         let p = ui.painter();
-        p.set(ground, Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(radius), fill, 1.0 / ctx.pixels_per_point())));
+        orbiters_ui::widgets::frame_at(&p, ground, r, radius, fill);
         if empty && k < 0.99 {
             p.set(shadow, Shape::rect_stroke(r, theme::radius(radius), egui::Stroke::new(1.0, theme::white(0.09 * (1.0 - k))), egui::StrokeKind::Inside));
         }

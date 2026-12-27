@@ -816,6 +816,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut person = false;
     // The same window's glass beside the plain one ([`glass`]).
     let mut of_glass = None::<String>;
+    // Home with the friends list, in each of these surfaces.
+    let mut of_surfaces = None::<String>;
     let (mut scale, mut rounds) = (1.0f32, 5usize);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -836,6 +838,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--optimized" => optimized = true,
             "--groups" => groups = true,
             "--person" => person = true,
+            "--surfaces" => of_surfaces = Some(it.next().context("--surfaces <frames>:<elements>/...")?.clone()),
             "--glass" => of_glass = Some(it.next().context("--glass <looks>")?.clone()),
             "--scale" => scale = it.next().context("--scale <n>")?.parse()?,
             "--rounds" => rounds = it.next().context("--rounds <n>")?.parse()?,
@@ -916,6 +919,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         )
     });
     let drawing = Drawing { device, queue, renderer, target_view, desc, info, marks };
+    if let Some(looks) = of_surfaces {
+        return glass::surfaces(&drawing, &glass::Options { looks, size, scale, rounds, frames });
+    }
     if let Some(looks) = of_glass {
         return glass::run(&drawing, &glass::Options { looks, size, scale, rounds, frames });
     }

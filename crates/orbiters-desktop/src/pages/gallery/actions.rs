@@ -241,7 +241,7 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
         .show(ctx, |ui| {
             ui.set_min_size(viewport.size());
             let scrim = ui.interact(viewport, Id::unique("gallery-video-delete-scrim"), Sense::click());
-            ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(180));
+            let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("gallery-video-delete-glass"), viewport, Color32::from_black_alpha(180), 1.0);
 
             let panel_w = 400.0_f32.min(viewport.width() - 32.0).max(260.0);
             let panel_h = 166.0;
@@ -253,7 +253,7 @@ pub(super) fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state:
                 cancelled = true;
             }
 
-            widgets::panel(ui.painter(), panel, 18.0);
+            let _words = theme::wear(&behind.window(ui.painter(), panel, 18.0).tokens());
             let mut inner = ui.new_child(UiBuilder::new().max_rect(panel.shrink(20.0)).id_salt("gallery-video-delete-inner"));
             let ui = &mut inner;
             let w = ui.available_width();

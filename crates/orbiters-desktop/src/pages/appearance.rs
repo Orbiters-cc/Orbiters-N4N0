@@ -1,6 +1,7 @@
 //! Settings, Appearance: the app's colours, its font and its background, each choice one press and drawn as what it gives.
 //! Everything applies as it is chosen, to the page it is chosen on; one button puts Orbiters' own look back.
 
+use super::appearance_looks as looks;
 use super::{section_up_to, Cx, Job};
 use crate::appearance::{self, Palette, ACCENTS, BACKGROUNDS, PALETTES, TINTS};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui};
@@ -54,6 +55,8 @@ pub struct State {
     refused: Option<String>,
     /// The kept picture's tile: its name and its small picture, once read.
     tile: Option<(String, Job<Option<ColorImage>>, Option<egui::TextureHandle>)>,
+    /// The first card's.
+    looks: looks::State,
 }
 
 enum Specimen {
@@ -71,7 +74,7 @@ impl State {
 
     /// Whether Appearance holds decoded font specimen or wallpaper tile textures.
     pub(crate) fn has_unseen_cache(&self) -> bool {
-        self.specimens.values().any(|s| matches!(s, Specimen::Ready(_))) || self.tile.as_ref().is_some_and(|t| t.2.is_some())
+        self.specimens.values().any(|s| matches!(s, Specimen::Ready(_))) || self.tile.as_ref().is_some_and(|t| t.2.is_some()) || self.looks.has_pictures()
     }
 
     /// Releases decoded font specimen textures and wallpaper tile thumbnail when leaving Appearance or Settings.
@@ -82,6 +85,7 @@ impl State {
         self.specimens.clear();
         self.specimens.shrink_to_fit();
         self.tile = None;
+        self.looks.release_pictures();
         true
     }
 }
@@ -97,12 +101,13 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let reduced = draft.reduce_motion;
     let orbit = &mut draft.orbit;
     let a = &mut draft.appearance;
-    card(ui, 1, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
-    card(ui, 2, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
-    card(ui, 3, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
+    card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
+    card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
+    card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
+    card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     let can = !a.is_orbiters() || orbit.has_own_accent();
     let mut asked = false;
-    card(ui, 4, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The colors, the font, the size and the background, as they were."), &mut |ui| {
+    card(ui, 5, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The theme, the colors, the font, the size and the background, as they were."), &mut |ui| {
         ui.add_space(6.0);
         asked |= Button::new(tr("Reset")).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).enabled(can).show(ui).clicked();
     });
@@ -184,6 +189,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
         let chosen = palette.is(a);
         let art = Rect::from_min_size(r.min, vec2(r.width(), 74.0));
         let (_, pressed) = choice(ui, "appearance-palette", i, art, 14.0, chosen, tr(palette.name));
+        orbiters_ui::surface::drawing(ui.painter(), art.expand(1.0));
         theme::in_tokens(&palette_tokens()[i], || palette_art(ui.painter(), art));
         named(ui.painter(), r, art, tr(palette.name), chosen);
         if pressed {
@@ -233,6 +239,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
             resp.on_hover_text(tint_name(t));
             let tokens = &tint_tokens()[i];
             let p = ui.painter();
+            orbiters_ui::surface::drawing(p, tile.expand(1.0));
             p.rect_filled(tile, theme::radius(10.0), tokens.ink_950);
             p.rect_filled(tile.shrink(6.0), theme::radius(6.0), tokens.ink_800);
             p.rect_filled(tile.shrink(12.0), theme::radius(3.0), tokens.fg_3);
@@ -305,7 +312,7 @@ pub(super) fn named(p: &Painter, r: Rect, art: Rect, name: &str, chosen: bool) {
 }
 
 /// A palette as the app looks in it: its page, a card, two lines, a button.
-fn palette_art(p: &Painter, r: Rect) {
+pub(super) fn palette_art(p: &Painter, r: Rect) {
     p.rect_filled(r, theme::radius(14.0), theme::ink_950());
     p.rect_stroke(r, theme::radius(14.0), Stroke::new(1.0, theme::white(0.1)), StrokeKind::Inside);
     let card = Rect::from_min_max(r.min + vec2(r.width() * 0.2, 14.0), r.max - vec2(12.0, 12.0));
@@ -679,6 +686,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             let chosen = a.background == Background::Picture && kept.is_some();
             let (_, pressed) = choice(ui, "appearance-background", i, art, 14.0, chosen, name);
             let p = ui.painter();
+            orbiters_ui::surface::drawing(p, art.expand(1.0));
             p.rect_filled(art, theme::radius(14.0), theme::ink_850());
             match &thumb {
                 Some(t) => paint::squircle_texture(p, art, [14.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE),
@@ -716,6 +724,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         let chosen = a.background == b;
         let (_, pressed) = choice(ui, "appearance-background", i, art, 14.0, chosen, name);
         let p = ui.painter();
+        orbiters_ui::surface::drawing(p, art.expand(1.0));
         p.rect_filled(art, theme::radius(14.0), theme::ink_950());
         if b == Background::None {
             glow(p, art);

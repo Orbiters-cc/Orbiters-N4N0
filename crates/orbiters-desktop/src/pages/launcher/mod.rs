@@ -150,6 +150,8 @@ pub struct State {
     undo: Option<(Vec<String>, f64)>,
     undo_shown: Option<usize>,
     modal: Option<Modal>,
+    /// What the friends list is drawn on in this frame.
+    column: orbiters_ui::glass::Pane,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     /// Tests: whose picture each row of the Notifications list or of Automation drew, and whether there was one.
@@ -227,6 +229,7 @@ impl Default for State {
             undo: None,
             undo_shown: None,
             modal: None,
+            column: Default::default(),
             drawer: None,
             #[cfg(test)]
             row_faces: Vec::new(),
@@ -545,7 +548,7 @@ impl State {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
-            pane: orbiters_ui::glass::Pane::Solid,
+            pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
         });
@@ -1174,16 +1177,21 @@ pub(in crate::pages) fn people_picture(p: &egui::Painter, rect: Rect, state: &mu
 }
 
 /// A banner behind `rect`, fading into `fill` towards its left (`from`: where it starts to show, 0..1).
+/// A `fill` that hides nothing ([`orbiters_ui::glass::Pane::hiding`]): the picture itself thins out instead.
 pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::TextureHandle, fill: Color32, from: f32, strength: f32) {
     let uv = cover_uv(texture.size_vec2(), rect.size());
-    paint::squircle_texture(p, rect, [radius; 4], texture.id(), uv, theme::white(strength));
     let points = paint::squircle_points(rect, radius);
-    paint::fill_convex(p, &points, |at| {
+    let shows = |at: Pos2| {
         let t = ((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01);
-        let t = t.clamp(0.0, 1.0);
-        // Opaque at the left, a veil at the right so the text stays readable.
-        theme::alpha(fill, 1.0 - 0.62 * anim::ease::in_out(t))
-    });
+        0.62 * anim::ease::in_out(t.clamp(0.0, 1.0))
+    };
+    if fill == Color32::TRANSPARENT {
+        paint::texture_faded(p, &points, rect, texture.id(), uv, |at| theme::white(strength * shows(at)));
+        return;
+    }
+    paint::squircle_texture(p, rect, [radius; 4], texture.id(), uv, theme::white(strength));
+    // Opaque at the left, a veil at the right so the text stays readable.
+    paint::fill_convex(p, &points, |at| theme::alpha(fill, 1.0 - shows(at)));
 }
 
 /// What is behind a person's row or head: their nameplate, else their banner, else their banner's colour as a soft
@@ -1276,7 +1284,7 @@ pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side:
         return row::put_away(ui, state, rect, side);
     }
     match side {
-        Side::Column(_) => column(ui, cx, state, rect, false),
+        Side::Column(_) => column(ui, cx, state, rect, None),
         Side::Rail => row::rail(ui, cx, state, rect),
     }
 }
@@ -1299,12 +1307,12 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         orbiters_ui::front::layer(&ctx, layer, true);
         let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
         let scrim = over.interact(page, Id::unique("launcher-drawer-scrim"), Sense::click());
-        over.painter().rect_filled(page, 0.0, theme::black(0.45 * open.clamp(0.0, 1.0)));
+        let behind = orbiters_ui::glass::page(over.painter(), Id::unique("launcher-drawer-glass"), ctx.content_rect(), theme::black(0.45 * open.clamp(0.0, 1.0)), open);
         let w = COLUMN_MAX.min(page.width() - 48.0);
         let at = Rect::from_min_size(pos2(page.right() - GAP - w + (1.0 - open) * (w + GAP), page.top() + cx.top + 8.0), vec2(w, page.height() - cx.top - 8.0 - GAP));
         let mut panel = over.new_child(UiBuilder::new().max_rect(at));
         paint::shadow(panel.painter(), at, 18.0, vec2(0.0, 16.0), 40.0, -6.0, theme::black(0.5));
-        column(&mut panel, cx, state, at, true);
+        column(&mut panel, cx, state, at, Some(behind));
         let escape = state.modal.is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
         if (scrim.clicked() && !at.contains(ctx.pointer_interact_pos().unwrap_or(Pos2::ZERO))) || escape {
             state.drawer = None;
@@ -1316,8 +1324,9 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 }
 
 /// The friends list: the account, search, counts, what needs the sign-in, received boops and requests, then the
-/// sections. `drawer`: over the page (a close button in its head).
-fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool) {
+/// sections. `over`: a drawer over that page (a close button in its head).
+fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<orbiters_ui::glass::Page>) {
+    let drawer = over.is_some();
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
     // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
@@ -1326,8 +1335,12 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
     ui.set_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
-    widgets::frame(ui.painter(), rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(ui.painter(), rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    state.column = match over {
+        Some(page) => page.panel(ui.painter(), rect, theme::CARD_RADIUS, column_fill(), 1.0),
+        None => orbiters_ui::surface::pane(ui.painter(), rect, theme::CARD_RADIUS, column_fill()),
+    };
+    state.column.outline(ui.painter(), rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&state.column.tokens());
 
     let inner = rect.shrink2(vec2(10.0, 10.0));
     let mut y = inner.top();
@@ -1486,7 +1499,7 @@ mod tests {
             heatmap_period: orbiters_core::presence_history::Period::default(),
             heatmap_asked: None,
             heatmap_asked_at: None,
-            pane: orbiters_ui::glass::Pane::Solid,
+            pane: orbiters_ui::glass::Pane::default(),
             shared: None,
             sample_shared: None,
         });

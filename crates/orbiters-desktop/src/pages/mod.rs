@@ -1,6 +1,7 @@
 //! The pages, plus what they share: the page context, background jobs and staggered entrances.
 
 pub mod appearance;
+pub mod appearance_looks;
 pub mod avatar_gun;
 mod beta_feedback;
 mod booster_card;

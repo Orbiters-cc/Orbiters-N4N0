@@ -17,7 +17,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let data = state.data.clone();
     let me = &data.me;
     if let Some(me) = me {
-        super::backdrop(ui.painter(), rect, 14.0, state, &me.look, column_fill(), 0.15, 0.85);
+        super::backdrop(ui.painter(), rect, 14.0, state, &me.look, state.column.hiding(column_fill()), 0.15, 0.85);
     }
     let pic = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 21.0), vec2(42.0, 42.0));
     let text_x = pic.right() + 12.0;
@@ -45,7 +45,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             let mut shown = me.clone();
             shown.status = super::mine::shown_status(state, me);
             shown.status_text = super::mine::shown_text(state, me);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, column_fill());
+            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, state.column.ring(column_fill()));
             widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
             // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
             let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
@@ -677,7 +677,7 @@ fn play_intent_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, row_
         // Status dot at bottom-right of avatar.
         let dot_r = 4.5;
         let dot_c = pos2(avatar_c.x + avatar_r * 0.68, avatar_c.y + avatar_r * 0.68);
-        p.circle_filled(dot_c, dot_r + 1.8, column_fill());
+        p.circle_filled(dot_c, dot_r + 1.8, state.column.ring(column_fill()));
         match friend.presence {
             Presence::InGame => {
                 p.circle_filled(dot_c, dot_r, super::status_color(friend.status));
@@ -819,9 +819,11 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
     let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
     let p = ui.painter().clone();
-    let fill = theme::mix(column_fill(), theme::ink_800(), hover.max(if open { 1.0 } else { 0.0 }));
+    let fill = state.column.row(hover.max(if open { 1.0 } else { 0.0 }));
     widgets::frame(&p, card, 14.0, fill);
-    super::backdrop(&p, card, 14.0, state, &friend.look, fill, 0.32, 0.9);
+    let hiding = state.column.hiding(fill);
+    super::backdrop(&p, card, 14.0, state, &friend.look, hiding, 0.32, 0.9);
+    let ring = state.column.ring(fill);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
     let picture = state.face(&friend.look.icon, &friend.id);
@@ -830,10 +832,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         faded.multiply_opacity(0.55);
     }
     let frame = state.picture(&friend.look.icon_frame);
-    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, fill);
+    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, ring);
     // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
     if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
-        crate::pages::friend_alerts::row_mark(&p, pic, fill);
+        crate::pages::friend_alerts::row_mark(&p, pic, ring);
     }
 
     // The buttons at the end, on hover: their room comes off the text's.
@@ -980,8 +982,9 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
     let p = ui.painter().clone();
-    widgets::frame(&p, rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    state.column = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
+    state.column.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&state.column.tokens());
     let (in_game, web, _) = list::counts(&state.data);
     let top = Rect::from_center_size(pos2(rect.center().x, rect.top() + 34.0), vec2(44.0, 44.0));
     let id = Id::unique("launcher-rail-open");
@@ -997,7 +1000,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         || state.data.invites.iter().any(|i| i.kind == InviteKind::Request && !state.dismissed.contains(&i.id));
     if got {
         let c = top.left_bottom() + vec2(6.0, -6.0);
-        p.circle_filled(c, 10.0, column_fill());
+        p.circle_filled(c, 10.0, state.column.ring(column_fill()));
         p.circle_filled(c, 8.0, theme::accent());
         widgets::icon(&p, c, icons::HAND_WAVING, 10.0, theme::on_accent());
     }
@@ -1027,7 +1030,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
         let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
-        person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
+        person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, state.column.ring(column_fill()));
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
             if state.picking {
                 state.picked = Some(friend.id.clone());
@@ -1053,8 +1056,9 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
 /// happened, and nothing of the old list (REQUEST15 third pass, blocker 2).
 pub(super) fn put_away(ui: &mut Ui, state: &State, rect: Rect, side: super::Side) {
     let p = ui.painter().clone();
-    widgets::frame(&p, rect, theme::CARD_RADIUS, column_fill());
-    paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
+    let pane = orbiters_ui::surface::pane(&p, rect, theme::CARD_RADIUS, column_fill());
+    pane.outline(&p, rect, theme::squircle(theme::CARD_RADIUS));
+    let _words = theme::wear(&pane.tokens());
     let signed_out = matches!(&state.login, Some(None));
     let (glyph, title, body) = if signed_out {
         (icons::SIGN_OUT, tr("Signed out of VRChat"), tr("The friends list was that account's: it is put away. Sign in again to see yours."))

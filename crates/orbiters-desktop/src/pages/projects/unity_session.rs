@@ -419,7 +419,7 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
     let rect = Rect::from_min_size(top_left, vec2(w, h));
     state.anchors.insert(format!("unity-opening-{salt}"), rect);
     let p = ui.painter();
-    p.set(bg, egui::Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(14.0), theme::mix(theme::ink_900(), tint, 0.12), 1.0 / ctx.pixels_per_point())));
+    orbiters_ui::widgets::frame_at(&p, bg, rect, 14.0, theme::mix(theme::ink_900(), tint, 0.12));
     let icon_at = pos2(rect.left() + 24.0, rect.top() + 21.5);
     if fixing || tint != theme::WARN {
         feedback::spinner(p, icon_at, 7.0, 2.0, tint);

@@ -1097,7 +1097,7 @@ impl Dialog {
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
-            viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
+            let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
             // Also while a share runs: the tray carries it on, the card shows it going.
             if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
                 close = true;
@@ -1116,7 +1116,7 @@ impl Dialog {
                 reopen = true;
             }
             let p = ui.painter().clone();
-            viewer::paint_surface(&p, &f);
+            let _words = theme::wear(&viewer::paint_surface(&p, behind, &f).tokens());
             ui.multiply_opacity(f.shape);
             let p = ui.painter().clone();
 

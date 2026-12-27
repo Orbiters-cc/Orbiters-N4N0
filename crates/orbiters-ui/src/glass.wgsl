@@ -21,7 +21,8 @@ struct G {
     light: vec4<f32>,
     // The flat inside (corners); nowhere when empty.
     inside: vec4<f32>,
-    // A part of it: its corners; where it fades in from and to (heights), or the radius of a disc.
+    // A part of it: its corners; where it fades in from and to (heights), or the radius of a disc; the shape of its corners
+    // (squircle, rounded, bevel, rabbet, sharp).
     part: vec4<f32>,
     ramp: vec4<f32>,
 };
@@ -70,14 +71,44 @@ fn vs_part(@builtin(vertex_index) i: u32) -> B {
     return placed(mix(g.part.xy, g.part.zw, corner(i)));
 }
 
-// The distance to the outline (a superellipse of exponent 4 in the corners, as `paint.rs`' squircle) and its outward normal.
+// The distance to the outline (its corners as `looks.rs` draws them; a superellipse of exponent 4 as `paint.rs`' squircle) and
+// its outward normal.
 fn outline(p: vec2<f32>) -> vec3<f32> {
     let half = g.body.zw;
     let r = max(min(g.lens.x, min(half.x, half.y)), 0.001);
     let rel = p - g.body.xy;
     let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), rel >= vec2<f32>(0.0));
     let q = abs(rel) - (half - vec2<f32>(r));
-    if (q.x > 0.0 && q.y > 0.0) {
+    let shape = g.ramp.w;
+    let in_corner = q.x > 0.0 && q.y > 0.0;
+    if (shape > 2.5 && shape < 3.5) {
+        // A notch: the two sides of it, or its inner corner.
+        if (in_corner) {
+            if (q.x < q.y) {
+                return vec3<f32>(q.x, s.x, 0.0);
+            }
+            return vec3<f32>(q.y, 0.0, s.y);
+        }
+        let side = max(q.x - r, q.y - r);
+        if (q.x > 0.0 && q.y > side) {
+            return vec3<f32>(q.y, 0.0, s.y);
+        }
+        if (q.y > 0.0 && q.x > side) {
+            return vec3<f32>(q.x, s.x, 0.0);
+        }
+        let away = length(q);
+        if (q.x <= 0.0 && q.y <= 0.0 && -away > side) {
+            return vec3<f32>(-away, s * -q / max(away, 1e-4));
+        }
+    } else if (shape > 1.5 && shape < 2.5) {
+        let cut = (q.x + q.y - r) * 0.70710678;
+        if (cut > max(q.x - r, q.y - r)) {
+            return vec3<f32>(cut, s * 0.70710678);
+        }
+    } else if (shape > 0.5 && shape < 1.5 && in_corner) {
+        let l = max(length(q), 1e-4);
+        return vec3<f32>(l - r, s * q / l);
+    } else if (shape < 0.5 && in_corner) {
         let u = q / r;
         let cube = u * u * u;
         let sum = max(dot(cube, u), 1e-9);
@@ -213,4 +244,13 @@ fn fs_part(in: B) -> @location(0) vec4<f32> {
         a = clamp((in.p.y - g.ramp.x) / (g.ramp.y - g.ramp.x), 0.0, 1.0);
     }
     return out(s.rgb, s.a * a * g.frame.w, in.p);
+}
+
+// What surfaces on the page are drawn with: the background as it comes through, over the whole of a small picture (a fine grain,
+// so that its steps do not show enlarged).
+@fragment
+fn fs_tone(in: V) -> @location(0) vec4<f32> {
+    let n = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let x = held(face(blurred(in.uv, g.outer.z).rgb));
+    return vec4<f32>(clamp(x + n / 255.0, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

@@ -32,6 +32,16 @@ const CARD_BODY: f32 = 96.0;
 /// Projects found on the computer listed before "Show all".
 const FOUND_FIRST: usize = 6;
 
+/// A card of the selected project's panel, a frame of its own (at the place kept `at`): its text is in the frames' colours
+/// ([`orbiters_ui::surface::words`], worn by the whole panel).
+pub(super) fn frame(p: &egui::Painter, at: Option<egui::layers::ShapeIdx>, rect: Rect) {
+    let at = at.unwrap_or_else(|| p.add(egui::Shape::Noop));
+    let pane = orbiters_ui::surface::pane_at(p, at, rect, theme::CARD_RADIUS, theme::surface());
+    if pane.is_glass() {
+        pane.outline(p, rect, theme::squircle(theme::CARD_RADIUS));
+    }
+}
+
 fn now() -> u64 {
     orbiters_projects::discovery::now()
 }

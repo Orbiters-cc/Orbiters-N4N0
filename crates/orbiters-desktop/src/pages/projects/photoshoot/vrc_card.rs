@@ -78,6 +78,8 @@ pub(super) enum Shown<'a> {
 
 /// The menu's backdrop with the card in the middle of it and the ones beside it, faint, cut by its edges.
 pub(super) fn show(ui: &Ui, stage: Rect, about: &About, shown: Shown<'_>) -> Places {
+    // (VRChat's card, not one of ours.)
+    orbiters_ui::surface::drawing(ui.painter(), stage);
     let at = places(stage);
     let s = at.scale;
     let p = ui.painter();

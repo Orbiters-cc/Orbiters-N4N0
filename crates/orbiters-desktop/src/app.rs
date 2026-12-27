@@ -734,6 +734,10 @@ impl App {
                 orbiters_ui::background::paint_glow(ui.painter(), full, mood);
             }
             self.paint_background(ui, &snap, full, focused);
+            if let Some(gpu) = self.gpu.as_ref() {
+                orbiters_ui::surface::set_textures(&ctx, &gpu.textures);
+            }
+            orbiters_ui::surface::ground(ui.painter(), full);
         }
 
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));

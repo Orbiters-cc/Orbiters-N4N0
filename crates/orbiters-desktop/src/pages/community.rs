@@ -1053,7 +1053,7 @@ impl PictureWindow {
         orbiters_ui::front::area(&ctx, wid.with("area"), order, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
-            viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
+            let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
             if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) && !self.covered {
                 close = true;
             }
@@ -1061,7 +1061,7 @@ impl PictureWindow {
                 reopen = true;
             }
             let pa = ui.painter().clone();
-            viewer::paint_surface(&pa, &f);
+            let _words = theme::wear(&viewer::paint_surface(&pa, behind, &f).tokens());
             ui.multiply_opacity(f.shape);
             let pa = ui.painter().clone();
             let r = f.radius;

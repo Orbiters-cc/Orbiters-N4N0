@@ -624,7 +624,7 @@ fn event(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope, columns: &m
     }
     let h = child.min_rect().height() + 32.0;
     let rect = slot.rect(h);
-    ui.painter().set(bg, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
+    orbiters_ui::widgets::frame_at(ui.painter(), bg, rect, theme::CARD_RADIUS, theme::surface());
     columns.drew(&slot, h);
     if let Some(o) = state.open.as_mut() {
         if (o.events.heights.insert(e.id.clone(), h).unwrap_or(0.0) - h).abs() > 0.5 {

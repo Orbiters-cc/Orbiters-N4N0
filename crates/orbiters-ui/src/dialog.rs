@@ -11,7 +11,7 @@
 use crate::anim::{self, Spring};
 use crate::theme::{self, weight, Txt};
 use crate::widgets;
-use crate::{icons, morph, paint, popup};
+use crate::{glass, icons, morph, paint, popup};
 use egui::{pos2, vec2, Align2, Id, Order, Rect, Sense, Ui, UiBuilder};
 
 /// Which part of the dialog the contents closure is asked for.
@@ -190,14 +190,23 @@ impl<'a> Dialog<'a> {
         crate::front::area(ctx, id.with("dialog-area"), self.order, !closing).fixed_pos(screen.min).fade_in(false).interactable(!closing).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let scrim = ui.interact(screen, id.with("scrim"), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, theme::black(0.55 * morph::smoothstep(0.08, 0.5, t)));
+            let dimmed = morph::smoothstep(0.08, 0.5, t);
+            let page = glass::page(ui.painter(), id.with("glass"), screen, theme::black(0.55 * dimmed), dimmed);
             if !closing && !self.busy && widgets::pressed(&scrim) {
                 close(ctx, id);
             }
             let p = ui.painter();
             paint::shadow(p, shape, radius, vec2(0.0, 18.0), 40.0, -10.0, theme::black(0.5 * k * solid));
             // From the colour of what it grew out of to its own, early in the flight.
-            widgets::frame(p, shape, radius, theme::mix(self.origin_fill, theme::ink_850(), (k * 1.7).clamp(0.0, 1.0)).gamma_multiply(solid));
+            let own = (k * 1.7).clamp(0.0, 1.0);
+            let pane = page.panel(p, shape, radius, theme::mix(self.origin_fill, theme::ink_850(), own), solid);
+            if pane.is_glass() {
+                if own < 1.0 {
+                    widgets::frame(p, shape, radius, self.origin_fill.gamma_multiply((1.0 - own) * solid));
+                }
+                pane.outline(p, shape, theme::squircle(radius));
+            }
+            let _words = theme::wear(&pane.tokens());
             let _ = ui.interact(shape, id.with("shape"), Sense::click());
 
             // The contents are laid out where the dialog lands and drawn through the flight's transform (pictures and

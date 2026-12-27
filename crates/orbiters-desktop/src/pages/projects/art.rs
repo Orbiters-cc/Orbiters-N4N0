@@ -333,7 +333,7 @@ fn frame(
     }
     let h = child.min_rect().height() + 14.0 + 16.0;
     let rect = Rect::from_min_size(top_left, vec2(width, h));
-    ui.painter().set(bg, Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
+    super::ui::frame(ui.painter(), Some(bg), rect);
     ui.allocate_exact_size(vec2(width, h), Sense::hover());
     pressed
 }

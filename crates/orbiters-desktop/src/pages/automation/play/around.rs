@@ -526,7 +526,7 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
     let r = at.with_max_y(au.min_rect().bottom());
     ui.ctx().data_mut(|d| d.insert_temp(id, r.height()));
     let ppp = ui.ctx().pixels_per_point();
-    ui.painter().set(ground, egui::Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(20.0), theme::surface_strong(), 1.0 / ppp)));
+    orbiters_ui::widgets::frame_at(ui.painter(), ground, r, 20.0, theme::surface_strong());
 }
 
 /// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.

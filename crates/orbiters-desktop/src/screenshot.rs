@@ -282,6 +282,14 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             }
             // Any scene in a look of Settings, Appearance.
             "--appearance" => settings.appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
+            // And with these corners, elements and frames, by the names the settings have.
+            "--looks" => {
+                let named = it.next().context("--looks <corners>:<elements>:<frames>")?;
+                let mut parts = named.split(':').map(serde_json::Value::from);
+                let mut next = || parts.next().context("--looks <corners>:<elements>:<frames>");
+                let a = &mut settings.appearance;
+                (a.corners, a.elements, a.frames) = (Some(serde_json::from_value(next()?)?), Some(serde_json::from_value(next()?)?), Some(serde_json::from_value(next()?)?));
+            }
             "--optimized" => settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized,
             "--text-report" => {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));

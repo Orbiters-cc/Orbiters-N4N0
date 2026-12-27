@@ -558,7 +558,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     orbiters_ui::front::layer(&ctx, layer, closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
     let scrim = over.interact(page, Id::unique("where-previous-scrim"), Sense::click());
-    over.painter().rect_filled(page, 0.0, theme::black(0.5 * t.clamp(0.0, 1.0)));
+    let behind = orbiters_ui::glass::page(over.painter(), Id::unique("where-previous-glass"), ctx.content_rect(), theme::black(0.5 * t.clamp(0.0, 1.0)), t);
     let area = Rect::from_min_max(pos2(page.left(), page.top() + cx.top), page.max);
     let w = W.min(area.width() - 48.0);
     let h = H.min(area.height() - 40.0);
@@ -568,10 +568,13 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     panel.multiply_opacity(t.clamp(0.0, 1.0));
     panel.set_clip_rect(rect.intersect(ui.clip_rect()));
     paint::shadow(panel.painter(), rect, 22.0, vec2(0.0, 18.0), 44.0, -6.0, theme::black(0.55));
-    // Opaque under its surface: nothing of Home shows through the list.
-    widgets::frame(panel.painter(), rect, 22.0, theme::ink_900());
-    widgets::frame(panel.painter(), rect, 22.0, theme::surface());
-    paint::stroke_squircle(panel.painter(), rect, theme::squircle(22.0), theme::hairline());
+    // Opaque under its surface: nothing of Home shows through the list as it is.
+    let pane = behind.panel(panel.painter(), rect, 22.0, theme::ink_900(), 1.0);
+    if !pane.is_glass() {
+        widgets::frame(panel.painter(), rect, 22.0, theme::surface());
+    }
+    pane.outline(panel.painter(), rect, theme::squircle(22.0));
+    let _words = theme::wear(&pane.tokens());
     let inner = rect.shrink2(vec2(22.0, 20.0));
 
     // The head: its name, what it is, and close.

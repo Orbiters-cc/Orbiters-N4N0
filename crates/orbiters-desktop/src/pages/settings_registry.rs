@@ -85,7 +85,7 @@ impl Group {
             Group::Capture => mark("How captures are recorded, what they keep, and where they are stored."),
             Group::Vrchat => mark("How VRChat starts and runs, and what helps its frame rate."),
             Group::Language => mark("The language of the app, and translation in VR."),
-            Group::Appearance => mark("The colors, the font and the background of Orbiters - N4N0."),
+            Group::Appearance => mark("The theme, the colors, the font and the background of Orbiters - N4N0."),
             Group::Privacy => mark("What N4N0 shares, and the reports that help the beta."),
             Group::App => mark("The window, starting, updates, and every notice shown."),
         })
@@ -372,6 +372,7 @@ impl Entry {
 }
 
 use super::appearance;
+use super::appearance_looks as looks;
 use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY, OFFERS_SWITCH, OFFERS_SWITCH_WHY};
 use orbiters_n4n0_core::menu::CALLS_SOON;
 use Group::*;
@@ -429,7 +430,13 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::Devices)
         .controls(&["devices-sync", "devices-name", "devices-share-projects"]),
     // Appearance.
-    e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
+    e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The theme, the colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
+    e("appearance.theme", Appearance, looks::THEME, looks::THEME, looks::THEME_ABOUT, mark("normal retro tech terminal style skin monochrome")).controls(&["appearance-theme"]),
+    e("appearance.corners", Appearance, looks::THEME, looks::CORNERS, looks::CORNERS_ABOUT, mark("rounded squircle bevel rabbet sharp square shape round edges")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-corners"]),
+    e("appearance.frames", Appearance, looks::THEME, looks::FRAMES, looks::FRAMES_ABOUT, mark("glass translucent plain transparent blur frame modal dialog friends list panel background")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-frames"]),
+    e("appearance.elements", Appearance, looks::THEME, looks::ELEMENTS, looks::ELEMENTS_ABOUT, mark("glass translucent plain transparent blur cards buttons rows background")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-elements"]),
+    e("appearance.retro-color", Appearance, looks::THEME, looks::RETRO, looks::RETRO_ABOUT, mark("retro terminal green amber hue")).needs("appearance.theme", looks::needs_retro).controls(&["appearance-retro", "appearance-retro-hue"]),
+    e("appearance.retro-pictures", Appearance, looks::THEME, looks::PICTURES, looks::PICTURES_ABOUT, mark("retro monochrome images photos colors")).needs("appearance.theme", looks::needs_retro).controls(&["appearance-retro-pictures"]),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
     e("appearance.accent", Appearance, appearance::COLOURS, mark("Accent"), mark("The main action, what is selected, and switches that are on."), mark("green highlight color button theme")).controls(&["appearance-accent"]),
     e("appearance.own-accent", Appearance, appearance::COLOURS, mark("Your own accent"), mark("Any color, kept readable on every surface."), mark("hue hex code picker custom color contrast")).controls(&["appearance-accent-code", "appearance-hue"]),

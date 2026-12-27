@@ -206,7 +206,8 @@ fn clip_convex(pts: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2,
 
 /// A rectangle with squircle corners, filled.
 pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    painter.add(Shape::mesh(squircle_mesh(rect, radius, color, feather(painter))));
+    let at = painter.add(Shape::mesh(squircle_mesh(rect, radius, color, feather(painter))));
+    crate::surface::filled(painter, at, rect, radius * 0.5, color);
 }
 
 /// The corner radius for a shape `inner` inside a squircle frame, for the two outlines to run side by side: the corner
@@ -340,6 +341,18 @@ pub fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui:
     if points.len() >= 3 {
         painter.add(Shape::mesh(texture_mesh(points, rect, texture, uv, tint, feather(painter) * 0.5)));
     }
+}
+
+/// [`texture_in`] with a tint of its own at each point of the outline (it runs on from there to the middle's).
+pub fn texture_faded(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: impl Fn(Pos2) -> Color32) {
+    if points.len() < 3 {
+        return;
+    }
+    let mut mesh = texture_mesh(points, rect, texture, uv, Color32::WHITE, feather(painter) * 0.5);
+    for v in mesh.vertices.iter_mut().filter(|v| v.color != Color32::TRANSPARENT) {
+        v.color = tint(v.pos);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// [`texture_in`]'s mesh, `f` points of feather on each side of the edge.

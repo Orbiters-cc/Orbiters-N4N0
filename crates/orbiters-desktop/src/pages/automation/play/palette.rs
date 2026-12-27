@@ -117,7 +117,11 @@ impl Play {
         // What lies under it is not pressed through it.
         ui.interact(at, Id::unique("play-palette"), Sense::click_and_drag());
         let p = ui.painter().clone();
-        widgets::frame(&p, at, 20.0, theme::ink_800());
+        let pane = orbiters_ui::glass::pane_over(&p, Id::unique("play-palette-glass"), at, 20.0, theme::ink_800());
+        if pane.is_glass() {
+            pane.outline(&p, at, theme::squircle(20.0));
+        }
+        let _words = theme::wear(&pane.tokens());
         let mut pu = ui.new_child(UiBuilder::new().max_rect(at).id_salt("play-palette"));
         pu.set_clip_rect(at.intersect(ui.clip_rect()));
         pu.spacing_mut().item_spacing = vec2(0.0, 0.0);

@@ -843,7 +843,7 @@ pub(super) fn job_rows(ui: &mut Ui, state: &mut State) {
         let pressed = buttons(&mut inner, &refs, false).map(|i| list[i].3);
         let h = inner.min_rect().height() + 28.0;
         let rect = Rect::from_min_size(top, vec2(w, h));
-        ui.painter().set(bg, egui::Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
+        super::ui::frame(ui.painter(), Some(bg), rect);
         ui.allocate_exact_size(vec2(w, h), Sense::hover());
         ui.add_space(10.0);
         let id = job.id.clone();
@@ -927,7 +927,7 @@ pub(super) fn copy_rows(ui: &mut Ui, state: &mut State) {
         let pressed = buttons(&mut inner, &refs, false).map(|i| list[i].3);
         let h = inner.min_rect().height() + 28.0;
         let rect = Rect::from_min_size(top, vec2(w, h));
-        ui.painter().set(bg, egui::Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
+        super::ui::frame(ui.painter(), Some(bg), rect);
         ui.allocate_exact_size(vec2(w, h), Sense::hover());
         ui.add_space(10.0);
         let id = copy.id.clone();

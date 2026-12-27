@@ -15,7 +15,7 @@ use crate::controller::Controller;
 use crate::pages::Page;
 use crate::screenshot::b1239_person as scene;
 use egui::{vec2, Event, Pos2, RawInput, Rect, ViewportId};
-use orbiters_core::appearance::Background;
+use orbiters_core::appearance::{Background, Fill};
 use orbiters_core::settings::Settings;
 use orbiters_ui::glass::{self, Study};
 use std::sync::Arc;
@@ -114,7 +114,14 @@ impl Bench<'_> {
 }
 
 fn staged<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Background) -> anyhow::Result<Bench<'a>> {
+    staged_as(draw, o, scene_name, background, None)
+}
+
+fn staged_as<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Background, surfaces: Option<[Fill; 2]>) -> anyhow::Result<Bench<'a>> {
     let mut settings = Settings::default();
+    if let Some([frames, elements]) = surfaces {
+        (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements));
+    }
     settings.appearance.background = background;
     settings.appearance.animate = background != Background::None;
     let ctl = Controller::new(settings.clone());
@@ -189,6 +196,54 @@ pub(super) fn run(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
                     b.frame(Vec::new())?;
                 }
                 b.look(name, &how, round, n, |_, _| Vec::new())?;
+                drop(b);
+                draw.shed();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--surfaces <frames>:<elements>/...` (batch 1247), by the settings' names (`transparent:transparent/glass:transparent`): Home
+/// with its friends list, which is there all the time. Nothing moving, its list scrolled, over a background that moves, both at
+/// once, and the window resized.
+pub(super) fn surfaces(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
+    let fill = |name: &str| serde_json::from_value::<Fill>(name.into()).map_err(|_| anyhow::anyhow!("--surfaces: {name}"));
+    let looks: Vec<(&str, [Fill; 2])> = o.looks.split('/').map(|w| {
+        let (frames, elements) = w.split_once(':').ok_or_else(|| anyhow::anyhow!("--surfaces: {w}"))?;
+        anyhow::Ok((w, [fill(frames)?, fill(elements)?]))
+    }).collect::<Result<_, _>>()?;
+    glass::study(Study { always: true, ..Study::default() });
+    println!("head,look,how,round,frames,cpu,cpu99,gpu,gpu99,gpu_mean,gpu_before,gpu_pass,copy,blurs,copies,graphics_mb,allocated_mb"); // i18n: not shown (a developer's bench)
+    // Over the friends list, up and down.
+    let scrolled = |b: &mut Bench, n: usize| {
+        let at = egui::pos2(b.size[0] / b.scale - 150.0, b.size[1] / b.scale * 0.5);
+        let way = if n % 60 < 30 { -14.0 } else { 14.0 };
+        vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, way), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel }]
+    };
+    for round in 0..=o.rounds {
+        for (how, fills) in &looks {
+            let n = if round == 0 { 12 } else { o.frames };
+            for (background, name) in [(Background::None, "still"), (Background::PatternWaves, "moving")] { // i18n: not shown (the bench)
+                let mut b = staged_as(draw, o, "worn-still", background, Some(*fills))?;
+                for _ in 0..60 {
+                    b.frame(Vec::new())?;
+                }
+                b.look(name, how, round, n, |_, _| Vec::new())?;
+                b.look(&format!("{name}+scrolled"), how, round, n, scrolled)?;
+                if background == Background::None {
+                    b.frame += (orbiters_ui::anim::REST_AFTER * 60.0) as u32 + 60;
+                    for _ in 0..4 {
+                        b.frame(Vec::new())?;
+                    }
+                    b.look("at-rest", how, round, n, |_, _| Vec::new())?; // i18n: not shown (the bench)
+                    let whole = b.size;
+                    b.look("resized", how, round, n, |b, n| { // i18n: not shown (the bench)
+                        let k = ((n % 60) as f32 - 30.0).abs() * 4.0;
+                        b.size = [whole[0] - k, whole[1] - k];
+                        Vec::new()
+                    })?;
+                }
                 drop(b);
                 draw.shed();
             }

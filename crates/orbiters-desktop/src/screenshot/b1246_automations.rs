@@ -31,7 +31,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         if !name.contains("-in") {
             snapshot.launcher.source = Default::default();
             snapshot.launcher.me = None;
-            (snapshot.vrchat_login.user, snapshot.vrchat_login.verified_for) = (None, None);
+            snapshot.vrchat_login.user = None;
+            // (Asked and answered for this Orbiters account: nobody. Else it would still be connecting.)
+            if let Some(v) = &mut snapshot.vrchat_login.verified_for {
+                v.user = None;
+            }
             snapshot.automations.others = 2;
         }
         if name == "b1246-auto-through" {

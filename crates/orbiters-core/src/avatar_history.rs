@@ -11,6 +11,8 @@
 //!   ranks, styles, impostor, tags.
 //!
 //! Only avatars VRChat lists as public, or whose status these apps did not keep, are listed: Equip asks VRChat again anyway.
+//! Home's Wearing ([`worn_by`], batch 1252) lists the person's own private uploads too, and those not named yet, with what VRChat
+//! said of each kept beside N4N0's record ([`learn`]).
 //! Everything in them was written by other people: shown, never acted on.
 
 use crate::avatar_search::{Platform, PublicAvatar, Rank};
@@ -29,6 +31,79 @@ const REMEMBERED: usize = 1000;
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
     avatars: BTreeMap<String, (u64, String)>,
+    /// What VRChat said of them ([`learn`]).
+    #[serde(default)]
+    facts: BTreeMap<String, Fact>,
+}
+
+/// What VRChat said of an avatar worn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fact {
+    pub name: String,
+    pub author_id: String,
+    pub picture: String,
+    pub private: bool,
+    /// VRChat said the person cannot wear it any more.
+    pub gone: bool,
+}
+
+/// An avatar worn, for Home's Wearing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WornAvatar {
+    pub id: String,
+    /// Empty while nobody said it.
+    pub name: String,
+    /// Its picture's address on VRChat; empty when not known.
+    pub picture: String,
+    /// When it was last put on (Unix seconds, 0 when not said).
+    pub at: i64,
+    /// VRChat said of it all a card shows: nothing to ask.
+    pub known: bool,
+    /// The person uploaded it.
+    pub own: bool,
+    /// VRChat said the person cannot wear it any more.
+    pub gone: bool,
+}
+
+/// N4N0's record is read, changed and written by one at a time.
+static RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn record_at(path: &Path) -> Record {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_record(path: &Path, record: &Record) {
+    if let Ok(bytes) = serde_json::to_vec(record) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = crate::write_atomic(path, &bytes);
+    }
+}
+
+/// What VRChat said of these avatars, kept in `path` (nothing written when it is known already).
+pub fn learn(path: &Path, said: &[(String, Fact)]) {
+    let _one = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut record = record_at(path);
+    let before = record.facts.clone();
+    for (id, fact) in said.iter().filter(|(id, _)| is_avatar_id(id)) {
+        let kept = record.facts.entry(id.clone()).or_default();
+        if fact.name.trim().is_empty() {
+            // Only whether it can be worn was said.
+            kept.gone = fact.gone;
+        } else {
+            *kept = Fact { name: fact.name.trim().chars().take(120).collect(), ..fact.clone() };
+        }
+    }
+    // Those of avatars no longer remembered go once there are many.
+    if record.facts.len() > REMEMBERED {
+        let avatars = &record.avatars;
+        record.facts.retain(|id, _| avatars.contains_key(id) || said.iter().any(|s| s.0 == *id));
+    }
+    if record.facts != before {
+        write_record(path, &record);
+    }
 }
 
 /// Where N4N0 keeps its own record.
@@ -41,33 +116,27 @@ pub fn remember(path: &Path, id: &str, name: Option<&str>, now: u64) {
     if !is_avatar_id(id) {
         return;
     }
-    let mut record: Record = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let _one = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut record = record_at(path);
     let name = name.map(str::to_string).filter(|n| !n.trim().is_empty()).or_else(|| record.avatars.get(id).map(|(_, n)| n.clone())).unwrap_or_default();
     record.avatars.insert(id.to_string(), (now, name.chars().take(120).collect()));
     while record.avatars.len() > REMEMBERED {
         let Some(oldest) = record.avatars.iter().min_by_key(|(_, (at, _))| *at).map(|(id, _)| id.clone()) else { break };
         record.avatars.remove(&oldest);
     }
-    if let Ok(bytes) = serde_json::to_vec(&record) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = crate::write_atomic(path, &bytes);
-    }
+    write_record(path, &record);
 }
 
 /// N4N0's own record as it is: each avatar's id, when it was last put on (Unix seconds) and its name (batch 1201 A3: the
 /// assistant's history of the owner).
 pub fn own_record(path: &Path) -> Vec<(String, u64, String)> {
-    let record: Record = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    record.avatars.into_iter().map(|(id, (at, name))| (id, at, name)).collect()
+    record_at(path).avatars.into_iter().map(|(id, (at, name))| (id, at, name)).collect()
 }
 
 /// An avatar worn, as read: when last (Unix seconds, 0 when not said), and what is known of it.
 struct Seen {
     at: i64,
     avatar: PublicAvatar,
-    from: &'static str,
 }
 
 /// VRCX's prefix of an account's tables.
@@ -88,8 +157,9 @@ fn text(r: &rusqlite::Row, i: usize) -> String {
     r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default()
 }
 
-/// VRCX's or VRCX-0's history of the account `user` (every account's when none), newest first.
-fn from_vrcx(db: &Connection, user: Option<&str>, app_name: &'static str) -> Vec<Seen> {
+/// VRCX's or VRCX-0's history of the account `user` (every account's when none), newest first: public ones, and `own`'s
+/// private uploads.
+fn from_vrcx(db: &Connection, user: Option<&str>, own: Option<&str>, app_name: &'static str) -> Vec<Seen> {
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_avatar\\_history' ESCAPE '\\'") // i18n: not shown (SQL)
         .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
@@ -107,7 +177,7 @@ fn from_vrcx(db: &Connection, user: Option<&str>, app_name: &'static str) -> Vec
         let Ok(mut q) = db.prepare(&sql) else { continue };
         let rows = q.query_map([], |r| Ok((0..11).map(|i| text(r, i)).collect::<Vec<String>>()));
         for row in rows.into_iter().flatten().flatten() {
-            if !is_avatar_id(&row[0]) || !(row[8].is_empty() || row[8] == "public") {
+            if !is_avatar_id(&row[0]) || !(row[8].is_empty() || row[8] == "public" || own.is_some_and(|own| own == row[3])) {
                 continue;
             }
             let thumbnail = [&row[6], &row[7]].into_iter().find(|u| vrchat_picture(u)).cloned().unwrap_or_default();
@@ -123,7 +193,7 @@ fn from_vrcx(db: &Connection, user: Option<&str>, app_name: &'static str) -> Vec
                 source: app_name.into(),
                 ..PublicAvatar::default()
             };
-            out.push(Seen { at: unix(&row[1]), avatar, from: app_name });
+            out.push(Seen { at: unix(&row[1]), avatar });
         }
     }
     out
@@ -182,7 +252,7 @@ fn from_vrcnext(db: &Connection, ids: &[String]) -> HashMap<String, PublicAvatar
 
 /// What VRCX or VRCX-0 (`app_name`) says `user` wore, with when (Home's import, batch 1214): what [`read_all`] reads.
 pub fn vrcx_all(db: &Connection, user: &str, app_name: &'static str) -> Vec<(i64, PublicAvatar)> {
-    from_vrcx(db, Some(user), app_name).into_iter().map(|s| (s.at, s.avatar)).collect()
+    from_vrcx(db, Some(user), None, app_name).into_iter().map(|s| (s.at, s.avatar)).collect()
 }
 
 /// Everything VRCNext's `avatar_tracking` knows (Home's import): what [`read_all`] completes avatars with.
@@ -207,45 +277,80 @@ pub fn read_all(vrcx_dbs: &[(&'static str, &Path)], vrcnext: Option<&Path>, own:
     let mut seen: Vec<Seen> = Vec::new();
     for &(app_name, path) in vrcx_dbs {
         if let Some(db) = crate::vrchat_accounts::open(path) {
-            seen.extend(from_vrcx(&db, user, app_name));
+            seen.extend(from_vrcx(&db, user, None, app_name));
         }
     }
     finish(seen, own, |ids| vrcnext.and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)))
 }
 
 /// What was read, with N4N0's own record, newest first and each once, completed with `details` (VRCNext's knowledge).
-fn finish(mut seen: Vec<Seen>, own: Option<&Path>, details: impl FnOnce(&[String]) -> Option<HashMap<String, PublicAvatar>>) -> Vec<PublicAvatar> {
+fn finish(seen: Vec<Seen>, own: Option<&Path>, details: impl FnOnce(&[String]) -> Option<HashMap<String, PublicAvatar>>) -> Vec<PublicAvatar> {
+    let mut out: Vec<PublicAvatar> = gathered(seen, own, details).into_iter().map(|s| s.avatar).collect();
+    // Nothing to show of one whose name nobody kept.
+    out.retain(|a| !a.name.trim().is_empty());
+    out
+}
+
+/// [`finish`] with when each was worn, those nobody named included.
+fn gathered(mut seen: Vec<Seen>, own: Option<&Path>, details: impl FnOnce(&[String]) -> Option<HashMap<String, PublicAvatar>>) -> Vec<Seen> {
     if let Some(record) = own.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Record>(&b).ok()) {
         for (id, (at, name)) in record.avatars {
             if is_avatar_id(&id) {
-                seen.push(Seen { at: at as i64, avatar: PublicAvatar { id, name, source: "Orbiters - N4N0".into(), ..PublicAvatar::default() }, from: "N4N0" }); // i18n: not shown (an app's name)
+                seen.push(Seen { at: at as i64, avatar: PublicAvatar { id, name, source: "Orbiters - N4N0".into(), ..PublicAvatar::default() } }); // i18n: not shown (an app's name)
             }
         }
     }
     // Newest first, each once: what one app knows completes what another kept.
     seen.sort_by_key(|s| std::cmp::Reverse(s.at));
-    let mut out: Vec<PublicAvatar> = Vec::new();
+    let mut out: Vec<Seen> = Vec::new();
     for s in seen {
-        match out.iter_mut().find(|a| a.id == s.avatar.id) {
-            Some(known) => complete(known, &s.avatar),
-            None => out.push(s.avatar),
+        match out.iter_mut().find(|o| o.avatar.id == s.avatar.id) {
+            Some(known) => complete(&mut known.avatar, &s.avatar),
+            None => out.push(s),
         }
-        let _ = s.from;
     }
     out.truncate(MOST);
-    let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
+    let ids: Vec<String> = out.iter().map(|s| s.avatar.id.clone()).collect();
     if let Some(known) = details(&ids) {
-        out.retain_mut(|a| match known.get(&a.id) {
-            Some(k) => {
-                complete(a, k);
-                true
+        for s in &mut out {
+            if let Some(k) = known.get(&s.avatar.id) {
+                complete(&mut s.avatar, k);
             }
-            None => true,
-        });
+        }
     }
-    // Nothing to show of one whose name nobody kept.
-    out.retain(|a| !a.name.trim().is_empty());
     out
+}
+
+/// What was read as Home's Wearing lists it for the account `user`, with what VRChat said (`own`'s [`Fact`]s): newest first, a
+/// private avatar only when `user` uploaded it.
+fn as_worn(seen: Vec<Seen>, own: Option<&Path>, user: Option<&str>) -> Vec<WornAvatar> {
+    let facts = own.map(|p| record_at(p).facts).unwrap_or_default();
+    seen.into_iter()
+        .filter_map(|s| {
+            let fact = facts.get(&s.avatar.id);
+            let pick = |said: Option<&String>, read: String| said.filter(|f| !f.is_empty()).cloned().unwrap_or(read);
+            let author = pick(fact.map(|f| &f.author_id), s.avatar.author_id);
+            let mine = user.is_some_and(|u| u == author);
+            if fact.is_some_and(|f| f.private) && !mine {
+                return None;
+            }
+            let (name, picture) = (pick(fact.map(|f| &f.name), s.avatar.name), pick(fact.map(|f| &f.picture), s.avatar.thumbnail));
+            let gone = fact.is_some_and(|f| f.gone);
+            Some(WornAvatar { known: gone || (!name.trim().is_empty() && !picture.is_empty()), own: mine, gone, at: s.at, name, picture, id: s.avatar.id })
+        })
+        .collect()
+}
+
+/// The avatars worn for Home's Wearing (batch 1252), on this computer: [`read_here`]'s sources, with `user`'s own private uploads and
+/// those nobody named yet.
+pub fn worn_by(user: Option<&str>) -> Vec<WornAvatar> {
+    let own = record_path();
+    as_worn(gather_here(user, true), Some(&own), user)
+}
+
+/// What VRChat said of the avatar `id`, kept here.
+pub fn fact_of(id: &str) -> Option<Fact> {
+    record_at(&record_path()).facts.remove(id)
 }
 
 /// What `more` says that `a` does not.
@@ -281,6 +386,13 @@ fn complete(a: &mut PublicAvatar, more: &PublicAvatar) {
 /// A recorder imported into the account's own history (Home's "Import database", batch 1214) is read from there, never
 /// from its database again.
 pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
+    let mut out: Vec<PublicAvatar> = gather_here(user, false).into_iter().map(|s| s.avatar).collect();
+    out.retain(|a| !a.name.trim().is_empty());
+    out
+}
+
+/// [`read_here`], with `user`'s own private uploads when `private`.
+fn gather_here(user: Option<&str>, private: bool) -> Vec<Seen> {
     use crate::history_store::Source as Stored;
     let store = user.and_then(crate::history_import::reader);
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
@@ -289,8 +401,7 @@ pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
     // recorder. A synchronized wear event alone says nothing about publicity.
     if let Some(conn) = store.as_ref() {
         for src in [Stored::Vrcx0, Stored::Vrcx0Nanashi, Stored::Vrcx] {
-            let from = crate::history_import::app_name(src);
-            seen.extend(crate::history_import::avatars_worn(conn, src).into_iter().map(|(at, avatar)| Seen { at, avatar, from }));
+            seen.extend(crate::history_import::avatars_worn(conn, src).into_iter().map(|(at, avatar)| Seen { at, avatar }));
         }
     }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
@@ -299,12 +410,12 @@ pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
             continue;
         }
         if let Some(db) = crate::vrchat_accounts::open(&path) {
-            seen.extend(from_vrcx(&db, user, variant.name()));
+            seen.extend(from_vrcx(&db, user, user.filter(|_| private), variant.name()));
         }
     }
     let vrcnext = crate::vrchat_accounts::vrcnext_dir().map(|d| d.join("VRCNData.db"));
     let from_store = imported(Stored::Vrcnext);
-    finish(seen, Some(&record_path()), |ids| match from_store {
+    gathered(seen, Some(&record_path()), |ids| match from_store {
         Some(conn) => Some(crate::history_import::avatar_details(conn, Stored::Vrcnext, ids)),
         None => vrcnext.as_deref().and_then(crate::vrchat_accounts::open).map(|db| from_vrcnext(&db, ids)),
     })
@@ -385,6 +496,41 @@ mod tests {
         let everyone = read(Some(&x), None, None, None);
         assert!(everyone.iter().any(|a| a.name == "Glass Cat"), "no account known: every account's on this computer");
         assert!(read(Some(&dir.join("none.sqlite3")), None, None, Some(ME)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Home's Wearing: the account's own private upload is there, another's is not; one nobody named is to be asked about, and what
+    /// VRChat says of it is kept, that it is gone included.
+    #[test]
+    fn wearing_has_the_persons_own_private_uploads() {
+        let dir = std::env::temp_dir().join(format!("orbiters-wearing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let x = vrcx(&dir);
+        let own = dir.join("avatars-worn-history.json");
+        {
+            let db = Connection::open(&x).unwrap();
+            db.execute("UPDATE cache_avatar SET author_id = ?1 WHERE id = ?2", (ME, id(2))).unwrap();
+        }
+        remember(&own, &id(8), None, unix("2026-12-20T00:00:00Z") as u64);
+        remember(&own, &id(9), None, unix("2026-12-19T00:00:00Z") as u64);
+        let list = |user: &str| {
+            let db = crate::vrchat_accounts::open(&x).unwrap();
+            as_worn(gathered(from_vrcx(&db, Some(ME), Some(user), "VRCX"), Some(&own), |_| None), Some(&own), Some(user))
+        };
+        let names = |l: &[WornAvatar]| l.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        let first = list(ME);
+        assert_eq!(names(&first), ["", "", "Private One", "Paper Fox", ""], "newest first, the private upload of the account's own with them");
+        assert!(first[2].own && first[2].known && !first[0].known && !first[3].own);
+        learn(&own, &[(id(8), Fact { name: " Shy Robot ".into(), author_id: ME.into(), picture: "https://api.vrchat.cloud/p".into(), private: true, gone: false }), (id(9), Fact { name: "Theirs".into(), author_id: "usr_other".into(), private: true, ..Fact::default() }), (id(1), Fact { gone: true, ..Fact::default() })]);
+        let second = list(ME);
+        assert_eq!(names(&second), ["Shy Robot", "Private One", "Paper Fox", ""], "someone else's private one is out");
+        assert!(second[0].own && second[0].known && second[2].gone && second[2].name == "Paper Fox", "gone is said, its name stays");
+        assert_eq!(names(&list("usr_someone")), ["Paper Fox", ""], "another account sees none of these private ones");
+        // Put on again: VRChat's word replaces the older one.
+        learn(&own, &[(id(1), Fact::default())]);
+        assert!(!list(ME)[2].gone);
+        remember(&own, &id(8), None, unix("2026-12-21T00:00:00Z") as u64);
+        assert_eq!(list(ME)[0].name, "Shy Robot", "worn again, still named");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

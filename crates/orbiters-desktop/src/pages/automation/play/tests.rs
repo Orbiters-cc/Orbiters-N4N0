@@ -423,3 +423,27 @@ fn a_flow_from_a_file_comes_off_and_asks_once_for_each_thing() {
     let kept = saves(&said);
     assert!(kept.last().is_some_and(|s| s.contains("on: false") && !s.contains("blank:")), "{said:?}");
 }
+
+/// It opens at 100 %, on the first flow, however many there are; shown whole by the person, it opens so the next time.
+#[test]
+fn it_opens_at_full_size_until_the_person_changes_that() {
+    let many = |me: &str| (1..=12).map(|n| flow(n, me)).collect::<Vec<_>>();
+    let mut w = window(many);
+    let view = w.state.play.view.expect("open");
+    assert_eq!(view.zoom, 1.0);
+    let first = w.state.play.doc.stacks.iter().map(|s| s.at).min_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1]))).unwrap();
+    let at = w.state.play.origin + (vec2(first[0], first[1]) - view.at);
+    assert!(at.x > w.state.play.origin.x && at.y - w.state.play.origin.y < 120.0, "the first is in sight: {at:?}");
+    assert!(!w.state.play.written().contains("seen"), "that is not a view of the person's");
+    // Nor is one kept before this: chosen or not cannot be told.
+    let mut snap = w.snap.clone();
+    snap.automations.board = Some(w.state.play.written().replacen('{', "{\"view\":[0.0,0.0,0.4],", 1));
+    assert_eq!(Window::on(snap, Tab::Play).state.play.view.unwrap().zoom, 1.0);
+    w.click(w.at("Show everything").center());
+    w.settle();
+    let whole = w.state.play.view.unwrap();
+    assert!(whole.zoom < 1.0);
+    let mut snap = w.snap.clone();
+    snap.automations.board = Some(w.state.play.written());
+    assert_eq!(Window::on(snap, Tab::Play).state.play.view, Some(whole));
+}

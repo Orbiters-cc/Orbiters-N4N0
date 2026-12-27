@@ -1,0 +1,17 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "Wymaga VRChat: działa, gdy się zalogujesz.",
+  "Waits until VRChat is connected": "Czeka na połączenie z VRChat",
+  "Waits until you sign in to VRChat": "Czeka, aż zalogujesz się do VRChat",
+  "Waits: VRChat is used through {device}": "Czeka: VRChat działa przez {device}",
+  "You are not signed in to VRChat": "Nie jesteś zalogowany do VRChat",
+  "few\u0004{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} automatyzacje wymagają VRChat, którego używasz przez {device}. Czekają, aż zalogujesz się także tutaj.",
+  "few\u0004{count} automations need VRChat. They wait until you sign in.": "{count} automatyzacje wymagają VRChat. Czekają, aż się zalogujesz.",
+  "few\u0004{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "Są tu {count} automatyzacje innego konta VRChat. Działają, gdy zalogujesz się na to konto.",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "{count} automatyzacja wymaga VRChat, którego używasz przez {device}. Czeka, aż zalogujesz się także tutaj.",
+  "{count} automation needs VRChat. It waits until you sign in.": "{count} automatyzacja wymaga VRChat. Czeka, aż się zalogujesz.",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "Jest tu {count} automatyzacja innego konta VRChat. Działa, gdy zalogujesz się na to konto.",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} automatyzacji wymaga VRChat, którego używasz przez {device}. Czekają, aż zalogujesz się także tutaj.",
+  "{count} automations need VRChat. They wait until you sign in.": "{count} automatyzacji wymaga VRChat. Czekają, aż się zalogujesz.",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "Jest tu {count} automatyzacji innego konta VRChat. Działają, gdy zalogujesz się na to konto.",
+  "{what} Needs VRChat.": "{what} Wymaga VRChat."
+}

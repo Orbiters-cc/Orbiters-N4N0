@@ -1121,7 +1121,7 @@ impl Editor {
     /// A flow made here that only tells the person turns itself on once whole; it, and one that did, keeps each change at once
     /// (a text once it is written).
     fn keep(&mut self, ctx: &egui::Context, cx: &Cx) {
-        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.by_press() && signed_in(cx) {
+        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.by_press() {
             self.live = true;
             self.flow.on = true;
         }
@@ -2658,11 +2658,15 @@ impl Editor {
         }
     }
 
+    /// It as it is kept: the account's whose automations these are.
+    fn theirs(&self, cx: &Cx) -> Flow {
+        Flow { account: super::book(cx.snap).to_string(), ..self.flow.clone() }
+    }
+
     /// Try it now on the left; on the right what keeps it, and what is still missing. Whether it is done with.
     fn footer(&mut self, ui: &mut Ui, cx: &mut Cx, whole: Result<(), &'static str>) -> bool {
         let area = ui.max_rect();
-        let signed_in = signed_in(cx);
-        let ready = whole.is_ok() && signed_in;
+        let ready = whole.is_ok();
         let mut done = false;
         let label = if self.tried.is_some() { tr("Try it again") } else { tr("Try it now") };
         let b = Button::new(label).icon(icons::PLAY).variant(Variant::Secondary).enabled(ready).id_salt("flow-try");
@@ -2695,10 +2699,10 @@ impl Editor {
             r.left()
         };
         let (says, ink) = match whole {
-            _ if !signed_in => (tr("Sign in to VRChat in Settings first").to_string(), theme::WARN),
             // What to choose next is on the block itself.
             Err(_) if !self.started || self.flow.steps.is_empty() => return done,
             Err(why) => (why.to_string(), theme::WARN),
+            Ok(()) if super::needs_sign_in(cx.snap, &self.theirs(cx)) => (tr("It needs VRChat: it runs once you are signed in.").to_string(), theme::WARN),
             Ok(()) if self.live && !self.flow.by_press() && press => (tr("Saved. Press Run on the list to start it.").to_string(), theme::fg_3()),
             Ok(()) if self.flow.start.asked() && !cx.snap.automations.chatgpt.on => (tr("ChatGPT may press it once you let it, in the ChatGPT tab.").to_string(), theme::fg_3()),
             Ok(()) if self.flow.start.listens() => (self.flow.start.feel().map(|f| feel_fields::opens_says(cx.snap, &f)).unwrap_or_default(), theme::fg_3()),
@@ -2799,10 +2803,6 @@ const HISTORY: usize = 8;
 
 fn self_id(serial: u64) -> Id {
     Id::unique(("flow-editor", serial))
-}
-
-fn signed_in(cx: &Cx) -> bool {
-    crate::controller::automations::signed_in(cx.snap).is_some()
 }
 
 /// The account's friends, by name.

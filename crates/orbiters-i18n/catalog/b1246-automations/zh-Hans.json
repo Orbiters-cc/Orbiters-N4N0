@@ -1,0 +1,14 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "需要 VRChat：登录后就会运行。",
+  "Waits until VRChat is connected": "等待 VRChat 连接",
+  "Waits until you sign in to VRChat": "等待你登录 VRChat",
+  "Waits: VRChat is used through {device}": "等待中：VRChat 正通过 {device} 使用",
+  "You are not signed in to VRChat": "你没有登录 VRChat",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "{count} 个自动化需要 VRChat，而你正通过 {device} 使用它。会等到你在这里也登录。",
+  "{count} automation needs VRChat. It waits until you sign in.": "{count} 个自动化需要 VRChat，会等到你登录。",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "这里保存着另一个 VRChat 账号的 {count} 个自动化。登录那个账号后它会运行。",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} 个自动化需要 VRChat，而你正通过 {device} 使用它。会等到你在这里也登录。",
+  "{count} automations need VRChat. They wait until you sign in.": "{count} 个自动化需要 VRChat，会等到你登录。",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "这里保存着另一个 VRChat 账号的 {count} 个自动化。登录那个账号后它们会运行。",
+  "{what} Needs VRChat.": "{what} 需要 VRChat。"
+}

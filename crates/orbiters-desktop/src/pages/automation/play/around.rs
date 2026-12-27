@@ -4,7 +4,7 @@ use super::super::draw::{self, Tint};
 use super::super::editor::{step_note, Field, UNNAMED};
 use super::super::feel_fields;
 use super::super::share::To;
-use super::super::{failed, meta, waiting, Do, Row};
+use super::super::{failed, meta, needs_sign_in, waiting, Do, Row};
 use super::layout::{TOP, W};
 use super::surface::{letters, Act};
 use super::*;
@@ -46,13 +46,14 @@ impl Play {
         let ask = matches!(s.of, Some(Own::Flow(f)) if cx.snap.automations.asks.iter().any(|a| a.flow == f && a.until > now_s));
         let waits = self.waits_for_update(s);
         let on = row.is_some_and(|r| r.flow.on);
+        let out = row.is_some_and(|r| needs_sign_in(cx.snap, &r.flow));
 
         let mut x1 = right;
         if s.start.is_some() && !locked && press {
             let label = tr_ctx("flow", "Run");
             let w = pill_width(ui, label, true, h);
             let r = Rect::from_min_size(pos2(x1 - w, first - 12.0 * h), vec2(w, 24.0 * h));
-            if pill(ui, id.with("run"), r, label, Some(icons::PLAY), Pill::Quiet, s.of.is_some() && whole.is_ok() && run.is_none(), h) {
+            if pill(ui, id.with("run"), r, label, Some(icons::PLAY), Pill::Quiet, s.of.is_some() && whole.is_ok() && run.is_none() && !out, h) {
                 acts.push(Act::Run(key));
             }
             x1 = r.left() - 8.0;
@@ -128,10 +129,12 @@ impl Play {
         }
         resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, feel_fields::of_row(cx.snap, &row.flow), now_s, false);
+        let of_row = |row: &Row| meta(&ctx, row, cx.snap, now_s, false);
         let (says, ink) = match (row, whole) {
             _ if ask => (tr("Waits for your yes").to_string(), theme::accent()),
             (Some(row), _) if locked => (of_row(row), theme::WARN),
+            // What is drawn and not kept yet has its Update beside this.
+            (Some(row), Ok(())) if out && on && !row.flow.stopped => (of_row(row), theme::WARN),
             _ if run.is_some() => (run.map(|r| runs(&ctx, r, now_s)).unwrap_or_default(), theme::accent()),
             (Some(_), Err(why)) if waits => (why.to_string(), theme::WARN),
             (Some(_), Ok(())) if waits => (tr("Still runs as it was").to_string(), theme::fg_2()),

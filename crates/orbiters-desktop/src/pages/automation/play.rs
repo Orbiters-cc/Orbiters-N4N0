@@ -142,6 +142,8 @@ pub struct Play {
     /// The surface's corner on the screen.
     origin: Pos2,
     view: Option<View>,
+    /// The person moved or zoomed it: it is kept, and the playground opens on it. Else it opens at 100 %, on the first flows.
+    viewed: bool,
     /// The view goes where it is told by a spring: the glide's number and from where.
     glide: Option<(u64, View)>,
     folded: bool,
@@ -346,7 +348,9 @@ impl Play {
         }
         (self.sel, self.focus, self.place, self.begun) = (first, first, None, false);
         self.touch(now);
-        if let Some(view) = self.fitting(ui, sight.shrink(8.0), ZOOMS[0]).filter(|v| v.zoom >= 0.7) {
+        // (Never smaller than it is for that.)
+        let zoom = self.view.map_or(1.0, |v| v.zoom);
+        if let Some(view) = self.fitting(ui, sight.shrink(8.0), ZOOMS[0]).filter(|v| v.zoom >= zoom) {
             self.glide_to(view, ui.ctx());
         } else if let Some(first) = first {
             self.reveal(ui, first, sight);
@@ -428,7 +432,7 @@ impl Play {
                             let place = self.places.get(&own).copied();
                             let at = place.unwrap_or_else(|| {
                                 let others = self.others(ui, None);
-                                let p = layout::free(&others, ((sight.x / 0.8 / (W + 44.0)) as usize).clamp(2, 4));
+                                let p = layout::free(&others, layout::beside_each_other(sight.x).min(4));
                                 [p.x, p.y]
                             });
                             let key = self.doc.add(Some(own), at, drawn);
@@ -885,6 +889,15 @@ impl Play {
         let zoom = (area.width() / all.width()).min(area.height() / all.height()).clamp(least, 1.0);
         // (The view is reckoned from the surface's corner, whatever lies over its edges.)
         Some(View { at: all.min.to_vec2() - (area.min - self.origin) / zoom, zoom })
+    }
+
+    /// The view the playground opens on: at 100 %, everything where that fits, else from the first flow on.
+    fn opening(&mut self, ui: &Ui, area: Rect) -> View {
+        let all: Vec<Rect> = self.others(ui, None).into_iter().map(|(at, size)| Rect::from_min_max(at - vec2(0.0, layout::TOP), at + size)).collect();
+        let whole = all.iter().copied().reduce(Rect::union).filter(|r| r.width() <= area.width() && r.height() <= area.height());
+        let first = all.into_iter().min_by(|a, b| (a.min.x + a.min.y).total_cmp(&(b.min.x + b.min.y)));
+        let corner = whole.or(first).map_or(vec2(-16.0, -16.0), |r| r.min.to_vec2());
+        View { at: corner - (area.min - self.origin), zoom: 1.0 }
     }
 
     /// Goes to `view` by a spring.

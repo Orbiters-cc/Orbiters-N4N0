@@ -370,8 +370,8 @@ impl Controller {
         let mut rules = self.view().automations.rules.clone();
         let kept = match command {
             Command::Save { mut rule } => {
-                // It answers with the account's own invites.
-                if signed.is_none() {
+                // It answers with the account's own invites: a new one is made with it there.
+                if signed.is_none() && !rules.iter().any(|r| r.id == rule.id) {
                     return Err(tr("Sign in to VRChat in Settings first").into());
                 }
                 rule.account = account.clone();

@@ -187,7 +187,7 @@ impl Play {
         su.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
         if self.view.is_none() && ready {
-            self.view = self.fitting(&su, sight.shrink(8.0), layout::READS).or(Some(View { at: -(sight.min + vec2(24.0, 24.0) - area.min), zoom: 1.0 }));
+            self.view = Some(self.opening(&su, sight.shrink(8.0)));
         }
         if let Some(key) = self.goto.and_then(|o| self.doc.stacks.iter().find(|s| s.of == Some(o))).map(Stack::head) {
             self.goto = None;
@@ -329,7 +329,7 @@ impl Play {
                 }
                 self.glide = None;
             }
-            self.view = Some(to);
+            (self.view, self.viewed) = (Some(to), true);
             self.changed = Some(anim::time(ctx));
         }
     }
@@ -339,11 +339,13 @@ impl Play {
         let Some(view) = self.view else { return };
         let zoom = if by == 0.0 { 1.0 } else { (view.zoom * by).clamp(ZOOMS[0], ZOOMS[1]) };
         let c = sight.center() - self.origin;
+        self.viewed = true;
         self.glide_to(View { at: view.at + c * (1.0 / view.zoom - 1.0 / zoom), zoom }, ctx);
     }
 
     pub(super) fn fit(&mut self, ui: &Ui, sight: Rect) {
         if let Some(view) = self.fitting(ui, sight.shrink(8.0), ZOOMS[0]) {
+            self.viewed = true;
             self.glide_to(view, ui.ctx());
         }
     }

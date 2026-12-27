@@ -353,7 +353,7 @@ fn two_accounts_never_run_or_change_each_others_flows() {
     k.ctl.update(|s| (s.launcher.source, s.launcher.me) = (Source::Nothing, None));
     k.friends(&[(KIRA, Presence::Offline), (MOSS, Presence::InGame)]);
     assert_eq!(k.turn(), None);
-    assert!(k.ctl.view().automations.flows.is_empty() && k.ctl.flows.locked().engine.at_rest());
+    assert!(k.went().is_empty() && k.band().is_none() && k.ctl.flows.locked().engine.at_rest());
     // Back: its own again.
     k.sign_in(&k.me);
     assert_eq!((k.flow(mine).name.as_str(), k.flow(mine).ran), ("Mine", 0));

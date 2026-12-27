@@ -1,0 +1,17 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "Нужен VRChat: заработает, когда ты войдёшь.",
+  "Waits until VRChat is connected": "Ждёт подключения к VRChat",
+  "Waits until you sign in to VRChat": "Ждёт, пока ты войдёшь в VRChat",
+  "Waits: VRChat is used through {device}": "Ждёт: VRChat используется через {device}",
+  "You are not signed in to VRChat": "Ты не вошёл в VRChat",
+  "few\u0004{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} автоматизациям нужен VRChat, который ты используешь через {device}. Они ждут, пока ты войдёшь и здесь.",
+  "few\u0004{count} automations need VRChat. They wait until you sign in.": "{count} автоматизациям нужен VRChat. Они ждут, пока ты войдёшь.",
+  "few\u0004{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "Здесь хранятся {count} автоматизации другого аккаунта VRChat. Они работают, когда ты входишь в тот аккаунт.",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "{count} автоматизации нужен VRChat, который ты используешь через {device}. Она ждёт, пока ты войдёшь и здесь.",
+  "{count} automation needs VRChat. It waits until you sign in.": "{count} автоматизации нужен VRChat. Она ждёт, пока ты войдёшь.",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "Здесь хранится {count} автоматизация другого аккаунта VRChat. Она работает, когда ты входишь в тот аккаунт.",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "{count} автоматизациям нужен VRChat, который ты используешь через {device}. Они ждут, пока ты войдёшь и здесь.",
+  "{count} automations need VRChat. They wait until you sign in.": "{count} автоматизациям нужен VRChat. Они ждут, пока ты войдёшь.",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "Здесь хранится {count} автоматизаций другого аккаунта VRChat. Они работают, когда ты входишь в тот аккаунт.",
+  "{what} Needs VRChat.": "{what} Нужен VRChat."
+}

@@ -27,6 +27,7 @@ pub mod vrcnext;
 use super::Cx;
 use crate::automations_view::{Ask, Command, Moving, Old, Own};
 use crate::controller::automations::signed_in;
+use crate::controller::vrchat_login::Presence;
 use crate::controller::friend_watch;
 use draw::Tint;
 use share::{Sharing, To};
@@ -136,14 +137,37 @@ impl State {
 
 /// How many of the account's run now (Home's card, the page's head).
 pub fn on(snap: &crate::state::Snapshot) -> usize {
-    let Some(user_id) = signed_in(snap) else { return 0 };
+    let user_id = signed_in(snap).unwrap_or_default();
     let ms = crate::controller::unix_ms();
     let now = (ms / 1000) as i64;
     let st = &snap.automations;
-    st.flows.iter().filter(|f| f.account == *user_id && f.live(now) && f.start != Start::Press && !f.start.asked()).count()
+    let flows = st.flows.iter().filter(|f| f.account == book(snap) && f.runs_for(user_id) && f.live(now) && f.start != Start::Press && !f.start.asked()).count();
+    if user_id.is_empty() {
+        return flows;
+    }
+    flows
         + st.rules.iter().filter(|r| r.account == *user_id && r.live(now)).count()
         + snap.friend_watch.watches.iter().filter(|w| w.account == *user_id && w.on).count()
         + usize::from(snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(ms)))
+}
+
+/// Whose automations the page has: the account's that is signed in, else those the service has open (`controller/automations_book.rs`).
+fn book(snap: &crate::state::Snapshot) -> &str {
+    signed_in(snap).or(snap.automations.account.as_deref()).unwrap_or_default()
+}
+
+/// Whether `flow` needs the VRChat account it is of, and that is not signed in here.
+fn needs_sign_in(snap: &crate::state::Snapshot, flow: &Flow) -> bool {
+    !flow.runs_for(signed_in(snap).unwrap_or_default())
+}
+
+/// What `flow` says of itself when it is on and does not run for want of its account.
+fn waits_for(snap: &crate::state::Snapshot, flow: &Flow) -> Option<String> {
+    (flow.on && !flow.stopped && needs_sign_in(snap, flow)).then(|| match &snap.vrchat_login.through {
+        Some(through) => tr!("Waits: VRChat is used through {device}", device = through.name),
+        None if snap.vrchat_login.presence() == Presence::Connecting => tr("Waits until VRChat is connected").into(),
+        None => tr("Waits until you sign in to VRChat").into(),
+    })
 }
 
 /// "3 on, also with this window closed", or that nothing is.
@@ -225,8 +249,9 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-/// `whole`: with what the playground shows as blocks; `feels`: what is said of what it feels ([`feel_fields::of_row`]).
-fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, whole: bool) -> String {
+/// `whole`: with what the playground shows as blocks.
+fn meta(ctx: &egui::Context, row: &Row, snap: &crate::state::Snapshot, now: i64, whole: bool) -> String {
+    let (st, feels) = (&snap.automations, feel_fields::of_row(snap, &row.flow));
     let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
@@ -238,6 +263,9 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, fe
     if flow.stopped {
         parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
         return parts.remove(0);
+    }
+    if let Some(waits) = waits_for(snap, flow) {
+        return waits;
     }
     if let Start::Midi { dial, .. } = &flow.start {
         if let Some(d) = st.away.iter().find(|d| flow.on && d.name == dial.device) {
@@ -359,34 +387,28 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let snap = cx.snap;
     let now = crate::controller::unix_ms() as i64 / 1000;
     let status = &snap.automations;
-    let account = signed_in(snap);
-    let signed_in = account.is_some();
-    // The computer VRChat is used through: automations are set there.
-    let there = snap.vrchat_login.through.as_ref().map(|t| t.name.as_str()).filter(|_| !signed_in);
-    let list = account.map(|a| rows(snap, a)).unwrap_or_default();
+    let account = book(snap);
+    let list = rows(snap, account);
     if list.iter().any(|r| feel_fields::by_frames(&r.flow)) {
         feel_fields::look(&ctx, cx);
     }
-    let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
-    let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
+    let newer: &[(u64, String)] = if status.account.as_deref() == Some(account) { &status.newer } else { &[] };
+    let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in(snap).is_some() && s.active(now.max(0) as u64 * 1000));
 
-    let (has_osc, has_vrcnext) = (state.osc_asked || osc::any(snap), signed_in && status.vrcnext.is_some());
-    // What only the VRChat account has is behind the first tab, whose card says to sign in.
+    let (has_osc, has_vrcnext) = (state.osc_asked || osc::any(snap), status.vrcnext.is_some());
     if (state.tab == Tab::Osc && !has_osc) || (state.tab == Tab::Vrcnext && !has_vrcnext) {
         state.tab = Tab::Flows;
     }
-    let has_chatgpt = signed_in && status.chatgpt.allowed;
+    let has_chatgpt = status.chatgpt.allowed;
     if state.tab == Tab::ChatGpt && !has_chatgpt {
         state.tab = Tab::Flows;
     }
     // The page opens on the view of the flows that was used last.
-    if let Some(account) = account {
-        if state.play.meet(status, account) && state.play.list && state.tab == Tab::Play {
-            state.tab = Tab::Flows;
-        }
+    if state.play.meet(status, account) && state.play.list && state.tab == Tab::Play {
+        state.tab = Tab::Flows;
     }
     // Whether this member has it, once a visit.
-    if signed_in && state.chatgpt_asked != Some(cx.visit) {
+    if state.chatgpt_asked != Some(cx.visit) {
         state.chatgpt_asked = Some(cx.visit);
         cx.ctl.automations(Command::ChatGpt);
         state.files.look();
@@ -396,7 +418,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         state.share = None;
     }
     let owner = seen.owner;
-    let has_store = signed_in && state.store.allowed(&ctx, cx, &owner);
+    let has_store = state.store.allowed(&ctx, cx, &owner);
     state.play.store = has_store;
     if state.tab == Tab::Store && !has_store {
         state.tab = Tab::Flows;
@@ -413,16 +435,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         Tab::Vrcnext => tr("Each flow runs in one app only").to_string(),
         Tab::ChatGpt => chatgpt::says(&status.chatgpt, &list),
         Tab::Store => tr("Made by other members, for you to add").to_string(),
-        Tab::Play | Tab::Flows if signed_in => on_says(on(snap)),
-        Tab::Play | Tab::Flows => there.map_or_else(|| tr("Sign in to VRChat to set automations").to_string(), |device| tr!("Automations are set on {device}", device = device)),
+        Tab::Play | Tab::Flows => on_says(on(snap)),
     };
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
         Tab::Vrcnext | Tab::Store => Vec::new(),
-        Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary()],
         Tab::Play | Tab::Flows => vec![
-            super::header::Action::new("open", tr("Open a file"), icons::FOLDER_OPEN).icon_only().enabled(signed_in),
-            super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in),
+            super::header::Action::new("open", tr("Open a file"), icons::FOLDER_OPEN).icon_only(),
+            super::header::Action::new("new", tr("New flow"), icons::PLUS).primary(),
         ],
     };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
@@ -430,13 +451,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let top = placed.content_top;
     let mut todo: Vec<Do> = Vec::new();
     let waits = status.moves.iter().filter(|m| m.stage == Stage::Both).count().to_string();
-    let mut options = Vec::new();
-    if signed_in {
-        options.push(widgets::SegOption::new(Tab::Play, tr("Playground")));
-        options.push(widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "List")));
-    } else if has_osc {
-        options.push(widgets::SegOption::new(Tab::Play, tr_ctx("automation tab", "Flows")));
-    }
+    let mut options = vec![widgets::SegOption::new(Tab::Play, tr("Playground")), widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "List"))];
     if has_store {
         options.push(widgets::SegOption::new(Tab::Store, tr("Store")));
     }
@@ -461,8 +476,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     };
     placed.search = tabs.filter(|_| beside);
     let under = if tabs.is_some() && !beside { 50.0 } else { 0.0 };
-    if let (Tab::Play, Some(account), None) = (tab, account, &status.problem) {
-        let area = Rect::from_min_max(pos2(page.left() + 8.0, top + under - 8.0), page.max - vec2(8.0, 12.0));
+    let asks_to = SignIn::of(snap, &list);
+    if let (Tab::Play, None) = (tab, &status.problem) {
+        let mut area = Rect::from_min_max(pos2(page.left() + 8.0, top + under - 8.0), page.max - vec2(8.0, 12.0));
+        if let Some(asks_to) = &asks_to {
+            let h = asks_to.height(ui, area.width());
+            asks_to.show(ui, Rect::from_min_size(area.min, vec2(area.width(), h)), &mut todo);
+            area.min.y += h + 10.0;
+        }
         state.play.show(ui, cx, launcher, area, &list, account, now, running, &mut todo);
         match header.show(ui, cx, &placed, None) {
             Some("new") => state.play.begin(),
@@ -496,26 +517,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 osc::show(ui, cx, index, &mut state.osc, &mut state.gone);
                 return;
             }
-            if !signed_in {
-                let (title, says) = match there {
-                    None => (tr("Sign in to VRChat first").to_string(), tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it.").to_string()),
-                    Some(device) => (
-                        tr!("Automations are set on {device}", device = device),
-                        tr!("{device} is signed in to VRChat, so automations are set and run there. To run some on this computer, sign in to VRChat here too.", device = device),
-                    ),
-                };
-                super::section(ui, cx, index, if there.is_some() { icons::DESKTOP } else { icons::SIGN_IN }, &title, None, |ui| {
-                    super::auto_accept::para(ui, &says, 13.0, theme::fg_3());
-                    ui.add_space(14.0);
-                    let b = Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Primary).id_salt("automation-sign-in");
-                    let w = b.desired_width(ui);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-                    if widgets::activated(&b.show_at(ui, Rect::from_min_size(r.min, vec2(w, 40.0)))) {
-                        todo.push(Do::SignIn);
-                    }
-                });
-                return;
-            }
             if tab == Tab::Vrcnext {
                 vrcnext::show(ui, cx, launcher, index, &list, &mut state.vrcnext, now, &mut todo);
                 return;
@@ -523,6 +524,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             if let Some(problem) = &status.problem {
                 super::section(ui, cx, index, icons::MAGIC_WAND, tr("Automations could not be read"), Some(problem), |_| {});
                 index += 1;
+            }
+            if let Some(asks_to) = asks_to.as_ref().filter(|_| tab != Tab::Store) {
+                let width = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(vec2(width, asks_to.height(ui, width)), Sense::hover());
+                asks_to.show(ui, r, &mut todo);
+                ui.add_space(12.0);
             }
             let asks: Vec<&Ask> = status.asks.iter().filter(|a| a.until > now).collect();
             if !asks.is_empty() {
@@ -552,6 +559,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             if list.is_empty() && newer.is_empty() {
                 if status.problem.is_none() {
                     starters(ui, cx, index, default_who(snap), &mut todo);
+                    others(ui, status.others);
                 }
                 state.shared.show(ui, cx, &owner, index + 1, &here, &mut todo);
                 return;
@@ -559,7 +567,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                 ui.add_space(-12.0);
                 for (i, row) in list.iter().enumerate() {
-                    entry(ui, &ctx, launcher, i, row, status, feel_fields::of_row(snap, &row.flow), now, has_store, &mut todo);
+                    entry(ui, &ctx, launcher, i, row, snap, now, has_store, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
                     let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
@@ -569,6 +577,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 }
                 ui.add_space(-8.0);
             });
+            others(ui, status.others);
             state.shared.show(ui, cx, &owner, index + 1, &here, &mut todo);
         });
     }).state.clamped_offset().y;
@@ -576,7 +585,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     match header.show(ui, cx, &placed, None) {
         Some("new") if tab == Tab::Osc => osc::new(&mut state.osc, placed.actions.last().copied().unwrap_or(page)),
         Some("new") => todo.push(Do::New(placed.actions.last().copied().unwrap_or(page))),
-        Some("open") => state.files.choose(&ctx, placed.actions[0], account.unwrap_or_default()),
+        Some("open") => state.files.choose(&ctx, placed.actions[0], account),
         Some("mute-all") => cx.ctl.osc_routes(crate::osc_routes_view::Command::MuteAll(!snap.osc_routes.all_muted)),
         _ => {}
     }
@@ -586,7 +595,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         carry_out(&ctx, cx, state, &list, d, by_key);
     }
     if let Some(gone) = state.gone.as_mut() {
-        if !gone.show(ui, cx, page, account) {
+        if !gone.show(ui, cx, page, Some(account)) {
             state.gone = None;
         }
     }
@@ -596,7 +605,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         }
     }
     osc::editor(ui, cx, &mut state.osc);
-    if let Some(account) = account.filter(|_| matches!(state.tab, Tab::Play | Tab::Flows | Tab::Store)) {
+    if matches!(state.tab, Tab::Play | Tab::Flows | Tab::Store) {
         over(ui, cx, launcher, state, &owner, &list, page, account);
     }
 }
@@ -662,9 +671,7 @@ fn tab_row(ui: &mut Ui, at: Option<Rect>, tab: Tab, options: &[widgets::SegOptio
 
 /// Its Undo comes in place of the one before.
 fn gone(state: &mut State, what: undo::What, title: String, cx: &Cx, by_key: bool) {
-    if let Some(account) = signed_in(cx.snap) {
-        state.gone = Some(undo::Gone::new(what, title, account.into(), state.serial, by_key));
-    }
+    state.gone = Some(undo::Gone::new(what, title, book(cx.snap).into(), state.serial, by_key));
 }
 
 fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) {
@@ -721,9 +728,7 @@ fn carry_out(ctx: &egui::Context, cx: &mut Cx, state: &mut State, list: &[Row], 
         Do::Look { document, at } => look_there(ctx, cx, state, document, at),
         Do::LookAt { item, grant, at } => {
             state.play.pass(cx, grant);
-            if let Some(account) = signed_in(cx.snap) {
-                state.files.arrived(ctx, at, item, account, share::server(cx));
-            }
+            state.files.arrived(ctx, at, item, book(cx.snap), share::server(cx));
         }
         Do::NotNow(grant) => state.play.pass(cx, grant),
         Do::Mine { document, at } => {
@@ -804,9 +809,7 @@ fn own_blocks(cx: &Cx, added: &mut [travel::Adding]) {
 }
 
 fn look_there(ctx: &egui::Context, cx: &Cx, state: &mut State, document: String, at: Rect) {
-    if let Some(account) = signed_in(cx.snap) {
-        state.files.link(ctx, at, document, account, share::server(cx));
-    }
+    state.files.link(ctx, at, document, book(cx.snap), share::server(cx));
 }
 
 /// Room at the end of a row: its switch and its menu.
@@ -820,8 +823,9 @@ fn run_button(kept: Kept) -> Button<'static> {
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
 #[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, store: bool, todo: &mut Vec<Do>) {
-    let moves = &st.moves;
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, snap: &crate::state::Snapshot, now: i64, store: bool, todo: &mut Vec<Do>) {
+    let moves = &snap.automations.moves;
+    let waits = needs_sign_in(snap, &row.flow);
     let flow = &row.flow;
     let width = ui.available_width();
     let wrong = failed(flow);
@@ -829,7 +833,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, feels, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, snap, now, true)), 12.5).color(if flow.on && waits && !flow.stopped { theme::WARN } else if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -854,7 +858,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
         },
         None => flow.steps.first(),
     };
-    let tints = if wrong { [Tint::Accent, Tint::Failed] } else if flow.on { [Tint::Accent, Tint::Plain] } else { [Tint::Off, Tint::Off] };
+    let tints = if wrong { [Tint::Accent, Tint::Failed] } else if flow.on && !waits { [Tint::Accent, Tint::Plain] } else { [Tint::Off, Tint::Off] };
     let people: Vec<(&str, &str)> = flow.start.who().map(|w| w.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
     let start_tile = |at: Rect| {
         // Who it is about, when it is someone in particular.
@@ -879,7 +883,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
     if flow.start == Start::Press {
         // It starts by this press alone: nothing to turn on or off.
-        let b = run_button(row.kept);
+        let b = run_button(row.kept).enabled(!waits);
         let w = b.desired_width(ui);
         if widgets::activated_fresh(&b.show_at(ui, Rect::from_min_size(pos2(menu.left() - 12.0 - w, r.center().y - 18.0), vec2(w, 36.0)))) {
             todo.push(Do::Run(i));
@@ -924,6 +928,70 @@ fn kept_row(ui: &mut Ui, salt: (&str, u64), title: &str, line: bool) -> Option<S
     popup::menu_button(ui, salt, menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).map(|_| title.to_string())
 }
 
+/// How many are kept for another account, under the list.
+fn others(ui: &mut Ui, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let says = tr_n("{count} automation of another VRChat account is kept here. It runs when you sign in to that account.", "{count} automations of another VRChat account are kept here. They run when you sign in to that account.", count as u64);
+    ui.add_space(12.0);
+    let g = ui.painter().layout_job(Txt::new(says, 12.5).color(theme::fg_3()).line_height(18.0).job(ui.available_width() - 48.0));
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 8.0), Sense::hover());
+    ui.painter().galley(r.min + vec2(24.0, 4.0), g, theme::fg_3());
+}
+
+/// The page's one notice that some of its automations wait for VRChat, and the way to sign in.
+struct SignIn {
+    says: String,
+}
+
+impl SignIn {
+    /// None: none waits, or VRChat is on its way back by itself.
+    fn of(snap: &crate::state::Snapshot, list: &[Row]) -> Option<SignIn> {
+        let count = list.iter().filter(|r| waits_for(snap, &r.flow).is_some()).count() as u64;
+        let through = snap.vrchat_login.through.as_ref();
+        if count == 0 || (through.is_none() && snap.vrchat_login.presence() == Presence::Connecting) {
+            return None;
+        }
+        Some(SignIn {
+            says: match through {
+                None => tr_n("{count} automation needs VRChat. It waits until you sign in.", "{count} automations need VRChat. They wait until you sign in.", count),
+                Some(t) => {
+                    let says = tr_n("{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.", "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.", count);
+                    orbiters_i18n::fill(&says, &[("device", &t.name)])
+                }
+            },
+        })
+    }
+
+    fn button() -> Button<'static> {
+        Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Primary).size(widgets::Size::Sm).id_salt("automation-sign-in")
+    }
+
+    fn words(&self, ui: &Ui, width: f32) -> std::sync::Arc<egui::Galley> {
+        let room = width - 54.0 - Self::button().desired_width(ui) - 26.0;
+        ui.painter().layout_job(Txt::new(&self.says, 13.5).weight(weight::MEDIUM).line_height(19.0).job(room.max(120.0)))
+    }
+
+    fn height(&self, ui: &Ui, width: f32) -> f32 {
+        (self.words(ui, width).size().y + 20.0).max(52.0)
+    }
+
+    fn show(&self, ui: &mut Ui, at: Rect, todo: &mut Vec<Do>) {
+        let g = self.words(ui, at.width());
+        let b = Self::button();
+        let w = b.desired_width(ui);
+        let p = ui.painter();
+        widgets::frame(p, at, 18.0, theme::mix(theme::surface_soft(), theme::WARN, 0.1));
+        widgets::icon(p, pos2(at.left() + 30.0, at.center().y), icons::SIGN_IN, 18.0, theme::WARN);
+        p.galley(pos2(at.left() + 54.0, at.center().y - g.size().y * 0.5), g, theme::fg());
+        let r = Rect::from_min_size(pos2(at.right() - 12.0 - w, at.center().y - 16.0), vec2(w, 32.0));
+        if widgets::activated(&b.show_at(ui, r)) {
+            todo.push(Do::SignIn);
+        }
+    }
+}
+
 /// A question that waits for a yes: who, and the two answers. Its words are shown whole, on as many lines as they take.
 fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, st: &crate::automations_view::Status, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
     if more {
@@ -957,7 +1025,9 @@ fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, st: &crate::autom
 
 /// The page with nothing in it: ready-made flows, each opening in the editor.
 fn starters(ui: &mut Ui, cx: &Cx, index: usize, who: Who, todo: &mut Vec<Do>) {
-    let all: Vec<_> = ready_made(who).into_iter().map(|(title, sub, flow)| (title.to_string(), sub, draw::start_glyph(&flow.start), draw::step_glyph(&flow.steps[0]))).collect();
+    // With nobody signed in, those that wait for it say so before they are chosen.
+    let sub = |sub: String, flow: &Flow| if needs_sign_in(cx.snap, flow) { tr!("{what} Needs VRChat.", what = sub) } else { sub };
+    let all: Vec<_> = ready_made(who).into_iter().map(|(title, says, flow)| (title.to_string(), sub(says, &flow), draw::start_glyph(&flow.start), draw::step_glyph(&flow.steps[0]))).collect();
     ready_cards(ui, cx, index, tr("Start with one of these"), tr("Press one, choose who or when, and turn it on."), &all, |i, at| todo.push(Do::Ready(i, at)));
 }
 

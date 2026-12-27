@@ -79,6 +79,10 @@ fn what_was_recorded_beside_a_video_becomes_its_second_sound_track() {
         }
     }
     writer.finalize().unwrap();
+    // Its index at the front, as a recording that ended has it: every packet lies further on once there is one more track.
+    let made = dir.join("made.mp4");
+    std::fs::rename(&video, &made).unwrap();
+    crate::mp4_edit::rewrite_faststart_with_edits(&made, &video, Default::default()).unwrap();
     let before = crate::probe_mp4(&video).unwrap();
 
     // One of before batch 1246: a copy of it has no second track to get.

@@ -16,6 +16,8 @@ pub(crate) struct StandIn {
     /// How many have it open now, and how often it refuses first.
     pub(crate) open: Arc<AtomicUsize>,
     pub(crate) refuses: Arc<AtomicUsize>,
+    /// Pulled out: it is gone for good.
+    pub(crate) unplugged: Arc<AtomicBool>,
 }
 
 fn until(what: &str, mut met: impl FnMut() -> bool) {
@@ -34,11 +36,16 @@ impl StandIn {
                 me.refuses.fetch_sub(1, Ordering::SeqCst);
                 anyhow::bail!("no microphone here");
             }
+            anyhow::ensure!(!me.unplugged.load(Ordering::SeqCst), "no microphone here");
             let mut next = me.given.load(Ordering::SeqCst).max(me.clock.load(Ordering::SeqCst));
             me.given.store(next, Ordering::SeqCst);
             opened();
             me.open.fetch_add(1, Ordering::SeqCst);
             while !stop.load(Ordering::Acquire) {
+                if me.unplugged.load(Ordering::SeqCst) {
+                    me.open.fetch_sub(1, Ordering::SeqCst);
+                    return Ok(Ended::Lost("unplugged".into()));
+                }
                 if next == me.clock.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_micros(200));
                     continue;

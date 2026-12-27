@@ -49,6 +49,7 @@ pub mod probe;
 #[path = "mac/mod.rs"]
 pub mod probe;
 
+use orbiters_core::locks::Locked as _;
 use orbiters_core::video::VideoSettings;
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
@@ -463,11 +464,11 @@ impl RecordingControl {
     }
     pub fn mic_on(&self) -> bool { !self.mic_off.load(Ordering::Acquire) }
     pub fn mic_missing(&self) -> Option<String> {
-        self.mic_missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.mic_missing.locked().clone()
     }
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) fn set_mic_missing(&self, why: Option<String>) {
-        *self.mic_missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = why;
+        *self.mic_missing.locked() = why;
     }
 }
 

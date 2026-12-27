@@ -480,10 +480,17 @@ pub(crate) fn sounds(path: &Path) -> Vec<(bool, Vec<u64>)> {
     tracks.iter().map(|t| (t["on"].as_bool().unwrap(), t["hz"].as_array().unwrap().iter().map(|hz| hz.as_u64().unwrap()).collect())).collect()
 }
 
-/// Batch 1246: the game (1000 Hz here) is the first track and the one a player uses, the microphone (440 Hz) the second; turned off halfway,
-/// the video goes on and only the second is silent from there. A copy, cut or cropped, has its part of both.
+/// Batch 1246: the game (1000 Hz here) is the first track and the one a player uses, the microphone (440 Hz) the second; turned off or
+/// pulled out halfway, the video goes on and only the second is silent from there, to the end. A copy, cut or cropped, has its part of both.
 #[test]
 fn a_video_has_the_game_and_the_microphone_as_two_sound_tracks() -> Result<()> {
+    for unplugged in [false, true] {
+        two_sound_tracks(unplugged)?;
+    }
+    Ok(())
+}
+
+fn two_sound_tracks(unplugged: bool) -> Result<()> {
     let dir = Temp::new();
     let partial = dir.0.path().join(".orbiters-recording-test.mp4");
     let settings = VideoSettings { microphone: true, ..settings(dir.0.path(), VideoFps::Fps30) };
@@ -496,7 +503,12 @@ fn a_video_has_the_game_and_the_microphone_as_two_sound_tracks() -> Result<()> {
     for index in 0..150u64 {
         let at = index * 20_000_000;
         if index == 75 {
-            control.mic(false);
+            if unplugged {
+                microphone.unplugged.store(true, Ordering::SeqCst);
+                microphone.opens(0);
+            } else {
+                control.mic(false);
+            }
         }
         movie.step(&settings, at, Some(picture(at)))?;
         let samples = (0..960).flat_map(|i| [(i as f32 * std::f32::consts::TAU / 48.).sin() * 0.25; 2]).collect();
@@ -515,6 +527,8 @@ fn a_video_has_the_game_and_the_microphone_as_two_sound_tracks() -> Result<()> {
     assert!(near(&heard[0].1[1..11], 1000), "{heard:?}");
     assert!(near(&heard[1].1[1..5], 440) && near(&heard[1].1[7..11], 0), "{heard:?}");
 
+    crate::voice::tests::whole_to_the_end(&video, 3.);
+
     // N4N0's own player plays the first.
     let mut reader = crate::probe::Reader::open(&video)?;
     let mut game = Vec::new();
@@ -528,6 +542,7 @@ fn a_video_has_the_game_and_the_microphone_as_two_sound_tracks() -> Result<()> {
     for crop_norm in [None, Some([0.1, 0.1, 0.9, 0.9])] {
         let options = crate::edit::VideoEditOptions { start_s: 0.75, end_s: Some(2.5), crop_norm, ..Default::default() };
         let copy = crate::edit::export_edited_video(&video, options, |_| {})?;
+        crate::voice::tests::whole_to_the_end(&copy.path, 1.75);
         let heard = sounds(&copy.path);
         assert_eq!(heard.iter().map(|t| t.0).collect::<Vec<_>>(), [true, false], "{heard:?}");
         assert!(near(&heard[0].1[1..6], 1000), "{heard:?}");

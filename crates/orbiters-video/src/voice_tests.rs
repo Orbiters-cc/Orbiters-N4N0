@@ -4,6 +4,30 @@
 use super::*;
 use crate::encoder::EncoderConfig;
 
+/// Every track of the MP4 at `path`: `vide` or `soun`, whether a player uses it by itself, and how many seconds it says it is.
+pub(crate) fn said(path: &Path) -> Vec<(String, bool, f64)> {
+    let moov = movie(path).unwrap().unwrap();
+    let boxes = child_boxes(&moov, 8, moov.len()).unwrap();
+    let rate = boxes.iter().find(|b| &b.0 == b"mvhd").map(|b| read_mvhd_timescale(&moov[b.1..b.1 + b.2]).unwrap()).unwrap();
+    let tracks = boxes.iter().filter(|b| &b.0 == b"trak").map(|(_, at, size, head)| {
+        let trak = &moov[*at..at + size];
+        let tkhd = child(&trak[*head..], b"tkhd").unwrap();
+        let long = if tkhd[0] == 1 { (u64::from(word(tkhd, 28).unwrap()) << 32) + u64::from(word(tkhd, 32).unwrap()) } else { u64::from(word(tkhd, 20).unwrap()) };
+        let kind = inspect_trak_mdia(trak, *head).unwrap().0.unwrap();
+        (String::from_utf8_lossy(&kind).into_owned(), tkhd[3] & 1 == 1, long as f64 / f64::from(rate))
+    });
+    tracks.collect()
+}
+
+/// The picture, the game's sound, which a player uses, and the microphone, which it does not: each `seconds` long.
+pub(crate) fn whole_to_the_end(path: &Path, seconds: f64) {
+    let said = said(path);
+    let mut kinds: Vec<_> = said.iter().map(|t| (t.0.as_str(), t.1)).collect();
+    kinds.sort_by_key(|t| t.0 != "vide");
+    assert_eq!(kinds, [("vide", true), ("soun", true), ("soun", false)], "{said:?}");
+    assert!(said.iter().all(|t| (t.2 - seconds).abs() < 0.1), "{seconds} s: {said:?}");
+}
+
 /// Two seconds of 440 Hz, in 16 bits and stereo.
 fn tone() -> Vec<u8> {
     (0..96_000).flat_map(|i| [((i as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16; 2]).flat_map(i16::to_le_bytes).collect()
@@ -56,6 +80,10 @@ fn what_was_recorded_beside_a_video_becomes_its_second_sound_track() {
     }
     writer.finalize().unwrap();
     let before = crate::probe_mp4(&video).unwrap();
+
+    // One of before batch 1246: a copy of it has no second track to get.
+    carry(&video, &video, 0.5, 1.5);
+    assert_eq!(tracks(&video).unwrap(), 1);
 
     let aac = streamed(&video);
     // Cut in the middle of a packet, as a computer that lost its power leaves it.

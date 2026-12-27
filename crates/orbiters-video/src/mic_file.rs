@@ -20,16 +20,18 @@ impl Voice {
         if !config.settings.microphone {
             return None;
         }
-        match VoiceFile::open(video) {
-            Ok(file) => {
-                let mic = Mic::new(epoch, control.clone(), crate::mic::microphone(config.mic_id.clone()));
-                Some(Self { mic, file: Some(file), control: control.clone(), path: VoiceFile::beside(video) })
-            }
+        match Self::of(crate::mic::microphone(config.mic_id.clone()), control, video, epoch) {
+            Ok(voice) => Some(voice),
             Err(e) => {
                 control.set_mic_missing(Some(format!("{e:#}")));
                 None
             }
         }
+    }
+
+    fn of(listen: Arc<crate::mic::Listen>, control: &Arc<RecordingControl>, video: &Path, epoch: u64) -> anyhow::Result<Self> {
+        let file = VoiceFile::open(video)?;
+        Ok(Self { mic: Mic::new(epoch, control.clone(), listen), file: Some(file), control: control.clone(), path: VoiceFile::beside(video) })
     }
 
     pub(crate) fn step(&mut self, now: u64, margin: u64) {
@@ -82,3 +84,7 @@ pub(crate) fn keep(video: &Path, published: &Path) {
         let _ = std::fs::rename(path, published.with_extension("aac"));
     }
 }
+
+#[cfg(test)]
+#[path = "mic_file_tests.rs"]
+mod tests;

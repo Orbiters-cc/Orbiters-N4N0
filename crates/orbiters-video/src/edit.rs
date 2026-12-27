@@ -389,6 +389,27 @@ impl orbiters_core::app_log::Plain for IndexFailure {
 /// Renames `from` over `to`, retrying transient Windows sharing/access violations (`os 32`, `os 5`)
 /// with bounded backoff (~500 ms across 6 attempts).
 #[allow(dead_code)]
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::Error, u8)> {
+    const DELAYS_MS: [u64; 5] = [25, 50, 75, 125, 225];
+    let mut attempts = 0u8;
+    loop {
+        attempts += 1;
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let transient = matches!(err.raw_os_error(), Some(32 | 5))
+                    || err.kind() == std::io::ErrorKind::PermissionDenied;
+                let idx = (attempts - 1) as usize;
+                if transient && idx < DELAYS_MS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[idx]));
+                    continue;
+                }
+                return Err((err, attempts));
+            }
+        }
+    }
+}
+
 /// The interrupted recording at `path` is made whole when its microphone waits beside it, and is given it (batch 1246). It stays as it is where
 /// that fails.
 #[cfg(windows)]
@@ -409,27 +430,6 @@ pub(crate) fn index_with_voice(path: &Path) {
     };
     if imp::index_recording(&stats).is_ok() {
         crate::mic_file::join(path);
-    }
-}
-
-pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::Error, u8)> {
-    const DELAYS_MS: [u64; 5] = [25, 50, 75, 125, 225];
-    let mut attempts = 0u8;
-    loop {
-        attempts += 1;
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                let transient = matches!(err.raw_os_error(), Some(32 | 5))
-                    || err.kind() == std::io::ErrorKind::PermissionDenied;
-                let idx = (attempts - 1) as usize;
-                if transient && idx < DELAYS_MS.len() {
-                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[idx]));
-                    continue;
-                }
-                return Err((err, attempts));
-            }
-        }
     }
 }
 
@@ -1022,6 +1022,7 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let reader = MFCreateSourceReaderFromURL(&src_url, Some(&r_attrs)).context("open NV12 lead reader")?; // i18n: not shown
+            crate::encoder::first_sound_only(&reader);
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
 
@@ -1854,6 +1855,7 @@ mod imp {
             let sound = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
                 // Read on its own, beside the pictures: they are written together.
                 let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for re-encode")?; // i18n: not shown
+                crate::encoder::first_sound_only(&reader);
                 let _ = reader.SetStreamSelection(v_stream, false);
                 let dec_a = MFCreateMediaType()?;
                 dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;

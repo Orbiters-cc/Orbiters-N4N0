@@ -82,17 +82,29 @@ impl Minutes {
 static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The page shows: the service measures the graphics card while this keeps coming (at most every two seconds).
-/// `lacks`: its graphs miss points (it just opened).
-pub fn watch(backend: &dyn crate::backend::Backend, lacks: bool) {
+pub fn watch(backend: &dyn crate::backend::Backend) {
+    if due(&ASKED) {
+        backend.watch_footprint();
+    }
+}
+
+/// Its graphs miss points (it just opened): all that was recorded is asked for. Apart from [`watch`], which the menu's usage pill has
+/// mostly just asked.
+pub fn fill(backend: &dyn crate::backend::Backend) {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if due(&ASKED) {
+        backend.live_whole();
+    }
+}
+
+fn due(asked: &std::sync::atomic::AtomicU64) -> bool {
     use std::sync::atomic::Ordering;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    if now.saturating_sub(ASKED.load(Ordering::Relaxed)) >= 2_000 {
-        ASKED.store(now, Ordering::Relaxed);
-        backend.watch_footprint();
-        if lacks {
-            backend.live_whole();
-        }
+    let due = now.saturating_sub(asked.load(Ordering::Relaxed)) >= 2_000;
+    if due {
+        asked.store(now, Ordering::Relaxed);
     }
+    due
 }
 
 const X: f32 = 24.0;

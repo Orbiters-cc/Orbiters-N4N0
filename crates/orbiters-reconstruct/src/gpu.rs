@@ -290,16 +290,18 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-/// At most four tests have the graphics card at a time, each until it ends: with twenty, as many as `cargo test` starts here, all of them
-/// together took twice as long. Only a test's own thread waits: one it started has its test's seat.
+/// One test has the graphics card at a time, until it ends. NVIDIA's driver (616.92) now and then ends the whole program when several
+/// Vulkan devices of one program are made and compile their kernels side by side: 6 of 22 short runs of nothing but that (batch 1242) with
+/// its debug messages, 2 of 22 without. The app has one such device in a program. Only a test's own thread waits: one it started has its
+/// test's seat.
 #[cfg(test)]
 pub(crate) fn take_a_seat() {
     use std::sync::{Condvar, Mutex};
-    static FREE: (Mutex<usize>, Condvar) = (Mutex::new(4), Condvar::new());
+    static FREE: (Mutex<bool>, Condvar) = (Mutex::new(true), Condvar::new());
     struct Seat;
     impl Drop for Seat {
         fn drop(&mut self) {
-            *FREE.0.lock().unwrap() += 1;
+            *FREE.0.lock().unwrap() = true;
             FREE.1.notify_one();
         }
     }
@@ -308,32 +310,17 @@ pub(crate) fn take_a_seat() {
     if std::thread::current().name().is_some_and(|n| n.contains("::")) {
         SEAT.with(|seat| {
             seat.get_or_init(|| {
-                *FREE.1.wait_while(FREE.0.lock().unwrap(), |free| *free == 0).unwrap() -= 1;
+                *FREE.1.wait_while(FREE.0.lock().unwrap(), |free| !*free).unwrap() = false;
                 Seat
             });
         });
     }
 }
 
-#[cfg(not(test))]
 fn open_instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    #[cfg(test)]
+    take_a_seat();
     wgpu::Instance::new(desc)
-}
-
-/// The tests' graphics systems, one for each way they are opened, kept until the program ends as the app keeps its own. With one opened and
-/// closed for each test, the program once ended in the Vulkan loader: 21 threads, the driver's own among them, were in it to say something
-/// about an instance (which only debug builds ask for) while others came and went.
-#[cfg(test)]
-fn open_instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
-    static OPEN: std::sync::Mutex<Vec<(wgpu::Backends, wgpu::InstanceFlags, wgpu::Instance)>> = std::sync::Mutex::new(Vec::new());
-    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, one)) = open.iter().find(|(backends, flags, _)| (*backends, *flags) == (desc.backends, desc.flags)) {
-        return one.clone();
-    }
-    let (backends, flags) = (desc.backends, desc.flags);
-    let one = wgpu::Instance::new(desc);
-    open.push((backends, flags, one.clone()));
-    one
 }
 
 #[derive(Clone)]
@@ -1291,8 +1278,6 @@ impl Gpu {
     }
 
     pub fn with_options(options: DeviceOptions) -> anyhow::Result<Self> {
-        #[cfg(test)]
-        take_a_seat();
         // Every indirect dispatch in this crate writes its own bounded workgroup counts on the GPU (scan.wgsl,
         // project_cull.wgsl); disabling VALIDATION_INDIRECT_CALL avoids wgpu injecting a validation compute pass
         // and barrier before every indirect dispatch.

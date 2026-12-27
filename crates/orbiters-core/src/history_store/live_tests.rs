@@ -365,7 +365,7 @@ fn an_earlier_version_between_two_runs_harms_nothing() {
 /// A file that only nightly.18 opened is read as it is, and gets the table when it is opened for writing, with nothing of it changed.
 #[test]
 fn a_store_of_version_9_is_read_before_and_after_it_is_opened() {
-    let mut both = Both::new(ME);
+    let both = Both::new(ME);
     let mut rec = LiveRecorder::default();
     let look = rec.observe(ME, T, &list(3, &[]), true, true);
     let next = rec.observe(ME, T + 60, &list(3, &[1]), true, true);

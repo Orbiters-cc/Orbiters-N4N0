@@ -1239,7 +1239,7 @@ pub(in crate::pages) fn people_picture(p: &egui::Painter, rect: Rect, state: &mu
 /// A `fill` that hides nothing ([`orbiters_ui::glass::Pane::hiding`]): the picture itself thins out instead.
 pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::TextureHandle, fill: Color32, from: f32, strength: f32) {
     let uv = cover_uv(texture.size_vec2(), rect.size());
-    let points = paint::squircle_points(rect, radius);
+    let points = outline(rect, radius);
     let shows = |at: Pos2| {
         let t = ((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01);
         // (Under words all of one colour a picture keeps back.)
@@ -1250,9 +1250,14 @@ pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::Textur
         paint::texture_faded(p, &points, rect, texture.id(), uv, |at| theme::white(strength * shows(at)));
         return;
     }
-    paint::squircle_texture(p, rect, [radius; 4], texture.id(), uv, theme::white(strength));
+    paint::texture_in(p, &points, rect, texture.id(), uv, theme::white(strength));
     // Opaque at the left, a veil at the right so the text stays readable.
     paint::fill_convex(p, &points, |at| theme::alpha(fill, 1.0 - shows(at)));
+}
+
+/// What a picture behind a row is cut to: the row's own shape.
+fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
+    orbiters_ui::retro::card_outline(rect, radius).unwrap_or_else(|| paint::squircle_points(rect, radius))
 }
 
 /// What is behind a person's row or head: their nameplate, else their banner, else their banner's colour as a soft
@@ -1264,11 +1269,15 @@ pub(super) fn backdrop(p: &egui::Painter, rect: Rect, radius: f32, state: &mut S
         banner(p, rect, radius, &texture, fill, from, strength);
     } else if let Some([r, g, b]) = look.banner_colour {
         let c = Color32::from_rgb(r, g, b);
-        paint::fill_convex(p, &paint::squircle_points(rect, radius), |at| {
+        paint::fill_convex(p, &outline(rect, radius), |at| {
             let t = (((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01)).clamp(0.0, 1.0);
             theme::alpha(c, 0.42 * strength * anim::ease::in_out(t))
         });
+    } else {
+        return;
     }
+    // (It covered the row's line: the rows with one looked unlike those without.)
+    orbiters_ui::retro::over_card(p, rect, radius);
 }
 
 /// When the list was last live: the time today, the day before that.

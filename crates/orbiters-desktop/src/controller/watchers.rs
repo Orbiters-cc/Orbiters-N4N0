@@ -791,10 +791,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 // Nobody looks, no game and no recording: what is left is whether one of them starts (the next process look).
                 // On macOS there is no process scan (Home's engine and LAN wake this loop directly), so rest in 30 s steps.
                 let resting = !looked_at && !running && !split.waits() && vrchat_gone.is_none_or(|at| at.elapsed() > SETTLED_AFTER_VRCHAT);
-                #[cfg(target_os = "macos")]
-                let rest_step = 30;
-                #[cfg(not(target_os = "macos"))]
-                let rest_step = 3;
+                let rest_step = crate::perf::recorder::LOOK_AT_REST_S;
                 step = if resting { rest_step - tick % rest_step } else { 1 };
                 tick += step;
                 rest.wait(Some(Duration::from_secs(step)));

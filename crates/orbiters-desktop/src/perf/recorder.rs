@@ -4,8 +4,8 @@
 //!
 //! How often a point comes (`controller::n4n0` makes them):
 //! - a page shows the figures: every second (every two for the Footprint alone; every 15 s beside a game on a Mac);
-//! - nobody looks: at the watchers' look at the processes, which happens every three seconds anyway, so the recording wakes nothing:
-//!   each of them while a window, the menus or VRChat are there, every third at rest.
+//! - nobody looks: at the watchers' look, which happens anyway, so the recording wakes nothing: every three seconds while a window, the
+//!   menus or VRChat are there; at rest every nine, and on a Mac every thirty, as they look there ([`LOOK_AT_REST_S`]).
 //!
 //! A point costs one read of the processes, shared with the watchers' and the self-check's (`super::scan_cached`), and one of Windows'
 //! graphics counters. The loops' frame times are those they already send: their seconds while someone looks, else the ten-second summary
@@ -25,8 +25,10 @@ use std::time::{Duration, Instant};
 pub const KEPT: usize = SPAN_S as usize + 1;
 /// Nobody looks, but a window, the menus or a game are there.
 pub const BESIDE: Duration = Duration::from_secs(3);
-/// Nobody looks and nothing runs.
-pub const AT_REST: Duration = Duration::from_secs(9);
+/// How often the watchers look while nobody does and nothing runs, seconds.
+pub const LOOK_AT_REST_S: u64 = if cfg!(target_os = "macos") { 30 } else { 3 };
+/// Nobody looks and nothing runs: the first of their looks nine seconds after the last point.
+pub const AT_REST: Duration = Duration::from_secs(if LOOK_AT_REST_S > 9 { LOOK_AT_REST_S } else { 9 });
 /// Graphics counters that did not open are tried again after this long.
 const GPU_AGAIN: Duration = Duration::from_secs(60);
 
@@ -50,6 +52,8 @@ pub struct Recorder {
     mean: Mean,
     /// What the points cost since the statistics last asked, and how many they were.
     spent: (Duration, u32),
+    /// The same since the start.
+    spent_in_all: (Duration, u32),
     /// Someone who shows the graphs misses points: the next publish carries them all.
     whole: bool,
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -93,8 +97,15 @@ impl Recorder {
     }
 
     pub fn cost(&mut self, took: Duration) {
-        self.spent.0 += took;
-        self.spent.1 += 1;
+        for spent in [&mut self.spent, &mut self.spent_in_all] {
+            spent.0 += took;
+            spent.1 += 1;
+        }
+    }
+
+    /// The points made since the start, and what one cost on average.
+    pub fn cost_in_all(&self) -> (u32, Duration) {
+        (self.spent_in_all.1, self.spent_in_all.0 / self.spent_in_all.1.max(1))
     }
 
     /// A loop's second came.
@@ -199,9 +210,30 @@ mod tests {
         r.note(t0 + Duration::from_secs(2), frames());
         let t = t0 + AT_REST;
         assert_eq!(r.turns(t, || None).map(|t| t.work_ms), Some(3.0));
-        record(&mut r, t, 1_009_000, AT_REST);
+        record(&mut r, t, 1_000_000 + AT_REST.as_millis() as u64, AT_REST);
         assert_eq!(r.turns(t + AT_REST, || None), None);
         // The overlay's ten-second summary stands in while nobody looks.
         assert_eq!(r.turns(t + AT_REST, || Some(LiveTurns { process: "overlay".into(), work_ms: 1.5, ..Default::default() })).map(|t| t.work_ms), Some(1.5));
+    }
+    /// With the app closed the watchers look rarely, on a Mac every thirty seconds: their looks still make the five minutes (measured
+    /// 2026-12-27: each came too late to count from the one before, and four minutes held one point).
+    #[test]
+    fn a_closed_app_is_recorded_at_the_watchers_own_looks() {
+        let (t0, mut r) = (Instant::now(), Recorder::default());
+        for s in (0..=300).step_by(LOOK_AT_REST_S as usize) {
+            let now = t0 + Duration::from_secs(s);
+            if r.due(now, AT_REST) {
+                let first = r.stale(now, AT_REST);
+                r.before = Some(Look { at: now, scan: Default::default() });
+                if !first {
+                    record(&mut r, now, 1_000_000 + s * 1000, AT_REST);
+                }
+            }
+        }
+        r.ask_whole();
+        let points = r.handed();
+        assert!(points.len() >= 9, "{} points in five minutes", points.len());
+        let apart = points.windows(2).map(|w| w[1].at_ms - w[0].at_ms).max().unwrap_or_default();
+        assert!(apart <= 2 * AT_REST.as_millis() as u64, "a hole of {apart} ms");
     }
 }

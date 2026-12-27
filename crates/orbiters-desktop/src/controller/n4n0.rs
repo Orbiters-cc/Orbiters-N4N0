@@ -559,10 +559,9 @@ impl Controller {
         self.recorder.locked().note(Instant::now(), turns);
     }
 
-    /// The points recorded since the start, and what one took on average since this was last asked (`--idle-service`).
-    pub fn recording_cost(&self) -> (u64, Duration) {
-        let mut recorder = self.recorder.locked();
-        (recorder.next_seq() - 1, recorder.since_last_sample().1)
+    /// The points recorded since the start, and what one took on average (`--idle-service`).
+    pub fn recording_cost(&self) -> (u32, Duration) {
+        self.recorder.locked().cost_in_all()
     }
 
     /// The watchers looked at the processes, and no page shows the figures (their own loop records then): a point of the recording

@@ -50,7 +50,7 @@ impl PictureFields {
     pub(super) fn count(&mut self, id: &str, v: &serde_json::Value) {
         match launcher_feed::icon_field(v) {
             Some(field) => *self.from.entry(field).or_default() += 1,
-            None => self.none.push(crate::worlds::profile_pictures::who(Some(id))),
+            None => self.none.push(orbiters_core::picture_log::who(Some(id))),
         }
     }
 

@@ -94,7 +94,7 @@ fn list_of(whole: orbiters_core::launcher_reading::Whole) -> Read {
     for (id, v) in &whole.answers {
         fields.count(id, v);
     }
-    crate::worlds::profile_pictures::note(&fields.line());
+    orbiters_core::picture_log::note(&fields.line());
     let mut state = whole.state;
     state.boop_emojis = emojis::offered(state.me.as_ref().map(|m| m.id.as_str()));
     (state, whole.favourites, whole.worn)
@@ -225,11 +225,13 @@ impl Controller {
         }
     }
 
-    /// Puts the friends in so far on show, where no whole list of the account's is: `now`, or as often as their number allows.
+    /// Puts the friends in so far on show, where no whole list of the account's is: `now`, or as often as their number allows. Not
+    /// before VRChat's first answer: an account none of whose pages came has nothing to put over what is on show (another tool's
+    /// copy, which would go for an empty list), and why it failed is said there as ever.
     /// With the launcher's lock held throughout, so that no older word is written after a newer one.
     fn launcher_show_coming(&self, rt: &mut Runtime, client: &Arc<ClientLock>, by: &By, now: bool) {
         let Some(r) = rt.reading.as_mut() else { return };
-        if whole_of(&self.view(), &by.user) || (r.online_at.is_none() && r.failed.is_none()) {
+        if whole_of(&self.view(), &by.user) || r.online_at.is_none() {
             return;
         }
         if !now && r.reading.friends_in() > AT_EACH_PAGE && r.shown_at.is_some_and(|t| t.elapsed() < HUGE_EVERY) {

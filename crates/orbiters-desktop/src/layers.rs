@@ -101,7 +101,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/assistant.rs", "pages", 2),
     ("controller/camera_tools.rs", "qr", 1),
     ("controller/launcher/launch.rs", "pages", 1),
-    ("controller/launcher/sync.rs", "worlds", 2),
     ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
     ("controller/shares.rs", "worlds", 6),

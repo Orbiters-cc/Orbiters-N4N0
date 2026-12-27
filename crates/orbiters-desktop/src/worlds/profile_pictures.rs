@@ -27,6 +27,7 @@ use egui::ColorImage;
 use image::RgbaImage;
 use orbiters_contracts::qoi;
 use orbiters_core::picture_sources::OtherCaches;
+pub use orbiters_core::picture_log::{note, who};
 pub use orbiters_core::vrchat_store::{picture_key, Account, Kept, Size};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -51,28 +52,6 @@ const LONGEST_BACKOFF: Duration = Duration::from_secs(300);
 const BACKGROUND_TRIES: u8 = 3;
 /// The start of a picture kept before 0.3.10.
 const MAGIC: &[u8; 8] = b"ORBPIC1\n";
-
-/// A line in `logs/profile-pictures.log` (kept under 1 MB, the one before renamed `.old`): what happened to a person's
-/// picture. Only [`who`], the kind of address ([`kind`]), the outcome and VRChat's answer: never an address (VRChat's
-/// carry signatures), a name or a picture. In tests, the test build's own folder ([`orbiters_core::paths::logs_dir`]).
-pub fn note(line: &str) {
-    use std::io::Write;
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _one = LOCK.locked();
-    let dir = orbiters_core::paths::logs_dir();
-    let path = dir.join("profile-pictures.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
-        let _ = std::fs::rename(&path, dir.join("profile-pictures.old.log"));
-    }
-    if let Ok(mut f) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&path)) {
-        let _ = writeln!(f, "{} {line}", orbiters_core::now_utc_iso());
-    }
-}
-
-/// Whose picture, for [`note`]: `u:` and 8 characters of a digest of the person's id (`k` for a picture that is nobody's).
-pub fn who(user: Option<&str>) -> String {
-    user.map_or_else(|| "k".to_string(), |u| format!("u:{}", &digest(u)[..8]))
-}
 
 /// The kind of an address, for [`note`]: `file` (a VRChat file and version) or `other`.
 pub fn kind(url: &str) -> &'static str {

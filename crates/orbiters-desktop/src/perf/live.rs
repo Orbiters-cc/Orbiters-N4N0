@@ -234,7 +234,7 @@ pub struct LivePoint {
     /// Intel card was shown).
     pub card: u32,
     pub card_of_vrchat: bool,
-    /// How often points came when this one was made, ms (a second; 15 s beside a game on a Mac): two points further apart than
+    /// How often points came when this one was made, ms (a second; 3 s beside a game on a Mac or with nobody looking, 30 s at rest there): two points further apart than
     /// [`crate::pages::live_chart::gap_ms`] of it are not joined, and the newest is fresh within it.
     pub every_ms: u32,
 }

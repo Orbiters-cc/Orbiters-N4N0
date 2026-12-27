@@ -480,7 +480,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
     let points = live.series.points();
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let facts = live_facts(points, now_ms, snap.footprint.live_every_ms);
-    // The cadence said (a point every 15 s beside a game on a Mac, where the reading is kept cheap).
+    // The cadence said (a point every 3 s beside a game on a Mac, where the reading is kept cheap).
     let subtitle = if facts.every_ms <= 1_500 {
         tr("N4N0 beside VRChat, every second, over the last five minutes").to_string()
     } else {

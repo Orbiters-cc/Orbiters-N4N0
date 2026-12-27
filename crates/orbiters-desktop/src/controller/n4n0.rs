@@ -488,9 +488,6 @@ fn resources_watched() -> bool {
     footprint_watched() || translation_watched() || live_watched()
 }
 
-/// How often the figures are read beside a game on a Mac, looked at or not.
-const ON_A_PLAYING_MAC: Duration = Duration::from_secs(15);
-
 /// The name of the loop that reads the processes' figures (its wake-ups are counted under it).
 const RESOURCES: &str = "n4n0-resources";
 
@@ -579,7 +576,7 @@ impl Controller {
             let snap = self.view();
             snap.vrchat.running || snap.steamvr.running
         } || self.shown();
-        if self.game_on_this_mac() { ON_A_PLAYING_MAC } else if beside { BESIDE } else { AT_REST }
+        if beside { BESIDE } else { AT_REST }
     }
 
     /// A point of the recording when one is due at a cadence of `every`: the processes, the whole computer, the graphics card and the
@@ -725,8 +722,8 @@ impl Controller {
                     ctl.n4n0.set_resources(Vec::new());
                     ctl.update(|s| s.footprint = Default::default());
                 }
-                // A footprint panel: every two seconds. Keep the slower cadence beside a game on a Mac.
-                let every = if ctl.game_on_this_mac() { ON_A_PLAYING_MAC } else { Duration::from_secs(if fast { 1 } else { 2 }) };
+                // A footprint panel: every two seconds. Beside a game on a Mac, as when nobody looks: a point takes 0.3 ms there (2026-12-27), publishing it more.
+                let every = if ctl.game_on_this_mac() { crate::perf::recorder::BESIDE } else { Duration::from_secs(if fast { 1 } else { 2 }) };
                 let mut primed = false;
                 if watched {
                     if let Some((read, mut machine)) = ctl.record(every) {
@@ -1063,7 +1060,7 @@ mod footprint_tests {
     #[test]
     fn the_recording_is_slow_only_with_the_window_closed_and_no_vrchat() {
         use crate::perf::recorder::{AT_REST, BESIDE};
-        let c = Controller::new(orbiters_core::settings::Settings::default());
+        let c = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         assert_eq!(c.unwatched_every(), AT_REST);
         c.update(|s| s.vrchat.running = true);
         assert_eq!(c.unwatched_every(), BESIDE);

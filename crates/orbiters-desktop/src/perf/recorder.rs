@@ -3,7 +3,7 @@
 //! finds it full, and one that was left finds no gap.
 //!
 //! How often a point comes (`controller::n4n0` makes them):
-//! - a page shows the figures: every second (every two for the Footprint alone; every 15 s beside a game on a Mac);
+//! - a page shows the figures: every second (every two for the Footprint alone; every three beside a game on a Mac);
 //! - nobody looks: at the watchers' look, which happens anyway, so the recording wakes nothing: every three seconds while a window, the
 //!   menus or VRChat are there; at rest every nine, and on a Mac every thirty, as they look there ([`LOOK_AT_REST_S`]).
 //!

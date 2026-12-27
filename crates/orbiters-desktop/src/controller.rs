@@ -405,6 +405,7 @@ mod around;
 mod booster;
 pub(crate) use booster::{dev_build as booster_dev_build, restore_at_sign_in as booster_restore_at_sign_in, store as booster_store};
 mod addon_host;
+pub mod downloads;
 mod burst;
 #[cfg(all(test, windows))]
 mod pause_tests;
@@ -1093,6 +1094,7 @@ impl Controller {
         }
         crate::quit_times::step("the capture"); // i18n: not shown (the log)
         self.quitting.store(true, Ordering::Relaxed);
+        downloads::stop_all();
         // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
         // a failure (production 12-18 and 12-19). How far it got is kept.
         crate::upload_prep::pause();

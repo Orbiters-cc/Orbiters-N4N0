@@ -47,15 +47,19 @@ pub struct Caption {
     pub color: Color32,
     pub progress: Option<Reading>,
     pub duration_s: u32,
+    /// It is coming, or waits to go on: Stop stands on the picture ([`stop_button`]).
+    pub stops: bool,
 }
 
-/// What a list was made from: the actor's generation, the file, its revision and its thumbnails' revision.
-type From = (u64, String, u64, u64);
+/// What a list was made from: the actor's generation, the file, its revision and its thumbnails' revision; and, with a 3D
+/// capture here among them, the library's version (its splats edited, its 3D view made again).
+type From = (u64, String, u64, u64, u64);
 
 /// A list made on the worker: the tiles by key, the entries, and what it was made from.
 struct Loaded {
     from: From,
     remote: usize,
+    captures: bool,
     tiles: HashMap<String, TileOut>,
     entries: Vec<Entry>,
 }
@@ -70,6 +74,8 @@ pub struct State {
     tiles: HashMap<String, TileOut>,
     entries: Vec<Entry>,
     remote: usize,
+    /// A 3D capture is here among them: the list follows the library too.
+    captures: bool,
     /// Keys drawn this frame, and what was last said seen (asked again every second while it changes).
     visible: Vec<String>,
     said: (f64, Vec<String>),
@@ -102,17 +108,13 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
         (_, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
         _ => None,
     };
-    let ready = match (&t.here, t.entry.kind) {
-        (Some(p), Kind::Capture) => orbiters_core::reconstruction::read_report(p).is_some(),
-        _ => true,
-    };
     // No world's name travels: the words for it are this device's, in its own language.
     let world_name = match t.entry.world_name.is_empty() {
         true if t.entry.world_id.is_empty() => tr("Pictures without a world").into(),
         true => tr("Unnamed world").into(),
         false => t.entry.world_name.clone(),
     };
-    Entry {
+    let mut entry = Entry {
         key: key_of(t),
         world_id: t.entry.world_id.clone(),
         world_name,
@@ -123,7 +125,7 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
         local,
         remote: None,
         content: Default::default(),
-        ready,
+        ready: true,
         no_keyframes: false,
         picture_mode: None,
         no_depth: false,
@@ -135,7 +137,15 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
         layers: Vec::new(),
         edits: None,
         uploaded_edits: None,
+    };
+    // A capture here is one of this computer's to its card and its window: the live 3D thumbnail, its result, its edits.
+    if let (Some(dir), Kind::Capture) = (&t.here, t.entry.kind) {
+        match crate::controller::shares::session_files(dir) {
+            Some(session) => entry.set_session(session),
+            None => entry.ready = false,
+        }
     }
+    entry
 }
 
 fn key_of(t: &TileOut) -> String {
@@ -150,9 +160,15 @@ fn key_of(t: &TileOut) -> String {
 }
 
 /// The list read, its thumbnails looked for and its entries made: all of it on a worker.
-fn read(from: From, key: String, thumbs_dir: PathBuf) -> Loaded {
+/// `library`: the library's version when it was asked for.
+fn read(mut from: From, library: u64, key: String, thumbs_dir: PathBuf) -> Loaded {
     let tiles = crate::device_pictures::read_tiles(Path::new(&from.1), &key);
-    make(from, tiles, &thumbs_dir, None)
+    from.4 = library;
+    let mut made = make(from, tiles, &thumbs_dir, None);
+    if !made.captures {
+        made.from.4 = 0;
+    }
+    made
 }
 
 fn make(from: From, tiles: Vec<TileOut>, thumbs_dir: &Path, thumbs: Option<&HashSet<String>>) -> Loaded {
@@ -160,7 +176,8 @@ fn make(from: From, tiles: Vec<TileOut>, thumbs_dir: &Path, thumbs: Option<&Hash
     let thumbs: HashSet<String> = tiles.iter().map(|t| hex(&t.entry.id)).filter(|id| have(id)).collect();
     let entries = tiles.iter().map(|t| entry_of(t, thumbs_dir, &thumbs)).collect();
     let remote = tiles.iter().filter(|t| !t.holders.is_empty()).count();
-    Loaded { from, remote, tiles: tiles.into_iter().map(|t| (key_of(&t), t)).collect(), entries }
+    let captures = tiles.iter().any(|t| t.here.is_some() && t.entry.kind == Kind::Capture);
+    Loaded { from, remote, captures, tiles: tiles.into_iter().map(|t| (key_of(&t), t)).collect(), entries }
 }
 
 impl State {
@@ -173,11 +190,12 @@ impl State {
         });
         if let Some((tiles, view, thumbs)) = self.fixture.clone() {
             if self.loaded.is_none() {
-                let from = (0, view.tiles_file.clone(), view.revision, view.thumbs_revision);
+                let from = (0, view.tiles_file.clone(), view.revision, view.thumbs_revision, 0);
                 let made = make(from.clone(), tiles, Path::new(&view.thumbs_dir), Some(&thumbs));
                 self.loaded = Some(from);
                 self.entries = made.entries;
                 self.remote = made.remote;
+                self.captures = made.captures;
                 self.tiles = made.tiles;
                 return true;
             }
@@ -188,7 +206,8 @@ impl State {
             self.clear();
             return had;
         };
-        let want: From = (cx.snap.devices.generation, view.tiles_file.clone(), view.revision, view.thumbs_revision);
+        let library = cx.ctl.library_version();
+        let want: From = (cx.snap.devices.generation, view.tiles_file.clone(), view.revision, view.thumbs_revision, if self.captures { library } else { 0 });
         // Another actor (another account, a restart) or another file: what showed goes now, not when the new list lands.
         let mut changed = false;
         if self.loaded.as_ref().is_some_and(|l| (l.0, &l.1) != (want.0, &want.1)) {
@@ -199,7 +218,7 @@ impl State {
             self.asked = Some(want.clone());
             let (key, thumbs) = (view.tiles_key.clone(), PathBuf::from(&view.thumbs_dir));
             let from = want.clone();
-            self.job = Job::spawn(ctx, move || read(from, key, thumbs));
+            self.job = Job::spawn(ctx, move || read(from, library, key, thumbs));
         }
         if let Some(made) = self.job.take() {
             self.asked = None;
@@ -208,6 +227,7 @@ impl State {
                 self.loaded = Some(made.from);
                 self.entries = made.entries;
                 self.remote = made.remote;
+                self.captures = made.captures;
                 self.tiles = made.tiles;
                 return true;
             }
@@ -281,6 +301,8 @@ impl State {
                 content: e.content.clone(),
                 picture: found.picture.clone().or_else(|| e.picture.clone()),
                 size: found.size.or(e.size),
+                // Which edits were shared is known to the device that shared it: nothing here says they differ.
+                uploaded_edits: found.edits.clone().and_then(Result::ok),
                 remote: Some(item),
                 ..found.clone()
             };
@@ -358,7 +380,7 @@ impl State {
             };
             // Rows have no text below the picture. Keep the destination visible there too.
             let badge = (t.entry.kind == Kind::Video).then(|| line.clone());
-            return Some(Caption { duration_s: t.entry.duration_s, badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None });
+            return Some(Caption { duration_s: t.entry.duration_s, badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None, stops: false });
         }
         if let Some(f) = fetch {
             if let Some(why) = f.failed {
@@ -370,7 +392,7 @@ impl State {
                     FetchFail::Gone => tr("No device has it any more").to_string(),
                     FetchFail::Failed => tr!("Couldn't get it from {device}", device = name),
                 };
-                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None });
+                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None, stops: matches!(why, FetchFail::Offline | FetchFail::NotDirect) });
             }
             // One that is here in a moment says nothing new.
             if let Some(r) = self.readings.get(&f.id).filter(|r| r.shows) {
@@ -379,7 +401,7 @@ impl State {
                 let text = if f.total == 0 { from.clone() } else { transfer_view::lines(r, Doing { now: "", then: tr("Checking…") }).pop().unwrap_or_default() };
                 // The device last: where there is little room, it goes first.
                 let line = if f.total == 0 { from } else { format!("{text} · {from}") };
-                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text), line, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(*r) });
+                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text), line, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(*r), stops: true });
             }
         }
         let reach = best.map_or(Reach::Offline, |d| d.reach);
@@ -388,7 +410,7 @@ impl State {
             Reach::NotDirect => (tr("Direct connection not possible right now").to_string(), theme::WARN),
             Reach::Offline => (tr!("On {device} — offline", device = name), theme::fg_3()),
         };
-        Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::DESKTOP, color, progress: None })
+        Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::DESKTOP, color, progress: None, stops: false })
     }
 
     fn send(cx: &Cx, action: PictureAction) {
@@ -504,6 +526,29 @@ pub(super) fn with_sharing(mut c: Caption, e: &Entry) -> Caption {
     c
 }
 
+/// The caption of an item coming from Orbiters (its window opened it, or its picture is being saved), its window closed
+/// or not; none for what is here in a moment.
+pub(super) fn from_orbiters(ctx: &egui::Context, job: &crate::controller::shares::ShareJob) -> Option<Caption> {
+    let crate::controller::shares::Stage::Receiving { done, total } = job.stage else { return None };
+    let r = transfer_view::follow(ctx, egui::Id::unique(("shared-coming", &job.id)), done, total);
+    r.shows.then(|| {
+        let line = transfer_view::lines(&r, Doing { now: "", then: tr("Checking…") }).pop().unwrap_or_default();
+        Caption { badge: Some(line.clone()), line, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(r), duration_s: 0, stops: true }
+    })
+}
+
+/// Stop, in plain sight on the picture of what is coming: its word where there is room, else its cross alone.
+pub(super) fn stop_button(ui: &mut egui::Ui, thumb: Rect, key: &str) -> bool {
+    let button = |label| widgets::Button::new(label).icon(icons::X).variant(widgets::Variant::Glass).size(widgets::Size::Sm).id_salt(("stop-coming", key));
+    let word = button(tr("Stop"));
+    let w = word.desired_width(ui);
+    if w + 16.0 <= thumb.width() {
+        word.show_at(ui, Rect::from_center_size(thumb.center(), vec2(w, 32.0))).clicked()
+    } else {
+        button("").hint(tr("Stop")).show_at(ui, Rect::from_center_size(thumb.center(), vec2(32.0, 32.0))).clicked()
+    }
+}
+
 /// A tile's rows in its card's menu: Open and "Keep on this device" while it can come (a holder reached directly), Stop
 /// while it comes; for a copy here not kept, "Keep on this device" alone.
 pub(super) fn menu_rows(state: &State, cx: &Cx, key: &str) -> Vec<(super::Menu, String, &'static str)> {
@@ -563,7 +608,7 @@ mod tests {
         let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 0, thumb: None };
         let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
         let mut state = State::default();
-        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        let made = make((0, String::new(), 1, 0, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
         state.tiles = made.tiles;
         state.entries = made.entries;
         let e = state.entries[0].clone();
@@ -573,7 +618,7 @@ mod tests {
         assert_eq!(state.open_when_here, Some((e.key.clone(), true)));
         assert!(state.take_open(&state.entries.clone()).is_none(), "nothing opens before it is here");
         // Here now: its window opens on sharing (the existing consent), and nothing was shared on the way.
-        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("C:/made-up/p.png".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let here = make((0, String::new(), 2, 0, 0), vec![TileOut { here: Some("C:/made-up/p.png".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
         let (opened, share) = state.take_open(&here.entries).unwrap();
         assert!(share && opened.local.is_some());
         state.remote = made.remote;
@@ -598,7 +643,7 @@ mod tests {
             kept: false,
         };
         let state_of = |tiles: Vec<TileOut>| {
-            let made = make((0, String::new(), 1, 0), tiles, Path::new("."), Some(&HashSet::new()));
+            let made = make((0, String::new(), 1, 0, 0), tiles, Path::new("."), Some(&HashSet::new()));
             State { tiles: made.tiles, entries: made.entries, ..Default::default() }
         };
         let shared = |id: u64, kind: Shared, key: &str, taken: u64| {
@@ -659,7 +704,7 @@ mod tests {
         let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Video, name: "Evening.mp4".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 123, thumb: None };
         let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
         let mut state = State::default();
-        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        let made = make((0, String::new(), 1, 0, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
         state.tiles = made.tiles;
         state.entries = made.entries;
         let e = state.entries[0].clone();
@@ -673,7 +718,7 @@ mod tests {
         state.stop(&cx, &e.key);
         assert!(state.open_when_here.is_none());
         assert!(state.clicked(&cx, &e));
-        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let here = make((0, String::new(), 2, 0, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
         let (opened, share) = state.take_open(&here.entries).unwrap();
         assert_eq!(state.video_name(&e.key), Some("Evening.mp4"));
         assert_eq!(state.caption(&cx, &e.key).unwrap().duration_s, 123);
@@ -685,5 +730,38 @@ mod tests {
             let caption = state.caption(&cx, &e.key).unwrap();
             assert_eq!(caption.badge.as_deref(), Some(caption.line.as_str()), "the destination must be visible in rows");
         }
+    }
+
+    /// A 3D capture of another device: Stop stands on it while it waits or comes, and once it is here its card has what a
+    /// live 3D thumbnail is made from, as one made on this computer (2026-12-27: it stayed a flat picture).
+    #[test]
+    fn a_fetched_capture_can_be_stopped_and_is_live_once_here() {
+        use orbiters_core::contracts::manifest as m;
+        let dir = std::env::temp_dir().join(format!("orbiters-fetched-capture-{}", std::process::id()));
+        let result = orbiters_core::reconstruction::result_dir(&dir);
+        std::fs::create_dir_all(&result).unwrap();
+        let manifest = serde_json::json!({ "format": m::MANIFEST_FORMAT, "version": 1, "stats": { "frames": 0, "keyframes": 0, "depth_frames": 0 } });
+        std::fs::write(dir.join(m::MANIFEST_FILE), manifest.to_string()).unwrap();
+        let report = orbiters_core::reconstruction::Report { created_utc: "2026-12-16T02:10:00Z".into(), ..Default::default() };
+        std::fs::write(result.join(orbiters_core::reconstruction::REPORT_FILE), serde_json::to_vec(&report).unwrap()).unwrap();
+
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let holder = [4u8; 32];
+        let fetching = vec![crate::devices::Fetching { id: hex(&[8; 32]), done: 5, total: 10, failed: Some(FetchFail::NotDirect), keep: false }];
+        snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], fetching, ..Default::default() });
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Capture, name: "c".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 0, thumb: None };
+        let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        for here in [None, Some(dir.clone())] {
+            let made = make((0, String::new(), 1, 0, 0), vec![TileOut { here: here.clone(), ..tile.clone() }], Path::new("."), Some(&HashSet::new()));
+            let state = State { tiles: made.tiles, entries: made.entries, ..Default::default() };
+            let e = &state.entries[0];
+            assert_eq!(state.caption(&cx, &e.key).unwrap().stops, here.is_none());
+            assert_eq!(e.result.is_some() && matches!(e.edits, Some(Ok(_))), here.is_some());
+            assert_eq!(made.captures, here.is_some(), "the list follows its edits then");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 }

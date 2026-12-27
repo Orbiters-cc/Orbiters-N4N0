@@ -31,6 +31,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     if state.devices.poll(&ctx, cx) {
         state.shown_key = None;
     }
+    if !state.fixture {
+        state.fetched.follow(&ctx, cx.ctl.library_version(), server);
+    }
     asked_picture(state, &ctx, now);
     if let Some(r) = state.feed_job.take().and_then(|r| r.take_for(state.account.owner())) {
         land_feed(state, r, anim::time(&ctx));
@@ -390,12 +393,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
-                        let elsewhere = if devices::owns(&e.key) { state.devices.caption(cx, &e.key).map(|c| devices::with_sharing(c, e)) } else { None };
+                        // Its copy on Orbiters coming here: no share of it.
+                        let coming = cx.snap.capture_shares.iter().find(|j| j.key == e.key && j.outcome.is_none() && matches!(j.stage, controller::Stage::Receiving { .. }));
+                        let from_orbiters = coming.and_then(|j| devices::from_orbiters(&ctx, j));
+                        let coming = coming.filter(|_| from_orbiters.is_some());
+                        let elsewhere = if from_orbiters.is_some() {
+                            from_orbiters
+                        } else if devices::owns(&e.key) { state.devices.caption(cx, &e.key).map(|c| devices::with_sharing(c, e)) } else { None };
                         state.devices.drawn(&e.key);
-                        let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none());
+                        let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none() && coming.is_none_or(|c| c.id != j.id));
                         let (sharing, updating) = running.fold((false, false), |(s, u), j| (s || !j.update, u || j.update));
-                        let live = match (may_live, &e.local, &e.edits) {
-                            (Some(gpu), Some(controller::Local::Session(dir)), Some(Ok(edits))) if e.ready && e.result.is_some() && tex.is_some() => {
+                        let made_of = match (&e.local, &e.edits, &e.remote) {
+                            (Some(controller::Local::Session(dir)), Some(Ok(edits)), _) if e.ready => {
+                                e.result.as_ref().map(|result| (live::Source::Session(dir.clone()), format!("{result} {edits}")))
+                            }
+                            (None, _, Some(item)) => tex.as_ref().and_then(|t| state.fetched.of(item, t.size_vec2().x / t.size_vec2().y.max(1.0))),
+                            _ => None,
+                        };
+                        let live = match (may_live, made_of) {
+                            (Some(gpu), Some((source, stamp))) if tex.is_some() => {
                                 let picture = if tiles { r } else { Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)) };
                                 let l = state.live.get_or_insert_with(|| {
                                     let mut l = live::Live::start(&ctx, gpu);
@@ -408,7 +424,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                                     open: window_key.as_ref() == Some(&e.key) && !closing,
                                     still: cx.snap.settings.reduce_motion,
                                 };
-                                l.card(&ctx, gpu, &e.key, dir, format!("{} {edits}", e.result.as_deref().unwrap_or_default()), picture, has)
+                                l.card(&ctx, gpu, &e.key, source, stamp, picture, has)
                             }
                             _ => None,
                         };
@@ -440,6 +456,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                             }
                             if let Some(m) = card_menu(ui, &resp, e, &state.select, cx, &state.devices) {
                                 menu_picked = Some((e.key.clone(), thumb, m));
+                            }
+                        }
+                        if elsewhere.as_ref().is_some_and(|c| c.stops) && !modal && shown > 0.5 && devices::stop_button(ui, thumb, &e.key) {
+                            match coming {
+                                Some(job) => cx.ctl.stop_download(&job.id),
+                                None => state.devices.stop(cx, &e.key),
                             }
                         }
                         if assets::owns(&e.key) {

@@ -329,6 +329,19 @@ pub(crate) fn row_of(title_r: Rect, controls: f32, natural: [f32; 4], which: [bo
     (rects, icon)
 }
 
+/// How tall a shared capture is seen: what Orbiters has of its start view says where it stands and looks, not how wide.
+pub(super) const SHARED_FOV_Y: f32 = std::f32::consts::FRAC_PI_3;
+
+/// Where a shared capture's 3D view starts and which way it looks, from the start view Orbiters has of it (`view`, in the
+/// website's coordinates).
+pub(super) fn shared_start(view: &serde_json::Value) -> ([f32; 3], [f32; 3]) {
+    let vector = |key: &str| view.get(key).and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).filter(|v| v.iter().all(|n| n.is_finite()));
+    let flip = |p: [f32; 3]| [p[0], p[1], -p[2]];
+    let position = flip(vector("position").unwrap_or([0.0, 1.6, 0.0]));
+    let target = flip(vector("target").unwrap_or([0.0, 1.6, -3.0]));
+    (position, normalize([target[0] - position[0], target[1] - position[1], target[2] - position[2]]))
+}
+
 impl Viewer {
     /// Opens the 3D view of `session`, its splats on the integrated GPU with `integrated` ([`on_integrated`]).
     pub fn open(ctx: &egui::Context, gpu: &Handles, session: &Path, title: String, integrated: bool) -> Self {
@@ -344,12 +357,8 @@ impl Viewer {
     }
 
     pub fn open_shared(ctx: &egui::Context, gpu: &Handles, path: &Path, title: String, view: &serde_json::Value, integrated: bool) -> Self {
-        let vector = |key: &str| view.get(key).and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).filter(|v| v.iter().all(|n| n.is_finite()));
-        let flip = |p: [f32; 3]| [p[0], p[1], -p[2]];
-        let position = flip(vector("position").unwrap_or([0.0, 1.6, 0.0]));
-        let target = flip(vector("target").unwrap_or([0.0, 1.6, -3.0]));
-        let forward = normalize([target[0] - position[0], target[1] - position[1], target[2] - position[2]]);
-        Self::open_source(ctx, gpu, path, title, integrated, Some(View { position, forward, fov_y: 60.0f32.to_radians(), time_ns: None, framed: false }))
+        let (position, forward) = shared_start(view);
+        Self::open_source(ctx, gpu, path, title, integrated, Some(View { position, forward, fov_y: SHARED_FOV_Y, time_ns: None, framed: false }))
     }
 
     fn open_source(ctx: &egui::Context, gpu: &Handles, session: &Path, title: String, integrated: bool, view: Option<View>) -> Self {

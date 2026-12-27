@@ -143,8 +143,9 @@ struct Shared {
     #[cfg(test)]
     before_place: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     cancels: Mutex<HashSet<Id>>,
-    /// The incomplete blob can be a file inside the capture, not its tile id.
-    partials: Mutex<HashMap<Id, Id>>,
+    /// What a transfer has in the link's folder, by its tile's id: of a capture its file list and each of its files begun so
+    /// far, the last one perhaps in part. Kept while it can go on (another try), taken away when it is given up.
+    partials: Mutex<HashMap<Id, Vec<Id>>>,
     view: Mutex<PicturesView>,
     db: Arc<Db>,
     store: Mutex<RemoteStore>,
@@ -185,8 +186,18 @@ impl Shared {
     }
 
     fn abandon(&self, id: &Id) {
-        let hash = self.partials.locked().remove(id).unwrap_or(*id);
-        self.link.discard_partial(&hash, Duration::ZERO);
+        let begun = self.partials.locked().remove(id).unwrap_or_else(|| vec![*id]);
+        self.discard(&begun);
+    }
+
+    /// What a transfer given up had fetched goes: its part under way and the files that were whole. One that another
+    /// transfer of now has too (two captures with a file in common) is left to that one.
+    fn discard(&self, begun: &[Id]) {
+        let others: HashSet<Id> = self.partials.locked().values().flatten().copied().collect();
+        for hash in begun.iter().filter(|h| !others.contains(*h)) {
+            self.link.discard_partial(hash, Duration::ZERO);
+            let _ = std::fs::remove_file(self.dirs.blobs.join(hex(hash)));
+        }
     }
 
     fn cancelled(&self, id: &Id) -> bool {
@@ -746,9 +757,8 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
     if let Some(t) = w.mirror.take() {
         let _ = t.join();
     }
-    for (_, hash) in w.s.partials.locked().drain() {
-        w.s.link.discard_partial(&hash, Duration::ZERO);
-    }
+    let begun: Vec<Id> = w.s.partials.locked().drain().flat_map(|(_, begun)| begun).collect();
+    w.s.discard(&begun);
 }
 
 impl Worker {
@@ -1338,19 +1348,25 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let s2 = s.clone();
     let (e2, h2, d2) = (entry.clone(), holders.clone(), dest.to_path_buf());
     let stop2 = move || s2.cancelled(&id) || (s2.in_flight.locked().get(&id) == Some(&Intent::Mirror) && (!s2.mirror_on.load(Ordering::SeqCst) || s2.paused.load(Ordering::SeqCst)));
-    let part = Mutex::new(id);
-    let started = |hash| *part.locked() = hash;
+    s.partials.locked().entry(id).or_insert_with(|| vec![id]);
+    let started = |hash| {
+        let mut partials = s.partials.locked();
+        let begun = partials.entry(id).or_default();
+        if !begun.contains(&hash) {
+            begun.push(hash);
+        }
+    };
     let got = s.link.try_block_on(|l| async move {
         orbiters_pictures::tiles::until(&stop2, client::original_tracking(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress, &started)).await
     }).ok().flatten();
     // Pausing or losing the connection is resumable. An explicit cancel,
     // a retired account or turning the mirror off abandons this transfer.
-    if s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst)) {
-        s.partials.locked().remove(&id);
-        s.link.discard_partial(&part.locked(), Duration::ZERO);
-    } else if matches!(&got, Some(Err(ClientError::Busy | ClientError::Offline | ClientError::NotYet | ClientError::NotDirect))) {
-        s.partials.locked().insert(id, *part.locked());
-    } else {
+    let given_up = || s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst));
+    if given_up() {
+        s.abandon(&id);
+        return Err(ClientError::Offline);
+    }
+    if !matches!(&got, Some(Err(ClientError::Busy | ClientError::Offline | ClientError::NotYet | ClientError::NotDirect)) | Some(Ok(_))) {
         s.partials.locked().remove(&id);
     }
     let arrived = got.ok_or(ClientError::Offline)?;
@@ -1390,6 +1406,12 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
         }
         Arrived::Capture(manifest, from) => client::place_capture(&s.db, manifest, &s.dirs.blobs, &root()?, &dest, &name, &valid_capture, &stop, &|| fenced(from)),
     };
+    // Stopped in its last moment: what had arrived whole goes too, unless the copy was already in its place.
+    if placed.is_err() && given_up() {
+        s.abandon(&id);
+    } else {
+        s.partials.locked().remove(&id);
+    }
     let path = match placed {
         Ok(p) => p,
         Err(e) => {

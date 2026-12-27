@@ -2389,7 +2389,7 @@ impl Dialog {
             }
             Act::Stop => {
                 if let (Some(id), Some(backend)) = (&self.operation_id, &self.backend) {
-                    backend.stop_capture_share(id);
+                    backend.stop_download(id);
                 }
             }
             Act::Retry => {

@@ -500,7 +500,7 @@ impl Runtime {
     }
     /// Home's `list` offers what reaches a person only while the computer VRChat is used through does that: held to it in the
     /// same step as either changes, so that no late word of one way is put on the list of another. Whether it was changed.
-    pub(super) fn hold_to_way(&self, list: &LauncherState) -> Option<bool> {
+    pub(super) fn hold_to_way(&self, list: &orbiters_core::launcher::LauncherState) -> Option<bool> {
         let held = self.elsewhere().filter(|h| h.shown.acts != Acts::Does)?;
         let theirs = matches!(&list.source, orbiters_core::launcher::Source::SignedIn { user_id, .. } if *user_id == held.user.id);
         let checking = held.shown.acts == Acts::Unknown;

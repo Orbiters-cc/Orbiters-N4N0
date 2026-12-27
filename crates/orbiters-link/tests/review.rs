@@ -305,13 +305,14 @@ fn held_actions() -> (Handlers, std::sync::Arc<std::sync::atomic::AtomicU64>, to
     (handlers, handled, arrives, answer)
 }
 
-/// iroh closes the paths a connection can do without moments after it was made: here the very one an action went over, once the
-/// action is there and before its answer. It is done once, and its answer comes by the path that stays.
+/// iroh closes the paths a connection can do without moments after it was made: here while an action is there and its answer is
+/// still to come. It is done once, and its answer arrives. (iroh never closes the path it has selected, which on one computer is
+/// the one used: what closes here is a path beside it.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_action_whose_path_closes_before_its_answer_is_done_once() {
+async fn an_action_is_done_once_while_paths_close_before_its_answer() {
     const { assert!(!wire::VRCHAT_THROUGH.idempotent && wire::VRCHAT_THROUGH.direct_only) };
     let mut closed = 0;
-    // (Which of the paths is spare is iroh's to say: as many connections as it takes to see it be the one used.)
+    // (When a spare path closes is iroh's to say: as many connections as it takes to see it between the two.)
     for _ in 0..40 {
         let board = MemoryBoard::new();
         let (handlers, handled, mut arrives, answer) = held_actions();
@@ -322,26 +323,29 @@ async fn an_action_whose_path_closes_before_its_answer_is_done_once() {
         let start = std::time::Instant::now();
         let call = tokio::spawn(async move { from.link.call(to, wire::VRCHAT_THROUGH, &[1]).await });
         tokio::time::timeout(Duration::from_secs(10), arrives.recv()).await.expect("it arrives");
-        let (used, _) = a.link.direct_paths_for_tests(b.id()).expect("on a direct path");
+        let mut seen = std::collections::HashSet::new();
         let looks = std::time::Instant::now();
         let mut over = false;
-        while !over && looks.elapsed() < Duration::from_millis(1500) {
-            over = a.link.direct_paths_for_tests(b.id()).is_some_and(|(_, all)| !all.contains(&used));
-            tokio::time::sleep(Duration::from_millis(2)).await;
+        while !over && looks.elapsed() < Duration::from_millis(1000) {
+            if let Some((_, open)) = a.link.direct_paths_for_tests(b.id()) {
+                over = seen.iter().any(|path| !open.contains(path));
+                seen.extend(open);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         answer.notify_one();
         let reply = call.await.unwrap();
-        assert!(matches!(&reply, Ok(Reply::Ok(done)) if done.as_ref() == b"done"), "path closed: {over}, {reply:?}");
+        assert!(matches!(&reply, Ok(Reply::Ok(done)) if done.as_ref() == b"done"), "a path closed: {over}, {reply:?}");
         assert!(start.elapsed() < Duration::from_secs(15), "its answer was on a path that is over");
         assert_eq!(handled.load(Ordering::SeqCst), 1);
         closed += u32::from(over);
         std::sync::Arc::into_inner(a).unwrap().link.shutdown().await;
         b.link.shutdown().await;
-        if closed == 2 {
+        if closed == 3 {
             break;
         }
     }
-    assert!(closed > 0, "the path in use was never the one closed: nothing was seen");
+    assert!(closed > 0, "no path closed between an action and its answer: nothing was seen");
 }
 
 /// The whole connection gone between an action and its answer: what the caller hears is that it cannot know, never that nothing

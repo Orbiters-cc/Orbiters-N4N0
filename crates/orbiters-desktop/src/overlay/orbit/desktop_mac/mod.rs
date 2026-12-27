@@ -699,9 +699,15 @@ impl Desk {
             // SAFETY: AppKit's own run loop mode.
             let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&past), unsafe { NSDefaultRunLoopMode }, true) else { break };
             if matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp) && self.windows.badge.owns(event.windowNumber()) {
-                if event.r#type() == NSEventType::LeftMouseDown && self.windows.badge.stop_at(event.locationInWindow()) {
-                    if let Some(session) = self.windows.badge.session() {
-                        self.backend.stop_video(session);
+                if event.r#type() == NSEventType::LeftMouseDown {
+                    match self.windows.badge.pressed(event.locationInWindow()) {
+                        Some(desk_shared::BadgePress::Stop) => {
+                            if let Some(session) = self.windows.badge.session() {
+                                self.backend.stop_video(session);
+                            }
+                        }
+                        Some(desk_shared::BadgePress::Mic(mic)) => self.backend.patch_settings(mic.press()),
+                        None => {}
                     }
                 }
                 continue;

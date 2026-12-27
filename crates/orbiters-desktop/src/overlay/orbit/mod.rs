@@ -1471,7 +1471,7 @@ impl Panels {
         // or after SteamVR refused its replacement. Only count the submitted indicator.
         let shown = shown && self.all().find(|p| p.zone == Zone::CameraVideo && p.painted)
             .and_then(|p| p.displayed.as_ref()).is_some_and(|facts| {
-                facts.camera.video_session == status.session && facts.camera.video_mic == status.mic
+                facts.camera.video_session == status.session && facts.camera.mic == status.microphone(snap.settings.video.microphone)
                     && matches!(facts.camera.video_state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
             });
         if !shown {

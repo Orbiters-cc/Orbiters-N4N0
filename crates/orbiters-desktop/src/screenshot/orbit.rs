@@ -5278,7 +5278,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 ("rest", rest.clone()),
                 ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
                 ("recording", Facts { camera: video(true), ..rest.clone() }),
-                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { video_mic: true, ..video(true) }, ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { mic: Some(crate::state::VideoMic::On), ..video(true) }, ..rest.clone() }),
                 ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
                 ("refused", Facts { note: Some(refused), ..rest.clone() }),
             ] {
@@ -5343,7 +5343,7 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
             let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
             let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
             for _ in 0..2 {
-                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false }));
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false, mic: Some(crate::state::VideoMic::On) }));
             }
             let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
             eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });

@@ -1341,6 +1341,14 @@ impl Panels {
                 self.note.until = Some(Instant::now() + NOTE_FOR);
                 self.camera_dirty();
             }
+            Action::VideoMic => {
+                let Some(mic) = snap.video_rec.microphone(snap.settings.video.microphone) else {
+                    out.clicked = false;
+                    return;
+                };
+                self.backend.patch_settings(mic.press());
+                self.camera_dirty();
+            }
             // Beside VRChat's camera (batch 1233), as the button above the pages.
             Action::CameraFirstPerson => {
                 self.camera_framing_open = false;

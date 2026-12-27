@@ -8,6 +8,7 @@
 
 use super::space::{self, Follow, Quad, V3};
 use crate::overlay::{Canvas, Presenter, SharedCtx};
+use crate::state::VideoMic;
 use egui::{pos2, vec2, Align2, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
@@ -113,8 +114,26 @@ pub enum Face {
     Translating,
     /// `no_sound`: the video has no game sound (no per-app sound on this Windows), said beside the time (REC-04).
     /// `hidden`: VRChat is not in view (the dashboard, another application): the video is black meanwhile (REC-03).
-    Recording { seconds: u64, no_sound: bool, hidden: bool },
-    ViewRestored { seconds: u64, no_sound: bool },
+    /// `mic`: the video's microphone, at its right end: a pull there turns it on or off, the rest of it stops the video (batch 1246).
+    Recording { seconds: u64, no_sound: bool, hidden: bool, mic: Option<VideoMic> },
+    ViewRestored { seconds: u64, no_sound: bool, mic: Option<VideoMic> },
+}
+
+/// From where along the capsule (0 to 1) its microphone is.
+const MIC_FROM: f32 = 0.79;
+
+impl Face {
+    fn mic(self) -> Option<VideoMic> {
+        match self {
+            Face::Translating => None,
+            Face::Recording { mic, .. } | Face::ViewRestored { mic, .. } => mic,
+        }
+    }
+
+    /// The microphone a pull at `u` along the capsule turns, if it is on it.
+    pub fn mic_at(self, u: f32) -> Option<VideoMic> {
+        self.mic().filter(|_| u >= MIC_FROM)
+    }
 }
 
 pub struct Stop {
@@ -250,8 +269,8 @@ pub fn paint_in(p: &egui::Painter, all: Rect, pointed: bool) {
 pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
     let (seconds, no_sound, hidden) = match face {
         Face::Translating => return paint_translating(p, all, pointed),
-        Face::Recording { seconds, no_sound, hidden } => (seconds, no_sound, hidden),
-        Face::ViewRestored { seconds, no_sound } => (seconds, no_sound, false),
+        Face::Recording { seconds, no_sound, hidden, .. } => (seconds, no_sound, hidden),
+        Face::ViewRestored { seconds, no_sound, .. } => (seconds, no_sound, false),
     };
     let k = all.height() / PX[1] as f32;
     let r = all.shrink(6.0 * k);
@@ -268,6 +287,20 @@ pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
         words = format!("{words} · {}", orbiters_i18n::tr("VRChat not in view"));
     } else if no_sound {
         words = format!("{words} · {}", orbiters_i18n::tr("No game sound"));
+    }
+    // The microphone's own part at the right end, as a second button.
+    let mut r = r;
+    if let Some(mic) = face.mic() {
+        let from = all.left() + all.width() * MIC_FROM;
+        let end = Rect::from_min_max(pos2(from, r.top() + 8.0 * k), pos2(r.right() - 8.0 * k, r.bottom() - 8.0 * k));
+        let lit = match mic {
+            VideoMic::On => theme::fg(),
+            VideoMic::Off => theme::fg_3(),
+            VideoMic::Missing => theme::WARN,
+        };
+        p.rect_filled(end, end.height() / 2.0, theme::alpha(theme::fg(), if mic == VideoMic::On { 0.2 } else { 0.08 }));
+        widgets::icon(p, end.center(), mic.icon(), end.height() * 0.55, lit);
+        r.max.x = from;
     }
     let mark = r.height() * 0.3;
     let room = r.width() - r.height() * 0.5 - mark - 30.0 * k;

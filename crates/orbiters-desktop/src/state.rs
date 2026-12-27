@@ -1281,9 +1281,55 @@ pub struct VideoRecStatus {
     /// shows it (and its Stop), as for a first-person video (REC-07).
     #[serde(default)]
     pub capsule: bool,
+    /// This video has a sound track for the microphone (batch 1246): `mic` then says whether it is recorded now.
+    #[serde(default)]
+    pub mic_track: bool,
+    /// The microphone is on for this video and nothing is heard of it (none, no permission, taken out).
+    #[serde(default)]
+    pub mic_missing: bool,
+}
+
+/// The microphone of the videos as every record control shows it (batch 1246).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VideoMic {
+    On,
+    Off,
+    Missing,
+}
+
+impl VideoMic {
+    pub fn says(self) -> &'static str {
+        match self {
+            VideoMic::On => orbiters_i18n::tr("Mic on"),
+            VideoMic::Off => orbiters_i18n::tr("Mic off"),
+            VideoMic::Missing => orbiters_i18n::tr("No mic"),
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        if self == VideoMic::On { orbiters_ui::icons::MICROPHONE } else { orbiters_ui::icons::MICROPHONE_SLASH }
+    }
+
+    /// What a press does: the setting is the one truth, for the video recording now and the next ones.
+    pub fn press(self) -> serde_json::Value {
+        serde_json::json!({ "video": { "microphone": self == VideoMic::Off } })
+    }
 }
 
 impl VideoRecStatus {
+    /// The microphone, before a video (`wanted`, the setting) and during one; None where there is nothing to turn: a video started without
+    /// it has no track for it, and one being saved is over.
+    pub fn microphone(&self, wanted: bool) -> Option<VideoMic> {
+        let on = |on| if on { VideoMic::On } else { VideoMic::Off };
+        match self.state {
+            VideoRecState::Idle => Some(on(wanted)),
+            VideoRecState::Stopping => None,
+            _ if !self.mic_track => None,
+            _ if self.mic && self.mic_missing => Some(VideoMic::Missing),
+            _ => Some(on(self.mic)),
+        }
+    }
+
     pub fn update_picture(&mut self, seconds: u64, hidden: bool) {
         if hidden {
             self.view_restored_until_s = 0;

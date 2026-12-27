@@ -62,6 +62,8 @@ pub enum Orb {
     Video,
     /// "Record 1st person video" (batch 1233).
     FirstPerson,
+    /// The videos' microphone (batch 1246): small, on the upper right rim of Video's circle, its icon alone (pointed, the caption says it).
+    Mic(crate::state::VideoMic),
     Framing,
     Hand(usize),
     Reposition,
@@ -393,7 +395,13 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraClose => one(Action::CameraDismiss, Orb::Close),
         // Today's switch (the camera's own Translate), a clean hook for what the Translation tile does (b1206/translate-vr-held).
         Zone::CameraTranslate => one(Action::Set(super::Pick::Translate(super::TranslatePick::Camera(!facts.translate.camera))), Orb::Translate),
-        Zone::CameraVideo => one(if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
+        Zone::CameraVideo => {
+            let mut out = one(if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video)?;
+            if let Some(mic) = facts.camera.mic {
+                out.push(Item { action: Action::VideoMic, rect: Rect::from_center_size(pos2(w - 17.0, 15.0), vec2(30.0, 30.0)), look: Look::CameraOrb(Orb::Mic(mic)) });
+            }
+            Some(out)
+        }
         Zone::CameraFirstPerson => one(if facts.camera.video_of(true) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraFirstPerson }, Orb::FirstPerson),
         Zone::CameraFraming => one(Action::CameraFraming, Orb::Framing),
         Zone::CameraLeftHand => one(Action::CameraToolsOn(CameraToolsOn::LeftHand), Orb::Hand(0)),
@@ -509,7 +517,7 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
 
 /// The small ones with no name under them (pointed, the caption names them): their circle is their whole part.
 fn icon_alone(orb: Orb) -> bool {
-    matches!(orb, Orb::Links | Orb::Close | Orb::Drag(false) | Orb::Update)
+    matches!(orb, Orb::Links | Orb::Close | Orb::Drag(false) | Orb::Update | Orb::Mic(_))
 }
 
 /// A round button's circle by what it is.
@@ -611,7 +619,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = circle_of(rect, orb);
-    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Drag(_) | Orb::Update | Orb::Center | Orb::Close);
+    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Drag(_) | Orb::Update | Orb::Center | Orb::Close | Orb::Mic(_));
     // What it is, what it says, and its state: lit while what it started runs, greyed where it cannot work, dimmed while another capture runs.
     let mut ring: Option<Color32> = None;
     let mut off = false;
@@ -672,13 +680,13 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             match facts.camera.video_of(first_person) {
                 VideoRecState::Recording => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, if facts.camera.video_mic && !first_person {
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic() && !first_person {
                         format!("{} · {}", tr("Mic on"), super::clock(facts.camera.video_seconds as u32))
                     } else { super::clock(facts.camera.video_seconds as u32) })
                 }
                 VideoRecState::Starting => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }.into())
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic() { tr("Mic on") } else { tr("Starting…") }.into())
                 }
                 VideoRecState::Stopping => {
                     busy = true;
@@ -721,6 +729,14 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         Orb::Update => (Color32::WHITE, icons::CLOUD_ARROW_UP, String::new()),
         Orb::Center => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(CENTER).into()),
         Orb::Close => (Color32::WHITE, icons::X, String::new()),
+        Orb::Mic(mic) => {
+            ring = match mic {
+                crate::state::VideoMic::On => Some(theme::REC),
+                crate::state::VideoMic::Missing => Some(theme::WARN),
+                crate::state::VideoMic::Off => None,
+            };
+            (Color32::WHITE, mic.icon(), String::new())
+        }
         Orb::Kit(super::Kit::Demo) => {
             let (icon, label) = match &facts.camera.demo {
                 Some(super::DemoSwitch::Busy) => {

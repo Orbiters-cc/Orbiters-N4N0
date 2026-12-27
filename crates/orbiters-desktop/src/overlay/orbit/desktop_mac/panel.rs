@@ -702,7 +702,7 @@ pub struct VideoBadge {
     window: Option<PanelWindow>,
     canvas: Option<crate::overlay::Canvas>,
     scale: f64,
-    rendered: Option<(u64, VideoRecState, u64, bool)>,
+    rendered: Option<(desk_shared::BadgeLook, VideoRecStatus)>,
     layer: Option<(Layer, Option<isize>)>,
 }
 
@@ -732,29 +732,22 @@ impl VideoBadge {
 
     /// The recording the badge shows (its Stop stops that one only, never a later one).
     pub fn session(&self) -> Option<u64> {
-        self.rendered.map(|(session, ..)| session)
+        self.rendered.as_ref().map(|(_, status)| status.session)
     }
 
     pub fn owns(&self, number: isize) -> bool {
         self.window.as_ref().is_some_and(|window| window.shown && window.number() == number)
     }
 
-    pub fn stop_at(&self, point: NSPoint) -> bool {
-        let (Some(window), Some(canvas), Some((_, VideoRecState::Starting | VideoRecState::Recording, _, _))) = (&self.window, &self.canvas, self.rendered) else { return false };
+    /// What a press at `point` of its window does.
+    pub fn pressed(&self, point: NSPoint) -> Option<desk_shared::BadgePress> {
+        let (window, canvas, (_, status)) = (self.window.as_ref()?, self.canvas.as_ref()?, self.rendered.as_ref()?);
         let pixel = Self::pixel(point, self.scale, window.px[1]);
-        window.painted(pixel) && Self::on_stop(pixel, canvas.zoom)
+        window.painted(pixel).then(|| desk_shared::badge_press(status, pixel / canvas.zoom)).flatten()
     }
 
     fn pixel(point: NSPoint, scale: f64, height: u32) -> Pos2 {
         pos2((point.x * scale) as f32, (f64::from(height) - point.y * scale) as f32)
-    }
-
-    fn on_stop(pixel: Pos2, zoom: f32) -> bool {
-        let at = pixel / zoom;
-        let chip = desk_shared::badge_stop();
-        let radius = chip.height() / 2.0;
-        let middle = chip.shrink(radius);
-        at.distance_sq(middle.clamp(at)) <= radius * radius
     }
 
     pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, status: &VideoRecStatus, layer: Layer, above: Option<isize>) {
@@ -768,8 +761,8 @@ impl VideoBadge {
             self.rendered = None;
         }
         let (Some(window), Some(canvas)) = (&mut self.window, &mut self.canvas) else { return };
-        let key = (status.session, status.state, status.seconds, status.mic);
-        if self.rendered != Some(key) {
+        let key = desk_shared::badge_look(status);
+        if self.rendered.as_ref().is_none_or(|(shown, _)| *shown != key) {
             self.rendered = None;
             window.picture(desk_shared::video_badge(canvas, status), [0, 0, px[0], px[1]]);
             if !window.stale {
@@ -780,7 +773,7 @@ impl VideoBadge {
         if window.stale {
             return self.hide();
         }
-        self.rendered = Some(key);
+        self.rendered = Some((key, status.clone()));
         let local = game.pixel(pointer_at()) - rect.min.to_vec2();
         window.catch_mouse(status.state != VideoRecState::Stopping && window.painted(local));
         if came || self.layer != Some((layer, above)) {
@@ -909,17 +902,18 @@ mod tests {
             let mut canvas = crate::overlay::Canvas::zoomed(px[0], px[1], zoom);
             let pixels = desk_shared::video_badge(&mut canvas, &status);
             for (at, painted, stop) in [
-                (pos2(220., 21.), true, true), (pos2(220., 8.), true, true),
-                (pos2(188., 8.), true, false), (pos2(220., 5.), true, false),
-                (pos2(220., 37.), true, false), (pos2(90., 21.), true, false),
-                (pos2(258., 21.), true, false), (pos2(263., 1.), false, false),
-                (pos2(1., 41.), false, false), (pos2(265., 21.), false, false),
+                (pos2(286., 21.), true, true), (pos2(286., 8.), true, true),
+                (pos2(254., 8.), true, false), (pos2(286., 5.), true, false),
+                (pos2(286., 37.), true, false), (pos2(90., 21.), true, false),
+                (pos2(200., 21.), true, false),
+                (pos2(324., 21.), true, false), (pos2(329., 1.), false, false),
+                (pos2(1., 41.), false, false), (pos2(331., 21.), false, false),
             ] {
                 let point = NSPoint::new(f64::from(at.x * zoom) / scale, f64::from(size.y - at.y * zoom) / scale);
                 let pixel = VideoBadge::pixel(point, scale, px[1]);
                 assert!(pixel.distance(at * zoom) < 0.001);
                 assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
-                assert_eq!(VideoBadge::on_stop(pixel, zoom), stop, "{at:?}");
+                assert_eq!(desk_shared::badge_press(&status, pixel / zoom) == Some(desk_shared::BadgePress::Stop), stop, "{at:?}");
             }
         }
     }
@@ -977,9 +971,9 @@ mod tests {
         };
         let stopping = VideoRecStatus { session: 20, desktop_badge: true, state: VideoRecState::Stopping, seconds: 264, ..Default::default() };
         assert!(VideoBadge::rect(&game, &stopping).is_some());
-        for (found, status) in [(Some(game), VideoRecStatus::default()), (None, stopping)] {
+        for (found, status) in [(Some(game), VideoRecStatus::default()), (None, stopping.clone())] {
             let mut badge = VideoBadge {
-                rendered: Some((20, VideoRecState::Stopping, 264, false)),
+                rendered: Some((desk_shared::badge_look(&stopping), stopping.clone())),
                 layer: Some((Layer::Above(26), None)),
                 scale: 2.,
                 ..Default::default()
@@ -1001,18 +995,18 @@ mod tests {
         };
         assert!(VideoBadge::rect(&game, &VideoRecStatus::default()).is_none());
         let status = VideoRecStatus {
-            desktop_badge: true, state: VideoRecState::Recording, seconds: 42, mic: true, ..Default::default()
+            desktop_badge: true, state: VideoRecState::Recording, seconds: 42, mic: true, mic_track: true, ..Default::default()
         };
         let rect = VideoBadge::rect(&game, &status).unwrap();
         assert_eq!(rect.size(), desk_shared::BADGE_SIZE);
         assert_eq!(rect.center().x, 640.);
         game.window.width = 120.;
         assert!(VideoBadge::rect(&game, &status).is_none());
-        let mut canvas = crate::overlay::Canvas::zoomed(264, 42, 1.);
+        let mut canvas = crate::overlay::Canvas::zoomed(330, 42, 1.);
         let rgba = desk_shared::video_badge(&mut canvas, &status);
         let cache = crate::pages::cache_root();
         std::fs::create_dir_all(&cache).unwrap();
-        image::save_buffer(cache.join("badge.png"), rgba, 264, 42, image::ColorType::Rgba8).unwrap();
+        image::save_buffer(cache.join("badge.png"), rgba, 330, 42, image::ColorType::Rgba8).unwrap();
     }
 
     /// The ring round the arrow closes from the top, clockwise.

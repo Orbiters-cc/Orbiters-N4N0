@@ -1074,7 +1074,8 @@ impl Controller {
         let status = VideoRecStatus {
             session: now,
             from_vr,
-            mic: snap.settings.video.record_mic,
+            mic: snap.settings.video.microphone,
+            mic_track: snap.settings.video.microphone,
             guide: snap.settings.video.framing,
             window_mode,
             desktop_badge: camera_only || window_mode || (!from_vr && from_tools),
@@ -1122,7 +1123,8 @@ impl Controller {
         let status = VideoRecStatus {
             session: orbiters_core::clock::now_ns(),
             from_vr: in_vr,
-            mic: snap.settings.video.record_mic,
+            mic: snap.settings.video.microphone,
+            mic_track: snap.settings.video.microphone,
             guide: snap.settings.video.framing,
             // Our desktop windows keep out of the picture only when it is to be the game alone.
             window_mode: !in_vr && !with_menus,
@@ -1244,10 +1246,16 @@ impl Controller {
                     )));
                 }
                 let mut cleared_refusal = false;
+                let mut mic_said: Option<String> = None;
                 let result = game.record(ctl.clone(), config, control.clone(), |p| {
                     if !cleared_refusal {
                         cleared_refusal = true;
                         ctl.video_rec.locked().last_refusal = None;
+                    }
+                    let mic_missing = control.mic_missing().filter(|_| control.mic_on());
+                    if let Some(why) = mic_missing.as_ref().filter(|why| mic_said.as_ref() != Some(why)) {
+                        ctl.notify(NoticeKind::Warning, tr!("Your microphone is not recorded, the video goes on with VRChat's sound: {error}", error = why));
+                        mic_said = Some(why.clone());
                     }
                     ctl.update(|s| {
                         if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
@@ -1256,6 +1264,7 @@ impl Controller {
                             s.video_rec.path = Some(p.path.to_owned());
                             s.video_rec.source = Some(p.source.into());
                             s.video_rec.no_game_sound = p.no_game_sound;
+                            s.video_rec.mic_missing = mic_missing.is_some();
                         }
                     });
                 })?;
@@ -1355,6 +1364,17 @@ impl Controller {
         }
     }
 
+    /// The person turned the videos' microphone on or off (batch 1246): the video recording now follows at once, where it has a track for it.
+    pub(super) fn video_microphone(&self, on: bool) {
+        let active = self.video_rec.locked();
+        let Some(control) = active.control.as_ref().filter(|_| self.view().video_rec.mic_track) else { return };
+        control.mic(on);
+        self.update(|s| {
+            s.video_rec.mic = on;
+            s.video_rec.mic_missing = false;
+        });
+    }
+
     pub fn stop_video_recording(&self) {
         if let Some(control) = &self.video_rec.locked().control {
             control.stop();
@@ -1416,6 +1436,8 @@ fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, ro
 fn own_videos() -> orbiters_core::settings::Settings {
     let mut settings = orbiters_core::settings::Settings::default();
     settings.video.dir = orbiters_core::paths::local_data_root().join("video-rec-tests").join(uuid::Uuid::new_v4().to_string());
+    // (No test listens to the computer's own microphone.)
+    settings.video.microphone = false;
     settings
 }
 

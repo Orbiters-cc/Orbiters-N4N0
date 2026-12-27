@@ -310,7 +310,7 @@ mod squircle_tests {
     #[test]
     fn video_tools_for_the_home_game() {
         let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, framing: orbiters_core::video::FramingGuide::Ratio9x16, ..Default::default() };
-        let corner = Corner { record: Some(RecordPill { recording: false, seconds: 0 }), ..Default::default() };
+        let corner = Corner { record: Some(RecordPill { recording: false, seconds: 0, mic: Some(crate::state::VideoMic::Off) }), ..Default::default() };
         let facts = Facts { desktop: true, camera, corner, sheet: Some(Sheet::Pictures), ..Facts::default() };
         let cache = crate::pages::cache_root();
         std::fs::create_dir_all(&cache).unwrap();
@@ -402,12 +402,13 @@ mod squircle_tests {
                     let place = corner_place(&off, 704.0).expect("corner floats");
                     assert!(corner_float_items(&off, place.width(), place.height()).iter().all(|i| i.action != Action::RecordView), "{lang:?}: off, no button");
                     for recording in [false, true] {
-                        let on = Facts { corner: Corner { record: Some(RecordPill { recording, seconds: 75 }), ..off.corner.clone() }, ..off.clone() };
+                        let on = Facts { corner: Corner { record: Some(RecordPill { recording, seconds: 75, mic: Some(crate::state::VideoMic::On) }), ..off.corner.clone() }, ..off.clone() };
                         let place = corner_place(&on, 704.0).expect("corner floats");
                         let pills = corner_float_items(&on, place.width(), place.height());
                         let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
                         let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
-                        assert!(pills.iter().all(|i| i.action == Action::Problem || i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: only the bug further left");
+                        assert!(pills.iter().all(|i| matches!(i.action, Action::Problem | Action::VideoMic) || i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: only the bug and the microphone further left");
+                        assert!(pills.iter().any(|i| i.action == Action::VideoMic), "{lang:?} desktop={desktop}: the microphone has its room");
                         assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
                         assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
                         if recording {

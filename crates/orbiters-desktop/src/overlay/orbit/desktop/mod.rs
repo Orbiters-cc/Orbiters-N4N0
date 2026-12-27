@@ -24,7 +24,7 @@ pub(in crate::overlay::orbit) use window::{exclude_overlays_now, lay_hwnd, place
 use capture::{Answer, Ask, Capture, Looker};
 use input::{alt_held, button_down, card_window_at, client_origin, client_size, cursor_at, front_is, front_said, full_screen_exclusive, seen_at, switch_key_held, Keys};
 use widgets::{report_picture_with_extra, EarMark, MismatchNoted, Pill, VideoBadge};
-use window::{drain_clicks, mouse_has_events, on_screen, Windows, EXCLUDE_OVERLAYS, MOUSE, WHEEL};
+use window::{drain_clicks, mouse_has_events, on_screen, pressed_at, Windows, EXCLUDE_OVERLAYS, MOUSE, WHEEL};
 
 #[cfg(test)]
 use capture::Capture as _;
@@ -202,7 +202,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if badge_clicks.into_iter().any(|down| down) {
             if let Some((session, _, _)) = video_badge.displayed {
                 clicks.play();
-                backend.video_indicator(session, 0);
+                match video_badge.pressed(pressed_at()) {
+                    desk_shared::BadgePress::Stop => backend.video_indicator(session, 0),
+                    desk_shared::BadgePress::Mic(mic) => backend.patch_settings(mic.press()),
+                }
             }
         }
         let recording = matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording);

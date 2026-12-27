@@ -643,6 +643,7 @@ impl Panels {
                 record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {
                     recording: snap.video_rec.state != crate::state::VideoRecState::Idle,
                     seconds: snap.video_rec.seconds,
+                    mic: snap.video_rec.microphone(snap.settings.video.microphone),
                 }),
             },
             recording,

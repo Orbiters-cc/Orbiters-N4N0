@@ -121,6 +121,8 @@ pub enum Action {
     CameraVideo,
     /// "Record 1st person video" beside VRChat's camera (batch 1233): starts one, or stops it.
     CameraFirstPerson,
+    /// The videos' microphone on or off (batch 1246), before a video or during it.
+    VideoMic,
     /// Opens or closes the framing guide picker beside/above VRChat's camera.
     CameraFraming,
     /// Selects a framing guide overlay (or None) over VRChat's camera viewfinder.
@@ -746,6 +748,8 @@ pub struct Corner {
 pub struct RecordPill {
     pub recording: bool,
     pub seconds: u64,
+    /// Its microphone, a button of its own beside it.
+    pub mic: Option<crate::state::VideoMic>,
 }
 
 /// From tab to tab the lit pill slides along the head (docs/overlay-design.md, Motion): the two tabs' places in the head, their colours, and how far
@@ -1168,7 +1172,8 @@ pub struct CameraNow {
     /// The video recording is a 1st person one, not VRChat's camera's.
     pub video_first_person: bool,
     pub video_seconds: u64,
-    pub video_mic: bool,
+    /// The microphone of the videos, before one and during it; None where there is nothing to turn ([`crate::state::VideoRecStatus::microphone`]).
+    pub mic: Option<crate::state::VideoMic>,
     pub video_window_mode: bool,
     pub video_switched_stream: bool,
     pub video_audio_fallback: bool,
@@ -1235,6 +1240,11 @@ impl CameraNow {
         (self.video_state != crate::state::VideoRecState::Idle && self.video_first_person != first_person).then(|| {
             if first_person { tr("VRChat's camera is recording a video. Stop it first.") } else { tr("A 1st person video is recording. Stop it first.") }
         })
+    }
+
+    /// A video records with the microphone in it.
+    pub fn video_mic(&self) -> bool {
+        self.video_state != crate::state::VideoRecState::Idle && self.mic == Some(crate::state::VideoMic::On)
     }
 
     pub(super) fn can_record(&self) -> bool {

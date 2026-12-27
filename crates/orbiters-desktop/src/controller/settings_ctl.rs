@@ -185,6 +185,9 @@ impl Controller {
         if previous.other_tools != settings.other_tools {
             self.other_tools_switched();
         }
+        if previous.video.microphone != settings.video.microphone {
+            self.video_microphone(settings.video.microphone);
+        }
         // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
         if camera_step.is_some() {
             log_info!("camera translation: tile {} -> {}, Translation {} -> {}, camera {:?}", previous.translate.camera, settings.translate.camera, previous.translate.enabled, settings.translate.enabled, camera_step); // i18n: not shown (diagnostics)

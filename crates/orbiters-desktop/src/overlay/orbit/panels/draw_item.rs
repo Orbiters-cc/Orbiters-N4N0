@@ -606,14 +606,16 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                     let words = clock(facts.camera.video_seconds as u32);
                     let font = look::font(13.0, weight::BOLD);
                     let wide = p.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
-                    let from = rect.center().x - (wide + 18.0) / 2.0;
+                    // (Clear of the microphone in Video's corner.)
+                    let aside = if !first_person && facts.camera.mic.is_some() { 7.0 } else { 0.0 };
+                    let from = rect.center().x - (wide + 18.0) / 2.0 - aside;
                     p.tile_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
                     p.text(pos2(from + 18.0, top), Align2::LEFT_CENTER, words, font, Color32::WHITE);
-                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr_ctx("stop recording", "Stop") }, look::label());
+                    camera_label(p, rect, if facts.camera.video_mic() { tr("Mic on") } else { tr_ctx("stop recording", "Stop") }, look::label());
                 }
                 VideoRecState::Starting => {
                     p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
-                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }, look::label());
+                    camera_label(p, rect, if facts.camera.video_mic() { tr("Mic on") } else { tr("Starting…") }, look::label());
                 }
                 VideoRecState::Stopping => {
                     widgets::icon(p, pos2(rect.center().x, top), icons::CIRCLE_NOTCH, 20.0, look::muted());
@@ -1429,6 +1431,11 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 usage_words(facts.corner.cpu_percent.unwrap_or(0.0), facts.corner.gpu_percent)
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
+        }
+        Look::VideoMic => {
+            if let Some(mic) = facts.camera.mic.or(facts.corner.record.and_then(|r| r.mic)) {
+                camera_draw::draw_mic_chip(p, rect, mic, hovered, pressed);
+            }
         }
         Look::RecordPill => {
             let pill = facts.corner.record.unwrap_or_default();

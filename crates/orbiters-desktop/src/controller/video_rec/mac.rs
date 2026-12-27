@@ -294,7 +294,7 @@ mod tests {
             settings.dir = dir.clone();
             settings.resolution = VideoResolution::Source;
             settings.fps = VideoFps::Source;
-            settings.record_mic = false;
+            settings.microphone = false;
             settings.framing = FramingGuide::Ratio1x1;
             settings.crop_to_guide = true;
         });

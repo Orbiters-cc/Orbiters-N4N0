@@ -13,6 +13,7 @@ mod admission;
 mod background;
 mod blobs;
 mod lan;
+mod mdns;
 pub mod memory;
 mod rpc;
 mod store;

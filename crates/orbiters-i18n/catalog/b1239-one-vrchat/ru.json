@@ -1,4 +1,5 @@
 {
+  "This computer has no direct way to {device}. N4N0 has to run on both, and both have to reach each other directly, for example on the same network. Until then, you can sign in on this computer with the form below.": "У этого компьютера нет прямой связи с {device}. N4N0 должен работать на обоих, и они должны связываться напрямую, например в одной сети. А пока можно войти на этом компьютере через форму ниже.",
   "Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices.": "Другое твоё устройство что-то сделало в группе VRChat. Что именно — смотри в N4N0: «Настройки», «Мои устройства».",
   "Answer it on the computer that is signed in to VRChat.": "Ответь на компьютере, где выполнен вход в VRChat.",
   "Asked {person} for an invite": "Запрошено приглашение: {person}",

@@ -274,6 +274,10 @@ pub fn observe(watches: &mut Vec<Watch>, account: &str, friends: &[Friend], mine
         if orbiters_core::service_accounts::is_service(&f.id) {
             return true;
         }
+        // What is known of them is from before: nothing is said of it, and nothing is taken for having stopped.
+        if f.only_listed {
+            return true;
+        }
         let holds = w.holds(f, mine);
         if !holds {
             changed |= !w.armed;
@@ -321,6 +325,17 @@ mod tests {
         // Another account's list says nothing of it.
         let mut watches = vec![watch(When::JoinMe, false)];
         assert!(observe(&mut watches, "usr_other", &[blue], None).1.is_empty());
+    }
+
+    /// A friend no page of the list gave: an alert that rang for them does not ring again when their page is back.
+    #[test]
+    fn a_friend_known_only_to_be_one_neither_rings_nor_arms() {
+        let here = friend(Status::JoinMe, Presence::InGame, Whereabouts::World(Place { world_id: "wrld_a".into(), world_name: String::new(), world_picture: String::new(), instance_id: "1".into(), access: Access::Public, region: String::new() }));
+        let mut watches = vec![watch(When::Public, true)];
+        assert_eq!(observe(&mut watches, "usr_me", std::slice::from_ref(&here), None).1.len(), 1);
+        let listed = Friend { whereabouts: Whereabouts::Unknown, only_listed: true, ..here.clone() };
+        assert_eq!(observe(&mut watches, "usr_me", std::slice::from_ref(&listed), None), (false, vec![]));
+        assert_eq!(observe(&mut watches, "usr_me", std::slice::from_ref(&here), None), (false, vec![]), "they never left");
     }
 
     /// Batch 1205: an alert on a service account (Orbiters' own, built in) never fires and is kept as it was.

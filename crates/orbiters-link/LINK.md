@@ -81,7 +81,17 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
    1. *LAN*: our own mDNS with the `mdns-sd` the app already has, service `_orbiters-link._udp`, one TXT value: a BLAKE3
       tag keyed with a LAN key over the device id and the day. Only the member's devices can tell whose tag it is; to
       anyone else on the network it is random and changes every day; instance and host names are the tag's first
-      characters, never the computer's name. The LAN key comes from the account sync key (amendment in SPEC.md).
+      characters, never the computer's name. The LAN key comes from the account sync key (amendment in SPEC.md). Over
+      IPv4 only, the only addresses taken from it. An announcement that cannot settle on a name (the daemon still probes
+      for one after some twenty seconds) is ended for half an hour and starts anew (`mdns.rs`); looking goes on.
+      Why: mdns-sd before 0.22 could rename itself without end (its issue 545). Shown with 0.21.6 and 0.21.7, a queue in place of
+      their sockets and a list in place of the system's interfaces: an interface with a link-local and two temporary IPv6
+      addresses goes to another network and comes back with its old IPv4 address last in the list, beside two new IPv6
+      ones, all found by one look. The known IPv4 address makes the service "announced" while the new ones are probed for,
+      so the daemon answers its own probe, looped back by multicast, with its link-local address too, takes that for
+      another device's and tries the next name: 10 runs of 10, some 10 KB/s; none with 0.23.1, none without IPv6. A
+      device resting this way still finds the others and can dial them; they find it by the address they know or the
+      mailbox, and only without both must it call first.
    2. *Mailbox*: each device publishes `link/<device_id>` (a `LinkRecord`: its id, direct addresses, a relay if any, a
       time) whenever its addresses change, at most every 30 s; peers read the records when they need an address, when a
       dial fails, and when F's event stream says a `link` item changed. Encrypted under the sync key by `orbiters-sync`.
@@ -101,7 +111,7 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
    bandwidth budget (token bucket); metered networks: background fetches refused, what the person asked for goes; the
    disk keeps 1 GB free or nothing is written (`NoSpace`).
 7. **Lightweight**: one tokio worker thread and two blocking threads (`Background`), no polling (the LAN thread wakes on
-   announcements or every 10 minutes for the day's tag; the address publisher wakes on address changes).
+   announcements and once a minute, for the day's tag and the look at its own probes; the address publisher wakes on address changes).
 8. **One connection per device and protocol, all revoked together** (review 1130, B13): every connection is tracked;
    when two devices dial each other at once both keep the one dialled by the lower id (the same choice on both sides),
    and a device that dials again replaces its own older connection; the loser is closed at once. A removed device loses

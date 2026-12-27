@@ -300,9 +300,14 @@ pub fn visible(tops: &[f32], from: f32, to: f32) -> Range<usize> {
 
 /// The scroll offset that keeps `anchor` (a row's key and how far the view's top is into it) where it was after the
 /// rows changed: people arriving or leaving above the view do not move what the person looks at. `None`: the row is
-/// gone, the offset stays.
-pub fn anchored(new_keys: &[String], new_tops: &[f32], anchor: &(String, f32)) -> Option<f32> {
-    let i = new_keys.iter().position(|k| *k == anchor.0)?;
+/// gone, the offset stays. `pointed`: the row is the one under the pointer: a person who went to another section (their favourite
+/// groups came in, they went offline) is followed there, so that a press lands on who was aimed at.
+pub fn anchored(new_keys: &[String], new_tops: &[f32], anchor: &(String, f32), pointed: bool) -> Option<f32> {
+    let person = |key: &str| key.strip_prefix("p:").and_then(|k| k.rsplit(':').next()).map(str::to_string);
+    let i = new_keys.iter().position(|k| *k == anchor.0).or_else(|| {
+        let id = person(&anchor.0).filter(|id| pointed && !id.is_empty())?;
+        new_keys.iter().position(|k| person(k).as_deref() == Some(id.as_str()))
+    })?;
     Some(new_tops[i] + anchor.1)
 }
 
@@ -310,6 +315,19 @@ pub fn anchored(new_keys: &[String], new_tops: &[f32], anchor: &(String, f32)) -
 pub fn anchor_at(keys: &[String], tops: &[f32], offset: f32) -> Option<(String, f32)> {
     let i = visible(tops, offset, offset + 1.0).start;
     keys.get(i).map(|k| (k.clone(), offset - tops[i]))
+}
+
+/// [`anchor_at`] while friends are still coming in, page by page, above and below: the row under the pointer (`at`, how far down
+/// the view it is) stays under it, so that a press lands on who was aimed at. With the pointer elsewhere, a list at its top stays
+/// at its top (`None`): those who come first show first.
+pub fn anchor_while_coming(keys: &[String], tops: &[f32], offset: f32, at: Option<f32>) -> Option<(String, f32)> {
+    if let Some(at) = at {
+        let i = visible(tops, offset + at, offset + at + 1.0).start;
+        if let Some(key) = keys.get(i) {
+            return Some((key.clone(), offset - tops[i]));
+        }
+    }
+    if offset < 1.0 { None } else { anchor_at(keys, tops, offset) }
 }
 
 /// The counts the header gives: in the game, on the website, everyone.
@@ -624,8 +642,62 @@ mod tests {
         }
         let after = rows(&after_state, "", &HashSet::new());
         let after_keys: Vec<String> = after.iter().map(|r| r.key(&after_state)).collect();
-        let new_offset = anchored(&after_keys, &tops(&after), &anchor).unwrap();
+        let new_offset = anchored(&after_keys, &tops(&after), &anchor, false).unwrap();
         // Two more rows above it, and the Website section (Lumen, its only one) gone below it.
         assert_eq!(new_offset, offset + 2.0 * PERSON_H);
+    }
+
+    /// While friends come in page by page (10WH), the row under the pointer stays under it, wherever in the view it is; at the top
+    /// with the pointer elsewhere, the first ones are shown.
+    #[test]
+    fn friends_coming_in_do_not_move_the_row_under_the_pointer() {
+        let state = sample();
+        let before = rows(&state, "", &HashSet::new());
+        let keys: Vec<String> = before.iter().map(|r| r.key(&state)).collect();
+        let tops_before = tops(&before);
+        let mut after_state = state.clone();
+        for n in [4, 6] {
+            one(&mut after_state, n, Presence::InGame, Whereabouts::Private, &["group_0"]);
+        }
+        let after = rows(&after_state, "", &HashSet::new());
+        let after_keys: Vec<String> = after.iter().map(|r| r.key(&after_state)).collect();
+        // The view at its top, the pointer on the row 7: what `anchor_at` keeps is the first row, and that one would move.
+        let at = tops_before[7] + 20.0;
+        let anchor = anchor_while_coming(&keys, &tops_before, 0.0, Some(at)).unwrap();
+        assert_eq!(anchor.0, keys[7]);
+        let new_offset = anchored(&after_keys, &tops(&after), &anchor, true).unwrap();
+        let there = visible(&tops(&after), new_offset + at, new_offset + at + 1.0).start;
+        assert_eq!(after_keys[there], keys[7], "the same person under the pointer");
+        assert_eq!(new_offset, 2.0 * PERSON_H);
+        // The pointer elsewhere, or under the last row.
+        assert_eq!(anchor_while_coming(&keys, &tops_before, 0.0, None), None);
+        assert_eq!(anchor_while_coming(&keys, &tops_before, 0.0, Some(tops_before[tops_before.len() - 1] + 50.0)), None);
+        assert_eq!(anchor_while_coming(&keys, &tops_before, 200.0, None), anchor_at(&keys, &tops_before, 200.0));
+    }
+
+    /// Someone far down, under the pointer, turns out to be a favourite: their row goes to the first section, and the list with it.
+    /// Without the pointer on them the list stays where it is rather than running after whoever was at its top.
+    #[test]
+    fn the_person_under_the_pointer_is_followed_into_another_section() {
+        let people = |group: &str, of: std::ops::Range<usize>| of.map(|n| format!("p:{group}:usr_{n}")).collect::<Vec<_>>();
+        let keys = |first: Vec<String>, second: Vec<String>| [vec!["h:group_0".to_string()], first, vec!["h:in_game".to_string()], second].concat();
+        let heights = |keys: &[String]| keys.iter().scan(0.0, |y, k| Some(std::mem::replace(y, *y + if k.starts_with('h') { HEADER_H } else { PERSON_H }))).collect::<Vec<f32>>();
+        let before = keys(people("group_0", 0..30), people("in_game", 30..80));
+        let mut tops_before = heights(&before);
+        tops_before.push(tops_before[before.len() - 1] + PERSON_H);
+        let row = before.iter().position(|k| k == "p:in_game:usr_60").unwrap();
+        // Two rows and a bit down the view.
+        let offset = tops_before[row] - 2.0 * PERSON_H - 10.0;
+        let at = tops_before[row] - offset + 5.0;
+        let anchor = anchor_while_coming(&before, &tops_before, offset, Some(at)).unwrap();
+        assert_eq!(anchor.0, "p:in_game:usr_60");
+        let after = keys([people("group_0", 0..30), vec!["p:group_0:usr_60".into()]].concat(), [people("in_game", 30..60), people("in_game", 61..80)].concat());
+        let tops_after = heights(&after);
+        let there = anchored(&after, &tops_after, &anchor, true).expect("the same person, in another section");
+        let now = after.iter().position(|k| k == "p:group_0:usr_60").unwrap();
+        assert!(there > 0.0 && (tops_after[now] - there - (tops_before[row] - offset)).abs() < 0.01, "as far down the view as before");
+        assert_eq!(anchored(&after, &tops_after, &anchor, false), None);
+        // Gone from the list: the list stays.
+        assert_eq!(anchored(&before[..5], &tops_before[..5], &anchor, true), None);
     }
 }

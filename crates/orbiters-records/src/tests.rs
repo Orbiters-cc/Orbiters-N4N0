@@ -159,7 +159,7 @@ fn social_activity_survives_replay_without_messages_or_pending_actions() -> anyh
     use orbiters_core::social::*;
     let id = "usr_00000000-0000-0000-0000-000000000123";
     let mut input = Log::new("usr_me");
-    input.names.insert(id.to_string(), "Player".into());
+    input.name(id, "Player");
     input.add(id, Entry { id: "notification".into(), at: 7, way: Way::In, kind: Kind::Boop { emoji: None } });
     input.add(id, Entry { id: "message".into(), at: 8, way: Way::In, kind: Kind::Message { text: "private".into() } });
     input.watched(id, SeenVideo { at: 4, url: "https://example.test/1".into(), world: "Space".into(), exact: true });
@@ -1026,5 +1026,223 @@ fn two_imports_of_one_tool_a_third_and_the_removal_end_the_same_on_both() -> any
         assert_eq!(all(&a)?, all(&b)?);
     }
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// What nightly.18 wrote of a look at the live list: the end of everyone online, at every save.
+fn as_nightly_18(db: &mut Connection, mut look: history_store::LiveBatch) -> anyhow::Result<()> {
+    for (id, start, end) in std::mem::take(&mut look.online) {
+        let u = history_store::user_idx(db, &id)?;
+        db.execute("INSERT INTO sessions VALUES (?1, 0, ?2, ?3) ON CONFLICT (user_idx, source, start_at) DO UPDATE SET end_at = max(end_at, excluded.end_at)", [u, start, end])?;
+        db.execute("UPDATE users SET last_online_at = max(last_online_at, ?2) WHERE id = ?1", [u, end])?;
+    }
+    let mut rest = history_store::Pending::default();
+    rest.add(look);
+    history_store::apply_live(db, rest)?;
+    Ok(())
+}
+
+/// Two computers of one person record the same friends, each on and off at its own times, and exchange what they have every minute they are both on:
+/// both this version, and one of them nightly.18. In the end both say the same, which is what the two saw between them, but for the seconds of one
+/// save where the two wrote one and the same session. Which sessions are open never leaves a computer, and a save queues a handful of rows.
+#[test]
+fn two_computers_that_record_at_once_end_with_what_both_saw() -> anyhow::Result<()> {
+    use history_store::{apply_live, LiveRecorder, Pending, Reader};
+    use orbiters_core::presence_history::{merge_intervals, subtract_intervals, Interval};
+    const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+    const T: i64 = 1_790_000_000;
+    let who = |n: usize| format!("usr_{n:08x}-0000-4000-8000-000000000000");
+    for earlier in [false, true] {
+        let dir = tmp(&format!("two-live-{earlier}"));
+        let path = |n: usize| dir.join(format!("{n}.sqlite3"));
+        // Two that meet, and what each saw by itself.
+        let mut met = [history_store::open(&path(0))?, history_store::open(&path(1))?];
+        let mut alone = [history_store::open(&path(2))?, history_store::open(&path(3))?];
+        for db in &mut met {
+            setup(db)?;
+        }
+        let mut recorders = [LiveRecorder::default(), LiveRecorder::default()];
+        let mut on = [true, true];
+        let mut friends = [false; 70];
+        let mut dice = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = |n: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            dice % n
+        };
+        let (mut queued, mut saves) = (0i64, 0i64);
+        for k in 0..600i64 {
+            let t = T + k * 30;
+            for _ in 0..roll(4) {
+                friends[roll(70) as usize] ^= true;
+            }
+            for c in 0..2 {
+                if roll(90) == 0 {
+                    on[c] ^= true;
+                    if !on[c] && roll(2) == 0 {
+                        // A quit; otherwise it is killed.
+                        recorders[c].terminate();
+                        let mut last = Pending::default();
+                        last.end_run();
+                        apply_live(&mut met[c], last)?;
+                    }
+                    recorders[c] = LiveRecorder::default();
+                }
+                if !on[c] {
+                    continue;
+                }
+                let list: Vec<(String, bool)> = friends.iter().enumerate().map(|(n, f)| (who(n), *f)).collect();
+                let look = recorders[c].observe(ME, t, &list, true, true);
+                as_nightly_18(&mut alone[c], look.clone())?;
+                let high = |db: &Connection| db.query_row("SELECT coalesce(max(seq), 0) FROM device_changes", [], |r| r.get::<_, i64>(0));
+                let before = high(&met[c])?;
+                if earlier && c == 1 {
+                    as_nightly_18(&mut met[c], look)?;
+                } else {
+                    let first = look.run_roster.is_some();
+                    let mut pending = Pending::default();
+                    pending.add(look);
+                    apply_live(&mut met[c], pending)?;
+                    if !first {
+                        queued += high(&met[c])? - before;
+                        saves += 1;
+                    }
+                }
+            }
+            if on == [true, true] && k % 2 == 0 {
+                let (a, b) = met.split_at_mut(1);
+                pull_all(&a[0], &mut b[0], "a")?;
+                pull_all(&b[0], &mut a[0], "b")?;
+            }
+        }
+        for c in 0..2 {
+            let mut last = Pending::default();
+            last.end_run();
+            apply_live(&mut met[c], last)?;
+        }
+        let (a, b) = met.split_at_mut(1);
+        for _ in 0..2 {
+            pull_all(&a[0], &mut b[0], "a")?;
+            pull_all(&b[0], &mut a[0], "b")?;
+        }
+        let mut readers: Vec<Reader> = (0..4).map(|n| Reader::open(&path(n), ME).unwrap()).collect();
+        let now = T + 100_000;
+        for n in 0..70 {
+            let mut raw = readers.iter_mut().map(|r| r.raw(&who(n), now)).collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(raw[0].friend_sessions, raw[1].friend_sessions, "{n}");
+            assert_eq!(raw[0].friend_observed, raw[1].friend_observed, "{n}");
+            assert_eq!(raw[0].owner_sessions, raw[1].owner_sessions);
+            let saw: Vec<Interval> = merge_intervals([std::mem::take(&mut raw[2].friend_sessions), std::mem::take(&mut raw[3].friend_sessions)].concat(), 0);
+            for (more, less) in [(&raw[0].friend_sessions, &saw), (&saw, &raw[0].friend_sessions)] {
+                for part in subtract_intervals(more, less) {
+                    assert!(part.end - part.start <= 60, "{n} (earlier {earlier}): {} seconds from {}", part.end - part.start, part.start - T);
+                }
+            }
+        }
+        for db in &met {
+            assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind LIKE '%open_now%'", [], |r| r.get::<_, i64>(0))?, 0);
+            assert_eq!(db.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 0);
+        }
+        println!("earlier {earlier}: {} rows queued a save", queued as f64 / saves as f64);
+        assert!(queued / saves < 20, "{queued} rows in {saves} saves");
+        drop((readers, met, alone));
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// Between two whole writes of the social log only its journal changes: the watcher must see that, and read what is in it.
+#[test]
+fn a_line_in_the_social_journal_is_a_change_for_the_watcher() -> anyhow::Result<()> {
+    use orbiters_core::social::{self, Entry, Kind, Log, Way};
+    let dir = tmp("journal");
+    let me = "usr_00000000-0000-0000-0000-000000000001";
+    let friend = "usr_00000000-0000-0000-0000-000000000123";
+    let path = social::file_in(&dir, me);
+    let files = [dir.join("worlds.json"), dir.join("videos.json"), social::journal_file(&path), path.clone()];
+    social::save(&path, &Log::new(me))?;
+    let mut log = social::load(&path, me);
+    for n in 0..3 {
+        let before = crate::library::stamps(&files);
+        assert!(before == crate::library::stamps(&files));
+        log.add(friend, Entry { id: format!("not_{n}"), at: n, way: Way::In, kind: Kind::Boop { emoji: None } });
+        let (result, written) = log.writing(&path).write(&path);
+        result?;
+        log.written(written);
+        let after = crate::library::stamps(&files);
+        assert!(before != after && before[3] == after[3], "only the journal changed");
+        assert_eq!(social::load(&path, me).entries[friend].len() as i64, n + 1);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// The look for old journal rows goes on from what the last one saw: rows that come later and are old (from another computer), and rows that
+/// grow old here, go at the next set-up all the same.
+#[test]
+fn an_old_journal_row_that_comes_after_the_last_look_goes_too() -> anyhow::Result<()> {
+    use orbiters_core::friend_journal::KEPT_MS;
+    let dir = std::env::temp_dir().join(format!("device-records-journal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let mut db = history_store::open(&dir.join("a.sqlite3"))?;
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let put = |db: &Connection, person: i64, at: i64| db.execute("INSERT INTO friend_events(user_idx,at,kind) VALUES(?,?,1)", [person, at]);
+    let left = |db: &Connection| db.query_row("SELECT coalesce(group_concat(user_idx),'') FROM (SELECT user_idx FROM friend_events ORDER BY seq)", [], |r| r.get::<_, String>(0));
+    db.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_1'),('usr_2'),('usr_3'),('usr_4'),('usr_5')")?;
+    put(&db, 1, now())?;
+    put(&db, 2, now() - KEPT_MS / 2)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "1,2");
+    // One already old comes in after a new one: with a higher number, not a later time.
+    put(&db, 3, now())?;
+    put(&db, 4, now() - KEPT_MS - 60_000)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "1,2,3");
+    // Nothing new since the last look, and the days go by: the oldest one is past them.
+    let seen = trim_friend_events(&db, now() - KEPT_MS, None)?;
+    let seen = trim_friend_events(&db, now() - KEPT_MS, Some(&seen))?;
+    assert_eq!(left(&db)?, "1,2,3");
+    trim_friend_events(&db, now() - KEPT_MS / 3, Some(&seen))?;
+    assert_eq!(left(&db)?, "1,3");
+    // A store emptied and filled again.
+    db.execute("DELETE FROM friend_events", [])?;
+    setup(&mut db)?;
+    put(&db, 5, now() - KEPT_MS - 60_000)?;
+    setup(&mut db)?;
+    assert_eq!(left(&db)?, "");
+    drop(db);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// 10WH: what a page of a first sync pays before it is read, on a store of made-up events (`EVENTS`, 240,000 if not said):
+/// `cargo test -p orbiters-records --lib set_up_before_each_page -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn set_up_before_each_page() -> anyhow::Result<()> {
+    let events: i64 = std::env::var("EVENTS").ok().and_then(|n| n.parse().ok()).unwrap_or(240_000);
+    let dir = std::env::temp_dir().join(format!("device-records-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut db = history_store::open(&dir.join("a.sqlite3"))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+    // Over 29 days: none of them is old, as on every page but a few.
+    db.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO users(id,vrc_id) SELECT i,'usr_'||i FROM n;
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<{events}-1)
+        INSERT INTO friend_events(user_idx,at,kind,name,a,b) SELECT 1+i%1000,{now}-29*86400000+i*(29*86400000/{events}),1+i%4,'Friend','wrld_made_up:1~region(eu)','World' FROM n;"
+    ))?;
+    setup(&mut db)?;
+    let mut took: Vec<f64> = (0..101)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            setup(&mut db).map(|()| t.elapsed().as_secs_f64() * 1e3)
+        })
+        .collect::<anyhow::Result<_>>()?;
+    took.sort_by(f64::total_cmp);
+    println!("{events} events: set-up of a page, median {:.3} ms, worst {:.3} ms of {}", took[50], took[100], took.len());
+    drop(db);
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }

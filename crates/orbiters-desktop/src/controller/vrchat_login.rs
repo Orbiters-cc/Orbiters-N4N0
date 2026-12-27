@@ -81,6 +81,9 @@ pub enum ThroughOffer {
     Use(String),
     /// Once its N4N0 is updated.
     Update(String),
+    /// Once there is a direct way to it: said only when there has been none for some seconds. The one case also said while
+    /// what is known of a computer used before stays on show.
+    NoWay(String),
 }
 
 /// The computer VRChat is used through (`controller/vrchat_devices/through.rs`).
@@ -368,6 +371,8 @@ pub(super) struct Runtime {
     /// the list on Home is: shown to that one only ([`super::vrchat_scope::enforce`]).
     pub(super) status_for: Option<Stamp>,
     pub(super) list_for: Option<Stamp>,
+    /// Whom the friends coming in are for ([`Snapshot::friends_coming`]).
+    pub(super) coming_for: Option<Stamp>,
     /// Whose the place on its way to a VRChat is ([`super::vrchat_scope`]'s `publish_joining`).
     pub(super) joining_for: Option<super::vrchat_scope::By>,
     /// VRChat could not be told of the last sign-out (why): said again after a cleanup that has nothing to tell it with
@@ -445,7 +450,7 @@ impl Default for Runtime {
         let ask: Asker = Arc::new(|_: &Api, _: &str| Err(anyhow::anyhow!("tests never reach Orbiters")));
         #[cfg(not(test))]
         let ask: Asker = Arc::new(|api: &Api, token: &str| api.vrchat_login_feature(token));
-        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
+        Self { client: Arc::new(ClientLock::new(client)), through: None, gate, identity: None, grants: HashMap::new(), generation: 0, busy: false, qr_active: false, qr_bell: Arc::new(Bell::default()), #[cfg(test)] qr_poll_cap: None, restored: false, saved: None, ask, restore_again: None, restoring_now: false, status_for: None, list_for: None, coming_for: None, joining_for: None, untold: None, at_launch: None, cache_path: account_cache_path(), cache_generation: 0, owner: None, #[cfg(test)] presences: Vec::new(), #[cfg(test)] pairs: Vec::new(), #[cfg(test)] between: None }
     }
 }
 impl Runtime {
@@ -527,7 +532,9 @@ impl Runtime {
             st.user = Some(held.user.clone());
             st.picture = held.picture.clone();
             st.through = Some(held.shown.clone());
-            st.through_offer = None;
+            if held.shown.live || !matches!(st.through_offer, Some(ThroughOffer::NoWay(_))) {
+                st.through_offer = None;
+            }
         }
     }
     /// Stops the grant (the Orbiters account changing or gone). The session stays in memory and on disk.
@@ -543,7 +550,7 @@ impl Runtime {
     pub(super) fn start_over(&mut self) {
         self.suspend();
         (self.restored, self.restoring_now, self.restore_again, self.saved) = (false, false, None, None);
-        (self.status_for, self.list_for, self.joining_for) = (None, None, None);
+        (self.status_for, self.list_for, self.coming_for, self.joining_for) = (None, None, None, None);
     }
     /// Whether the identity's grant allows VRChat now.
     fn allowed_for(&self, identity: &(String, String)) -> bool {
@@ -613,7 +620,7 @@ impl Controller {
         self.vrchat_at_launch(cached);
         self.schedule(
             super::scheduler::Lane::Io,
-            "vrchat-feature",
+            super::scheduler::FIRST,
             |s| (super::rest::Part::of(&s.account), s.settings.development),
             |ctl| {
                 if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
@@ -862,7 +869,7 @@ impl Controller {
             }
         }
         self.account_recheck_now();
-        self.rests.wake("vrchat-feature");
+        self.rests.wake(super::scheduler::FIRST);
     }
     /// The identity's grant holds: the gate goes on (pushed to the proof's end), or a new one takes the session over.
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
@@ -3042,6 +3049,10 @@ impl Controller {
         let Some((api, token, stamp)) = self.vrchat_ready() else { return };
         let generation = self.vrchat_login.lock().unwrap().generation;
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
+    }
+    /// Orbiters says yes again: a new grant takes the session over.
+    pub(super) fn test_vrchat_granted_again(&self) {
+        assert!(self.vrchat_login.lock().unwrap().grant(Duration::from_secs(3600)));
     }
     /// Another VRChat account is the one signed in, as far as what is shown goes.
     pub(super) fn test_vrchat_user(&self, id: &str) {

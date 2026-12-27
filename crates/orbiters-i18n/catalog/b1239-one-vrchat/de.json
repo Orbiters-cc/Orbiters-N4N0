@@ -1,4 +1,5 @@
 {
+  "This computer has no direct way to {device}. N4N0 has to run on both, and both have to reach each other directly, for example on the same network. Until then, you can sign in on this computer with the form below.": "Dieser Computer hat keine direkte Verbindung zu {device}. N4N0 muss auf beiden laufen, und beide müssen sich direkt erreichen, zum Beispiel im selben Netzwerk. Bis dahin kannst du dich auf diesem Computer mit dem Formular unten anmelden.",
   "Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices.": "Ein anderes deiner Geräte hat etwas in einer VRChat-Gruppe getan. Was, siehst du in N4N0 unter Einstellungen, Meine Geräte.",
   "Answer it on the computer that is signed in to VRChat.": "Antworte auf dem Computer, der bei VRChat angemeldet ist.",
   "Asked {person} for an invite": "Hat {person} um eine Einladung gebeten",

@@ -112,6 +112,7 @@ crates/orbiters-core/src/search.rs
 crates/orbiters-core/src/launcher.rs
 crates/orbiters-core/src/launcher_feed.rs
 crates/orbiters-core/src/launcher_feed_tests.rs
+crates/orbiters-core/src/launcher_reading_tests.rs
 crates/orbiters-core/src/launcher_local.rs
 crates/orbiters-core/src/pipeline.rs
 crates/orbiters-core/src/vrchat_launch.rs
@@ -183,9 +184,12 @@ crates/orbiters-desktop/src/overlay/orbit/gpu_sheet_dxbc.rs
 crates/orbiters-desktop/src/ram_alloc.rs
 # The account history store's tests and timing bench (batch 1214): made-up people, numbers in the console.
 crates/orbiters-core/src/history_store/tests.rs
+crates/orbiters-core/src/history_store/live_tests.rs
 crates/orbiters-core/examples/history_bench.rs
 crates/orbiters-core/src/history_import/tests.rs
 crates/orbiters-core/src/history_live/tests.rs
+# Device sync of the histories: its tests, made-up people.
+crates/orbiters-records/src/tests.rs
 crates/orbiters-desktop/src/pages/projects/photoshoot/save_tests.rs
 crates/orbiters-video/build.rs
 # VR play's headset and tools rules (batch 1216): headset model names (product names, the same in every language), SteamVR's
@@ -257,3 +261,8 @@ crates/orbiters-core/src/foreign/keep.rs
 crates/orbiters-core/src/foreign/tests.rs
 crates/orbiters-core/src/foreign/tools.rs
 crates/orbiters-desktop/src/controller/db_import/tests.rs
+crates/orbiters-core/src/social/journal_tests.rs
+crates/orbiters-core/src/social/as_before.rs
+# 10WH, the History page (batch 1241): a made-up history and its timings, printed for a developer; the ignored test of the page likewise.
+crates/orbiters-core/examples/history_refresh.rs
+crates/orbiters-desktop/src/pages/history/refresh_bench.rs

@@ -1543,7 +1543,7 @@ impl Window {
             widgets::icon(&p, pos2(tx + 6.0, r.top() + 70.0), icons::FILM_STRIP, 12.0, theme::fg_3());
             widgets::text_truncated(&p, pos2(tx + 18.0, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(&m.title, 12.0).color(theme::fg_2()), text_w - 18.0);
         } else if !line.is_empty() {
-            widgets::text_truncated(&p, pos2(tx, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_4()), text_w);
+            widgets::text_truncated(&p, pos2(tx, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), text_w);
         }
         // Its actions.
         let mut act = None;

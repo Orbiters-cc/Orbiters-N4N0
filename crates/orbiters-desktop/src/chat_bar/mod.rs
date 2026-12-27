@@ -724,7 +724,7 @@ impl ChatBar {
             right = mic.left() - 4.0;
         }
         if rect.width() >= layout::BAR_MIN + 50.0 {
-            let key = Txt::new(shortcut_text(), 10.5).weight(weight::MEDIUM).color(theme::fg_4());
+            let key = Txt::new(shortcut_text(), 10.5).weight(weight::MEDIUM).color(theme::fg_3());
             let size = widgets::text_size(ui, &key);
             let cap = Rect::from_min_size(pos2(right - size.x - 12.0, rect.center().y - 9.0), vec2(size.x + 12.0, 18.0));
             p.rect_filled(cap, theme::radius(6.0), theme::white(0.05));

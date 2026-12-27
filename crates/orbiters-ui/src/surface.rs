@@ -316,6 +316,26 @@ pub(crate) fn filled(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, c
     }
 }
 
+/// A frame that lies over what it does not hold (the playground's bar, over its blocks): nothing shines through it, whatever is
+/// chosen, and what lies on it is an element in a frame. Drawn as [`crate::widgets::frame`] otherwise.
+pub fn cover(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
+    let at = painter.add(Shape::Noop);
+    cover_at(painter, at, rect, radius, color);
+}
+
+/// [`cover`] in the place kept for it before what lies on it was drawn.
+pub fn cover_at(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, color: Color32) {
+    let as_ever = looks::now().elements == Fill::Transparent;
+    crate::widgets::frame_at(painter, at, rect, radius, if as_ever { color } else { opaque(color) });
+    if !as_ever {
+        with(painter.ctx(), |s| {
+            if let Some(d) = s.drawn.iter_mut().rev().find(|d| d.at == at.0 && d.layer == painter.layer_id()) {
+                d.what = What::Frame;
+            }
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------- the material, in triangles
 
 #[derive(Clone, Copy, PartialEq)]
@@ -529,6 +549,23 @@ fn step(color: Color32) -> f32 {
 /// [`step`] of a card.
 const CARD: f32 = 0.045;
 
+/// The most that one on a card is lighter than it: faint words on a field stay readable.
+const ON_A_CARD: f32 = 0.1;
+
+/// What `color` has of a hue beside the theme's own (a flow's first block has some of the accent): `color` without it, and it
+/// alone, to be added to what is drawn.
+fn hue(color: Color32) -> Option<(Color32, Color32)> {
+    let apart = |c: Color32| {
+        let least = c.r().min(c.g()).min(c.b());
+        [c.r() - least, c.g() - least, c.b() - least]
+    };
+    let c = opaque(color);
+    let (its, own) = (apart(c), apart(theme::ink_800()));
+    let more: [u8; 3] = std::array::from_fn(|i| its[i].saturating_sub(own[i]));
+    let [r, g, b] = more;
+    (r.max(g).max(b) >= 8).then(|| (Color32::from_rgb(c.r() - r, c.g() - g, c.b() - b), Color32::from_rgba_premultiplied(r, g, b, 0)))
+}
+
 /// What a colour is where an element's background is looked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ink {
@@ -686,8 +723,14 @@ fn element(rect: Rect, radius: f32, corners: Corners, color: Color32, opacity: f
         return Some(Shape::Noop);
     }
     // (What shines through is as light as a card already: only what is lighter than one adds to it.)
-    let step = if first { (step(color) - CARD).max(0.0) } else { step(color) };
+    let hue = hue(color).filter(|_| ink == Ink::Step);
+    let step = step(hue.map_or(color, |(plain, _)| plain));
+    let step = if first { (step - CARD).max(0.0) } else { step.min(ON_A_CARD) };
     let lighter = theme::white(step * opacity);
+    let lighter = hue.map_or(lighter, |(_, hue)| {
+        let [r, g, b, _] = hue.gamma_multiply(opacity).to_array();
+        Color32::from_rgba_premultiplied(lighter.r().saturating_add(r), lighter.g().saturating_add(g), lighter.b().saturating_add(b), lighter.a())
+    });
     match (fill, first, behind) {
         (Fill::Plain, true, _) => Some(flat(rect, radius, corners, opaque(color).gamma_multiply(shown), ppp)),
         (Fill::Plain, false, _) => (ink == Ink::Step && color.a() < 255).then(|| flat(rect, radius, corners, look::over(color, theme::ink_850()).gamma_multiply(shown), ppp)),

@@ -934,7 +934,7 @@ impl State {
                         })
                         .response
                         .rect;
-                    ui.painter().set(back, squircle(ui, row, 12.0, theme::white(0.03)));
+                    widgets::frame_at(ui.painter(), back, row, 12.0, theme::white(0.03));
                 }
             }
         });
@@ -1029,7 +1029,7 @@ fn card(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
         })
         .response
         .rect;
-    ui.painter().set(back, squircle(ui, rect, theme::CARD_RADIUS, theme::surface()));
+    widgets::frame_at(ui.painter(), back, rect, theme::CARD_RADIUS, theme::surface());
 }
 
 fn banner_card(ui: &mut Ui, ok: bool, body: impl FnOnce(&mut Ui)) {
@@ -1043,13 +1043,8 @@ fn banner_card(ui: &mut Ui, ok: bool, body: impl FnOnce(&mut Ui)) {
         })
         .response
         .rect;
-    ui.painter().set(back, squircle(ui, rect, 14.0, theme::alpha(accent, 0.12)));
+    widgets::frame_at(ui.painter(), back, rect, 14.0, theme::alpha(accent, 0.12));
     paint::stroke_squircle(ui.painter(), rect.shrink(0.5), theme::squircle(14.0), Stroke::new(1.0, theme::alpha(accent, 0.45)));
-}
-
-/// The filled squircle the app's cards are, for behind a card whose size is known once its body is drawn.
-fn squircle(ui: &Ui, rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
-    egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), fill, 1.0 / ui.ctx().pixels_per_point()))
 }
 
 fn section_heading(ui: &mut Ui, glyph: &str, title: &str) {

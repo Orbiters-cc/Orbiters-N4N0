@@ -145,6 +145,34 @@ fn elements_are_found_and_nothing_else_is_changed() {
     assert!(card.a() == 255 && button.a() == 255 && button.g() > card.g() + 8, "{card:?}, {button:?}");
 }
 
+/// A block that has some of the accent (what starts a flow) keeps it on a card, whatever elements are made of; and nothing shines
+/// through a bar that lies over blocks.
+#[test]
+fn a_tinted_block_keeps_its_hue_and_a_bar_over_blocks_hides_them() {
+    let block = Rect::from_min_size(CARD.min + vec2(20.0, 20.0), vec2(200.0, 40.0));
+    let start = theme::mix(theme::ink_800(), theme::accent(), 0.085);
+    let bar = theme::alpha(theme::ink_800(), 0.9);
+    let page = |p: &Painter| {
+        crate::widgets::card(p, CARD, 18.0);
+        p.rect_filled(block, theme::radius(12.0), start);
+        p.rect_filled(block.translate(vec2(0.0, 50.0)), theme::radius(12.0), theme::ink_800());
+        cover(p, block.translate(vec2(30.0, 25.0)), 12.0, bar);
+    };
+    let middle = |s: &Shape| match s {
+        Shape::Mesh(m) => m.vertices[0].color,
+        Shape::Rect(r) => r.fill,
+        s => panic!("{s:?}"),
+    };
+    assert_eq!(middle(drawn(of(Fill::Transparent, Fill::Glass), &page).last().expect("the bar")), bar, "as ever");
+    for fill in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        let shapes = drawn(of(fill, Fill::Glass), &page);
+        let [tinted, grey, over] = [1, 2, 3].map(|i| middle(&shapes[i]));
+        let green = |c: Color32| i32::from(c.g()) - i32::from(c.r());
+        assert!(green(tinted) >= green(grey) + 8, "{fill:?}: {tinted:?}, {grey:?}");
+        assert_eq!(over.a(), 255, "{fill:?}");
+    }
+}
+
 /// The panel of glass is cut by its shader, a page's surface by its triangles: both along the same outline, for every corner.
 #[test]
 fn the_shader_and_the_triangles_cut_the_same_corners() {

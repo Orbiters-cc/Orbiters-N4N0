@@ -1483,7 +1483,7 @@ fn field_frame(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, 
     let edit = egui::TextEdit::singleline(value)
         .id(id)
         .frame(egui::Frame::NONE)
-        .hint_text(egui::RichText::new(hint.to_string()).color(theme::fg_4()).font(font.clone()))
+        .hint_text(egui::RichText::new(hint.to_string()).color(theme::fg_3()).font(font.clone()))
         .font(font)
         .text_color(theme::fg())
         .desired_width(inner.width())

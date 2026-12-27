@@ -1443,7 +1443,7 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
             None => numbers.map_or_else(String::new, |(.., all)| orbiters_i18n::tr!("{n} friends", n = all)),
         };
-        widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_4()));
+        widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_3()));
         y += 16.0 + 10.0;
     }
     // How a signed-in account's list follows VRChat when it does not; else the one line about what needs the sign-in.

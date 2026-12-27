@@ -177,7 +177,7 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         return match &login.through {
             Some(through) if through.live => {
                 let line = orbiters_i18n::tr!("Through {device}", device = through.name);
-                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_4()), inner.width() - 4.0);
+                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_3()), inner.width() - 4.0);
                 y + 20.0
             }
             _ => y,
@@ -306,7 +306,7 @@ fn got_title(ui: &Ui, rect: Rect, count: usize, boops: usize, reserve: f32) {
     let cy = rect.center().y + 1.0;
     widgets::icon(p, pos2(rect.left() + 16.0, cy), icons::HAND_WAVING, 13.0, theme::accent());
     let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0 - reserve);
-    widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
 }
 
 /// One received row at `rect`: who, what and when; Boop back on a boop; its put-away cross.
@@ -597,7 +597,7 @@ fn play_intent_head(ui: &mut Ui, rect: Rect, count: usize) {
     widgets::icon_fill(p, pos2(x + 5.0, y), icons::GAME_CONTROLLER, 12.5, theme::accent());
     let title = Txt::new(tr(crate::play_intent_ui::SECTION_TITLE), 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
     let t = widgets::text_truncated(p, pos2(x + 17.0, y), Align2::LEFT_CENTER, &title, rect.width() - 60.0);
-    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+    widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
 }
 
 /// One row of up to 4 profile pictures in the "Want to play with you" section above the friend list.
@@ -800,7 +800,7 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
     let t = widgets::text_truncated(p, pos2(x, y), Align2::LEFT_CENTER, &title, rect.width() - 90.0);
     // (Friends still coming in: how many is not known.)
     if !state.coming {
-        widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
+        widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
     }
     // The caret turns as the section folds.
     let c = pos2(rect.right() - 20.0, y);
@@ -977,7 +977,7 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
                 (true, Some(when)) => orbiters_i18n::tr!("Last seen {when}", when = when),
                 (true, None) => status_name(friend.status).to_string(),
             };
-            widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&line).color(theme::fg_4()), room);
+            widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&line).color(theme::fg_3()), room);
         }
     }
     None

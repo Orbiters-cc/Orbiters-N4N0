@@ -214,7 +214,7 @@ impl Play {
         let r = Rect::from_min_size(pos2(area.right() - 14.0 - w, area.bottom() - 14.0 - BAR), vec2(w, BAR));
         ui.interact(r, Id::unique("play-bar"), Sense::click_and_drag());
         let p = ui.painter().clone();
-        widgets::frame(&p, r, BAR * 0.5, theme::ink_800());
+        orbiters_ui::surface::cover(&p, r, BAR * 0.5, theme::ink_800());
         p.rect_stroke(r, theme::radius(BAR * 0.5), theme::hairline(), egui::StrokeKind::Inside);
         let rule = |x: f32| {
             p.vline(x + 6.5, (r.center().y - 9.0)..=(r.center().y + 9.0), Stroke::new(1.0, theme::white(0.1)));
@@ -532,8 +532,7 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
     au.add_space(12.0);
     let r = at.with_max_y(au.min_rect().bottom());
     ui.ctx().data_mut(|d| d.insert_temp(id, r.height()));
-    let ppp = ui.ctx().pixels_per_point();
-    orbiters_ui::widgets::frame_at(ui.painter(), ground, r, 20.0, theme::surface_strong());
+    orbiters_ui::surface::cover_at(ui.painter(), ground, r, 20.0, theme::surface_strong());
 }
 
 /// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.

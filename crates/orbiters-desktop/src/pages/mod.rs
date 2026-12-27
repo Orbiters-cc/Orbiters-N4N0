@@ -697,15 +697,7 @@ pub fn card_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, body: impl
     let h = child.min_rect().height() + 20.0 + 12.0;
     let card = Rect::from_min_size(top_left + vec2(0.0, dy), vec2(width, h));
     if ui.is_rect_visible(card.expand(4.0)) {
-        ui.painter().set(
-            bg,
-            Shape::mesh(widgets::squircle_mesh_fast(
-                card,
-                theme::squircle(theme::CARD_RADIUS),
-                theme::surface().gamma_multiply(alpha),
-                1.0 / ui.ctx().pixels_per_point(),
-            )),
-        );
+        widgets::frame_at(ui.painter(), bg, card, theme::CARD_RADIUS, theme::surface().gamma_multiply(alpha));
     }
     ui.allocate_exact_size(vec2(width, h), Sense::hover());
 }

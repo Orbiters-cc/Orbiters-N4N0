@@ -459,7 +459,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     if state.query.is_empty() && !resp.has_focus() {
         let keys = if cfg!(target_os = "macos") { "⌘ K" } else { "Ctrl K" }; // i18n: not shown (key names, as on the keyboard)
-        let t = Txt::new(keys, 11.0).color(theme::fg_4());
+        let t = Txt::new(keys, 11.0).color(theme::fg_3());
         let s = widgets::text_size(ui, &t);
         let chip = Rect::from_min_size(pos2(search_r.right() - 14.0 - s.x - 12.0, search_r.center().y - 10.0), vec2(s.x + 12.0, 20.0));
         ui.painter().rect_filled(chip, theme::radius(6.0), theme::white(0.05));

@@ -71,7 +71,7 @@ fn n4n0_s_menu_used_for_a_tile_sends_nothing_said_to_others() {
 fn calling_n4n0_again_cancels_its_listen_before_anything_is_sent() {
     let (t, n, worker, bodies) = listening_ready();
     n.menu_open(true);
-    n.menu_overlay_state(true, false);
+    n.menu_overlay_state(true, false, true);
     assert_eq!(listening_source(&n), Some(Source::Call));
     let (id, _) = last_listen(&worker).unwrap();
     n.menu_open(true);
@@ -81,14 +81,30 @@ fn calling_n4n0_again_cancels_its_listen_before_anything_is_sent() {
     t.shutdown(&n);
 }
 
+/// 2026-12-27, a person in VR: pressing the YouTube tile turned listening on. Its page is open for the keyboard only: nobody called
+/// N4N0. Called up while such a page is open, it listens as ever.
+#[test]
+fn a_page_open_for_its_keyboard_alone_does_not_listen() {
+    let (t, n, worker, bodies) = listening_ready();
+    n.command(Command::MenuState { open: true, dictation: false, keyboard: true, called: false });
+    assert_eq!(listening_source(&n), None, "YouTube's search from its tile");
+    assert_eq!(last_listen(&worker), None);
+    n.command(Command::MenuState { open: true, dictation: false, keyboard: true, called: true });
+    assert_eq!(listening_source(&n), Some(Source::Call), "N4N0's own menu, called up");
+    n.command(Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
+    assert_eq!(listening_source(&n), None);
+    nothing_sent(&t, &bodies, "a page with a keyboard");
+    t.shutdown(&n);
+}
+
 /// The menu put away any other way (pointed away, timed out, Back): its listen ends with it.
 #[test]
 fn the_menu_put_away_ends_its_listen_unsaid() {
     let (t, n, worker, bodies) = listening_ready();
     n.menu_open(false);
-    n.menu_overlay_state(true, false);
+    n.menu_overlay_state(true, false, true);
     let (id, _) = last_listen(&worker).unwrap();
-    n.menu_overlay_state(false, false);
+    n.menu_overlay_state(false, false, false);
     assert_eq!(listening_source(&n), None);
     heard(&worker, id, "haha that's so funny");
     nothing_sent(&t, &bodies, "a menu put away");

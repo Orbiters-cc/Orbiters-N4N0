@@ -1965,7 +1965,7 @@ fn without_the_screen_the_toggle_asks_the_overlay_and_a_close_waits_for_its_answ
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(request(&t).0, before.wrapping_add(1));
     // ...the close goes once it says it did.
-    n.command(Command::MenuState { open: true, dictation: false, keyboard: false });
+    n.command(Command::MenuState { open: true, dictation: false, keyboard: false, called: true });
     assert_eq!(request(&t), (before.wrapping_add(2), true));
     t.shutdown(&n);
 }
@@ -2008,14 +2008,14 @@ fn in_vr_without_replace_the_overlay_shows_the_menu_and_the_screen_is_never_writ
     n.on_parameter(params::MENU, &OscValue::Bool(true));
     assert!(until(|| t.view().menu_request == asked.wrapping_add(1)), "the overlay is asked to open its menu");
     assert_eq!(t.view().menu_source, crate::status::MenuSource::AvatarMenu);
-    n.command(Command::MenuState { open: true, dictation: false, keyboard: false });
+    n.command(Command::MenuState { open: true, dictation: false, keyboard: false, called: true });
     n.on_parameter(params::MENU, &OscValue::Bool(false));
     assert!(until(|| t.view().menu_request == asked.wrapping_add(2)));
     assert_eq!(t.view().menu_source, crate::status::MenuSource::Close);
     assert!(t.view().menu_toggle, "a close");
     // Until the overlay says it closed, the toggle the owner turned off is left so (not turned on, then off).
     let mut sent = received(&vrchat, Duration::from_millis(200));
-    n.command(Command::MenuState { open: false, dictation: false, keyboard: false });
+    n.command(Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
     sent.extend(received(&vrchat, Duration::from_millis(300)));
     assert_eq!(menu_values(&sent), Vec::<bool>::new());
     assert!(!writes_the_screen(&startup) && !writes_the_screen(&sent), "{startup:?} {sent:?}");
@@ -2220,7 +2220,7 @@ fn an_open_menu_follows_show_n4n0_to_the_other_host() {
         assert!(!rt.screen.menu_toggle, "to open it, not to toggle it");
         assert!(rt.screen.menu_shown(Instant::now()), "and the menu counts as shown meanwhile");
     }
-    n.menu_overlay_state(true, false);
+    n.menu_overlay_state(true, false, true);
     n.on_parameter(params::VISIBLE, &OscValue::Bool(true));
     {
         let rt = n.n4n0.lock().unwrap();
@@ -2975,7 +2975,7 @@ fn in_vr_without_replace_a_card_drops_while_the_menu_is_the_overlay_s() {
     assert!(!sent.contains(&(parameter(params::SCREEN_OPEN), OscType::Bool(true))), "the screen stays closed");
     assert!(text_pointers(&sent).iter().any(|&p| p >= card::first_pointer(8, 72) as i32 && p < card::POINTER_CLEAR));
     // The overlay's menu opening changes nothing for the card.
-    n.command(Command::MenuState { open: true, dictation: false, keyboard: false });
+    n.command(Command::MenuState { open: true, dictation: false, keyboard: false, called: true });
     received(&vrchat, Duration::from_millis(400));
     assert!(t.view().card.is_some());
     t.shutdown(&n);

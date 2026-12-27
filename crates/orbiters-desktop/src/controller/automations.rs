@@ -29,8 +29,7 @@ pub(super) struct Runtime {
     /// ever was, and they are this computer's own.
     pub(super) account: Option<String>,
     pub(super) conn: Option<Connection>,
-    /// A test's own folder for the stores: only with one is anything open while nobody is signed in.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The folder of the stores, or a test's own (`automations_book.rs`): only with it is anything open while nobody is signed in.
     pub(super) social: Option<std::path::PathBuf>,
     /// Requests dealt with in this run (also in the store).
     done: HashSet<String>,

@@ -161,12 +161,16 @@ fn last(social: &Path) -> Option<String> {
 }
 
 impl Controller {
-    /// The folder the stores are in; none in a test that gives no folder of its own.
+    /// The folder the stores are in: known once the service runs, so that a test and a picture of the page open none of the person's.
     fn automations_social(&self) -> Option<PathBuf> {
-        if cfg!(test) {
-            return self.automations.locked().social.clone();
+        self.automations.locked().social.clone()
+    }
+
+    /// The service starts: from here on automations are open with nobody signed in too.
+    pub(super) fn automations_serve(&self) {
+        if !cfg!(test) {
+            self.automations.locked().social = Some(orbiters_core::paths::config_dir().join("social"));
         }
-        Some(orbiters_core::paths::config_dir().join("social"))
     }
 
     pub(super) fn automations_store(&self, account: &str) -> Result<Connection, Error> {

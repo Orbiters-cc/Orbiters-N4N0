@@ -801,6 +801,7 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.automations_serve();
         self.start_flows();
         self.start_senses();
         self.osc_routes_start();

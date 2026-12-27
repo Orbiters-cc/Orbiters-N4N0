@@ -103,6 +103,7 @@ mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
 mod b1239_play;
+mod b1246_automations;
 mod b1239_toasts;
 mod b1239_download;
 mod b1237_calls;
@@ -3744,6 +3745,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
     b1239_play::append(&mut scenarios);
+    b1246_automations::append(&mut scenarios);
     b1239_toasts::append(&mut scenarios);
     b1239_download::append(&mut scenarios);
 
@@ -3937,6 +3939,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     b1236_other_tools::before(sc.name);
     b1237_automation::before(&ctl, sc);
     b1239_play::before(&ctl, sc);
+    b1246_automations::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -4107,6 +4110,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
+        b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);

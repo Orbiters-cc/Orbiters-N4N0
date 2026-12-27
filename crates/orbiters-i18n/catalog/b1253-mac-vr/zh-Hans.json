@@ -49,7 +49,6 @@
   "No headset answers on the USB cable. Plug it in, wake it and try again.": "USB 线上没有头显响应。请连接并唤醒它，然后重试。",
   "The headset asks whether this Mac may use USB debugging: put it on and allow it.": "头显询问是否允许本 Mac 使用 USB 调试：请戴上头显并允许。",
   "The streaming app is not on the headset yet.": "头显上还没有串流应用。",
-  "The headset is still used by the last start. Wait a moment and try again.": "上次启动仍在使用头显。请稍等片刻再重试。",
   "The headset has no room left for the app: free some space on it and try again.": "头显空间不足，无法安装应用：请清理一些空间后重试。",
   "The headset did not let the app be installed or removed. Wake it, look inside for a question, and try again.": "头显未允许安装或移除应用。请唤醒它，查看其中是否有询问，然后重试。",
   "The download did not finish. Check the connection and try again.": "下载未完成。请检查网络连接后重试。",
@@ -65,5 +64,9 @@
   "The download arrived damaged and was not used. Try again.": "下载的文件已损坏，未被使用。请重试。",
   "VRChat is running: quit it and try again.": "VRChat 正在运行：请退出后重试。",
   "That did not work. Try again.": "操作未成功。请重试。",
-  "That did not work: {why} Try again.": "操作未成功：{why} 请重试。"
+  "That did not work: {why} Try again.": "操作未成功：{why} 请重试。",
+  "VR is still in use or being set up. Wait a moment and try again.": "VR 仍在使用或正在设置。请稍等片刻再重试。",
+  "As VRChat is set up on this Mac, it cannot play in a headset. Play it on the desktop instead.": "按本 Mac 上 VRChat 的当前设置，无法在头显中游玩。请改用桌面模式。",
+  "The headset did not connect in time, and VRChat was not started. Check the cable, wake the headset and try again.": "头显未及时连接，VRChat 没有启动。请检查数据线，唤醒头显后重试。",
+  "Another program on this Mac uses USB debugging and may hold the headset: quit it (SideQuest or Android Studio, for example).": "本 Mac 上的另一个程序正在使用 USB 调试，可能占用了头显：请退出它（例如 SideQuest 或 Android Studio）。"
 }

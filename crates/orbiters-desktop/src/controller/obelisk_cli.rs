@@ -74,7 +74,11 @@ pub fn words(code: &str, message: &str) -> String {
         "headset_offline" => tr("The headset is there but does not answer: wake it, or unplug the cable and plug it in again.").into(),
         "unsupported_headset" => tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.").into(),
         "headset_app_missing" => tr("The streaming app is not on the headset yet.").into(),
-        "vr_busy" => tr("The headset is still used by the last start. Wait a moment and try again.").into(),
+        "vr_busy" => tr("VR is still in use or being set up. Wait a moment and try again.").into(),
+        "vr_unavailable" => tr("As VRChat is set up on this Mac, it cannot play in a headset. Play it on the desktop instead.").into(),
+        "vr_no_connection" => tr("The headset did not connect in time, and VRChat was not started. Check the cable, wake the headset and try again.").into(),
+        "vr_failed" if message.is_empty() => tr("That did not work. Try again.").into(),
+        "vr_failed" => tr!("That did not work: {why} Try again.", why = format!("{}.", message.trim_end_matches('.'))),
         "no_space" => tr("The headset has no room left for the app: free some space on it and try again.").into(),
         "refused_by_headset" => tr("The headset did not let the app be installed or removed. Wake it, look inside for a question, and try again.").into(),
         _ if message.is_empty() => code.to_string(),
@@ -234,8 +238,6 @@ pub fn vr_job(program: &Path, job: orbiters_core::mac_vr::VrJob, stop: &AtomicBo
         "no_space" if job == orbiters_core::mac_vr::VrJob::Install => tr("This Mac has no room left for the download: free some space and try again.").into(),
         "damaged_download" => tr("The download arrived damaged and was not used. Try again.").into(),
         "game_running" | "busy" => tr("VRChat is running: quit it and try again.").into(),
-        "other" if failure.words == "other" => tr("That did not work. Try again.").into(),
-        "other" => tr!("That did not work: {why} Try again.", why = format!("{}.", failure.words.trim_end_matches('.'))),
         _ => failure.words,
     })
 }

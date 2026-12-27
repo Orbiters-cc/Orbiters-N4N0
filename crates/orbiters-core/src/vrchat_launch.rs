@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub use crate::launcher::LaunchMode;
 
 /// Whether this computer plays in VR through SteamVR, as a PC does. A Mac does not: VRChat there runs through Obelisk
-/// ([`crate::obelisk`]), and whether it can be played in a headset is asked of [`crate::here::play_vr`].
+/// ([`crate::obelisk`]), and whether it can be played in a headset is asked of [`crate::mac_vr::MacVr::plays`].
 pub const VR_HERE: bool = crate::here::HERE.play_vr;
 
 /// Whether VRChats run side by side on this computer, each on its own profile. On a Mac the engine runs one game at a

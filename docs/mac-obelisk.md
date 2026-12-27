@@ -56,8 +56,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
 
 - **Play in VR on a Mac is experimental** (batch 1253): a Meta Quest over a USB cable, all of its work done by obelisk-cli (its `docs/CLI-VR.md`
   is the contract, 0.1.17 or later). Home has the second Play button when both hold: the switch "VR on this Mac (experimental)" (`LaunchSettings::mac_vr`, off by
-  default) and an engine whose `status` names `--vr` in its play options (`here::play_vr()`, set by `launcher/sync.rs`; an older program changes nothing).
-  `VR_HERE` stays false on a Mac: it means SteamVR's rows and the Windows tools, so ask `play_vr()` only where the two ways to play are offered.
+  default) and an engine whose `status` names `--vr` in its play options (`MacVr::plays`; an older program changes nothing).
+  `VR_HERE` stays false on a Mac: it means SteamVR's rows and the Windows tools, so ask `MacVr::plays` only where the two ways to play are offered.
   A press asks `vr status` first and plays, or leads through what lacks (`pages/launcher/mac_vr.rs`, one dialog, read again every 2 s while open; `orbiters_core::mac_vr`
   says what comes next). Nothing outside the headset tells a cable that only charges from Developer Mode being off: the person says "It is plugged in".
   Nothing is downloaded, and nothing goes on or off the headset, without that button's own press.

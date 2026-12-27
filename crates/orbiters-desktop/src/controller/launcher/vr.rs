@@ -84,6 +84,8 @@ impl Controller {
                 std::thread::sleep(Duration::from_millis(50));
             }
             *self.launcher_started.locked() = None;
+            // Nor does a place kept for that start wait for the next one.
+            self.launcher.locked().pending = None;
         }
         self.launcher_game(machine.as_ref());
     }

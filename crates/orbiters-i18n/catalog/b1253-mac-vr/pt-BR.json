@@ -49,7 +49,6 @@
   "No headset answers on the USB cable. Plug it in, wake it and try again.": "Nenhum headset responde pelo cabo USB. Conecte-o, ative-o e tente de novo.",
   "The headset asks whether this Mac may use USB debugging: put it on and allow it.": "O headset pergunta se este Mac pode usar a depuração USB: coloque-o e permita.",
   "The streaming app is not on the headset yet.": "O app de streaming ainda não está no headset.",
-  "The headset is still used by the last start. Wait a moment and try again.": "O headset ainda está em uso pelo último início. Espere um momento e tente de novo.",
   "The headset has no room left for the app: free some space on it and try again.": "O headset não tem mais espaço para o app: libere espaço nele e tente de novo.",
   "The headset did not let the app be installed or removed. Wake it, look inside for a question, and try again.": "O headset não permitiu instalar ou remover o app. Ative-o, veja se há uma pergunta nele e tente de novo.",
   "The download did not finish. Check the connection and try again.": "O download não terminou. Verifique a conexão e tente de novo.",
@@ -65,5 +64,9 @@
   "The download arrived damaged and was not used. Try again.": "O download chegou danificado e não foi usado. Tente de novo.",
   "VRChat is running: quit it and try again.": "O VRChat está em execução: feche-o e tente de novo.",
   "That did not work. Try again.": "Não deu certo. Tente de novo.",
-  "That did not work: {why} Try again.": "Não deu certo: {why} Tente de novo."
+  "That did not work: {why} Try again.": "Não deu certo: {why} Tente de novo.",
+  "VR is still in use or being set up. Wait a moment and try again.": "O VR ainda está em uso ou sendo configurado. Espere um momento e tente de novo.",
+  "As VRChat is set up on this Mac, it cannot play in a headset. Play it on the desktop instead.": "Do jeito que o VRChat está configurado neste Mac, ele não roda em um headset. Jogue no desktop.",
+  "The headset did not connect in time, and VRChat was not started. Check the cable, wake the headset and try again.": "O headset não se conectou a tempo e o VRChat não foi iniciado. Verifique o cabo, ative o headset e tente de novo.",
+  "Another program on this Mac uses USB debugging and may hold the headset: quit it (SideQuest or Android Studio, for example).": "Outro programa neste Mac usa a depuração USB e pode estar ocupando o headset: feche-o (SideQuest ou Android Studio, por exemplo)."
 }

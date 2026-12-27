@@ -300,7 +300,12 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
                 Headset::Several => told(ui, tr("Several devices are plugged in: leave only the headset.")),
                 Headset::Unsupported => told(ui, tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.")),
                 Headset::Offline | Headset::Other => told(ui, tr("The headset is there but does not answer: wake it, or unplug the cable and plug it in again.")),
-                _ => waiting(ui, tr("Waiting for the headset…")),
+                _ => {
+                    waiting(ui, tr("Waiting for the headset…"));
+                    if status.is_some_and(|s| s.headset.other_adb) {
+                        told(ui, tr("Another program on this Mac uses USB debugging and may hold the headset: quit it (SideQuest or Android Studio, for example)."));
+                    }
+                }
             }
         }
         2 => {

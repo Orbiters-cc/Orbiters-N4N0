@@ -32,7 +32,7 @@ fn vr(part: &str) -> MacVr {
         status: Some(VrStatus {
             pack: Pack { installed: there, version: there.then(|| "0.1.17".into()), update: part == "step-update", bytes: 61_000_000 },
             tools: Tools { installed: there, bytes: 16_000_000, terms: None },
-            headset: HeadsetSeen { state, model: ready.then(|| "Quest Pro".into()), battery: ready.then_some(80) },
+            headset: HeadsetSeen { state, model: ready.then(|| "Quest Pro".into()), battery: ready.then_some(80), other_adb: false },
             app: ready.then(|| App { installed, version: installed.then(|| "1.3.0".into()), known: installed.then_some(true) }),
             running: false,
         }),
@@ -80,13 +80,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
-/// Only these scenes have an engine that plays in a headset: said on every scene's first frame. Then the scene's dialog, or its card in Settings.
+/// The scene's dialog, or its card in Settings.
 pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
     if !cfg!(target_os = "macos") || f != 0 {
         return;
     }
     let ours = NAMES.contains(&name);
-    orbiters_core::here::engine_plays_vr(ours && part(name) != "settings-off");
     crate::pages::launcher::mac_vr::unstage();
     if name.starts_with("mac-b1253-vr-lane-") {
         app.home_mut().character_mut().stand_in(super::b1252_home::figure, "nose-boop");

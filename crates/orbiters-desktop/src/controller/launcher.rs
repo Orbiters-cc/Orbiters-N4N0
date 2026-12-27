@@ -186,7 +186,7 @@ pub trait Machine: Send + Sync {
     fn camera(&self, _game: Option<u32>) -> (bool, Option<orbiters_core::obelisk::HostFeatures>) {
         (false, None)
     }
-    /// Why the last start failed after `start` returned, told once.
+    /// Why the last start failed after `start` returned, told once; empty for one the person gave up.
     fn start_failure(&self) -> Option<String> {
         None
     }

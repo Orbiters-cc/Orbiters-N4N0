@@ -646,8 +646,13 @@ impl Machine for MacMachine {
 
     fn start_failure(&self) -> Option<String> {
         let launches = self.home_launch.locked().clone();
-        let (id, failure) = launches.into_iter().find_map(|home| self.play.take_failure(home.id).map(|f| (home.id, f)))?;
+        let (home, failure) = launches.into_iter().find_map(|home| self.play.take_failure(home.id).map(|f| (home, f)))?;
+        let (id, vr) = (home.id, home.vr);
         self.home_launch.locked().retain(|home| home.id != id);
+        // Given up by the person: over, with nothing to say.
+        if vr && failure.code == "cancelled" {
+            return Some(String::new());
+        }
         if matches!(failure.code.as_str(), "not_signed_in" | "sign_in_expired" | "not_installed") {
             self.signed_out.store(true, Ordering::Relaxed);
         }

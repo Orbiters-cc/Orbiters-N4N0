@@ -3,8 +3,8 @@
 //! stream of the Linux port turns its own on in [`Here::LINUX`] when it lands, and nothing else asks about it.
 //!
 //! A capability is about this build on this system, never about this moment: whether SteamVR runs, VRChat is installed
-//! or a device is there is asked elsewhere. Two are not: on a Mac VRChat's stream camera, and VRChat in a headset, are given
-//! by the engine that runs VRChat there, from a release of it on ([`camera_frames`], [`play_vr`]).
+//! or a device is there is asked elsewhere. One is not: on a Mac VRChat's stream camera is given by the engine that runs
+//! VRChat there, from a release of it on ([`camera_frames`]).
 
 /// What the build for one system can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,8 +14,8 @@ pub struct Here {
     pub vrchat_runs: bool,
     /// Home starts VRChat (Play, and everything that starts it to go somewhere).
     pub starts_vrchat: bool,
-    /// VRChat can be played in VR on this computer, through SteamVR: the Play buttons are two. By the build alone: ask
-    /// [`play_vr`], which knows of a Mac's engine too.
+    /// VRChat can be played in VR on this computer, through SteamVR: the Play buttons are two. By the build alone: a
+    /// Mac's engine may play it too ([`crate::mac_vr::MacVr::plays`]).
     pub play_vr: bool,
     /// VRChats run side by side, each on its own profile.
     pub several_games: bool,
@@ -197,19 +197,6 @@ pub fn camera_frames() -> bool {
 /// What the service says of it, in each of the app's processes ([`crate::launcher::LauncherState::camera`]). Nothing but a Mac asks an engine.
 pub fn engine_gives_camera(gives: bool) {
     ENGINE_GIVES_CAMERA.store(gives, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// On a Mac: the engine starts VRChat in a headset, and the person turned that on.
-static ENGINE_PLAYS_VR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether VRChat can be played in VR here now: what every place that offers both ways to play asks.
-pub fn play_vr() -> bool {
-    HERE.play_vr || (cfg!(target_os = "macos") && ENGINE_PLAYS_VR.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// What the service says of it, in each of the app's processes ([`crate::mac_vr::MacVr::offered`] and [`crate::vrchat_launch::LaunchSettings::mac_vr`]).
-pub fn engine_plays_vr(plays: bool) {
-    ENGINE_PLAYS_VR.store(plays, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether this build is Linux's (the phone's Android is not). For the words and looks that are a third kind beside Windows'

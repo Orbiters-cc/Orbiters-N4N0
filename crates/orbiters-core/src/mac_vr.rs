@@ -85,6 +85,8 @@ pub struct HeadsetSeen {
     pub state: Headset,
     pub model: Option<String>,
     pub battery: Option<u8>,
+    /// No headset is seen, and another program's `adb` runs: it may hold it.
+    pub other_adb: bool,
 }
 
 /// The streaming app on the headset.
@@ -204,6 +206,14 @@ pub struct MacVr {
     pub waits: bool,
 }
 
+impl MacVr {
+    /// Whether VRChat can be played in VR here now: what every place that offers both ways to play asks. By the build, or on a Mac by its
+    /// engine and the person's switch.
+    pub fn plays(&self, launch: &crate::vrchat_launch::LaunchSettings) -> bool {
+        crate::here::HERE.play_vr || (cfg!(target_os = "macos") && self.offered && launch.mac_vr)
+    }
+}
+
 /// VRChat's arguments for a start in the headset, from those of one on a PC: the desktop window's size (tiny, unless Options say otherwise), the profile and the destination.
 /// Neither the whole screen of a flat start nor `--no-vr`; the PC's performance options are left out as in [`crate::obelisk::game_arguments`].
 pub fn game_arguments(vr: Vec<String>) -> Vec<String> {
@@ -241,8 +251,9 @@ mod tests {
             Some(Event::VrStatus(status)) => status,
             other => panic!("{other:?}"),
         };
-        let none = r#"{"event":"vr_status","pack":{"installed":false,"bytes":0},"tools":{"installed":false},"headset":{"state":"none"},"running":false}"#;
-        assert_eq!(look(none).lacks(), Some(Need::Parts));
+        // (Said by obelisk-cli 0.1.17 of an empty library.)
+        let none = look(r#"{"event":"vr_status","pack":{"installed":false,"version":null,"update":false,"bytes":3240408},"tools":{"installed":false,"bytes":16597626,"terms":"https://developer.android.com/studio/terms"},"headset":{"state":"none","model":null,"battery":null},"running":false}"#);
+        assert_eq!((none.lacks(), none.to_download()), (Some(Need::Parts), 19_838_034));
         let with = |headset: &str| look(&format!(r#"{{"event":"vr_status","pack":{{"installed":true,"version":"1"}},"tools":{{"installed":true}},"headset":{headset}}}"#)).lacks();
         assert_eq!(with(r#"{"state":"none"}"#), Some(Need::Headset));
         assert_eq!(with(r#"{"state":"asleep"}"#), Some(Need::Headset), "a word of a later program is no headset that is ready");

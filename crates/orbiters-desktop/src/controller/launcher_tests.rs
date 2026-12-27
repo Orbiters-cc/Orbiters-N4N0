@@ -2148,8 +2148,12 @@ case "$1 $2" in
     fi
     if [[ "$*" == *" --vr "* ]]; then
         if [ -e "$root/vr-lacks" ]; then echo "{\"event\":\"error\",\"code\":\"$(cat "$root/vr-lacks")\",\"message\":\"m\"}"; exit 1; fi
+        echo '{"event":"preparing","app_id":438100}'; echo '{"event":"vr","state":"starting"}'
+        trap 'echo "{\"event\":\"vr\",\"state\":\"ended\"}"; echo "{\"event\":\"error\",\"code\":\"cancelled\",\"message\":\"m\"}"; exit 1' TERM
         echo '{"event":"vr","state":"open_the_app"}'
         while [ -e "$root/pause-vr" ]; do sleep 0.02; done
+        trap - TERM
+        echo '{"event":"vr","state":"connected"}'
         echo '{"event":"vr","state":"connected","fps":36,"rate":72}'
     fi
     n=$(($(cat "$root/count" 2>/dev/null || echo 0) + 1)); echo $n > "$root/count"; session="5e551011-0000-4000-8000-00000000000$n"
@@ -2221,13 +2225,21 @@ fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_
     // The headset is waited for: said, and given up without a failure or a wait after it.
     std::fs::write(root.join("pause-vr"), "").unwrap();
     assert!(matches!(play(), Notice::Sent { .. }));
-    eventually(|| machine.play.newest().is_some_and(|l| l.vr_run.is_some()));
+    eventually(|| machine.play.newest().is_some_and(|l| l.vr_run.is_some_and(|r| r.state == Stage::OpenTheApp)));
     look();
     let l = c.view().launcher.clone();
     assert_eq!((l.game.clone(), l.vr.run.map(|r| r.state), l.vr.waits), (Game::Starting(LaunchMode::Vr), Some(Stage::OpenTheApp), true));
     assert_eq!(c.launcher_do(Action::StopVrStart), None);
     assert_eq!((c.view().launcher.game.clone(), machine.start_failure()), (Game::NotRunning, None));
     std::fs::remove_file(root.join("pause-vr")).unwrap();
+
+    // Given up elsewhere: no error either.
+    std::fs::write(root.join("vr-lacks"), "cancelled").unwrap();
+    assert!(matches!(play(), Notice::Sent { .. }));
+    eventually(|| machine.play.attached().is_none());
+    look();
+    assert_eq!(c.view().launcher.game, Game::NotRunning, "over at once");
+    assert!(!matches!(c.view().launcher.notice, Some(Notice::Error(_))));
 
     // It lacks something: nothing runs, and the setup is asked for.
     std::fs::write(root.join("vr-lacks"), "vr_update_needed").unwrap();

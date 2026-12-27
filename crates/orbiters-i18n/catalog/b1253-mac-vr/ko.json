@@ -49,7 +49,6 @@
   "No headset answers on the USB cable. Plug it in, wake it and try again.": "USB 케이블로 응답하는 헤드셋이 없어요. 연결하고 깨운 다음 다시 시도하세요.",
   "The headset asks whether this Mac may use USB debugging: put it on and allow it.": "헤드셋이 이 Mac의 USB 디버깅을 허용할지 묻고 있어요. 쓰고 허용하세요.",
   "The streaming app is not on the headset yet.": "스트리밍 앱이 아직 헤드셋에 없어요.",
-  "The headset is still used by the last start. Wait a moment and try again.": "이전 시작이 아직 헤드셋을 쓰고 있어요. 잠시 기다렸다가 다시 시도하세요.",
   "The headset has no room left for the app: free some space on it and try again.": "헤드셋에 앱을 설치할 공간이 없어요. 공간을 비우고 다시 시도하세요.",
   "The headset did not let the app be installed or removed. Wake it, look inside for a question, and try again.": "헤드셋이 앱 설치나 제거를 허용하지 않았어요. 깨워서 안에 묻는 창이 있는지 보고 다시 시도하세요.",
   "The download did not finish. Check the connection and try again.": "다운로드가 끝나지 않았어요. 연결을 확인하고 다시 시도하세요.",
@@ -65,5 +64,9 @@
   "The download arrived damaged and was not used. Try again.": "다운로드한 파일이 손상되어 사용하지 않았어요. 다시 시도하세요.",
   "VRChat is running: quit it and try again.": "VRChat이 실행 중이에요. 종료하고 다시 시도하세요.",
   "That did not work. Try again.": "잘되지 않았어요. 다시 시도하세요.",
-  "That did not work: {why} Try again.": "잘되지 않았어요: {why} 다시 시도하세요."
+  "That did not work: {why} Try again.": "잘되지 않았어요: {why} 다시 시도하세요.",
+  "VR is still in use or being set up. Wait a moment and try again.": "VR이 아직 사용 중이거나 설정되는 중이에요. 잠시 기다렸다가 다시 시도하세요.",
+  "As VRChat is set up on this Mac, it cannot play in a headset. Play it on the desktop instead.": "이 Mac의 현재 VRChat 설정으로는 헤드셋에서 플레이할 수 없어요. 대신 데스크톱으로 플레이하세요.",
+  "The headset did not connect in time, and VRChat was not started. Check the cable, wake the headset and try again.": "헤드셋이 제때 연결되지 않아 VRChat을 시작하지 않았어요. 케이블을 확인하고 헤드셋을 깨운 다음 다시 시도하세요.",
+  "Another program on this Mac uses USB debugging and may hold the headset: quit it (SideQuest or Android Studio, for example).": "이 Mac의 다른 프로그램이 USB 디버깅을 사용하며 헤드셋을 차지하고 있을 수 있어요. 종료하세요(예: SideQuest, Android Studio)."
 }

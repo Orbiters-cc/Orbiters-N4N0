@@ -423,12 +423,13 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             None => orbiters_i18n::tr!("On profile {n}", n = next),
         });
         // A Mac: one button, the desktop game, unless its engine plays in a headset too.
-        let buttons = if orbiters_core::here::play_vr() { vec![(vr, LaunchMode::Vr), (desk, LaunchMode::Desktop)] } else { vec![(row, LaunchMode::Desktop)] };
+        let two = cx.snap.launcher.vr.plays(&cx.snap.settings.launch);
+        let buttons = if two { vec![(vr, LaunchMode::Vr), (desk, LaunchMode::Desktop)] } else { vec![(row, LaunchMode::Desktop)] };
         // While VRChat runs on the chosen profile, a place chosen in Where goes into that game (owner's decision, 2026-12-03).
         let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
             let whose = if mode == LaunchMode::Vr { super::vr_start::play_line(whose.as_deref(), headset.as_deref()) } else { whose.clone() };
-            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
+            if play_button(ui, r, mode, two, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
@@ -500,9 +501,9 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
 #[allow(clippy::too_many_arguments)]
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, two: bool, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>, repair: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
-    let two = orbiters_core::here::play_vr();
     let (label, sub, glyph) = match mode {
         LaunchMode::Vr if !VR_HERE => (tr("Play in VR"), tr("With your Quest, over a USB cable"), icons::VIRTUAL_REALITY),
         LaunchMode::Vr => (tr("Play in VR"), tr("With your headset, through SteamVR"), icons::VIRTUAL_REALITY),
@@ -699,10 +700,10 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             let gap = 10.0;
             let bw = ((right - x - gap) * 0.5).min(220.0);
             if !VR_HERE {
-                let two = orbiters_core::here::play_vr();
+                let two = cx.snap.launcher.vr.plays(&cx.snap.settings.launch);
                 for (i, mode) in [LaunchMode::Vr, LaunchMode::Desktop].into_iter().filter(|mode| two || *mode == LaunchMode::Desktop).enumerate() {
                     let at = Rect::from_min_size(pos2(x + (bw + gap) * i as f32, by), vec2(bw, bh));
-                    if !play_button(ui, at, mode, play, false, None, None, None, None) {
+                    if !play_button(ui, at, mode, two, play, false, None, None, None, None) {
                         continue;
                     }
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
@@ -716,10 +717,10 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             } else {
             let vr = Rect::from_min_size(pos2(x, by), vec2(bw, bh));
             let desk = Rect::from_min_size(pos2(vr.right() + gap, by), vec2(bw, bh));
-            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None, None, None) {
+            if play_button(ui, vr, LaunchMode::Vr, true, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Vr });
             }
-            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None, None, None) {
+            if play_button(ui, desk, LaunchMode::Desktop, true, play, false, None, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Desktop });
             }
             }

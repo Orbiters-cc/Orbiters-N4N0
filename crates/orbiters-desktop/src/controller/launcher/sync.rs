@@ -506,7 +506,6 @@ impl Controller {
         // (Not asked anew beside a game that runs.)
         let mac = machine.as_mac().filter(|_| here);
         let vr_offered = mac.is_some_and(|mac| if running.is_empty() { mac.vr_offered() } else { view.launcher.vr.offered });
-        orbiters_core::here::engine_plays_vr(vr_offered && view.settings.launch.mac_vr);
         let repairing = self.launcher.locked().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -514,9 +513,12 @@ impl Controller {
         if let Some(words) = &failed {
             *self.launcher_started.locked() = None;
             let pending = self.launcher.locked().pending.take();
-            if let Some(pending) = pending.filter(|pending| pending.proof) {
+            if let Some(pending) = pending.filter(|pending| pending.proof && !words.is_empty()) {
                 self.launcher_join_failed(pending.errand, JoinFailure::Gone);
             }
+        }
+        // (No words: the person gave it up.)
+        if let Some(words) = failed.as_ref().filter(|words| !words.is_empty()) {
             let notice = Notice::Error(tr!("VRChat could not be started: {reason}", reason = words));
             let asked = self.vrchat_now();
             self.launcher_notice(asked.as_ref(), notice.clone());

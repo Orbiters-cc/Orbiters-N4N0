@@ -799,6 +799,8 @@ impl WgcWindowCapture {
         let proven = screen.layer.as_ref().and_then(|l| Some((l.frame.clone()?, screen.stability.proves(l.frame_time?)?)));
         if let Some(((monitor_tex, fw, fh, _), layout)) = proven {
             let regions = crate::cover::kept_regions(layout.client, &layout.above);
+            #[cfg(test)]
+            crate::cover::TEST_LAID.fetch_add(u32::from(!regions.is_empty()), Ordering::AcqRel);
             for (src, at) in screen_copies(layout, &regions, crop, (fw, fh), (w, h)) {
                 let src_box = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
                     left: src.left as u32,
@@ -1897,7 +1899,7 @@ mod tests {
                             beat.stop();
                             break;
                         }
-                    } else if started.elapsed() >= Duration::from_secs(6) {
+                    } else if started.elapsed() >= Duration::from_secs(30) {
                         beat.stop();
                         break;
                     }
@@ -2085,13 +2087,24 @@ mod tests {
                 let done = Arc::new(AtomicBool::new(false));
                 let done_t = done.clone();
                 let started = Instant::now();
+                let first = Arc::new(std::sync::OnceLock::<Instant>::new());
+                let first_t = first.clone();
                 let wiggle = &wiggle;
                 let refresh = scope.spawn(move || {
+                    let mut before = 0;
                     while !done_t.load(Ordering::Acquire) {
-                        // The other window is dragged across the panel for the first 600 ms, then rests.
-                        wiggle.store(started.elapsed() < Duration::from_millis(600), Ordering::Release);
+                        // The other window is dragged across the panel for the video's first 600 ms, then rests. Counted from the first
+                        // picture: on a busy PC the capture and its encoder alone took longer than the whole 1.2 s. The video ends once the
+                        // panel was laid over thirty pictures since (a layout counts when it has stood still a moment, however long that takes).
+                        let recorded = first_t.get().map_or(Duration::ZERO, Instant::elapsed);
+                        let drags = recorded < Duration::from_millis(600);
+                        wiggle.store(drags, Ordering::Release);
+                        let laid = crate::cover::TEST_LAID.load(Ordering::Acquire);
+                        if drags {
+                            before = laid;
+                        }
                         beat.shown(now_ns());
-                        if started.elapsed() >= Duration::from_millis(1200) {
+                        if (recorded >= Duration::from_millis(1200) && (!screen || laid >= before + 30)) || started.elapsed() >= Duration::from_secs(30) {
                             beat.stop();
                             break;
                         }
@@ -2099,7 +2112,7 @@ mod tests {
                     }
                 });
                 control.shown(now_ns());
-                let r = record_window(&config, &control, Frames::Window { hwnd: Some(game), screen }, |_| {}, || {});
+                let r = record_window(&config, &control, Frames::Window { hwnd: Some(game), screen }, |_| { first.get_or_init(Instant::now); }, || {});
                 done.store(true, Ordering::Release);
                 wiggle.store(false, Ordering::Release);
                 refresh.join().unwrap();
@@ -2107,14 +2120,15 @@ mod tests {
             });
             let result = result.expect("recording should succeed");
             assert_eq!((result.width, result.height), (320, 240), "screen={screen}: the game's client size");
-            let frames = crate::probe::decode_frames_rgba(&result.path, 60).unwrap();
+            let frames = crate::probe::decode_frames_rgba(&result.path, 1000).unwrap();
             assert!(frames.len() >= 4, "screen={screen}: {} frames", frames.len());
             let magenta = |px: &[u8]| px[0] > 180 && px[2] > 180 && px[1] < 80;
             let green = |px: &[u8]| px[1] > 160 && px[0] < 70;
             let (_, _, last) = frames.last().unwrap();
             let at = |x: usize, y: usize| &last[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4];
             assert!(green(at(10, 10)) && green(at(310, 230)), "screen={screen}: the game's corners are the game's: {:?} {:?}", at(10, 10), at(310, 230));
-            let middle_magenta = magenta(at(160, 120));
+            // In one of the last ten: another picture may come between the thirtieth and the end.
+            let middle_magenta = frames.iter().rev().take(10).any(|(_, _, rgba)| magenta(&rgba[(120 * 320 + 160) * 4..]));
             let any_magenta = frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(magenta));
             let cyan = |px: &[u8]| px[1] > 180 && px[2] > 180 && px[0] < 80;
             assert!(!frames.iter().any(|(_, _, rgba)| rgba.chunks_exact(4).any(cyan)), "screen={screen}: another program's window is never in the video");

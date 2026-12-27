@@ -557,7 +557,7 @@ pub struct SocialFacts {
     /// The composer can send now (for a friend: signed in, and in an instance for an invite; for N4N0: its assistant is on).
     pub can_write: bool,
     /// Signed in on another of the member's computers: what goes to a person goes from there.
-    pub elsewhere: bool,
+    pub elsewhere: Option<&'static str>,
     /// What a message goes with: an invite (else an invite request, or an Orbiters message when [`Self::orbiters`]).
     pub with_invite: bool,
     /// The open friend can get Orbiters messages (batch 1204): what is written goes through Orbiters unless it goes with
@@ -1043,7 +1043,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
     };
     let inside = crate::controller::social::own_instance(snap).is_some();
     let signed = signed_in(snap).is_some() && !snap.launcher.elsewhere;
-    f.elsewhere = snap.launcher.elsewhere;
+    f.elsewhere = snap.launcher.elsewhere.then(|| snap.launcher.elsewhere_why());
     match state.open {
         SocialKey::N4n0 => {
             f.assistant = snap.settings.n4n0.enabled.then_some(assistant_now);
@@ -1054,13 +1054,13 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         SocialKey::Room => {
             let world = snap.vrchat.world.world_name.clone().unwrap_or_default();
             f.head = (if world.is_empty() { tr("In your instance").to_string() } else { world }, orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]));
-            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), friend(snap, id).is_some(), face_of(snap, id))).collect();
+            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), snap.launcher.is_friend(id), face_of(snap, id))).collect();
         }
         SocialKey::Person(_) => {
             let id = open_id.clone().unwrap_or_default();
             let fr = open_friend;
             let name = fr.map(|f| f.name.clone()).or_else(|| room.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone())).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
-            f.head = (name.clone(), fr.map_or_else(|| tr("Not in your friends list").to_string(), where_words));
+            f.head = (name.clone(), fr.map_or_else(|| if snap.launcher.is_friend(&id) { tr("Friend") } else { tr("Not in your friends list") }.to_string(), where_words));
             f.head_world = fr.and_then(world_key);
             f.head_face = (fr.map(|f| f.look.icon.clone()).unwrap_or_default(), id.clone());
             f.friend = fr.is_some();
@@ -2692,7 +2692,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let hint = match f.open {
                 SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off").to_string(),
                 SocialKey::N4n0 => tr("Ask N4N0 anything…").to_string(),
-                _ if !f.can_write && f.elsewhere => tr("This can only be done on the computer that is signed in to VRChat.").to_string(),
+                _ if !f.can_write && f.elsewhere.is_some() => f.elsewhere.unwrap_or_default().to_string(),
                 _ if !f.can_write && f.with_invite => tr("Join an instance to invite them").to_string(),
                 _ if !f.can_write => tr("Sign in to VRChat to message them").to_string(),
                 _ => tr!("Message {name}…", name = f.head.0),

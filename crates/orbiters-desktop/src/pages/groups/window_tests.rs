@@ -647,10 +647,11 @@ fn groups_own_the_keyboard_while_they_are_up() {
     assert!(orbiters_ui::front::missing(&w.ctx).is_empty(), "no layer here that did not say so");
 }
 
-/// Batch 1239: while VRChat is used through another of the member's computers, the group is read here and changed there. What
-/// acts is greyed on every tab; a confirmation already up goes, and a change asked for all the same says where it is done.
+/// Batch 1239: VRChat used through another of the member's computers. One that does what is pressed here greys nothing the role
+/// allows but an upload. With one whose N4N0 only reads, what acts is greyed on every tab, a confirmation already up goes, and a
+/// change asked for all the same says why.
 #[test]
-fn through_another_computer_a_group_is_read_and_nothing_acts() {
+fn through_another_computer_a_group_is_changed_unless_that_one_only_reads() {
     orbiters_ui::widgets::watch_controls();
     let mut r = rig();
     let Reply::Opened(page) = r.w.ask()(Request::Open { group: G.into() }) else { panic!("opened") };
@@ -670,24 +671,32 @@ fn through_another_computer_a_group_is_read_and_nothing_acts() {
         assert!(on(&mut r.w, tab, name), "{name}: signed in here");
     }
     let sealed = r.w.confirm(r.write(Wrote::EditRole));
-    let through = |on: bool| on.then(|| crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true });
+    let upload = r.write(Wrote::UploadIcon);
+    use crate::controller::vrchat_login::Acts;
+    let through = |acts: Acts| Some(crate::controller::vrchat_login::Through { device: "studio".into(), name: "Studio PC".into(), live: true, acts });
     let mut snap = (*r.w.snap).clone();
-    snap.vrchat_login.through = through(true);
+    snap.vrchat_login.through = through(Acts::Reads);
     r.w.snap = Arc::new(snap.clone());
     r.w.frame();
     assert!(r.w.state.flow.is_none(), "nothing up can be sent any more");
     open(&mut r.w);
-    r.w.prepare(sealed.write);
-    assert!(r.w.state.flow.is_none() && r.w.state.said.as_deref() == Some(done_there()));
+    r.w.prepare(sealed.write.clone());
+    assert!(r.w.state.flow.is_none() && r.w.state.said.as_deref() == Some(older_there()));
     for (tab, name) in acts {
         assert!(!on(&mut r.w, tab, name), "{name}: greyed");
     }
-    assert_eq!(r.sent_writes(), 0);
-    snap.vrchat_login.through = through(false);
+    snap.vrchat_login.through = through(Acts::Does);
     r.w.snap = Arc::new(snap);
     r.w.frame();
     open(&mut r.w);
-    assert!(on(&mut r.w, page::Tab::Posts, "New post"), "signed in here again");
+    for (tab, name) in acts {
+        assert!(on(&mut r.w, tab, name), "{name}: done through the other computer");
+    }
+    r.w.prepare(upload);
+    assert!(r.w.state.flow.is_none() && r.w.state.said.as_deref() == Some(done_there()), "no upload goes through");
+    r.w.prepare(sealed.write);
+    assert!(matches!(r.w.state.flow, Some(Flow::Preparing { .. })), "a change of a role does");
+    assert_eq!(r.sent_writes(), 0);
 }
 
 /// verify3 Major 7: a confirmation that comes under a key already held down is not confirmed by it, through the page's own

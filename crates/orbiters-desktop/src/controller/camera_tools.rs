@@ -623,7 +623,7 @@ impl Controller {
         std::thread::Builder::new()
             .name("camera-demo-avatar".into())
             .spawn(move || {
-                let worn = ctl.avatar_gun_wear(id, || !ctl.is_capturing());
+                let worn = orbiters_core::vrchat_api::through::carry::pressed(|| ctl.avatar_gun_wear(id, || !ctl.is_capturing()));
                 let signed_in = ctl.vrchat_source().direct_available();
                 ctl.update(|s| {
                     s.camera_tools.demo = if worn { Demo::Done } else { Demo::Error(super::avatar_gun::Failure::DidNotFollow { signed_in }.says().into()) };

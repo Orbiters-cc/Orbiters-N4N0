@@ -174,7 +174,14 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         .then(|| login.error.clone())
         .flatten();
     if states::live(&state.data) == states::Live::SignedIn {
-        return y;
+        return match &login.through {
+            Some(through) if through.live => {
+                let line = orbiters_i18n::tr!("Through {device}", device = through.name);
+                widgets::text_truncated(&ui.painter().clone(), pos2(inner.left() + 2.0, y + 7.0), Align2::LEFT_CENTER, &Txt::new(&line, 12.0).color(theme::fg_4()), inner.width() - 4.0);
+                y + 20.0
+            }
+            _ => y,
+        };
     }
     // Stream V: VRCX or VRCNext follows VRChat here: the list is live as their files; one quiet line instead of the card.
     if states::connected(&state.data).is_some() {
@@ -351,7 +358,7 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
             Some(f) => states::boop(&state.data, f, state.booped.get(from).map(|b| b.0), clock, now),
             None if state.data.possible.boop => Reach::Ready,
             None if state.data.kept.is_some() => Reach::Waiting,
-            None if state.data.elsewhere => Reach::Elsewhere,
+            None if state.data.elsewhere => Reach::Elsewhere(state.data.elsewhere_why()),
             None => Reach::SignIn,
         };
         let at = Rect::from_min_size(pos2(close.left() - 4.0 - back_w, rect.center().y - 15.0), vec2(back_w, 30.0));
@@ -393,8 +400,8 @@ pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach:
     match reach {
         Reach::NotNow => false,
         // A copy (VRCX / VRCNext): there, greyed, and why on hover (stream V: never a dead button).
-        Reach::SignIn | Reach::Elsewhere => {
-            let why = if reach == Reach::Elsewhere { Some(tr("This can only be done on the computer that is signed in to VRChat.")) } else { why };
+        Reach::SignIn | Reach::Elsewhere(_) => {
+            let why = if let Reach::Elsewhere(why) = reach { Some(why) } else { why };
             let p = ui.painter();
             p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.05));
             pill_content(p, rect, glyph, label, theme::fg_4());
@@ -482,8 +489,8 @@ pub(super) fn boop_button(ui: &mut Ui, center: egui::Pos2, size: f32, salt: (&st
             (theme::white(0.05), theme::fg_4())
         }
         Reach::Waiting => (theme::white(0.05), theme::fg_4()),
-        Reach::SignIn | Reach::Elsewhere => {
-            let why = if reach == Reach::Elsewhere { tr("This can only be done on the computer that is signed in to VRChat.") } else { tr("Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).") };
+        Reach::SignIn | Reach::Elsewhere(_) => {
+            let why = if let Reach::Elsewhere(why) = reach { why } else { tr("Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).") };
             ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(why);
             (theme::white(0.04), theme::fg_4())
         }
@@ -837,9 +844,9 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     // An instance that takes the account without asking: Select (into Where) in Request's place (REQUEST23); both words
     // get the wider one's room, so a row never jumps between them.
     // (A copy's row too, stream V round 2: Select needs no session, VRChat's link goes there.)
-    let select = matches!(request, Reach::Ready | Reach::SignIn | Reach::Elsewhere).then(|| super::previous::friend_selectable(state, friend)).flatten();
+    let select = matches!(request, Reach::Ready | Reach::SignIn | Reach::Elsewhere(_)).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let request_w = match request {
-        Reach::Ready | Reach::Waiting | Reach::SignIn | Reach::Elsewhere => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
+        Reach::Ready | Reach::Waiting | Reach::SignIn | Reach::Elsewhere(_) => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
         Reach::Sent => pill_width(ui, tr_ctx("sent", "Sent")),
         Reach::Cooling(_) => 74.0,
         _ => 0.0,
@@ -1361,7 +1368,7 @@ mod tests {
     /// here, as with nobody signed in; and what reaches a person is not offered as if it went.
     #[test]
     fn through_another_computer_play_starts_a_public_instance_and_nothing_is_sent() {
-        use crate::controller::vrchat_login::{Status, Through};
+        use crate::controller::vrchat_login::{Acts, Status, Through};
         let data = orbiters_core::launcher::sample();
         let orbiters_core::launcher::Source::SignedIn { user_id, name } = data.source.clone() else { panic!("a signed-in list") };
         let user = orbiters_core::vrchat_api::User { id: user_id, display_name: name, ..Default::default() };
@@ -1376,11 +1383,11 @@ mod tests {
             who.can_create
         };
         assert!(can_create(&state, None), "signed in here");
-        assert!(!can_create(&state, Some(Through { live: true, ..Default::default() })));
+        assert!(!can_create(&state, Some(Through { live: true, acts: Acts::Reads, ..Default::default() })));
         let data = Arc::make_mut(&mut state.data);
         (data.possible.invites, data.possible.request_invite, data.possible.boop) = (false, false, false);
         data.elsewhere = true;
         let friend = data.friends.iter().find(|f| f.presence == Presence::InGame && matches!(f.whereabouts, Whereabouts::World(_))).unwrap().clone();
-        assert_eq!([states::boop(&state.data, &friend, None, 0.0, 0), states::request(&state.data, &friend, None, 0.0, 0)], [Reach::Elsewhere; 2]);
+        assert_eq!([states::boop(&state.data, &friend, None, 0.0, 0), states::request(&state.data, &friend, None, 0.0, 0)], [Reach::Elsewhere(state.data.elsewhere_why()); 2]);
     }
 }

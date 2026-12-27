@@ -337,8 +337,8 @@ fn grid<'a>(ui: &mut Ui, state: &mut State, s: &mut Section, leaving: &[Leaving]
     // (What is asked for last comes first: the icons, small and telling, before the banners.)
     let banners: Vec<_> = shown.iter().map(|g| state.wide_picture(&g.banner)).collect();
     let icons_: Vec<_> = shown.iter().map(|g| state.picture(&g.icon)).collect();
-    // (VRChat used through another of the member's computers: a group is left there.)
-    let blocked = state.data.elsewhere.then(|| tr("This can only be done on the computer that is signed in to VRChat."));
+    // (VRChat used through another of the member's computers, which only reads for this one.)
+    let blocked = state.data.elsewhere.then(|| if state.data.checking { state.data.elsewhere_why() } else { crate::controller::groups::older_there() });
     let mut pressed = None;
     // The cards glide when their list changes, and stand still when the window's width does.
     let still = area.width().to_bits();

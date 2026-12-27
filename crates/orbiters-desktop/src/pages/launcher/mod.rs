@@ -269,9 +269,14 @@ impl State {
         if ids.as_ref().is_none_or(|(from, _)| !Arc::ptr_eq(from, &self.data)) {
             #[cfg(test)]
             ROSTER_IDS_READ.with(|count| count.set(count.get() + self.data.friends.len()));
-            *ids = Some((self.data.clone(), self.data.friends.iter().map(|friend| friend.id.clone()).collect()));
+            *ids = Some((self.data.clone(), self.data.everyone().map(|friend| friend.id.clone()).collect()));
         }
         ids.as_ref().is_some_and(|(_, ids)| ids.contains(id))
+    }
+
+    /// What is said of `id`, who has no row in the list: a friend nobody here can name yet is one all the same.
+    pub(in crate::pages) fn not_listed(&self, id: &str) -> &'static str {
+        if self.data.is_friend(id) { tr("Friend") } else { tr("Not in your friends list") }
     }
 
     /// What the controller knows now (the page keeps where the person was in the list).
@@ -738,6 +743,19 @@ impl State {
             // Never reached the service: nothing went, so nothing says it did.
             self.unnote(&action);
         }
+    }
+
+    /// Tests: a button of Home pressed on the list of `snap`, as this window shows it. Whether anything was sent.
+    #[cfg(test)]
+    pub(crate) fn press_for_tests(snap: &crate::state::Snapshot, action: Action, send: impl FnOnce(Action) -> bool) -> bool {
+        let login = &snap.vrchat_login;
+        let mut home = State { data: snap.launcher.arc(), login: Some(login.user.as_ref().map(|u| u.id.clone())), held: held(&snap.launcher, login), ..Default::default() };
+        let mut sent = false;
+        home.press(0.0, action, |a| {
+            sent = send(a);
+            sent
+        });
+        sent
     }
 
     /// The action bound to the VRChat account whose list is on show: the service sends nothing with another one.

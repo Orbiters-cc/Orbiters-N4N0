@@ -3262,7 +3262,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1239: nobody signed in here, VRChat used through another of the member's computers, that one out of reach, offered
     // after a sign-out here, and that one's N4N0 too old for it.
-    for name in ["settings-vrchat-through", "settings-vrchat-through-away", "settings-vrchat-through-offer", "settings-vrchat-through-older"] {
+    for name in ["settings-vrchat-through", "settings-vrchat-through-away", "settings-vrchat-through-offer", "settings-vrchat-through-older", "settings-vrchat-through-no-way"] {
         use crate::controller::vrchat_login::{Through, ThroughOffer};
         let mut snapshot = signed_in.clone();
         let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
@@ -3273,10 +3273,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         match name {
             "settings-vrchat-through-offer" => login.through_offer = Some(ThroughOffer::Use("Studio PC".into())),
             "settings-vrchat-through-older" => login.through_offer = Some(ThroughOffer::Update("Studio PC".into())),
+            "settings-vrchat-through-no-way" => login.through_offer = Some(ThroughOffer::NoWay("Studio PC".into())),
             _ => {
                 login.verified_for.as_mut().unwrap().user = Some(me.id.clone());
                 login.user = Some(me);
-                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through" });
+                login.through = Some(Through { device: "made-up".into(), name: "Studio PC".into(), live: name == "settings-vrchat-through", acts: crate::controller::vrchat_login::Acts::Does });
             }
         }
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });

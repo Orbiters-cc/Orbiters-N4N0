@@ -321,7 +321,13 @@ impl Controller {
             let user = st.user.as_ref().or(st.known.as_ref()).map(|u| u.id.clone());
             st.verified_for = user.is_some().then(|| stamp.said(user.as_deref()));
             written = true;
-            *st != before
+            let mut changed = *st != before;
+            // With the way itself, never apart from it: what Home's list offers of it.
+            if let Some(checking) = rt.hold_to_way(&s.launcher) {
+                s.launcher.only_shows(checking);
+                changed = true;
+            }
+            changed
         });
         written
     }
@@ -355,6 +361,12 @@ impl Controller {
     /// Home's list, changed by what `by`'s session gave, only while that is the session of the member signed in now and
     /// the list is that account's (the one on show, or the one `f` puts there). Whether it was written. What this computer says stays as it is.
     pub(super) fn publish_launcher(&self, by: &By, f: impl FnOnce(&mut LauncherState)) -> bool {
+        self.publish_launcher_of(by, None, f)
+    }
+
+    /// [`Self::publish_launcher`] for what was read with a client (`way`, and whether it goes through another computer): not
+    /// written either once VRChat is used another way, be it as the same account ([`Runtime::is_way`]).
+    pub(super) fn publish_launcher_of(&self, by: &By, way: Option<(&Arc<ClientLock>, bool)>, f: impl FnOnce(&mut LauncherState)) -> bool {
         let mut written = false;
         self.update_if(|s| {
             let now = self.vrchat_stamp_of(&s.account);
@@ -368,9 +380,15 @@ impl Controller {
                 return false;
             }
             let mut rt = self.vrchat_login.locked();
+            if way.is_some_and(|(client, through)| !rt.is_way(client, through)) {
+                return false;
+            }
             let mut state = (*s.launcher).clone();
             f(&mut state);
             carry(&s.launcher, &mut state);
+            if let Some(checking) = rt.hold_to_way(&state) {
+                state.only_shows(checking);
+            }
             // Onto that account's list, or as it: what a session says is in no other.
             if !matches!(&state.source, Source::SignedIn { user_id, .. } if *user_id == by.user) {
                 return false;

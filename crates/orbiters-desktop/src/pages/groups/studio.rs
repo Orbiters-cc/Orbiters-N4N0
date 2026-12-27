@@ -74,8 +74,9 @@ pub(crate) struct Studio {
     exporting: Option<mpsc::Receiver<Exported>>,
     /// The upload's PNG being made, then on its way (prepare → confirm → commit).
     making_upload: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
-    /// Why nothing of it goes to VRChat from this computer ([`State::blocked`]).
+    /// Why nothing of it goes to VRChat from this computer ([`State::blocked`]), and why no upload does.
     blocked: Option<&'static str>,
+    upload_blocked: Option<&'static str>,
     /// Uploaded to the gallery, the group not changed yet (M6): the ledger's word, with the art it was made from.
     pub uploaded: Option<super::Uploaded>,
     /// A file chosen while another is being opened: the last one only (M5).
@@ -112,6 +113,7 @@ impl Studio {
             exporting: None,
             making_upload: None,
             blocked: None,
+            upload_blocked: None,
             uploaded: None,
             queued: None,
             choice: 0,
@@ -383,9 +385,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let scope = state.scope.clone();
     let busy = state.flow.is_some();
     let uploaded = state.studio.as_ref().map(|s| s.card.id.clone()).and_then(|g| state.uploads(&g).into_iter().find(|u| u.slot == ArtSlot::Banner));
-    let (staged, blocked) = (state.staged, state.blocked());
+    let (staged, blocked, upload_blocked) = (state.staged, state.blocked(), state.upload_blocked());
     let Some(studio) = state.studio.as_mut() else { return };
-    studio.blocked = blocked;
+    (studio.blocked, studio.upload_blocked) = (blocked, upload_blocked);
     if !staged {
         studio.uploaded = uploaded;
     }
@@ -903,7 +905,7 @@ fn export_card(ui: &mut Ui, studio: &mut Studio, busy: bool, acts: &mut Vec<Act>
                     acts.push(Act::Apply(r.rect));
                 }
             } else {
-                let r = super::acting(widgets::Button::new(tr("Upload to my gallery, then apply")).icon(icons::UPLOAD_SIMPLE), art && has && !busy && studio.making_upload.is_none(), studio.blocked).id_salt("studio-upload").show(ui);
+                let r = super::acting(widgets::Button::new(tr("Upload to my gallery, then apply")).icon(icons::UPLOAD_SIMPLE), art && has && !busy && studio.making_upload.is_none(), studio.upload_blocked).id_salt("studio-upload").show(ui);
                 if widgets::activated_fresh(&r) {
                     acts.push(Act::Upload(r.rect));
                 }

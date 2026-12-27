@@ -973,7 +973,7 @@ impl Controller {
         orbiters_core::threads::start("avatar-gun-undo", move || {
             log_info!("avatar gun: Undo of {}: back to {before}", hit.shot, before = before); // i18n: not shown (a log's line)
             // The person's own, whatever the settings say.
-            if ctl.avatar_gun_wear(&before, || true) {
+            if orbiters_core::vrchat_api::through::carry::pressed(|| ctl.avatar_gun_wear(&before, || true)) {
                 {
                     let mut rt = ctl.avatar_gun.locked();
                     (rt.before, rt.put_on) = (None, None);

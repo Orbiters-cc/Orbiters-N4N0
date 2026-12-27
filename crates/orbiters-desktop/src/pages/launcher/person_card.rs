@@ -126,11 +126,11 @@ fn tags(profile: &Profile, who: Who) -> Vec<Tag> {
 }
 
 /// What the person is to the account, and how they are called.
-fn relation(profile: &Profile, who: Who) -> String {
+fn relation(profile: &Profile, who: Who, not_listed: &'static str) -> String {
     let who = match who {
         Who::Own => tr("Your profile"),
         Who::Friend => tr("Friend"),
-        Who::Known | Who::Met => tr("Not in your friends list"),
+        Who::Known | Who::Met => not_listed,
     };
     if profile.pronouns.trim().is_empty() { who.into() } else { format!("{who} · {}", profile.pronouns.trim()) }
 }
@@ -345,7 +345,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         y = sr.bottom();
     }
     y += 6.0;
-    widgets::text_truncated(&p, pos2(x, y + 9.0), Align2::LEFT_CENTER, &Txt::new(relation(profile, who), 12.5).color(theme::fg_3()), inner);
+    widgets::text_truncated(&p, pos2(x, y + 9.0), Align2::LEFT_CENTER, &Txt::new(relation(profile, who, state.not_listed(&friend.id)), 12.5).color(theme::fg_3()), inner);
     y += 18.0;
 
     let (tags, at, tags_h) = &plan.tags;

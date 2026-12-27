@@ -2,7 +2,7 @@
 //! the member's devices as its own verified log says, the other devices, a pairing in progress on either side, a start over
 //! waiting, and the presses of Settings, My devices. The service's side is `controller/devices.rs`.
 
-use orbiters_i18n::tr;
+use orbiters_i18n::{fill, tr};
 use serde::{Deserialize, Serialize};
 
 /// What the window shows of this app among the member's devices.
@@ -74,6 +74,9 @@ pub struct Status {
     pub vrchat_trouble: Option<String>,
     #[serde(default)]
     pub vrchat_borrowed: bool,
+    /// What this device did at VRChat for the others, the newest first; those removed since too.
+    #[serde(default)]
+    pub vrchat_deeds: Vec<ThroughDeed>,
     /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
     /// new is applied, and nothing is done outside this app, until it answers (B5).
     #[serde(default)]
@@ -220,6 +223,131 @@ pub enum State {
     Unavailable(String),
     /// Another copy of this computer (the same device key) writes too: this one writes nothing more; set it up again.
     Cloned,
+}
+
+/// Of what kind something done at VRChat for another device was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeedKind {
+    Profile,
+    Avatar,
+    Favourites,
+    Instance,
+    Invite,
+    InviteSelf,
+    RequestInvite,
+    AnswerInvite,
+    Boop,
+    Notification,
+    JoinGroup,
+    LeaveGroup,
+    GroupPicture,
+    RoleGiven,
+    RoleTaken,
+    NewRole,
+    ChangeRole,
+    DeleteRole,
+    NewPost,
+    DeletePost,
+    /// One of the account's saved messages was written over, for the words of an invitation.
+    SavedMessage,
+    /// Of a later version.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl DeedKind {
+    /// Whether it changed a group, or left it: said when it happens, not only in the list.
+    pub fn of_a_group(self) -> bool {
+        use DeedKind::*;
+        matches!(self, LeaveGroup | GroupPicture | RoleGiven | RoleTaken | NewRole | ChangeRole | DeleteRole | NewPost | DeletePost)
+    }
+}
+
+/// Something one device pressed that this one did at VRChat for it (batch 1239). A name that is not known is VRChat's id of it,
+/// or empty where there is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThroughDeed {
+    /// Unix seconds.
+    pub at: u64,
+    /// The device's name then, which it gives itself; its key's code, which it cannot choose; and its id.
+    pub device: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub id: String,
+    /// Which action this is the line of ([`orbiters_core::vrchat_api::through::desk::Room::did`]).
+    #[serde(default)]
+    pub line: String,
+    pub kind: DeedKind,
+    #[serde(default)]
+    pub person: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub role: String,
+    /// The role's new name, where it was given one.
+    #[serde(default)]
+    pub now: String,
+    /// The role manages or moderates the group.
+    #[serde(default)]
+    pub manages: bool,
+    /// VRChat answered; otherwise it may not have been done.
+    pub sure: bool,
+    /// Its answer is still awaited.
+    #[serde(default)]
+    pub under_way: bool,
+}
+
+impl ThroughDeed {
+    /// The device it was done for, with its code: a name alone may be another one's.
+    pub fn by(&self) -> String {
+        match (self.device.is_empty() || self.device == self.code, self.code.is_empty()) {
+            (_, true) => self.device.clone(),
+            (true, _) => self.code.clone(),
+            _ => format!("{} ({})", self.device, self.code),
+        }
+    }
+
+    /// What was done, as the person reads it.
+    pub fn what(&self) -> String {
+        let what = self.said();
+        if self.manages { format!("{what} · {}", tr("a role that manages the group")) } else { what }
+    }
+
+    fn said(&self) -> String {
+        use DeedKind::*;
+        let with = |text: &str| fill(text, &[("person", &self.person), ("group", &self.group), ("role", &self.role), ("now", &self.now)]);
+        let (person, group, role) = (!self.person.is_empty(), !self.group.is_empty(), !self.role.is_empty());
+        match self.kind {
+            Profile => tr("Changed your VRChat profile or status through this computer").into(),
+            Avatar => tr("Changed your avatar through this computer").into(),
+            Favourites => tr("Changed your VRChat favorites through this computer").into(),
+            Instance => tr("Created an instance through this computer").into(),
+            Invite if person => with(&tr("Invited {person}")),
+            RequestInvite if person => with(&tr("Asked {person} for an invite")),
+            Boop if person => with(&tr("Booped {person}")),
+            Invite | RequestInvite | Boop | AnswerInvite => tr("Sent an invite, a request or a boop through this computer").into(),
+            InviteSelf => tr("Invited you to an instance").into(),
+            Notification => tr("Hid a VRChat notification through this computer").into(),
+            SavedMessage => tr("Wrote over one of your saved VRChat messages for an invitation").into(),
+            JoinGroup if group => with(&tr("Joined the group {group}")),
+            JoinGroup => tr("Joined a VRChat group").into(),
+            LeaveGroup if group => with(&tr("Left the group {group}")),
+            GroupPicture if group => with(&tr("Changed the pictures of the group {group}")),
+            RoleGiven if person && group && role => with(&tr("Gave {person} the role {role} in {group}")),
+            RoleTaken if person && group && role => with(&tr("Took the role {role} from {person} in {group}")),
+            NewRole if group && role => with(&tr("Created the role {role} in {group}")),
+            ChangeRole if group && role && !self.now.is_empty() => with(&tr("Changed the role {role} in {group}, now called {now}")),
+            ChangeRole if group && role => with(&tr("Changed the role {role} in {group}")),
+            DeleteRole if group && role => with(&tr("Deleted the role {role} in {group}")),
+            NewPost if group => with(&tr("Posted in the group {group}")),
+            DeletePost if group => with(&tr("Deleted a post in the group {group}")),
+            LeaveGroup | GroupPicture | RoleGiven | RoleTaken | NewRole | ChangeRole | DeleteRole | NewPost | DeletePost => tr("Changed something in a VRChat group through this computer").into(),
+            Other => tr("Changed something on VRChat through this computer").into(),
+        }
+    }
 }
 
 /// Another device of the member.

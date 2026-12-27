@@ -124,7 +124,7 @@ pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: b
     let equip = selected.as_ref().map(|(a, c, _)| gallery::equip_view(snap, &a.id, c, worn));
     let mut favorite_rows = Vec::new();
     let mut favorite_result = None;
-    let favorite = selected.as_ref().filter(|_| snap.vrchat_login.own_user().is_some() && equip.as_ref().is_some_and(|v| !v.hidden)).map(|(a, _, _)| {
+    let favorite = selected.as_ref().filter(|_| snap.vrchat_login.changing_user().is_some() && equip.as_ref().is_some_and(|v| !v.hidden)).map(|(a, _, _)| {
         let star = favorites.star(user, &a.id);
         let (label, enabled) = gallery::favorite_label(&star);
         if favorites.user.as_deref() == user {

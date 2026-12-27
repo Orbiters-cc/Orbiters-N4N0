@@ -1921,12 +1921,13 @@ impl Engine {
             return Vec::new();
         }
         let afresh = self.away.take().is_some_and(|since| now - since > LATE_S || now < since);
+        // (Someone of whom only that they are a friend is known: as they were, until more is.)
+        let friends = || friends.iter().filter(|f| !f.only_listed);
         let mine_was = std::mem::replace(&mut self.mine, mine.map(str::to_string));
         let mut out: Vec<Run> = Vec::new();
         if !afresh {
             // Only who changed, or everyone when the person moved themselves.
-            let changed: Vec<(&Friend, &Seen)> = friends
-                .iter()
+            let changed: Vec<(&Friend, &Seen)> = friends()
                 .filter_map(|f| self.seen.get(&f.id).filter(|was| !was.same(f)).map(|was| (f, was)))
                 .filter(|(f, _)| !orbiters_core::service_accounts::is_service(&f.id))
                 .collect();
@@ -1942,7 +1943,7 @@ impl Engine {
                 }
             }
         }
-        for f in friends {
+        for f in friends() {
             if self.seen.get(&f.id).is_none_or(|was| !was.same(f)) {
                 self.seen.insert(f.id.clone(), Seen::of(f));
             }

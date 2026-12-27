@@ -167,6 +167,10 @@ pub struct Friend {
     /// When a boop / an invite request to them is allowed again (our own per-person cool-down); `None`: now.
     pub boop_ready_at: Option<i64>,
     pub request_ready_at: Option<i64>,
+    /// Only that they are a friend, and in which section, is known now: the account lists them and no page of the friends list gave
+    /// them ([`crate::launcher_feed::listed_only`]). The rest is as they were known before, or empty; never where they are.
+    #[serde(default)]
+    pub only_listed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,6 +696,11 @@ pub struct LauncherState {
     pub me: Option<Friend>,
     /// Every friend, by no particular order; [`FriendGroup::members`] give the order.
     pub friends: Vec<Friend>,
+    /// Friends the account lists of whom nobody here knows more, not even a name: on no page, and never seen before. In no list, no
+    /// count and no section; but friends ([`LauncherState::is_friend`]), so whoever acts on someone being a friend no more reads
+    /// [`LauncherState::everyone`]. The first page or message that names one puts them among the others.
+    #[serde(default)]
+    pub unnamed: Vec<Friend>,
     pub groups: Vec<FriendGroup>,
     /// Newest first.
     pub invites: Vec<Invite>,
@@ -717,6 +726,9 @@ pub struct LauncherState {
     /// (batch 1239): what reaches a person says so before it is pressed.
     #[serde(default)]
     pub elsewhere: bool,
+    /// Whether that computer does what is pressed here is being asked: until it said so, nothing is sent ([`Self::elsewhere`]).
+    #[serde(default)]
+    pub checking: bool,
     /// A signed-in account's list that is not following VRChat now, why, and since when (batch 1129 B: a list two days old
     /// showed as live with a small grey date). `None` while it follows VRChat.
     #[serde(default)]
@@ -904,8 +916,38 @@ pub struct StartTrouble {
 }
 
 impl LauncherState {
+    /// Shown without sending anything from it: what reaches a person is not offered ([`Self::elsewhere`]).
+    pub fn only_shows(&mut self, checking: bool) {
+        (self.possible.invites, self.possible.request_invite, self.possible.boop) = (false, false, false);
+        (self.elsewhere, self.checking) = (true, checking);
+    }
+
+    /// What is said where something is not sent from here ([`Self::elsewhere`]).
+    pub fn elsewhere_why(&self) -> &'static str {
+        if self.checking {
+            orbiters_i18n::tr("Checking the other computer…")
+        } else {
+            orbiters_i18n::tr("This can only be done on the computer that is signed in to VRChat.")
+        }
+    }
     pub fn friend(&self, id: &str) -> Option<&Friend> {
         self.friends.iter().find(|friend| friend.id == id)
+    }
+    /// Every friend of the account's, those nobody here can name too ([`Self::unnamed`]): who is a friend, not who is shown.
+    pub fn everyone(&self) -> impl Iterator<Item = &Friend> {
+        self.friends.iter().chain(&self.unnamed)
+    }
+    /// The friend `id`, be it one nobody here can name.
+    pub fn member(&self, id: &str) -> Option<&Friend> {
+        self.everyone().find(|friend| friend.id == id)
+    }
+    pub fn is_friend(&self, id: &str) -> bool {
+        self.member(id).is_some()
+    }
+    /// Those without a name leave the list for [`Self::unnamed`].
+    pub fn set_unnamed_apart(&mut self) {
+        let (named, unnamed) = std::mem::take(&mut self.friends).into_iter().partition(|f| !f.name.is_empty());
+        (self.friends, self.unnamed) = (named, unnamed);
     }
 
     /// The friends by section exactly as Home lists them (batch 1201 A: the assistant said "only offline friends" while Home
@@ -996,6 +1038,7 @@ pub fn sample() -> LauncherState {
         favourite_groups: groups.iter().map(|g| (*g).into()).collect(),
         boop_ready_at: if n == 4 { Some(NOW + 40) } else { None },
         request_ready_at: None,
+        only_listed: false,
     };
     use Platform as P;
     use Presence as Pr;
@@ -1089,6 +1132,7 @@ pub fn sample() -> LauncherState {
         possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
         me: Some(me),
         friends,
+        unnamed: Vec::new(),
         groups,
         invites,
         boops,
@@ -1100,6 +1144,7 @@ pub fn sample() -> LauncherState {
         loading: false,
         kept: None,
         elsewhere: false,
+        checking: false,
         behind: None,
         unresolved: 0,
         profiles: vec![

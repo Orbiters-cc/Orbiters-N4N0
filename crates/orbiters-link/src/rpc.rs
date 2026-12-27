@@ -6,16 +6,17 @@ use crate::admission::NOT_APPROVED;
 use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
 use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
 use bytes::Bytes;
-use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
-use noq::StreamAffinity;
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, WriteError};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path.
+/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path: nothing was done with it.
 pub(crate) const NOT_DIRECT: &[u8] = b"not direct";
+/// The same once it was handled and only its reply has no direct path left: the caller must not take it for one that never came.
+const REPLY_NOT_DIRECT: &[u8] = b"handled, its reply not direct";
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type RequestHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<Result<Bytes, String>> + Send + Sync>;
@@ -194,12 +195,17 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     if !inner.approved(&peer) {
         return refuse_removed(&inner, &conn);
     }
-    // The direct path it came on is still the one its reply takes; gone meanwhile, nothing personal is written.
+    // Its reply takes a direct path, and another when that one closes; with none left, nothing personal is written.
     if direct.is_some() {
-        match blobs::direct_path(&conn) {
-            Some(path) if send.set_affinity(StreamAffinity::Sticky(path)).is_ok() => {}
-            _ => return reply(&inner, send, Status::Failed, NOT_DIRECT).await,
-        }
+        let kept = blobs::direct_path(&conn).filter(|_| !inner.no_way_back.load(Ordering::SeqCst));
+        let kept = kept.and_then(|path| blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace));
+        let Some(kept) = kept else { return reply(&inner, send, Status::Failed, REPLY_NOT_DIRECT).await };
+        // Until the other device has all of it (this returns before: its place among the requests is free again).
+        let (sent, most) = (send.clone(), inner.limits.call_timeout);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(most, sent.stopped()).await;
+            drop(kept);
+        });
     }
     // The guard of its kind, at the moment the reply is written.
     if answer.is_ok() && inner.handlers.guards.get(&kind).is_some_and(|g| !g()) {
@@ -250,7 +256,8 @@ fn closed(e: impl std::fmt::Display) -> LinkError {
     LinkError::Closed(e.to_string())
 }
 
-pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
+/// `still`: asked with the way there and a stream on it, right before the first byte is written.
+pub(crate) async fn call<S: Fn() -> bool + ?Sized>(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8], still: &S) -> Result<Reply, LinkError> {
     if body.len() as u64 > kind.max_request as u64 {
         return Err(LinkError::TooLarge);
     }
@@ -270,13 +277,26 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
             }
             Err(e) => return Err(closed(e)),
         };
-        if let Some(path) = direct {
-            send.set_affinity(StreamAffinity::Sticky(path)).map_err(|_| LinkError::NotDirect)?;
+        let _kept = match direct {
+            Some(path) => Some(blobs::on_direct(&conn, &send, path, inner.limits.direct_path_grace).ok_or(LinkError::NotDirect)?),
+            None => None,
+        };
+        if !still() {
+            let _ = send.reset(VarInt::from_u32(0));
+            return Err(LinkError::CalledOff);
         }
         let exchange = async {
-            send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
-            send.write_all(body).await.map_err(closed)?;
-            send.finish().map_err(closed)?;
+            // The other side can answer before it has read it all, and then reads no more: a request it does not know, one too many, one it
+            // refuses. Its answer is there to read; an end of the writing alone was taken for a lost device, "offline" for "older".
+            let write = async {
+                send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await?;
+                send.write_all(body).await
+            };
+            match write.await {
+                Ok(()) => send.finish().map_err(closed)?,
+                Err(WriteError::Stopped(_)) => {}
+                Err(e) => return Err(closed(e)),
+            }
             let mut head = [0u8; RPC_HEAD];
             recv.read_exact(&mut head).await.map_err(closed)?;
             let (version, word, len) = wire::parse_head(&head);

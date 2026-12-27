@@ -5,8 +5,9 @@
 //!
 //! Only what is verified is kept: a list whose `verified_for` is a member's account, while VRChat says that account is
 //! signed in. Signing out removes it all ([`Controller::kept_forget`]); a write begun before that writes nothing after.
-//! Nothing is written here of an account used through another of the member's computers (batch 1239): this store is not sealed,
-//! and that account is not signed in on this one.
+//! Nothing is written there of an account used through another of the member's computers (batch 1239): that store is not sealed,
+//! and that account is not signed in on this one. Its list is kept in one sealed file of its own ([`ThroughKept`]), which goes
+//! when VRChat is not used through that computer any more ([`Controller::kept_through_forget`]).
 
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
@@ -16,6 +17,7 @@ use super::{groups, Controller, Shared};
 use orbiters_core::group_events::{self, CalendarEvent, EVENTS_KEPT};
 use orbiters_core::groups::GroupCard;
 use orbiters_core::launcher::{LauncherState, Possible, Source};
+use orbiters_core::vrchat_api::User;
 use orbiters_core::vrchat_store::{self as store, kind, Account, Change, Record, Store, World, ONLY};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,15 +44,45 @@ pub(super) struct Keeper {
 impl Default for Keeper {
     fn default() -> Self {
         // Tests keep nothing unless they give a folder of their own.
-        Self { bell: Arc::default(), rt: Mutex::new(Runtime { root: (!cfg!(test)).then(store::root), open: None, forgets: 0 }) }
+        Self { bell: Arc::default(), rt: Mutex::new(Runtime { root: (!cfg!(test)).then(store::root), open: None, through: None, forgets: 0 }) }
     }
 }
 
 struct Runtime {
     root: Option<PathBuf>,
     open: Option<Open>,
+    through: Option<ThroughWritten>,
     /// Bumped at each sign-out: what was begun before it writes nothing.
     forgets: u64,
+}
+
+/// What is kept of an account used through another of the member's computers: the list as it was, and through which one.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ThroughKept {
+    account: Account,
+    pub(super) device: String,
+    pub(super) name: String,
+    pub(super) user: User,
+    /// When the list was last live.
+    seen: i64,
+    list: LauncherState,
+    worlds: HashMap<String, (String, String)>,
+    decorations: HashMap<String, String>,
+}
+
+/// Beside the accounts' folders.
+const THROUGH: &str = "vrchat-through.bin";
+const THROUGH_ENTROPY: &[u8] = b"orbiters-vrchat-through-kept/1";
+/// Kept without being used this long at most, as the folders are.
+const THROUGH_FOR: i64 = store::UNUSED_DAYS as i64 * 86_400;
+
+/// What was last written of it, to write only what changed.
+struct ThroughWritten {
+    list: Arc<LauncherState>,
+    device: String,
+    worlds: HashMap<String, (String, String)>,
+    decorations: HashMap<String, String>,
+    seen: i64,
 }
 
 struct Open {
@@ -63,6 +95,10 @@ struct Open {
 }
 
 impl Runtime {
+    fn through_file(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.with_file_name(THROUGH))
+    }
+
     /// The account's store, for writing: its folder made if it has none.
     fn open(&mut self, account: &Account) -> Option<&mut Open> {
         let root = self.root.clone()?;
@@ -180,7 +216,7 @@ impl Controller {
             return;
         }
         if view.vrchat_login.through.is_some() || self.vrchat_through_held().is_some() {
-            return;
+            return self.kept_through_save(&view.vrchat_login, forgets, list, account, leaving);
         }
         let (worlds, decorations) = self.launcher_lookups();
         let mut rt = self.kept();
@@ -215,9 +251,87 @@ impl Controller {
         }
     }
 
+    /// [`Self::kept_save`] of an account used through another computer: whole, sealed, only while it still is.
+    fn kept_through_save(&self, login: &super::vrchat_login::Status, forgets: u64, list: Arc<LauncherState>, account: Account, leaving: bool) {
+        let (Some(through), Some(user)) = (&login.through, &login.user) else { return };
+        let (worlds, decorations) = self.launcher_lookups();
+        let mut rt = self.kept();
+        // Ended meanwhile: what ended it takes the file away under this same lock, and nothing is written after.
+        if rt.forgets != forgets || self.vrchat_through_held().is_none_or(|(device, of, _)| device != through.device || of != account.user()) {
+            return;
+        }
+        let Some(file) = rt.through_file() else { return };
+        let at = now();
+        let same = rt.through.as_ref().is_some_and(|w| w.device == through.device && w.worlds == worlds && w.decorations == decorations && store::launcher_changes(Some(&w.list), &list, at).is_empty());
+        if same && !leaving && rt.through.as_ref().is_some_and(|w| at - w.seen < SEEN_EVERY) {
+            return;
+        }
+        let kept = ThroughKept {
+            account,
+            device: through.device.clone(),
+            name: through.name.clone(),
+            user: user.clone(),
+            seen: at,
+            list: LauncherState { friends: list.friends.clone(), ..store::head(&list) },
+            worlds: worlds.clone(),
+            decorations: decorations.clone(),
+        };
+        match orbiters_core::sealed::write(&file, &kept, THROUGH_ENTROPY) {
+            Ok(()) => rt.through = Some(ThroughWritten { list, device: kept.device, worlds, decorations, seen: at }),
+            Err(e) => orbiters_core::log_warn!("VRChat: what is read through another device could not be kept ({e})", e = e), // i18n: not shown (the log)
+        }
+    }
+
+    pub(super) fn kept_through_there(&self) -> bool {
+        self.kept().through_file().is_some_and(|f| f.exists())
+    }
+
+    /// What was kept of the account last used through another computer by the Orbiters member `member`; another member's goes.
+    pub(super) fn kept_through(&self, member: &str) -> Option<ThroughKept> {
+        let kept = {
+            let rt = self.kept();
+            let file = rt.through_file().filter(|f| f.exists())?;
+            orbiters_core::sealed::read_authenticated::<ThroughKept>(&file, THROUGH_ENTROPY).ok()?
+        };
+        let theirs = Account::of(member, &kept.user.id).as_ref() == Some(&kept.account);
+        let whole = matches!(&kept.list.source, Source::SignedIn { user_id, .. } if *user_id == kept.user.id);
+        if !theirs || !whole || now() - kept.seen > THROUGH_FOR {
+            self.kept_through_forget();
+            return None;
+        }
+        Some(kept)
+    }
+
+    /// VRChat is not used through another computer any more (unlinked, switched off, signed out there, signed in here, another
+    /// account): nothing read that way stays on this one. Tried again at the next look when the file would not go.
+    pub(super) fn kept_through_forget(&self) {
+        let mut rt = self.kept();
+        let Some(file) = rt.through_file() else { return };
+        if rt.through.is_none() && !file.exists() {
+            return;
+        }
+        rt.through = None;
+        rt.forgets += 1;
+        if let Err(e) = std::fs::remove_file(&file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                orbiters_core::log_warn!("VRChat: what was read through another device could not be removed ({e})", e = e); // i18n: not shown (the log)
+            }
+        }
+    }
+
     /// The account's kept state, for the session `by` says is its own.
     pub(super) fn kept_seed(&self, by: &By) -> Option<Seed> {
         let account = Account::of(&by.stamp.owner.member, &by.user)?;
+        if self.vrchat_through_held().is_some_and(|(_, user, _)| user == by.user) {
+            let kept = self.kept_through(&by.stamp.owner.member).filter(|k| k.account == account)?;
+            let old = now() - kept.seen > WORLD_FRESH;
+            return Some(Seed {
+                old_worlds: if old { kept.worlds.keys().cloned().collect() } else { Vec::new() },
+                worlds: kept.worlds,
+                decorations: kept.decorations,
+                list: Some(LauncherState { kept: Some(kept.seen), ..kept.list }),
+            });
+        }
         let rt = self.kept();
         let root = rt.root.as_ref()?;
         // Its folder from now on (the pages' pictures go there): only while it is signed in (a sign-out waits for `rt`).

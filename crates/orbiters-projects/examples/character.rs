@@ -12,6 +12,19 @@ fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.pop().context("missing output file")?);
     anyhow::ensure!(args.pop().as_deref() == Some("--out"), "expected --out <file>");
+    // Cargo enables dev dependencies for examples, including test-support.
+    // The command-line tool needs the project's real discovery snapshot.
+    // orbiters_home also honours an explicitly sandboxed account.
+    #[cfg(not(test))]
+    {
+        let local_data = orbiters_home::data_local_dir().context("missing local data folder")?.join("Orbiters");
+        let cache = if cfg!(target_os = "linux") {
+            orbiters_home::cache_dir().context("missing cache folder")?.join("orbiters")
+        } else {
+            local_data.join("Desktop/cache")
+        };
+        orbiters_core::paths::set_roots(orbiters_core::paths::Roots { config: cache.clone(), documents: cache.clone(), cache, local_data })?;
+    }
     let start = Instant::now();
     let source = match args.as_slice() {
         [id] => character::find(id, &discovery::cached().projects).context("No project lists that avatar")?,

@@ -47,7 +47,9 @@ impl Client {
     pub fn current_user_value(&mut self) -> Result<Value> {
         self.authenticated()?;
         let r = self.get("auth", "/auth/user")?;
-        json(&r.body)
+        let account = json(&r.body)?;
+        note_account(&account);
+        Ok(account)
     }
 
     /// The account's favourite groups of every kind (`/favorite/groups`); [`crate::launcher_feed::favourite_groups`] keeps

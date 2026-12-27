@@ -1,0 +1,15 @@
+[package]
+name = "orbiters-character"
+description = "The worn avatar standing on Home: its format, its body, PhysBones and animations."
+version.workspace = true
+edition = "2024"
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+glam = { version = "0.33", features = ["serde", "bytemuck"] }
+bytemuck = { workspace = true }
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }

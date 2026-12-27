@@ -443,6 +443,10 @@ impl Controller {
             }
             changed || ended
         });
+        if written {
+            // The same read said which avatar the account wears (batch 1252).
+            self.wears_said();
+        }
         written
     }
 

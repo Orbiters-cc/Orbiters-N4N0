@@ -1440,7 +1440,7 @@ fn orbit_gone(held_talk: bool, press: Option<u64>, held_ask: bool) -> Vec<crate:
     if held_talk {
         out.push(N4n0Command::Talk { down: false, stamp: None, press });
     }
-    out.push(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
+    out.push(N4n0Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
     if held_ask {
         out.push(N4n0Command::AskPage { open: false, quiet: false });
     }

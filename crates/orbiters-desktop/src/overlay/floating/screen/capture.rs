@@ -1,6 +1,7 @@
 //! The computer's screen as moving pictures for SteamVR: Windows Graphics Capture of a monitor or a window, on the overlay's own graphics device, each
 //! new picture copied once on the graphics card into a texture SteamVR reads itself ([`orbiters_openvr::stream`]). It is asked for a
-//! picture in the overlay's own turns: no thread, no wait, nothing through the processor. Windows that forbid capture come black.
+//! picture in the overlay's own turns: no wait, nothing through the processor. Only its start is on a thread of its own ([`Opening`]):
+//! Windows takes its time over it, and the menus and lasers stood still meanwhile (2026-12-27). Windows that forbid capture come black.
 
 use super::desk::Place;
 use super::source::{self, Source};
@@ -118,10 +119,54 @@ impl Drop for Session {
     }
 }
 
+/// A capture being started beside the overlay's loop, and since when.
+struct Opening {
+    came: std::sync::mpsc::Receiver<Opened>,
+    since: Instant,
+}
+
+/// What it came to, for the loop to take over.
+struct Opened(Result<Session, String>);
+// SAFETY: Windows' capture objects are free threaded (`CreateFreeThreaded`), and the device is the overlay's shared one, its context protected for
+// several threads (`orbiters_openvr::mirror`). The starting thread gives them away whole and keeps nothing.
+unsafe impl Send for Opened {}
+
+/// The device a capture is started on.
+struct On(ID3D11Device, ID3D11DeviceContext);
+// SAFETY: as [`Opened`].
+unsafe impl Send for On {}
+
+impl Opening {
+    fn start(device: ID3D11Device, context: ID3D11DeviceContext, shown: Source, now: Instant) -> Result<Self, String> {
+        let (tell, came) = std::sync::mpsc::channel();
+        let on = On(device, context);
+        std::thread::Builder::new()
+            .name("computer-screen".into())
+            .spawn(move || {
+                let on = on;
+                // Nobody waits for it any more (closed, another source): it ends here with what it opened.
+                let _ = tell.send(Opened(Session::open(&on.0, &on.1, shown)));
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { came, since: now })
+    }
+
+    /// What it came to, once it did.
+    fn done(&self) -> Option<Result<Session, String>> {
+        use std::sync::mpsc::TryRecvError;
+        match self.came.try_recv() {
+            Ok(opened) => Some(opened.0),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("its start ended".into())), // i18n: not shown (a log's words)
+        }
+    }
+}
+
 /// The screen's pictures, on their way to an overlay.
 #[derive(Default)]
 pub struct Feed {
     session: Option<Session>,
+    opening: Option<Opening>,
     stream: Option<Stream>,
     source: Source,
     /// The main monitor as captured: another may become it.
@@ -156,6 +201,7 @@ impl Feed {
 
     /// The capture ends.
     fn end(&mut self) {
+        self.released |= self.opening.take().is_some();
         self.released |= self.session.take().is_some();
     }
 
@@ -191,7 +237,7 @@ impl Feed {
         }
         if seen {
             self.seen = Some(now);
-        } else if self.session.is_some() && self.seen.is_none_or(|at| now.duration_since(at) >= UNSEEN) {
+        } else if (self.session.is_some() || self.opening.is_some()) && self.seen.is_none_or(|at| now.duration_since(at) >= UNSEEN) {
             self.end();
         }
         if let Some(stream) = self.stream.as_mut() {
@@ -223,8 +269,19 @@ impl Feed {
         }
         if self.session.is_none() {
             let Some((device, context)) = presenter.d3d11() else { return };
-            match Session::open(&device, &context, self.source) {
+            let Some(opening) = &self.opening else {
+                match Opening::start(device, context, self.source, now) {
+                    Ok(opening) => self.opening = Some(opening),
+                    Err(e) => self.fail(&e, now),
+                }
+                return;
+            };
+            let Some(opened) = opening.done() else { return };
+            let took = now.duration_since(opening.since);
+            self.opening = None;
+            match opened {
                 Ok(session) => {
+                    crate::overlay::vr_log::line(&format!("computer screen: its capture started in {} ms", took.as_millis())); // i18n: not shown (a log's line)
                     self.session = Some(session);
                     self.failed = None;
                     // Its stream stays, with the picture that shows, unless the device is another one.

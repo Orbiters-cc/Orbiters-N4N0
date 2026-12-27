@@ -57,6 +57,10 @@ impl Backend for Recorder {
     }
     fn vrchat_data(&self, _scope: crate::controller::vrchat_data::Scope, request: crate::controller::vrchat_data::Request) -> crate::controller::vrchat_data::Result {
         use crate::controller::vrchat_data::{Request, Response};
+        // Home's Wearing asks for its list whenever it shows (its own tests: wearing.rs): nobody wore anything here.
+        if matches!(request, Request::Wearing { .. }) {
+            return Ok(Response::Wearing(Vec::new()));
+        }
         self.asked.lock().unwrap().push(format!("{request:?}"));
         match request {
             Request::CreateInstance { world, access, region } => Ok(Response::CreatedInstance(orbiters_core::vrchat_api::WorldInstance {
@@ -1177,7 +1181,14 @@ fn the_vrchat_profile_card_never_sends_to_the_browser_under_vrchat_s_name() {
 }
 
 fn click(h: &mut Harness, label: &str) {
-    let (r, on) = orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
+    let find = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, label).unwrap_or_else(|| panic!("{label} is drawn"));
+    // Under the window's foot: the page is scrolled to it, as a person does.
+    if find(h).0.bottom() > 770.0 {
+        let down = vec2(0.0, 600.0 - find(h).0.bottom());
+        h.frame(vec![Event::PointerMoved(pos2(400.0, 400.0)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: down, phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }]);
+        h.settle();
+    }
+    let (r, on) = find(h);
     assert!(on, "{label} takes a press");
     h.press(r.center());
     h.release(r.center());

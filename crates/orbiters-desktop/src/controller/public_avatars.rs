@@ -212,6 +212,7 @@ impl Controller {
         let Some(route) = go else { return };
         let ctl = self.clone();
         let account = self.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
+        let by = account.clone();
         std::thread::Builder::new()
             .name("public-avatar-equip".into())
             .spawn(move || {
@@ -230,23 +231,45 @@ impl Controller {
                         log_info!("public avatars: not equipped: {why}", why = kind); // i18n: not shown (a log's line)
                     }
                 }
+                ctl.equip_learned(&id, &state);
                 ctl.update_if(|s| {
                     let Some(e) = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial) else { return false };
                     e.state = state.clone();
+                    if matches!(state, EquipState::Worn | EquipState::Chosen) {
+                        if let Some(user) = &by {
+                            orbiters_core::vrchat_api::note_wears(user, &id);
+                            s.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: Some(user.clone()), avatar: id.clone() });
+                        }
+                    }
                     true
                 });
             })
             .ok();
     }
 
-    /// The avatar `id` as VRChat says it: refused when not public (hidden from every search from then on) or with no PC
-    /// build; an Undo (`own`: the account wore it, maybe its own private avatar) is not asked.
-    fn public_avatar_check(&self, id: &str, own: bool) -> Result<(), Why> {
-        if own {
+    /// What this press showed of the avatar, beside N4N0's record of those worn (Home's Wearing): VRChat said it can no longer be
+    /// worn, or it was put on.
+    fn equip_learned(&self, id: &str, state: &EquipState) {
+        let gone = match state {
+            EquipState::Failed(Why::NotPublic | Why::NotAllowed | Why::NoPcBuild) => true,
+            EquipState::Worn | EquipState::Chosen => false,
+            _ => return,
+        };
+        if cfg!(test) || !super::vrchat_data::Scope::of(&self.view()).keeps() {
+            return;
+        }
+        use orbiters_core::avatar_history::{learn, record_path, Fact};
+        learn(&record_path(), &[(id.to_string(), Fact { gone, ..Fact::default() })]);
+    }
+
+    /// The avatar `id` as VRChat says it: refused when neither public (hidden from every search from then on) nor the account
+    /// `me`'s own upload (Home's Wearing), or with no PC build; an Undo (the account wore it) is not asked.
+    fn public_avatar_check(&self, id: &str, undo: bool, me: Option<&str>) -> Result<(), Why> {
+        if undo {
             return Ok(());
         }
         match self.vrchat_source().avatar_seen(id) {
-            Ok(Some(a)) if a.public() => {
+            Ok(Some(a)) if a.public() || me.is_some_and(|me| me == a.author_id) => {
                 let pc = orbiters_core::avatar_search::Details::from_vrchat(&a).map(|d| d.builds.iter().filter(|b| b.platform.is_some()).map(|b| b.platform).collect::<Vec<_>>());
                 match pc {
                     Some(platforms) if !platforms.is_empty() && !platforms.contains(&Some(orbiters_core::avatar_search::Platform::Pc)) => Err(Why::NoPcBuild),
@@ -269,7 +292,7 @@ impl Controller {
         if !source.direct_available() {
             return EquipState::Failed(Why::SignIn);
         }
-        if let Err(why) = self.public_avatar_check(id, undo) {
+        if let Err(why) = self.public_avatar_check(id, undo, account.as_deref()) {
             return EquipState::Failed(why);
         }
         if !undo {
@@ -307,7 +330,7 @@ impl Controller {
         if !source.direct_available() {
             return EquipState::Failed(Why::SignIn);
         }
-        if let Err(why) = self.public_avatar_check(id, undo) {
+        if let Err(why) = self.public_avatar_check(id, undo, account.as_deref()) {
             return EquipState::Failed(why);
         }
         // The avatar worn before, by name (VRChat's cache of a day answers it at once when it was seen).

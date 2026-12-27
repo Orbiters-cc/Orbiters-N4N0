@@ -517,6 +517,7 @@ pub mod quit_all;
 pub(crate) mod video_cacher;
 pub mod notice_switch;
 pub mod public_avatars;
+mod wearing;
 pub mod avatar_cache;
 pub use account::open_url;
 /// What a person reads for a failure of a Mac's engine (a picture's).

@@ -78,6 +78,12 @@ fn half(h: u16) -> f32 {
 }
 
 pub fn parse(m: &Value) -> anyhow::Result<ModelMesh> {
+    parse_selected(m, &[], |_, _| true)
+}
+
+/// Binary avatar meshes can carry hundreds of MB of face tracking deltas.
+/// Only materialize the channels a figure actually uses, preserving their indices.
+pub(crate) fn parse_selected(m: &Value, borrowed: &[u8], keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
     let vd = m.get("m_VertexData");
     let count = vd.get("m_VertexCount").as_i64().unwrap_or(0).max(0) as usize;
     ensure!(count <= 4_000_000, "{}", tr!("{count} vertices", count = count));
@@ -187,16 +193,18 @@ pub fn parse(m: &Value) -> anyhow::Result<ModelMesh> {
     });
 
     let shapes = m.get("m_Shapes");
-    let deltas: Vec<(u32, [f32; 3])> = match shapes.get("vertices") {
-        // A binary file's: records of a position, a normal and a tangent offset (3 floats each) and the vertex (u32).
-        Value::Bytes(b) => b
-            .chunks_exact(40)
-            .map(|r| {
-                let f = |k: usize| f32::from_le_bytes(r[k * 4..k * 4 + 4].try_into().unwrap());
-                (u32::from_le_bytes(r[36..40].try_into().unwrap()), [f(0), f(1), f(2)])
-            })
-            .collect(),
-        v => v.items().iter().map(|v| (v.get("index").as_i64().unwrap_or(0) as u32, v.get("vertex").vec3().unwrap_or([0.0; 3]))).collect(),
+    let deltas = |a: usize, k: usize| -> Option<Vec<(u32, [f32; 3])>> {
+        let end = a.checked_add(k)?;
+        Some(match shapes.get("vertices") {
+            Value::Bytes(b) => (if borrowed.is_empty() { b.as_slice() } else { borrowed }).get(a.checked_mul(40)?..end.checked_mul(40)?)?
+                .chunks_exact(40)
+                .filter_map(|r| {
+                    let f = |k: usize| f32::from_le_bytes(r[k * 4..k * 4 + 4].try_into().unwrap());
+                    let d = [f(0), f(1), f(2)];
+                    (d != [0.;3]).then(|| (u32::from_le_bytes(r[36..40].try_into().unwrap()), d))
+                }).collect(),
+            v => v.items().get(a..end)?.iter().map(|v| (v.get("index").as_i64().unwrap_or(0) as u32, v.get("vertex").vec3().unwrap_or([0.0; 3]))).collect(),
+        })
     };
     let frames_of: Vec<(usize, usize)> = shapes
         .get("shapes")
@@ -210,10 +218,11 @@ pub fn parse(m: &Value) -> anyhow::Result<ModelMesh> {
         // Only the frames there are (a damaged count once ran this loop for ever).
         let first = (c.get("frameIndex").as_i64().unwrap_or(0).max(0) as usize).min(frames_of.len());
         let n = (c.get("frameCount").as_i64().unwrap_or(0).max(0) as usize).min(frames_of.len() - first);
+        let n = if keep(blend_shapes.len(), c.get("name").str_or("")) { n } else { 0 };
         let frames = (first..first + n)
             .filter_map(|f| {
                 let (a, k) = *frames_of.get(f)?;
-                Some((full.get(f).copied().unwrap_or(100.0), deltas.get(a..a.checked_add(k)?)?.to_vec()))
+                Some((full.get(f).copied().unwrap_or(100.0), deltas(a,k)?))
             })
             .collect();
         blend_shapes.push(BlendShape { name: c.get("name").str_or("").to_string(), frames, default_weight: 0.0 });

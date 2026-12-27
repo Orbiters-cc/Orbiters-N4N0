@@ -1,0 +1,665 @@
+//! Wearing (batch 1252): above Where on Home, the avatars worn lately, the person's own private uploads with them, each a card
+//! with its picture and name; the one worn now is ringed in the accent and named in the heading. The pinned ones come first, in
+//! the order pinned, then the newest worn; the order stands still while Home shows. A press puts the avatar on through Public
+//! Avatars' Equip (`controller/public_avatars.rs`): the card shows it at once, and gives it back, with why, when VRChat refuses.
+//!
+//! It is there for a person signed in to VRChat, or with avatars this computer saw them wear; without either, nothing. What it
+//! lists comes from the service (`controller/wearing.rs`), first as it is known here, then with what VRChat says of those nobody
+//! named yet. The pins are the VRChat account's, in the settings (`HomeSettings::pins`).
+
+use super::super::Cx;
+use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
+use crate::controller::vrchat_data::{Request, Response, Scope};
+use crate::controller::vrchat_login::Presence;
+use crate::parts::public_avatars::worn_now;
+use crate::state::Snapshot;
+use crate::worlds::{Picture, Pictures};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, TextureHandle, Ui};
+use orbiters_core::avatar_history::WornAvatar;
+use orbiters_core::settings::PinnedAvatar;
+use orbiters_i18n::{mark, tr, tr_ctx};
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::{icons, paint, popup, widgets};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+/// The heading's row, the room under it, the cards' sizes and gaps: Where's, the cards smaller.
+const HEAD_H: f32 = 30.0;
+const HEAD_GAP: f32 = 10.0;
+const CARD_MIN_W: f32 = 108.0;
+const CARD_MAX_W: f32 = 148.0;
+const CARD_GAP: f32 = 10.0;
+const BODY_H: f32 = 34.0;
+const HINT_H: f32 = 28.0;
+const RADIUS: f32 = 14.0;
+/// How long why an avatar was not put on stays.
+const REFUSED_FOR: f64 = 12.0;
+/// A press whose answer never came: the card gives the mark back.
+const WAITS_FOR: f64 = 25.0;
+
+pub const EMPTY: &str = mark("The avatars you wear will show up here.");
+pub const PIN: &str = mark("Pin");
+pub const UNPIN: &str = mark("Unpin");
+pub const GONE: &str = mark("VRChat says you can't wear this avatar anymore.");
+pub const PREPARING: &str = mark("Getting it ready for Home…");
+pub const UNNAMED: &str = mark("Unnamed avatar");
+
+/// An avatar pressed: shown as worn until the service says how it went.
+#[derive(Clone, Debug, PartialEq)]
+struct Wanted {
+    id: String,
+    name: String,
+    at: f64,
+    /// The number of the press before it, once this one was sent: only a newer one's outcome is this one's.
+    sent: Option<u64>,
+}
+
+/// Why an avatar was not put on.
+#[derive(Clone, Debug, PartialEq)]
+struct Refused {
+    name: String,
+    why: Why,
+    at: f64,
+}
+
+/// What came of asking the service.
+struct Came {
+    scope: Scope,
+    list: Vec<WornAvatar>,
+    /// Pictures on this computer of those VRChat gave none for.
+    here: HashMap<String, Picture>,
+    asked: bool,
+}
+
+#[derive(Default)]
+pub struct State {
+    list: Option<Vec<WornAvatar>>,
+    /// Pictures on this computer, by avatar.
+    here: HashMap<String, Picture>,
+    /// Whom the list was asked for, with which avatar worn and which pinned: another is asked again.
+    asked_for: Option<(Scope, Option<String>, Vec<String>)>,
+    link: Option<(Sender<Option<Came>>, Receiver<Option<Came>>)>,
+    asking: bool,
+    /// The order of those not pinned, as first shown on this visit.
+    order: Vec<String>,
+    visit: Option<u64>,
+    page: usize,
+    wanted: Option<Wanted>,
+    refused: Option<Refused>,
+    pictures: Option<Pictures>,
+    /// Made-up pictures (the screenshot review).
+    staged: HashMap<String, TextureHandle>,
+    stands_in: bool,
+}
+
+/// The cards in their order: the pinned as pinned, then the others as `order` has them (new ones before it, newest first).
+fn ordered<'a>(list: &'a [WornAvatar], pins: &[PinnedAvatar], order: &mut Vec<String>) -> Vec<(&'a WornAvatar, bool)> {
+    let new: Vec<String> = list.iter().map(|a| a.id.clone()).filter(|id| !order.contains(id)).collect();
+    order.splice(0..0, new);
+    let of = |id: &String| list.iter().find(|a| a.id == *id);
+    let pinned = pins.iter().filter_map(|p| of(&p.id)).map(|a| (a, true));
+    let others = order.iter().filter(|id| !pins.iter().any(|p| p.id == **id)).filter_map(of).map(|a| (a, false));
+    pinned.chain(others).collect()
+}
+
+/// The account whose pins these are: signed in, or on its way back.
+fn account(snap: &Snapshot) -> String {
+    let login = &snap.vrchat_login;
+    login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone()).unwrap_or_default()
+}
+
+/// Why, in words that fit a press here (Public Avatars' speak of its Equip button).
+fn says(why: &Why) -> String {
+    match why {
+        Why::SignIn => tr("Sign in to VRChat to change avatar here.").into(),
+        Why::Gated => tr("VRChat sign-in isn't available for your Orbiters account right now, so avatars can't be changed here.").into(),
+        Why::NotRunning => tr("Start VRChat first.").into(),
+        Why::NotLoaded => tr("VRChat is still loading. Try again once you're in a world.").into(),
+        Why::Capturing => tr("A 3D picture is being taken. Try again once it's done.").into(),
+        Why::NotPublic => tr(GONE).into(),
+        Why::Failed(words) => words.clone(),
+        why => why.says(),
+    }
+}
+
+impl Wanted {
+    /// What the service's last press says of this one: `None` while it is on its way, else whether it was put on.
+    fn outcome(&self, equip: Option<&Equip>) -> Option<Result<(), Why>> {
+        let e = equip.filter(|e| e.id == self.id && self.sent.is_some_and(|before| e.serial > before))?;
+        match &e.state {
+            EquipState::Busy => None,
+            EquipState::Worn | EquipState::Chosen => Some(Ok(())),
+            EquipState::Failed(why) => Some(Err(why.clone())),
+        }
+    }
+}
+
+impl State {
+    /// The avatar shown as worn: the one just pressed, else the one worn.
+    fn shown_worn<'a>(&'a self, snap: &'a Snapshot) -> Option<&'a str> {
+        self.wanted.as_ref().map(|w| w.id.as_str()).or_else(|| worn_now(snap))
+    }
+
+    /// An avatar pressed: shown at once, sent once the press before it is answered.
+    fn press(&mut self, a: &WornAvatar, now: f64) {
+        self.refused = None;
+        self.wanted = Some(Wanted { id: a.id.clone(), name: a.name.clone(), at: now, sent: None });
+    }
+
+    /// Follows the press on its way; `send` puts it to the service.
+    fn follow_press(&mut self, snap: &Snapshot, now: f64, send: impl FnOnce(Command)) {
+        let equip = snap.public_avatars.equip.as_ref();
+        let Some(w) = self.wanted.as_mut() else { return };
+        if w.sent.is_none() {
+            // The service does one at a time.
+            if equip.is_none_or(|e| e.state != EquipState::Busy) {
+                w.sent = Some(equip.map_or(0, |e| e.serial));
+                send(Command::Equip { id: w.id.clone(), name: w.name.clone() });
+            }
+            return;
+        }
+        match w.outcome(equip) {
+            Some(Err(why)) => {
+                self.refused = Some(Refused { name: w.name.clone(), why, at: now });
+                if let Some(a) = self.list.iter_mut().flatten().find(|a| a.id == w.id) {
+                    a.gone |= matches!(self.refused.as_ref().map(|r| &r.why), Some(Why::NotPublic | Why::NotAllowed | Why::NoPcBuild));
+                }
+                self.wanted = None;
+            }
+            Some(Ok(())) => {
+                if let Some(a) = self.list.iter_mut().flatten().find(|a| a.id == w.id) {
+                    a.gone = false;
+                }
+                if worn_now(snap) == Some(w.id.as_str()) || now - w.at > WAITS_FOR {
+                    self.wanted = None;
+                }
+            }
+            None if now - w.at > WAITS_FOR => self.wanted = None,
+            None => {}
+        }
+    }
+
+    /// Asks the service when somebody else is signed in, another avatar is worn or pinned, or Home was come back to.
+    fn ask(&mut self, ui: &Ui, cx: &Cx, pins: &[PinnedAvatar]) {
+        if let Some((_, rx)) = &self.link {
+            for came in rx.try_iter().collect::<Vec<_>>() {
+                let Some(came) = came else {
+                    self.asking = false;
+                    continue;
+                };
+                if self.asked_for.as_ref().is_some_and(|(scope, ..)| *scope == came.scope) {
+                    self.asking &= !came.asked;
+                    self.list = Some(came.list);
+                    self.here = came.here;
+                }
+            }
+        }
+        if self.stands_in {
+            return;
+        }
+        let again = self.visit != Some(cx.visit);
+        if again {
+            self.visit = Some(cx.visit);
+            self.order.clear();
+            self.page = 0;
+        }
+        let want = (Scope::of(cx.snap), worn_now(cx.snap).map(str::to_string), pins.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+        if self.asking || (!again && self.asked_for.as_ref() == Some(&want)) {
+            return;
+        }
+        if self.asked_for.as_ref().is_some_and(|(scope, ..)| scope.vrchat_user() != want.0.vrchat_user()) {
+            (self.list, self.wanted, self.refused) = (None, None, None);
+            self.order.clear();
+        }
+        let (scope, ids) = (want.0.clone(), want.2.clone());
+        self.asked_for = Some(want);
+        self.asking = true;
+        let tx = self.link.get_or_insert_with(channel).0.clone();
+        let (ctl, ctx) = (cx.ctl.clone(), ui.ctx().clone());
+        let spawned = std::thread::Builder::new().name("home-wearing".into()).spawn(move || {
+            // What is known here first, at once; then with what VRChat says of the rest.
+            for ask in [false, true] {
+                if ask && !scope.signed_in() {
+                    break;
+                }
+                let Ok(Response::Wearing(mut list)) = ctl.vrchat_data(scope.clone(), Request::Wearing { ids: ids.clone(), ask }) else { break };
+                let here = here(&mut list);
+                let whole = ask || list.iter().all(|a| a.known);
+                let _ = tx.send(Some(Came { scope: scope.clone(), list, here, asked: whole }));
+                ctx.request_repaint();
+                if whole {
+                    break;
+                }
+            }
+            let _ = tx.send(None);
+            ctx.request_repaint();
+        });
+        self.asking = spawned.is_ok();
+    }
+
+    /// Lets go of the pictures while Home is not seen.
+    pub fn release_pictures(&mut self) -> bool {
+        self.pictures.take().is_some()
+    }
+
+    pub fn has_unseen_cache(&self) -> bool {
+        self.pictures.is_some()
+    }
+
+    /// Made-up avatars with these pictures (the screenshot review, tests); `refused`: the last press was, and why.
+    pub fn stage(&mut self, ctx: &egui::Context, list: Vec<WornAvatar>, pictures: &dyn Fn(usize) -> egui::ColorImage, refused: Option<(String, Why)>) {
+        for (i, a) in list.iter().enumerate().filter(|(_, a)| !a.picture.is_empty()) {
+            self.staged.insert(a.id.clone(), ctx.load_texture("wearing-stand-in", pictures(i), egui::TextureOptions::LINEAR));
+        }
+        self.refused = refused.map(|(name, why)| Refused { name, why, at: f64::MAX });
+        self.list = Some(list);
+        self.stands_in = true;
+    }
+
+    fn picture(&mut self, cx: &Cx, scope: &Scope, a: &WornAvatar, ctx: &egui::Context) -> Option<TextureHandle> {
+        if let Some(t) = self.staged.get(&a.id) {
+            return Some(t.clone());
+        }
+        let wanted = match a.picture.is_empty() {
+            false => Picture::Avatar { scope: scope.clone(), avatar_id: a.id.clone(), url: a.picture.clone() },
+            true => self.here.get(&a.id)?.clone(),
+        };
+        self.pictures.get_or_insert_with(|| Pictures::with_backend(ctx, Some(cx.ctl.clone()))).get(ctx, &wanted)
+    }
+}
+
+/// What this computer knows of those VRChat did not name (yet): the picture My Avatar or the thumbnail studio kept, the name the
+/// avatar has in a Unity project. (On a worker: files are read.)
+fn here(list: &mut [WornAvatar]) -> HashMap<String, Picture> {
+    let mut pictures = HashMap::new();
+    for a in list.iter().filter(|a| a.picture.is_empty()) {
+        let file: Option<PathBuf> = orbiters_projects::avatars::local_thumbnail(&a.id);
+        if let Some((path, size)) = file.and_then(|p| p.metadata().ok().map(|m| (p, m.len()))) {
+            pictures.insert(a.id.clone(), Picture::Shot { path, size, width: 512 });
+        }
+    }
+    if list.iter().any(|a| a.name.trim().is_empty()) {
+        let scan = orbiters_projects::discovery::cached();
+        for a in list.iter_mut().filter(|a| a.name.trim().is_empty()) {
+            if let Some(found) = scan.projects.iter().flat_map(|p| &p.avatars).find(|p| p.id == a.id) {
+                a.name = found.name.trim().to_string();
+            }
+        }
+    }
+    pictures
+}
+
+/// What a card's press asks.
+enum Asked {
+    Wear(usize),
+    Pin(usize, bool),
+}
+
+/// A row of a card's menu.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Wear,
+    Pin(bool),
+    Name,
+    Id,
+}
+
+impl Row {
+    fn item(&self) -> popup::Item<'static> {
+        match self {
+            Row::Wear => popup::Item::new(tr("Wear it")).icon(icons::T_SHIRT),
+            Row::Pin(true) => popup::Item::new(tr(PIN)).icon(icons::PUSH_PIN),
+            Row::Pin(false) => popup::Item::new(tr(UNPIN)).icon(icons::PUSH_PIN_SLASH),
+            Row::Name => popup::Item::new(tr("Copy name")).icon(icons::TEXT_T),
+            Row::Id => popup::Item::new(tr("Copy ID")).icon(icons::TAG),
+        }
+    }
+}
+
+/// The section, at `index` among Home's blocks; nothing without an account or a history. `preparing`: the avatar worn is being
+/// made ready to stand on Home (`crate::home_character`), said quietly beside its name.
+pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, preparing: bool) {
+    let ctx = ui.ctx().clone();
+    let now = anim::time(&ctx);
+    let account = account(cx.snap);
+    let pins = cx.snap.settings.home.pinned(&account).to_vec();
+    state.ask(ui, cx, &pins);
+    state.follow_press(cx.snap, now, |command| cx.ctl.public_avatars(command));
+    if state.wanted.is_some() {
+        super::super::frame_in(&ctx, 1.0);
+    }
+    if let Some(left) = state.refused.as_ref().map(|r| REFUSED_FOR - (now - r.at)) {
+        if left <= 0.0 {
+            state.refused = None;
+        } else if left < REFUSED_FOR + 1.0 {
+            super::super::frame_in(&ctx, left);
+        }
+    }
+    let signed_out = cx.snap.vrchat_login.presence() == Presence::SignedOut;
+    let list = state.list.clone().unwrap_or_default();
+    let loading = state.list.is_none();
+    if list.is_empty() && (signed_out || !cx.snap.vrchat_login.allowed) {
+        return;
+    }
+    let scope = Scope::of(cx.snap);
+    let worn = state.shown_worn(cx.snap).map(str::to_string);
+    let mut order = std::mem::take(&mut state.order);
+    let cards = ordered(&list, &pins, &mut order);
+    state.order = order;
+
+    // As many as fit side by side, the rest on further pages (arrows), never a scroll of its own.
+    let width = ui.available_width();
+    let fit = (((width + CARD_GAP) / (CARD_MIN_W + CARD_GAP)).floor() as usize).max(1);
+    let card_w = ((width - CARD_GAP * (fit as f32 - 1.0)) / fit as f32).min(CARD_MAX_W);
+    let pic_h = (card_w * 0.75).round();
+    let card_h = pic_h + BODY_H;
+    let pages = cards.len().div_ceil(fit).max(1);
+    state.page = state.page.min(pages - 1);
+    let refused = state.refused.clone();
+    let hint = anim::toggle(&ctx, Id::unique("wearing-hint"), refused.is_some(), Spring::SNAPPY).clamp(0.0, 1.0);
+    let mut asked = None;
+    let mut sign_in = false;
+    super::super::block(ui, cx, index, HEAD_H + HEAD_GAP + card_h + HINT_H * hint, |ui, rect| {
+        let p = ui.painter().clone();
+        // The heading: Wearing, and which.
+        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
+        let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("home", "Wearing")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let arrows_w = if pages > 1 { 2.0 * 30.0 + 52.0 } else { 0.0 };
+        let mut end = title.right() + 14.0;
+        let most = head.right() - 14.0 - arrows_w;
+        if let Some(name) = cards.iter().find(|(a, _)| worn.as_deref() == Some(a.id.as_str())).map(|(a, _)| a.name.trim()).filter(|n| !n.is_empty()) {
+            end = widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(name, 13.5).weight(weight::MEDIUM).color(theme::accent()), most - end).right() + 10.0;
+        }
+        if preparing && most - end > 90.0 {
+            widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+        }
+        if pages > 1 {
+            let next = Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(30.0, 30.0));
+            let prev = next.translate(vec2(-34.0, 0.0));
+            let at = state.page;
+            widgets::text(&p, pos2(prev.left() - 8.0, head.center().y), Align2::RIGHT_CENTER, &Txt::new(format!("{} / {pages}", at + 1), 12.5).color(theme::fg_3()));
+            for (r, glyph, label, back) in [(prev, icons::CARET_LEFT, mark("Previous avatars"), true), (next, icons::CARET_RIGHT, mark("More avatars"), false)] {
+                let can = if back { at > 0 } else { at + 1 < pages };
+                if can {
+                    if widgets::activated(&widgets::IconButton::new(glyph, label).size(30.0, 14.0).id_salt(("wearing-page", back)).show_at(ui, r)) {
+                        state.page = if back { at - 1 } else { at + 1 };
+                    }
+                } else {
+                    widgets::icon(&p, r.center(), glyph, 14.0, theme::fg_4());
+                }
+            }
+        }
+        let top = head.bottom() + HEAD_GAP;
+        let slot = |i: usize| Rect::from_min_size(pos2(rect.left() + i as f32 * (card_w + CARD_GAP), top), vec2(card_w, card_h));
+        if loading {
+            (0..fit).for_each(|i| stand_in(ui, slot(i), pic_h));
+        } else if cards.is_empty() {
+            let r = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), card_h));
+            paint::stroke_squircle(&p, r.shrink(0.5), theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.1)));
+            widgets::icon(&p, r.center() - vec2(0.0, 14.0), icons::T_SHIRT, 22.0, theme::fg_4());
+            widgets::text_truncated(&p, r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, &Txt::new(tr(EMPTY), 12.5).color(theme::fg_3()), r.width() - 32.0);
+        }
+        let first = state.page * fit;
+        for (i, (a, pinned)) in cards.iter().enumerate().skip(first).take(fit) {
+            // A card pinned or let go of slides to its new place.
+            let x = anim::value(&ctx, Id::unique(("wearing-x", state.page, &a.id)), (i - first) as f32, Spring::SNAPPY);
+            let r = slot(0).translate(vec2(x * (card_w + CARD_GAP), 0.0));
+            let picture = state.picture(cx, &scope, a, &ctx);
+            if let Some(press) = card(ui, r, pic_h, a, *pinned, worn.as_deref() == Some(a.id.as_str()), picture) {
+                asked = Some(match press {
+                    Row::Pin(on) => Asked::Pin(i, on),
+                    _ => Asked::Wear(i),
+                });
+            }
+        }
+        // Why the last one was not put on.
+        if let Some(r) = refused.as_ref().filter(|_| hint > 0.05) {
+            let y = rect.bottom() - HINT_H * 0.5 + 2.0;
+            let mut room = rect.width() - 22.0;
+            ui.multiply_opacity(hint);
+            let p = ui.painter().clone();
+            if r.why.signs_in() {
+                let b = widgets::Button::new(tr("Sign in to VRChat")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("wearing-sign-in");
+                let bw = b.desired_width(ui);
+                sign_in = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, y - 14.0), vec2(bw, 28.0))).clicked();
+                room -= bw + 8.0;
+            }
+            widgets::icon(&p, pos2(rect.left() + 8.0, y), icons::WARNING_CIRCLE, 14.0, theme::WARN);
+            let words = match r.name.trim() {
+                "" => says(&r.why),
+                name => format!("{name}: {}", says(&r.why)),
+            };
+            widgets::text_truncated(&p, pos2(rect.left() + 22.0, y), Align2::LEFT_CENTER, &Txt::new(words.as_str(), 12.5).color(theme::fg_2()), room);
+            ui.interact(Rect::from_min_size(pos2(rect.left(), y - HINT_H * 0.5), vec2(room + 22.0, HINT_H)), Id::unique("wearing-refused"), Sense::hover()).on_hover_text(words);
+        }
+    });
+    if sign_in {
+        cx.go = Some(super::super::Go::VrchatAccount);
+    }
+    match asked {
+        Some(Asked::Wear(i)) => {
+            let a = cards[i].0.clone();
+            if worn.as_deref() != Some(a.id.as_str()) {
+                state.press(&a, now);
+                ctx.request_repaint();
+            }
+        }
+        Some(Asked::Pin(i, on)) => {
+            let a = cards[i].0;
+            let pin = PinnedAvatar { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone() };
+            let pins = cx.snap.settings.home.with_pin(&account, pin, on);
+            cx.ctl.patch_settings(serde_json::json!({ "home": { "pins": pins } }));
+            ctx.request_repaint();
+        }
+        None => {}
+    }
+}
+
+/// One avatar's card; what was asked of it (wear it, or its pin).
+fn card(ui: &mut Ui, rect: Rect, pic_h: f32, a: &WornAvatar, pinned: bool, worn: bool, picture: Option<TextureHandle>) -> Option<Row> {
+    let ctx = ui.ctx().clone();
+    let name = match a.name.trim() {
+        "" => tr(UNNAMED),
+        name => name,
+    };
+    let id = Id::unique(("wearing-card", &a.id));
+    let resp = ui.interact(rect, id, Sense::click());
+    widgets::note_control(&ctx, name, rect, true);
+    let hover = anim::toggle(&ctx, id.with("hover"), resp.contains_pointer() && !popup::any_open(&ctx), Spring::SNAPPY).clamp(0.0, 1.0);
+    let ring = anim::toggle(&ctx, id.with("worn"), worn, Spring::SNAPPY);
+    let p = ui.painter().clone();
+    widgets::frame(&p, rect, RADIUS, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.35 + 0.4 * hover));
+    let pic = Rect::from_min_size(rect.min, vec2(rect.width(), pic_h));
+    let radii = [theme::squircle(RADIUS), theme::squircle(RADIUS), 0.0, 0.0];
+    // One that can no longer be worn stands back.
+    let back = if a.gone { 0.35 } else { 1.0 };
+    match picture {
+        Some(t) => paint::squircle_texture(&p, pic, radii, t.id(), super::super::launcher::cover_uv(t.size_vec2(), pic.size()), Color32::WHITE.gamma_multiply(back)),
+        None => {
+            let c = widgets::name_color(if a.name.trim().is_empty() { &a.id } else { name });
+            paint::fill_convex(&p, &paint::squircle_points_corners(pic, radii), |at| {
+                let t = ((at.x - pic.left()) / pic.width() + (at.y - pic.top()) / pic.height()) * 0.5;
+                theme::mix(theme::alpha(c, 0.32 * back), theme::ink_800(), t.clamp(0.0, 1.0))
+            });
+            widgets::icon(&p, pic.center(), icons::PERSON, 28.0, theme::alpha(theme::fg(), 0.55 * back));
+        }
+    }
+    if a.gone {
+        p.circle_filled(pic.center(), 15.0, theme::black(0.55));
+        widgets::icon(&p, pic.center(), icons::PROHIBIT, 17.0, theme::fg());
+    }
+    if ring > 0.01 {
+        let c = pos2(pic.right() - 15.0, pic.top() + 15.0);
+        p.circle_filled(c, 9.5 * ring, theme::accent());
+        widgets::icon(&p, c, icons::CHECK, 11.5 * ring, theme::on_accent());
+    }
+    let color = if a.gone { theme::fg_4() } else { theme::fg() };
+    widgets::text_truncated(&p, pos2(rect.left() + 11.0, pic.bottom() + BODY_H * 0.5), Align2::LEFT_CENTER, &Txt::new(name, 12.5).weight(weight::MEDIUM).color(color), rect.width() - 22.0);
+    if ring > 0.01 {
+        paint::stroke_squircle(&p, rect.expand(3.0), theme::squircle(RADIUS + 3.0), egui::Stroke::new(2.0, theme::alpha(theme::accent(), ring)));
+    } else if hover > 0.01 {
+        paint::stroke_squircle(&p, rect, theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.08 * hover)));
+    }
+    let mut out = None;
+    // The pin: small while it is pinned, a button under the pointer.
+    let at = Rect::from_center_size(pic.min + vec2(16.0, 16.0), vec2(24.0, 24.0));
+    if hover > 0.01 {
+        let (glyph, label) = if pinned { (icons::PUSH_PIN_SLASH, UNPIN) } else { (icons::PUSH_PIN, PIN) };
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("wearing-pin", &a.id)));
+        over.multiply_opacity(hover);
+        if widgets::activated(&widgets::IconButton::new(glyph, label).size(24.0, 12.5).backdrop(theme::black(0.55)).id_salt("pin").show_at(&mut over, at)) {
+            out = Some(Row::Pin(!pinned));
+        }
+    } else if pinned {
+        p.circle_filled(at.center(), 9.5, theme::black(0.55));
+        widgets::icon_fill(&p, at.center(), icons::PUSH_PIN, 11.0, theme::fg());
+    }
+    if out.is_none() && widgets::pressed_fresh(&resp) && !popup::any_open(&ctx) {
+        out = Some(Row::Wear);
+    }
+    let rows = || {
+        let mut rows = Vec::new();
+        if !worn {
+            rows.push(Row::Wear);
+        }
+        rows.push(Row::Pin(!pinned));
+        if !a.name.trim().is_empty() {
+            rows.push(Row::Name);
+        }
+        rows.push(Row::Id);
+        rows
+    };
+    match popup::context_menu(ui, &resp, "wearing", rows, |row| row.item()) {
+        Some(Row::Name) => copied(&ctx, a.name.trim(), tr("Name copied")),
+        Some(Row::Id) => copied(&ctx, &a.id, tr("ID copied")),
+        Some(row) => out = Some(row),
+        None => {}
+    }
+    let tip = if a.gone { format!("{name}\n{}", tr(GONE)) } else { name.to_string() };
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+    out
+}
+
+fn copied(ctx: &egui::Context, text: &str, said: &str) {
+    ctx.copy_text(text.to_string());
+    orbiters_ui::toast::post(ctx, orbiters_ui::toast::Kind::Success, said);
+}
+
+/// A card's place while the list is being read.
+fn stand_in(ui: &Ui, rect: Rect, pic_h: f32) {
+    let p = ui.painter();
+    let t = anim::working(ui.ctx()) as f32;
+    let shimmer = 0.5 + 0.5 * (t * 2.4).sin();
+    widgets::frame(p, rect, RADIUS, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.2 + 0.15 * shimmer));
+    p.rect_filled(Rect::from_min_size(pos2(rect.left() + 11.0, rect.top() + pic_h + 12.0), vec2(rect.width() * 0.6, 10.0)), theme::radius(5.0), theme::white(0.06));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parts::public_avatars::Wears;
+
+    fn id(n: usize) -> String {
+        format!("avtr_00000000-0000-4000-8000-{n:012}")
+    }
+    fn avatar(n: usize) -> WornAvatar {
+        WornAvatar { id: id(n), name: format!("Avatar {n}"), at: 100 - n as i64, known: true, ..Default::default() }
+    }
+    fn pin(n: usize) -> PinnedAvatar {
+        PinnedAvatar { id: id(n), ..Default::default() }
+    }
+    fn names(cards: &[(&WornAvatar, bool)]) -> Vec<(usize, bool)> {
+        cards.iter().map(|(a, p)| (a.id[a.id.len() - 3..].parse().unwrap(), *p)).collect()
+    }
+
+    /// The pinned first, in the order pinned; then the newest. Wearing another moves nothing while Home shows; an avatar that was
+    /// not there comes in front of the others.
+    #[test]
+    fn the_pinned_come_first_then_the_newest_and_the_order_stands_still() {
+        let mut list: Vec<WornAvatar> = (1..=5).map(avatar).collect();
+        let mut order = Vec::new();
+        assert_eq!(names(&ordered(&list, &[pin(4), pin(2)], &mut order)), [(4, true), (2, true), (1, false), (3, false), (5, false)]);
+        // 5 was put on: the service lists it first now.
+        list.rotate_right(1);
+        assert_eq!(names(&ordered(&list, &[pin(4), pin(2)], &mut order)), [(4, true), (2, true), (1, false), (3, false), (5, false)]);
+        assert_eq!(names(&ordered(&list, &[pin(2)], &mut order)), [(2, true), (1, false), (3, false), (4, false), (5, false)], "let go of: back to its own place");
+        list.insert(0, avatar(9));
+        assert_eq!(names(&ordered(&list, &[], &mut order))[0], (9, false));
+        assert_eq!(names(&ordered(&list, &[], &mut Vec::new())), [(9, false), (5, false), (1, false), (2, false), (3, false), (4, false)], "Home come back to: the newest first");
+    }
+
+    /// Pins are each account's own, in the order pinned, each once.
+    #[test]
+    fn pins_are_kept_by_account() {
+        let mut home = orbiters_core::settings::HomeSettings::default();
+        for (who, n, on) in [("usr_a", 1, true), ("usr_a", 2, true), ("usr_a", 1, true), ("usr_b", 3, true)] {
+            home.pins = home.with_pin(who, pin(n), on);
+        }
+        assert_eq!(home.pinned("usr_a"), [pin(1), pin(2)]);
+        assert_eq!(home.pinned("usr_b"), [pin(3)]);
+        home.pins = home.with_pin("usr_b", pin(3), false);
+        assert!(home.pinned("usr_b").is_empty() && home.pins.len() == 1);
+        // They go to the service as a patch of the settings, whole.
+        let settings = orbiters_core::settings::Settings::default();
+        let (settings, left_out) = settings.patched(&serde_json::json!({ "home": { "pins": home.pins } }));
+        assert_eq!((settings.home.pinned("usr_a").len(), left_out.len()), (2, 0));
+    }
+
+    fn equip(n: usize, serial: u64, state: EquipState) -> Option<Equip> {
+        Some(Equip { id: id(n), name: String::new(), state, serial, previous: None, undo_of: None, account: None })
+    }
+
+    /// A press shows at once; the service's refusal gives the mark back to the avatar worn, with why, and the card says it can no
+    /// longer be worn only when VRChat said so. A second press waits for the first one's answer.
+    #[test]
+    fn a_press_shows_at_once_and_goes_back_when_vrchat_refuses() {
+        let mut snap = Snapshot::new(Default::default());
+        snap.public_avatars.wears = Some(Wears { user: None, avatar: id(1) });
+        let mut s = State { list: Some((1..=3).map(avatar).collect()), ..State::default() };
+        let mut sent = Vec::new();
+        assert_eq!(s.shown_worn(&snap), Some(id(1).as_str()));
+        s.press(&avatar(2), 0.0);
+        assert_eq!(s.shown_worn(&snap), Some(id(2).as_str()), "at once");
+        // One of Public Avatars' is on its way: this one waits.
+        snap.public_avatars.equip = equip(7, 4, EquipState::Busy);
+        s.follow_press(&snap, 0.1, |c| sent.push(c));
+        assert!(sent.is_empty());
+        snap.public_avatars.equip = equip(7, 4, EquipState::Failed(Why::DidNotFollow));
+        s.follow_press(&snap, 0.2, |c| sent.push(c));
+        assert_eq!(sent.len(), 1);
+        s.follow_press(&snap, 0.3, |c| sent.push(c));
+        assert!(s.wanted.is_some() && sent.len() == 1, "the older press's failure is not this one's");
+        snap.public_avatars.equip = equip(2, 5, EquipState::Failed(Why::NotAllowed));
+        s.follow_press(&snap, 0.4, |c| sent.push(c));
+        assert_eq!(s.shown_worn(&snap), Some(id(1).as_str()), "back to the one worn");
+        assert_eq!(s.refused.as_ref().map(|r| r.why.clone()), Some(Why::NotAllowed));
+        assert!(s.list.as_ref().unwrap()[1].gone);
+        // Another, which VRChat did not switch to: nothing says it cannot be worn.
+        s.press(&avatar(3), 1.0);
+        assert!(s.refused.is_none());
+        s.follow_press(&snap, 1.1, |c| sent.push(c));
+        snap.public_avatars.equip = equip(3, 6, EquipState::Failed(Why::DidNotFollow));
+        s.follow_press(&snap, 1.2, |c| sent.push(c));
+        assert!(!s.list.as_ref().unwrap()[2].gone && s.refused.is_some());
+        // Taken: the mark stays on it while the state follows.
+        s.press(&avatar(3), 2.0);
+        s.follow_press(&snap, 2.1, |c| sent.push(c));
+        snap.public_avatars.equip = equip(3, 7, EquipState::Chosen);
+        s.follow_press(&snap, 2.2, |c| sent.push(c));
+        assert_eq!(s.shown_worn(&snap), Some(id(3).as_str()));
+        snap.public_avatars.wears = Some(Wears { user: None, avatar: id(3) });
+        s.follow_press(&snap, 2.3, |c| sent.push(c));
+        assert!(s.wanted.is_none() && s.shown_worn(&snap) == Some(id(3).as_str()));
+        assert_eq!(sent.len(), 3);
+    }
+
+    #[test]
+    fn every_refusal_is_said_without_the_equip_button() {
+        for why in [Why::Gated, Why::SignIn, Why::Elsewhere, Why::Checking, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild, Why::RateLimited { seconds: 4 }, Why::Failed("x".into())] {
+            let words = says(&why);
+            assert!(!words.is_empty() && !words.to_lowercase().contains("equip"), "{words}");
+        }
+    }
+}

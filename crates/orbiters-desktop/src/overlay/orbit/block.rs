@@ -175,9 +175,11 @@ pub fn route_camera_triggers(
     })
 }
 
-/// How long the overlay's loop may be silent with a block on before the process ends itself. Its turns take 11 ms; a turn loading a page has
-/// taken 200 ms at worst.
-pub const STUCK_AFTER: Duration = Duration::from_millis(1500);
+/// How long the overlay's loop may be silent with a block on before the process ends itself. Its turns take 11 ms, but a loop that goes on by
+/// itself is never ended: at 1.5 s this ended the overlay six times in one session (2026-12-27), each time for a pause of under two seconds
+/// that would have passed, and its start again cost the person ten. Past this it hangs. What holds it is in `overlay-exits.log` by then
+/// (`stall.rs`).
+pub const STUCK_AFTER: Duration = Duration::from_secs(10);
 
 /// Whether a block has been left with nothing to end it: on, and the loop silent for too long.
 pub fn stuck(blocked: bool, silent: Duration) -> bool {
@@ -195,7 +197,7 @@ pub fn step(now: &'static str) {
     }
 }
 
-fn step_now() -> &'static str {
+pub fn step_now() -> &'static str {
     use orbiters_core::locks::Locked as _;
     STEP.try_locked().map_or("unknown", |at| *at) // i18n: not shown (a log's word)
 }
@@ -307,6 +309,7 @@ mod tests {
     fn a_hung_loop_with_a_block_ends_the_process_and_only_then() {
         assert!(!stuck(false, Duration::from_secs(600)), "no block: nothing to free, however long");
         assert!(!stuck(true, Duration::from_millis(200)), "a slow turn");
+        assert!(!stuck(true, Duration::from_secs(5)), "a long pause that may pass: six of under 2 s ended the overlay on 2026-12-27");
         assert!(stuck(true, STUCK_AFTER));
     }
     #[test]

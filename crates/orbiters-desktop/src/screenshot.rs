@@ -69,6 +69,8 @@ mod settings_r21;
 pub(crate) mod appearance;
 mod avatar_gun;
 mod usage_live;
+mod b1252_figure;
+mod b1252_home;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3767,6 +3769,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1246_automations::append(&mut scenarios);
     b1239_toasts::append(&mut scenarios);
     b1239_download::append(&mut scenarios);
+    b1252_home::append(&mut scenarios);
+    b1252_figure::append(&mut scenarios);
     // Batch 1253: Play in VR on a Mac.
     mac_b1253_vr::append(&mut scenarios);
 
@@ -4096,6 +4100,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name.starts_with("public-avatars") {
                 public_avatars::stage(&ctx, &mut app, sc.name);
             }
+            if sc.name.starts_with("b1252-figure") {
+                b1252_figure::stage(&ctx, &mut app, sc.name);
+            } else if sc.name.starts_with("b1252-") {
+                b1252_home::stage(&ctx, &mut app, sc.name);
+            }
             if sc.name.starts_with("b1219-") {
                 b1219_social_player::stage(&ctx, &mut app, sc.name);
             }
@@ -4119,6 +4128,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
+        b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
@@ -4461,7 +4471,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 // (Painted by the window itself, over the pages: `App::ui`.)
                 orbiters_ui::autoscroll::paint(ui.ctx());
             },
-            capture,
+            // (The avatar on Home is lit by the frames before: the last ones are painted too.)
+            capture || (b1252_figure::is_lit(sc.name) && f + 8 >= sc.frames),
         )?;
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {

@@ -731,6 +731,28 @@ static PEOPLE: std::sync::Mutex<Option<HashMap<String, (u32, Instant)>>> = std::
 /// How long such a count is worth showing.
 const PEOPLE_FOR: Duration = Duration::from_secs(600);
 
+/// The avatar each account wears, as VRChat last said it in an answer read for something else, or the app put it on: never asked
+/// for (Home's Wearing while VRChat is not running, batch 1252).
+static WEARS: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// `user` wears `avatar` now; anything that is no avatar's id is left out.
+pub fn note_wears(user: &str, avatar: &str) {
+    if user.starts_with("usr_") && crate::contracts::avatar_gun::is_avatar_id(avatar) {
+        WEARS.locked().get_or_insert_with(HashMap::new).insert(user.into(), avatar.into());
+    }
+}
+
+/// [`note_wears`] from VRChat's answer about the account itself (`currentAvatar`).
+fn note_account(account: &serde_json::Value) {
+    let of = |key: &str| account.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+    note_wears(of("id"), of("currentAvatar"));
+}
+
+/// The avatar `user` wears, when VRChat said it.
+pub fn account_wears(user: &str) -> Option<String> {
+    WEARS.locked().as_ref()?.get(user).cloned()
+}
+
 fn note_people(world: &str, instance: &str, people: u32) {
     let mut all = PEOPLE.locked();
     let all = all.get_or_insert_with(HashMap::new);
@@ -873,6 +895,7 @@ fn parse_login(body: &[u8]) -> Result<Login> {
         }
         return Ok(Login::TwoFactor(methods));
     }
+    note_account(&v);
     let user: User = serde_json::from_value(v).map_err(|_| Error::InvalidResponse)?;
     if !user.id.starts_with("usr_") {
         return Err(Error::InvalidResponse);
@@ -2737,6 +2760,7 @@ impl Client {
         self.authenticated()?;
         let r = self.get("auth", "/auth/user")?;
         let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        note_account(&v);
         v.get("currentAvatar").and_then(|a| a.as_str()).filter(|a| crate::contracts::avatar_gun::is_avatar_id(a)).map(str::to_string).ok_or(Error::InvalidResponse)
     }
     /// [`Self::select_avatar`] for an account whose game is not running (batch 1216 [14], as VRChat's site's "Change Into
@@ -2748,6 +2772,7 @@ impl Client {
         }
         let r = self.request("avatars", "PUT", format!("{BASE}/avatars/{}/select", encode(id)), None, None)?;
         let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        note_account(&v);
         Ok(v.get("currentAvatar").and_then(|a| a.as_str()).unwrap_or_default().to_string())
     }
     fn keep_avatar(&mut self, id: &str, body: &[u8]) -> Result<Avatar> {

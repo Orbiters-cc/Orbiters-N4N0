@@ -53,15 +53,48 @@ fn enter_account_sandbox(account: &Path) -> anyhow::Result<()> {
 /// Set, a debug build may run as the app itself on the person's own folders, accounts and Unity projects.
 pub const REAL_FOLDERS: &str = "ORBITERS_REAL_FOLDERS"; // i18n: not shown (an environment variable)
 
-/// Why this start is refused. Whatever is no known option starts the app itself, so a debug build asked for `--help` ran
-/// signed in as the person and updated packages of their Unity projects (2026-12-25): a question for help never starts
-/// it, and a debug build starts as the app only in a sandbox or when told to ([`REAL_FOLDERS`]).
+/// Whether a first argument starts the app itself: nothing, the options of a start (Windows, SteamVR, the Mac's launch agent,
+/// the setup, an update and "Restart N4N0" give no other), or a word that is no option (a file dropped on the program; a
+/// shared automation or a link is `--page` by now, `automation_open::asked`). Cocoa's own settings have one dash there.
+pub fn starts_the_app(mode: &str) -> bool {
+    !mode.starts_with('-') || ["--hidden", "--page"].contains(&mode) || (cfg!(target_os = "macos") && !mode.starts_with("--"))
+}
+
+/// Why this start is refused. Whatever was no known option started the app itself: a debug build asked for `--help` ran
+/// signed in as the person and updated packages of their Unity projects (2026-12-25), and a release build given a
+/// developer build's bench asked the installed app for its window (2026-12-27). An option nobody knows starts
+/// nothing, and a debug build starts as the app only in a sandbox or when told to ([`REAL_FOLDERS`]).
 fn refused(mode: &str, debug: bool, sandboxed: bool, told: bool) -> Option<&'static str> {
     if ["--help", "-h", "-?", "/?"].contains(&mode) {
         return Some("Orbiters - N4N0 has no list of options here: they are in main.rs and docs. Nothing was started."); // i18n: not shown (a developer's command line)
     }
-    let own = !mode.starts_with("--") || ["--hidden", "--page"].contains(&mode) || !(PRIVATE.contains(&mode) || RUNTIME.contains(&mode) || mode.starts_with("--bridge-") || OTHERS.contains(&mode));
+    let own = starts_the_app(mode);
+    if !own && !(PRIVATE.contains(&mode) || RUNTIME.contains(&mode) || mode.starts_with("--bridge-") || OTHERS.contains(&mode)) {
+        return Some(UNKNOWN);
+    }
     (debug && own && !sandboxed && !told).then_some("a debug build does not start as the app on this person's own folders: give --hidden or --page <name> and --sandbox <folder>, or set ORBITERS_REAL_FOLDERS=1. Nothing was started.") // i18n: not shown (a developer's command line)
+}
+
+/// What an option that is in no build, or not in this one, is answered.
+pub const UNKNOWN: &str = "this program does not know that option (it may be a developer build's, or another system's). Nothing was started."; // i18n: not shown (a developer's command line)
+
+/// Lets an error be read where the command was typed: a release build on Windows has no console of its own, so what it
+/// writes is lost unless its output was redirected. Nothing changes for a start without a console (Windows', SteamVR's).
+#[cfg(windows)]
+pub fn join_the_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    }
+    const PARENT: u32 = u32::MAX;
+    const STD_ERROR: u32 = -12i32 as u32;
+    // SAFETY: plain calls without pointers. Output that was redirected (a handle that is there) is left as it is.
+    unsafe {
+        if matches!(GetStdHandle(STD_ERROR) as isize, 0 | -1) {
+            AttachConsole(PARENT);
+        }
+    }
 }
 
 /// Asked first in main, before a folder is touched.
@@ -69,7 +102,11 @@ pub fn start_allowed(args: &[String]) -> anyhow::Result<()> {
     let mode = args.first().map_or("", String::as_str);
     let sandboxed = args.iter().any(|a| a == "--sandbox") || std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some();
     match refused(mode, cfg!(debug_assertions), sandboxed, std::env::var_os(REAL_FOLDERS).is_some()) {
-        Some(why) => Err(anyhow::anyhow!("{why}")),
+        Some(why) => {
+            #[cfg(windows)]
+            join_the_console();
+            Err(if why == UNKNOWN { anyhow::anyhow!("{mode}: {why}") } else { anyhow::anyhow!("{why}") }) // i18n: not shown (a developer's command line)
+        }
         None => Ok(()),
     }
 }
@@ -202,7 +239,7 @@ mod tests {
     #[test]
     fn a_debug_build_never_starts_as_the_app_on_the_persons_folders() {
         use super::refused;
-        for mode in ["", "--hidden", "--page", "--unknown", "word"] {
+        for mode in ["", "--hidden", "--page", "word"] {
             assert!(refused(mode, true, false, false).is_some(), "{mode}");
             assert!(refused(mode, true, true, false).is_none() && refused(mode, true, false, true).is_none() && refused(mode, false, false, false).is_none(), "{mode}");
         }
@@ -210,6 +247,32 @@ mod tests {
             assert!(refused(mode, true, false, false).is_none(), "{mode}");
         }
         assert!(refused("--help", false, false, true).is_some());
+    }
+
+    /// 2026-12-27: `--orbit-scroll-bench`, a developer build's, was a second launch in a release build, which asks the installed
+    /// app for its window. What no build knows is refused before a folder is touched, whatever the build; what this one was
+    /// built without, where main would start the app.
+    #[test]
+    fn an_option_this_program_does_not_have_never_starts_the_app() {
+        use super::{refused, starts_the_app, UNKNOWN};
+        for mode in ["--unknown", "--version", "--Hidden", "--", "--sandbox", "--hidden=1"] {
+            for (debug, sandboxed, told) in [(false, false, false), (false, true, false), (true, false, true)] {
+                assert_eq!(refused(mode, debug, sandboxed, told), Some(UNKNOWN), "{mode}");
+            }
+        }
+        assert_eq!(refused("-hidden", false, false, false).is_some(), !cfg!(target_os = "macos"));
+        // What starts the app: a double click, Windows' and SteamVR's own start, a page, a file dropped on the program.
+        let opened = |a: &str| crate::automation_open::asked(vec![a.to_string()]).0.remove(0);
+        for mode in ["", "--hidden", orbiters_update::STEAMVR_ARGUMENTS, crate::relaunch::PAGE_ARGUMENT, "C:/a/picture.png", "/home/a/picture.png", &opened("C:/a/x.automation"), &opened("orbiters-n4n0://automation/1")] {
+            assert!(starts_the_app(mode) && refused(mode, false, false, false).is_none(), "{mode}");
+        }
+        // Every other option is one main has an answer for, or its last arm refuses it.
+        for mode in super::PRIVATE.iter().chain(super::RUNTIME).chain(super::OTHERS).filter(|m| **m != "--hidden") {
+            assert!(!starts_the_app(mode) && refused(mode, false, false, false).is_none(), "{mode}");
+        }
+        let main = include_str!("main.rs");
+        let refusal = main.find("Some(other) if !harness::starts_the_app(other) =>").expect("main refuses what it was built without");
+        assert!(refusal < main.find("service::run(start.hidden, start.page)").unwrap());
     }
 
     use super::*;

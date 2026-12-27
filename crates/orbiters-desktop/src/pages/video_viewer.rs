@@ -1631,7 +1631,7 @@ pub fn format_precise_time(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, Modifiers, RawInput};
+    use egui::{Event, LayerId, Modifiers, Pos2, RawInput, Vec2};
 
     fn sample_entry() -> Entry {
         Entry {
@@ -1838,52 +1838,116 @@ mod tests {
         }
     }
 
-    /// The viewer's card is a raised surface: the page under it never reads through its text.
+    /// The page behind the viewer never reads through its card. Where frames are transparent (as the window was always drawn) or plain, in
+    /// Optimized mode, and wherever nothing can be blurred (no GPU), the card hides it; of glass, or translucent, it lets the page through
+    /// blurred, never sharp.
     #[test]
     fn the_viewer_card_hides_the_page_behind_it() {
+        use orbiters_ui::looks::{self, Fill, Looks};
         // Drawn on a thread with room to spare: the frame is deep, and a failed check must unwind cleanly here.
-        let fills = std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(|| {
-                let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
-                    crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
-                ));
-                let snap = (*ctl.view()).clone();
-                let ctx = egui::Context::default();
-                orbiters_ui::install(&ctx);
-                let mut viewer = VideoViewer::staged(&ctx, sample_entry(), true, FramingGuide::Ratio9x16);
-                let mut toasts = orbiters_ui::toast::Toasts::default();
-                // Once it has faded in: a new area is measured unseen on its first frame, then fades in.
-                let mut out = None;
-                for i in 0..12 {
-                    let input = RawInput {
-                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 700.0))),
-                        time: Some(i as f64 * 0.5),
-                        ..Default::default()
-                    };
-                    let mut o = ctx.run_ui(input, |ui| {
-                        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                        let _ = viewer.show(ui, &mut cx, &mut |_, _| None);
+        let drawn = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            for frames in [Fill::Transparent, Fill::Plain, Fill::Translucent, Fill::Glass] {
+                for optimized in [false, true] {
+                    looks::with(Looks { frames, ..Looks::ORBITERS }, || {
+                        orbiters_ui::with_optimized(optimized, || {
+                            let shines = !optimized && matches!(frames, Fill::Translucent | Fill::Glass);
+                            the_card_over_stripes(None, false, &format!("{frames:?}, optimized {optimized}, no GPU"));
+                            match orbiters_ui::offscreen::Offscreen::new() {
+                                Ok(gpu) => the_card_over_stripes(Some(gpu), shines, &format!("{frames:?}, optimized {optimized}")),
+                                Err(e) => eprintln!("no GPU: only half of it checked ({e})"),
+                            }
+                        });
                     });
-                    o.textures_delta.clear();
-                    out = Some(o);
                 }
-                let out = out.unwrap();
-                // The card: the wide rectangle that is not the whole-window scrim.
-                out.shapes
-                    .iter()
-                    .filter_map(|c| match &c.shape {
-                        egui::epaint::Shape::Rect(r) if r.rect.width() > 500.0 => Some((r.rect, r.fill)),
-                        _ => None,
-                    })
-                    .collect::<Vec<(Rect, Color32)>>()
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        let cards: Vec<Color32> = fills.iter().filter(|(r, _)| r.width() > 800.0 && r.width() < 1030.0 && r.height() > 400.0).map(|(_, f)| *f).collect();
-        assert!(!cards.is_empty(), "no card drawn; wide rectangles: {fills:?}");
-        assert!(cards.iter().any(|f| f.a() == 255), "the card lets the page through: {cards:?}");
+            }
+        });
+        if let Err(e) = drawn.unwrap().join() {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// The viewer over a page of fine stripes, red on black, then blue; `shines`: the page is to be seen in the card, blurred.
+    fn the_card_over_stripes(mut gpu: Option<orbiters_ui::offscreen::Offscreen>, shines: bool, what: &str) {
+        const SIZE: Vec2 = vec2(1040.0, 700.0);
+        // A free piece of the card's right side, under what the viewer says of the video.
+        let free = Rect::from_min_max(pos2(740.0, 600.0), pos2(960.0, 660.0));
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let snap = (*ctl.view()).clone();
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        if let Some(gpu) = &gpu {
+            orbiters_ui::surface::set_textures(&ctx, gpu.textures());
+        }
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let mut shapes = Vec::new();
+        let mut pictures = Vec::new();
+        // Each time once it has faded in and what is behind it was taken up. (Two hues: what comes through is held under one brightness.)
+        for i in 0..24 {
+            let light = if i < 12 { Color32::RED } else { Color32::BLUE };
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(i as f64 * 0.5), ..Default::default() };
+            let mut draw = |ui: &mut Ui| {
+                let page = LayerId::background();
+                let p = ui.ctx().layer_painter(page);
+                p.rect_filled(Rect::from_min_size(Pos2::ZERO, SIZE), 0.0, Color32::BLACK);
+                for x in (0..SIZE.x as i32).step_by(4) {
+                    p.rect_filled(Rect::from_min_size(pos2(x as f32, 0.0), vec2(2.0, SIZE.y)), 0.0, light);
+                }
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                let _ = viewer.show(ui, &mut cx, &mut |_, _| None);
+            };
+            match &mut gpu {
+                Some(gpu) => {
+                    let picture = gpu.frame(&ctx, input, &mut draw, i % 12 == 11).expect("a frame");
+                    pictures.extend(picture);
+                }
+                None => {
+                    let mut out = ctx.run_ui(input, &mut draw);
+                    out.textures_delta.clear();
+                    shapes = out.shapes;
+                }
+            }
+        }
+        if gpu.is_none() {
+            // Without a GPU there is no picture: what is drawn over the page there must hide it by itself.
+            let hidden = |p: Pos2| shapes.iter().any(|c| c.clip_rect.contains(p) && hides(&c.shape, p, Rect::from_min_size(Pos2::ZERO, SIZE)));
+            for p in [free.left_top(), free.center(), free.right_bottom(), pos2(520.0, 30.0), pos2(740.0, 60.0)] {
+                assert!(hidden(p), "{what}: the page shows at {p:?}");
+            }
+            return;
+        }
+        let at = |k: usize, x: i32, y: i32| pictures[k].pixels[x as usize + y as usize * SIZE.x as usize];
+        let apart = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+        let all = || (free.top() as i32..free.bottom() as i32).step_by(5).flat_map(|y| (free.left() as i32..free.right() as i32).map(move |x| (x, y)));
+        // The stripes are 2 wide: seen sharp, what is 2 away from a red one is black.
+        let sharp = all().map(|(x, y)| apart(at(0, x, y), at(0, x + 2, y))).max().unwrap_or(0);
+        assert!(sharp <= 4, "{what}: the page is seen sharp in the card, {sharp} of 255");
+        let through = all().map(|(x, y)| apart(at(0, x, y), at(1, x, y))).max().unwrap_or(0);
+        if shines {
+            assert!(through >= 20, "{what}: nothing of the page is seen in the card, {through} of 255");
+        } else {
+            assert_eq!(through, 0, "{what}: the page shows in the card");
+        }
+    }
+
+    /// Whether `shape` hides all that is behind it at `p` (the page's own shapes, as large as the `window`, are what is to be hidden).
+    fn hides(shape: &egui::Shape, p: Pos2, window: Rect) -> bool {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().any(|s| hides(s, p, window)),
+            _ if shape.visual_bounding_rect().height() >= window.height() => false,
+            // (All of it but the squares its corners are cut out of.)
+            egui::Shape::Rect(r) => {
+                let corner = r.corner_radius.average();
+                r.fill.a() == 255 && (r.rect.shrink2(vec2(corner, 0.0)).contains(p) || r.rect.shrink2(vec2(0.0, corner)).contains(p))
+            }
+            egui::Shape::Mesh(m) => m.indices.chunks_exact(3).any(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.vertices[i as usize]);
+                let side = |a: Pos2, b: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+                let sides = [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
+                [a, b, c].iter().all(|v| v.color.a() == 255) && (sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0))
+            }),
+            _ => false,
+        }
     }
 
     /// REC-01: a note whose save fails is never lost by closing. The viewer stays open with the draft and says that

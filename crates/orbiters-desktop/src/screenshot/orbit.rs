@@ -1286,9 +1286,14 @@ pub(super) fn b1246_graphs_shots(out: &Path) -> anyhow::Result<()> {
             ("vr-memory", false, Some(LiveView::Memory), 300),
             ("vr-first", false, Some(LiveView::FrameTime), 0),
             ("desk-frame", true, Some(LiveView::FrameTime), 300),
+            ("desk-frame-60", true, Some(LiveView::FrameTime), 300),
         ];
         for (name, desktop, view, seconds) in scenes {
-            let footprint = FootprintFacts { view, minutes: minutes(!desktop, seconds), ..Default::default() };
+            let mut minutes = minutes(!desktop, seconds);
+            if name.ends_with("-60") {
+                std::sync::Arc::make_mut(&mut minutes.points).iter_mut().for_each(|p| p.refresh_hz = Some(60.0));
+            }
+            let footprint = FootprintFacts { view, minutes, ..Default::default() };
             let facts = Facts { sheet: Some(Sheet::Footprint), sheet_title: orbiters_i18n::tr("Footprint").into(), footprint, ..base(desktop) };
             qm_scene(&format!("b1246-graphs-{name}-{tag}"), out, hd, &facts, None, Some(Sheet::Footprint))?;
         }

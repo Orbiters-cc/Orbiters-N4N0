@@ -48,8 +48,8 @@ pub struct Recorder {
     gpu: Option<Gpu>,
     gpu_missing: Option<Instant>,
     mean: Mean,
-    /// What the points cost since the statistics last asked.
-    spent: Duration,
+    /// What the points cost since the statistics last asked, and how many they were.
+    spent: (Duration, u32),
     /// Someone who shows the graphs misses points: the next publish carries them all.
     whole: bool,
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -85,13 +85,16 @@ impl Recorder {
         self.gpu_missing.is_some()
     }
 
-    /// The graphics card's mean since this was last asked, and what the recording cost in between: the statistics' sample.
+    /// The graphics card's mean since this was last asked, and what one reading of the recording cost: the statistics' sample, which made
+    /// one such reading itself before the recorder did.
     pub fn since_last_sample(&mut self) -> (Option<GpuNow>, Duration) {
-        (std::mem::take(&mut self.mean).now(), std::mem::take(&mut self.spent))
+        let (spent, points) = std::mem::take(&mut self.spent);
+        (std::mem::take(&mut self.mean).now(), spent / points.max(1))
     }
 
     pub fn cost(&mut self, took: Duration) {
-        self.spent += took;
+        self.spent.0 += took;
+        self.spent.1 += 1;
     }
 
     /// A loop's second came.

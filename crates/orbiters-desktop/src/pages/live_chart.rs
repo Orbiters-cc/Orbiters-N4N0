@@ -35,8 +35,7 @@ fn mark(p: &egui::Painter, c: egui::Pos2, color: Color32, stroke: Stroke2) {
             p.add(Shape::dashed_line(&[c - vec2(5.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(2.0, color), 3.0, 2.0));
         }
         Stroke2::Shade => {
-            p.rect_filled(Rect::from_center_size(c, vec2(12.0, 12.0)), 3.0, theme::alpha(theme::fg(), REST_SHADE));
-            p.rect_stroke(Rect::from_center_size(c, vec2(12.0, 12.0)), 3.0, Stroke::new(1.0, theme::alpha(theme::fg(), 0.25)), egui::StrokeKind::Inside);
+            p.rect_filled(Rect::from_center_size(c, vec2(12.0, 12.0)), 0.0, theme::alpha(theme::fg(), 2.0 * REST_SHADE));
         }
         Stroke2::Dotted => {
             for k in 0..3 {

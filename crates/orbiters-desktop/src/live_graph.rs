@@ -314,7 +314,7 @@ pub fn graph(view: LiveView, points: &VecDeque<LivePoint>, now_ms: u64, facts: &
         LiveView::FrameTime => {
             graph.unit = "ms"; // i18n: not shown (a unit)
             graph.floor = 5.0;
-            graph.root = true;
+            graph.root = std::env::var_os("ORBITERS_GRAPH_ROOT").is_some(); // COMPARISON ONLY
             graph.hint = Some(tr("Lower is better"));
             graph.lines = vec![solid("N4N0", N4N0, of(&|p| p.n4n0_ms))];
             graph.resting = points.iter().map(|p| p.n4n0_ms.is_none().then(|| point_every(p))).collect();

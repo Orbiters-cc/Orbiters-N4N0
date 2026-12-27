@@ -223,21 +223,20 @@ fn mark_at(p: &Painter, c: Pos2, color: Color32, stroke: Stroke2) {
         Stroke2::Dashed => p.extend(Shape::dashed_line(&[c - vec2(8.0, 0.0), c + vec2(9.0, 0.0)], Stroke::new(3.0, color), 5.0, 3.0)),
         Stroke2::Dotted => p.extend((0..3).map(|k| Shape::circle_filled(c + vec2(-6.0 + 6.0 * k as f32, 0.0), 2.0, color))),
         Stroke2::Shade => {
-            p.rect_filled(Rect::from_center_size(c, vec2(16.0, 16.0)), 3.0, Color32::from_white_alpha(REST_SHADE));
-            p.rect_stroke(Rect::from_center_size(c, vec2(16.0, 16.0)), 3.0, Stroke::new(1.0, Color32::from_white_alpha(90)), egui::StrokeKind::Inside);
+            p.rect_filled(Rect::from_center_size(c, vec2(16.0, 16.0)), 0.0, theme::alpha(look::label(), 2.0 * REST_SHADE));
         }
     }
 }
 
-/// How strongly a stretch with no frame is shaded, of 255.
-const REST_SHADE: u8 = 26;
+/// How strongly a stretch with no frame is shaded.
+const REST_SHADE: f32 = 0.1;
 
 /// The graph of `view`: its legend in as many rows as it takes, then the curves to the page's foot.
 fn draw_graph(p: &Painter, view: LiveView, minutes: &Shown) {
     let points = &minutes.points;
     let now = points.back().map_or(0, |at| at.at_ms);
     let facts = graph::live_facts(points, now, minutes.every_ms);
-    let g = graph::graph(view, points, now, &facts, Color32::from_rgb(0xc4, 0xc4, 0xcc), None);
+    let g = graph::graph(view, points, now, &facts, look::label(), None);
     let font = look::font(15.5, weight::SEMIBOLD);
     let (mut x, mut y) = (X, 66.0);
     for (what, words) in graph::legend_items(&g) {
@@ -260,7 +259,7 @@ fn draw_graph(p: &Painter, view: LiveView, minutes: &Shown) {
     let y_of = |v: f32| plot.bottom() - scale.at(v) * plot.height();
     for v in &scale.ticks {
         let y = y_of(*v);
-        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, Color32::from_white_alpha(28)));
+        p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, theme::alpha(look::label(), 0.11)));
         p.text(pos2(plot.left() - 10.0, y), Align2::RIGHT_CENTER, graph::tick(*v, scale.step), small.clone(), look::muted());
     }
     p.text(pos2(plot.left() - 10.0, plot.top() - 14.0), Align2::RIGHT_CENTER, g.unit, small.clone(), look::muted());
@@ -274,11 +273,11 @@ fn draw_graph(p: &Painter, view: LiveView, minutes: &Shown) {
     }
     let clip = p.with_clip_rect(plot.expand2(vec2(0.0, 3.0)));
     for (from, to) in graph::rests(&g) {
-        clip.rect_filled(Rect::from_min_max(pos2(x_of(from), plot.top()), pos2(x_of(to), plot.bottom())), 0.0, Color32::from_white_alpha(REST_SHADE));
+        clip.rect_filled(Rect::from_min_max(pos2(x_of(from), plot.top()), pos2(x_of(to), plot.bottom())), 0.0, theme::alpha(look::label(), REST_SHADE));
     }
     if let Some((level, _)) = &g.guide {
         let y = y_of(*level);
-        p.extend(Shape::dashed_line(&[pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(2.0, Color32::from_white_alpha(150)), 9.0, 6.0));
+        p.extend(Shape::dashed_line(&[pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(2.0, look::muted()), 9.0, 6.0));
         p.text(pos2(plot.left() + 8.0, y - 13.0), Align2::LEFT_CENTER, graph::guide_words(*level), small, look::label());
     }
     for line in &g.lines {
@@ -335,7 +334,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     }
     for (i, (row, at)) in f.rows.iter().zip(placed(&f.rows)).enumerate() {
         if i > 0 && !row.part {
-            p.line_segment([pos2(X, at.top), pos2(1024.0 - X, at.top)], Stroke::new(1.0, Color32::from_white_alpha(28)));
+            p.line_segment([pos2(X, at.top), pos2(1024.0 - X, at.top)], Stroke::new(1.0, theme::alpha(look::label(), 0.11)));
         }
         let mid = at.mid(row.note.is_some());
         let left = left(row);

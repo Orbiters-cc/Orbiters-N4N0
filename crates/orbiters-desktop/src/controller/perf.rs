@@ -126,7 +126,7 @@ impl Controller {
 
 /// The beta's performance figures (`crate::usage::perf`): the self-check's sample with the GPU's counters and what N4N0 was doing, into
 /// the usage statistics' spool, while they are on. `began` is when the self-check's own sample started: the time to here is what the
-/// figures cost, the self-check's system call included, with what the recorder's readings cost since the last sample. The graphics card's
+/// figures cost, the self-check's system call included, with what one of the recorder's readings cost. The graphics card's
 /// figures are those readings' mean over the sample (`perf::recorder`): the graphs and the statistics have one reading of it.
 fn usage_sample(ctl: &Controller, snap: &crate::state::Snapshot, line: Option<&perf::Line>, began: Instant) {
     use crate::usage::perf as up;

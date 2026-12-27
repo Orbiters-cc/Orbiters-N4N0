@@ -66,7 +66,7 @@ pub(super) fn points(vr: bool, seconds: u64, age_ms: u64) -> Vec<LivePoint> {
 fn staged(name: &str) -> Option<(LiveView, bool, u64, u64)> {
     Some(match name {
         "usage-live-vr" | "usage-live-vr-hover" => (LiveView::FrameTime, true, 300, 0),
-        "usage-live-desktop" => (LiveView::FrameTime, false, 300, 0),
+        "usage-live-desktop" | "usage-live-desktop-60" => (LiveView::FrameTime, false, 300, 0),
         "usage-live-processor" | "usage-live-processor-hover" => (LiveView::Processor, true, 300, 0),
         "usage-live-graphics" => (LiveView::GraphicsCard, true, 300, 0),
         "usage-live-memory" => (LiveView::Memory, true, 300, 0),
@@ -86,7 +86,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
         return;
     }
     let Some((view, vr, seconds, age_ms)) = staged(name) else { return };
-    crate::screen_rate::pretend(ctx, 120.0);
+    crate::screen_rate::pretend(ctx, if name.ends_with("-60") { 60.0 } else { 120.0 });
     app.open_settings("n4n0.live", t);
     let live = app.n4n0_mut().live_mut();
     live.view = view;
@@ -137,7 +137,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     downloading.n4n0.voice.downloading = Some(0.42);
     downloading.n4n0.voice.installed = false;
     scenarios.push(scene("usage-live-footprint-downloading", downloading, None));
-    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-processor", "usage-live-graphics", "usage-live-memory", "usage-live-young", "usage-live-empty", "usage-live-stale"] {
+    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-desktop-60", "usage-live-processor", "usage-live-graphics", "usage-live-memory", "usage-live-young", "usage-live-empty", "usage-live-stale"] {
         scenarios.push(scene(name, base.clone(), None));
     }
     // The values under the pointer, a little over two minutes ago (the heavier world just loaded).

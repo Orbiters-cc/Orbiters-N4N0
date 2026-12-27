@@ -92,6 +92,7 @@ mod b1216_shell;
 mod b1216_issues;
 mod b1223_prod;
 mod b1216_changelog;
+mod b1246_downloads;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
@@ -3646,6 +3647,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1216_issues::append(&mut scenarios);
     // Batch 1216: release notes in Markdown, What's new at the first start of a new stable version, About's notes.
     b1216_changelog::append(&mut scenarios);
+    b1246_downloads::append(&mut scenarios);
     // Batch 1217 V5-V7: the hand player's light switches in Settings > N4N0.
     b1217_player_light::append(&mut scenarios);
     // Batch 1219 tools-ui: desktop Close all Cancel, Home VRCVideoCacher progress, Unity projects Update all.
@@ -4124,6 +4126,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
+        b1246_downloads::stage(&mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });

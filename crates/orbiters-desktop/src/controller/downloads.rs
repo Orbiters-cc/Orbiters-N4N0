@@ -15,7 +15,7 @@ pub const VIDEO_CACHER: &str = "video-cacher"; // i18n: not shown
 
 /// The build of the person's own avatar `id`, from VRChat.
 pub fn avatar(id: &str) -> String {
-    format!("avatar-build {id}")
+    format!("avatar-build {id}") // i18n: not shown
 }
 
 static STOPS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());

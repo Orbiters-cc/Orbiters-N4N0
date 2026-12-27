@@ -25,17 +25,24 @@ pub(super) fn fact(a: &Avatar, user: Option<&str>) -> Fact {
     Fact { name: a.name.trim().into(), author_id: a.author_id.clone(), picture: picture.clone(), private, gone: private && theirs }
 }
 
-/// The history with the pinned ones that are not in it, `ids` (the pinned, in their order) kept whatever their age.
-fn listed(mut worn: Vec<WornAvatar>, ids: &[String], hidden: impl Fn(&str) -> bool, fact_of: impl Fn(&str) -> Option<Fact>, user: Option<&str>) -> Vec<WornAvatar> {
+/// The history with those that are not in it: the avatar worn `now` before all, and the pinned (`ids`, in their order, kept
+/// whatever their age) after all.
+fn listed(mut worn: Vec<WornAvatar>, now: Option<&str>, ids: &[String], hidden: impl Fn(&str) -> bool, fact_of: impl Fn(&str) -> Option<Fact>, user: Option<&str>) -> Vec<WornAvatar> {
     let mut n = 0;
     worn.retain(|a| {
         n += 1;
         n <= LISTED || ids.contains(&a.id)
     });
+    let one = |id: &str| {
+        let f = fact_of(id).unwrap_or_default();
+        WornAvatar { id: id.into(), known: f.gone || !(f.name.is_empty() || f.picture.is_empty()), own: user.is_some_and(|u| u == f.author_id), gone: f.gone, name: f.name, picture: f.picture, at: 0 }
+    };
+    if let Some(id) = now.filter(|id| !worn.iter().any(|a| a.id == *id)) {
+        worn.insert(0, one(id));
+    }
     for id in ids {
         if !worn.iter().any(|a| a.id == *id) {
-            let f = fact_of(id).unwrap_or_default();
-            worn.push(WornAvatar { id: id.clone(), known: f.gone || !(f.name.is_empty() || f.picture.is_empty()), own: user.is_some_and(|u| u == f.author_id), gone: f.gone, name: f.name, picture: f.picture, at: 0 });
+            worn.push(one(id));
         }
     }
     // One VRChat refused on another page (Public Avatars) is refused here too.
@@ -78,7 +85,9 @@ impl Controller {
     /// VRChat is asked about those it did not name yet. What came through another computer is not kept here (`keeps`).
     pub(super) fn wearing(self: &Shared, source: &Source, user: Option<&str>, ids: &[String], ask_vrchat: bool, keeps: bool) -> Vec<WornAvatar> {
         let hidden = |id: &str| super::public_avatars::searcher().locked_hidden(id);
-        let mut worn = listed(avatar_history::worn_by(user), ids, hidden, avatar_history::fact_of, user);
+        let snap = self.view();
+        let now = crate::parts::public_avatars::worn_now(&snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id));
+        let mut worn = listed(avatar_history::worn_by(user), now, ids, hidden, avatar_history::fact_of, user);
         if ask_vrchat && source.direct_available() {
             let said = ask(&worn, ids, user, |id| source.avatar_seen(id));
             if keeps && !said.is_empty() {
@@ -170,9 +179,9 @@ mod tests {
     #[test]
     fn asks_about_the_unnamed_ones_and_says_what_can_no_longer_be_worn() {
         let ids = [id(9), id(3)];
-        let mut list = listed(vec![worn(1, true), worn(2, false), worn(3, false), worn(4, false)], &ids, |a| a == id(1), |_| None, Some(ME));
-        assert_eq!(list.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [id(1), id(2), id(3), id(4), id(9)]);
-        assert!(list[0].gone, "refused on Public Avatars");
+        let mut list = listed(vec![worn(1, true), worn(2, false), worn(3, false), worn(4, false)], Some(&id(8)), &ids, |a| a == id(1), |_| None, Some(ME));
+        assert_eq!(list.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [id(8), id(1), id(2), id(3), id(4), id(9)], "the one worn first, though the history does not have it");
+        assert!(list[1].gone, "refused on Public Avatars");
         let mut order = Vec::new();
         let said = ask(&list, &ids, Some(ME), |a| {
             order.push(a.to_string());
@@ -183,7 +192,7 @@ mod tests {
                 _ => None,
             })
         });
-        assert_eq!(order, [id(9), id(3), id(2), id(4)]);
+        assert_eq!(order, [id(9), id(3), id(8), id(2), id(4)]);
         told(&mut list, &said, Some(ME));
         let say = |n: u8| list.iter().find(|a| a.id == id(n)).map(|a| (a.name.as_str(), a.own, a.gone, a.known)).unwrap();
         assert_eq!(say(9), ("Named 9", true, false, true));

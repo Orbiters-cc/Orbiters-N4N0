@@ -53,6 +53,15 @@ struct From {
     projects: Stamp,
 }
 
+/// Tells the worker it was made for to stop, once it is let go of.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 struct Answer {
     avatar: String,
     from: From,
@@ -119,7 +128,7 @@ pub struct Host {
     has: Option<String>,
     link: Option<(Sender<Answer>, Receiver<Answer>)>,
     /// A worker is on its way for this avatar; it is told to stop here.
-    working: Option<(String, Arc<AtomicBool>)>,
+    working: Option<(String, Stop)>,
     looked: Option<Instant>,
     asleep: bool,
     /// The animation it plays, once one was given to it.
@@ -162,7 +171,7 @@ impl Host {
         self.take(ctx, snap, choose);
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
-            self.stop();
+            self.working = None;
             self.avatar = want.clone();
             self.from = None;
             if want.is_none() {
@@ -191,7 +200,7 @@ impl Host {
             }
         });
         if spawned.is_ok() {
-            self.working = Some((avatar, cancel));
+            self.working = Some((avatar, Stop(cancel)));
         }
     }
 
@@ -285,12 +294,6 @@ impl Host {
         !self.asleep && self.has.is_some()
     }
 
-    fn stop(&mut self) {
-        if let Some((_, cancel)) = self.working.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
     fn let_go(&mut self, ctx: &egui::Context) {
         if self.has.take().is_some() {
             self.view.set_character(ctx, None);
@@ -301,12 +304,6 @@ impl Host {
     pub fn stand_in(&mut self, draw: fn(&egui::Painter, Lane), playing: &str) {
         self.stand_in = Some(draw);
         self.playing = Some(playing.into());
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 

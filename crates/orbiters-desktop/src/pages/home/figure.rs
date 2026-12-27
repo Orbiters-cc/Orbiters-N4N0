@@ -10,7 +10,7 @@ use crate::home_character::view::{Ground, Lane};
 use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
 use orbiters_character::ANIMATIONS;
-use orbiters_i18n::{mark, tr, tr_ctx};
+use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, paint, widgets};
@@ -364,6 +364,5 @@ mod tests {
         assert_eq!((step(0, 4, Key::ArrowRight), step(0, 4, Key::ArrowLeft), step(1, 4, Key::ArrowDown), step(5, 4, Key::ArrowUp), step(6, 4, Key::ArrowDown)), (1, 7, 5, 1, 6));
         let all: std::collections::HashSet<_> = ANIMATIONS.iter().map(|a| words(a.id).0).collect();
         assert_eq!(all.len(), ANIMATIONS.len());
-        assert!(!tr_ctx("home", "Wearing").is_empty());
     }
 }

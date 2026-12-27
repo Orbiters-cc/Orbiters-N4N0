@@ -19,6 +19,7 @@ pub mod mixer;
 mod mic;
 pub mod mp4_edit;
 pub mod player;
+mod sps;
 #[cfg(any(windows, target_os = "macos", test))]
 pub mod voice;
 /// The hand player's engine: network streams through Media Foundation's media engine.

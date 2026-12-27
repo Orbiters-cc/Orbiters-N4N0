@@ -228,6 +228,28 @@ impl Plain for Word {
     }
 }
 
+/// What took how long: the source's own words and numbers only, so all of it may be in the file.
+#[derive(Clone, Debug)]
+pub struct Took(pub Vec<(&'static str, &'static str, Duration)>);
+
+impl fmt::Display for Took {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("nothing"); // i18n: not shown (the log)
+        }
+        for (i, (what, how, took)) in self.0.iter().enumerate() {
+            write!(f, "{}{what}{how} {} ms", if i == 0 { "" } else { ", " }, took.as_millis())?; // i18n: not shown (the log)
+        }
+        Ok(())
+    }
+}
+
+impl Plain for Took {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// A place in the app's source.
 impl Plain for std::panic::Location<'_> {
     fn plain(&self) -> String {

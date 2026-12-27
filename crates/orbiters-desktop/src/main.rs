@@ -102,6 +102,7 @@ mod qr;
 mod camera_links;
 mod reconstruct;
 mod roster;
+mod quit_times;
 mod relaunch;
 mod release_notes;
 mod remove_data;

@@ -2040,8 +2040,17 @@ mod platform_tests {
 
     #[test]
     fn ports_asked_for_are_kept_and_taken_ones_replaced() {
-        let first = lan_service(Ports::default());
-        let wanted = Ports { osc: first.osc_port, query: first.query_port };
+        // Ports below those the computer gives out by itself: nothing gets one of them between its return and the last start.
+        let mut at = 20_000 + (std::process::id() % 10_000) as u16 * 2;
+        let (first, wanted) = loop {
+            let wanted = Ports { osc: at, query: at + 1 };
+            let first = lan_service(wanted);
+            if (first.osc_port, first.query_port) == (wanted.osc, wanted.query) {
+                break (first, wanted);
+            }
+            at += 2;
+            assert!(at < 45_000, "no two free ports");
+        };
         // Taken: others, and no failure.
         let second = lan_service(wanted);
         assert_ne!((second.osc_port, second.query_port), (wanted.osc, wanted.query));

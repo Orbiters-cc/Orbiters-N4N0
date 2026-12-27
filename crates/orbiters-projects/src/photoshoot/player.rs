@@ -318,14 +318,19 @@ mod lease_tests {
         let studio = std::thread::spawn({
             let connected = Arc::clone(&connected);
             move || {
-                let guard = lease.session(Duration::from_secs(10));
+                let guard = lease.session(Duration::from_secs(120));
                 *connected.lock().unwrap() = true;
                 guard
             }
         });
-        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        while !lease.in_session() {
+            assert!(asked.elapsed() < Duration::from_secs(60), "the studio never asked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(lease.readying().is_none(), "the studio's ask stops new readyings at once");
+        std::thread::sleep(Duration::from_millis(100));
         assert!(!*connected.lock().unwrap(), "the studio connected while a readying held the connection");
-        assert!(lease.in_session(), "the studio's ask stops new readyings at once");
         drop(readying);
         let first = studio.join().unwrap();
         assert!(*connected.lock().unwrap());

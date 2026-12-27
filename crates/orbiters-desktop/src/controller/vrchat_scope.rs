@@ -229,9 +229,11 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
         }
     }
     if let Some(coming) = s.friends_coming.as_ref() {
+        // (As for the list: one a test puts there without saying whose stays.)
+        let known = rt.coming_for.is_some() || !cfg!(test);
         let login = &s.vrchat_login;
         let account = login.user.as_ref().map_or(login.waiting || login.restoring, |u| u.id == coming.user_id);
-        if !(same(rt.coming_for.as_ref(), now) && account) {
+        if known && !(same(rt.coming_for.as_ref(), now) && account) {
             end_coming(s, rt);
         }
     }

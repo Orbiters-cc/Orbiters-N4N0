@@ -6,14 +6,16 @@ use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
 use orbiters_core::mac_vr::{App, Headset, HeadsetSeen, MacVr, Pack, Stage, Tools, VrJob, VrRun, VrStatus};
 
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 19] = [
     "mac-b1253-vr-buttons", "mac-b1253-vr-step-parts", "mac-b1253-vr-step-downloading", "mac-b1253-vr-step-plug", "mac-b1253-vr-step-developer", "mac-b1253-vr-step-allow",
     "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-step-ready", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
     "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off", "mac-b1253-vr-step-update",
+    // Beside the avatar that stands on Home, where the two buttons are narrower.
+    "mac-b1253-vr-lane-buttons", "mac-b1253-vr-lane-run-open",
 ];
 
 fn part(name: &str) -> &str {
-    name.trim_start_matches("mac-b1253-vr-").trim_start_matches("small-")
+    name.trim_start_matches("mac-b1253-vr-").trim_start_matches("small-").trim_start_matches("lane-")
 }
 
 fn vr(part: &str) -> MacVr {
@@ -86,6 +88,9 @@ pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
     let ours = NAMES.contains(&name);
     orbiters_core::here::engine_plays_vr(ours && part(name) != "settings-off");
     crate::pages::launcher::mac_vr::unstage();
+    if name.starts_with("mac-b1253-vr-lane-") {
+        app.home_mut().character_mut().stand_in(super::b1252_home::figure, "nose-boop");
+    }
     if ours && part(name).starts_with("step-") {
         crate::pages::launcher::mac_vr::stage(part(name) == "step-developer");
     }

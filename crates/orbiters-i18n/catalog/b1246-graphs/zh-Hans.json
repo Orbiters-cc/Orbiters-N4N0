@@ -1,0 +1,11 @@
+{
+  "Smooth in your headset at {rate} Hz: at most {ms} ms": "头显 {rate} Hz 下流畅：最多 {ms} 毫秒",
+  "Smooth on this screen at {rate} Hz: at most {ms} ms": "此屏幕 {rate} Hz 下流畅：最多 {ms} 毫秒",
+  "Lower is better": "越低越好",
+  "At rest: no frame to draw": "静止：无需绘制画面",
+  "no frame": "无画面",
+  "Above the dashed line, a frame takes longer than this screen waits for one.": "虚线以上，一帧所需的时间超过此屏幕等待它的时间。",
+  "Programs": "程序",
+  "How long each frame of N4N0 takes to make, over the last five minutes. Lower is better.": "过去五分钟里 N4N0 制作每一帧所需的时间。越低越好。",
+  "N4N0 beside VRChat and the whole computer, over the last five minutes.": "过去五分钟里 N4N0 与 VRChat 及整台电脑的对比。"
+}

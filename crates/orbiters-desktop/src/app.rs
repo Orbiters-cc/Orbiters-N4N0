@@ -118,7 +118,7 @@ pub struct App {
     /// The service asked this window to close (quit, an update): it closes whatever is open (ST04's question is the
     /// person's closes only).
     closing_by_service: bool,
-    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    /// Measures the window's own frame work time, for the graphs of what N4N0 costs (`crate::perf::recorder`).
     live_meter: crate::perf::live::LiveMeter,
     /// Cached `Arc<Settings>` last applied to language/environment/picture-cap hooks (skips redundant per-frame checks).
     last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
@@ -2218,7 +2218,8 @@ impl eframe::App for App {
         self.drain_notices(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        crate::screen_rate::follow(ui.ctx(), frame);
         if std::mem::take(&mut self.first_page_waits) {
             self.ready_first_page(ui);
         }
@@ -2249,8 +2250,9 @@ impl eframe::App for App {
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));
-        let live = snap.footprint.live;
-        if let Some(turns) = self.live_meter.take("window", now, || live) {
+        // For the service's recording (`crate::perf::recorder`): a second it drew in, sent with the frame that ends it. A window at rest
+        // draws nothing, sends nothing and is not woken for this.
+        if let Some(turns) = self.live_meter.take("window", now, || true) {
             self.ctl.perf_live(turns);
         }
     }

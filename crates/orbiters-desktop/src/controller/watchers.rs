@@ -491,6 +491,8 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                             videos.flush();
                         }
                     }
+                    // A point of the recording of what N4N0 costs: at this look, which happens anyway.
+                    ctl.record_unwatched();
                     // A minute into a break from the headset, what waited for VRChat to close starts.
                     // And what the person left for the end of VR, once it is over.
                     if (running && ctl.headset_on_break()) || ctl.after_vr_due() {

@@ -5,7 +5,6 @@
   "Whole card": "Placa inteira",
   "VRChat · graphics card": "VRChat · placa de vídeo",
   "VRChat · processor": "VRChat · processador",
-  "One refresh of the headset: {ms} ms": "Uma atualização do headset: {ms} ms",
   "Shares of the whole processor, all its cores together, as Task Manager counts them.": "Partes do processador inteiro, todos os núcleos juntos, como o Gerenciador de Tarefas as conta.",
   "Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.": "Partes da placa de vídeo: o mecanismo mais ocupado de cada programa, como a coluna GPU do Gerenciador de Tarefas.",
   "Measuring every second…": "Medindo a cada segundo…",

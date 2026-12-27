@@ -1013,6 +1013,12 @@ impl Panels {
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
+            Action::FootprintView(view) => {
+                if self.footprint_view != view {
+                    self.footprint_view = view;
+                    self.dirty_takeover();
+                }
+            }
             // One press, the feature its row's reason names off (batch 1213): the same settings as its own switch.
             Action::FootprintOff(off) => {
                 if let Some(patch) = off.patch() {

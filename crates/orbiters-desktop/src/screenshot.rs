@@ -521,6 +521,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1213-translate") {
         return orbit::b1213_footprint_shots(&out);
     }
+    if only.as_deref() == Some("b1246-graphs") {
+        return orbit::b1246_graphs_shots(&out);
+    }
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
     if only.as_deref() == Some("b1237-qr") {
         return orbit::b1237_qr_shots(&out);

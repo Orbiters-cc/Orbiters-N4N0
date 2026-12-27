@@ -358,6 +358,8 @@ pub struct Controller {
     quitting: AtomicBool,
     /// The last Performance report made, for Send (`perf`).
     perf_last: Mutex<Option<serde_json::Value>>,
+    /// What N4N0 costs over the last five minutes, for every graph of it (`n4n0::record`).
+    recorder: Mutex<crate::perf::recorder::Recorder>,
 }
 
 
@@ -705,6 +707,7 @@ impl Controller {
             tracking_note: Mutex::new(String::new()),
             quitting: AtomicBool::new(false),
             perf_last: Mutex::new(None),
+            recorder: Default::default(),
         });
         let weak = Arc::downgrade(&ctl);
         ctl.rests.set_waker(Arc::new(move |name| {

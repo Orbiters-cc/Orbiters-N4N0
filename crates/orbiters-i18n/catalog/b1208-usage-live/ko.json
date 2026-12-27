@@ -5,7 +5,6 @@
   "Whole card": "그래픽 카드 전체",
   "VRChat · graphics card": "VRChat · 그래픽 카드",
   "VRChat · processor": "VRChat · 프로세서",
-  "One refresh of the headset: {ms} ms": "헤드셋 한 번의 새로 고침: {ms} ms",
   "Shares of the whole processor, all its cores together, as Task Manager counts them.": "작업 관리자가 세는 방식의 전체 프로세서(모든 코어 합산) 비율이에요.",
   "Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.": "그래픽 카드 비율: 작업 관리자의 GPU 열처럼 각 프로그램에서 가장 바쁜 엔진 기준이에요.",
   "Measuring every second…": "1초마다 측정 중…",

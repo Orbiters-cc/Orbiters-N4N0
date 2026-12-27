@@ -728,7 +728,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // SAFETY: a plain query; a window gone answers 0, read as 96.
         cursor::follow(cursor_accent, unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
         if hz_checked.is_none_or(|(h, at)| h != window || at.elapsed() >= Duration::from_secs(2)) {
-            pacer.set_refresh_hz(super::pacing::monitor_refresh_hz(Some(window)));
+            let rate = crate::screen_rate::of_window(Some(window));
+            pacer.set_refresh_hz(super::pacing::paced(rate));
+            meter.screen(rate);
             hz_checked = Some((window, turn));
         }
         pill.show(None, origin, size, &mut widget_ctx);

@@ -11,8 +11,6 @@ use std::time::{Duration, Instant};
 impl Controller {
     pub(super) fn start_perf(self: &Shared) {
         let mut next = Instant::now() + Duration::from_millis(100);
-        // Windows' GPU counters, opened while the usage statistics are on (`usage::perf`).
-        let mut gpu: Option<perf::gpu::Gpu> = None;
         self.schedule(super::scheduler::Lane::Local, "perf", |_| (), move |ctl| {
             if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
                 return super::scheduler::Step::Done;
@@ -37,7 +35,7 @@ impl Controller {
                     None => (None, None),
                 }
             };
-            usage_sample(ctl, &snap, line.as_ref(), &mut gpu, began);
+            usage_sample(ctl, &snap, line.as_ref(), began);
             if let Some(lines) = lines {
                 ctl.perf_follow(&lines);
             }
@@ -128,26 +126,23 @@ impl Controller {
 
 /// The beta's performance figures (`crate::usage::perf`): the self-check's sample with the GPU's counters and what N4N0 was doing, into
 /// the usage statistics' spool, while they are on. `began` is when the self-check's own sample started: the time to here is what the
-/// figures cost, the self-check's system call included.
-fn usage_sample(ctl: &Controller, snap: &crate::state::Snapshot, line: Option<&perf::Line>, gpu: &mut Option<perf::gpu::Gpu>, began: Instant) {
+/// figures cost, the self-check's system call included, with what the recorder's readings cost since the last sample. The graphics card's
+/// figures are those readings' mean over the sample (`perf::recorder`): the graphs and the statistics have one reading of it.
+fn usage_sample(ctl: &Controller, snap: &crate::state::Snapshot, line: Option<&perf::Line>, began: Instant) {
     use crate::usage::perf as up;
+    let (gpu, readings) = ctl.recorder.locked().since_last_sample();
     let Some(spool) = crate::usage::spool::current() else { return };
     let enabled = snap.settings.usage.enabled;
     spool.origin(up::agent_driving(snap));
     spool.collecting(ctl.usage_stamp());
     if !enabled {
-        *gpu = None;
         spool.perf(Default::default(), false);
         return;
     }
-    if gpu.is_none() {
-        *gpu = perf::gpu::Gpu::open();
-    }
-    let now = gpu.as_mut().and_then(perf::gpu::Gpu::sample);
     let Some(line) = line else { return };
     let (sessions, screens) = spool.context();
     let active = up::active(snap, line, &screens);
     let context = up::Context { mode: line.mode.clone(), screens, sessions, active };
-    let sample = up::sample(line, now.as_ref(), context, crate::usage::now_ms(), began.elapsed());
+    let sample = up::sample(line, gpu.as_ref(), context, crate::usage::now_ms(), began.elapsed() + readings);
     spool.perf(sample, true);
 }

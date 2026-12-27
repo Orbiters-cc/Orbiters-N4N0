@@ -890,8 +890,9 @@ impl Panels {
             status: if self.facts.sheet == Some(Sheet::ServiceStatus) { snap.vrchat_service.clone() } else { Default::default() },
             footprint: if self.facts.sheet == Some(Sheet::Footprint) {
                 // While the page shows, the service measures the graphics card (asked at most every two seconds).
-                panels::footprint_sheet::watch(&*self.backend);
-                panels::footprint_sheet::FootprintFacts::of(snap)
+                self.footprint_minutes.follow(snap);
+                panels::footprint_sheet::watch(&*self.backend, self.footprint_minutes.lacks());
+                panels::footprint_sheet::FootprintFacts::of(snap, self.footprint_view, self.footprint_minutes.shown())
             } else {
                 Default::default()
             },

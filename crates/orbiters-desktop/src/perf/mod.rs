@@ -18,6 +18,7 @@ pub mod gpu;
 pub mod held;
 pub mod live;
 pub mod own;
+pub mod recorder;
 pub mod report;
 #[cfg(test)]
 mod tests;
@@ -205,6 +206,11 @@ impl TurnMeter {
         self.live.presented(at, paint_took);
     }
 
+    /// The rate of the screen this loop draws on (the desktop panels'), for the graphs alone: no summary has it.
+    pub fn screen(&mut self, refresh_hz: Option<f32>) {
+        self.live.screen(refresh_hz);
+    }
+
     /// VRChat's frames the compositor showed since the last turn.
     pub fn frames(&mut self, fresh: &[Frame], refresh_hz: Option<f32>) {
         self.live.frames(fresh, refresh_hz);
@@ -310,6 +316,25 @@ pub fn megabytes(bytes: u64) -> f32 {
 }
 
 impl ProcessTurns {
+    /// Its means as a second of the graphs (none for a loop that did not turn).
+    pub fn as_live(&self) -> Option<live::LiveTurns> {
+        (self.turns_per_s > 0.0).then(|| live::LiveTurns {
+            process: self.process.clone(),
+            work_ms: round2(self.busy_ms_per_s / self.turns_per_s),
+            work_max_ms: self.longest_ms,
+            turns_per_s: self.turns_per_s,
+            vrchat: self.vrchat.map(|s| live::LiveFrames {
+                frame_ms: s.interval.median,
+                cpu_ms: s.app_cpu.median,
+                gpu_ms: s.app_gpu.median,
+                fps: s.real_fps,
+                budget_ms: self.refresh_hz.map(orbiters_booster::frames::budget_ms),
+            }),
+            refresh_hz: self.refresh_hz,
+            ..Default::default()
+        })
+    }
+
     /// The part that took longest, and its milliseconds a second.
     pub fn heaviest(&self) -> Option<(&str, f32)> {
         self.parts.iter().filter(|(k, _)| k != "steamvr" && k != "frames").max_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, ms)| (k.as_str(), *ms))
@@ -829,6 +854,12 @@ impl Keeper {
     pub fn turns(&mut self, turns: ProcessTurns) {
         self.turns.retain(|(_, t)| t.process != turns.process);
         self.turns.push((Instant::now(), turns));
+    }
+
+    /// The last summary of the overlay's loop, else the desktop panels', as a second of the graphs: the frame times the recorder has
+    /// while nobody looks. One older than two windows is of a loop that ended.
+    pub fn loop_now(&self, now: Instant) -> Option<live::LiveTurns> {
+        ["overlay", "orbit-desktop"].iter().find_map(|p| self.turns.iter().find(|(at, t)| t.process == *p && now.saturating_duration_since(*at) <= 2 * WINDOW)).and_then(|(_, t)| t.as_live())
     }
 
     /// The lines kept, oldest first.

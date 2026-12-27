@@ -593,6 +593,8 @@ pub enum ToService {
     WatchTranslation,
     /// The N4N0 page's Live view shows: a point a second while these keep coming (every second), `crate::perf::live`.
     WatchLive,
+    /// A page that shows the graphs misses points of the last five minutes: the next state carries them all (`crate::perf::recorder`).
+    LiveWhole,
     /// A surface shows Quick clean's sizes (window or overlay): VRChat's caches are measured again while these keep coming (every
     /// two seconds), never otherwise (batch 1215).
     WatchQuickClean,

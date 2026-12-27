@@ -259,6 +259,8 @@ pub trait Backend: Send + Sync {
     fn watch_translation(&self) {}
     /// The N4N0 page's Live view shows: a point a second while this keeps coming (controller/n4n0.rs, `perf::live`).
     fn watch_live(&self) {}
+    /// A page that shows the graphs misses points of the last five minutes (it just opened): the next state carries them all.
+    fn live_whole(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// A surface shows Quick clean's sizes: they are measured again while this keeps coming (controller/quick_clean.rs).
@@ -710,6 +712,9 @@ impl Backend for Remote {
     fn watch_live(&self) {
         self.0.send(&ToService::WatchLive);
     }
+    fn live_whole(&self) {
+        self.0.send(&ToService::LiveWhole);
+    }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
@@ -1080,6 +1085,9 @@ impl Backend for Local {
     }
     fn watch_live(&self) {
         self.ctl.watch_live();
+    }
+    fn live_whole(&self) {
+        self.ctl.live_whole();
     }
     fn watch_translation(&self) {
         self.ctl.watch_translation();

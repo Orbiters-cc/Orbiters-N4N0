@@ -982,6 +982,7 @@ impl Service {
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
+            ToService::LiveWhole => ctl.live_whole(),
             ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),

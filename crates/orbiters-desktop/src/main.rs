@@ -17,6 +17,8 @@ mod disk_full;
 mod appearance;
 mod flight;
 mod footprint_view;
+mod live_graph;
+mod screen_rate;
 mod status_view;
 mod states_view;
 mod wallpaper_picture;

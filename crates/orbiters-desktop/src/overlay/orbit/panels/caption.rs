@@ -347,6 +347,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.").into(),
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
+        Action::FootprintView(view) => (footprint_sheet::tab_label(view).into(), tr(footprint_sheet::tab_why(view)).into()),
         Action::FootprintOff(off) => (off.label().into(), off.says().into()),
         Action::RecordView if facts.corner.record.is_some_and(|r| r.recording) => (
             tr("Stop recording").into(),

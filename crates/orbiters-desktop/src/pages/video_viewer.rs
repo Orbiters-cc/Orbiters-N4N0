@@ -780,12 +780,14 @@ impl VideoViewer {
             .show(&ctx, |ui| {
                 ui.set_min_size(viewport.size());
                 let scrim = ui.interact(viewport, Id::unique("video-viewer-scrim"), Sense::click());
-                ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(if self.fullscreen { 244 } else { 196 }));
+                let veil = Color32::from_black_alpha(if self.fullscreen { 244 } else { 196 });
 
                 if self.fullscreen && self.can_play() {
+                    ui.painter().rect_filled(viewport, 0.0, veil);
                     self.show_fullscreen(ui, viewport, &mut outcome);
                     return;
                 }
+                let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("video-viewer-glass"), viewport, veil, 1.0);
 
                 // Gallery neighbour chevrons on the backdrop edges.
                 if self.neighbours.0 {
@@ -814,9 +816,15 @@ impl VideoViewer {
                 }
 
                 // Lightbox card frame (Orbiters surface + subtle border).
-                let radius = theme::radius(20.0);
-                ui.painter().rect_filled(modal.expand(1.0), radius, theme::white(0.08));
-                ui.painter().rect_filled(modal, radius, theme::surface_strong());
+                let pane = if orbiters_ui::looks::now().frames == orbiters_ui::looks::Fill::Transparent {
+                    let radius = theme::radius(20.0);
+                    ui.painter().rect_filled(modal.expand(1.0), radius, theme::white(0.08));
+                    ui.painter().rect_filled(modal, radius, theme::surface_strong());
+                    orbiters_ui::glass::Pane::Plain { fill: theme::surface_strong(), lined: true }
+                } else {
+                    behind.window(ui.painter(), modal, 20.0)
+                };
+                let _words = theme::wear(&pane.tokens());
 
                 // Split horizontally: video stage + transport on the left, details & Trim/Crop inspector on the right.
                 let side_w = (modal.width() * 0.33).clamp(320.0, 384.0);

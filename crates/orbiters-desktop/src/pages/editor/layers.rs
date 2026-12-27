@@ -445,7 +445,7 @@ fn stack_rows(ed: &mut Editor, ui: &mut Ui, stack: Option<usize>, indent: f32) {
         let mut lu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(row_id));
         if is_dragged {
             lu.painter().rect_filled(r.translate(vec2(0.0, 4.0)), theme::radius(12.0), theme::black(0.35));
-            lu.painter().rect_filled(r, theme::radius(12.0), theme::ink_750());
+            orbiters_ui::surface::cover_rounded(lu.painter(), r, 12.0, theme::ink_750());
         }
         let resp = row_frame(&mut lu, row_id, r, selected || is_dragged, Sense::click_and_drag());
         let kind = l.effect.kind();

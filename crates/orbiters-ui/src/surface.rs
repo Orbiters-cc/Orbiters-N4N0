@@ -325,15 +325,26 @@ pub fn cover(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
 
 /// [`cover`] in the place kept for it before what lies on it was drawn.
 pub fn cover_at(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, color: Color32) {
-    let as_ever = looks::now().elements == Fill::Transparent;
-    crate::widgets::frame_at(painter, at, rect, radius, if as_ever { color } else { opaque(color) });
-    if !as_ever {
+    crate::widgets::frame_at(painter, at, rect, radius, covering(color));
+    if looks::now().elements != Fill::Transparent {
         with(painter.ctx(), |s| {
             if let Some(d) = s.drawn.iter_mut().rev().find(|d| d.at == at.0 && d.layer == painter.layer_id()) {
                 d.what = What::Frame;
             }
         });
     }
+}
+
+/// [`cover`] for one drawn with egui's corners (a pill, a tip).
+pub fn cover_rounded(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
+    let at = painter.rect_filled(rect, theme::radius(radius), covering(color));
+    if looks::now().elements != Fill::Transparent {
+        with(painter.ctx(), |s| s.drawn.push(Drawn { layer: painter.layer_id(), at: at.0, rect, what: What::Frame }));
+    }
+}
+
+fn covering(c: Color32) -> Color32 {
+    if looks::now().elements == Fill::Transparent { c } else { opaque(c) }
 }
 
 // ---------------------------------------------------------------------------------------------------- the material, in triangles
@@ -660,8 +671,8 @@ fn each(s: &mut Shape, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut
                 }
                 return;
             }
-            // One whose corners are not alike is a part of something (half a button, a tab on its card).
-            let whole = c.nw == c.ne && c.sw == c.se && c.nw == c.sw && r.angle == 0.0;
+            // One with a square corner is a part of something (half a button, a tab on its card); a chat bubble has one tighter.
+            let whole = (c.nw == c.ne && c.sw == c.se && c.nw == c.sw || c.nw.min(c.ne).min(c.sw).min(c.se) >= 6) && r.angle == 0.0;
             if !whole {
                 return;
             }

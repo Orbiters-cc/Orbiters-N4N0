@@ -307,7 +307,7 @@ fn tooltip(ctx: &egui::Context, id: Id, pill: Rect, k: f32, reaction: Option<&Re
     let mut p = painter.clone();
     p.multiply_opacity(a);
     paint::shadow(&p, rect, 14.0, vec2(0.0, 10.0), 26.0, -4.0, theme::black(0.45));
-    p.rect_filled(rect, theme::radius(14.0), theme::surface_strong());
+    orbiters_ui::surface::cover_rounded(&p, rect, 14.0, theme::surface_strong());
     p.rect_stroke(rect, theme::radius(14.0), theme::hairline(), egui::StrokeKind::Inside);
     let mut x = rect.left() + 14.0;
     if let Some(r) = reaction {

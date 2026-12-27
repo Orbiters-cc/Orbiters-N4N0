@@ -4453,6 +4453,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.logic_offline(ui.ctx());
                 app.draw(ui);
                 b1222_desktop_ux_trim::paint_overlay(ui, sc.name);
+                // (Painted by the window itself, over the pages: `App::ui`.)
+                orbiters_ui::autoscroll::paint(ui.ctx());
             },
             capture,
         )?;

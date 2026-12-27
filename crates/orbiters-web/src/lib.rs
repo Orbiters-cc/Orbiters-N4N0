@@ -72,9 +72,19 @@ pub(crate) struct Shared {
     ready: bool,
     /// What happened, in order, for the overlay's log (a few lines a page; never what the page holds).
     notes: Vec<String>,
+    /// The private folder of this page's browser.
+    #[cfg(test)]
+    profile: Option<std::path::PathBuf>,
 }
 
 impl Shared {
+    /// The engine failed, and why (said once: it comes here again after its browser was closed).
+    fn fail(&mut self, e: &anyhow::Error) {
+        if !matches!(self.state.load, Load::Failed(_)) {
+            self.note(format!("engine stopped: {e:#}")); // i18n: not shown (a log's line)
+            self.state.load = Load::Failed(display_text(&format!("{e:#}"), 1024));
+        }
+    }
     fn note(&mut self, line: String) {
         // Bounded: a page that navigates without end must not grow it.
         if self.notes.len() < 64 {
@@ -111,15 +121,20 @@ impl WebPage {
     fn start(width: u32, height: u32, loopback: bool) -> anyhow::Result<Self> {
         size(width, height)?;
         let (tx, rx) = mpsc::sync_channel(64);
-        let shared = Arc::new(Mutex::new(Shared { state: State { load: Load::Loading, url: String::new(), title: String::new() }, frame: None, ready: false, notes: Vec::new() }));
+        let shared = Arc::new(Mutex::new(Shared {
+            state: State { load: Load::Loading, url: String::new(), title: String::new() },
+            frame: None,
+            ready: false,
+            notes: Vec::new(),
+            #[cfg(test)]
+            profile: None,
+        }));
         let s = shared.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let closing = closed.clone();
         std::thread::Builder::new().name("camera-web".into()).spawn(move || {
             if let Err(e) = engine::run(width, height, rx, s.clone(), closing, loopback) {
-                let mut s = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                s.note(format!("engine stopped: {e:#}")); // i18n: not shown (a log's line)
-                s.state.load = Load::Failed(display_text(&format!("{e:#}"), 1024));
+                s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fail(&e);
             }
         })?;
         Ok(Self { tx, shared, closed, seen: 0 })
@@ -346,6 +361,10 @@ mod live_review_tests {
         wait(&mut page, |_, f| f.as_ref().is_some_and(|f| f.width == 320 && f.height == 240));
         std::thread::sleep(Duration::from_millis(500));
         assert!(listener.accept().is_err(), "private subresource reached listener");
+        // A failure is said at once, not after the browser's folder is gone: with a file of it in use that takes 20 s.
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = page.shared.lock().unwrap().profile.clone().unwrap();
+        let held = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(folder.join("held")).unwrap();
         page.send(Command::FailCdp).unwrap();
         let t = Instant::now();
         loop {
@@ -354,8 +373,9 @@ mod live_review_tests {
                     break;
                 }
             }
-            assert!(t.elapsed() < Duration::from_secs(30));
+            assert!(t.elapsed() < Duration::from_secs(20), "the failure is said only after the clean-up");
             std::thread::sleep(Duration::from_millis(10));
         }
+        drop(held);
     }
 }

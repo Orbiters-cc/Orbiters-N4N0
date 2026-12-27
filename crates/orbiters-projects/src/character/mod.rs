@@ -61,12 +61,14 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     limits.check("reading avatar files")?;
     let started = std::time::SystemTime::now();
     let dir = scene::cache_dir(&source.project);
-    let assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), &limits)?;
+    let mut assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), &limits)?;
+    assets.prefer_imported = true;
     let mut loader = Loader::new(&assets, &limits);
     loader.character = true;
+    loader.character_source = Some(source);
     loader.scene = Some(source.scene_or_prefab.clone());
     let mut graph = loader.file(&source.scene_or_prefab)?;
-    let (mut c, mut rig) = rig::hierarchy(source, &graph, &loader)?;
+    let (mut c, mut rig) = rig::hierarchy(source, &graph, &loader, false)?;
     let descriptor = graph
         .objects
         .values()
@@ -79,7 +81,10 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     ensure!(!descriptor.get("customEyeLookSettings").is_null(), "SDK2 avatars cannot be shown on Home");
 
     let descriptor = descriptor.clone();
-    fx::apply(&mut c, &mut rig, &mut graph, &descriptor, &mut loader)?;
+    fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader)?;
+    let notes = std::mem::take(&mut c.left_out);
+    (c, rig) = rig::hierarchy(source, &graph, &loader, true)?;
+    c.left_out = notes;
     let mut components: Vec<Component> = graph
         .objects
         .iter()
@@ -91,9 +96,14 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
         .collect();
     components.sort_by_key(|x| x.0);
     rig::humanoid(&mut c, &mut rig, &components, &mut loader)?;
+    rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;
     ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
+    if assets.missing_imports() {
+        loader.files.push(source.project.join("Library/SourceAssetDB"));
+        c.left_out.push("Some references are absent from Unity's project index".into());
+    }
     c.left_out.extend(std::mem::take(&mut loader.missing));
     c.left_out.sort();
     c.left_out.dedup();

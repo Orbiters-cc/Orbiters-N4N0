@@ -52,16 +52,20 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         };
         let found = match source {
             MeshSource::Asset(reference) => {
-                reference.guid.as_deref().and_then(|g| loader.assets.path(g)).filter(|path| path.extension().is_some_and(|ext| ext == "asset")).and_then(
-                    |path| {
+                reference
+                    .guid
+                    .as_deref()
+                    .filter(|g| *g != "0000000000000000e000000000000000")
+                    .and_then(|g| loader.assets.path(g))
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "asset"))
+                    .and_then(|path| {
                         // Native binary meshes have no YAML expansion. The serialized
                         // fields and file coexist briefly, within the model memory cap.
                         let cap = loader.limits.max_model_memory as u64 / 3;
                         let asset = scene::artifact::Artifact::open(&path, "", cap).ok()?;
                         loader.files.push(path);
                         Some(asset.character_mesh(reference.file_id, loader.limits, wanted).map(Arc::new))
-                    },
-                )
+                    })
             }
             _ => None,
         };
@@ -130,6 +134,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             let offsets = offsets(shape, weight, &m);
             m.shapes.push(Shape { name: shape.name.clone(), weight, offsets });
         }
+        shape_normals(&mut m, loader.limits)?;
         c.meshes.push(m);
     }
     pictures::read(c, loader, &slots)?;
@@ -237,80 +242,172 @@ fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -> Vec<(u32,
     offsets
 }
 
+// Accumulate face areas across UV seams. A vertex can turn even if it
+// does not move, when the other corners of its triangle move.
+fn shape_normals(m: &mut Mesh, limits: &Limits) -> Result<()> {
+    if m.shapes.is_empty() {
+        return Ok(());
+    }
+    let mut groups = HashMap::new();
+    let group: Vec<_> = m
+        .positions
+        .iter()
+        .map(|p| {
+            let next = groups.len();
+            *groups.entry(p.to_array().map(f32::to_bits)).or_insert(next)
+        })
+        .collect();
+    let count = groups.len();
+    drop(groups);
+    let normals = |pos: &[Vec3]| {
+        let mut sums = vec![Vec3::ZERO; count];
+        for tri in m.indices.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| pos[i as usize]);
+            let normal = (b - a).cross(c - a);
+            for &i in tri {
+                sums[group[i as usize]] += normal
+            }
+        }
+        for n in &mut sums {
+            *n = n.normalize_or_zero()
+        }
+        sums
+    };
+    let base = normals(&m.positions);
+    let mut moved = m.positions.clone();
+    for shape in &mut m.shapes {
+        if shape.offsets.is_empty() {
+            continue;
+        }
+        limits.check("reading expression normals")?;
+        moved.copy_from_slice(&m.positions);
+        for &(i, d, _) in &shape.offsets {
+            moved[i as usize] += d
+        }
+        let new = normals(&moved);
+        let mut changed = Vec::with_capacity(shape.offsets.len());
+        let mut offsets = shape.offsets.iter().peekable();
+        for (i, &g) in group.iter().enumerate() {
+            let dn = new[g] - base[g];
+            if let Some(&(_, d, _)) = offsets.next_if(|item| item.0 == i as u32) {
+                changed.push((i as u32, d, dn));
+            } else if dn.length_squared() > 1e-5 {
+                changed.push((i as u32, Vec3::ZERO, dn));
+            }
+        }
+        shape.offsets = changed;
+    }
+    Ok(())
+}
+
+// Keep this vocabulary in step with orbiters-character's face bindings.
+// The descriptor supplies its own visemes and eyelids independently.
 fn expression(name: &str) -> bool {
+    let key: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     matches!(
-        name,
-        "Blink_L"
-            | "eyeBlinkLeft"
-            | "vrc.blink_left"
-            | "Blink_R"
-            | "eyeBlinkRight"
-            | "vrc.blink_right"
-            | "EyesWide"
-            | "eyeWide"
-            | "Eye_Squeeze_Both"
-            | "LidLow_L"
-            | "LidLow_R"
-            | "Eye_Angry_Both"
-            | "Sad"
-            | "BrowUp_L"
-            | "browOuterUpLeft"
-            | "BrowUp_R"
-            | "browOuterUpRight"
-            | "BrowDown_L"
-            | "browDownLeft"
-            | "BrowDown_R"
-            | "browDownRight"
-            | "PupilsBig_L"
-            | "PupilsBig_R"
-            | "PupilsSmall_L"
-            | "PupilsSmall_R"
-            | "SlitEyes_L"
-            | "SlitEyes_R"
-            | "Smile_L"
-            | "mouthSmileLeft"
-            | "Smile_R"
-            | "mouthSmileRight"
-            | "Frown"
-            | "mouthFrown"
-            | "MouthOpen"
-            | "LipTrack_JawOpen"
-            | "jawOpen"
-            | "Grin_L"
-            | "Grin_R"
-            | "Growl"
-            | "NoseSnarl"
-            | "noseSneer"
-            | "LipTrack_Pout_Pucker"
-            | "mouthPucker"
-            | "CheekPuff"
-            | "cheekPuff"
-            | "Blep"
-            | "LipTrack_TongueExtend"
-            | "tongueOut"
-            | "AA_V_AA"
-            | "vrc.v_aa"
-            | "AA_V_EE"
-            | "vrc.v_e"
-            | "AA_V_OH"
-            | "vrc.v_oh"
-            | "AA_V_OU"
-            | "vrc.v_ou"
-            | "AA_V_SS"
-            | "vrc.v_ss"
-            | "AA_V_PP"
-            | "vrc.v_pp"
-            | "EarBack_L"
-            | "EarBack_R"
-            | "EarDown_L"
-            | "EarDown_R"
-            | "EarUp_L"
-            | "EarUp_R"
-            | "EarSide_L"
-            | "EarSide_R"
-            | "Breathing"
-            | "BreathingBelly"
-            | "flex"
+        key.as_str(),
+        "blep"
+            | "blink"
+            | "blinkl"
+            | "blinkleft"
+            | "blinkr"
+            | "blinkright"
+            | "breathing"
+            | "breathingbelly"
+            | "browdownl"
+            | "browdownleft"
+            | "browdownr"
+            | "browdownright"
+            | "browouterupleft"
+            | "browouterupright"
+            | "browupl"
+            | "browupleft"
+            | "browupr"
+            | "browupright"
+            | "cheekpuff"
+            | "cheekpuffleft"
+            | "cheekpuffright"
+            | "earbackl"
+            | "earbackr"
+            | "eardownl"
+            | "eardownr"
+            | "earupl"
+            | "earupr"
+            | "eyeangryboth"
+            | "eyeblinkleft"
+            | "eyeblinkright"
+            | "eyeclose"
+            | "eyeclosedleft"
+            | "eyeclosedright"
+            | "eyeclosel"
+            | "eyecloser"
+            | "eyesclosed"
+            | "eyesqueezeboth"
+            | "eyesquintleft"
+            | "eyesquintright"
+            | "eyeswide"
+            | "eyewide"
+            | "eyewidel"
+            | "eyewideleft"
+            | "eyewider"
+            | "eyewideright"
+            | "fclbrwsorrow"
+            | "fcleyeclose"
+            | "fcleyeclosel"
+            | "fcleyecloser"
+            | "fcleyesurprised"
+            | "fclmthfun"
+            | "frown"
+            | "grinl"
+            | "grinr"
+            | "jawopen"
+            | "lidlowl"
+            | "lidlowr"
+            | "lippucker"
+            | "liptrackjawopen"
+            | "liptrackpoutpucker"
+            | "liptracktongueextend"
+            | "mouthfrown"
+            | "mouthfrownl"
+            | "mouthfrownleft"
+            | "mouthfrownr"
+            | "mouthfrownright"
+            | "mouthopen"
+            | "mouthpucker"
+            | "mouthsmile"
+            | "mouthsmile1"
+            | "mouthsmilel"
+            | "mouthsmileleft"
+            | "mouthsmiler"
+            | "mouthsmileright"
+            | "nosesnarl"
+            | "nosesneer"
+            | "nosesneerleft"
+            | "nosesneerright"
+            | "pupilsbigl"
+            | "pupilsbigr"
+            | "pupilssmalll"
+            | "pupilssmallr"
+            | "sad"
+            | "smile"
+            | "smilel"
+            | "smiler"
+            | "tongueout"
+            | "vrcblink"
+            | "vrcblinkleft"
+            | "vrcblinkright"
+            | "winkl"
+            | "winkleft"
+            | "winkr"
+            | "winkright"
+            | "にっこり"
+            | "にやり"
+            | "びっくり"
+            | "ぺろっ"
+            | "まばたき"
+            | "ウィンク"
+            | "ウィンク右"
+            | "困る"
     )
 }
 

@@ -97,6 +97,12 @@ fn prefab_overrides_and_merged_coat_only() {
     let head = c.bone(orbiters_character::format::HumanBone::Head).unwrap();
     assert_eq!(c.skeleton.local_pos[head].y, 1.75);
     assert_eq!(c.meshes[0].skin_bones, [head]);
+    let mesh = &c.meshes[0];
+    let mut moved = c.skeleton.clone();
+    let coat = |s: &orbiters_character::skeleton::Skeleton| (s.world[mesh.skin_bones[0]] * mesh.bind_poses[0]).transform_point3(mesh.positions[0]);
+    moved.local_pos[head].x += 0.5;
+    moved.update_world();
+    assert!((coat(&moved) - coat(&c.skeleton) - Vec3::X * 0.5).length() < 1e-5);
     assert_eq!(c.phys_bones[0].pull, 0.7);
     assert_eq!(c.phys_bones[0].ignore, [head]);
     assert_eq!(c.skeleton.names[c.phys_bones[0].root], "Spine");
@@ -164,6 +170,10 @@ fn another_version_is_rebuilt_and_cancellation_also_stops_a_hit() {
     assert!(cache::read(&s, &limits).is_none());
     assert_eq!(load(&s, &limits).unwrap().name, c.name);
     assert!(cache::read(&s, &limits).is_some());
+    let strict = Limits { max_loaded_triangles: 0, ..limits.clone() };
+    assert!(load(&s, &strict).is_err());
+    fs::write(&path, [0xff; 8]).unwrap();
+    assert_eq!(load(&s, &limits).unwrap().name, c.name);
     let cancelled = Limits { cancel: Some(Arc::new(std::sync::atomic::AtomicBool::new(true))), ..limits };
     assert!(load(&s, &cancelled).is_err());
 }
@@ -238,4 +248,35 @@ AnimationClip:
     }
     let c = load(&s, &Limits::default()).unwrap();
     assert_eq!(c.meshes.len(), 2, "{:?}", c.left_out);
+}
+
+#[test]
+fn bone_proxy_children_follow_their_target() {
+    let (_d, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file).unwrap().replace("  mergeTarget:\n    referencePath: Hips", "  boneReference: 10\n  subPath: ");
+    fs::write(file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    let head = c.bone(HumanBone::Head).unwrap();
+    let coat = c.meshes[0].skin_bones[0];
+    assert_ne!(coat, head);
+    assert!(c.skeleton.under(coat, head));
+}
+
+#[test]
+fn unrelated_prefab_is_not_opened_for_an_unpacked_avatar() {
+    let (_d, s) = fixture();
+    let mut stage = fs::read_to_string(s.project.join("Assets/Model.prefab")).unwrap();
+    stage.push_str(
+        r#"--- !u!1001 &900
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+  m_SourcePrefab: {fileID: 100100000, guid: 55555555555555555555555555555555, type: 3}
+"#,
+    );
+    fs::write(&s.scene_or_prefab, stage).unwrap();
+    let c = load(&s, &Limits { max_prefab_instances: 0, ..Limits::default() }).unwrap();
+    assert_eq!(c.meshes.len(), 1);
+    assert!(!c.left_out.iter().any(|s| s.contains("55555555")));
 }

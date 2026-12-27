@@ -53,6 +53,12 @@ pub(super) fn read(c: &mut Character, rig: &Rig, components: &[Component], d: &V
     let root = |v: &Value, o| rig.transforms.get(&id(v.get("rootTransform"))).copied().unwrap_or(o);
     let mut collider_of = HashMap::new();
     for &(key, o, enabled, v) in components {
+        if enabled {
+            if let Some(marker) = v.get("buildTool").as_str() {
+                let name = if marker == "mcbInstanceId:" { "MyCustomBase" } else { "My Avatar" };
+                c.left_out.push(format!("{name} uses the saved meshes and materials only. Upload-time changes are not applied."));
+            }
+        }
         if !v.get("GlobalWeight").is_null() || !v.get("FreezeToWorld").is_null() || !v.get("TargetTransform").is_null() {
             c.left_out.push(format!("VRChat constraint on {}", c.skeleton.names[o]));
         }

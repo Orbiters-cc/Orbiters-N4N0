@@ -2,7 +2,7 @@ use super::*;
 use orbiters_character::skeleton::Skeleton;
 use std::collections::{BTreeMap, HashSet};
 
-pub(super) fn hierarchy(s: &Source, g: &Graph, loader: &Loader) -> Result<(Character, Rig)> {
+pub(super) fn hierarchy(s: &Source, g: &Graph, loader: &Loader, prune: bool) -> Result<(Character, Rig)> {
     let limits = loader.limits;
     let mut children = HashMap::<i64, Vec<i64>>::new();
     let mut uploads = HashMap::new();
@@ -83,7 +83,7 @@ pub(super) fn hierarchy(s: &Source, g: &Graph, loader: &Loader) -> Result<(Chara
     while let Some((id, parent)) = stack.pop() {
         let Some(Obj::Transform(t)) = g.objects.get(&id) else { continue };
         let Some(Obj::GameObject(o)) = g.objects.get(&t.game_object) else { continue };
-        if t.father == root && loader.instance_roots.contains(&id) && !used.contains(&id) {
+        if prune && t.father == root && loader.instance_roots.contains(&id) && !used.contains(&id) {
             continue;
         }
         if o.editor_only || rig.transforms.contains_key(&id) {
@@ -184,7 +184,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
     let s = &c.skeleton;
     let mut clothing = HashSet::new();
     for &(_, o, _, v) in components {
-        if o != 0 && !v.get("mergeTarget").is_null() {
+        if o != 0 && (!v.get("mergeTarget").is_null() || !v.get("boneReference").is_null()) {
             clothing.insert(o);
         }
         for link in links(v) {
@@ -201,7 +201,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
         if let Some(file) = loader.assets.path(&guid) {
             let meta = prefab::meta_path(&file);
             loader.files.push(meta.clone());
-            if let Ok(text) = std::fs::read_to_string(meta) {
+            if let Some(text) = meta.metadata().ok().filter(|m| m.len() <= loader.limits.max_yaml_bytes).and_then(|_| std::fs::read_to_string(meta).ok()) {
                 let desc = yaml::parse(&text);
                 let model = desc.get("ModelImporter");
                 ensure!(!matches!(model.get("animationType").as_i64(), Some(0..=2)), "This model is not a humanoid avatar");
@@ -247,6 +247,25 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
     for &(_, o, enabled, v) in components {
         if !enabled {
             continue;
+        }
+        if let Some(b) = v.get("boneReference").as_i64() {
+            let sub = v.get("subPath").str_or("");
+            let target = match (b, sub) {
+                (_, "$$AVATAR") => Some(0),
+                (55, "") => None,
+                (55, _) => path(&c.skeleton, 0, sub),
+                _ => human(b as usize).and_then(|b| c.bone(b)).and_then(|base| path(&c.skeleton, base, sub)),
+            };
+            // MA keeps the proxy aligned in the editor. Its saved world
+            // transform includes the chosen keep-position/rotation options.
+            merge(c, rig, o, target, false, "", "");
+        }
+        if v.at(&["references", "RefIds"])
+            .items()
+            .iter()
+            .any(|entry| entry.at(&["type", "asm"]).str_or("").contains("VRCFury") && entry.at(&["type", "class"]).as_str() != Some("ArmatureLink"))
+        {
+            c.left_out.push("VRCFury features other than Armature Link use their saved scene appearance".into());
         }
         let ma = v.get("mergeTarget");
         if !ma.is_null() {
@@ -302,4 +321,64 @@ fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recur
             rig.target[i] = j;
         }
     }
+}
+
+// Keep accessory children, cloth-only bones and their physics attached to
+// the moving body even when they have no namesake on the body. The target
+// can come after the garment in the source file, so reorder parents first.
+pub(super) fn attach(c: &mut Character, rig: &mut Rig, components: &mut [Component]) -> Result<()> {
+    let s = &c.skeleton;
+    if rig.target.iter().enumerate().all(|(i, &t)| i == t) {
+        return Ok(());
+    }
+    let mut children = vec![vec![]; s.len()];
+    let mut parents = s.parents.clone();
+    let (mut pos, mut rot, mut scale) = (s.rest_pos.clone(), s.rest_rot.clone(), s.rest_scale.clone());
+    for i in 1..rig.target.len() {
+        let j = rig.target[i];
+        if i != j {
+            let local = s.world[j].inverse() * s.world[i];
+            if !local.is_finite() || local.determinant().abs() < 1e-12 {
+                c.left_out.push(format!("Zero scale at clothing link {}", s.names[i]));
+                rig.target[i] = i;
+                continue;
+            }
+            (scale[i], rot[i], pos[i]) = local.to_scale_rotation_translation();
+            rot[i] = rot[i].normalize();
+            parents[i] = j as i32;
+        }
+    }
+    for (i, &p) in parents.iter().enumerate().skip(1) {
+        children[p as usize].push(i)
+    }
+    let mut order = vec![];
+    let mut pending = vec![0];
+    while let Some(i) = pending.pop() {
+        order.push(i);
+        pending.extend(children[i].iter().rev().copied());
+    }
+    ensure!(order.len() == s.len(), "A clothing link would create a loop in the skeleton");
+    let mut idx = vec![0; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        idx[old] = new
+    }
+    c.skeleton = Skeleton::new(
+        order.iter().map(|&i| s.names[i].clone()).collect(),
+        order.iter().map(|&i| if i == 0 { -1 } else { idx[parents[i] as usize] as i32 }).collect(),
+        order.iter().map(|&i| pos[i]).collect(),
+        order.iter().map(|&i| rot[i]).collect(),
+        order.iter().map(|&i| scale[i]).collect(),
+    );
+    for i in rig.transforms.values_mut().chain(rig.objects.values_mut()) {
+        *i = idx[*i]
+    }
+    for (_, i) in &mut c.humanoid {
+        *i = idx[*i]
+    }
+    for (_, i, _, _) in components {
+        *i = idx[*i]
+    }
+    rig.active = order.iter().map(|&i| rig.active[i]).collect();
+    rig.target = order.iter().map(|&i| idx[rig.target[i]]).collect();
+    Ok(())
 }

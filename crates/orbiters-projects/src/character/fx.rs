@@ -138,7 +138,7 @@ fn evaluate(d: &Value, reference: &Value, loader: &mut Loader) -> Result<(HashMa
     Ok((toggles, skipped))
 }
 
-pub(super) fn apply(c: &mut Character, rig: &mut Rig, graph: &mut Graph, d: &Value, loader: &mut Loader) -> Result<()> {
+pub(super) fn apply(c: &mut Character, rig: &Rig, graph: &mut Graph, d: &Value, loader: &mut Loader) -> Result<()> {
     let Some(layer) = d
         .get("baseAnimationLayers")
         .items()
@@ -182,13 +182,9 @@ pub(super) fn apply(c: &mut Character, rig: &mut Rig, graph: &mut Graph, d: &Val
         }
     }
     for (go, &o) in &rig.objects {
-        if let Some(Obj::GameObject(node)) = graph.objects.get(go) {
-            rig.active[o] = values.get(&(o, 1)).copied().unwrap_or(node.active);
+        if let (Some(Obj::GameObject(node)), Some(&active)) = (graph.objects.get_mut(go), values.get(&(o, 1))) {
+            node.active = active;
         }
-    }
-    rig.active[0] = true;
-    for o in 1..rig.active.len() {
-        rig.active[o] = rig.active[o] && rig.active[c.skeleton.parents[o] as usize];
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-const READER: u32 = 1;
+const READER: u32 = 2;
 const BUDGET: u64 = 768 << 20;
 const HEADER: usize = 4 << 20;
 
@@ -29,7 +29,7 @@ struct Header {
 
 pub(super) fn path(s: &Source) -> PathBuf {
     let key = crate::scene::model::xxh64(&serde_json::to_vec(s).unwrap_or_default(), 0);
-    crate::scene::cache_root().join("characters").join(format!("{key:016x}.orb"))
+    crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}.orb"))
 }
 
 pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
@@ -60,11 +60,28 @@ pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
         f.read_exact(block).ok()?;
     }
     let c = Character::read(&bytes).ok()?;
+    if c.skeleton.len() > limits.max_nodes
+        || c.meshes.iter().any(|m| m.indices.len() / 3 > limits.max_model_triangles || m.positions.len() > limits.max_model_memory / 80)
+        || c.meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>() > limits.max_loaded_triangles
+    {
+        return None;
+    }
     let _ = File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
     Some(c)
 }
 
 pub(super) fn save(s: &Source, c: &Character, mut files: Vec<PathBuf>, started: SystemTime, limits: &Limits) -> anyhow::Result<()> {
+    let library = s.project.join("Library");
+    let metas: Vec<_> = files
+        .iter()
+        .filter(|p| !p.starts_with(&library) && !p.extension().is_some_and(|e| e == "meta"))
+        .map(|p| {
+            let mut path = p.as_os_str().to_os_string();
+            path.push(".meta");
+            PathBuf::from(path)
+        })
+        .collect();
+    files.extend(metas);
     files.sort();
     files.dedup();
     anyhow::ensure!(files.len() <= limits.max_files, "too many avatar files");
@@ -90,7 +107,10 @@ pub(super) fn save(s: &Source, c: &Character, mut files: Vec<PathBuf>, started: 
     let result = (|| -> anyhow::Result<()> {
         f.write_all(&(header.len() as u32).to_le_bytes())?;
         f.write_all(&header)?;
-        f.write_all(&bytes)?;
+        for block in bytes.chunks(1 << 20) {
+            limits.check("saving avatar")?;
+            f.write_all(block)?;
+        }
         drop(f);
         fs::rename(&tmp, &file)?;
         Ok(())
@@ -123,4 +143,23 @@ fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn least_recently_used_files_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, name) in ["new.orb", "old.orb", "writing.tmp"].iter().enumerate() {
+            let path = dir.path().join(name);
+            fs::write(&path, [0; 8]).unwrap();
+            let f = File::options().write(true).open(path).unwrap();
+            f.set_modified(SystemTime::now() - std::time::Duration::from_secs(i as u64 * 10)).unwrap();
+        }
+        trim(dir.path(), 8).unwrap();
+        assert!(!dir.path().join("old.orb").exists());
+        assert!(dir.path().join("new.orb").exists());
+        assert!(dir.path().join("writing.tmp").exists());
+    }
 }

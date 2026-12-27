@@ -305,6 +305,7 @@ pub struct Loader<'a> {
     /// The scene file (a mesh saved in it is read from it).
     pub scene: Option<PathBuf>,
     pub(crate) character: bool,
+    pub(crate) character_source: Option<&'a crate::character::Source>,
     pub(crate) instance_roots: HashSet<i64>,
     pub(crate) screen_shaders: HashSet<String>,
 }
@@ -331,6 +332,7 @@ impl<'a> Loader<'a> {
             artifact_models: 0,
             scene: None,
             character: false,
+            character_source: None,
             instance_roots: HashSet::new(),
             screen_shaders: HashSet::new(),
         }
@@ -439,11 +441,7 @@ impl<'a> Loader<'a> {
                             enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
                             script,
                             avatar_fields,
-                            properties: (self.character && (doc.class==95 || [
-                                "blueprintId:", "ViewPosition:", "integrationType:", "bonesAsSpheres:", "ArmatureLink",
-                                "mergeTarget:", "boneReference:", "TargetTransform:", "GlobalWeight:", "FreezeToWorld:",
-                                "VRCFury", "bonePathOnAvatar:", "m_IsActive:"
-                            ].iter().any(|key|doc.mentions(key)))).then(||Box::new(doc.parse())),
+                            properties: if self.character { crate::character::fields::read(&doc) } else { None },
                         }),
                     );
                 }
@@ -482,6 +480,9 @@ impl<'a> Loader<'a> {
             }
         }
         drop(text);
+        if let Some(source) = self.character_source.filter(|_| depth == 0) {
+            crate::character::fields::restrict(source, &graph, &mut instances);
+        }
         for (id, pi) in instances {
             self.instantiate(id, &pi, &mut graph, depth)?;
         }

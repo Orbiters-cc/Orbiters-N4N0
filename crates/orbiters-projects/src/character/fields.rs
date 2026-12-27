@@ -59,3 +59,72 @@ pub(crate) fn apply(mut field: &mut Value, path: &str, value: &Value, reference:
         *field = value.clone()
     }
 }
+
+/// On an unpacked avatar the parent chain of a sibling prefab is enough to
+/// rule it out without opening it. When a parent is a stripped object, let
+/// Unity's instance resolution decide. A variant may itself be the avatar.
+pub(crate) fn restrict(source: &super::Source, graph: &super::Graph, instances: &mut Vec<(i64, Value)>) {
+    use super::Obj;
+    let mut roots = graph.objects.iter().filter_map(|(&id, obj)| {
+        let Obj::Transform(t) = obj else { return None };
+        if t.father != 0 {
+            return None;
+        }
+        let Obj::GameObject(go) = graph.objects.get(&t.game_object)? else { return None };
+        (go.name == source.object).then_some((id, t.game_object))
+    });
+    let Some((root, go)) = roots.next() else { return };
+    if roots.next().is_some() {
+        return;
+    }
+    if !graph.objects.values().any(|obj| {
+        matches!(obj,Obj::Behaviour(b)
+        if b.game_object==go && b.properties.as_deref().is_some_and(|p|
+            if source.avatar_id.is_empty() {!p.get("ViewPosition").is_null()} else {p.get("blueprintId").as_str()==Some(source.avatar_id.as_str())}))
+    }) {
+        return;
+    }
+    instances.retain(|(_, pi)| {
+        let Some(parent) = pi.at(&["m_Modification", "m_TransformParent"]).as_ref() else { return true };
+        let mut at = parent.file_id;
+        for _ in 0..512 {
+            if at == root {
+                return true;
+            }
+            if at == 0 {
+                return false;
+            }
+            let Some(Obj::Transform(t)) = graph.objects.get(&at) else { return true };
+            at = t.father;
+        }
+        true
+    });
+}
+
+/// Keep components used by the reader. A tool's undo history can be larger
+/// than the figure itself. Its generated meshes are normal renderers.
+pub(crate) fn read(doc: &super::yaml::Doc<'_>) -> Option<Box<Value>> {
+    for marker in ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"] {
+        if doc.mentions(marker) {
+            return Some(Box::new(Value::Map(vec![("buildTool".into(), Value::Str(marker.into()))])));
+        }
+    }
+    let relevant = doc.class == 95
+        || [
+            "blueprintId:",
+            "ViewPosition:",
+            "integrationType:",
+            "bonesAsSpheres:",
+            "ArmatureLink",
+            "mergeTarget:",
+            "boneReference:",
+            "TargetTransform:",
+            "GlobalWeight:",
+            "FreezeToWorld:",
+            "VRCFury",
+            "bonePathOnAvatar:",
+        ]
+        .iter()
+        .any(|key| doc.mentions(key));
+    relevant.then(|| Box::new(doc.parse()))
+}

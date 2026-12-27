@@ -1,6 +1,6 @@
 //! `--only theme-live`: the theme changed under a running window, through what really changes it (the settings the service holds, which each
 //! frame follows). Every page is drawn in the usual look, in Retro, and in the usual look again: the last must be the first, pixel for
-//! pixel. Some of a page moves by itself (a clock, a glow), so each is drawn twice before the change, a while apart, and what
+//! pixel. Some of a page may change by itself even with less motion (a clock), so each is drawn twice before the change, a while apart, and what
 //! differs between those two is counted apart, as nothing can be said of it.
 //!
 //! Prints the counts and fails if a pixel that stood still came back another. Keeps the pictures of each page before, in Retro and after.
@@ -12,6 +12,8 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let mut snapshot = idle_snapshot(settings, &sessions);
     snapshot.settings.appearance.theme = Some(WindowTheme::Normal);
+    // N4N0's face floats and a lit dot breathes, more or less far from where they were at each picture: held still, they are compared too.
+    snapshot.settings.reduce_motion = true;
     let ctl = Controller::new(snapshot.settings.clone());
     ctl.set_snapshot(snapshot);
     let backend: Ctl = std::sync::Arc::new(Local::new(ctl.clone()));

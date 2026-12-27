@@ -4466,7 +4466,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 // (Painted by the window itself, over the pages: `App::ui`.)
                 orbiters_ui::autoscroll::paint(ui.ctx());
             },
-            capture,
+            // (The avatar on Home is lit by the frames before: the last ones are painted too.)
+            capture || (b1252_figure::is_lit(sc.name) && f + 8 >= sc.frames),
         )?;
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {

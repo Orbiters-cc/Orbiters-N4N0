@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 /// Pictures a second at most.
 const RATE: f64 = 60.0;
+/// Seconds its first picture waits for the light.
+const WAITS_FOR: f64 = 1.0;
 /// The pointer is looked at this long after it last moved.
 const LOOKED_AT: f32 = 3.0;
 
@@ -127,6 +129,7 @@ pub struct View {
     /// It stood there since this avatar came: a page keeps its place while it is made again.
     stood: bool,
     light: Option<Light>,
+    waits: Option<f64>,
     held: Option<Hold>,
     pointer: Option<(egui::Pos2, f32)>,
 }
@@ -143,6 +146,7 @@ impl Default for View {
             gpu: None,
             stood: false,
             light: None,
+            waits: None,
             held: None,
             pointer: None,
         }
@@ -196,7 +200,7 @@ impl View {
 
     /// Lets go of everything (Home left, the window minimised): the avatar is given again when it is seen again.
     pub fn sleep(&mut self) {
-        (self.making, self.pipes, self.light, self.held, self.pointer) = (None, None, None, None, None);
+        (self.making, self.pipes, self.light, self.waits, self.held, self.pointer) = (None, None, None, None, None, None);
         self.let_go();
         self.gpu = None;
     }
@@ -329,11 +333,12 @@ impl View {
             }
             (l, Some(to)) => *l = Some(to),
             (Some(_), None) => {}
-            // (Its first picture waits for the light it stands in: a frame or three.)
-            (None, None) => {
+            // (Its first picture waits for the light it stands in, a frame or three; where that never comes, a studio's.)
+            (None, None) if now - *self.waits.get_or_insert(now) < WAITS_FOR => {
                 ctx.request_repaint();
                 return;
             }
+            (None, None) => {}
         }
         let light = self.light.unwrap_or_default();
         if due || made.drawn != Some((shot, light)) {

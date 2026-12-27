@@ -59,6 +59,11 @@ fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     }
 }
 
+/// Scenes with the real view: it reads its light from frames that were painted.
+pub(super) fn is_lit(name: &str) -> bool {
+    name.starts_with("b1252-figure") || name.starts_with("b1252-real")
+}
+
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     b1252_home::stage(ctx, app, name);
     let build = match name {

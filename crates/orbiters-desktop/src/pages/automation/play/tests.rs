@@ -308,6 +308,8 @@ fn the_board_comes_back_as_it_was_left() {
     drag(&mut w, from, from + vec2(220.0, 60.0), Modifiers::NONE);
     let from = w.at(PING).center();
     drag(&mut w, from, pos2(700.0, 600.0), Modifiers::NONE);
+    w.click(w.at("Show everything").center());
+    w.settle();
     let said = w.said();
     let board = w.state.play.board.clone();
     assert!(said.iter().any(|s| s.starts_with("Board")));

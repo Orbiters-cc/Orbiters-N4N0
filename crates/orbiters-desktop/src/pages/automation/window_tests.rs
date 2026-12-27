@@ -600,7 +600,7 @@ fn without_vrchat_the_list_works_and_says_what_waits() {
     snap.launcher.source = Default::default();
     let mut w = Window::new(snap.clone());
     assert_eq!(on(&w.snap), 1, "the one that runs");
-    let waits = |w: &Window| w.texts.iter().filter(|t| t.starts_with("Waits")).cloned().collect::<Vec<_>>();
+    let waits = |w: &Window| w.texts.iter().filter(|t| t.0.starts_with("Waits")).map(|t| t.0.clone()).collect::<Vec<_>>();
     w.settle();
     assert_eq!(waits(&w), ["Waits until you sign in to VRChat"]);
     assert!(widgets::control(&w.ctx, "Sign in to VRChat").is_some());

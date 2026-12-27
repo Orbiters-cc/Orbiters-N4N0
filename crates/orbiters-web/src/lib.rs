@@ -253,9 +253,9 @@ mod live_review_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    /// A page of this computer's own (served by the test) whose words show at once and whose last picture comes only once the
+    /// A page of this computer's own (served by the test) whose `words` show at once and whose last picture (`/slow.png`) comes only once the
     /// sender returned is dropped: its load event waits for that picture. Returns its address too.
-    fn slow_page() -> (String, std::sync::mpsc::Sender<()>) {
+    fn slow_page(words: &'static str) -> (String, std::sync::mpsc::Sender<()>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -279,7 +279,7 @@ mod live_review_tests {
                         let _ = held.lock().unwrap().recv();
                         ("image/png", Vec::new())
                     } else {
-                        ("text/html", b"<!doctype html><body style='margin:0;background:#2a6'><h1 style='font:72px sans-serif;color:#fff;margin:40px'>First paint</h1><img src='/slow.png' width=10 height=10></body>".to_vec())
+                        ("text/html", format!("<!doctype html><body style='margin:0;background:#2a6'>{words}</body>").into_bytes())
                     };
                     let _ = write!(stream, "HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     let _ = stream.write_all(&body);
@@ -294,7 +294,7 @@ mod live_review_tests {
     /// come until the page was seen).
     #[test]
     fn a_page_shows_at_its_first_paint_in_an_engine_started_ahead() {
-        let (url, picture) = slow_page();
+        let (url, picture) = slow_page("<h1 style='font:72px sans-serif;color:#fff;margin:40px'>First paint</h1><img src='/slow.png' width=10 height=10>");
         let mut page = WebPage::new_reaching_loopback(820, 940).unwrap();
         let started = Instant::now();
         while !page.ready() {
@@ -311,6 +311,24 @@ mod live_review_tests {
         });
         drop(picture);
         wait(&mut page, |s, _| s.load == Load::Loaded);
+        page.close();
+    }
+
+    /// A still page of one colour, painted while it still loads: the browser sends its picture that once, and it was taken for a page not painted
+    /// yet and dropped, so the panel said for ever that the page opens (batch 1242).
+    #[test]
+    fn a_still_page_of_one_colour_shows_once_it_is_loaded() {
+        let (url, picture) = slow_page("<img src='/slow.png' style='display:none'>");
+        let mut page = WebPage::new_reaching_loopback(320, 240).unwrap();
+        page.navigate(&url).unwrap();
+        wait(&mut page, |s, f| {
+            assert!(f.is_none(), "one colour before it is loaded may be a page not painted yet");
+            s.load == Load::Loading && s.url == url
+        });
+        // Time for that one picture to come (later is as right: it then comes to a loaded page).
+        std::thread::sleep(Duration::from_secs(2));
+        drop(picture);
+        wait(&mut page, |s, f| s.load == Load::Loaded && f.as_ref().is_some_and(|f| f.rgba[..3].iter().zip([34u8, 170, 102]).all(|(&x, y)| x.abs_diff(y) <= 4)));
         page.close();
     }
 

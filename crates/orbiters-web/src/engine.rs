@@ -493,6 +493,7 @@ unsafe fn run_sta(
     let mut capturing = false;
     let mut last = Instant::now() - Duration::from_secs(1);
     let mut seq = 0;
+    let mut blank = None;
     let mut pressed = false;
     let mut dimensions = (w, h);
     loop {
@@ -597,7 +598,9 @@ unsafe fn run_sta(
         // (at most one waits), so a page that does not change sends nothing, and one that scrolls is seen scrolling.
         if last.elapsed() >= Duration::from_millis(25) {
             let raw = pending.borrow_mut().take();
-            if let Some(raw) = raw {
+            // (The page is loaded and still sent nothing but one colour: that is how it looks.)
+            let loaded = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).state.load == Load::Loaded;
+            let picture = if let Some(raw) = raw {
                 let frame_navigation = *capture_navigation.borrow();
                 // The picture's text is read where it lies, not copied into a JSON value first (it is up to a few MB).
                 let v: Cast = serde_json::from_str(&raw)?;
@@ -605,13 +608,22 @@ unsafe fn run_sta(
                 last = Instant::now();
                 let bytes = base64::engine::general_purpose::STANDARD.decode(v.data.as_bytes())?;
                 let (width, height, rgba) = decode_jpeg(&bytes)?;
+                blank = None;
+                Some((frame_navigation, width, height, rgba))
+            } else if loaded {
+                blank.take()
+            } else {
+                None
+            };
+            if let Some((frame_navigation, width, height, rgba)) = picture {
                 if !current_frame(frame_navigation, *navigation.borrow(), *active.borrow()) {
                     continue;
                 }
                 let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 // A blank page (one flat colour) before the page is loaded is the moment between its commit and its first
-                // paint: not shown, the panel goes on saying it opens.
+                // paint: not shown, the panel goes on saying it opens. Kept, though: a still page of one colour sends no other.
                 if !drawn.get() && s.state.load != Load::Loaded && flat(&rgba) {
+                    blank = Some((frame_navigation, width, height, rgba));
                     continue;
                 }
                 if !drawn.replace(true) {

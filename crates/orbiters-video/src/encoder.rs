@@ -364,7 +364,7 @@ impl MfEncoder {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 8).context("MFCreateAttributes")?; // i18n: not shown
             let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
-            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, card_may_encode())?;
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             if fragmented {
                 attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
@@ -680,6 +680,21 @@ impl Drop for MfEncoder {
             self.add_fragment_start_times();
         }
     }
+}
+
+/// Whether the graphics card's own encoder is asked for. A test can take Windows' on its thread, which is what a person gets once the card's
+/// are all taken.
+pub(crate) fn card_may_encode() -> u32 {
+    #[cfg(test)]
+    if WINDOWS_ENCODER.get() {
+        return 0;
+    }
+    1
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WINDOWS_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32) -> bool {

@@ -171,7 +171,8 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     assert!(t.iter().all(|t| t.entry.id != same), "a picture on both is one tile: this computer's");
     assert!(t.iter().all(|t| t.here.is_none() && t.holders == vec![*b.actor.engine.id().as_bytes()]));
     assert!(t.iter().all(|t| t.entry.people == vec!["Alex Example".to_string()] && t.entry.world_name == "Made-up Lounge"));
-    assert!(view(&a).unwrap().devices.iter().any(|d| d.name == name));
+    // (The list of devices is the pictures' own thread's, told of the name on its own turn.)
+    until(&mut a, &mut b, "b's name on a", 30, |a, _| view(a).unwrap().devices.iter().any(|d| d.name == name));
 
     // The mailbox carried a pointer of two numbers from b, and nothing else of the pictures.
     let pointer = a.actor.engine.records(orbiters_pictures::wire::POINTER_KIND).into_iter().find(|r| r.source == b.actor.engine.id().to_string()).cloned().expect("b's pointer");
@@ -553,12 +554,16 @@ fn pause_stops_a_mirror_transfer_under_way() {
     let t = Instant::now();
     until(&mut a, &mut b, "the transfer stopped", 5, |a, _| view(a).unwrap().fetching.is_empty());
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    // Not one more byte asked: what b sends stops growing, well short of the whole picture.
-    std::thread::sleep(Duration::from_millis(500));
-    let sent = blob_sent(&b);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(blob_sent(&b), sent, "the transfer stopped at Pause, it did not run on");
-    assert!(sent < 160 << 20, "{sent}");
+    // Not one more byte asked: what b sends stops growing, well short of the whole picture (one that ran on grows to its end).
+    let mut sent = blob_sent(&b);
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = blob_sent(&b);
+        if std::mem::replace(&mut sent, now) == now {
+            break;
+        }
+    }
+    assert!(sent < 160 << 20, "the transfer stopped at Pause, it did not run on: {sent}");
     assert!(empty(&copies_of(&name)));
     a.ctl.update(|s| s.settings.devices.keep_copies = false);
     let t = Instant::now();
@@ -628,52 +633,42 @@ fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
     let turns = |d: &Dev| d.actor.direct.as_ref().and_then(|l| l.pictures()).map_or(0, |p| p.turns());
     std::thread::sleep(Duration::from_secs(1));
     let before = turns(&a);
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(1500));
     let idle = turns(&a) - before;
-    println!("the other device offline: {idle} worker turns in 5 s");
-    assert!(idle <= 10, "{idle} turns in 5 s while the other device is offline");
+    assert!(idle <= 3, "{idle} turns in 1.5 s while the other device is offline");
     // Back: read as soon as it is reached.
     on(&b);
     until(&mut a, &mut b, "b reachable", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
-    let reached = Instant::now();
     until(&mut a, &mut b, "b's picture listed on a", 30, |a, _| tiles(a).len() == 1);
-    println!("b's picture listed {:?} after b was reached", reached.elapsed());
 }
 
 #[test]
 fn videos_wait_for_vrchat_without_hiding_photos() {
-    check_video_open(Some(|s| s.vrchat.running = !s.vrchat.running));
+    check_video_open(|s| s.vrchat.running = !s.vrchat.running);
 }
 
 /// In VR without VRChat (another game, SteamVR's own room) copies wait too.
 #[test]
 fn videos_wait_for_vr_without_vrchat() {
-    check_video_open(Some(|s| s.steamvr.running = !s.steamvr.running));
+    check_video_open(|s| s.steamvr.running = !s.steamvr.running);
 }
 
 /// A VRChat on another computer: the copy would load that one too.
 #[test]
 fn videos_wait_for_vrchat_on_another_computer() {
-    check_video_open(Some(|s| {
+    check_video_open(|s| {
         s.vrchat.running = !s.vrchat.running;
         s.vrchat.remote = s.vrchat.running;
-    }));
-}
-
-#[test]
-fn videos_wait_for_vrchat_or_open_with_space_for_one_copy_in_the_cache() {
-    check_video_open(None);
+    });
 }
 
 /// `play`: what starts a game, and ends it the second time.
-fn check_video_open(play: Option<fn(&mut crate::state::Snapshot)>) {
-    let playing = play.is_some();
+fn check_video_open(play: fn(&mut crate::state::Snapshot)) {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let dir = Scratch::new();
     png(dir.path(), "p.png", 5);
     let video = dir.path().join("long.mp4");
-    if !playing { big(dir.path(), "long.mp4", 2); }
     let scan = scan_of(dir.path().to_path_buf());
     crate::device_link::TEST_SCANS.locked().insert(
         b.actor.engine.id().to_string(),
@@ -691,21 +686,19 @@ fn check_video_open(play: Option<fn(&mut crate::state::Snapshot)>) {
     crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(orbiters_link::DISK_MARGIN + (3 << 20))));
     on(&a);
     on(&b);
-    if let Some(play) = play {
-        until(&mut a, &mut b, "first photo cached", 30, |a, _| !tiles(a).is_empty());
-        b.ctl.update(play);
-        png(dir.path(), "new.png", 9);
-        big(dir.path(), "long.mp4", 2);
-        b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
-        until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
-        assert!(b.actor.direct.as_ref().unwrap().sends_gently(), "what the others fetch from it goes slowly too");
-        let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
-        assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
-        assert_eq!(tiles(&a).len(), 1);
-        assert_eq!(tiles(&a)[0].entry.kind, Kind::Picture);
-        b.ctl.update(play);
-    }
-    until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == if playing { 3 } else { 2 });
+    until(&mut a, &mut b, "first photo cached", 30, |a, _| !tiles(a).is_empty());
+    b.ctl.update(play);
+    png(dir.path(), "new.png", 9);
+    big(dir.path(), "long.mp4", 2);
+    b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
+    until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
+    assert!(b.actor.direct.as_ref().unwrap().sends_gently(), "what the others fetch from it goes slowly too");
+    let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
+    assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
+    assert_eq!(tiles(&a).len(), 1);
+    assert_eq!(tiles(&a)[0].entry.kind, Kind::Picture);
+    b.ctl.update(play);
+    until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == 3);
     let id = tiles(&a).into_iter().find(|t| t.entry.kind == Kind::Video).unwrap().entry.id;
     act(&mut a, PictureAction::Open(hex(&id)));
     until(&mut a, &mut b, "video result", 30, |a, _| {

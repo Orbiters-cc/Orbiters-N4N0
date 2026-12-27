@@ -688,50 +688,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Vertical 9:16 crop-to-guide round trip: 1280x720 source cropped to 9:16 gives a vertical playable MP4
-    /// with even dimensions (406x720).
-    #[cfg(windows)]
-    #[test]
-    fn crop_to_guide_produces_vertical_9x16_video() {
-        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        use crate::encoder::{EncoderConfig, MfEncoder};
-        use orbiters_core::video::{output_dimensions, FramingGuide, VideoResolution};
-
-        let dir = std::env::temp_dir().join(format!("orbiters-video-crop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("vertical-9x16.mp4");
-
-        let (src_w, src_h) = (1280u32, 720u32);
-        let (crop, out_w, out_h) = output_dimensions(src_w, src_h, VideoResolution::P1080, FramingGuide::Ratio9x16, true);
-        assert!(out_h > out_w && out_w % 2 == 0 && out_h % 2 == 0, "vertical even dims: {out_w}x{out_h}");
-
-        let mut enc = MfEncoder::open(
-            EncoderConfig {
-                path: path.clone(),
-                out_width: out_w,
-                out_height: out_h,
-                fps: 30,
-                bitrate_bps: 3_000_000,
-                with_audio: false,
-                fragmented: true,
-            },
-            None,
-        )
-        .expect("open encoder");
-
-        let frame_dur = 10_000_000 / 30;
-        for f in 0..20u64 {
-            let bgra = make_synthetic_bgra(src_w, src_h, f as u32);
-            enc.write_rgba_frame(&bgra, src_w, src_h, (src_w * 4) as usize, true, crop, f as i64 * frame_dur, frame_dur).unwrap();
-        }
-        enc.finalize().unwrap();
-        let info = probe_mp4(&path).unwrap();
-        assert_eq!((info.width, info.height), (out_w, out_h));
-        assert!(info.video_frames >= 18);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// Interrupted recording test: a fragmented MP4 stopped abruptly WITHOUT calling `Finalize()` (simulating
     /// app crash / power loss) must still leave a playable file with decoded frames.
     #[cfg(windows)]
@@ -974,121 +930,25 @@ mod tests {
             assert_eq!((first.width, first.height), (w, h));
             assert_eq!(first.rgba.len(), (w * h * 4) as usize);
 
-            // Step forward one frame.
+            let until = |what: &str, done: &dyn Fn() -> bool| {
+                let asked = std::time::Instant::now();
+                while !done() {
+                    assert!(asked.elapsed() < Duration::from_secs(20), "{what}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
             player.step_frame(1);
-            std::thread::sleep(Duration::from_millis(120));
-            let after_step = player.current_frame().unwrap();
-            assert!(after_step.serial > first.serial, "step_frame advances serial");
-
-            // Seek to 1.0 s.
+            until("step_frame advances serial", &|| player.current_frame().is_some_and(|f| f.serial > first.serial));
             player.seek(1.0);
-            std::thread::sleep(Duration::from_millis(180));
-            let after_seek = player.state();
-            assert!(after_seek.position_s >= 0.75, "seek moved position to {:.2}s", after_seek.position_s);
-
-            // Play briefly and verify audio flows to sink.
+            until("seek moves the position", &|| player.state().position_s >= 0.75);
             player.play();
-            std::thread::sleep(Duration::from_millis(260));
+            until("audio frames must be delivered to AudioSink", &|| sink.0.load(Ordering::Relaxed) > 0);
             player.pause();
-            assert!(sink.0.load(Ordering::Relaxed) > 0, "audio frames must be delivered to AudioSink");
             assert!(repaints.load(Ordering::Relaxed) > 0);
         }
 
         // Dropping VideoPlayer must release the OS file handle so rename/delete succeeds immediately.
         std::fs::remove_file(&path).expect("file handle released cleanly on VideoPlayer drop");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn export_trim_and_crop_produce_playable_new_files_without_touching_original() {
-        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        use crate::edit::{export_edited_video, VideoEditOptions};
-        use crate::encoder::{EncoderConfig, MfEncoder};
-        use crate::mixer::CHUNK_DURATION_100NS;
-        use orbiters_core::video::{CropRect, FramingGuide, VideoQuality};
-
-        let dir = std::env::temp_dir().join(format!("orbiters-video-edit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("source.mp4");
-
-        let (w, h, fps, frames) = (640u32, 360u32, 30u32, 60u64); // 2.0 s
-        let mut enc = MfEncoder::open(
-            EncoderConfig {
-                path: src.clone(),
-                out_width: w,
-                out_height: h,
-                fps,
-                bitrate_bps: 2_000_000,
-                with_audio: true,
-                fragmented: true,
-            },
-            None,
-        )
-        .unwrap();
-        let frame_dur = 10_000_000 / fps as i64;
-        let crop = CropRect { x: 0, y: 0, width: w, height: h };
-        let mut audio_idx = 0u64;
-        for f in 0..frames {
-            let pts = f as i64 * frame_dur;
-            let bgra = make_synthetic_bgra(w, h, f as u32);
-            enc.write_rgba_frame(&bgra, w, h, (w * 4) as usize, true, crop, pts, frame_dur).unwrap();
-            while (audio_idx as i64) * CHUNK_DURATION_100NS <= pts {
-                let pcm = make_sine_pcm_chunk(audio_idx);
-                enc.write_audio_pcm(&pcm, audio_idx as i64 * CHUNK_DURATION_100NS, CHUNK_DURATION_100NS).unwrap();
-                audio_idx += 1;
-            }
-        }
-        enc.finalize().unwrap();
-        let orig_bytes = std::fs::metadata(&src).unwrap().len();
-
-        // 1) Trim-only export (attempts lossless stream copy, falls back cleanly if needed).
-        let trimmed = export_edited_video(
-            &src,
-            VideoEditOptions {
-                start_s: 0.4,
-                end_s: Some(1.4),
-                guide: FramingGuide::None,
-                crop_norm: None,
-                prefer_stream_copy: true,
-                quality: VideoQuality::Balanced,
-                cancel: None,
-            },
-            |_| {},
-        )
-        .expect("trim export");
-        assert_ne!(trimmed.path, src);
-        assert!(trimmed.path.is_file());
-        let trim_info = probe_mp4(&trimmed.path).expect("probe trimmed");
-        assert_eq!((trim_info.width, trim_info.height), (w, h));
-        assert!(trim_info.video_frames >= 10, "trimmed frames: {}", trim_info.video_frames);
-
-        // 2) Trim + 9:16 crop export (re-encodes via MfEncoder into vertical even dimensions with audio).
-        let cropped = export_edited_video(
-            &src,
-            VideoEditOptions {
-                start_s: 0.2,
-                end_s: Some(1.2),
-                guide: FramingGuide::Ratio9x16,
-                crop_norm: None,
-                prefer_stream_copy: true,
-                quality: VideoQuality::Balanced,
-                cancel: None,
-            },
-            |_| {},
-        )
-        .expect("crop export");
-        assert!(!cropped.stream_copied);
-        assert!(cropped.height > cropped.width && cropped.width % 2 == 0 && cropped.height % 2 == 0);
-        let crop_info = probe_mp4(&cropped.path).expect("probe cropped");
-        assert_eq!((crop_info.width, crop_info.height), (cropped.width, cropped.height));
-        assert!(crop_info.video_frames >= 18, "cropped frames: {}", crop_info.video_frames);
-        assert!(crop_info.has_audio, "cropped export must preserve audio track");
-
-        // Original is untouched.
-        assert_eq!(std::fs::metadata(&src).unwrap().len(), orig_bytes);
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

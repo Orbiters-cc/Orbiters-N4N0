@@ -7,8 +7,13 @@
 
 use egui::{Color32, ColorImage};
 use orbiters_core::appearance::{is_kept_name, is_video_name, CustomBlur, CustomLook, LensShape, VIDEO_KINDS};
+use orbiters_core::locks::Locked;
 use orbiters_ui::photo::{self, blur::Aperture};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Held while a file is kept: two keepings of the same one at once would write over each other's half.
+static KEEPING: Mutex<()> = Mutex::new(());
 
 /// The most a kept picture has on its long and short sides: a 1440p screen's, filled "cover".
 pub const LONG: u32 = 2560;
@@ -98,6 +103,7 @@ pub fn keep_video(from: &Path) -> Result<String, Refused> {
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(Refused::Io)?;
     let to = dir.join(&name);
+    let _one = KEEPING.locked();
     if !to.is_file() {
         let part = dir.join(format!("{name}.part"));
         std::fs::copy(from, &part).map_err(Refused::Io)?;
@@ -324,6 +330,7 @@ pub fn keep(from: &Path) -> Result<String, Refused> {
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(Refused::Io)?;
     let to = dir.join(&name);
+    let _one = KEEPING.locked();
     if !to.is_file() {
         // Whole or not at all: written beside, then put in place.
         let part = dir.join(format!("{name}.part"));
@@ -394,6 +401,23 @@ fn shown(VideoStill { picture, at }: VideoStill, look: &CustomLook) -> Option<Sh
 mod tests {
     use super::*;
     use orbiters_core::appearance::is_picture_name;
+
+    /// The same picture chosen by four at the same moment is kept once, and nobody is told that it could not be.
+    #[test]
+    fn the_same_file_kept_by_several_at_once_is_one_file() {
+        let dir = orbiters_core::paths::stand_ins().join("wallpaper-at-once");
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("own.png");
+        image::RgbImage::from_fn(900, 700, |x, y| image::Rgb([(x * 7) as u8, (y * 13) as u8, (x ^ y) as u8])).save(&own).unwrap();
+        let start = std::sync::Barrier::new(4);
+        let names: Vec<String> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| { start.wait(); keep_any(&own).unwrap() })).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(names.iter().all(|n| *n == names[0]) && load(&names[0]).is_some());
+        assert!(!path_of(&names[0]).unwrap().with_file_name(format!("{}.part", names[0])).exists());
+        forget(&names[0], "");
+    }
 
     /// Batch 1232: a video that plays here is kept as it is (its first picture read for the screen), once; one that does not
     /// play, or is not a video, is refused before anything is kept.

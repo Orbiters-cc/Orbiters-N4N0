@@ -260,16 +260,8 @@ mod tests {
             ("Visit orbiters.cc.", "https://orbiters.cc"),
             ("orbiters.cc:8443/x", "https://orbiters.cc:8443/x"),
             ("Shop: my-shop.booth.pm", "https://my-shop.booth.pm"),
-        ] {
-            assert_eq!(one(line).as_deref(), Some(url), "{line}");
-        }
-    }
-
-    /// The five languages' punctuation around a link: Spanish's opening signs, French's spaced signs and guillemets, Japanese's
-    /// full-width letters and signs glued to the link, Brazilian Portuguese's colon and full stop.
-    #[test]
-    fn the_five_languages_punctuation_is_left_out() {
-        for (line, url) in [
+            // The five languages' punctuation around a link: Spanish's opening signs, French's spaced signs and guillemets,
+            // Japanese's full-width letters and signs glued to the link, Brazilian Portuguese's colon and full stop.
             ("Join us at orbiters.cc!", "https://orbiters.cc"),
             ("¡Únete en discord.gg/abc!", "https://discord.gg/abc"),
             ("¿Ya viste orbiters.cc/es?", "https://orbiters.cc/es"),

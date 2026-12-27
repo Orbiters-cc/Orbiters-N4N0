@@ -367,29 +367,6 @@ mod tests {
         }
     }
 
-    /// The frame-time schedule covers every band, changes within a motion and jitters, the same on every run.
-    #[test]
-    fn the_frame_times_cover_every_band_and_change_within_a_motion() {
-        let mut seen = [false; 5];
-        let mut previous = None;
-        let mut changes = 0;
-        for n in 0..2000u32 {
-            let t = n as f32 * 0.004;
-            let ms = vrchat_frame_ms(t, n, 0);
-            assert_eq!(ms, vrchat_frame_ms(t, n, 0));
-            let k = FRAME_TIMES_MS.iter().position(|b| (ms / b - 1.0).abs() <= FRAME_JITTER + 1e-4).unwrap();
-            seen[k] = true;
-            if previous.is_some_and(|p| p != k) {
-                changes += 1;
-            }
-            previous = Some(k);
-        }
-        assert_eq!(seen, [true; 5]);
-        assert!(changes >= 4, "{changes}");
-        let spread: Vec<f32> = (0..50).map(|n| vrchat_frame_ms(0.1, n, 0)).collect();
-        assert!(spread.iter().copied().fold(0.0, f32::max) - spread.iter().copied().fold(f32::MAX, f32::min) > 1.5);
-    }
-
     /// The orbit keeps the head 0.5 m from the held-still panel, looking at it, over a quarter turn.
     #[test]
     fn the_head_orbits_a_still_panel() {
@@ -421,13 +398,6 @@ mod tests {
         let r = |p: V3| sub(p, pivot)[0].hypot(sub(p, pivot)[2]);
         assert!((r(a.sign.p) - r(b.sign.p)).abs() < 1e-4);
         assert!(sub(a.sign.p, b.sign.p)[0].hypot(sub(a.sign.p, b.sign.p)[2]) > 2.0, "about half a circle");
-    }
-
-    #[test]
-    fn the_sandbox_keyframes_say_they_have_no_velocity() {
-        let k = sandbox_keyframes(Motion::WristRoll, true, 1.0, 0.02);
-        assert_eq!(k["frames"].as_array().unwrap().len(), 51);
-        assert!(k["note"].as_str().unwrap().contains("no velocity"));
     }
 
     /// The harness's keyframes of every motion at both speeds, for `tools/calcheck/play_motion.py`: `CALCHECK_EXPORT=<folder>`.

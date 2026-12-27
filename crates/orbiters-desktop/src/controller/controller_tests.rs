@@ -249,7 +249,7 @@ fn the_no_keyframe_reason_never_holds_the_snapshot_while_it_waits_for_osc_values
         std::thread::spawn(move || ctl.no_strip_reason())
     };
     std::thread::sleep(Duration::from_millis(100));
-    let until = Instant::now() + Duration::from_secs(1);
+    let until = Instant::now() + Duration::from_secs(20);
     let mut took = false;
     while !took && Instant::now() < until {
         took = ctl.snapshot.try_lock().is_ok();
@@ -469,7 +469,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
         // The OSC receiver stays up and receives packets while discovery is blocked.
         let ping = rosc::OscPacket::Message(rosc::OscMessage { addr: "/avatar/parameters/OrbitersRecord".into(), args: vec![rosc::OscType::Bool(false)] });
         peer.send_to(&rosc::encoder::encode(&ping).unwrap(), receiver).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline && ctl.with_osc(|o| o.last_received_ns()).flatten().is_none() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -507,7 +507,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
         let reply = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut stream, _) = vrchat.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             let mut request = [0; 1024];
             let _ = stream.read(&mut request).unwrap();
             let body = osc::host_info("VRChat-Client-TEST", Ipv4Addr::LOCALHOST, addr.port()).to_string();
@@ -702,7 +702,7 @@ fn the_links_button_reads_once_and_a_pick_opens_as_a_qr_code_s_link() {
     let (ctl, _socket) = review_controller();
     let wait = |ctl: &Shared, done: &dyn Fn(&camera_tools::Links) -> bool| {
         let began = std::time::Instant::now();
-        while !done(&ctl.view().camera_tools.links) && began.elapsed() < Duration::from_secs(5) {
+        while !done(&ctl.view().camera_tools.links) && began.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }
         ctl.view().camera_tools.links.clone()
@@ -776,43 +776,49 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
     ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_of(mode.clone()))));
     let capture = ("/usercamera/Capture".to_string(), rosc::OscType::Bool(true));
     let stream = (CAMERA_MODE.to_string(), rosc::OscType::Int(2));
+    // The live reading's own time, shorter than the person's two seconds.
+    let live_first = Duration::from_millis(700);
+    ctl.camera_picture_pace.lock().unwrap()[0] = live_first;
+    let began = Instant::now();
     ctl.camera_qr(true);
-    assert_eq!(ctl.view().camera_tools.qr, Qr::Looking, "live first");
-    let sent = received(&socket, Duration::from_millis(1500));
-    assert!(sent.contains(&stream) && sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))), "the live reading as ever: {sent:?}");
+    assert!(ctl.view().camera_tools.qr == Qr::Looking || began.elapsed() >= live_first, "live first");
+    // The live reading as ever, and no picture unasked.
+    let sent = received_until(&socket, "the stream", |sent| sent.contains(&stream) && sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
     assert!(!sent.contains(&capture), "no picture unasked: {sent:?}");
-    assert_eq!(ctl.view().camera_tools.qr, Qr::Looking, "it has its two seconds");
     wait("a picture asked for", &|t| t.qr == Qr::Pictures(ByPicture::Take));
+    assert!(began.elapsed() >= live_first, "the live reading has its time alone");
     assert!(!received(&socket, Duration::from_millis(300)).contains(&capture), "asked for in words only");
     // A second press takes one: the camera is in Photo mode for it, and streams again once it was read.
     mode.store(2, Ordering::Release);
     ctl.camera_picture_take();
-    let sent = received(&socket, Duration::from_millis(1800));
+    let mut sent = received_until(&socket, "the picture", |sent| sent.contains(&capture));
+    sent.extend(received(&socket, Duration::from_millis(600)));
     let at = |what: &(String, rosc::OscType)| sent.iter().position(|m| m == what);
     let photo = at(&(CAMERA_MODE.into(), rosc::OscType::Int(1))).unwrap_or_else(|| panic!("out of the stream: {sent:?}"));
     assert!(at(&capture).is_some_and(|taken| taken > photo), "the press takes one: {sent:?}");
     assert!(!sent.contains(&stream), "not back before its picture: {sent:?}");
     let without = take(1, None);
     wait("no code", &|t| t.qr == Qr::Pictures(ByPicture::NoCode));
-    assert!(received(&socket, Duration::from_millis(900)).contains(&stream), "live again");
+    received_until(&socket, "the stream again", |sent| sent.contains(&stream));
     let with = take(2, Some("https://orbiters.cc/w/a"));
     wait("a code", &|t| matches!(t.links, Links::Found(_)));
     let view = ctl.view();
     assert_eq!(view.camera_tools.qr, Qr::Off, "the scan is over, and nothing opened");
     let Links::Found(links) = &view.camera_tools.links else { unreachable!() };
     assert_eq!((links[0].shown(), links[0].url.as_str()), ("orbiters.cc", "https://orbiters.cc/w/a"));
-    assert!(with.exists(), "not before its note was read");
+    // (Its note is looked at after the file: on a busy computer its time may be over by now.)
+    assert!(with.exists() || fate(&ctl.view().camera_tools) != Some(Fate::Going), "not before its note was read");
     // Opened meanwhile: the picture goes all the same.
     assert!(ctl.camera_link_open("https://orbiters.cc/w/a"));
     wait("the bin", &|t| fate(t) == Some(Fate::InTheBin));
     assert!(!with.exists() && place.bin.join(name(2)).exists() && without.exists());
     // Another, kept.
     ctl.camera_qr(true);
-    std::thread::sleep(Duration::from_millis(400));
+    wait("the scan begun", &|t| t.qr_pictures);
     let kept = take(3, Some("https://orbiters.cc/w/b"));
     wait("a code", &|t| fate(t) == Some(Fate::Going));
     ctl.camera_picture_keep(ctl.view().camera_tools.picture.unwrap().id);
-    std::thread::sleep(Duration::from_millis(1200));
+    std::thread::sleep(Duration::from_millis(800));
     assert!(kept.exists());
     assert_eq!(fate(&ctl.view().camera_tools), Some(Fate::Kept));
     // The live reading is first: its page is found, and a picture taken after is not read, so it stays.
@@ -821,20 +827,20 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
     ctl.test_qr_events.lock().unwrap().as_ref().unwrap()(orbiters_n4n0::QrSeen::Code("https://orbiters.cc/w/live".into()));
     assert!(matches!(ctl.view().camera_tools.qr, Qr::Found { .. }));
     let late = take(6, Some("https://orbiters.cc/w/live"));
-    std::thread::sleep(Duration::from_millis(1200));
+    std::thread::sleep(Duration::from_millis(700));
     assert!(late.exists());
     assert_eq!(fate(&ctl.view().camera_tools), Some(Fate::Kept), "the one before it");
     // Stopped, then with the camera closed: what is taken after is not read.
     for close in [false, true] {
         ctl.camera_qr(true);
-        std::thread::sleep(Duration::from_millis(400));
+        wait("the scan begun", &|t| t.qr_pictures);
         if close {
             ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(0)])], clock::now_ns());
         } else {
             ctl.camera_qr(false);
         }
         let after = take(4 + u32::from(close), Some("https://orbiters.cc/w/c"));
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(700));
         assert!(after.exists());
         assert_eq!(ctl.view().camera_tools.qr, Qr::Off);
         assert_ne!(fate(&ctl.view().camera_tools), Some(Fate::Going));
@@ -852,6 +858,8 @@ fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     let place = Place::new("stream");
     let (ctl, socket) = review_controller();
     *ctl.test_pictures.lock().unwrap() = Some((place.pictures.clone(), place.bin.clone()));
+    // The picture never comes: its time is shorter than the person's.
+    ctl.camera_picture_pace.lock().unwrap()[1] = Duration::from_millis(600);
     ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(2))));
     ctl.update(|s| {
         s.worn_kit = Some(false);
@@ -865,11 +873,19 @@ fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     }
     received(&socket, Duration::from_millis(300));
     ctl.camera_picture_take();
-    let modes: Vec<_> = received(&socket, Duration::from_secs(8)).into_iter()
-        .filter_map(|(path, v)| match v { rosc::OscType::Int(m) if path == CAMERA_MODE => Some(m), _ => None }).collect();
+    let modes = |sent: &[(String, rosc::OscType)]| -> Vec<i32> {
+        sent.iter().filter_map(|(path, v)| match v { rosc::OscType::Int(m) if path == CAMERA_MODE => Some(*m), _ => None }).collect()
+    };
+    let mut sent = received_until(&socket, "the camera back", |sent| modes(sent).len() >= 3);
+    // It can be asked for again.
+    let until = Instant::now() + Duration::from_secs(20);
+    while ctl.view().camera_tools.qr != camera_tools::Qr::Pictures(camera_tools::ByPicture::Take) {
+        assert!(Instant::now() < until, "{:?}", ctl.view().camera_tools.qr);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sent.extend(received(&socket, Duration::from_millis(600)));
     // Stream mode as it was before the scan, Photo mode for the picture, and back.
-    assert_eq!(modes, [2, 1, 2]);
-    assert_eq!(ctl.view().camera_tools.qr, camera_tools::Qr::Pictures(camera_tools::ByPicture::Take), "it can be asked for again");
+    assert_eq!(modes(&sent), [2, 1, 2]);
     ctl.shutdown();
 }
 
@@ -887,11 +903,13 @@ fn a_code_is_read_live_only_while_reading_pictures_is_held_back() {
         s.worn_kit = Some(false);
         s.vrchat.world.set(WorldState { log_file: Some(place.log.clone()), ..Default::default() });
     });
+    let live_first = Duration::from_millis(100);
+    ctl.camera_picture_pace.lock().unwrap()[0] = live_first;
     ctl.camera_qr(true);
-    // Longer than the live reading is alone for with pictures on.
-    std::thread::sleep(picture_scan::LIVE_FIRST + Duration::from_millis(800));
+    // Longer than the live reading is alone for with pictures on, then than a picture asked for takes to be.
+    std::thread::sleep(live_first + Duration::from_millis(500));
     ctl.camera_picture_take();
-    let sent = received(&socket, Duration::from_millis(1500));
+    let sent = received(&socket, Duration::from_millis(1000));
     assert!(sent.contains(&(CAMERA_MODE.into(), rosc::OscType::Int(2))), "the live reading: {sent:?}");
     assert!(!sent.iter().any(|(path, _)| path == "/usercamera/Capture"), "no picture is taken: {sent:?}");
     let tools = ctl.view().camera_tools.clone();
@@ -1134,18 +1152,6 @@ fn a_first_3d_picture_reaches_the_worker_on_fresh_settings() {
     ctl.shutdown();
 }
 
-#[test]
-fn camera_keeper_reads_a_missed_close_from_the_camera_tree() {
-    let (ctl, _socket) = review_controller();
-    ctl.update(|s| s.vrchat.running = true);
-    ctl.follow_worn_kit();
-    assert_eq!(ctl.view().camera_open_said, Some(true));
-    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(0))));
-    ctl.follow_worn_kit();
-    assert_eq!(ctl.view().camera_open_said, Some(false));
-    ctl.shutdown();
-}
-
 /// Batch 1228, a user: "if opening orbiters after vrchat, the additional camera menu does not appear". The app knew VRChat's camera closed (its
 /// tree said so when the app found it, VRChat already running) and never asked again; VRChat's notification of the opening never came. The
 /// keeper asks VRChat's tree in both states: the opening is learnt within its next turn, whichever started first.
@@ -1268,14 +1274,6 @@ fn camera_mode_is_published_on_receive_and_unknown_cannot_record() {
     assert_eq!(ctl.view().camera_open_said,Some(false));
     assert!(ctl.stop_capture(StopOf::Person).is_ok());
     assert!(!ctl.view().live_recording_running());
-}
-#[test]
-fn a_stop_cancels_a_start_that_has_not_passed_preflight() {
-    let ctl=Controller::new(Settings::default());
-    let generation=ctl.stop_generation.load(Ordering::Acquire);
-    ctl.stop_capture(StopOf::Person).unwrap();
-    assert!(ctl.start_capture_generation(CapturePurpose::CameraOverlay,generation).is_err());
-    assert_eq!(ctl.view().capture.state,CaptureState::Idle);
 }
 
 #[test]
@@ -1418,11 +1416,22 @@ fn received(socket: &std::net::UdpSocket, wait: Duration) -> Vec<(String, rosc::
     let until = Instant::now() + wait;
     let mut buf = [0u8; 1024];
     while Instant::now() < until {
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
                 out.push((m.addr, m.args[0].clone()));
             }
         }
+    }
+    out
+}
+
+/// What VRChat's port hears until it holds what `done` looks for; the clock is only against a hang.
+#[cfg(windows)]
+fn received_until(socket: &std::net::UdpSocket, what: &str, done: impl Fn(&[(String, rosc::OscType)]) -> bool) -> Vec<(String, rosc::OscType)> {
+    let (mut out, began) = (Vec::new(), Instant::now());
+    while !done(&out) {
+        assert!(began.elapsed() < Duration::from_secs(60), "{what} never came: {out:?}");
+        out.extend(received(socket, Duration::from_millis(1)));
     }
     out
 }

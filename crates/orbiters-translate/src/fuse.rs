@@ -459,7 +459,7 @@ impl Default for Fused {
 /// (and a world that moves by itself is caught by its readings' disagreement, `NIS_MOVED`). 0.1 mm and 0.1 mrad a root
 /// second. (Batch 1206: once it really applied, 1 mm let his simulated looks about move the still world 34 to 41 mm a second,
 /// past the limits; 0.05 to 0.2 kept all five leads and sizes at 21 to 28 mm a second. A stick turn's heading error is taken
-/// out by the turn's own noise, [`motion_noise`], whatever this is: `stick_turn_heading_by_rest_noise`.)
+/// out by the turn's own noise, [`motion_noise`], whatever this is.)
 pub const Q_REST_M: f32 = 0.0001 * 0.0001;
 pub const Q_REST_RAD: f32 = 0.0001 * 0.0001;
 /// What the sticks' estimate may be off by (a part of what it moved): VRChat's speeds against the stick model, a turn's speed.
@@ -848,17 +848,6 @@ mod tests {
         let (right_after, settled) = stick_turn_heading(Fused::default().rest, &[90]);
         assert!((right_after + 0.5).abs() < 0.05, "the sticks left it 0.5 short: {right_after}");
         assert!(settled[0].abs() < 0.05, "a second at rest later the heading is still {} degree off", settled[0]);
-    }
-
-    /// Batch 1206's sweep of the rest noise: the heading left after the turn, then after 0.1 to 2 seconds at rest.
-    #[test]
-    #[ignore = "a sweep, printed"]
-    fn stick_turn_heading_by_rest_noise() {
-        for sd in [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05, 0.0] {
-            let q = (sd * 0.001).powi(2);
-            let (after, settled) = stick_turn_heading([q, q], &[9, 23, 45, 90, 180]);
-            println!("rest {sd:.2}: after the turn {after:+.3} deg; at rest 0.1 s {:+.3}, 0.25 s {:+.3}, 0.5 s {:+.3}, 1 s {:+.3}, 2 s {:+.3}", settled[0], settled[1], settled[2], settled[3], settled[4]);
-        }
     }
 
     /// A 30 degree stick turn the sticks make 29.5 after a second at rest, then readings at rest: the heading's error (degrees)

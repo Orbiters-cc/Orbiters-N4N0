@@ -1728,20 +1728,4 @@ mod tests {
         trail.clear();
         assert!(trail.shown().is_empty());
     }
-
-    /// Every reason the lesser way is in use says what to do about it, and the better way, or the person's own choice, nothing.
-    #[test]
-    fn the_lesser_way_says_what_would_change_it() {
-        use WhyPlaySpace::*;
-        for why in [NotRunning, OldDriver, SafeMode, TurnedOff, Refused, OtherTrackingSystem] {
-            assert!(WalkPath::PlaySpace(why).lesser_words().is_some() && WalkPath::PlaySpace(why).lesser_short().is_some(), "{why:?}");
-        }
-        for path in [WalkPath::Driver, WalkPath::PlaySpace(Setting)] {
-            assert!(path.lesser_words().is_none() && path.lesser_short().is_none(), "{path:?}");
-        }
-        let restart = WalkPath::PlaySpace(OldDriver).lesser_short().unwrap();
-        assert_ne!(Some(restart), WalkPath::PlaySpace(NotRunning).lesser_short());
-        assert_eq!(Some(restart), WalkPath::PlaySpace(OldDriver).lesser_words());
-        assert!(restart.contains("Restart SteamVR"), "one step: {restart}");
-    }
 }

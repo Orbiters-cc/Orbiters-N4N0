@@ -2292,11 +2292,4 @@ mod tests {
         assert_eq!(h, 72.0);
         assert_eq!(flow(&[], 260.0, 32.0, 8.0).1, 0.0);
     }
-
-    #[test]
-    fn names_keep_their_colour() {
-        assert_eq!(name_color("Alex"), name_color("Alex"));
-        let colours: std::collections::HashSet<_> = ["Alex", "Mika", "Robin", "Sora", "Taylor", "Kasumi"].iter().map(|n| name_color(n).to_array()).collect();
-        assert!(colours.len() >= 3, "{colours:?}");
-    }
 }

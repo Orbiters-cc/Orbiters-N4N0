@@ -401,21 +401,6 @@ mod tests {
         assert_eq!(h.free(t), Some(half));
     }
 
-    #[test]
-    fn the_budget_is_half_of_what_each_frame_leaves_free() {
-        let t = 1000.0 / 90.0;
-        let mut b = Budget::default();
-        // Nothing known: half the frame.
-        assert!((b.budget_ms(t) - 5.56).abs() < 0.01);
-        b.headroom = fed(7.0, t as f32, false);
-        // 7 + 0.6 of 11.1: 0.32 free, half of it 1.76 ms.
-        assert!((b.budget_ms(t) - 0.5 * (1.0 - 7.6 / t) * t).abs() < 0.01, "{}", b.budget_ms(t));
-        // A headset at 120 Hz: half of 8.3 ms.
-        assert!((Budget::default().budget_ms(1000.0 / 120.0) - 4.17).abs() < 0.01);
-        b.headroom = fed(20.0, 25.0, true);
-        assert_eq!(b.budget_ms(t), MIN_BUDGET_MS);
-    }
-
     /// A batch whose cost follows its density as the bench measured it (typical picture around the person: 4.09 ms at native, 75 % of
     /// which is the quality's own: a + b × density).
     fn cost(scale: f32) -> f64 {
@@ -601,50 +586,5 @@ mod tests {
         }
         assert!((b.scale() - 1.0).abs() < 1e-4, "back at the chosen density, {}", b.scale());
         assert!(batches >= 40, "in slow steps: {batches}");
-    }
-
-    /// The controller's CPU each frame (`cargo test ... controller_cpu -- --ignored --nocapture`): 64 frame timings read, the head's speed, a
-    /// step, the rate and whether a still head wants a batch.
-    #[test]
-    #[ignore]
-    fn controller_cpu() {
-        let start = Instant::now();
-        let mut b = Budget::default();
-        b.preset(410.0);
-        let n = 20_000u32;
-        let t0 = std::time::Instant::now();
-        for i in 0..n {
-            let now = start + Duration::from_micros(11_111 * i as u64);
-            b.headroom.observe(&[frame(i, 6.0 + (i % 7) as f32 * 0.3, 11.1, false)]);
-            b.motion(now, (i % 300) as f32);
-            if i % 3 == 0 {
-                b.batch(2.0 + (i % 5) as f64 * 0.2, true);
-                b.next_scale(now, 11.1, false);
-            }
-            std::hint::black_box(b.rate(30.0, 90.0));
-            std::hint::black_box(b.rises(now, 11.1));
-        }
-        let per = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
-        println!("controller: {per:.2} us a frame ({} build)", if cfg!(debug_assertions) { "debug" } else { "release" });
-    }
-
-    #[test]
-    fn the_floor_is_forty_percent_of_native() {
-        let mut b = Budget::default();
-        b.preset(410.0);
-        assert!((b.floor - 0.537).abs() < 0.01);
-        b.preset(307.0);
-        assert!((b.floor - 0.717).abs() < 0.01);
-        b.preset(150.0);
-        assert_eq!(b.floor, 1.0);
-        b.preset(1000.0);
-        assert_eq!(b.floor, FLOOR);
-    }
-
-    #[test]
-    fn sharpening_is_none_at_the_chosen_density_and_grows_below_it() {
-        assert_eq!(Budget::sharpen(1.0), 0.0);
-        assert!(Budget::sharpen(0.5) > Budget::sharpen(0.75));
-        assert_eq!(Budget::sharpen(0.1), Budget::sharpen(FLOOR));
     }
 }

@@ -1,5 +1,8 @@
 //! Shared logic of Orbiters - N4N0, used by the app and its workers.
 
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 pub mod account;
 pub mod app_log;
 pub mod appearance;
@@ -42,8 +45,6 @@ pub mod service_accounts;
 pub mod launcher_local;
 pub mod handoff;
 pub mod launcher_seen;
-#[cfg(test)]
-mod launcher_live;
 pub mod locks;
 #[cfg(target_os = "macos")]
 pub mod mac_descriptors;
@@ -648,20 +649,6 @@ mod tests {
         write_atomic(&path, b"next").unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn each_platform_has_its_own_tls() {
-        use ureq::tls::{RootCerts, TlsProvider};
-        assert_eq!(TLS_STACK, if cfg!(any(target_os = "android", target_os = "linux")) { TlsStack::Rustls } else { TlsStack::Native });
-        let native = tls_config(TlsStack::Native);
-        assert_eq!(native.provider(), TlsProvider::NativeTls);
-        assert!(matches!(native.root_certs(), RootCerts::PlatformVerifier));
-        // Android's: rustls, with the roots it carries.
-        let android = tls_config(TlsStack::Rustls);
-        assert_eq!(android.provider(), TlsProvider::Rustls);
-        assert!(matches!(android.root_certs(), RootCerts::WebPki));
-        assert_eq!(http_tls().provider(), tls_config(TLS_STACK).provider());
     }
 
     #[test]

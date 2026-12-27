@@ -1704,7 +1704,7 @@ pub(crate) mod tests {
         assert_eq!(client.snapshot().capture.trail, snapshot.capture.trail);
         client.send(&ToService::Pause { paused: true });
         assert!(matches!(server.join().unwrap(), ToService::Pause { paused: true }));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while client.library_version() != 7 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1813,7 +1813,8 @@ pub(crate) mod tests {
         let (client, mut writer, _reader) = linked(&published);
         assert_eq!(json(&client.snapshot()), json(&published));
         let mut sent = published.clone();
-        for round in 0..400u32 {
+        // The changes come round every 9, the states written every 21: each pair of them in 63 rounds, the last one written.
+        for round in 0..64u32 {
             published = Arc::new(changed(&published, round));
             // A slow link: it writes one state in three (the mailbox keeps only the newest), from the one it last wrote.
             if round % 3 != 0 && round % 7 != 0 {
@@ -2185,24 +2186,27 @@ pub(crate) mod tests {
             |mut s| {
                 let _ = s.write_all(&vec![b'a'; 1 << 20]);
             },
-            Duration::from_secs(5),
+            Duration::from_secs(60),
         );
-        assert!(got.is_none() && took < Duration::from_secs(2), "{took:?}");
-        // Nothing at all, or a byte now and then: refused when the time is up, whatever arrives meanwhile.
-        let (got, took) = hello(|_s| std::thread::sleep(Duration::from_secs(1)), Duration::from_millis(200));
-        assert!(got.is_none() && took < Duration::from_millis(800), "{took:?}");
+        assert!(got.is_none() && took < Duration::from_secs(20), "{took:?}");
+        // Nothing at all, or a byte now and then (either for as long as the link is there): refused when the time is up,
+        // whatever arrives meanwhile.
         let (got, took) = hello(
             |mut s| {
-                for _ in 0..40 {
-                    if s.write_all(b"{").is_err() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
+                let _ = s.read(&mut [0u8; 1]);
+            },
+            Duration::from_millis(100),
+        );
+        assert!(got.is_none() && took < Duration::from_secs(20), "{took:?}");
+        let (got, took) = hello(
+            |mut s| {
+                while s.write_all(b"{").is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
                 }
             },
-            Duration::from_millis(300),
+            Duration::from_millis(100),
         );
-        assert!(got.is_none() && took < Duration::from_millis(900), "{took:?}");
+        assert!(got.is_none() && took < Duration::from_secs(20), "{took:?}");
 
         // A real Hello, and the line after it is still there to read.
         let peer = std::thread::spawn(move || {

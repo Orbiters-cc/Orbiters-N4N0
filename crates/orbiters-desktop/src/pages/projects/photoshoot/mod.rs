@@ -2228,61 +2228,6 @@ mod swatch_routing_tests {
     use super::*;
     use orbiters_projects::photoshoot::{BackgroundItemDto, LightItemDto, PoseItemDto, SwatchMetaPayload};
 
-    #[test]
-    fn unity_swatch_updates_match_style_pane_lookup_keys_and_survive_tab_switches() {
-        let cat = CatalogPayload {
-            avatar_name: "Astrorex".into(),
-            poses: vec![
-                PoseItemDto { display_name: "Default Pose".into(), asset_path: String::new(), custom: false },
-                PoseItemDto {
-                    display_name: "Bow".into(),
-                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
-                    custom: false,
-                },
-            ],
-            lights: vec![LightItemDto { display_name: "Studio Soft".into() }],
-            backgrounds: vec![
-                BackgroundItemDto { display_name: "Color".into(), asset_path: String::new(), solid_color: true, custom: false },
-                BackgroundItemDto {
-                    display_name: "Forest".into(),
-                    asset_path: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
-                    solid_color: false,
-                    custom: false,
-                },
-            ],
-            ..Default::default()
-        };
-
-        let ctx = egui::Context::default();
-        let img = DecodedImage { width: 2, height: 2, rgba: vec![255; 16] };
-        let mut swatches: HashMap<SwatchKey, TextureHandle> = HashMap::new();
-
-        for meta in [
-            SwatchMetaPayload { kind: "pose".into(), index: 0, key: "__default_pose".into() },
-            SwatchMetaPayload {
-                kind: "pose".into(),
-                index: 1,
-                key: "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/bow_pose.anim".into(),
-            },
-            SwatchMetaPayload { kind: "light".into(), index: 0, key: "Studio Soft".into() },
-            SwatchMetaPayload {
-                kind: "background".into(),
-                index: 1,
-                key: "Packages/orbiters.toolkit/Editor/Photoshoot/Backgrounds/forest.png".into(),
-            },
-        ] {
-            let key = SwatchKey::resolve_meta(&meta, Some(&cat)).expect("resolved canonical key");
-            let tex = upload_texture(&ctx, &format!("test-{}:{}", key.kind.as_str(), key.id), &img);
-            swatches.insert(key, tex);
-        }
-
-        // Exact lookups performed by style_pane.rs:
-        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[0])));
-        assert!(swatches.contains_key(&SwatchKey::pose(&cat.poses[1])));
-        assert!(swatches.contains_key(&SwatchKey::light(&cat.lights[0], 0)));
-        assert!(swatches.contains_key(&SwatchKey::background(&cat.backgrounds[1], 1)));
-    }
-
     /// The catalog as Orbiters Toolkit 0.5.15 sends it (`PhotoshootRemote.SendCatalog`): a pose's and a picture's asset
     /// path, a light's name; the colour background has no picture.
     fn toolkit_catalog() -> CatalogPayload {

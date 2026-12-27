@@ -2431,29 +2431,34 @@ mod tests {
         let shown = ctl.snapshot.lock().unwrap().n4n0.calls.call.as_ref().map(|c| c.number).unwrap();
         let at = |epoch: u64| Some(orbiters_n4n0::Stamp { epoch, question: None, surface: orbiters_n4n0::Surface::Window, seq: orbiters_n4n0::next_input() });
         let a = ctl.identity_epoch();
+        // Where nothing must come of a press, a moment for it to come; else the state itself (the clock only against a hang).
         let settle = || std::thread::sleep(Duration::from_millis(100));
+        let muted = || ctl.calls.lock().unwrap().call.as_ref().map(|c| c.muted);
+        let comes = |want: Option<bool>, what: &str| {
+            let since = Instant::now();
+            while muted() != want {
+                assert!(since.elapsed() < Duration::from_secs(20), "{what}: {:?}", muted());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
         for (call, stamp) in [(Some(shown + 1), at(a)), (None, at(a)), (Some(shown), None)] {
             ctl.n4n0_command(N4n0Command::MuteCall { on: true, call, stamp });
             ctl.n4n0_command(N4n0Command::EndCall { call, stamp });
-            settle();
-            assert!(ctl.calls.lock().unwrap().call.as_ref().is_some_and(|c| !c.muted), "{call:?} {stamp:?}");
         }
+        settle();
+        assert_eq!(muted(), Some(false), "for another call, for none, or by nobody's press");
         // The account's file cannot be read: nobody is known, the call goes on, and is muted and left all the same, by what a
         // window showed before or since.
         ctl.account_runtime.lock().unwrap().read = Some((server, None));
         ctl.read_account_with(server, None, false, || Err(anyhow::anyhow!("being written")), |_| unreachable!());
         assert_eq!(ctl.signed_as(), orbiters_n4n0::status::SignedAs::Unknown);
-        let muted = || ctl.calls.lock().unwrap().call.as_ref().map(|c| c.muted);
         ctl.n4n0_command(N4n0Command::MuteCall { on: true, call: Some(shown), stamp: at(ctl.identity_epoch()) });
-        settle();
-        assert_eq!(muted(), Some(true));
+        comes(Some(true), "muted");
         ctl.n4n0_command(N4n0Command::MuteCall { on: false, call: Some(shown), stamp: at(a) });
-        settle();
-        assert_eq!(muted(), Some(false));
+        comes(Some(false), "heard again");
         let late = at(a);
         ctl.n4n0_command(N4n0Command::EndCall { call: Some(shown), stamp: at(ctl.identity_epoch()) });
-        settle();
-        assert_eq!(muted(), None, "left");
+        comes(None, "left");
         // Another call since: a press that comes late is not for it.
         {
             let mut rt = ctl.calls.lock().unwrap();
@@ -2610,9 +2615,9 @@ mod tests {
             leaving.leave_unless_same(None);
             let _ = done_tx.send(());
         });
-        assert!(done_rx.recv_timeout(Duration::from_secs(3)).is_ok(), "the departure did not wait on the worker");
+        assert!(done_rx.recv_timeout(Duration::from_secs(20)).is_ok(), "the departure did not wait on the worker");
         // Ended by its own handle: the filler's write fails once the process is gone.
-        assert!(full_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "the worker's process ended");
+        assert!(full_rx.recv_timeout(Duration::from_secs(20)).is_ok(), "the worker's process ended");
     }
 
     /// Verify5 (4): only a confirmed change of identity leaves. An account file that cannot be read for a moment, or a

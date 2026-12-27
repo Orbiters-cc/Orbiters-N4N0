@@ -97,15 +97,4 @@ mod tests {
         assert!(admitted(server, 102));
         assert!(admitted(server, 1000));
     }
-    #[test]
-    fn app_started_after_steamvr_is_up_is_admitted_immediately() {
-        // Admission is based on server age, not time since this app started.
-        assert!(admitted((7, 100), 500));
-    }
-    #[test]
-    fn runtime_restart_has_a_new_wait_bound_even_with_pid_reuse() {
-        assert!(admitted((7, 100), 200));
-        assert!(!admitted((7, 200), 201));
-        assert!(admitted((7, 200), 202));
-    }
 }

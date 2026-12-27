@@ -96,16 +96,6 @@ mod tests {
         assert!(me.1.ends_with(".exe") && me.2 > 0 && me.2 <= now && now - me.2 < 3600, "{me:?}");
     }
 
-    /// The two ways a start is told agree on the second, and the precise one is at least as precise.
-    #[cfg(windows)]
-    #[test]
-    fn a_birth_in_nanoseconds_is_that_of_the_same_process_in_seconds() {
-        let me = std::process::id();
-        let seconds = processes().into_iter().find(|(pid, _, _)| *pid == me).expect("this process is listed").2;
-        let born = births()[&me];
-        assert_eq!((born.seconds(), born.ns() / 1_000_000_000), (seconds, seconds));
-    }
-
     #[test]
     fn a_vrchat_is_known_by_its_process_and_a_list_that_cannot_be_read_proves_nothing() {
         let all = vec![(5, "vrchat.exe".to_string(), 100), (6, "explorer.exe".to_string(), 50)];

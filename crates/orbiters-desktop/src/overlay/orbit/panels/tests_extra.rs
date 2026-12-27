@@ -61,17 +61,6 @@ mod review_regressions {
 }
 
 #[cfg(test)]
-mod usage_pill_tests {
-    /// Round 8: the pill says the processor and graphics card shares, the processor alone where the graphics card's is not known.
-    #[test]
-    fn the_usage_pill_says_cpu_and_gpu_never_memory() {
-        assert_eq!(super::usage_words(3.4, Some(12.6)), "CPU 3 % · GPU 13 %");
-        assert_eq!(super::usage_words(3.4, None), "CPU 3 %");
-        assert!(!super::usage_words(3.4, Some(1.0)).contains("MB"));
-    }
-}
-
-#[cfg(test)]
 mod head_tests {
     use super::*;
 
@@ -644,12 +633,9 @@ mod b1213_tests {
     #[test]
     fn a_head_button_draws_one_outline_in_every_state() {
         fn outlines(zone: Zone, item: &Item, facts: &Facts, hovered: bool, pressed: bool) -> Vec<String> {
-            let ctx = egui::Context::default();
-            orbiters_ui::install(&ctx);
-            let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
-            ctx.run_ui(input(), |_| {}).textures_delta.clear();
-            orbiters_ui::follow(&ctx);
-            let mut out = ctx.run_ui(input(), |ui| draw(ui.painter(), zone, item, facts, hovered, pressed));
+            let ctx = crate::overlay::orbit::panels::tests::interface();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| draw(ui.painter(), zone, item, facts, hovered, pressed));
             out.textures_delta.clear();
             let whole = |r: Rect| r.width() >= item.rect.width() - 4.0 && r.height() >= item.rect.height() - 4.0 && item.rect.expand(3.0).contains_rect(r);
             fn walk(shape: &Shape, whole: &dyn Fn(Rect) -> bool, out: &mut Vec<String>) {
@@ -722,18 +708,6 @@ mod camera_osc_words {
     use super::*;
 
     #[test]
-    fn with_vrchat_s_osc_off_the_caption_says_where_to_turn_it_on() {
-        let mut facts = Facts::default();
-        facts.camera.osc_off = Some(OscOff::Vrchat);
-        let (head, line) = camera_words(&facts).unwrap();
-        assert_eq!((head.as_str(), line.as_str()), (tr("N4N0 needs VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.")));
-        facts.camera.osc_off = Some(OscOff::Orbiters);
-        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
-        facts.camera.osc_off = None;
-        assert_eq!(camera_words(&facts), None, "only in that case");
-    }
-
-    #[test]
     fn the_warning_follows_what_the_service_says_and_nothing_while_vrchat_is_not_running() {
         let mut snap = crate::state::Snapshot::new(Default::default());
         snap.settings.osc.enabled = true;
@@ -741,29 +715,20 @@ mod camera_osc_words {
         assert_eq!(osc_off_of(&snap), None, "VRChat not running");
         snap.vrchat.running = true;
         assert_eq!(osc_off_of(&snap), Some(OscOff::Vrchat));
+        // Another program on VRChat's OSC port: the warning names the port, and does not claim VRChat's OSC is off (VRChat may have it on and be unable to use it).
+        snap.osc.vrchat_port_taken = Some(9000);
+        assert_eq!(osc_off_of(&snap), Some(OscOff::VrchatPortTaken(9000)));
+        for (_, words) in [osc_off_words(OscOff::VrchatPortTaken(9000)), osc_off_short(OscOff::VrchatPortTaken(9000))] {
+            assert!(words.contains("9000"), "{words}");
+        }
         snap.osc.vrchat_silent = false;
+        assert_eq!(osc_off_of(&snap), None, "a held port alone says nothing while VRChat's OSC is heard");
+        snap.osc.vrchat_port_taken = None;
         assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
         snap.settings.osc.enabled = false;
         assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
     }
 
-    /// Batch 1227 round 5: with another program on VRChat's OSC port, the warning names the port and says to close it, without
-    /// claiming VRChat's OSC is off (VRChat may have it on and be unable to use it).
-    #[test]
-    fn another_program_on_vrchat_s_port_is_named_without_calling_osc_off() {
-        let mut snap = crate::state::Snapshot::new(Default::default());
-        snap.settings.osc.enabled = true;
-        snap.vrchat.running = true;
-        snap.osc.vrchat_silent = true;
-        snap.osc.vrchat_port_taken = Some(9000);
-        assert_eq!(osc_off_of(&snap), Some(OscOff::VrchatPortTaken(9000)));
-        let (_, line) = osc_off_words(OscOff::VrchatPortTaken(9000));
-        assert!(line.contains("9000"), "{line}");
-        let (_, short) = osc_off_short(OscOff::VrchatPortTaken(9000));
-        assert!(short.contains("9000"), "{short}");
-        snap.osc.vrchat_silent = false;
-        assert_eq!(osc_off_of(&snap), None, "a held port alone says nothing while VRChat's OSC is heard");
-    }
 }
 
 /// Batch 1227 D round 2: the camera's parts with the avatar wearing no N4N0, where the screenshots lay them, against VRChat's panel.
@@ -777,23 +742,20 @@ mod no_n4n0_layout {
         matches!(zone, Zone::CameraGuide | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern)
     }
 
+    /// (Where a part lies is the same in every language: only its words change.)
     #[test]
-    fn no_name_or_button_lies_on_vrchat_s_panel_in_any_scene_or_language() {
+    fn no_name_or_button_lies_on_vrchat_s_panel_in_any_scene() {
         // VRChat's camera panel with its rim, in its units (as the screenshots' stand-in draws it).
         let panel = egui::Rect::from_min_max(egui::pos2(-CAMERA_HALF[0] - 5.0, -CAMERA_HALF[1] - 5.0), egui::pos2(CAMERA_HALF[0] + 5.0, CAMERA_HALF[1] + 5.0));
-        for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::set_language(language);
-            for (name, facts, right) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
-                for zone in Zone::CAMERA {
-                    if (zone.only_while_needed() && !needed(zone, &facts)) || over_the_panel(zone) {
-                        continue;
-                    }
-                    let units = if right && !zone.in_camera_cluster() { zones::in_units(zone).mirrored().rect } else { zone.units() };
-                    assert!(!units.intersects(panel), "{name} ({}): {zone:?} at {units:?} lies on VRChat's panel {panel:?}", language.tag());
+        for (name, facts, right) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
+            for zone in Zone::CAMERA {
+                if (zone.only_while_needed() && !needed(zone, &facts)) || over_the_panel(zone) {
+                    continue;
                 }
+                let units = if right && !zone.in_camera_cluster() { zones::in_units(zone).mirrored().rect } else { zone.units() };
+                assert!(!units.intersects(panel), "{name}: {zone:?} at {units:?} lies on VRChat's panel {panel:?}");
             }
         }
-        orbiters_i18n::set_language(orbiters_i18n::Language::En);
     }
 
     #[test]

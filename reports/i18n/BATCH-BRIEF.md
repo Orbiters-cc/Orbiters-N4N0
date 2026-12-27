@@ -102,7 +102,7 @@ Say so if a scene doesn't exist for something you wrapped: it was tested, not se
 
 ```
 deskcargo.sh "$PWD" test -p orbiters-i18n
-deskcargo.sh "$PWD" test -p orbiters-desktop --bin orbiters-desktop <what you touched> -- --test-threads=4
+deskcargo.sh "$PWD" test -p orbiters-desktop --lib <what you touched> -- --test-threads=4
 ```
 
 Report:

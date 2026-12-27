@@ -601,6 +601,7 @@ fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
 /// loses nothing; once in the engine's journal it leaves the notes.
 #[test]
 fn a_change_kept_before_its_actor_saw_it_survives_a_crash() {
+    let _real = orbiters_test_disk::really();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_6".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
@@ -857,6 +858,7 @@ fn an_alert_removal_is_kept_for_the_other_devices_before_this_computer_s_file() 
 /// kept in the journal before the trim.
 #[test]
 fn a_note_judged_to_change_nothing_is_never_judged_again_after_a_crash() {
+    let _real = orbiters_test_disk::really();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);
@@ -1022,7 +1024,7 @@ fn a_replaced_credential_starts_an_actor_that_uses_it() {
 }
 
 /// VERIFY5 (new): an unreadable devices file restarted the worker at once, over and over, waking every loop. It is now read
-/// again after a growing pause, said once; "Try again" reads it at once. Measured: reads and this process's CPU over 3 s.
+/// again after a growing pause (5 s first), said once; "Try again" reads it at once.
 #[test]
 fn an_unreadable_file_is_read_again_after_a_pause_never_in_a_loop() {
     let srv = MemServer::default();
@@ -1031,25 +1033,10 @@ fn an_unreadable_file_is_read_again_after_a_pause_never_in_a_loop() {
     let t = test_server(&srv, 0);
     t.fail_read.store(true, Ordering::SeqCst);
     ctl.devices.locked().test_server = Some(t.clone());
-    let cpu = || {
-        #[cfg(windows)]
-        unsafe {
-            use windows::Win32::Foundation::FILETIME;
-            use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-            let _ = GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u);
-            let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000;
-            t(k) + t(u)
-        }
-        #[cfg(not(windows))]
-        0u64
-    };
-    let before = cpu();
     ctl.start_devices();
-    std::thread::sleep(Duration::from_secs(3));
+    eventually("read once, and said", || matches!(ctl.view().devices.state, State::Unavailable(_)));
+    std::thread::sleep(Duration::from_secs(1));
     let reads = t.reads.load(Ordering::SeqCst);
-    let used = cpu().saturating_sub(before);
-    eprintln!("unreadable file: {reads} reads, {used} ms of CPU in 3 s (the whole test process)");
     assert!((1..=2).contains(&reads), "read again after a pause, not in a loop: {reads} reads");
     assert!(matches!(ctl.view().devices.state, State::Unavailable(_)));
     // "Try again": read at once.

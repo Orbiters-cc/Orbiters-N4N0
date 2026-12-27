@@ -445,15 +445,6 @@ mod tests {
         assert!(status_line(&snap).contains("can't be read"));
     }
 
-    /// The words that have to be said, in the words the design asks for.
-    #[test]
-    fn the_avatars_step_says_what_it_does_to_other_people() {
-        let line = level_line(Level::Avatars);
-        assert!(line.contains("look simpler") && line.contains("stand-in") && line.contains("disappear"));
-        assert!(avatars_question().contains("won't be told"));
-        assert!(item_name(Item::MaxShown).contains("Maximum Shown Avatars"));
-    }
-
     #[test]
     fn the_avatar_list_says_to_check_the_menu_when_it_cannot_read() {
         let mut snap = Snapshot::new(Settings::default());

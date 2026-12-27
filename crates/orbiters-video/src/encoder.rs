@@ -713,6 +713,8 @@ pub(crate) fn note_lead(ahead: i64) {
 #[cfg(test)]
 thread_local! {
     pub(crate) static WINDOWS_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A trim's beginning came from another encoder than its clip.
+    pub(crate) static OTHER_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How far the pictures were ahead of what the writer knew of the sound, at most (100 ns).
     pub(crate) static LEAD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }

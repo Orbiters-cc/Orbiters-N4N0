@@ -904,8 +904,9 @@ mod tests {
         for _ in 0..12 {
             assert!(at(&mut wallpaper, MOVING), "all there, it stays so");
         }
-        // VRChat starts: the picture stays, whatever time passes, and the decoder goes.
-        let until = std::time::Instant::now() + crate::wallpaper_video::CLOSED_AFTER + Duration::from_secs(10);
+        // VRChat starts: the picture stays, whatever time passes, and the decoder goes (sooner than in the app, here).
+        wallpaper.picture.as_ref().unwrap().live.as_ref().unwrap().close_after(Duration::from_millis(300));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
         while plays(&wallpaper) && std::time::Instant::now() < until {
             assert!(at(&mut wallpaper, playing), "its picture never leaves the screen");
         }
@@ -931,10 +932,12 @@ mod tests {
         let Ok(mut opening) = Opening::new(&a, orbiters_ui::glow::Mood::Idle, [352, 222], 1.0) else { return };
         opening.keep_moving(true);
         assert!(opening.still_moves());
-        let play = |opening: &mut Opening, seconds: f64| {
+        // Until `different` pictures were seen, whatever time a busy computer takes over them.
+        let play = |opening: &mut Opening, different: usize| {
             let began = std::time::Instant::now();
             let mut pictures = std::collections::HashSet::new();
-            while began.elapsed().as_secs_f64() < seconds {
+            while pictures.len() < different {
+                assert!(began.elapsed() < Duration::from_secs(20), "it plays: {} different pictures", pictures.len());
                 let (still, came_in) = opening.next(began.elapsed().as_secs_f64()).unwrap();
                 assert!(came_in, "there from the first frame on");
                 pictures.insert({
@@ -945,14 +948,12 @@ mod tests {
                 });
                 std::thread::sleep(Duration::from_millis(25));
             }
-            pictures.len()
         };
-        let shown = play(&mut opening, 2.0);
-        assert!(shown >= 12, "it plays: {shown} different pictures in two seconds");
+        play(&mut opening, 12);
         let at = opening.wallpaper.picture.as_ref().unwrap().at;
         opening.restart(&a, [352, 222], 1.0);
         assert!(opening.wallpaper.picture.is_some() && opening.wallpaper.picture.as_ref().unwrap().at == at, "the next page's goes on from there");
-        assert!(play(&mut opening, 1.0) >= 6);
+        play(&mut opening, 6);
     }
 
     /// Batch 1232: a video of one's own plays behind the pages while the window moves (its pictures reach the screen), and
@@ -967,7 +968,6 @@ mod tests {
         let name = crate::wallpaper_picture::keep_any(&dusk).unwrap();
         let a = AppearanceSettings { background: Background::Picture, picture: name, ..Default::default() };
         let mut w = Wallpaper::default();
-        let started = std::time::Instant::now();
         let mut t = 0.0;
         let mut run = |w: &mut Wallpaper, motion: Motion, seconds: f64| {
             let until = std::time::Instant::now() + Duration::from_secs_f64(seconds);
@@ -977,16 +977,17 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(33));
             }
         };
-        run(&mut w, MOVING, 4.0);
-        let p = w.picture.as_ref().expect("the picture");
-        assert!(p.texture.is_some(), "its first picture is shown");
-        let live = p.live.as_ref().expect("it plays while the window moves");
-        let played = live.taken();
-        assert!(played >= 20, "{played} pictures in {:?}", started.elapsed());
-        run(&mut w, Motion { resting: true, ..MOVING }, 1.0);
-        let rested = w.picture.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.taken());
-        run(&mut w, Motion { resting: true, ..MOVING }, 1.5);
-        assert_eq!(w.picture.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.taken()), rested, "no picture at rest");
+        let taken = |w: &Wallpaper| w.picture.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.taken());
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while taken(&w) < 8 {
+            assert!(std::time::Instant::now() < until, "it plays while the window moves: {} pictures", taken(&w));
+            run(&mut w, MOVING, 0.1);
+        }
+        assert!(w.picture.as_ref().unwrap().texture.is_some(), "its first picture is shown");
+        run(&mut w, Motion { resting: true, ..MOVING }, 0.7);
+        let rested = taken(&w);
+        run(&mut w, Motion { resting: true, ..MOVING }, 0.5);
+        assert_eq!(taken(&w), rested, "no picture at rest");
         drop(w);
         theme::set_over_background(false);
     }

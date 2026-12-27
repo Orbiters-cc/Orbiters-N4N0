@@ -231,7 +231,7 @@ fn run(from: &Connection, to: &mut Connection, tool: Tool, world: &World) -> Res
             }
             _ => return Err(Why::Locked),
         }
-        if looked.elapsed() > super::LOOKS {
+        if looked.elapsed() > super::looks() {
             looked = Instant::now();
             super::closed(tool, world)?;
             gentle = (world.vrchat)();

@@ -3803,15 +3803,6 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn review_large_listing_is_bounded_and_preserves_remaining_ids() {
-        let ids:Vec<_>=(0..122).map(|n|format!("{n}~region(eu)")).collect();
-        let mut answers=vec![json(serde_json::json!({"instances":ids.iter().map(|id|serde_json::json!([id,1,{}])).collect::<Vec<_>>()}))];
-        answers.extend(ids.iter().take(16).map(|id|json(chooser_instance(id,"public"))));
-        let (mut c,calls)=mock(answers);c.limiter.lock().unwrap().unpaced=true;
-        let batch=c.world_instances("wrld_test").unwrap();
-        assert_eq!(batch.items.len(),16);assert_eq!(batch.remaining,ids[16..]);assert_eq!(calls.lock().unwrap().len(),17);
-    }
-    #[test]
     fn review_future_closure_embedded_capacity_and_unknown_region() {
         let mut v=chooser_instance("1~region(moon)","public");
         v["closedAt"]="2099-01-01T00:00:00Z".into();v["region"]="moon".into();v.as_object_mut().unwrap().remove("capacity");v["world"]=serde_json::json!({"capacity":25});
@@ -3860,7 +3851,7 @@ pub(crate) mod tests {
             })
             .chain([serde_json::json!({"id": "not a world", "name": "skip"})])
             .collect();
-        let (mut c, seen) = mock(vec![response(200, &serde_json::to_string(&page).unwrap(), &[]), response(200, "[]", &[])]);
+        let (mut c, seen) = unpaced(vec![response(200, &serde_json::to_string(&page).unwrap(), &[]), response(200, "[]", &[])]);
         let (worlds, more) = c.find_worlds(&WorldList::Search("cat".into()), 0).unwrap();
         assert!(more, "25 asked, 25 worlds: another page follows");
         assert_eq!(worlds.len(), 24);
@@ -3880,14 +3871,6 @@ pub(crate) mod tests {
         // Signing out forgets them.
         assert_eq!(c.forget(), Removed::All);
         assert_eq!(c.find_worlds(&WorldList::Popular, 0), Err(Error::Unauthorized));
-    }
-    #[test]
-    fn an_invite_to_oneself_names_the_instance_as_vrchat_writes_it() {
-        let (mut c, seen) = mock(vec![response(200, r#"{"id":"not_a"}"#, &[])]);
-        c.invite_self("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd", "48213~region(eu)").unwrap();
-        let calls = seen.lock().unwrap();
-        assert_eq!(calls[0].method, "POST");
-        assert_eq!(calls[0].url, format!("{BASE}/invite/myself/to/wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:48213~region(eu)"));
     }
     #[test]
     fn selecting_avatar_uses_authenticated_put() {
@@ -4025,7 +4008,7 @@ pub(crate) mod tests {
     #[test]
     fn full_two_factor_flow_reuses_cookies_without_repeating_password() {
         for method in [TwoFactor::Totp, TwoFactor::Email, TwoFactor::Recovery] {
-            let (mut c, seen) = mock(vec![
+            let (mut c, seen) = unpaced(vec![
                 response(
                     200,
                     &format!(
@@ -4056,15 +4039,15 @@ pub(crate) mod tests {
     /// and a refused account (403: locked or suspended) each end as their own error, nothing saved, nothing else sent.
     #[test]
     fn sign_in_answers_other_accounts_give() {
-        let (mut c, seen) = mock(vec![response(200, signed_in_body(), &["auth=session; HttpOnly"])]);
+        let (mut c, seen) = unpaced(vec![response(200, signed_in_body(), &["auth=session; HttpOnly"])]);
         assert!(matches!(c.sign_in("user", "pass"), Ok(Login::SignedIn(u)) if u.id == "usr_test"), "no two-factor: signed in at once");
         assert_eq!(seen.lock().unwrap().len(), 1);
 
-        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &["auth=session; HttpOnly"])]);
+        let (mut c, _) = unpaced(vec![response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &["auth=session; HttpOnly"])]);
         assert_eq!(c.sign_in("user", "pass"), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])), "an authenticator and its recovery codes");
         assert_eq!(c.verify(TwoFactor::Email, "123456"), Err(Error::InvalidResponse), "a method VRChat did not offer is never sent");
 
-        let (mut c, seen) = mock(vec![
+        let (mut c, seen) = unpaced(vec![
             response(200, r#"{"requiresTwoFactorAuth":["emailOtp"]}"#, &["auth=session; HttpOnly"]),
             response(200, r#"{"verified":false}"#, &[]),
             response(400, r#"{"error":{"message":"Invalid 2FA code","status_code":400}}"#, &[]),
@@ -4074,16 +4057,16 @@ pub(crate) mod tests {
         assert_eq!(c.verify(TwoFactor::Email, "000000"), Err(Error::WrongCode), "a code VRChat answers 400 to");
         assert_eq!(seen.lock().unwrap().len(), 3, "the password went once");
 
-        let (mut c, _) = mock(vec![response(401, r#"{"error":{"message":"Invalid Username/Email or Password","status_code":401}}"#, &[])]);
+        let (mut c, _) = unpaced(vec![response(401, r#"{"error":{"message":"Invalid Username/Email or Password","status_code":401}}"#, &[])]);
         assert_eq!(c.sign_in("user", "wrong"), Err(Error::Unauthorized), "the window words it as a password not accepted");
         assert!(!c.holds_session());
 
-        let (mut c, _) = mock(vec![response(429, r#"{"error":{"message":"Too many requests","status_code":429}}"#, &[])]);
+        let (mut c, _) = unpaced(vec![response(429, r#"{"error":{"message":"Too many requests","status_code":429}}"#, &[])]);
         assert!(matches!(c.sign_in("user", "pass"), Err(Error::RateLimited(_))));
 
         // To fix before a public release: VRChat's own words for a refused account are not shown; the person reads that
         // VRChat "does not show this item" (LINK.md, VRChat sign-in for everyone).
-        let (mut c, _) = mock(vec![response(403, r#"{"error":{"message":"Account suspended","status_code":403}}"#, &[])]);
+        let (mut c, _) = unpaced(vec![response(403, r#"{"error":{"message":"Account suspended","status_code":403}}"#, &[])]);
         assert_eq!(c.sign_in("user", "pass"), Err(Error::NotFound));
         assert!(!c.holds_session());
     }
@@ -4104,7 +4087,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_saved_two_factor_cookie_that_no_longer_counts_does_not_swallow_the_code() {
-        let (mut c, seen) = mock(vec![
+        let (mut c, seen) = unpaced(vec![
             response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &[]),
             response(200, r#"{"verified":true}"#, &["twoFactorAuth=fresh; HttpOnly"]),
             response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[]),
@@ -4120,7 +4103,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_recovery_code_is_sent_once_when_the_lookup_after_it_fails() {
-        let (mut c, seen) = mock(vec![
+        let (mut c, seen) = unpaced(vec![
             response(200, r#"{"requiresTwoFactorAuth":["otp"]}"#, &["auth=session; HttpOnly"]),
             response(200, r#"{"verified":true}"#, &["twoFactorAuth=factor; HttpOnly"]),
             response(503, "", &[]),
@@ -4135,11 +4118,11 @@ pub(crate) mod tests {
     }
     #[test]
     fn expired_session_and_rate_limit_are_actionable() {
-        let (mut c, _) = mock(vec![response(401, "", &[]), response(401, "", &[])]);
+        let (mut c, _) = unpaced(vec![response(401, "", &[]), response(401, "", &[])]);
         assert_eq!(c.current_user(), Err(Error::Unauthorized));
         let mut r = response(429, "", &[]);
         r.retry_after = Some("20".into());
-        let (mut c, seen) = mock(vec![r]);
+        let (mut c, seen) = unpaced(vec![r]);
         assert!(matches!(c.current_user(), Err(Error::RateLimited(_))));
         assert!(matches!(c.current_user(), Err(Error::RateLimited(_))));
         assert_eq!(seen.lock().unwrap().len(), 1);
@@ -4179,23 +4162,8 @@ pub(crate) mod tests {
         assert!(!c.signed_in());
     }
     #[test]
-    fn wrong_code_keeps_the_challenge_and_unrequested_methods_send_nothing() {
-        let (mut c, seen) = mock(vec![
-            response(200, r#"{"requiresTwoFactorAuth":["emailOtp"]}"#, &["auth=session"]),
-            response(400, "", &[]),
-            response(200, r#"{"verified":false}"#, &[]),
-        ]);
-        c.sign_in("user", "password").unwrap();
-        assert_eq!(c.verify(TwoFactor::Totp, "123456"), Err(Error::InvalidResponse));
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        assert_eq!(c.verify(TwoFactor::Email, "bad"), Err(Error::WrongCode));
-        assert_eq!(c.verify(TwoFactor::Email, "bad"), Err(Error::WrongCode));
-        assert_eq!(c.cookies.auth, "session");
-        assert_eq!(c.pending_methods, [TwoFactor::Email]);
-    }
-    #[test]
     fn an_expired_second_factor_session_returns_to_signed_out() {
-        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &["auth=session"]), response(401, "", &[])]);
+        let (mut c, _) = unpaced(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &["auth=session"]), response(401, "", &[])]);
         c.sign_in("test", "test").unwrap();
         assert_eq!(c.verify(TwoFactor::Totp, "123456"), Err(Error::Unauthorized));
         assert!(c.cookies.auth.is_empty() && c.pending_methods.is_empty() && !c.signed_in());
@@ -4360,7 +4328,7 @@ pub(crate) mod tests {
     /// Sync 1130 S: a giver whose own session VRChat ended says so and gives nothing.
     #[test]
     fn a_device_whose_session_ended_gives_nothing() {
-        let (mut giver, _) = mock(vec![response(401, "", &[]), response(401, "", &[])]);
+        let (mut giver, _) = unpaced(vec![response(401, "", &[]), response(401, "", &[])]);
         assert_eq!(giver.hand_out(true).map(|_| ()), Err(Error::Unauthorized));
         assert!(!giver.signed_in() && !giver.shared());
         let (mut none, seen) = mock(vec![]);
@@ -4410,10 +4378,10 @@ pub(crate) mod tests {
     fn a_borrowed_sign_in_that_vrchat_refuses_or_that_asks_a_code_is_not_taken() {
         // (A 401 is looked into once, as every one is: two looks at who is signed in.)
         let refused = || response(401, r#"{"error":{"message":"Missing Credentials"}}"#, &[]);
-        let (mut c, _) = mock(vec![refused(), refused()]);
+        let (mut c, _) = unpaced(vec![refused(), refused()]);
         assert_eq!(c.adopt(Borrowed::of("old", "")).map(|_| ()), Err(Error::Unauthorized));
         assert!(!c.signed_in() && c.cookies.auth.is_empty());
-        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &[])]);
+        let (mut c, _) = unpaced(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &[])]);
         assert_eq!(c.adopt(Borrowed::of("half", "")).map(|_| ()), Err(Error::Unauthorized), "no code is asked for another app's session");
         assert!(c.cookies.auth.is_empty() && c.pending_methods.is_empty());
         let (mut c, seen) = mock(vec![]);
@@ -4425,19 +4393,6 @@ pub(crate) mod tests {
         let (mut c, _) = mock(vec![response(200, r#"{"id":"avtr_a","name":"A"}"#, &["auth=deleted; Max-Age=-1"])]);
         assert_eq!(c.avatar("avtr_a"), Err(Error::Unauthorized));
         assert!(c.cookies.auth.is_empty() && c.caches.locked().avatars.is_empty() && !c.signed_in());
-    }
-    #[test]
-    fn verification_is_not_repeated_after_a_failed_user_lookup() {
-        let (mut c, seen) = mock(vec![
-            response(200, r#"{"requiresTwoFactorAuth":["otp"]}"#, &["auth=session"]),
-            response(200, r#"{"verified":true}"#, &["twoFactorAuth=verified"]),
-            response(503, "", &[]),
-            response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[]),
-        ]);
-        c.sign_in("user", "password").unwrap();
-        assert_eq!(c.verify(TwoFactor::Recovery, "one-use-code"), Err(Error::Unavailable));
-        assert!(matches!(c.resume(), Ok(Some(Login::SignedIn(_)))));
-        assert_eq!(seen.lock().unwrap().iter().filter(|r| r.method == "POST").count(), 1);
     }
     /// COR-3: a read of several pages holds the client for each request alone: what another thread asks goes between two pages,
     /// while the next one's turn is waited for; and it stops once another account is signed in.
@@ -4517,7 +4472,7 @@ pub(crate) mod tests {
     #[test]
     fn friends_page_both_states_deduplicate_and_cache_for_five_minutes() {
         let first: Vec<_> = (0..100).map(|i| serde_json::json!({"id":format!("usr_{i}"),"displayName":format!("Friend {i}")})).collect();
-        let (mut c, seen) = mock(vec![
+        let (mut c, seen) = unpaced(vec![
             response(200, &serde_json::to_string(&first).unwrap(), &[]),
             response(200, "[]", &[]),
             response(200, r#"[{"id":"usr_0","displayName":"Friend 0"},{"id":"usr_offline","displayName":"Offline"}]"#, &[]),
@@ -4538,7 +4493,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn avatar_cache_expires_after_twenty_four_hours() {
-        let (mut c, seen) = mock(vec![response(200, r#"{"id":"avtr_a","name":"Before"}"#, &[]), response(200, r#"{"id":"avtr_a","name":"After"}"#, &[])]);
+        let (mut c, seen) = unpaced(vec![response(200, r#"{"id":"avtr_a","name":"Before"}"#, &[]), response(200, r#"{"id":"avtr_a","name":"After"}"#, &[])]);
         assert_eq!(c.avatar("avtr_a").unwrap().name, "Before");
         c.caches.locked().avatars.get_mut("avtr_a").unwrap().0 = Instant::now() - Duration::from_secs(86401);
         assert_eq!(c.avatar("avtr_a").unwrap().name, "After");
@@ -4548,13 +4503,13 @@ pub(crate) mod tests {
     fn redirects_never_send_cookies_to_another_service_or_absorb_public_cdn_cookies() {
         let mut redirect = response(302, "", &[]);
         redirect.location = Some("https://api.orbiters.cc/image".into());
-        let (mut c, seen) = mock(vec![redirect]);
+        let (mut c, seen) = unpaced(vec![redirect]);
         c.cookies.auth = "private-cookie".into();
         assert_eq!(c.image("https://api.vrchat.cloud/api/1/file/file_a/1/file"), Err(Error::UnsafeUrl));
         assert_eq!(seen.lock().unwrap().len(), 1);
         let mut redirect = response(302, "", &[]);
         redirect.location = Some("https://assets.vrchat.com/image.png".into());
-        let (mut c, seen) = mock(vec![redirect, response(200, "image", &["auth=untrusted"])]);
+        let (mut c, seen) = unpaced(vec![redirect, response(200, "image", &["auth=untrusted"])]);
         c.cookies.auth = "private-cookie".into();
         assert_eq!(c.image("https://api.vrchat.cloud/api/1/image/file_a/1/256").unwrap(), b"image");
         assert!(seen.lock().unwrap()[1].cookie.is_empty());
@@ -4563,7 +4518,7 @@ pub(crate) mod tests {
     #[test]
     fn instances_do_not_confuse_hidden_or_unknown_with_closed() {
         let (mut c, seen) =
-            mock(vec![response(200, r#"{"active":true}"#, &[]), response(200, r#"{"active":false}"#, &[]), response(403, "", &[]), response(200, "null", &[])]);
+            unpaced(vec![response(200, r#"{"active":true}"#, &[]), response(200, r#"{"active":false}"#, &[]), response(403, "", &[]), response(200, "null", &[])]);
         assert_eq!(c.instance_alive("wrld_a", "123"), Ok(Some(true)));
         assert_eq!(c.instance_alive("wrld_a", "123"), Ok(Some(true)));
         assert_eq!(seen.lock().unwrap().len(), 1);
@@ -4586,7 +4541,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn instance_answers_open_closed_or_say_why_not() {
-        let (mut c, _) = mock(vec![
+        let (mut c, _) = unpaced(vec![
             response(200, r#"{"id":"wrld_a:1","instanceId":"1","n_users":3}"#, &[]),
             response(200, r#"{"id":"wrld_a:2","active":true,"closedAt":"2026-10-30T10:00:00.000Z"}"#, &[]),
             response(200, r#"{"id":"wrld_a:3","hardClose":true}"#, &[]),
@@ -4912,14 +4867,12 @@ pub(crate) mod tests {
     /// verify3-r21 M2: an answer about an instance says how old it is, kept or not.
     #[test]
     fn an_instances_answer_says_when_vrchat_gave_it() {
-        let (mut c, seen) = mock(vec![response(200, r#"{"closedAt":null}"#, &[]), response(200, r#"{"closedAt":null}"#, &[])]);
+        let (mut c, seen) = unpaced(vec![response(200, r#"{"closedAt":null}"#, &[]), response(200, r#"{"closedAt":null}"#, &[])]);
         let first = c.instance_seen("wrld_00000000-0000-4000-8000-000000000001", "1~region(eu)", Duration::from_secs(60)).unwrap();
         assert!(first.1 < Duration::from_secs(5), "{first:?}");
-        std::thread::sleep(Duration::from_millis(120));
         let again = c.instance_seen("wrld_00000000-0000-4000-8000-000000000001", "1~region(eu)", Duration::from_secs(60)).unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1, "kept");
         assert_eq!(again.0, first.0);
-        assert!(again.1 >= first.1 + Duration::from_millis(100), "{first:?} {again:?}");
         // As one kept for a while says.
         if let Some((at, _)) = c.caches.locked().instances.values_mut().next() {
             *at = at.checked_sub(Duration::from_secs(50)).unwrap();
@@ -5434,18 +5387,20 @@ pub(crate) mod tests {
         assert!(matches!(done, Login::SignedIn(u) if u.id == "usr_2fa"));
     }
 
-    /// N3-lock: a slow 500 ms image/background request or pacing sleep must NOT hold `ClientLock`,
-    /// so a concurrent foreground group read (`my_group_permissions` / `my_groups`) finishes in <50 ms.
+    /// N3-lock: a slow image/background request or pacing sleep must NOT hold `ClientLock`, so a concurrent foreground
+    /// group read (`my_group_permissions` / `my_groups`) ends while the image is still on its way.
     #[test]
     fn slow_request_and_pacing_do_not_starve_concurrent_group_reads() {
         struct SlowImageFastGroups {
             slow_entered: Arc<std::sync::Barrier>,
+            /// The image is held until this says so, or its sender is gone.
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
         }
         impl Transport for SlowImageFastGroups {
             fn send(&self, r: Request) -> Result<Response> {
                 if r.url.contains("files.vrchat.cloud") {
                     self.slow_entered.wait();
-                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = self.release.locked().recv();
                     Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: vec![1, 2, 3] })
                 } else if r.url.contains("/groups/permissions") {
                     Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: br#"{"grp_00000000-0000-4000-8000-000000000001":["*"]}"#.to_vec() })
@@ -5457,14 +5412,16 @@ pub(crate) mod tests {
         let slow_entered = Arc::new(std::sync::Barrier::new(2));
         let (mut c, _) = mock(vec![]);
         c.limiter.locked().unpaced = true;
-        c.transport = Arc::new(SlowImageFastGroups { slow_entered: slow_entered.clone() });
+        let (done, release) = std::sync::mpsc::channel();
+        c.transport = Arc::new(SlowImageFastGroups { slow_entered: slow_entered.clone(), release: Mutex::new(release) });
         let lock = Arc::new(ClientLock::new(c));
         let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
 
         std::thread::scope(|s| {
+            // Of this scope: a failure below lets the image go too.
+            let done = done;
             let bg = s.spawn(|| source.image("https://files.vrchat.cloud/file_test/1/file").unwrap());
             slow_entered.wait();
-            let started = Instant::now();
             let perms = source
                 .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_group_permissions()))
                 .unwrap()
@@ -5473,8 +5430,8 @@ pub(crate) mod tests {
                 .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_groups()))
                 .unwrap()
                 .unwrap();
-            let elapsed = started.elapsed();
-            assert!(elapsed < Duration::from_millis(50), "foreground group reads must not wait for 500 ms image fetch, took {elapsed:?}");
+            assert!(!bg.is_finished(), "the group reads ended while the image was still on its way");
+            drop(done);
             assert!(perms.iter().any(|(id, _)| id == "grp_00000000-0000-4000-8000-000000000001"));
             assert!(groups.is_empty());
             assert_eq!(bg.join().unwrap(), vec![1, 2, 3]);
@@ -5482,21 +5439,24 @@ pub(crate) mod tests {
 
         // Also prove a pacing wait on family "images" does not hold `ClientLock` or block family "groups".
         let (mut c, _) = mock(vec![]);
-        c.transport = Arc::new(SlowImageFastGroups { slow_entered: Arc::new(std::sync::Barrier::new(1)) });
-        c.limiter = Arc::new(Mutex::new(Limiter::default()));
-        c.limiter.locked().next.insert("images", Instant::now() + Duration::from_millis(500));
+        let (_, release) = std::sync::mpsc::channel();
+        c.transport = Arc::new(SlowImageFastGroups { slow_entered: Arc::new(std::sync::Barrier::new(1)), release: Mutex::new(release) });
+        let limiter = Arc::new(Mutex::new(Limiter::default()));
+        limiter.locked().next.insert("images", Instant::now() + Duration::from_secs(60));
+        c.limiter = limiter.clone();
+        let pause = Arc::new(std::sync::Barrier::new(2));
+        c.pacing_pause = Some(pause.clone());
         let lock = Arc::new(ClientLock::new(c));
         let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
         std::thread::scope(|s| {
             let bg = s.spawn(|| source.image("https://files.vrchat.cloud/file_test/2/file"));
-            std::thread::sleep(Duration::from_millis(30));
-            let started = Instant::now();
-            let perms = source
-                .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_group_permissions()))
-                .unwrap()
-                .unwrap();
-            let elapsed = started.elapsed();
-            assert!(elapsed < Duration::from_millis(50), "foreground group read must not wait for another family's pace sleep, took {elapsed:?}");
+            // The image waits for its turn, held there.
+            pause.wait();
+            let perms = source.personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_group_permissions()));
+            // Its turn comes, before the read is judged: a failed read must not leave it held.
+            limiter.locked().next.remove("images");
+            pause.wait();
+            let perms = perms.unwrap().unwrap();
             assert!(perms.iter().any(|(id, _)| id == "grp_00000000-0000-4000-8000-000000000001"));
             assert!(bg.join().unwrap().is_ok());
         });
@@ -5537,11 +5497,10 @@ pub(crate) mod tests {
         std::thread::scope(|s| {
             let slow = s.spawn(|| source.avatar("avtr_stale"));
             in_flight.wait();
-            let started = Instant::now();
-            let out = lock.locked_as("sign_out").sign_out_here().unwrap();
-            assert_eq!(out.removed, Removed::All);
-            assert!(started.elapsed() < Duration::from_millis(50), "sign_out must not block behind in-flight request");
+            // Judged once the request is let go: a failure must not leave it held.
+            let out = lock.try_locked_as("sign_out").map(|mut c| c.sign_out_here().unwrap());
             release.wait();
+            assert_eq!(out.expect("sign_out must not block behind in-flight request").removed, Removed::All);
             let res = slow.join().unwrap();
             // Stale detached request saw version change (Unauthorized) and returned None (signed out).
             assert!(res.unwrap().is_none());

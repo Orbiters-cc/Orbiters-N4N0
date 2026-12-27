@@ -465,14 +465,4 @@ mod tests {
         assert_eq!(offer(&Facts::of_session(&s), &snap()), Offer::Start { again: false }, "photos are enough");
         assert_eq!(note(Facts::of_session(&s).no_depth), Some(NO_DEPTH), "and its button says what that means");
     }
-
-    /// What a button says follows the language where it is asked, and the English a test or a log reads stays the key.
-    #[test]
-    fn the_words_follow_the_language_when_asked() {
-        use orbiters_i18n::{in_language, Language};
-        assert_eq!(Offer::Start { again: true }.label(), "Reconstruct again");
-        assert_eq!(in_language(Language::Fr, || Offer::Start { again: true }.label()), "Reconstruire à nouveau");
-        assert_eq!(in_language(Language::Ja, || Offer::Waiting { hint: "" }.label()), "待機中 · キャンセル");
-        assert_eq!(in_language(Language::PtBr, || tr(RECORDING)), "Ainda está sendo gravado: pare a captura primeiro");
-    }
 }

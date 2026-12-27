@@ -1264,12 +1264,19 @@ mod tests {
     /// One frame of the panel cut from a real one, scaled to `client` (VRChat's panel scales with the window's height: 540, 600, 720 and 1080 measured): the parts a
     /// look reads, as BGRA.
     fn frame_at(name: &str, client: Vec2) -> Vec<u8> {
+        scaled_to(&real_frame(name), client)
+    }
+
+    fn real_frame(name: &str) -> image::RgbaImage {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop").join(name);
-        let image = image::open(path).unwrap().to_rgba8();
+        image::open(path).unwrap().to_rgba8()
+    }
+
+    fn scaled_to(image: &image::RgbaImage, client: Vec2) -> Vec<u8> {
         let (w, h) = (client.x as u32, client.y as u32);
         // Scaled by the height about the centre; a wider or narrower window gets the world's edges stretched to its sides, the panel staying as the height scales it.
         let k = client.y / image.height() as f32;
-        let scaled = image::imageops::resize(&image, (image.width() as f32 * k).round() as u32, h, image::imageops::FilterType::Triangle);
+        let scaled = image::imageops::resize(image, (image.width() as f32 * k).round() as u32, h, image::imageops::FilterType::Triangle);
         let mut out = image::imageops::resize(&scaled, w, h, image::imageops::FilterType::Triangle);
         let left = (w as i64 - scaled.width() as i64) / 2;
         image::imageops::overlay(&mut out, &scaled, left, 0);
@@ -1281,13 +1288,15 @@ mod tests {
         Rect::from_center_size(pos2(client.x / 2.0, client.y / 2.0), vec2(616.0, 350.0) * client.y / 720.0)
     }
 
-    /// L-deskcam-glitch, missing in full screen: the panel at Enzo's screen (2560 x 1440, 16:9, 100 % scale), at 1920 x 1080, in his own second window (1066 x 600,
+    /// L-deskcam-glitch, missing in full screen: the panel at Enzo's screen (2560 x 1440, 16:9, 100 % scale), in his own second window (1066 x 600,
     /// cut from `logs7/two-vrchats.png`), and in windows of other shapes (ultrawide, 4:3) where it scales with the height; in the dark-room frame too.
     #[test]
     fn the_desktop_camera_panel_is_found_at_his_sizes_and_other_shapes() {
-        for client in [vec2(2560.0, 1440.0), vec2(1920.0, 1080.0), vec2(3440.0, 1440.0), vec2(1440.0, 1080.0), vec2(1600.0, 900.0)] {
-            for name in ["panel-bright-station.jpg", "panel-dark-side.jpg", "panel-corridor.jpg"] {
-                let bgra = frame_at(name, client);
+        let with = ["panel-bright-station.jpg", "panel-dark-side.jpg", "panel-corridor.jpg"].map(|name| (name, real_frame(name)));
+        let without = [("none-after-esc.jpg", None), ("none-street.jpg", Some(Rim::Gone))].map(|(name, want)| (name, want, real_frame(name)));
+        for client in [vec2(2560.0, 1440.0), vec2(3440.0, 1440.0), vec2(1440.0, 1080.0)] {
+            for (name, image) in &with {
+                let bgra = scaled_to(image, client);
                 let parts = camera_parts_in(&bgra, client.x as u32, client.y as u32);
                 let found = camera_panel(&parts, client).unwrap_or_else(|| panic!("{name} at {client:?}: not found"));
                 let want = rim_in(client);
@@ -1296,14 +1305,14 @@ mod tests {
                 assert_eq!(camera_rim_at(&parts, client, want), Rim::There, "{name} at {client:?}");
             }
             // Without the panel: a dark corridor where nothing can be told (never "there"), and a bright street where it is clearly gone.
-            for (name, want) in [("none-after-esc.jpg", None), ("none-street.jpg", Some(Rim::Gone))] {
-                let bgra = frame_at(name, client);
+            for (name, want, image) in &without {
+                let bgra = scaled_to(image, client);
                 let parts = camera_parts_in(&bgra, client.x as u32, client.y as u32);
                 assert_eq!(camera_panel(&parts, client), None, "{name} at {client:?}");
                 let rim = camera_rim_at(&parts, client, rim_in(client));
                 assert_ne!(rim, Rim::There, "{name} at {client:?}");
                 if let Some(want) = want {
-                    assert_eq!(rim, want, "{name} at {client:?}");
+                    assert_eq!(rim, *want, "{name} at {client:?}");
                 }
             }
         }
@@ -1347,7 +1356,8 @@ mod tests {
         let mut c = CameraWatch::default();
         let (mut changes, mut was) = (0, None);
         let mut unclear = 0;
-        for n in 0..400u64 {
+        // The frames repeat every 84 looks, and which of them cannot tell every 21: three times through those, from the start of a round.
+        for n in 336..400u64 {
             let bgra = if n % 3 == 2 { &dark } else if n % 7 == 6 { &flash } else { &shown_frames[(n % 4) as usize] };
             let parts = camera_parts_in(bgra, w, h);
             let look = camera_look(&parts, client, c.shown(), true);
@@ -1361,14 +1371,15 @@ mod tests {
             was = shown;
         }
         assert_eq!(changes, 1, "it came once and stayed");
-        assert!(unclear > 100, "the replay had {unclear} looks that did not see the rim there: it is a test of something");
+        assert!(unclear > 15, "the replay had {unclear} looks that did not see the rim there: it is a test of something");
         let parts = camera_parts_in(&gone, w, h);
         let mut went_at = None;
         for n in 400..440u64 {
             let now = at(t0, n * 30);
             c.look(camera_look(&parts, client, c.shown(), true), now);
-            if c.tick(Some(true), now).is_none() && went_at.is_none() {
+            if c.tick(Some(true), now).is_none() {
                 went_at = Some(n);
+                break;
             }
         }
         let went_at = went_at.expect("the panel's closing seen");

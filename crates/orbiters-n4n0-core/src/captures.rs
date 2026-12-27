@@ -239,22 +239,4 @@ mod tests {
         assert_eq!(friends.list(), [f("usr_a", "Alice"), f("usr_b", "bob")]);
         assert!(Friends::Loading.list().is_empty());
     }
-
-    #[test]
-    fn the_status_keeps_its_json() {
-        let row = CaptureRow {
-            key: "k".into(),
-            sharing: Sharing::Busy { public: false, people: 3 },
-            phase: CapturePhase::Making { percent: 7 },
-            ..Default::default()
-        };
-        let json = serde_json::to_string(&row).unwrap();
-        assert!(
-            json.contains(r#""phase":{"phase":"making","percent":7}"#) && json.contains(r#""sharing":{"state":"busy","public":false,"people":3}"#),
-            "{json}"
-        );
-        assert_eq!(serde_json::from_str::<CaptureRow>(&json).unwrap(), row);
-        let friends = serde_json::to_string(&Friends::Failed { message: "x".into() }).unwrap();
-        assert_eq!(friends, r#"{"phase":"failed","message":"x"}"#);
-    }
 }

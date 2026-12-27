@@ -831,32 +831,6 @@ mod platform {
                 }
             }
         }
-
-        /// What plays now and which of the mixer's sounds are its, read only: nothing is set
-        /// (`cargo test -p orbiters-desktop maps_what_plays_now -- --ignored --nocapture`).
-        #[test]
-        #[ignore]
-        fn maps_what_plays_now() {
-            let mut media = Media::new();
-            let Some(session) = media.session() else {
-                println!("nothing tells Windows it plays");
-                return;
-            };
-            let id = session.SourceAppUserModelId().unwrap().to_string_lossy();
-            let mut mixer = Sessions::default();
-            let sounds = mixer.sounds();
-            let processes = mixer.processes();
-            let pids = app_pids(&id, &processes, || mixer.windows_of(&id));
-            println!("playing: {id:?} ({})", orbiters_n4n0::media::app_name(&id));
-            for p in processes.iter().filter(|p| pids.contains(&p.pid)) {
-                println!("  process {} {} (parent {}, package {:?})", p.pid, p.exe, p.parent, p.package);
-            }
-            for s in &sounds {
-                let exe = processes.iter().find(|p| p.pid == s.pid).map_or("?", |p| p.exe.as_str());
-                println!("  {} sound: device {} pid {} {exe} level {:.2} muted {} playing {} expired {} program {:?}", if pids.contains(&s.pid) { "APP" } else { "   " }, s.device, s.pid, s.level, s.muted, s.playing, s.expired, s.program);
-            }
-            println!("the card shows: {:?}", AppVolume::new(Sessions::default()).read(&id));
-        }
     }
 }
 
@@ -1511,7 +1485,6 @@ mod platform;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// Night3, verifier point 5: a sound whose process number was given again to another program (another start
     /// time) is not the player's any more: the list is read again before a volume or a mute is sent.
@@ -1524,61 +1497,5 @@ mod tests {
         assert!(!processes_still_hold(&[40], &list, |_| Some(2_000)), "its number given to another program");
         assert!(!processes_still_hold(&[41], &list, |_| Some(1_000)), "a process not in the list");
         assert!(processes_still_hold(&[], &list, |_| None), "no sound");
-    }
-
-    /// What this computer plays now (`cargo test -p orbiters-desktop media -- --ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn reads_this_computer() {
-        let reading = watcher().fresh(Duration::from_secs(5));
-        println!("media: {:?}", reading.media);
-        println!("volume: {:?}", reading.volume);
-        println!("art: {:?}", reading.art.as_ref().map(|a| (&a.key, a.rgb.width, a.rgb.height)));
-        assert!(reading.volume.is_some(), "this computer has speakers");
-        // A YouTube video in a browser: found on YouTube within a few readings.
-        if reading.media.as_ref().is_some_and(|m| orbiters_n4n0_core::youtube::worth_looking_up(&m.app, &m.title, &m.artist, &m.album)) {
-            let found = (0..10).find_map(|_| watcher().fresh(Duration::from_secs(5)).media.and_then(|m| m.link()));
-            println!("YouTube link found: {}", found.is_some());
-        }
-    }
-
-    /// Night: what one reading of the music costs on this computer, and its parts (the window's `orbiters-media`
-    /// thread used 93 of its 107 CPU-seconds with nothing playing). `cargo test -p orbiters-desktop
-    /// what_a_media_reading_costs_here -- --ignored --nocapture`.
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn what_a_media_reading_costs_here() {
-        use orbiters_n4n0::media::app_sound::Mixer;
-        use orbiters_n4n0::media::MediaBackend;
-        let cpu = || {
-            use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-            let (mut a, mut b, mut kernel, mut user) = Default::default();
-            // SAFETY: this thread's own times.
-            unsafe { GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut kernel, &mut user).unwrap() };
-            let ticks = |t: windows::Win32::Foundation::FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 10_000.0;
-            ticks(kernel) + ticks(user)
-        };
-        let times = 20;
-        let mut sessions = platform::Sessions::default();
-        let t = cpu();
-        for _ in 0..times {
-            sessions.list_processes();
-        }
-        println!("list of the processes: {:.2} ms of CPU each", (cpu() - t) / times as f64);
-        let t = cpu();
-        for _ in 0..times {
-            sessions.sounds();
-        }
-        println!("audio sessions: {:.2} ms of CPU each", (cpu() - t) / times as f64);
-        let mut media = platform::Media::new();
-        let mut previous = Reading::default();
-        previous = media.read(&previous);
-        let t = cpu();
-        for _ in 0..times {
-            previous = media.read(&previous);
-        }
-        println!("a whole reading (processes listed again only when needed): {:.2} ms of CPU each", (cpu() - t) / times as f64);
-        println!("playing: {:?}", previous.media.as_ref().map(|m| (&m.app, m.playing, &m.sound)));
     }
 }

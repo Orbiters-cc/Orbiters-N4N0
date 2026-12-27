@@ -201,41 +201,4 @@ mod tests {
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         assert!((det - 1.0).abs() < 1e-5);
     }
-
-    /// The panel as it looks, for a person to check: `ORBITERS_COVERAGE_PNG=<file> cargo test -p orbiters-desktop
-    /// paints_the_panel -- --ignored`.
-    #[test]
-    #[ignore]
-    fn paints_the_panel() {
-        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
-        snap.capture.state = CaptureState::Recording;
-        snap.capture.trail = (0..60).map(|i| [i as f32 * 0.15, 1.5, (i as f32 * 0.2).sin() * 2.0]).collect();
-        snap.capture.stats = Some(orbiters_core::protocol::CaptureStats { elapsed_s: 83.0, heading_deg: Some(70.0), ..Default::default() });
-        let (width, depth) = (40u32, 30u32);
-        let mut cells = vec![0u8; (width * depth * 2) as usize];
-        for z in 8..22 {
-            for x in 2..36 {
-                let i = ((z * width + x) * 2) as usize;
-                cells[i] = ((x + z) % 9) as u8;
-            }
-        }
-        snap.capture.coverage = Some(orbiters_core::protocol::CoverageMap {
-            cell_m: 0.25,
-            x0: -1.0,
-            z0: -3.75,
-            width,
-            depth,
-            cells,
-            floor_y: Some(0.0),
-            hints: vec!["What is ahead of you (about 9 m away) was only seen from one direction".into()],
-        });
-        let mut canvas = Canvas::new(PX[0], PX[1]);
-        let size = vec2(PX[0] as f32, PX[1] as f32);
-        for k in 0..30 {
-            canvas.paint_ui(k as f64 * 0.1, |ui| paint_panel(ui, Rect::from_min_size(pos2(0.0, 0.0), size), &snap));
-        }
-        let path = std::env::var("ORBITERS_COVERAGE_PNG").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("coverage-panel.png"));
-        super::super::menu_pages::write_png(&path, PX[0], PX[1], canvas.pixels()).unwrap();
-        println!("{}", path.display());
-    }
 }

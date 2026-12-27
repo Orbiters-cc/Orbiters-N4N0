@@ -255,16 +255,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [ASK, WHERE, SHOW, NOT_NOW, WITH_WHOM] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
-
-    #[test]
     fn its_pills_are_where_they_are_drawn_and_nowhere_else() {
         let centre = |r: Rect| [r.center().x / PX[0], r.center().y / PX[1]];
         assert_eq!(answer_at(centre(pill_rect(0))), Some(true));

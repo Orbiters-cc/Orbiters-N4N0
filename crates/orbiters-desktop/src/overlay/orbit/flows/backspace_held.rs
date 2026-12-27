@@ -156,10 +156,11 @@ fn it_goes_as_an_iphone_s_on_every_keyboard() {
     }
 }
 
-/// Let go, off the key, or with nothing typed, nothing more goes.
+/// Let go, off the key, or with nothing typed, nothing more goes: on the menu's own keyboard, on the worlds', and on one of the text fields, which share
+/// one way ([`it_goes_as_an_iphone_s_on_every_keyboard`] holds the key on each).
 #[test]
 fn it_stops_with_the_trigger_off_the_key_and_when_nothing_is_left() {
-    for keyboard in Keyboard::ALL {
+    for keyboard in [YouTube, WorldComment, SocialMessage] {
         let mut p = keyboard.open(TEXT);
         keyboard.point(&mut p);
         let went = keyboard.hold(&mut p, 2000, |p, at| {

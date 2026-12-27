@@ -268,19 +268,3 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
     run.wait(0.5)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    /// The walkthrough above on a disposable copy of a reconstructed session (a GPU test: under the lab's GPU lock):
-    /// `ORBITERS_TEST_SESSIONS=<folder holding the copy> ORBITERS_TEST_OUT=<folder for the shots> cargo test -p
-    /// orbiters-desktop select_splats_walkthrough -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn select_splats_walkthrough() {
-        let sessions = std::env::var("ORBITERS_TEST_SESSIONS").expect("ORBITERS_TEST_SESSIONS");
-        let out = std::env::var("ORBITERS_TEST_OUT").unwrap_or_else(|_| std::env::temp_dir().join("orbiters-splats-select").display().to_string());
-        let args: Vec<String> = [out.as_str(), "--sessions", sessions.as_str(), "--only", "splats-select"].map(String::from).into();
-        let run = std::thread::Builder::new().stack_size(16 << 20).spawn(move || super::super::run(&args)).unwrap();
-        run.join().expect("no panic").expect("the walkthrough");
-    }
-}

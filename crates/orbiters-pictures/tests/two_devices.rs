@@ -3,6 +3,7 @@
 //! and whole 3D captures across them, and what happens when a read or a transfer is cut by a crash, a lost connection
 //! or a removal. Nothing touches the person's folders; nothing goes through a server.
 
+use orbiters_test_disk as _;
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers};
 use orbiters_link::{Bind, Config, DeviceId, Handlers, Link, RelayPolicy};
 use orbiters_pictures::client::{self, Arrived, ClientError};
@@ -164,7 +165,7 @@ async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_t
     let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
     let mut thumb = Err(ClientError::NotYet);
-    for _ in 0..100 {
+    for _ in 0..1000 {
         thumb = client::thumbnail(&a.link, &holders, &pic).await;
         if thumb != Err(ClientError::NotYet) {
             break;
@@ -313,7 +314,7 @@ async fn a_device_removed_mid_read_and_mid_transfer_gets_nothing_more() {
     let b = dev(2, &board, &[1], Bind::Loopback, RelayPolicy::Off, Some(1 << 20)).await;
     a.link.add_address(b.link.addr());
     b.link.add_address(a.link.addr());
-    let on_b = fill(&b, 3, 6 << 20);
+    let on_b = fill(&b, 1, 4 << 20);
     let local = tempfile::tempdir().unwrap();
     let store = store_of(local.path(), &[&b]);
     assert!(client::read_index(&a.link, b.id(), &store, 10).await.unwrap());
@@ -321,9 +322,21 @@ async fn a_device_removed_mid_read_and_mid_transfer_gets_nothing_more() {
     let holders = [*b.id().as_bytes()];
     let root = local.path().join("From my devices");
     let blobs = a.blobs();
-    let fetch = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &blobs, &blobs, FREE, &|_, _| {});
+    // Removed as soon as some of it is there.
+    let some = tokio::sync::Notify::new();
+    let arrives = |done: u64, _: u64| {
+        if done > 0 {
+            some.notify_one();
+        }
+    };
+    let fetch = async {
+        let got = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &blobs, &blobs, FREE, &arrives).await;
+        // (one that failed before that is no reason to wait)
+        some.notify_one();
+        got
+    };
     let remove = async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        some.notified().await;
         b.peers.remove(&a.id());
         b.link.peers_changed();
     };
@@ -351,12 +364,21 @@ async fn an_interrupted_original_resumes_and_a_cancel_places_nothing() {
     let b = dev(2, &board, &[1], Bind::Loopback, RelayPolicy::Off, Some(2 << 20)).await;
     a.link.add_address(b.link.addr());
     b.link.add_address(a.link.addr());
-    let on_b = fill(&b, 1, 8 << 20);
+    let on_b = fill(&b, 1, 5 << 20);
     let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
-    // Cancelled after a second (the person pressed Cancel, or the app quit): dropping the future.
-    let first = tokio::time::timeout(Duration::from_millis(1200), client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {})).await;
-    assert!(first.is_err(), "cancelled");
+    let blobs = a.blobs();
+    // Cancelled once some of it is there (the person pressed Cancel, or the app quit): dropping the future.
+    let some = tokio::sync::Notify::new();
+    let arrives = |done: u64, _: u64| {
+        if done > 0 {
+            some.notify_one();
+        }
+    };
+    tokio::select! {
+        got = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &blobs, &blobs, FREE, &arrives) => panic!("it ended before: {}", got.is_ok()),
+        () = some.notified() => {}
+    }
     let part = client::partial_of(&a.blobs(), &pic.id);
     let kept = std::fs::metadata(&part).map_or(0, |m| m.len());
     assert!(kept > 0 && kept < pic.bytes, "{kept}");

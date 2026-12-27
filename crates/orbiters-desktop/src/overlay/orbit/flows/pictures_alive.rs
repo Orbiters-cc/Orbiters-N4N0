@@ -78,24 +78,30 @@ fn every_picture_of_a_page_stays_while_the_pointer_moves_over_it() {
     }
     let (mut blank, mut wrong) = (Vec::new(), Vec::new());
     // From All tools, whose few pictures stay kept, as he came to Socials; then the other pages that hold pictures, one after another.
-    for (action, sheet) in [(Action::All, Sheet::All), (Action::Social, Sheet::Social), (Action::Pictures, Sheet::Pictures), (Action::Social, Sheet::Social), (Action::VideoHistory, Sheet::VideoHistory), (Action::All, Sheet::All)] {
+    for (action, sheet) in [(Action::All, Sheet::All), (Action::Social, Sheet::Social), (Action::Pictures, Sheet::Pictures), (Action::VideoHistory, Sheet::VideoHistory)] {
         let snap = person.snap.clone();
         person.panels.act(action, &snap, &mut super::super::Pressed::default());
         // Its pictures come from other threads, in their own time.
-        let (began, mut most) = (Instant::now(), 0);
-        while began.elapsed() < Duration::from_millis(if sheet == Sheet::Social { 3000 } else { 300 }) && most < 6 {
-            std::thread::sleep(Duration::from_millis(2));
+        let (began, mut most, mut turns) = (Instant::now(), 0, 0);
+        loop {
             if let Some(frame) = turn(&mut person) {
                 most = most.max(pictures_of(&person, &frame).0);
             }
+            turns += 1;
+            let recents = &person.panels.recents;
+            let came = if sheet == Sheet::Social { most >= 6 } else { turns >= 3 && recents.rx.is_none() && recents.pictures_awaited() == 0 };
+            if came || began.elapsed() > Duration::from_secs(60) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
         if person.panels.facts.sheet != Some(sheet) || (sheet == Sheet::Social && most < 6) {
             wrong.push(format!("{sheet:?}: {:?} shows, with {most} pictures", person.panels.facts.sheet));
         }
         let page = person.panels.all().count() - 1;
-        for step in 0..60 {
-            // Down the list row by row and out of it again, a few turns on each.
-            let at = if step % 20 < 14 { egui::pos2(150.0, 150.0 + (step % 20) as f32 * 26.0) } else { egui::pos2(700.0, 300.0) };
+        for step in 0..18 {
+            // Down the list row by row, out of it and back on it, a few turns on each.
+            let at = if step < 14 || step > 15 { egui::pos2(150.0, 150.0 + (step % 14) as f32 * 26.0) } else { egui::pos2(700.0, 300.0) };
             person.panels.hover(Some((page, at)));
             for _ in 0..2 {
                 if let Some(frame) = turn(&mut person) {

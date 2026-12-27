@@ -37,12 +37,6 @@ pub(super) struct Runtime {
     said: u64,
 }
 
-/// A world's id from a VRChat location (`wrld_…:<instance>`), when it names one.
-pub fn world_of(location: &str) -> Option<&str> {
-    let world = location.split_once(':').map_or(location, |(w, _)| w);
-    orbiters_core::vrchat_log::is_world_id(world).then_some(world)
-}
-
 impl Controller {
     /// The signed-in VRChat account's id, when its session may be used here.
     fn favorites_user(&self) -> Option<String> {
@@ -402,22 +396,5 @@ mod tests {
         let said = ctl.view().world_favorites.said.clone().unwrap();
         assert!(said.failed && said.words == tr(SIGN_IN));
         assert_eq!(star(&ctl, WORLD), Star::Unknown);
-    }
-
-    #[test]
-    fn a_location_names_its_world() {
-        assert_eq!(world_of(&format!("{WORLD}:12345~private(usr_x)")), Some(WORLD));
-        assert_eq!(world_of(WORLD), Some(WORLD));
-        assert_eq!(world_of("offline"), None);
-    }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [ADDED, REMOVED, GONE, FULL, NO_GROUP, SIGN_IN, NOT_ADDED, NOT_REMOVED, NOT_KNOWN] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
     }
 }

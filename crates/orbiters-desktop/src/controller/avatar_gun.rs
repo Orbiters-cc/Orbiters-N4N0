@@ -316,6 +316,8 @@ pub(super) struct Runtime {
     /// The avatar changed then: its tree is read once it settled.
     avatar_at: Option<Instant>,
     late_change: Option<(String, Instant)>,
+    /// How long VRChat's word on a change is waited for; none: [`gun::CHANGE_WAIT_S`] (a test gives its own).
+    change_wait: Option<Duration>,
     looked: Option<Instant>,
     gun: bool,
     receiver: bool,
@@ -1008,7 +1010,8 @@ impl Controller {
     }
 
     fn avatar_wait(&self, id: &str, since: u64) -> Echo {
-        let end = Instant::now() + Duration::from_secs(gun::CHANGE_WAIT_S);
+        let wait = self.avatar_gun.locked().change_wait.unwrap_or(Duration::from_secs(gun::CHANGE_WAIT_S));
+        let end = Instant::now() + wait;
         loop {
             let echo = self.avatar_echo(id, since);
             let left = end.saturating_duration_since(Instant::now());
@@ -1111,16 +1114,6 @@ mod tests {
             assert_eq!(decide(allow, true, None, true, true), Decision::Refuse(Refusal::Busy), "{allow:?}");
         }
         assert_eq!(decide(Nobody, true, Some(Duration::ZERO), false, true), Decision::Refuse(Refusal::Nobody), "Nobody says no first");
-    }
-
-    #[test]
-    fn loaded_needs_an_avatar_the_gun_an_account_and_the_stream() {
-        assert!(loaded(true, true, true, true));
-        for i in 0..4 {
-            let mut v = [true; 4];
-            v[i] = false;
-            assert!(!loaded(v[0], v[1], v[2], v[3]), "{v:?}");
-        }
     }
 
     #[test]

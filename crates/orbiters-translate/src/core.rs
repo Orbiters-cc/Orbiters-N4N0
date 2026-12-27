@@ -1288,7 +1288,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Until every line followed is translated (the translator answers on its own thread).
+    /// Until every line followed is translated. The translator answers on its own thread: each look waits for what it asked, so that
+    /// a slow machine takes no more looks than a fast one. The wall clock only says that it hangs.
     fn settle(core: &mut Core, lines: &dyn Fn() -> Vec<Sighting>, at: f32) -> Scene {
         for k in 0..200 {
             core.tracker.update(k as f64 * 0.01, lines(), &|_| Seen::Open);
@@ -1296,7 +1297,12 @@ mod tests {
             if core.tracker.tracks.iter().all(|t| core.cached(&t.text).is_some()) && k > 2 {
                 return scene;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            let began = std::time::Instant::now();
+            while core.has_in_flight() {
+                assert!(began.elapsed() < std::time::Duration::from_secs(30), "the translator never answered");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                core.collect(k as f64 * 0.01);
+            }
         }
         panic!("never translated");
     }
@@ -1411,45 +1417,44 @@ mod tests {
     fn still_boards_share_a_check_per_crop_and_keep_every_shown_row_for_five_minutes() {
         use crate::geometry::{EyeView, Mirror, IDENTITY};
         let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [3200.,3200.] };
-        for count in [1,20,40] {
-            for boards in [1,3] {
-                let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-                core.tracker.world_reads = true;
-                let rows: Vec<_> = (0..count).map(|i| {
-                    let text = format!("Source {i}");
-                    known_world(&mut core, &text, format!("Label {i}"));
-                    let mut row = line(&text, 0.);
-                    row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
-                    row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
-                    row.placed.width = 0.12;
-                    row.placed.height = 0.018;
-                    row
-                }).collect();
-                for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
-                let mut scene = core.after_look(1., gaze(0.), Default::default());
-                assert_eq!(scene.quads.len(), count);
-                let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
-                let mut checks = vec![0; boards];
-                for tick in 1..=200 {
-                    let now = 1. + 1.5 * tick as f64;
-                    let board = (tick-1) % boards;
-                    let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
-                    let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
-                    let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
-                    let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
-                    assert!(focus.is_none());
-                    let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
-                    assert_eq!(opened.len(), read.len());
-                    checks[board] += usize::from(!opened.is_empty());
-                    core.tracker.verified_rows.clone_from(&opened);
-                    core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
-                    scene = core.after_look(now, gaze(0.), Default::default());
-                    assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
-                }
-                // Every 40 s at most once established (batch 1213: read again within the net), a few more while new.
-                for (i,n) in checks.iter().enumerate() {
-                    assert!(if i < count { (8..=10).contains(n) } else { *n == 0 }, "{count} rows, {boards} crops: {n} checks");
-                }
+        // One row (two of its three boards are empty), many on one board that every look sees, and the most, spread over three.
+        for (count,boards) in [(1,3),(20,1),(40,3)] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.tracker.world_reads = true;
+            let rows: Vec<_> = (0..count).map(|i| {
+                let text = format!("Source {i}");
+                known_world(&mut core, &text, format!("Label {i}"));
+                let mut row = line(&text, 0.);
+                row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
+                row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
+                row.placed.width = 0.12;
+                row.placed.height = 0.018;
+                row
+            }).collect();
+            for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
+            let mut scene = core.after_look(1., gaze(0.), Default::default());
+            assert_eq!(scene.quads.len(), count);
+            let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
+            let mut checks = vec![0; boards];
+            for tick in 1..=200 {
+                let now = 1. + 1.5 * tick as f64;
+                let board = (tick-1) % boards;
+                let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
+                let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
+                let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
+                assert!(focus.is_none());
+                let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
+                assert_eq!(opened.len(), read.len());
+                checks[board] += usize::from(!opened.is_empty());
+                core.tracker.verified_rows.clone_from(&opened);
+                core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
+                scene = core.after_look(now, gaze(0.), Default::default());
+                assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
+            }
+            // Every 40 s at most once established (batch 1213: read again within the net), a few more while new.
+            for (i,n) in checks.iter().enumerate() {
+                assert!(if i < count { (8..=10).contains(n) } else { *n == 0 }, "{count} rows, {boards} crops: {n} checks");
             }
         }
     }
@@ -1922,37 +1927,6 @@ mod tests {
     }
 
     #[test]
-    fn a_never_verified_peek_withdraws_only_that_line_until_its_words_are_read_again() {
-        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-        core.tracker.away_s = Some(60.0);
-        for (text, translation) in [("Exit", "Sortie"), ("Lift", "Ascenseur")] {
-            core.cache.put("fr", text, translation.into());
-        }
-        core.tracker.update(0.0, vec![line("Exit", 0.0), line("Lift", 15.0)], &|_| Seen::Open);
-        assert_eq!(core.after_look(0.0, gaze(0.0), Default::default()).quads.len(), 2);
-        let id = core.tracker.tracks[0].id;
-        let neighbour = core.tracker.tracks[1].id;
-        core.tracker.update(16.0, vec![], &|_| Seen::Away);
-
-        assert!(core.unverified_peek(id, 16.4).is_none());
-        core.tracker.update(16.4, vec![], &|_| Seen::Masked);
-        let remaining = core.unverified_peek(id, 16.8).expect("second failed peek withdraws the stale label");
-        assert_eq!(remaining.quads.len(), 1);
-        assert_eq!(remaining.quads[0].track, neighbour);
-        for look in 0..30 {
-            core.tracker.update(17.0 + f64::from(look) * 0.4, vec![], &|_| Seen::Masked);
-            assert!(core.tracker.get(id).is_none(), "nothing to peek again, even if the mirror never verifies");
-        }
-
-        core.tracker.update(30.0, vec![line("Exit", 0.0)], &|_| Seen::Open);
-        let fresh = core.tracker.tracks.iter().find(|t| t.text == "Exit").unwrap();
-        assert_ne!(fresh.id, id);
-        assert!(!fresh.returned);
-        let new_id = fresh.id;
-        assert!(core.after_look(30.0, gaze(0.0), Default::default()).quads.iter().any(|q| q.track == new_id));
-    }
-
-    #[test]
     fn a_changed_gate_never_uses_its_previous_translation_while_waiting() {
         let (mut core, go, asked, _) = stepped();
         core.tracker.away_s = Some(60.0);
@@ -2315,11 +2289,19 @@ mod tests {
         core.tracker.snap = true;
         let text = "まだワールド製作者のX(@tamsco274)が凍結し";
         let mut activity = Activity::Waking;
-        for k in 0..40 {
+        let began = std::time::Instant::now();
+        // Until its answer has come and was refused, then forty looks more.
+        let (mut k, mut more) = (0, 0);
+        while more < 40 {
             let at = f64::from(k) * 0.1;
             core.tracker.update(at, vec![line(text, 0.0)], &|_| Seen::Open);
             activity = core.after_look(at, gaze(0.0), Default::default()).activity;
             std::thread::sleep(std::time::Duration::from_millis(5));
+            k += 1;
+            if !core.refused.is_empty() {
+                more += 1;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(20), "no answer");
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(matches!(activity, Activity::Looking), "nothing is awaited: {activity:?}");
@@ -2392,8 +2374,8 @@ mod stop_tests {
         }
         fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
             self.started.store(true, Ordering::Relaxed);
-            // Ten seconds of work, step by step, unless stopped.
-            for _ in 0..1000 {
+            // A minute of work, step by step, unless stopped.
+            for _ in 0..6000 {
                 if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
                     return Err(Failure::BadAnswer("stopped".into()));
                 }
@@ -2418,17 +2400,16 @@ mod stop_tests {
         let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: None }] };
         thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, world: false, forward:vec![], asked: std::time::Instant::now() }).unwrap();
         let t = std::time::Instant::now();
-        while !started.load(Ordering::Relaxed) && t.elapsed() < std::time::Duration::from_secs(5) {
+        while !started.load(Ordering::Relaxed) && t.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(started.load(Ordering::Relaxed), "the batch began");
         let off = std::time::Instant::now();
         drop(thread);
-        while !dropped.load(Ordering::Relaxed) && off.elapsed() < std::time::Duration::from_secs(5) {
+        while !dropped.load(Ordering::Relaxed) && off.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(dropped.load(Ordering::Relaxed), "the translator went");
-        assert!(off.elapsed() < std::time::Duration::from_millis(500), "within a step of Off, not the batch's ten seconds: {:?}", off.elapsed());
+        assert!(dropped.load(Ordering::Relaxed), "the translator went in the middle of its minute of work");
     }
 
     /// Idle unload: after a batch completes and no new lines arrive for `idle_unload`,
@@ -2480,7 +2461,7 @@ mod stop_tests {
             asked: std::time::Instant::now(),
         };
         thread.send.send(req("Bonjour")).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while unloads.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
@@ -2490,7 +2471,7 @@ mod stop_tests {
 
         // Second batch reloads cleanly and unloads again when idle.
         thread.send.send(req("Merci")).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while unloads.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(15));
         }

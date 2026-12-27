@@ -126,6 +126,8 @@ pub struct Controller {
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
     /// The camera scan (its generation) a picture was asked of, until its thread takes it.
     camera_picture_asked: AtomicU64,
+    /// How long that scan's live reading is alone, and how long it lends the camera for a picture (a test's are shorter).
+    camera_picture_pace: Mutex<[Duration; 2]>,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
     /// Bumped whenever the VRChat whose camera the app shows changes (OSC started again, another VRChat followed): a
@@ -570,6 +572,7 @@ impl Controller {
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
             camera_picture_asked: AtomicU64::new(0),
+            camera_picture_pace: Mutex::new([picture_scan::LIVE_FIRST, picture_scan::LENT_FOR]),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),

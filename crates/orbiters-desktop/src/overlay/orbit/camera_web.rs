@@ -452,26 +452,6 @@ impl Drop for CameraWeb {
 mod tests {
     use super::*;
 
-    /// Enzo (F17): the page scrolls with the laser and a short press is a click: a press held and moved scrolls and clicks nothing; one let go where it was clicks.
-    #[test]
-    fn a_laser_drag_scrolls_the_page_and_a_press_clicks_it() {
-        let mut web = CameraWeb::idle("https://orbiters.cc");
-        web.state = WebState::Shown;
-        let size = Vec2::new(410.0, 470.0);
-        web.point(Some((Pos2::new(205.0, 300.0), size)));
-        assert!(web.pointed());
-        web.press();
-        web.point(Some((Pos2::new(205.0, 200.0), size)));
-        assert!(web.held.is_some_and(|h| h.2), "moved, it is a drag");
-        web.release();
-        assert!(web.held.is_none());
-        // Where a unit lands on the page.
-        let p = web.pixel(Pos2::new(410.0, 0.0), size);
-        assert_eq!((p.x, p.y), (PAGE_PX[0] as f32, 0.0));
-        web.point(None);
-        assert!(!web.pointed());
-    }
-
     /// K-qr-page: never "Opening the page..." for good. A picture shows the page at once, loaded or not; none after
     /// [`SLOW_AFTER`] says it is slow (Try again, Open in browser); a failure stays said; Try again starts it over.
     #[test]
@@ -539,6 +519,7 @@ mod tests {
         let size = Vec2::new(410.0, 470.0);
         assert_eq!(web.pixel(Pos2::new(410.0, 470.0), size), Pos2::new(PAGE_PX[0] as f32, PAGE_PX[1] as f32), "the page's pixels, not its picture's");
         web.point(Some((Pos2::new(200.0, 400.0), size)));
+        assert!(web.pointed());
         web.press();
         for k in 1..=10 {
             web.last_turn = Some(std::time::Instant::now() - std::time::Duration::from_millis(11));
@@ -547,6 +528,7 @@ mod tests {
         assert!(web.held.is_some_and(|h| h.2), "a drag");
         assert!(web.speed > GLIDE_FROM, "moving up fast: {}", web.speed);
         web.release();
+        assert!(web.held.is_none());
         assert!(web.glide > 0.0, "it glides on");
         let mut turns = 0;
         while web.glide != 0.0 && turns < 1000 {
@@ -558,5 +540,7 @@ mod tests {
         web.glide = 900.0;
         web.press();
         assert_eq!(web.glide, 0.0, "a press stops it");
+        web.point(None);
+        assert!(!web.pointed());
     }
 }

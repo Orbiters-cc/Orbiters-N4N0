@@ -455,67 +455,74 @@ fn thirty_ms_stall_every_five_turns_uses_verified_head_history_and_detects_a_ret
     }
 }
 
+/// How a camera lies in the hand that carries it, in the `marks_ride_hand` cases.
+fn grip() -> Matrix34 {
+    pos(0.0, 0.05, -0.15)
+}
+
+/// A grab at 200 ms by hand 0, turned every 10 ms: where the hand, the other hand and the head are, where the tools believe the camera is, and
+/// where its marks are seen at each of `looks` (`exposed`: the picture says when it was drawn).
+#[derive(Clone, Copy)]
+struct Grab<'a> {
+    looks: &'a [u64],
+    hand: &'a dyn Fn(u64) -> Matrix34,
+    other_x: f32,
+    head: &'a dyn Fn(u64) -> Matrix34,
+    tools: Matrix34,
+    seen: &'a dyn Fn(u64) -> Matrix34,
+    exposed: bool,
+}
+
+impl Grab<'_> {
+    /// At each look: its moment, whether its picture was kept, and whether the marks ride the hand.
+    fn looked(&self) -> Vec<(u64, bool, bool)> {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut rp, mut keeper, mut out) = (Reposition::default(), Keeper::default(), Vec::new());
+        for ms in (0..=*self.looks.last().unwrap()).step_by(10) {
+            let held = (ms >= 200).then_some(0);
+            let clock = 1000.0 + ms as f64 / 1000.0;
+            rp.pending_anchor = held.map(|_| self.tools);
+            if rp.turn(at(ms), Some((self.head)(ms)), [Some((self.hand)(ms)), Some(pos(self.other_x, 0.0, 0.0))], held, Some(clock), Duration::ZERO) {
+                keeper.clear_for_holder();
+            }
+            if self.looks.contains(&ms) {
+                let m = Measured {
+                    frame_index: Some(ms as u32),
+                    frame_time_s: Some(clock),
+                    exposure: self.exposed.then(|| (Eyes::Frame, at(ms), at(ms))),
+                    generation: rp.generation(),
+                    ..marked_at((self.seen)(ms), (self.head)(ms))
+                };
+                let kept = rp.kept_measure(&mut keeper, at(ms), &m, held).is_ok();
+                out.push((ms, kept, keeper.marks_ride_hand(&rp, 0)));
+            }
+        }
+        out
+    }
+}
+
 /// Batch 1220: on a real headset (e.g. Quest Pro over Virtual Desktop at 36 FPS), VRChat's actual drawing lag
 /// differs from the sandbox's fixed `DRAWN_MID_S` (88 ms), and the first post-grab stereo looks arrive while
 /// `drawn - 88 ms` still falls just before the grab transition. `marks_ride_hand` must still confirm a genuine
 /// carry within the verification window while rejecting a stationary false grip.
 #[test]
 fn marks_ride_hand_confirms_real_headset_carry_with_different_drawing_lag() {
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let grip = pos(0.0, 0.05, -0.15);
-    let hand_at = |ms: u64| {
+    let hand = |ms: u64| {
         // Stationary until grab at 200 ms, then smoothly carried 16 cm over 320 ms (0.5 m/s) with a 25 deg yaw turn.
         let s = (ms.saturating_sub(200) as f32 / 320.0).clamp(0.0, 1.0);
         with_rot(exp([0.0, (25.0 * s).to_radians(), 0.0]), [0.16 * s, 0.05 * s, 0.0])
     };
-    let anchor = then(&hand_at(0), &grip);
-    let mut rp = Reposition::default();
-    let mut keeper = Keeper::default();
-    let true_lag_ms: u64 = 30; // 58 ms away from sandbox DRAWN_MID_S (88 ms)
-    let mut confirmed_at = None;
-    for ms in (0..=520u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp.pending_anchor = held.map(|_| anchor);
-        let interrupted = rp.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.4, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper.clear(); }
-        if ms >= 240 && ms % 40 == 0 {
-            let drawn_ms = ms - true_lag_ms;
-            let seen = then(&hand_at(drawn_ms), &grip);
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                generation: rp.generation(),
-                ..marked_at(seen, identity())
-            };
-            if rp.kept_measure(&mut keeper, at(ms), &m, held).is_ok() && keeper.marks_ride_hand(&rp, 0) {
-                confirmed_at = Some(ms - 200);
-                break;
-            }
-        }
-    }
+    let anchor = then(&hand(0), &grip());
+    let looks: Vec<u64> = (240..=520).step_by(40).collect();
+    // Drawn 30 ms before, 58 ms away from the sandbox's DRAWN_MID_S (88 ms).
+    let carried = Grab { looks: &looks, hand: &hand, other_x: 0.4, head: &|_| identity(), tools: anchor, seen: &|ms| then(&hand(ms - 30), &grip()), exposed: false };
+    let confirmed_at = carried.looked().into_iter().find(|(_, kept, rides)| *kept && *rides).map(|(ms, ..)| ms - 200);
     assert!(confirmed_at.is_some_and(|ms| ms <= 300), "expected headset carry to confirm optically within 300 ms, got {confirmed_at:?}");
-
     // Negative check: a stationary panel while the gripping hand moves 16 cm (false grip / wrist menu)
     // must NEVER confirm transport.
-    let mut rp_false = Reposition::default();
-    let mut keeper_false = Keeper::default();
-    for ms in (0..=520u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp_false.pending_anchor = held.map(|_| anchor);
-        let interrupted = rp_false.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.4, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper_false.clear_for_holder(); }
-        if ms >= 240 && ms % 40 == 0 {
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                generation: rp_false.generation(),
-                ..marked_at(anchor, identity())
-            };
-            if rp_false.kept_measure(&mut keeper_false, at(ms), &m, held).is_ok() {
-                assert!(!keeper_false.marks_ride_hand(&rp_false, 0), "stationary false grip must never confirm at {ms} ms");
-            }
-        }
+    for (ms, kept, rides) in (Grab { seen: &|_| anchor, ..carried }).looked() {
+        assert!(!(kept && rides), "stationary false grip must never confirm at {ms} ms");
     }
 }
 
@@ -568,66 +575,18 @@ fn keeper_repositions_dropped_camera_beside_a_gently_swaying_resting_hand() {
 /// rejecting a stationary false grip under the same head turn.
 #[test]
 fn marks_ride_hand_confirms_during_head_turn_and_slow_28mm_carry() {
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let grip = pos(0.0, 0.05, -0.15);
-    let head_at = |ms: u64| with_rot(exp([0.0, (11.6 * ms as f32 / 1000.0).to_radians(), 0.0]), [0.0; 3]);
-    let hand_at = |ms: u64| {
-        // Grab at 200 ms; slowly move 28 mm over 720 ms (~18 looks at 40 ms cadence, > 12 looks).
-        let s = (ms.saturating_sub(200) as f32 / 720.0).clamp(0.0, 1.0);
-        pos(0.0825 - 0.0089 * s, 0.2151 - 0.0019 * s, 0.8734 + 0.0263 * s)
-    };
-    let anchor = then(&hand_at(0), &grip);
-    let mut rp = Reposition::default();
-    let mut keeper = Keeper::default();
-    let mut confirmed = false;
-    for ms in (0..=920u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp.pending_anchor = held.map(|_| anchor);
-        let head = head_at(ms);
-        let interrupted = rp.turn(at(ms), Some(head), [Some(hand_at(ms)), Some(pos(0.5, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper.clear_for_holder(); }
-        if ms >= 220 && ms % 40 == 0 {
-            let drawn_ms = ms.saturating_sub(40);
-            let seen = then(&hand_at(drawn_ms), &grip);
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                exposure: Some((Eyes::Frame, at(ms), at(ms))),
-                generation: rp.generation(),
-                ..marked_at(seen, head)
-            };
-            let _ = rp.kept_measure(&mut keeper, at(ms), &m, held);
-            if keeper.marks_ride_hand(&rp, 0) {
-                confirmed = true;
-                break;
-            }
-        }
-    }
-    assert!(confirmed, "expected slow 28 mm carry during 11.6 deg/s head turn to confirm optically");
-
+    // Grab at 200 ms; slowly move 28 mm over 720 ms (~18 looks at 40 ms cadence, > 12 looks).
+    let s = |ms: u64| (ms.saturating_sub(200) as f32 / 720.0).clamp(0.0, 1.0);
+    let hand = |ms: u64| pos(0.0825 - 0.0089 * s(ms), 0.2151 - 0.0019 * s(ms), 0.8734 + 0.0263 * s(ms));
+    let head = |ms: u64| with_rot(exp([0.0, (11.6 * ms as f32 / 1000.0).to_radians(), 0.0]), [0.0; 3]);
+    let anchor = then(&hand(0), &grip());
+    let looks: Vec<u64> = (240..=920).step_by(40).collect();
+    let carried = Grab { looks: &looks, hand: &hand, other_x: 0.5, head: &head, tools: anchor, seen: &|ms| then(&hand(ms - 40), &grip()), exposed: true };
+    assert!(carried.looked().iter().any(|(.., rides)| *rides), "expected slow 28 mm carry during 11.6 deg/s head turn to confirm optically");
     // Negative check: stationary camera under the same 11.6 deg/s head turn while hand moves 15 cm.
-    let mut rp_false = Reposition::default();
-    let mut keeper_false = Keeper::default();
-    for ms in (0..=920u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp_false.pending_anchor = held.map(|_| anchor);
-        let head = head_at(ms);
-        let s = (ms.saturating_sub(200) as f32 / 720.0).clamp(0.0, 1.0);
-        let false_hand = pos(0.0825 + 0.15 * s, 0.2151, 0.8734);
-        let interrupted = rp_false.turn(at(ms), Some(head), [Some(false_hand), Some(pos(0.5, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper_false.clear_for_holder(); }
-        if ms >= 220 && ms % 40 == 0 {
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                exposure: Some((Eyes::Frame, at(ms), at(ms))),
-                generation: rp_false.generation(),
-                ..marked_at(anchor, head)
-            };
-            let _ = rp_false.kept_measure(&mut keeper_false, at(ms), &m, held);
-            assert!(!keeper_false.marks_ride_hand(&rp_false, 0), "stationary false grip under head turn must never confirm at {ms} ms");
-        }
+    let false_hand = |ms: u64| pos(0.0825 + 0.15 * s(ms), 0.2151, 0.8734);
+    for (ms, _, rides) in (Grab { hand: &false_hand, seen: &|_| anchor, ..carried }).looked() {
+        assert!(!rides, "stationary false grip under head turn must never confirm at {ms} ms");
     }
 }
 
@@ -639,10 +598,7 @@ fn marks_ride_hand_confirms_during_head_turn_and_slow_28mm_carry() {
 /// single outlier frame and a stationary camera whose tools had drifted 50 mm before a false grip.
 #[test]
 fn marks_ride_hand_confirms_carry_after_blurry_swing_using_pre_grab_mark() {
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let grip = pos(0.0, 0.05, -0.15);
-    let hand_at = |ms: u64| {
+    let hand = |ms: u64| {
         // Stationary until grab at 200 ms, fast 68 mm swing 200..650 ms, then gentle 4 mm settle 650..800 ms.
         let s = (ms.saturating_sub(200) as f32 / 450.0).clamp(0.0, 1.0);
         let tail = (ms.saturating_sub(650) as f32 / 150.0).clamp(0.0, 1.0);
@@ -652,57 +608,14 @@ fn marks_ride_hand_confirms_carry_after_blurry_swing_using_pre_grab_mark() {
             0.8486 + 0.0636 * s + 0.0033 * tail,
         )
     };
-    let anchor = then(&hand_at(0), &grip);
-    let mut rp = Reposition::default();
-    let mut keeper = Keeper::default();
-    let mut confirmed_at = None;
-    for ms in (0..=820u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp.pending_anchor = held.map(|_| anchor);
-        let interrupted = rp.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.6, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper.clear_for_holder(); }
-        // One clear optical sighting before the grab (look 60), then blurry/missed frames during 200..690 ms,
-        // then two settled destination sightings 4 mm apart (look 75 at 700 ms, look 80 at 780 ms).
-        if matches!(ms, 150 | 700 | 780) {
-            let drawn_ms = ms.saturating_sub(30);
-            let seen = then(&hand_at(drawn_ms), &grip);
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                exposure: Some((Eyes::Frame, at(ms), at(ms))),
-                generation: rp.generation(),
-                ..marked_at(seen, identity())
-            };
-            let _ = rp.kept_measure(&mut keeper, at(ms), &m, held);
-            if ms == 700 {
-                assert!(!keeper.marks_ride_hand(&rp, 0), "a single post-grab frame alone must not confirm without corroboration");
-            }
-            if ms == 780 && keeper.marks_ride_hand(&rp, 0) {
-                confirmed_at = Some(ms);
-            }
-        }
-    }
-    assert_eq!(confirmed_at, Some(780), "expected Grab 2 blurry-swing carry to confirm on second settled destination frame");
-
+    let anchor = then(&hand(0), &grip());
+    // One clear optical sighting before the grab, then blurry/missed frames, then two settled destination sightings 4 mm apart.
+    let carried = Grab { looks: &[150, 700, 780], hand: &hand, other_x: 0.6, head: &|_| identity(), tools: anchor, seen: &|ms| then(&hand(ms - 30), &grip()), exposed: true };
+    let rides: Vec<bool> = carried.looked().into_iter().map(|(.., rides)| rides).collect();
+    assert!(!rides[1], "a single post-grab frame alone must not confirm without corroboration");
+    assert!(rides[2], "expected Grab 2 blurry-swing carry to confirm on second settled destination frame");
     // Negative check: pre-existing 50 mm tool drift + stationary camera during a false grip must NEVER confirm.
-    let drifted_tools = then(&anchor, &pos(0.05, 0.0, 0.0));
-    let mut rp_false = Reposition::default();
-    let mut keeper_false = Keeper::default();
-    for ms in (0..=820u64).step_by(10) {
-        let held = (ms >= 200).then_some(0);
-        rp_false.pending_anchor = held.map(|_| drifted_tools);
-        let interrupted = rp_false.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.6, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if interrupted { keeper_false.clear_for_holder(); }
-        if matches!(ms, 150 | 700 | 780) {
-            let m = Measured {
-                frame_index: Some(ms as u32),
-                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
-                exposure: Some((Eyes::Frame, at(ms), at(ms))),
-                generation: rp_false.generation(),
-                ..marked_at(anchor, identity())
-            };
-            let _ = rp_false.kept_measure(&mut keeper_false, at(ms), &m, held);
-            assert!(!keeper_false.marks_ride_hand(&rp_false, 0), "stationary camera with drifted tools must never confirm at {ms} ms");
-        }
+    for (ms, _, rides) in (Grab { tools: then(&anchor, &pos(0.05, 0.0, 0.0)), seen: &|_| anchor, ..carried }).looked() {
+        assert!(!rides, "stationary camera with drifted tools must never confirm at {ms} ms");
     }
 }

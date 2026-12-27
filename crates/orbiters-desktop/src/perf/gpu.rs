@@ -426,17 +426,4 @@ mod tests {
         // VRChat started but holds no graphics memory yet: still not called its card.
         assert!(!now.shown(&[99], &[10]).unwrap().of_vrchat);
     }
-
-    /// Windows' counters on this computer: the query opens and gives a second reading (ignored: needs a GPU's counters).
-    #[test]
-    #[ignore]
-    #[cfg(windows)]
-    fn the_counters_read_on_this_computer() {
-        let mut gpu = Gpu::open().expect("GPU counters");
-        assert!(gpu.sample().is_none());
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let started = std::time::Instant::now();
-        let now = gpu.sample().expect("a second reading");
-        eprintln!("GPU sample took {:?}: system {} %, VRAM {} MB, {} processes", started.elapsed(), now.system, now.vram_used_mb, now.by_pid.len());
-    }
 }

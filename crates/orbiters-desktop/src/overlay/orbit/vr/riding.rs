@@ -31,7 +31,7 @@ pub(super) struct OnController {
     /// When a menu that may go on the controller last showed, once VRChat's pace was known, and how long its frames were.
     shown: Option<(Instant, f32)>,
     /// Since when VRChat's pace asks for the other way, while a menu shows.
-    other_since: Option<Instant>,
+    pub(super) other_since: Option<Instant>,
     /// Whether it was told on the controller the last time, and how far ahead the law's hand was asked for then.
     led: Option<(bool, f32)>,
 }

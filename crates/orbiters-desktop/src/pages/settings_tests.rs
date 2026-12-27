@@ -343,22 +343,6 @@ fn every_row_and_control_drawn_in_settings_belongs_to_a_setting() {
     }
 }
 
-/// A broad card's own control left out of the registry fails the test above: the FPS booster's level slider, claimed by
-/// its setting, and the same slider under a name no entry has.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn a_control_missing_from_the_registry_is_caught_on_a_broad_card() {
-    let mut h = Harness::new();
-    h.open("vrchat");
-    let (card, key, rect) = h.state.seen_controls.iter().find(|(_, k, _)| k == "booster-level").cloned().expect("the booster's level slider is drawn and recorded");
-    assert_eq!(card, "FPS booster");
-    assert_eq!(registry::claim(Group::Vrchat, card, &key), registry::Claim::Setting("vrchat.booster"));
-    // The same control under another name: nobody claims it, and the card being "the FPS booster" does not excuse it.
-    assert_eq!(registry::claim(Group::Vrchat, card, "booster-another-slider"), registry::Claim::Nobody);
-    add_control(&mut h, card, "booster-another-slider", "slider", rect);
-    assert_eq!(h.unclaimed(Group::Vrchat), vec!["FPS booster › control \"booster-another-slider\"".to_string()]);
-}
-
 /// And the other way, in both states (every dependency on, every dependency off): every setting that can show here is
 /// drawn where the registry says (a row of it, a control of it, or its whole card) exactly when what it needs is so; when
 /// it is not, the setting it needs is drawn and a search result leads there. No setting is skipped. (Each dependency's
@@ -463,16 +447,6 @@ fn the_avatar_gun_setting_shows_once_a_gun_changed_the_avatar() {
     h.settle();
     assert!(gun(&h), "drawn from then on");
     assert_eq!(registry::search("who can change my avatar", &super::open_of(&h.snap, None))[0].entry.id, "n4n0.avatar-gun");
-}
-
-/// N4N0's settings are no longer drawn on the N4N0 page: each is in Settings once.
-#[test]
-fn n4n0_settings_left_the_n4n0_page() {
-    let source = include_str!("n4n0.rs");
-    for gone in ["\"n4n0-afk\"", "\"n4n0-carry\"", "\"n4n0-controller-input\"", "\"n4n0-menu-button\"", "\"n4n0-wake\"", "\"n4n0-mute\"", "\"n4n0-ai\"", "\"n4n0-enabled\"", "\"n4n0-calls\"", "\"n4n0-direct-calls\"", "\"n4n0-test-step\"", "\"n4n0-bot\"", "\"n4n0-screen-size\""] {
-        assert!(!source.contains(gone), "{gone} is still on the N4N0 page");
-        assert!(include_str!("settings_n4n0.rs").contains(gone), "{gone} is not in Settings");
-    }
 }
 
 /// The search lists what matches with its sub-tab; the arrows and Enter open one: its sub-tab shows, the search

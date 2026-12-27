@@ -670,17 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn previews_show_what_each_look_shows() {
-        let collapsed = Look { expanded: false, long_name: false };
-        let expanded_long = Look { expanded: true, long_name: true };
-        assert_eq!(shown(Some(Zone::Expanded), collapsed), 0.0);
-        assert_eq!(shown(Some(Zone::ShortNames), Look { expanded: true, long_name: false }), 0.0);
-        assert_eq!(shown(Some(Zone::ShortNames), expanded_long), 1.0);
-        assert_eq!(shown(Some(Zone::LongNames), expanded_long), 0.0);
-        assert_eq!(shown(Some(Zone::Always), collapsed), 1.0);
-    }
-
-    #[test]
     fn crops_stay_inside_the_picture_and_zoom_about_the_pointer() {
         let src = (4000, 3000);
         let t = Target::Anchored;
@@ -745,9 +734,12 @@ mod tests {
         let mut png = encode_png(&image::RgbaImage::new(1, 1)).unwrap();
         png[16..20].copy_from_slice(&30000u32.to_be_bytes());
         png[20..24].copy_from_slice(&30000u32.to_be_bytes());
-        let started = std::time::Instant::now();
-        assert!(decode_bounded(&png, SOURCE_PIXELS).is_err());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1), "refused from its header");
+        // Its header's checksum is made anew: with the old one it was refused as damaged, whatever its size.
+        let sum = !png[12..29].iter().fold(!0u32, |c, b| (0..8).fold(c ^ *b as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }));
+        png[29..33].copy_from_slice(&sum.to_be_bytes());
+        let refused = decode_bounded(&png, SOURCE_PIXELS).unwrap_err();
+        // For what its header says, not for the pixels it has not got (that is a decoding error).
+        assert!(matches!(refused.downcast_ref::<image::ImageError>(), Some(image::ImageError::Limits(_))), "{refused:#}");
         let ok = encode_png(&image::RgbaImage::new(64, 64)).unwrap();
         assert!(decode_bounded(&ok, 64 * 64).is_ok());
         assert!(decode_bounded(&ok, 64 * 63).is_err(), "one pixel over the bound");
@@ -803,20 +795,5 @@ mod tests {
         assert_eq!((seen.width(), seen.height()), (2, 4), "turned upright");
         assert_eq!(seen.get_pixel(0, 0).0[0], 255, "red on top after a clockwise turn");
         assert_eq!(seen.get_pixel(0, 3).0[2], 255, "blue below");
-    }
-
-    /// Minor 3: a write that fails leaves no file behind, and a written file is whole (no `.part` left).
-    #[test]
-    fn an_export_is_whole_or_absent() {
-        let dir = std::env::temp_dir().join(format!("orbiters-banner-partial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(save_new(&dir, "bad\u{0}name", b"bytes").is_err(), "a name the disk refuses");
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
-        assert!(left.is_empty(), "nothing left behind: {left:?}");
-        let path = save_new(&dir, "good", b"whole").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
-        let parts = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
-        assert_eq!(parts, 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

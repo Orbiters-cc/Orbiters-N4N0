@@ -442,6 +442,18 @@ mod tests {
         assert!(store.tiles(&|id| *id == entry(1).id).is_empty(), "here already: no tile");
     }
 
+    /// S03: the plan of "keep a copy of everything": what others have and this device has not, each once, the oldest first, with its size.
+    #[test]
+    fn what_is_missing_here_is_planned_once_oldest_first() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let (mut store, _) = store(&[a, b]);
+        pull(&mut store, &a, &holder(50..100), 100);
+        pull(&mut store, &b, &holder(0..60), 100);
+        let kept = [entry(3).id, entry(55).id];
+        let expected: Vec<_> = (0..100).filter(|n| ![3, 55].contains(n)).map(|n| (entry(n).id, entry(n).bytes)).collect();
+        assert_eq!(store.missing(&|id| kept.contains(id)), expected);
+    }
+
     /// B08: a peer that sends oversized fields, pages that never advance or never end, is refused, and nothing of it is kept.
     #[test]
     fn a_hostile_peer_s_pages_are_refused() {
@@ -463,11 +475,12 @@ mod tests {
     #[test]
     fn after_a_whole_read_the_pointer_is_quiet_and_the_next_read_incremental() {
         let peer = [7u8; 32];
-        let mut index = holder(0..30_000);
-        index.update(found(0..5_000)).unwrap(); // 25 000 removed
+        let mut index = holder(0..1500);
+        index.most_tombs = 400;
+        index.update(found(0..500)).unwrap(); // 1000 removed, more than are kept
         let (mut store, db) = store(&[peer]);
         pull(&mut store, &peer, &index, 100_000);
-        assert_eq!(store.entries_of(&peer), 5_000);
+        assert_eq!(store.entries_of(&peer), 500);
         assert!(!store.behind(&peer, index.generation(), index.head()), "quiet on the same pointer");
         let again = RemoteStore::open(db, &[peer]);
         assert!(!again.behind(&peer, index.generation(), index.head()), "after a restart too");

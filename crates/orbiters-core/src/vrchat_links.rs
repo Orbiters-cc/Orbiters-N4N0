@@ -152,7 +152,7 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
 
@@ -162,22 +162,17 @@ mod tests {
         let api = Api::at(&format!("http://{}", listener.local_addr().unwrap()));
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            // Everything the client sends until it waits for the answer (whatever framing its body has).
-            stream.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            let started = std::time::Instant::now();
-            loop {
-                match stream.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => request.extend_from_slice(&buffer[..n]),
-                    Err(_) if request.is_empty() && started.elapsed() < Duration::from_secs(5) => continue,
-                    Err(_) => break,
-                }
-            }
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            // The head, then the body as long as the head says (none when it says nothing).
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap() > 0 {}
+            let head = request.to_ascii_lowercase();
+            let length = head.lines().find_map(|line| line.strip_prefix("content-length:")).map_or(0, |n| n.trim().parse::<u64>().unwrap());
+            reader.take(length).read_to_string(&mut request).unwrap();
             write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
                 .unwrap();
-            String::from_utf8(request).unwrap()
+            request
         });
         call(&api);
         server.join().unwrap()

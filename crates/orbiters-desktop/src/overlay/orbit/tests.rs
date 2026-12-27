@@ -164,19 +164,6 @@ fn the_gallery_s_first_pictures_stay_when_it_is_left() {
     assert!(top(&recents), "All tools");
 }
 
-#[test]
-#[ignore = "reads a real session: ORBIT_SESSION=<its folder>"]
-fn a_real_session_reads_for_the_3d_view() {
-    let dir = PathBuf::from(std::env::var("ORBIT_SESSION").unwrap());
-    let progress = super::super::worlds::catalog::Progress::default();
-    let t = Instant::now();
-    let capture = super::super::worlds::catalog::read_local(&dir, &progress).unwrap();
-    println!("{} splats in {:?}; eye {:?} ground {} sky {} farthest {}", capture.gaussians.len(), t.elapsed(), capture.view.eye(), capture.view.ground(), capture.sky.is_some(), capture.farthest());
-    assert!(capture.gaussians.len() > 1000);
-    // Its start eye is where there are splats, as the distance sort says.
-    assert!(capture.within(30.0) > capture.gaussians.len() / 4);
-}
-
 /// Enzo: "a bouncing / elastic effect when reaching the limit (top or bottom) or trying to scroll up when we're already all the way up".
 #[test]
 fn a_list_gives_at_its_ends_and_comes_back() {

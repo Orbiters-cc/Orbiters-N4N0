@@ -348,13 +348,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let disk = Disk::new(dir.clone(), 2500, 0);
         let v = |etag: Option<&str>| Validators { url: "https://files.orbiters.cc/x".into(), etag: etag.map(str::to_string), last_modified: None };
+        let used_ago = |name: &str, seconds: u64| {
+            let file = std::fs::File::options().write(true).open(disk.data(name)).unwrap();
+            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();
+        };
         assert!(disk.write("a", &[1u8; 1000], &v(Some("\"1\""))));
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        used_ago("a", 20);
         assert!(disk.write("b", &[2u8; 1000], &v(None)));
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        used_ago("b", 10);
         // a used again: b goes when c needs the room.
         disk.touch("a");
-        std::thread::sleep(std::time::Duration::from_millis(30));
         assert!(disk.write("c", &[3u8; 1000], &v(None)));
         assert!(disk.read("b").is_none());
         let (bytes, kept) = disk.read("a").unwrap();

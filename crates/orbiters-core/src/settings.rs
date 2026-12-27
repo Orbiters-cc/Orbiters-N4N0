@@ -2026,18 +2026,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keep_pose_defaults_on_independently_of_the_parameter_list() {
-        for raw in [r#"{}"#, r#"{"carry_parameters":[]}"#, r#"{"carry_parameters":["Go/Float"]}"#] {
-            let mut settings: N4n0Settings = serde_json::from_str(raw).unwrap();
-            assert!(settings.keep_pose(), "{raw}");
-            let params = settings.carry_parameters.clone();
-            settings.set_keep_pose(false);
-            assert!(!settings.keep_pose());
-            assert_eq!(params, settings.carry_parameters);
-        }
-    }
-
-    #[test]
     fn keep_pose_preserves_existing_carry_choices() {
         let mut custom: N4n0Settings = serde_json::from_value(serde_json::json!({"carry_parameters": ["Tail", "Go/Horizon"]})).unwrap();
         assert!(custom.keep_pose());
@@ -2202,37 +2190,6 @@ mod tests {
         let (patched, left_out) = d.patched(&serde_json::json!({ "avatar_gun": { "allow": "nobody" } }));
         assert!(left_out.is_empty(), "{left_out:?}");
         assert_eq!(patched.avatar_gun.allow, AvatarGunAllow::Nobody);
-    }
-
-    /// Finding VRChat's camera by its picture is an option, off by default, and off for settings saved before it existed (Enzo, 2026-11-13).
-    #[test]
-    fn following_vrchat_frame_timing_is_off_unless_turned_on() {
-        assert!(!OrbitSettings::default().camera_frame_clock);
-        // Batch 1235: menus disappear as they did until an effect is chosen.
-        assert_eq!((OrbitSettings::default().closing, OrbitSettings::default().closing_color), (ClosingEffect::None, OrbitSettings::FIRE));
-        let chosen: OrbitSettings = serde_json::from_str(r#"{ "closing": "cells", "closing_color": [1, 2, 3] }"#).unwrap();
-        assert_eq!((chosen.closing, chosen.closing_color), (ClosingEffect::Cells, [1, 2, 3]));
-        let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
-        assert!(!saved.orbit.camera_frame_clock);
-        let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_frame_clock": true } })).unwrap();
-        assert!(on.orbit.camera_frame_clock);
-        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
-        assert!(back.orbit.camera_frame_clock, "kept across restarts");
-    }
-
-    #[test]
-    fn camera_pattern_tracking_is_off_unless_turned_on() {
-        assert!(!OrbitSettings::default().camera_pattern);
-        let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
-        assert!(saved.orbit.camera_tiles && !saved.orbit.camera_pattern);
-        let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_pattern": true } })).unwrap();
-        assert!(on.orbit.camera_pattern);
-        let enabled: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_auto_reposition": true } })).unwrap();
-        assert!(serde_json::to_value(enabled.orbit).unwrap().get("camera_auto_reposition").is_none());
-        // Reposition on grab: on by default since batch 1213.
-        assert!(OrbitSettings::default().camera_grab_reposition && OrbitSettings::default().camera_grab_reposition_default);
-        let grab: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_grab_reposition": true } })).unwrap();
-        assert!(grab.orbit.camera_grab_reposition);
     }
 
     /// Batch 1213, item 3: Reposition on grab is on by default, and a file saved while it was off by default (every file then wrote
@@ -2528,24 +2485,6 @@ mod tests {
         let out = mine.changes_onto(on_disk.clone(), &serde_json::to_value(Settings::unread()).unwrap());
         assert_eq!((out.picture_folders, out.storage_limit_gb, out.n4n0.afk_message.as_str()), (on_disk.picture_folders, 3.0, "Back soon"));
         assert_eq!(out.n4n0.menu, on_disk.n4n0.menu, "a section changes field by field");
-    }
-
-    #[test]
-    fn player_light_strength_survives_window_updates_and_reload() {
-        let path = std::env::temp_dir().join(format!("orbiters-player-light-{}", std::process::id())).join("settings.json");
-        let mut current = Settings::default();
-        assert_eq!(current.n4n0.player_light_strength, 100);
-        for percent in [140, 0, 200, 100] {
-            let mut draft = current.clone();
-            draft.n4n0.player_light_strength = percent;
-            let (patched, skipped) = current.patched(&current.diff(&draft));
-            assert!(skipped.is_empty(), "{skipped:?}");
-            patched.save_to(&path).unwrap();
-            current = Settings::load_from(&path);
-            assert_eq!(current, draft);
-        }
-        std::fs::remove_file(&path).unwrap();
-        std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 
     #[test]

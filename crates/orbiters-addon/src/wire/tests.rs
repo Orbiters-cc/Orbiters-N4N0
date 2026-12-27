@@ -339,17 +339,18 @@ fn an_order_is_over_when_it_is_done() {
     let mut b = both();
     let done: Arc<Mutex<Vec<String>>> = Arc::default();
     let (doing, remote) = (done.clone(), b.remote.clone());
+    let (begins, began) = std::sync::mpsc::channel();
     let slow: Does = Box::new(move |order, word| {
         // It may ask the host on the way: to bring up what it has down.
         assert_eq!(remote.authority().epoch, Some(1));
-        std::thread::sleep(Duration::from_millis(120));
+        begins.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
         doing.lock().unwrap().push(format!("{order:?} {}", word.revision));
     });
     *b.served.order.lock().unwrap() = Some(Arc::new(slow));
     std::thread::scope(|s| {
         s.spawn(|| b.link().order(Order::Pause, Standing { revision: 3, paused: true }));
-        assert!(until(|| b.fake.asked.lock().unwrap().is_empty()));
-        std::thread::sleep(Duration::from_millis(30));
+        began.recv().unwrap();
         b.link().order(Order::Stop, Standing { revision: 4, paused: false });
         assert_eq!(*done.lock().unwrap(), ["Pause 3", "Stop 4"]);
     });
@@ -358,9 +359,11 @@ fn an_order_is_over_when_it_is_done() {
     let held = Mutex::new(held);
     let never: Does = Box::new(move |_, _| drop(held.lock().unwrap().recv()));
     *b.served.order.lock().unwrap() = Some(Arc::new(never));
+    let within = Duration::from_millis(200);
+    b.link.as_mut().unwrap().order_within = within;
     let begun = Instant::now();
     b.link().order(Order::Pause, Standing { revision: 5, paused: true });
-    assert!(begun.elapsed() >= app::ORDER_WITHIN && b.app.stuck.load(Ordering::SeqCst) == 1);
+    assert!(begun.elapsed() >= within && b.app.stuck.load(Ordering::SeqCst) == 1);
     drop(hold);
     b.end();
     assert!(b.served.over.load(Ordering::SeqCst), "told that it is over");

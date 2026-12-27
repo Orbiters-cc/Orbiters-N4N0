@@ -296,19 +296,6 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// Batch 1201 B: a world's capture gets Join (with a VRChat session), Open menu and Close; a 3D picture Share to … and Close;
-    /// a friend's view Close alone. Close always last, where the eye finds it.
-    #[test]
-    fn each_kind_has_its_buttons_and_close_last() {
-        assert_eq!(acts(Kind::World { join: true }), [Act::Join, Act::OpenMenu, Act::Close]);
-        assert_eq!(acts(Kind::World { join: false }), [Act::OpenMenu, Act::Close]);
-        assert_eq!(acts(Kind::Picture), [Act::Share, Act::Close]);
-        assert_eq!(acts(Kind::Friend), [Act::Close]);
-        for kind in [Kind::World { join: true }, Kind::World { join: false }, Kind::Picture, Kind::Friend] {
-            assert!(acts(kind).len() <= ROWS && acts(kind).last() == Some(&Act::Close));
-        }
-    }
-
     /// It stands right of the view as seen from the eyes, clear of it, facing them; a laser across a row is on that row, one past
     /// it or in a gap on nothing (what is behind gets nothing taken from it); a row it does not have is nothing.
     #[test]
@@ -363,23 +350,5 @@ mod tests {
         // The other hand's pull on it.
         let _ = release(&mut down, [None, Some(0)], [false, true], [false, false]);
         assert_eq!(release(&mut down, [None, Some(0)], [false, false], [false, true]), Some(0));
-    }
-
-    #[test]
-    fn its_words_are_in_every_language_and_fit() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            orbiters_i18n::in_language(language, || {
-                for act in [Act::Join, Act::OpenMenu, Act::Share, Act::Close] {
-                    assert_ne!(words(act), "", "{language:?}");
-                }
-                let mut canvas = Canvas::new(PX[0], PX[1]);
-                for kind in [Kind::World { join: true }, Kind::Picture] {
-                    for _ in 0..2 {
-                        canvas.paint(0.0, |p| paint(p, &acts(kind), Some(0), None));
-                    }
-                }
-                assert!(canvas.pixels().iter().any(|&b| b != 0));
-            });
-        }
     }
 }

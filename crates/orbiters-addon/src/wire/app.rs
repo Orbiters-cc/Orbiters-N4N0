@@ -136,6 +136,8 @@ pub struct Link {
     line: Arc<Line>,
     /// Its own version, as it says.
     pub version: String,
+    /// [`ORDER_WITHIN`], but for a test.
+    pub(super) order_within: Duration,
 }
 
 /// Meets the program at the other end of these pipes: it is asked for the secret and the protocol before it is listened to.
@@ -191,7 +193,7 @@ pub fn meet(mut from: Box<dyn Read + Send>, mut out: Box<dyn Write + Send>, secr
     });
     let met = if said && started.is_ok() { told.recv_timeout(FIRST_WORDS).unwrap_or(Err(NotMet::Silent)) } else { Err(NotMet::Silent) };
     match met {
-        Ok(version) => Ok(Link { line, version }),
+        Ok(version) => Ok(Link { line, version, order_within: ORDER_WITHIN }),
         Err(not) => {
             // Its session was never used, and is over.
             line.host.end();
@@ -269,7 +271,7 @@ impl AddOn for Link {
             return;
         }
         // Done, or gone: what is dropped says so. Neither in time: it is not going to.
-        if let Err(RecvTimeoutError::Timeout) = told.recv_timeout(ORDER_WITHIN) {
+        if let Err(RecvTimeoutError::Timeout) = told.recv_timeout(self.order_within) {
             self.line.orders.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             self.line.hears.stuck();
         }

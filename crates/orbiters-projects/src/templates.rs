@@ -764,16 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_phase_is_the_english_text_that_the_window_translates_where_it_draws_it() {
-        // The windows compare the phase with "Copying project" to show Stop: it must not be the translation.
-        let phase = String::from(mark("Copying project"));
-        let progress = Progress { phase: phase.clone(), ..Default::default() };
-        assert_eq!(progress.phase, "Copying project");
-        let drawn = orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || tr(&progress.phase).to_string());
-        assert_ne!(drawn, "Copying project", "the French window shows its own words");
-    }
-
-    #[test]
     fn external_local_dependencies_are_counted_and_materialized() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("Source");

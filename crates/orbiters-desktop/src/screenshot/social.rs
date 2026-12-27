@@ -412,7 +412,7 @@ Builds quiet worlds, mostly at night."); // i18n: not shown (made-up words)
         }
         "launcher-social-busy-report" => {
             social.stand_in(Conv::Person(friend.clone()), false, "");
-            use crate::parts::social::{ReportKind};
+            use crate::parts::social::ReportKind;
             let m = crate::pages::message_actions::Message { key: "not_c".into(), kind: ReportKind::Request, from: friend, from_name: "Nova Sample".into(), text: "Can I join you?".into(), at: NOW - 40 * 60, around: vec![], own: false }; // i18n: not shown (made-up words)
             crate::pages::message_actions::open(ctx, m, egui::Rect::from_center_size(egui::pos2(400.0, 540.0), egui::vec2(10.0, 10.0)));
         }

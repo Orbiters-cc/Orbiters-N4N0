@@ -504,7 +504,7 @@ mod tests {
     /// architecture review's DUI-27): 600 frames a minute with nothing to show. The scan asks for the frame now.
     #[test]
     fn looking_for_new_pictures_asks_for_no_frame_and_the_scan_wakes_the_page() {
-        let _pictures = crate::worlds::tests::pictures_lock();
+        let _alone = crate::worlds::news::alone();
         let mut h = Harness::new();
         assert_eq!(crate::pages::rest::frames_a_minute(0.0, |t| h.frame_at(t, Vec::new())), 0);
         // The scan found pictures: the page is asked to draw, and is told once that its listing changed.
@@ -549,10 +549,11 @@ mod tests {
         history.instances.push(InstanceVisit { world_id: "wrld_a".into(), instance: "1~private".into(), at: 100 });
         history.save(&history_file).unwrap();
 
+        // Only this test's own news: what a thread of another test's finds in the picture folders wakes no page here.
+        let _alone = crate::worlds::news::alone();
         let mut h = Harness::new();
         h.snap.settings.sessions_dir = captures.clone();
         h.state.set_sources(history_file.clone(), Some(records_file.clone()));
-        let _pictures = crate::worlds::tests::pictures_lock();
         let pictures = crate::worlds::picture_revision();
         // One frame: whether the pictures or the folders say the list is to be made again, and the revision seen.
         let tick = |h: &mut Harness| -> ((bool, bool), Option<u64>) {
@@ -586,7 +587,7 @@ mod tests {
             }
             panic!("the page does not come to rest");
         };
-        // The first frame takes the pictures' revision as it stands (another test may have moved it before this one).
+        // The first frame takes the pictures' revision as it stands.
         tick(&mut h);
         let first = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while h.state.local_seen().is_none() {

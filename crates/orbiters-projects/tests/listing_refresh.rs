@@ -1,6 +1,7 @@
 //! Orbiters' own listings asked again on their own (batch 1201 F: a Toolkit release did not show in the Unity projects tab for up
 //! to half an hour): one conditional request per listing, "not modified" costing nothing, and the person's other repositories
 //! left as they are. Against loopback repositories (no request leaves the computer).
+use orbiters_test_disk as _;
 use orbiters_projects::vpm;
 use serde_json::json;
 use std::collections::HashMap;

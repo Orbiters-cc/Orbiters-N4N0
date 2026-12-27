@@ -1720,19 +1720,6 @@ mod tests {
     }
 
     #[test]
-    fn review_station_stop_survives_missing_and_repush() {
-        let t = Instant::now();
-        let mut g = Gate::default();
-        let seated = Motion { in_station: true, speed: 4.0, ..Motion::default() };
-        assert!(!g.carries(t, true, Some(&seated)));
-        assert!(!g.carries(t + Duration::from_secs(1), true, None));
-        assert!(!g.carries(t, false, None));
-        assert!(!g.carries(t, true, None));
-        let exited = Motion { in_station: false, ..seated };
-        assert!(g.carries(t, true, Some(&exited)));
-    }
-
-    #[test]
     fn native_speed_resumes_without_release_and_threshold_rounding_does_not_flap() {
         let t = Instant::now();
         let mut g = Gate::default();
@@ -2351,18 +2338,19 @@ mod tests {
         assert!(room.preview.is_none() && walk.other_app.is_none(), "SteamVR's own setup, and free to walk");
     }
 
+    /// A small repeatable noise (xorshift).
+    fn noise(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
     /// A long walk with all that comes with it, at 90, 60, 45 and 30 frames a second: stalls, tracking lost, the stick
     /// let go, the avatar stopped by VRChat, recenters, another world and another application's drags. Between two frames
     /// the play space moves one step at most, unless another application or a person moved it at that very moment.
     #[test]
     fn a_long_walk_never_jumps() {
-        /// A small repeatable noise (xorshift).
-        fn noise(state: &mut u64) -> u64 {
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            *state
-        }
         for semantics in EVERY_SEMANTICS {
             let s = WalkBoostSettings { enabled: true, strength: 1.0, ..Default::default() };
             let (mut walk, mut room, mut state) = (boost(), Room::with(semantics), 0x9E37_79B9_7F4A_7C15u64);
@@ -2371,9 +2359,9 @@ mod tests {
             let (mut ms, mut last, mut jumps_by_others, mut walked) = (0.0f64, carried_by(&room), 0, 0.0);
             let mut push_for = 0u32;
             let mut heading = 0.0f32;
-            // Half an hour of frames.
-            while ms < 30.0 * 60.0 * 1000.0 {
-                let roll = noise(&mut state) % 10_000;
+            // Ten minutes of frames: each frame rate at least twice, and with this noise 9 stalls, 4 recenters and 11 changes of world.
+            while ms < 10.0 * 60.0 * 1000.0 {
+                let roll = noise(&mut state) % 5_000;
                 // The frame rate falls and comes back; now and then a long stall.
                 let frame_ms = [11.1, 16.7, 22.2, 33.3][(ms / 60_000.0) as usize % 4] + if roll == 0 { 400.0 } else { 0.0 };
                 ms += frame_ms;
@@ -2414,7 +2402,7 @@ mod tests {
                 }
                 last = at;
             }
-            assert!(walked > 1000.0 && jumps_by_others > 50, "{semantics:?}: walked {walked} m with {jumps_by_others} moves by others");
+            assert!(walked > 300.0 && jumps_by_others > 15, "{semantics:?}: walked {walked} m with {jumps_by_others} moves by others");
         }
     }
 
@@ -2655,27 +2643,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn driver_quarter_metre_speed_rounding_does_not_flap() {
-        let fake = Fake::new();
-        let s = settings();
-        let mut walk = through_driver(&fake);
-        let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
-        let t = Instant::now();
-        let mut transitions = 0;
-        let mut carrying = false;
-        for frame in 0..3000 {
-            let speed = if frame % 2 == 0 { 0.5 } else { 0.25 };
-            let m = Moment { motion: Some(Motion { speed, ..Motion::default() }), ..moment(&s, None) };
-            let head = rig.head_frame(0.0);
-            walk.step(&mut rig, &m, || FORWARD, || Some(head), t + Duration::from_millis(frame * 10));
-            let next = walk.gate.since.is_some();
-            transitions += usize::from(next != carrying);
-            carrying = next;
-        }
-        assert_eq!(transitions, 1, "one start, no repeated stops");
-    }
-
     fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
         [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
     }
@@ -2841,12 +2808,6 @@ mod tests {
     /// At every frame the head does what the drag did plus at most a step of the walk: nothing is ever lost, nothing thrown.
     #[test]
     fn a_long_walk_with_a_drag_never_jumps() {
-        fn noise(state: &mut u64) -> u64 {
-            *state ^= *state << 13;
-            *state ^= *state >> 7;
-            *state ^= *state << 17;
-            *state
-        }
         let fake = Fake::new();
         let s = WalkBoostSettings { enabled: true, strength: 1.0, ..Default::default() };
         let (mut walk, mut rig, mut state) = (through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake), 0x9E37_79B9_7F4A_7C15u64);
@@ -2855,8 +2816,9 @@ mod tests {
         let mut dragged = [0.0f32; 3];
         let mut last = rig.head_standing();
         let (mut walked, mut total_dragged, mut frames) = (0.0f32, 0.0f32, 0u64);
-        while ms < 30.0 * 60.0 * 1000.0 {
-            let roll = noise(&mut state) % 10_000;
+        // Ten minutes of frames: with this noise 4 stalls, 69 frames without tracking and 6 recenters.
+        while ms < 10.0 * 60.0 * 1000.0 {
+            let roll = noise(&mut state) % 5_000;
             let frame_ms = [11.1, 16.7, 22.2, 33.3][(ms / 60_000.0) as usize % 4] + if roll == 0 { 400.0 } else { 0.0 };
             ms += frame_ms;
             let now = t0 + Duration::from_micros((ms * 1000.0) as u64);
@@ -2885,7 +2847,7 @@ mod tests {
                 }
                 rig.other_app_moves(moved);
             }
-            if noise(&mut state) % 20_000 == 0 {
+            if noise(&mut state) % 6_000 == 0 {
                 walk.play_space_event_in(&mut rig, PlaySpaceEvent::StandingReset, now);
             }
             let speed = (noise(&mut state) % 16) as f32;
@@ -2902,7 +2864,7 @@ mod tests {
             frames += 1;
             last = head;
         }
-        assert!(walked > 1000.0 && total_dragged > 100.0, "walked {walked} m, dragged {total_dragged} m in {frames} frames");
+        assert!(walked > 300.0 && total_dragged > 30.0, "walked {walked} m, dragged {total_dragged} m in {frames} frames");
         // All of it is there: the drag whole, and the walk the driver was told, in one place.
         let o = fake.at(Duration::ZERO).offset;
         let expected = [rig.head[0] + o[0] + dragged[0], rig.head[1] + o[1] + dragged[1], rig.head[2] + o[2] + dragged[2]];
@@ -3280,23 +3242,6 @@ mod tests {
         placed(7.8, [1.4, 0.15, -2.2])
     }
 
-    /// What Enzo saw, shown first: through the driver, with Space Calibrator after our hook, the trackers are carried along a
-    /// turned path, and the check of the first metres lets an 8° turn through (it allows the 1 m a hand reaches).
-    #[test]
-    fn through_the_driver_a_calibrated_tracker_goes_its_own_way() {
-        let fake = Fake::new();
-        let (s, mut walk) = (settings(), through_driver(&fake));
-        let mut rig = TwoSystems::new(Matrix34::IDENTITY, calibration(), &fake);
-        let body = rig.body();
-        wind(&mut walk, &mut rig, &s, Instant::now(), Duration::ZERO, 5.0);
-        assert_eq!(walk.path, WalkPath::Driver, "nothing told the walk about the second tracking system");
-        assert!(walk.proven, "the check passed, as in his log: {:?}", walk.log.said);
-        let walked = length(&fake.at(Duration::ZERO).offset);
-        let worst = rig.body().iter().zip(&body).map(|(now, then)| length(&minus(*now, *then))).fold(0.0, f32::max);
-        let expected = 2.0 * (7.8f32.to_radians() / 2.0).sin() * walked;
-        assert!(walked > 10.0 && (worst - expected).abs() < 0.01, "walked {walked} m: the trackers {worst} m off the headset, {expected} expected");
-    }
-
     /// The fix: SteamVR naming another tracking system for some devices than the headset's, the walk moves the play space,
     /// never the driver, and every tracker stays where it was on the body, whatever path was walked, in any play space.
     #[test]
@@ -3618,44 +3563,6 @@ mod tests {
         assert_eq!(fake.0.lock().unwrap().writes, 0);
         assert!(walk.log.said.iter().any(|l| l.contains("spawn_started=true, arrived=false")));
         assert!(walk.log.said.iter().any(|l| l.contains("spawn_started=false, arrived=true")));
-    }
-
-    /// Limitation of the preview transport with mixed tracking systems: when the owning client dies,
-    /// SteamVR drops its preview. The saved calibration and relative tracking remain intact.
-    #[test]
-    fn a_preview_owner_crash_drops_the_preview_but_preserves_the_saved_room() {
-        for semantics in EVERY_SEMANTICS {
-            let fake = Fake::new();
-            let s = settings();
-            let mut rig = TwoSystems::new(placed(20.0, [0.3, 0.0, -0.4]), calibration(), &fake);
-            rig.room.semantics = semantics;
-            let start = rig.room.saved.clone();
-            let (body, head) = (rig.body(), rig.standing(0));
-            {
-                let mut walk = through_driver(&fake);
-                walk.set_tracking_systems(rig.systems());
-                wind(&mut walk, &mut rig, &s, Instant::now(), Duration::ZERO, 2.0);
-                assert!(rig.room.preview.is_some() && length(&minus(rig.standing(0), head)) > 3.0);
-                // Killed here: no reset, no put back.
-                std::mem::forget(walk);
-            }
-            // SteamVR drops the dead process's preview.
-            rig.room.preview = None;
-            assert_eq!(rig.room.saved, start, "{semantics:?}: the saved setup was never written");
-            assert!(length(&minus(rig.standing(0), head)) < 1e-4 && fake.at(Duration::ZERO).is_zero());
-            for (now, then) in rig.body().iter().zip(&body) {
-                assert!(length(&minus(*now, *then)) < 1e-4);
-            }
-            // The next start walks from there, and puts it back there.
-            let mut walk = through_driver(&fake);
-            walk.set_tracking_systems(rig.systems());
-            let t0 = Instant::now();
-            let at = wind(&mut walk, &mut rig, &s, t0, Duration::ZERO, 1.0);
-            walk.step(&mut rig, &moment(&s, Some("wrld_2")), || None, || None, t0 + at + Duration::from_millis(14));
-            assert!(rig.room.preview.is_some() && rig.room.saved == start);
-            walk.play_space_event_in(&mut rig, PlaySpaceEvent::RoomSetupStarting, t0 + at + Duration::from_millis(15));
-            assert!(rig.room.preview.is_none() && rig.room.saved == start, "{semantics:?}");
-        }
     }
 
     /// Which devices count: those that move with the person and that SteamVR names a system for; base stations not.

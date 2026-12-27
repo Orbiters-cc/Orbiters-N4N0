@@ -360,7 +360,7 @@ impl LiveBatch {
 }
 
 /// Turns looks at the live list into stretches, never across a gap longer than [`MAX_GAP_SECS`] and never past the last
-/// look (the rules of `presence_history::PresenceTracker`, recorded once for the list instead of once per friend).
+/// look (recorded once for the list instead of once per friend).
 #[derive(Default)]
 pub struct LiveRecorder {
     account: Option<String>,

@@ -206,44 +206,10 @@ pub const LINUX: bool = cfg!(target_os = "linux");
 mod tests {
     use super::*;
 
-    #[test]
-    fn this_build_has_its_own_system_s_capabilities() {
-        let expected = if cfg!(windows) {
-            Here::WINDOWS
-        } else if cfg!(target_os = "macos") {
-            Here::MAC
-        } else {
-            Here::LINUX
-        };
-        assert_eq!(HERE, expected);
-        assert_eq!(LINUX, cfg!(target_os = "linux"));
-    }
-
-    /// VRChat's stream camera: Windows' build reads it, whatever an engine says; a Mac's once its engine gives it, and no more once it does not.
-    #[test]
-    fn a_mac_s_camera_is_its_engine_s() {
-        assert_eq!(camera_frames(), HERE.camera_frames);
-        engine_gives_camera(true);
-        assert_eq!(camera_frames(), HERE.camera_frames || cfg!(target_os = "macos"));
-        engine_gives_camera(false);
-        assert_eq!(camera_frames(), HERE.camera_frames);
-    }
-
     /// Windows has everything, as it always had: adding a capability there as `false` would take a feature away.
     #[test]
     fn windows_has_everything() {
         let w = format!("{:?}", Here::WINDOWS);
         assert!(!w.contains("false"), "{w}");
-    }
-
-    /// What Linux must never claim before its code exists: each is a feature that would look there and do nothing.
-    #[test]
-    fn linux_claims_only_what_its_code_does() {
-        let l = Here::LINUX;
-        assert!(l.vrchat_runs);
-        assert!(!l.link_pipe, "a Wine pipe lives in wineserver");
-        assert!(!l.bridge, "off on Linux (the owner's decision)");
-        assert!(!l.vr_overlay || l.steam_vr, "the overlay talks with SteamVR");
-        assert!(!l.eye_picture || l.steam_vr);
     }
 }

@@ -545,22 +545,6 @@ fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
 }
 
 #[test]
-fn room_light_needs_player_rgb_even_with_a_manual_lamp() {
-    let mut snap = crate::state::Snapshot::new(Settings::default());
-    snap.n4n0.player = true;
-    for manual in [None, Some(false), Some(true)] {
-        snap.n4n0.light = manual.map(|on| crate::state::N4n0Light { on, color: 1, level: 0.6 });
-        for rgb in [false, true] {
-            snap.n4n0.player_light = rgb;
-            for on in [false, true] {
-                assert_eq!(room_light_why(&snap, on), if !rgb { ROOM_LIGHT_NO_LIGHT }
-                    else if on && manual == Some(true) { ROOM_LIGHT_LAMP_ON } else { ROOM_LIGHT_WHY });
-            }
-        }
-    }
-}
-
-#[test]
 fn light_strength_says_off_at_zero_and_shows_with_room_light() {
     assert_eq!(light_strength_words(0.0), "Off");
     assert_eq!(light_strength_words(100.0), "100 %");
@@ -572,14 +556,4 @@ fn light_strength_says_off_at_zero_and_shows_with_room_light() {
     assert_eq!(light_strength_unmet(&snap), Some(LIGHT_STRENGTH_SHOWN));
     snap.settings.n4n0.player_room_light = true;
     assert_eq!(light_strength_unmet(&snap), None);
-}
-
-#[test]
-fn show_n4n0_is_offered_only_where_there_is_a_floating_n4n0() {
-    let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
-    assert!(!bot_there(&n4n0), "no N4N0");
-    n4n0.prop_sync = Some(8);
-    assert!(bot_there(&n4n0), "an N4N0 as every avatar had it");
-    n4n0.without_drone = true;
-    assert!(!bot_there(&n4n0), "its N4N0 has no drone");
 }

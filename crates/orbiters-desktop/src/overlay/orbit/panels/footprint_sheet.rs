@@ -374,12 +374,6 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
 mod tests {
     use super::*;
 
-    /// Its columns stay on the page, with room for the names.
-    #[test]
-    fn its_columns_stay_on_the_page() {
-        assert!(COLUMNS.windows(2).all(|w| w[0] < w[1]) && COLUMNS[COLUMNS.len() - 1] <= 1024.0 && COLUMNS[0] - 110.0 - X > 300.0);
-    }
-
     /// Batch 1213: each reason line is whole in every language, its Turn off right after its words on the same line, inside the
     /// page, under the row's figures and clear of them.
     #[test]

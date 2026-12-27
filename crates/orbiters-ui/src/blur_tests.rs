@@ -106,10 +106,11 @@ fn a_band_is_the_websites_navigation_bar() {
     if gpus.is_empty() {
         eprintln!("no GPU here: nothing compared");
     }
+    let mut worked_out: [Option<(ColorImage, Picture)>; 2] = [None, None];
     for adapter in gpus {
         let name = format!("{:?}", adapter.get_info().device_type);
         let mut off = Offscreen::on(adapter).expect("a device");
-        for (ppp, band) in [(1.0, 80.0), (1.0, 140.0), (1.5, 80.0), (2.0, 140.0)] {
+        for ((ppp, band), known) in [(1.0, 80.0), (2.0, 140.0)].into_iter().zip(&mut worked_out) {
             let ctx = egui::Context::default();
             let sharp = frame(&mut off, &ctx, ppp, None, 0.0);
             let shown = frame(&mut off, &ctx, ppp, Some(band), 0.0);
@@ -118,7 +119,11 @@ fn a_band_is_the_websites_navigation_bar() {
                 save_png(&to("sharp"), &sharp).unwrap();
                 save_png(&to("n4n0"), &shown).unwrap();
             }
-            let want = website(&sharp, ppp, band);
+            // The slow part, done again only where this GPU draws the sharp picture otherwise than the last one.
+            if known.as_ref().is_none_or(|(of, _)| of.pixels != sharp.pixels) {
+                *known = Some((sharp.clone(), website(&sharp, ppp, band)));
+            }
+            let (_, want) = known.as_ref().expect("worked out above");
             let mut off_by: Vec<f32> = want.iter().zip(&shown.pixels).flat_map(|(a, b)| [b.r(), b.g(), b.b()].into_iter().zip(*a).map(|(b, a)| (f32::from(b) - a).abs())).collect();
             off_by.sort_by(f32::total_cmp);
             let mean = off_by.iter().sum::<f32>() / off_by.len() as f32;

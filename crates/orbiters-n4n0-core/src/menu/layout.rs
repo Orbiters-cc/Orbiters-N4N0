@@ -3539,18 +3539,22 @@ mod tests {
     }
 
     /// Every slot of every page, in menus with something in each place, in each language: the avatar's screen holds Latin letters only (English in
-    /// Japanese, Korean and Chinese), no `{name}` is left unfilled, and a translation is not cut where the English is not.
+    /// Japanese, Korean and Chinese), no `{name}` is left unfilled, and a translation is not cut where the English is not. A page that draws them with
+    /// a real font (the window's Home) has them in the language, with no value left unfilled either.
     #[test]
     fn the_slots_follow_the_language_and_fit_where_english_does() {
         use orbiters_i18n::{in_language, Language};
         let mut cut = Vec::new();
-        for (m, menu) in menus_with_something_everywhere().iter().enumerate() {
+        let menus = menus_with_something_everywhere();
+        for (m, menu) in menus.iter().enumerate() {
             for page in ScreenPage::ALL {
                 for (i, slot) in cached(page).slots.iter().enumerate() {
                     let english = in_language(Language::En, || slot_text(menu, slot));
                     for language in Language::TRANSLATED {
                         let said = in_language(language, || slot_text(menu, slot));
                         assert!(!said.contains('{'), "{language:?} {page:?} {i}: {said:?}");
+                        let in_window = in_language(language, || text_for(menu, slot.content, false));
+                        assert!(!in_window.contains('{'), "{language:?} {page:?} {i}: {in_window:?}");
                         if !language.on_avatar_screen() {
                             assert_eq!(said, english, "{language:?} keeps the avatar's screen in Latin letters: {page:?} {i}");
                         }
@@ -3564,6 +3568,9 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "{} texts are cut in a language and not in English:\n{}", cut.len(), cut.join("\n"));
+        for (language, calls) in [(Language::Ja, "Lyra Nightfallから着信"), (Language::Fr, "Lyra Nightfall appelle"), (Language::En, "Lyra Nightfall calls")] {
+            in_language(language, || assert_eq!(text(&menus[1], Content::TileNote(2)), calls));
+        }
     }
 
     /// Texts that go on several lines (a page's sentence cut between words) have lines enough for each language, or the end of the sentence is lost.
@@ -3609,26 +3616,6 @@ mod tests {
                 assert!(wrong.is_empty(), "{language:?}:\n{}", wrong.join("\n"));
             });
         }
-    }
-
-    /// The same texts on a page that draws them with a real font (the window's Home): in the language, with no value left unfilled.
-    #[test]
-    fn the_window_reads_the_texts_in_the_language() {
-        use orbiters_i18n::{in_language, Language};
-        let menus = menus_with_something_everywhere();
-        let all: Vec<Content> = ScreenPage::ALL.iter().flat_map(|p| cached(*p).slots.iter().map(|s| s.content)).collect();
-        for menu in &menus {
-            for content in &all {
-                for language in Language::TRANSLATED {
-                    let said = in_language(language, || text_for(menu, *content, false));
-                    assert!(!said.contains('{'), "{language:?} {content:?}: {said:?}");
-                }
-            }
-        }
-        let menu = &menus[1];
-        in_language(Language::Ja, || assert_eq!(text(menu, Content::TileNote(2)), "Lyra Nightfallから着信"));
-        in_language(Language::Fr, || assert_eq!(text(menu, Content::TileNote(2)), "Lyra Nightfall appelle"));
-        in_language(Language::En, || assert_eq!(text(menu, Content::TileNote(2)), "Lyra Nightfall calls"));
     }
 
     /// A count takes the plural of its language: French and Portuguese say 0 in the singular, Japanese has one form.

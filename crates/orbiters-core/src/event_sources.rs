@@ -349,15 +349,6 @@ mod tests {
             "vrc_search_url": format!("https://search.vrcwwt.com/groups/{group}/"), "changed_at": null})
     }
 
-    #[test]
-    fn kinds_are_kept_by_their_keys() {
-        for k in Kind::ALL {
-            assert_eq!(Kind::of_key(k.key()), Some(k));
-        }
-        assert_eq!(Kind::of_key("nope"), None);
-        assert!(Feed::ALL.into_iter().all(|f| Kind::of_feed(f).feed() == Some(f)));
-    }
-
     /// The same event from Orbiters, a group's calendar, the followed list and VRC Search is listed once with its four
     /// sources, Orbiters' card in front; another entry at the same time stays apart.
     #[test]

@@ -467,28 +467,4 @@ mod tests {
         let low = crate::overlay::orbit::camera_reckon::then(&head, &Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -0.214], [0.0, 0.0, 1.0, -0.9]] });
         assert!(marks_covered(&eye(&head, -1.0), &low, unit_m(), Some(&card_before(&head))) >= 2);
     }
-
-    /// The card as the headset shows it, over a mid grey, in English, French and Japanese: `CALCHECK_SHOTS=<folder>`.
-    #[test]
-    #[ignore]
-    fn guide_card_pictures() {
-        let dir = std::path::PathBuf::from(std::env::var("CALCHECK_SHOTS").expect("CALCHECK_SHOTS"));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (language, tag) in [(Language::En, "en"), (Language::Fr, "fr"), (Language::Ja, "ja")] {
-            in_language(language, || {
-                for (name, elapsed) in [("ready", 3.0), ("roll-slow", 9.0), ("orbit-fast", 50.0), ("stick-slow", 74.0)] {
-                    let said = Said::at(elapsed);
-                    let mut canvas = Canvas::new(PX[0], PX[1]);
-                    let size = egui::vec2(PX[0] as f32, PX[1] as f32);
-                    canvas.paint_ui(0.0, |ui| paint(ui, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size), &said));
-                    // Premultiplied over a mid grey, as over a world.
-                    let out: Vec<u8> = canvas.pixels().chunks(4).flat_map(|p| {
-                        let a = p[3] as f32 / 255.0;
-                        [0, 1, 2].map(|k| (p[k] as f32 + [90.0, 100.0, 112.0][k] * (1.0 - a)).min(255.0) as u8).into_iter().chain([255])
-                    }).collect();
-                    image::save_buffer(dir.join(format!("guide-{name}-{tag}.png")), &out, PX[0], PX[1], image::ColorType::Rgba8).unwrap();
-                }
-            });
-        }
-    }
 }

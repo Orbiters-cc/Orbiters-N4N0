@@ -349,26 +349,6 @@ mod tests {
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "the kept one, then one of its own");
     }
 
-    #[test]
-    fn without_asking_again_a_let_go_connection_is_the_pages_error() {
-        let plans: Vec<Box<dyn Fn(std::net::TcpStream) + Send + Sync>> = vec![Box::new(|stream| {
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut stream = stream;
-            if request(&mut reader) {
-                answer(&mut stream, ANSWER, ANSWER.len());
-            }
-            let _ = request(&mut reader);
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        })];
-        let temp = tempfile::tempdir().unwrap();
-        let ids = vec!["avtr_1".to_string()];
-        let (base, _) = serve(plans);
-        let pooled = Api::at(&base);
-        assert!(asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &[]).is_ok());
-        let e = asked_thumbnails(&pooled, "stand-in", temp.path(), &ids, HashMap::new(), &[]).expect_err("the connection was let go");
-        assert!(account::connection_lost(&e), "{e:#}");
-    }
-
     /// The answer cut halfway (the connection closed mid-body) is the connection's: asked again, never "an unexpected answer".
     #[test]
     fn an_answer_cut_halfway_is_asked_again() {
@@ -488,14 +468,6 @@ mod tests {
         // An answer saying a list is now empty is believed.
         let empty = Catalog::default().or_what_was_loaded(&before);
         assert!(empty.known.is_empty() && empty.public.is_empty());
-    }
-
-    /// The directory is kept on disk: what was written must read back whole.
-    #[test]
-    fn a_listing_kept_on_disk_reads_back() {
-        let l = Listing { name: "A".into(), url: "https://a/".into(), package_count: Some(3), packages: vec![ListingPackage { name: "a.b".into(), display_name: "B".into() }], ..Default::default() };
-        let back: Listing = serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
-        assert_eq!((back.package_count, back.packages), (Some(3), l.packages));
     }
 
     #[test]

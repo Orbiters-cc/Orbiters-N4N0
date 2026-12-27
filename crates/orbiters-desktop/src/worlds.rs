@@ -322,6 +322,24 @@ pub(crate) mod news {
                 SCOPE.with(|s| s.set(scope));
             }
         }
+        /// The bit of a scope that hears its own news only ([`alone`]).
+        const ALONE: u64 = 1 << 63;
+        /// While it is held, this test hears its own news and none of everyone's: a thread of another test's controller or
+        /// service has no scope, and what it finds would reach a test that counts on no news at all.
+        pub fn alone() -> Alone {
+            SCOPE.with(|s| s.set(NEXT.fetch_add(1, Ordering::Relaxed) | ALONE));
+            Alone
+        }
+        pub struct Alone;
+        impl Drop for Alone {
+            fn drop(&mut self) {
+                SCOPE.with(|s| s.set(0));
+            }
+        }
+        /// Whether `scope` hears everyone's news too.
+        pub fn hears_everyone(scope: u64) -> bool {
+            scope & ALONE == 0
+        }
     }
     #[cfg(not(test))]
     mod scope {
@@ -335,6 +353,10 @@ pub(crate) mod news {
         }
         #[inline]
         pub fn enter(_scope: u64) {}
+        #[inline]
+        pub fn hears_everyone(_scope: u64) -> bool {
+            true
+        }
     }
     pub use scope::*;
 
@@ -362,7 +384,8 @@ pub(crate) mod news {
         /// What `scope` heard: everyone's and its own.
         pub fn of(&self, scope: u64) -> u64 {
             let own = if scope == 0 { 0 } else { self.scoped.locked().iter().find(|(s, _)| *s == scope).map_or(0, |(_, n)| *n) };
-            self.everyone.load(std::sync::atomic::Ordering::Acquire) + own
+            let everyone = if hears_everyone(scope) { self.everyone.load(std::sync::atomic::Ordering::Acquire) } else { 0 };
+            everyone + own
         }
     }
 }
@@ -393,7 +416,7 @@ pub fn wake_on_pictures(ctx: &egui::Context) {
 /// Asks a frame of each interface that hears news of `scopes`.
 fn wake_pictures_of(scopes: &[u64]) {
     for (ctx, scope) in &*PICTURE_WAKE.locked() {
-        if scopes.iter().any(|s| *s == 0 || s == scope) {
+        if scopes.iter().any(|s| s == scope || *s == 0 && news::hears_everyone(*scope)) {
             orbiters_ui::anim::wake(ctx);
         }
     }
@@ -894,6 +917,9 @@ fn read_infos(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, mut wor
 
 /// How long a reader waits for the other cards of a frame before asking (they are all asked within one frame).
 const GATHER: Duration = Duration::from_millis(16);
+/// Held by a test while it asks for the cards of one frame, however slow the computer is.
+#[cfg(test)]
+pub static ONE_FRAME: Mutex<()> = Mutex::new(());
 
 impl Infos {
     pub fn new(ctx: &egui::Context) -> Self {
@@ -930,6 +956,8 @@ impl Infos {
                     let mut asked = vec![first];
                     if answers_many(asked[0].0) {
                         std::thread::sleep(GATHER);
+                        #[cfg(test)]
+                        drop(ONE_FRAME.locked());
                     }
                     asked.extend(rx.try_iter());
                     let mut stale: Vec<(Server, String, Option<CachedInfo>)> = Vec::new();
@@ -2368,21 +2396,6 @@ pub(crate) mod tests {
             assert_eq!(look(&index, &dirs).len(), 3);
             let _ = fs::remove_dir_all(&r);
         }
-
-        /// M1: a folder walked and then taken out of the settings holds nothing open: the folder it is in can be moved.
-        #[cfg(windows)]
-        #[test]
-        fn a_folder_no_longer_walked_holds_nothing_open() {
-            let r = root();
-            let (archive, d, base, index) = (r.join("archive"), r.join("archive").join("parent").join("pics"), r.join("base"), r.join("screenshots.json"));
-            fs::create_dir_all(&d).unwrap();
-            fs::create_dir(&base).unwrap();
-            fs::write(d.join("old.png"), png(1)).unwrap();
-            assert_eq!(look(&index, &[base.clone(), d.clone()]).len(), 1);
-            assert!(look(&index, std::slice::from_ref(&base)).is_empty());
-            fs::rename(&archive, r.join("moved")).expect("the archive moves once its folder is no longer walked");
-            let _ = fs::remove_dir_all(&r);
-        }
     }
 
     /// Verifier (CORE2-13): a world's picture from one environment (or a new one of the same world) is kept apart from
@@ -2396,12 +2409,6 @@ pub(crate) mod tests {
         assert_eq!(prod, remote_file_name(w, "https://api.orbiters.cc/files/1.png", false), "the same address, the same file");
         assert_ne!(prod, remote_file_name(w, "https://api.orbiters.cc/files/1.png", true), "the large one apart");
         assert!(prod.starts_with(w) && prod.ends_with(".png"));
-    }
-
-    /// Held by a test that counts on the pictures' revision (one for the process) staying as it left it.
-    pub(crate) fn pictures_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What the scan does for the pages when it found pictures, the index left as it is (the pages' tests).
@@ -2701,27 +2708,17 @@ pub(crate) mod tests {
         }
     }
 
-    /// DPG-27: hashing a world's 24 pictures (4 MB each) held the screenshot index's lock over every byte read: the
+    /// DPG-27: hashing a world's pictures (24 of 4 MB each) held the screenshot index's lock over every byte read: the
     /// folder scan, Visited worlds and Photos & captures, which take the same lock, waited until the last one was read.
     /// Now the lock is let go while the files are read, and each hash still lands in the index and its file.
     #[test]
     fn hashing_a_world_s_pictures_lets_the_index_go_while_it_reads() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let dir = std::env::temp_dir().join(format!("orbiters-hash-lock-{}", uuid::Uuid::new_v4()));
         let pictures = dir.join("pictures");
         std::fs::create_dir_all(&pictures).unwrap();
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let noise = image::RgbaImage::from_fn(1024, 1024, |_, _| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            image::Rgba((seed as u32).to_le_bytes())
-        });
-        let mut png = std::io::Cursor::new(Vec::new());
-        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let paths: Vec<PathBuf> = (0..24).map(|i| pictures.join(format!("VRChat_2026-11-26_10-00-{i:02}.000_1024x1024.png"))).collect();
-        for p in &paths {
-            std::fs::write(p, png.get_ref()).unwrap();
+        let paths: Vec<PathBuf> = (0..3).map(|i| pictures.join(format!("VRChat_2026-11-26_10-00-{i:02}.000_2x2.png"))).collect();
+        for (n, p) in (1u8..).zip(&paths) {
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([n, n, 1, 255])).save(p).unwrap();
         }
         let file = dir.join("screenshots.json");
         let mut index = visited::ShotIndex::default();
@@ -2734,14 +2731,8 @@ pub(crate) mod tests {
         HELD_AT_PAUSE.lock().unwrap().clear();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         *HASH_HOLD.lock().unwrap() = Some((file.clone(), barrier.clone(), 2));
-        let done = Arc::new(AtomicBool::new(false));
-        let (f, p, d) = (file.clone(), paths.clone(), done.clone());
-        let hasher = std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let index = hashed_index(&f, &p);
-            d.store(true, Ordering::Release);
-            (index, started.elapsed())
-        });
+        let (f, p) = (file.clone(), paths.clone());
+        let hasher = std::thread::spawn(move || hashed_index(&f, &p));
         for (i, at) in ["before it reads", "after it read"].into_iter().enumerate() {
             barrier.wait();
             // Asked of the worker's own thread at its pause: parallel tests of this process hold the index too, so
@@ -2750,16 +2741,7 @@ pub(crate) mod tests {
             assert_eq!(held, Some(false), "the worker holds the index {at}");
             barrier.wait();
         }
-        let (mut longest, mut looks) = (std::time::Duration::ZERO, 0);
-        while !done.load(Ordering::Acquire) {
-            let asked = std::time::Instant::now();
-            drop(shot_index_lock());
-            longest = longest.max(asked.elapsed());
-            looks += 1;
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let (index, took) = hasher.join().unwrap();
-        println!("DPG-27, 24 pictures of 4 MB hashed in {:.0} ms: another job waited for the index at most {:.1} ms ({looks} looks)", took.as_secs_f64() * 1e3, longest.as_secs_f64() * 1e3);
+        let index = hasher.join().unwrap();
         let saved = visited::ShotIndex::load(&file);
         for p in &paths {
             assert!(index.hashes_of(p).0.is_some() && index.hashes_of(p).1.is_some(), "both hashes of {}", p.display());

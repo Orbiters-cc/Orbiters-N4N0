@@ -195,32 +195,3 @@ fn walk(run: &mut Run<'_>, out: &Path, settings: &Settings, handles: Option<&cra
     run.wait(1.2)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    /// The walkthrough above on a disposable copy of a reconstructed session (a GPU run: under the lab's GPU lock):
-    /// `ORBITERS_TEST_SESSIONS=<folder holding the copy> ORBITERS_TEST_OUT=<folder for the shots> cargo test -p
-    /// orbiters-desktop export_walkthrough -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn export_walkthrough() {
-        let sessions = std::env::var("ORBITERS_TEST_SESSIONS").expect("ORBITERS_TEST_SESSIONS");
-        let out = std::env::var("ORBITERS_TEST_OUT").unwrap_or_else(|_| std::env::temp_dir().join("orbiters-splat-export").display().to_string());
-        let args: Vec<String> = [out.as_str(), "--sessions", sessions.as_str(), "--only", "splat-export"].map(String::from).into();
-        let run = std::thread::Builder::new().stack_size(16 << 20).spawn(move || super::super::run(&args)).unwrap();
-        run.join().expect("no panic").expect("the walkthrough");
-    }
-
-    /// The same walk painted on the CPU, without the 3D view (no GPU, no lock): `ORBITERS_TEST_SESSIONS=<folder holding
-    /// the copy> ORBITERS_TEST_OUT=<folder for the shots> cargo test -p orbiters-desktop export_walkthrough_on_the_cpu --
-    /// --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn export_walkthrough_on_the_cpu() {
-        let sessions = std::env::var("ORBITERS_TEST_SESSIONS").expect("ORBITERS_TEST_SESSIONS");
-        let out = std::env::var("ORBITERS_TEST_OUT").unwrap_or_else(|_| std::env::temp_dir().join("orbiters-splat-export").display().to_string());
-        let args: Vec<String> = [out.as_str(), "--sessions", sessions.as_str(), "--only", "splat-export-cpu"].map(String::from).into();
-        let run = std::thread::Builder::new().stack_size(16 << 20).spawn(move || super::super::run(&args)).unwrap();
-        run.join().expect("no panic").expect("the walkthrough");
-    }
-}

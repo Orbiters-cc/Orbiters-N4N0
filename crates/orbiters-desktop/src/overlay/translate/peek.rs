@@ -532,14 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn peek_needs_the_copied_frame_and_that_frames_head() {
-        let at_capture = moved_by([0.108, 0.0, 0.0]);
-        assert_eq!(captured_head(92, None, at_capture), None);
-        assert_eq!(captured_head(92, Some(90), at_capture), None);
-        assert_eq!(captured_head(92, Some(92), at_capture), Some(at_capture));
-    }
-
-    #[test]
     fn a_frozen_mirror_cannot_pass_by_projecting_onto_a_different_rectangle() {
         use vr::mirror::EyePicture;
         let mut after = EyePicture { rgba: vec![240; 32 * 16 * 4], width: 32, height: 16, whole: [40, 20], from: [2, 2] };

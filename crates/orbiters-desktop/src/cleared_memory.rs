@@ -42,6 +42,8 @@ pub(crate) fn after_a_new_device() {
             if MADE.load(Ordering::Acquire) != made {
                 continue; // Another one meanwhile: one look for both, once that one is up.
             }
+            #[cfg(all(test, windows))]
+            let _alone = tests::alone();
             #[cfg(windows)]
             let_go(0..usize::MAX);
             if MADE.compare_exchange(made, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -129,10 +131,18 @@ fn is_cleared(part: usize, read: &mut [u64]) -> bool {
 #[cfg(all(test, windows))]
 mod tests {
     use super::{let_go, PART};
+    use orbiters_core::locks::Locked;
     use std::ffi::c_void;
     use windows::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
 
     const MB: usize = 1 << 20;
+
+    /// One look at a time: one through the whole program (another test's graphics device asks for it too) lets go of the
+    /// blocks these tests count.
+    pub(super) fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.locked()
+    }
 
     /// Memory of a test's own, in one piece, freed at its end.
     struct Piece(*mut u8, usize);
@@ -174,6 +184,7 @@ mod tests {
 
     #[test]
     fn a_cleared_block_nobody_uses_is_let_go_and_what_it_holds_stays() {
+        let _alone = alone();
         let block = Piece::cleared(16 * MB);
         block.put(MB + 5000, 7);
         assert_eq!(block.let_go(), 16 * MB - PART);
@@ -185,6 +196,7 @@ mod tests {
 
     #[test]
     fn what_is_used_beside_the_zeros_is_left_alone() {
+        let _alone = alone();
         let block = Piece::cleared(24 * MB);
         for page in (16 * MB..24 * MB).step_by(4096) {
             block.put(page, 5);
@@ -195,6 +207,7 @@ mod tests {
 
     #[test]
     fn a_block_in_use_a_small_one_and_one_never_touched_are_left_alone() {
+        let _alone = alone();
         let used = Piece::cleared(24 * MB);
         for part in (0..24 * MB).step_by(PART).filter(|part| part / PART % 5 < 3) {
             used.put(part, 1);
@@ -206,6 +219,7 @@ mod tests {
 
     #[test]
     fn nothing_written_meanwhile_is_lost() {
+        let _alone = alone();
         let block = Piece::cleared(16 * MB);
         std::thread::scope(|s| {
             // A writer that goes through the block from its end, a page at a time, while it is let go of over and over.
@@ -221,6 +235,7 @@ mod tests {
 
     #[test]
     fn a_whole_program_is_looked_through_without_harm() {
+        let _alone = alone();
         let_go(0..usize::MAX);
     }
 }

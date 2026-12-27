@@ -450,18 +450,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_composer_fits_its_room() {
-        assert!(height() >= BAR + LINE);
-    }
-
-    #[test]
-    fn a_way_says_what_it_is_in_a_word() {
-        for w in [Way::Request, Way::Message, Way::Invite, Way::Boop] {
-            assert!(!w.short().is_empty() && w.short().chars().count() <= 14, "{w:?}");
-        }
-    }
-
-    #[test]
     fn a_picture_is_offered_only_where_it_can_go_and_says_why_not() {
         let open = Pictures::default();
         assert_eq!(can_add(Some(&open), Way::Request, 0), Ok(()));

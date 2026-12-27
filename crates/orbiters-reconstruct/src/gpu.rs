@@ -7,8 +7,8 @@
 //! GPU errors come back as errors: every readback and step checks for one (a training device keeps the first, so a
 //! run stops at it), and a renderer on someone else's device catches its own in error scopes instead of reaching that
 //! device's handler. On Metal this covers what wgpu validates only: wgpu-hal 30 does not read a command buffer's status,
-//! so one the system stopped goes unheard. A single dispatch of 26 s ran to its end on an M3 (tests/bench.rs,
-//! `how_long_a_dispatch_may_run`), far past the longest pass here, and [`Gpu::free_memory`] keeps runs within Metal's
+//! so one the system stopped goes unheard. A single dispatch of 26 s ran to its end on an M3 (measured),
+//! far past the longest pass here, and [`Gpu::free_memory`] keeps runs within Metal's
 //! recommended working set.
 
 use crate::camera::Camera;
@@ -288,6 +288,39 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         }
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
+}
+
+/// One test has the graphics card at a time, until it ends. NVIDIA's driver (616.92) now and then ends the whole program when several
+/// Vulkan devices of one program are made and compile their kernels side by side: 6 of 22 short runs of nothing but that (batch 1242) with
+/// its debug messages, 2 of 22 without. The app has one such device in a program. Only a test's own thread waits: one it started has its
+/// test's seat.
+#[cfg(test)]
+pub(crate) fn take_a_seat() {
+    use std::sync::{Condvar, Mutex};
+    static FREE: (Mutex<bool>, Condvar) = (Mutex::new(true), Condvar::new());
+    struct Seat;
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            *FREE.0.lock().unwrap() = true;
+            FREE.1.notify_one();
+        }
+    }
+    thread_local!(static SEAT: std::cell::OnceCell<Seat> = const { std::cell::OnceCell::new() });
+    // (libtest names a test's thread after the test.)
+    if std::thread::current().name().is_some_and(|n| n.contains("::")) {
+        SEAT.with(|seat| {
+            seat.get_or_init(|| {
+                *FREE.1.wait_while(FREE.0.lock().unwrap(), |free| !*free).unwrap() = false;
+                Seat
+            });
+        });
+    }
+}
+
+fn open_instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    #[cfg(test)]
+    take_a_seat();
+    wgpu::Instance::new(desc)
 }
 
 #[derive(Clone)]
@@ -1251,7 +1284,7 @@ impl Gpu {
         let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
         instance_desc.backends = wgpu::Backends::PRIMARY;
         instance_desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(instance_desc);
+        let instance = open_instance(instance_desc);
         let adapter = if options.low_power {
             block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY))
                 .into_iter()
@@ -4863,7 +4896,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn dx12_compiles_the_trainer_moment_and_sort_kernels() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let instance = open_instance(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
@@ -4885,12 +4918,23 @@ mod tests {
         }
     }
 
+    /// The graphics systems the app opens ([`Gpu::build`]), or the one `WGPU_BACKEND` names. Not wgpu's own choice, which opens OpenGL too:
+    /// the driver's OpenGL part ends its helper threads while it holds the lock Windows needs to end any thread, and now and then stood
+    /// still there when a test's thread ended, with the whole program (batch 1242: the stacks of every thread of such a run).
+    fn as_the_app() -> wgpu::InstanceDescriptor {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        if wgpu::Backends::from_env().is_none() {
+            desc.backends = wgpu::Backends::PRIMARY;
+        }
+        desc
+    }
+
     /// Every kernel a viewer draws with (the lens blur's shaped splats are in project, raster and the big splats' lists)
     /// compiles on the backend WGPU_BACKEND names: run in release with WGPU_DEBUG=0, on dx12 and on vulkan, the window's
     /// optimized compiles.
     #[test]
     fn every_viewer_kernel_compiles_on_the_windows_backend() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let instance = open_instance(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
@@ -4908,11 +4952,12 @@ mod tests {
         }
     }
 
+    /// A viewer on a device of its own draws the splats, and a sky map behind them, as training does, and keeps nothing that trains it.
     #[test]
     fn a_renderer_on_a_plain_device_draws_what_training_renders() {
         let Ok(mut trainer) = Gpu::new() else { return };
         // WGPU_BACKEND picks the viewer's backend (dx12 like the window on Windows).
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let instance = open_instance(as_the_app());
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         eprintln!("viewer adapter: {:?}", adapter.get_info().backend);
         let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
@@ -4926,9 +4971,9 @@ mod tests {
         trainer.step(&cam, bg, Target::None, None).expect("trainer");
         viewer.step(&cam, bg, Target::None, None).expect("viewer");
         assert!(viewer.step(&cam, bg, Target::Depth { samples: &[], weight: 1.0 }, None).is_err());
+        let worst = |a: &[[f32; 4]], b: &[[f32; 4]]| a.iter().zip(b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
         let (a, b) = (trainer.read_image().expect("image"), viewer.read_image().expect("image"));
-        let worst = a.iter().zip(&b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
-        assert!(worst < 1e-4, "{worst}");
+        assert!(worst(&a, &b) < 1e-4, "{}", worst(&a, &b));
         // Presented into an RGBA8 storage texture.
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -4957,6 +5002,22 @@ mod tests {
         for c in 0..3 {
             assert!((px[c] as f32 / 255.0 - want[c].clamp(0.0, 1.0)).abs() < 1.5 / 255.0, "{px:?} vs {want:?}");
         }
+        // Few splats, and the sky map in the gaps between them.
+        let (g, cam) = scene(200, 150, 90, 5);
+        let width = 64u32;
+        let sky: Vec<[f32; 3]> = (0..width * width / 2).map(|t| [(t % width) as f32 / width as f32, (t / width) as f32 / (width / 2) as f32, 0.6]).collect();
+        viewer.upload(&g);
+        viewer.step(&cam, [0.0; 3], Target::None, None).expect("viewer");
+        let plain = viewer.read_image().expect("image");
+        trainer.upload(&g);
+        for gpu in [&mut trainer, &mut viewer] {
+            gpu.set_sky(Some((width, &sky))).expect("sky");
+            gpu.step(&cam, [0.0; 3], Target::None, None).expect("step");
+        }
+        assert!(viewer.sky.as_ref().is_some_and(|s| s.learning.is_none()), "a viewer keeps no gradients or moments");
+        let (a, b) = (trainer.read_image().expect("image"), viewer.read_image().expect("image"));
+        assert!(worst(&a, &b) < 1e-4, "with a sky map: {}", worst(&a, &b));
+        assert!(plain.iter().zip(&b).any(|(p, q)| (q[2] - p[2]) > 0.3), "the sky shows through the gaps");
     }
 
     /// What keyframes see of each Gaussian: the largest weight, the keyframes where it shows, the sectors they looked from
@@ -5713,7 +5774,8 @@ mod tests {
         let mut viewer = Gpu::renderer(gpu.device.clone(), gpu.queue.clone());
         // Without its guards (they sort by distance from the eye, not depth along the view).
         viewer.guards = false;
-        let (mut g, cam) = scene(400_000, 1280, 720, 9);
+        // (Some fifty entries a splat.)
+        let (mut g, cam) = scene(40_000, 1280, 720, 9);
         // And some that fill much of the frame (large tile boxes: the training projection's list).
         let mut rng = fastrand::Rng::with_seed(10);
         for _ in 0..50 {
@@ -5799,9 +5861,9 @@ mod tests {
     #[test]
     fn a_viewers_draw_is_its_step_and_present_within_rounding() {
         // As the 3D pictures' device has it (orbiters-desktop overlay::worlds::render::picture_flags): no check of indirect dispatches.
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        let mut desc = as_the_app();
         desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(desc);
+        let instance = open_instance(desc);
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         // And its limits (workgroups of 1024 for the long tiles' kernel).
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).expect("device");
@@ -5881,11 +5943,9 @@ mod tests {
         gpu.upload(&g);
         // Once waiting for the count, once pipelined (sorted over the count the GPU wrote).
         for pass in 0..2 {
-            let start = std::time::Instant::now();
             gpu.step(&cam, [0.0; 3], Target::None, None).expect("step");
             let total = gpu.read::<u32>(&gpu.total_out, 2).expect("total")[1] as usize;
-            eprintln!("pass {pass}: {total} intersections in {:?}", start.elapsed());
-            assert!(total > 1_000_000, "{total}");
+            assert!(total > 1_000_000, "pass {pass}: {total}");
             let s = gpu.sort.as_ref().expect("sort");
             let keys: Vec<u32> = gpu.read(&s.keys[0], total).expect("keys");
             let values: Vec<u32> = gpu.read(&s.values[0], total).expect("values");
@@ -5904,16 +5964,12 @@ mod tests {
                 assert!(tx >= p[11].to_bits() && tx < p[13].to_bits() && ty >= p[12].to_bits() && ty < p[14].to_bits(), "entry {j} outside its Gaussian's tiles");
                 per_gaussian[i] += 1;
             }
-            let (mut exact, mut boxes) = (0u64, 0u64);
             for (i, &c) in per_gaussian.iter().enumerate() {
                 let p = &proj[i * 16..i * 16 + 16];
                 let area = if p[15] == 0.0 { 0 } else { (p[13].to_bits() - p[11].to_bits()) * (p[14].to_bits() - p[12].to_bits()) };
                 assert_eq!(c, counted[i], "Gaussian {i}");
                 assert!(c <= area, "Gaussian {i}: {c} entries in a box of {area} tiles");
-                exact += c as u64;
-                boxes += area as u64;
             }
-            eprintln!("  {exact} entries, {boxes} in the tile boxes");
         }
         gpu.wait_readbacks().expect("the counts");
         assert_eq!(gpu.overflows, 0);
@@ -6194,33 +6250,6 @@ mod tests {
             let trained = gpu.sky_trained().expect("read").expect("a trained map");
             assert!(!trained[behind] && trained[crate::sky::texel([0.0, 0.3, 1.0], width as usize)], "{sums:?}: which texels moved");
         }
-    }
-
-    /// A viewer draws the sky map behind the splats as training does, and keeps nothing that trains it.
-    #[test]
-    fn a_renderer_draws_the_sky_map_as_training_does() {
-        let Ok(mut trainer) = Gpu::new() else { return };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
-        let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
-        let mut viewer = Gpu::renderer(device, queue);
-        viewer.guards = false;
-        let (g, cam) = scene(200, 150, 90, 5);
-        let width = 64u32;
-        let sky: Vec<[f32; 3]> = (0..width * width / 2).map(|t| [(t % width) as f32 / width as f32, (t / width) as f32 / (width / 2) as f32, 0.6]).collect();
-        viewer.upload(&g);
-        viewer.step(&cam, [0.0; 3], Target::None, None).expect("viewer");
-        let plain = viewer.read_image().expect("image");
-        trainer.upload(&g);
-        for gpu in [&mut trainer, &mut viewer] {
-            gpu.set_sky(Some((width, &sky))).expect("sky");
-            gpu.step(&cam, [0.0; 3], Target::None, None).expect("step");
-        }
-        assert!(viewer.sky.as_ref().is_some_and(|s| s.learning.is_none()), "a viewer keeps no gradients or moments");
-        let (a, b) = (trainer.read_image().expect("image"), viewer.read_image().expect("image"));
-        let worst = a.iter().zip(&b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
-        assert!(worst < 1e-4, "{worst}");
-        assert!(plain.iter().zip(&b).any(|(p, q)| (q[2] - p[2]) > 0.3), "the sky shows through the gaps");
     }
 
     #[test]
@@ -6580,8 +6609,7 @@ mod tests {
     /// splat, for the edge of a capture the overlay shows small, and only the overlay's own renderer writes them): 0 as
     /// trained, 1 tinted, each of 2 to 127 left out, bit for bit the picture of the set without those splats. The
     /// editor and the 3D views write 0, 1 and 2 alone (crate::edit::Edit::view_marks), and training reads no mark:
-    /// its projection is project_split.wgsl, and a run holds no marks at all. Prints a checksum of each picture, to
-    /// compare across a change of the projection on one computer.
+    /// its projection is project_split.wgsl, and a run holds no marks at all.
     #[test]
     fn a_viewers_marks_under_128_draw_as_they_always_did() {
         let Ok(gpu) = Gpu::new() else { return };
@@ -6592,7 +6620,6 @@ mod tests {
         let bg = [0.1, 0.2, 0.3];
         let marked = |i: usize| i % 3 == 1;
         let picture = |gpu: &mut Gpu| -> Vec<u32> { crate::train::render(gpu, &cam, bg).expect("render").iter().flat_map(|p| p.map(f32::to_bits)).collect() };
-        let checksum = |bits: &[u32]| bits.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, b| (hash ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3));
         // The set without the marked splats, on its own.
         let mut without = g.clone();
         without.retain(&(0..g.len()).map(|i| !marked(i)).collect::<Vec<_>>());
@@ -6603,14 +6630,13 @@ mod tests {
         assert!(plain != left_out, "the marked splats show");
         let mut draw = |mark: u8| {
             viewer.set_marks(&(0..g.len()).map(|i| if marked(i) { mark } else { 0 }).collect::<Vec<u8>>());
-            let bits = picture(&mut viewer);
-            eprintln!("marks {mark:3}: picture {:016x}", checksum(&bits));
-            bits
+            picture(&mut viewer)
         };
         assert!(draw(0) == plain, "a mark of 0 changes the picture");
         let tinted = draw(1);
         assert!(tinted != plain && tinted != left_out, "selected splats are tinted, not left out");
-        for mark in 2..128u8 {
+        // The ends of the range, and each bit of a mark set and not.
+        for mark in [2, 3, 4, 8, 16, 32, 64, 85, 126, 127] {
             assert!(draw(mark) == left_out, "a mark of {mark} draws something of its splat");
         }
         // And nothing of them stays: 0 again is the set as trained.

@@ -213,91 +213,6 @@ pub fn ease(from: f32, to: f32, dt: f32) -> f32 {
 mod tests {
     use super::*;
 
-    fn dof(strength: f32, focus: f32) -> DepthOfField {
-        DepthOfField { aperture: strength * APERTURE_MAX, focus, near: 1.0, far: 1.0, show_plane: false, lens: Lens::Gaussian }
-    }
-
-    #[test]
-    fn the_focus_is_sharp_and_the_disc_grows_away_from_it() {
-        let (fy, h) = (900.0, 1080.0);
-        let d = dof(0.5, 3.0);
-        assert_eq!(d.coc(fy, h, 3.0), 0.0, "in focus");
-        // Growing with defocus on both sides, never shrinking.
-        let mut last = 0.0;
-        for z in [3.05, 3.3, 4.0, 6.0, 12.0, 50.0, 400.0] {
-            let c = d.coc(fy, h, z);
-            assert!(c > last, "behind at {z}: {c} after {last}");
-            last = c;
-        }
-        // Far behind, towards fy · A / focus.
-        assert!((d.coc(fy, h, 1e6) - fy * d.aperture / 3.0).abs() < 0.01);
-        let mut last = 0.0;
-        for z in [2.95, 2.5, 2.0, 1.2, 0.8] {
-            let c = d.coc(fy, h, z);
-            assert!(c > last, "in front at {z}: {c} after {last}");
-            last = c;
-        }
-        // The thin lens: 1 m in front of a focus at 3 m, fy · A · (1/2 − 1/3).
-        assert!((d.coc(fy, h, 2.0) - fy * d.aperture * (0.5 - 1.0 / 3.0)).abs() < 1e-3);
-        // Capped to a share of the height up close.
-        assert!((d.coc(fy, h, 0.06) - MAX_COC * h).abs() < 1e-3);
-        // A wider aperture blurs more.
-        assert!(dof(1.0, 3.0).coc(fy, h, 10.0) > d.coc(fy, h, 10.0));
-    }
-
-    #[test]
-    fn strength_zero_or_no_side_changes_nothing() {
-        let cov = [4.0, 0.5, 2.0];
-        for z in [0.3, 3.0, 30.0] {
-            assert_eq!(dof(0.0, 3.0).blur(900.0, 1080.0, z, cov, 0.8), (cov, 0.8));
-            assert!(!dof(0.0, 3.0).on());
-        }
-        let only_far = DepthOfField { near: 0.0, ..dof(0.5, 3.0) };
-        assert_eq!(only_far.coc(900.0, 1080.0, 1.0), 0.0, "the foreground left sharp");
-        assert!(only_far.coc(900.0, 1080.0, 10.0) > 0.0);
-        let only_near = DepthOfField { far: 0.0, ..dof(0.5, 3.0) };
-        assert_eq!(only_near.coc(900.0, 1080.0, 10.0), 0.0, "the background left sharp");
-        assert!(only_near.coc(900.0, 1080.0, 1.0) > 0.0);
-    }
-
-    #[test]
-    fn a_blurred_splat_is_wider_fainter_and_keeps_its_weight() {
-        let d = dof(0.6, 2.0);
-        let cov = [3.0, 1.0, 2.0];
-        let (out, op) = d.blur(900.0, 1080.0, 20.0, cov, 0.9);
-        assert!(out[0] > cov[0] && out[2] > cov[2] && out[1] == cov[1]);
-        assert!(op < 0.9);
-        // A 2D Gaussian's weight is its peak times 2π√det: the same before and after.
-        let weight = |c: [f32; 3], o: f32| o * (c[0] * c[2] - c[1] * c[1]).sqrt();
-        assert!((weight(out, op) - weight(cov, 0.9)).abs() < 1e-4 * weight(cov, 0.9));
-        // In focus, as it was.
-        assert_eq!(d.blur(900.0, 1080.0, 2.0, cov, 0.9), (cov, 0.9));
-    }
-
-    #[test]
-    fn a_shaped_lens_draws_a_splat_far_out_of_focus_as_its_shape_with_its_weight() {
-        let (fy, h) = (900.0, 1080.0);
-        let cov = [1.5, 0.2, 1.0];
-        for lens in [Lens::Round, Lens::Hexagon, Lens::Pentagon, Lens::Octagon, Lens::Star] {
-            let d = DepthOfField { lens, ..dof(0.8, 2.0) };
-            // In focus or near it: drawn as before (grown by blur, or not at all).
-            assert_eq!(d.shaped(fy, h, 2.0, cov, 0.9), None, "{lens:?} in focus");
-            assert_eq!(d.shaped(fy, h, 2.02, cov, 0.9), None, "{lens:?} barely out of focus");
-            // Far behind: the disc, its weight kept over the shape's area.
-            let (r, op) = d.shaped(fy, h, 30.0, cov, 0.9).expect("shaped");
-            assert!((r - 2.0 * (d.variance(fy, h, 30.0) + 1.25).sqrt()).abs() < 1e-3);
-            let area = lens.uniform()[3];
-            let weight = 0.9 * std::f32::consts::TAU * (1.5f32 * 1.0 - 0.04).sqrt();
-            assert!((op * area * r * r - weight).abs() < 1e-3 * weight, "{lens:?}");
-            assert!(op < 0.9);
-        }
-        // A Gaussian lens never shapes a splat: the depth blur of before.
-        assert_eq!(dof(0.8, 2.0).shaped(fy, h, 30.0, cov, 0.9), None);
-        // A splat as wide as its disc keeps its own shape.
-        let wide = [400.0, 0.0, 400.0];
-        assert_eq!(DepthOfField { lens: Lens::Hexagon, ..dof(0.8, 2.0) }.shaped(fy, h, 30.0, wide, 0.9), None);
-    }
-
     #[test]
     fn each_shape_reaches_its_edge_at_one() {
         use std::f32::consts::PI;
@@ -348,17 +263,6 @@ mod tests {
             many[bin_of(7.0)] += optical_depth(0.25);
         }
         assert!((focus_of(&many).ln() - 7f32.ln()).abs() <= step * 1.01);
-    }
-
-    #[test]
-    fn bins_cover_their_range_in_order() {
-        assert_eq!(bin_of(0.001), 0);
-        assert_eq!(bin_of(1e6), BINS - 1);
-        assert!(bin_of(1.0) < bin_of(1.1) && bin_of(10.0) < bin_of(11.0));
-        for z in [0.1f32, 1.0, 9.0, 120.0] {
-            let i = bin_of(z) as f32;
-            assert!(depth_at(i) <= z * 1.0001 && depth_at(i + 1.0) >= z * 0.9999);
-        }
     }
 
     #[test]

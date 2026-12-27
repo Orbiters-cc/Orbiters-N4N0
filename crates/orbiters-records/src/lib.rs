@@ -1,5 +1,8 @@
 //! Each account reads incremental pages directly from its peers. The account and
 //! database path are chosen locally, never from a network request.
+#[cfg(test)]
+use orbiters_test_disk as _;
+
 pub mod library;
 mod store;
 #[cfg(test)]

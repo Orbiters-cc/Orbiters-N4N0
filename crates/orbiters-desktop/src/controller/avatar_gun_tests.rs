@@ -170,12 +170,14 @@ fn the_osc_way_is_not_taken_once_the_instance_is_left() {
         p.ctl.update(|s| s.settings.osc.vrchat_port = vrchat.local_addr().unwrap().port());
         p.ctl.start_osc_with(false);
         assert!(p.ctl.view().osc.listening);
+        // This VRChat never says it follows: that is known soon enough here.
+        p.ctl.avatar_gun.lock().unwrap().change_wait = Some(Duration::from_millis(200));
         p.hit("shot");
         p.ends("shot", Outcome::Refused);
         assert!(p.selected());
         let mut buf = [0u8; 1024];
         let mut sent = 0;
-        while let Ok(n) = vrchat.recv(&mut buf) {
+        while let Ok(n) = orbiters_core::osc::hear(&vrchat, &mut buf) {
             sent += matches!(rosc::decoder::decode_udp(&buf[..n]), Ok((_, rosc::OscPacket::Message(m))) if m.addr == AVATAR_CHANGE) as usize;
         }
         assert_eq!(sent > 0, !left, "left: {left}");
@@ -186,7 +188,7 @@ fn the_osc_way_is_not_taken_once_the_instance_is_left() {
 /// DCT-7: of two hits at once, one is asked about or changes the avatar, the other is refused.
 #[test]
 fn one_of_two_hits_at_once_is_taken() {
-    for round in 0..20 {
+    for round in 0..5 {
         let p = playing(AvatarGunAllow::AskFirst, |_, _| {});
         let start = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {

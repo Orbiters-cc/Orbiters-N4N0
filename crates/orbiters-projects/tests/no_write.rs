@@ -2,6 +2,8 @@
 //! can be in, leaves their folder as it was, byte for byte and to the time of its last change, down to the folders themselves.
 //! Every store here is a generated one in a temporary folder.
 
+use orbiters_test_disk as _;
+
 #[path = "support/repository.rs"]
 mod repository;
 
@@ -582,56 +584,96 @@ const ACTIONS: &[Action] = &[
     }),
 ];
 
-/// The whole of it: every action on every state. Their folder is what it was, and the action did what it says.
-#[test]
-fn no_action_changes_a_file_of_theirs_whatever_its_state() {
-    offline();
-    let server = repository::repository();
+/// Every action on that state: how many ran, in how many a file of theirs changed, and all that went wrong.
+fn every_action(state: &str, server: &str) -> (usize, usize, Vec<String>) {
     let (mut wrong, mut ran, mut changed) = (vec![], 0, 0);
-    for state in STATES {
-        for (action, first, go) in ACTIONS {
-            let s = make(state);
-            if let Some(name) = action.strip_prefix('@') {
-                let _ = name;
-                theirs(&s);
-            }
-            let before_first = everything(&s.root);
-            let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first(&s, &server.url)));
-            if prepared.is_err() {
-                wrong.push(format!("{state}: {action}: its preparation failed"));
-                continue;
-            }
-            // What the preparation does is an action too.
-            let before = everything(&s.root);
-            let prepared_changed = before != before_first;
-            let held = match *state {
-                "settings in use" => Some("settings.json"),
-                "a database in use" => Some("vcc.liteDb"),
-                _ => None,
-            };
-            held.iter().for_each(|f| s.hold(f));
-            let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| go(&s, &server.url)));
-            s.held.lock().unwrap().clear();
-            ran += 1;
-            assert!(!page::own(&s.root).join("vpm/Repos/vrc-official.json").exists(), "{state}: {action}: a test reached the network");
-            let after = everything(&s.root);
-            if after != before || prepared_changed {
-                changed += 1;
-                let names: std::collections::BTreeSet<_> =
-                    before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k)).map(|k| if k.as_os_str().is_empty() { ".".into() } else { k.display().to_string() }).collect();
-                wrong.push(format!("{state}: {action}: CHANGED {names:?}"));
-            }
-            match went {
-                Ok(Ok(true)) => {}
-                Ok(Ok(false)) => wrong.push(format!("{state}: {action}: did not do it")),
-                Ok(Err(e)) => wrong.push(format!("{state}: {action}: {e:#}")),
-                Err(_) => wrong.push(format!("{state}: {action}: panicked")),
-            }
+    for (action, first, go) in ACTIONS {
+        let s = make(state);
+        if let Some(name) = action.strip_prefix('@') {
+            let _ = name;
+            theirs(&s);
+        }
+        let before_first = everything(&s.root);
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first(&s, server)));
+        if prepared.is_err() {
+            wrong.push(format!("{state}: {action}: its preparation failed"));
+            continue;
+        }
+        // What the preparation does is an action too.
+        let before = everything(&s.root);
+        let prepared_changed = before != before_first;
+        let held = match state {
+            "settings in use" => Some("settings.json"),
+            "a database in use" => Some("vcc.liteDb"),
+            _ => None,
+        };
+        held.iter().for_each(|f| s.hold(f));
+        let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| go(&s, server)));
+        s.held.lock().unwrap().clear();
+        ran += 1;
+        assert!(!page::own(&s.root).join("vpm/Repos/vrc-official.json").exists(), "{state}: {action}: a test reached the network");
+        let after = everything(&s.root);
+        if after != before || prepared_changed {
+            changed += 1;
+            let names: std::collections::BTreeSet<_> =
+                before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k)).map(|k| if k.as_os_str().is_empty() { ".".into() } else { k.display().to_string() }).collect();
+            wrong.push(format!("{state}: {action}: CHANGED {names:?}"));
+        }
+        match went {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => wrong.push(format!("{state}: {action}: did not do it")),
+            Ok(Err(e)) => wrong.push(format!("{state}: {action}: {e:#}")),
+            Err(_) => wrong.push(format!("{state}: {action}: panicked")),
         }
     }
-    println!("{} states, {} actions: {ran} runs; their files changed in {changed}; {} tries on their own folder, every one to be refused", STATES.len(), ACTIONS.len(), REFUSED.load(Ordering::Relaxed));
+    (ran, changed, wrong)
+}
+
+/// The whole of it: every action on every state. Their folder is what it was, and the action did what it says.
+///
+/// A few states at a time, as most of an action is waiting for the disk, and each part of them in a program of its own: which folders
+/// are Creator Companion's is remembered for a moment by the whole program, and two stores at once would answer for each other.
+#[test]
+fn no_action_changes_a_file_of_theirs_whatever_its_state() {
+    const PART: &str = "ORBITERS_NO_WRITE_PART";
+    const PARTS: usize = 4;
+    const RAN: &str = "runs of this part: ";
+    let Ok(part) = std::env::var(PART) else {
+        let parts: Vec<_> = (0..PARTS)
+            .map(|part| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["no_action_changes_a_file_of_theirs_whatever_its_state", "--exact", "--nocapture"])
+                    .env(PART, part.to_string())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let (mut ran, mut failed) = (0, String::new());
+        for part in parts {
+            let out = part.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            ran += said.lines().filter_map(|l| l.split_once(RAN)?.1.parse::<usize>().ok()).sum::<usize>();
+            println!("{said}");
+            if !out.status.success() {
+                failed += &format!("{said}\n{}\n", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+        assert!(failed.is_empty(), "{failed}");
+        assert_eq!(ran, STATES.len() * ACTIONS.len());
+        return;
+    };
+    let part: usize = part.parse().unwrap();
+    offline();
+    let server = repository::repository();
+    let states: Vec<_> = STATES.iter().skip(part).step_by(PARTS).collect();
+    let parts: Vec<_> = states.iter().map(|state| every_action(state, &server.url)).collect();
+    let (ran, changed) = parts.iter().fold((0, 0), |(ran, changed), p| (ran + p.0, changed + p.1));
+    let wrong: Vec<_> = parts.into_iter().flat_map(|p| p.2).collect();
+    println!("{} states, {} actions: {ran} runs; their files changed in {changed}; {} tries on their own folder, every one to be refused", states.len(), ACTIONS.len(), REFUSED.load(Ordering::Relaxed));
     assert!(wrong.is_empty(), "{} of {ran} runs (their files changed in {changed}):\n{}", wrong.len(), wrong.join("\n"));
-    assert_eq!(ran, STATES.len() * ACTIONS.len());
+    println!("{RAN}{ran}");
 }
 
 /// What the page showed before the update is what it shows after it, whatever state their files are in.

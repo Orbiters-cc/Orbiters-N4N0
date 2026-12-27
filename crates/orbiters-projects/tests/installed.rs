@@ -1,5 +1,6 @@
 //! The programs of Creator Companion and ALCOM are protected where they are: in the folder ALCOM's installer was given, and beside a
 //! portable Creator Companion. (A process of its own, with folders of its own: nothing real is looked for.)
+use orbiters_test_disk as _;
 use orbiters_projects::templates;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

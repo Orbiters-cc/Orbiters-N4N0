@@ -155,7 +155,8 @@ fn n04_friends_entries_deleted_in_vrcnext_stay_deleted() {
 #[test]
 fn n05_restoring_again_and_again_keeps_what_was_there_first() {
     for tool in EACH {
-        for minutes in [0, 5, 240] {
+        // In the same second and minutes apart for each tool; hours apart is the same rule for all, seen once.
+        for minutes in [0, 5, 240].into_iter().filter(|m| *m < 240 || tool == Tool::Vrcx) {
             let mut b = Bench::new(tool);
             a_friend_more(&mut b, 1);
             b.db().execute_batch("CREATE TABLE only_here (x)").unwrap();
@@ -370,7 +371,9 @@ fn n09_a_log_that_does_not_fit_is_tried_once() {
         std::fs::write(&b.found.path, &file).unwrap();
         let log = std::fs::read(backup::wal_of(&b.found.path)).unwrap();
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Damaged));
-        // Whoever looks at the file from here on has its time changed.
+        // Whoever looks at the file from here on has its time changed. (Only the looks its steps make count, not the ones for the time a
+        // step takes: on a busy computer those alone were more than four.)
+        LOOKS.set(Duration::from_secs(3600));
         let looked = std::rc::Rc::new(Cell::new(0));
         for on in [true, true, false, false, false] {
             b.now += MIN;

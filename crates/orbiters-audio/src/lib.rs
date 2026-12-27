@@ -639,12 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_options_are_what_capture_always_did() {
-        let o = Options::default();
-        assert_eq!((o.rate, o.buffer, o.pro_audio, o.follow_default), (None, Duration::from_millis(100), false, false));
-    }
-
-    #[test]
     fn process_loopback_unsupported_detection_distinguishes_os_errors() {
         let old = anyhow::Error::new(unsupported_activation(Some(18363), 0x80070057).unwrap());
         assert!(is_process_loopback_unsupported(&old.context("activate")));

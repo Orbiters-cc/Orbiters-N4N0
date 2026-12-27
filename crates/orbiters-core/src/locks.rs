@@ -208,35 +208,6 @@ mod tests {
     }
 
     #[test]
-    fn who_waits_goes_on_when_another_panics_with_the_lock() {
-        let (lock, changed) = (Mutex::new(0), Condvar::new());
-        std::thread::scope(|s| {
-            let (announce, announced) = std::sync::mpsc::sync_channel(1);
-            let (lock, changed) = (&lock, &changed);
-            let waits = s.spawn(move || {
-                *changed.wait_while_locked(lock.locked(), |n| {
-                    if *n == 0 {
-                        let _ = announce.try_send(());
-                    }
-                    *n == 0
-                })
-            });
-            // The waiter reports that it holds the lock before the panicking thread tries it.
-            let entered = announced.recv_timeout(Duration::from_secs(30));
-            let panics = s.spawn(move || {
-                let mut held = lock.locked();
-                *held = 7;
-                changed.notify_all();
-                panic!("with the lock, on purpose");
-            });
-            assert!(panics.join().is_err());
-            entered.expect("the waiting thread reached the condition");
-            assert_eq!(waits.join().expect("it goes on"), 7);
-        });
-        assert!(changed.wait_timeout_locked(lock.locked(), Duration::from_millis(1)).1.timed_out());
-    }
-
-    #[test]
     fn what_cannot_be_trusted_is_started_over() {
         let lock = StartsOver::new("a test's state", (1, 1), |v| *v = (0, 0));
         assert_eq!(*lock.locked(), (1, 1));

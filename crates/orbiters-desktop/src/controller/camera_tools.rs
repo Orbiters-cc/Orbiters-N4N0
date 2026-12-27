@@ -1,7 +1,7 @@
 //! Camera-scoped consumers. No browser or shared QR page actions run here.
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
-use super::picture_scan::{Scan, Stays, Taken, KEEP_FOR, LENT_FOR, LIVE_FIRST, MODE_TAKES, POLL, SCAN_FOR, WRITTEN_WITHIN};
+use super::picture_scan::{Scan, Stays, Taken, KEEP_FOR, MODE_TAKES, POLL, SCAN_FOR, WRITTEN_WITHIN};
 use super::{Controller, Shared, CAMERA_MODE, CAMERA_STREAMING, STREAM_MODE, STREAM_OWNER_QR};
 use orbiters_core::osc::OscValue;
 use serde::{Deserialize, Serialize};
@@ -290,7 +290,7 @@ impl Controller {
     }
 
     /// The look for a code in the pictures VRChat takes, beside the live reading of scan `generation`: every new one is read, until either way has a
-    /// link, the scan is stopped, VRChat's camera closes, or [`SCAN_FOR`]. None is taken unasked: after [`LIVE_FIRST`] one is asked for in words
+    /// link, the scan is stopped, VRChat's camera closes, or [`SCAN_FOR`]. None is taken unasked: after [`super::picture_scan::LIVE_FIRST`] one is asked for in words
     /// (`asked`), and a press of the button takes one ([`Controller::camera_picture_take`]).
     fn scan_pictures(self: &Shared, generation: u64, asked: Arc<AtomicBool>) {
         let set = move |ctl: &Shared, to: Qr| {
@@ -343,7 +343,7 @@ impl Controller {
                     return;
                 }
                 let wanted = ctl.camera_picture_asked.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
-                if wanted || began.elapsed() >= LIVE_FIRST {
+                if wanted || began.elapsed() >= ctl.camera_picture_pace.locked()[0] {
                     asked.store(true, Ordering::Release);
                     if matches!(view.camera_tools.qr, Qr::Looking | Qr::NoStream) {
                         set(&ctl, Qr::Pictures(ByPicture::Take));
@@ -447,7 +447,7 @@ impl Controller {
         if self.view().camera_open_said == Some(true) {
             let _ = self.with_osc(|o| o.send("/usercamera/Capture", vec![rosc::OscType::Bool(true)]));
         }
-        Some(Lent { mode, streaming, live, switched, until: Instant::now() + LENT_FOR })
+        Some(Lent { mode, streaming, live, switched, until: Instant::now() + self.camera_picture_pace.locked()[1] })
     }
 
     /// After that picture: Stream mode again if it was the person's, and the live reading's stream again if scan `generation` goes on.

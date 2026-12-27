@@ -3098,28 +3098,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn the_update_states_of_the_screenshot_fixtures() {
-        let mut entry = crate::controller::shares::remote_entry(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, ..Default::default() });
-        entry.world_name = "Far Planets".into();
-        entry.taken = controller::unix("2026-11-02T13:30:00Z");
-        if let Some(picture) = std::env::var_os("ORBITERS_TEST_PICTURE") {
-            entry.picture = Some(crate::worlds::Picture::Session(PathBuf::from(picture)));
-        }
-        for state in ["updating", "update-replacing"] {
-            let mut h = Harness::new(entry.clone());
-            h.dialog.fixture(state);
-            h.settle();
-            assert!(h.control("Update the shared capture").is_none(), "{state}: under way, no second update");
-            h.shoot(&format!("fixture-{state}"));
-        }
-        let mut h = Harness::new(entry);
-        h.dialog.fixture("edited");
-        h.settle();
-        assert!(h.control("Update the shared capture").is_some_and(|(_, on)| on));
-        assert!(h.control("Share with people").is_some(), "its other actions stay");
-    }
-
     /// Batch 1129 G1: in Share to …, the friends who were there when the picture was taken come first, under "Were there
     /// with you" (matched by id, and by name where the picture gave a name alone), then the other friends; with something
     /// typed, the search's order as before. Who was there is read by the window's own worker from the picture (VRCX's list

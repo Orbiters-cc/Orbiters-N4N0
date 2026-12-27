@@ -132,7 +132,15 @@ fn new_id() -> u128 {
 /// consent (a new random id) and deletes everything of before: what waits, what was sent, the crash records, the run's mark and
 /// record. A turn off kept on disk or in this process reads as off here: only [`lift`] after this ends it.
 pub fn apply(dir: &Path, on: bool, told: bool, now_ms: u64) -> std::io::Result<State> {
-    let _held = hold(dir, Duration::from_secs(2)).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?;
+    apply_within(dir, on, told, now_ms, APPLY_WAIT)
+}
+
+/// How long [`apply`] waits for the queue's lock.
+pub const APPLY_WAIT: Duration = Duration::from_secs(2);
+
+/// [`apply`], waiting at most `wait` for the queue's lock.
+pub fn apply_within(dir: &Path, on: bool, told: bool, now_ms: u64, wait: Duration) -> std::io::Result<State> {
+    let _held = hold(dir, wait).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?;
     let read = written(dir);
     let before = state(dir);
     let mut next = State { told, ..before };

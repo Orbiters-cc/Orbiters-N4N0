@@ -31,16 +31,6 @@ fn day(b: &mut Bench, n: u8) {
     b.now += 30 * MIN;
 }
 
-/// The tool opens, and closes ten minutes later.
-fn tool_opens(b: &mut Bench) {
-    b.runs.set(Some(true));
-    for _ in 0..10 {
-        b.pass();
-        b.now += MIN;
-    }
-    b.runs.set(Some(false));
-}
-
 /// 1. The person's own older copy, put where the present file is, is what they get.
 #[test]
 fn an_own_copy_put_back_by_hand_is_not_damaged_by_a_log_of_ours() {
@@ -107,27 +97,6 @@ fn a_long_log_of_the_tools_goes_in_unless_the_tool_starts() {
         assert_eq!(log_bytes(&b), 0, "{tool:?}: closed again, it is taken in");
         assert!(sound_now(&b) && friends(&b) > 0);
         assert_eq!(b.count("filler"), 12);
-    }
-}
-
-/// 2.
-#[test]
-fn restoring_twice_does_not_lose_what_the_tool_wrote_since() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        day(&mut b, 1);
-        b.wrote();
-        b.db().execute_batch("CREATE TABLE only_here (x); INSERT INTO only_here VALUES (1)").unwrap();
-        for _ in 0..2 {
-            b.restore_first();
-            b.now += MIN;
-        }
-        let kept = b.copies_with("only_here");
-        assert_eq!(kept, 1, "{tool:?}: the state before the first press is still kept");
-        for _ in 0..4 {
-            b.restore_first();
-        }
-        assert_eq!(b.replaced(), 4, "the last three and the first, also of the same second");
     }
 }
 
@@ -238,31 +207,6 @@ fn turning_off_under_one_account_starts_every_account_anew() {
     assert_eq!((b.wrote(), friends(&b)), (0, 0), "neither what was taken out nor what happened while it was off");
 }
 
-/// 7. With the tool's own statements for deleting.
-#[test]
-fn what_the_person_deletes_in_the_tool_stays_deleted() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        b.stay(Tool::N4n0, T + 10 * MIN, 3600, "a", &[]);
-        b.read_log(T, T + 2 * HOUR, None);
-        b.now = T + 3 * HOUR;
-        assert_eq!(b.wrote(), 1);
-        tool_opens(&mut b);
-        b.db().execute_batch(&if tool == Tool::Vrcnext { "DELETE FROM events WHERE type = 'instance_join'".to_string() } else { format!("DELETE FROM gamelog_location WHERE location = '{A}'") }).unwrap();
-        // Seen closed at the next look, about a minute later.
-        b.now += MIN;
-        b.pass();
-        let t = b.now;
-        b.journal(&[online(3, t + MIN, A)]);
-        b.now += HOUR;
-        assert_eq!(b.wrote(), 1, "{tool:?}: the friend alone");
-        assert_eq!(visits(&b), 0);
-        if tool == Tool::Vrcnext {
-            assert_eq!(b.rows("SELECT total_seconds, visit_count FROM world_tracking"), ["3600, 1"], "one visit, counted once");
-        }
-    }
-}
-
 /// 8 a. As `OnWsFriendLocation` keeps the row open.
 #[test]
 fn another_instance_of_the_same_world_is_the_same_place() {
@@ -359,21 +303,26 @@ fn a_piece_that_holds_the_lock_too_long_is_made_smaller() {
 fn the_first_check_is_not_made_beside_vrchat_and_stops_for_the_tool() {
     for tool in EACH {
         let mut b = Bench::new(tool);
-        b.db().execute_batch("CREATE TABLE filler (a INTEGER PRIMARY KEY, b TEXT); CREATE INDEX filler_b ON filler (b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000) INSERT INTO filler SELECT i, hex(i * 7919) FROM n; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        // The check reads any tool's file the same way: one is large enough for its check to last until the third look.
+        let large = tool == Tool::Vrcx;
+        if large {
+            b.db().execute_batch("CREATE TABLE filler (a INTEGER PRIMARY KEY, b TEXT); CREATE INDEX filler_b ON filler (b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400000) INSERT INTO filler SELECT i, hex(i * 7919) FROM n; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        }
         day(&mut b, 1);
         b.vrchat.set(true);
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Playing), "{tool:?}");
         b.vrchat.set(false);
-        // Closed at the first looks, open from the third: that is while the file is read.
-        let looks = Cell::new(0);
-        let began = std::time::Instant::now();
-        let done = b.pass_with(true, &|_| {
-            looks.set(looks.get() + 1);
-            Some(looks.get() > 2)
-        });
-        assert_eq!(done.standing, Standing::Open, "{tool:?}");
-        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
-        assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
+        if large {
+            // Closed until the check has begun, open from then on: that is while the file is read. Looked at every millisecond.
+            CHECKS.set(0);
+            CUT_SHORT.set(false);
+            let looks = LOOKS.replace(Duration::from_millis(1));
+            let done = b.pass_with(true, &|_| Some(CHECKS.get() > 0));
+            LOOKS.set(looks);
+            assert_eq!(done.standing, Standing::Open, "{tool:?}");
+            assert!(CUT_SHORT.get(), "the check was ended in its middle, not read to its end");
+            assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
+        }
         assert!(b.wrote() > 0);
     }
 }

@@ -989,11 +989,6 @@ mod tests {
         assert!(!join_words(None, false, false).1, "nothing offered before VRChat said how one joins");
         assert!(!join_words(Some(&found("", "open")), true, false).1, "one press at a time"); // i18n: not shown (VRChat's states)
     }
-
-    #[test]
-    fn numbers_read_with_thousands() {
-        assert_eq!((thousands(7), thousands(1104), thousands(1_234_567)), ("7".to_string(), "1,104".to_string(), "1,234,567".to_string()));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

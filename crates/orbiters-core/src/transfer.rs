@@ -296,7 +296,15 @@ pub struct Kept {
 }
 
 /// How long a line may be silent in the middle of a file before another is tried.
-const SILENT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+#[cfg(not(test))]
+fn silent() -> Duration {
+    Duration::from_secs(30)
+}
+/// (A test can say how long: [`tests::SILENT`].)
+#[cfg(test)]
+fn silent() -> Duration {
+    tests::SILENT.get()
+}
 /// Waits before the tries after a cut that brought nothing more.
 const WAITS: [Duration; 4] = if cfg!(test) { [Duration::from_millis(20); 4] } else { [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)] };
 
@@ -351,7 +359,7 @@ pub fn fetch(ask: impl Fn() -> Request + Send + Sync + 'static, to: &Path, mut k
             let news = match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(news) => news,
                 // Before its answer the request's own patience counts (`account::TRANSFER_ANSWER`).
-                Err(mpsc::RecvTimeoutError::Timeout) if heard.is_none_or(|t: Instant| t.elapsed() < SILENT) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) if heard.is_none_or(|t: Instant| t.elapsed() < silent()) => continue,
                 Err(_) => break,
             };
             heard = Some(Instant::now());
@@ -475,6 +483,11 @@ mod tests {
     use super::*;
     use crate::locks::*;
     use std::sync::Mutex;
+
+    thread_local! {
+        /// How long a line may be silent for this test ([`silent`]).
+        pub static SILENT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1)) };
+    }
 
     /// Looks every quarter second from `from` for `seconds`, `done` telling the bytes at each moment: what was said.
     fn follow(m: &mut Meter, from: f64, seconds: f64, total: u64, done: impl Fn(f64) -> u64) -> Vec<(f64, Reading)> {
@@ -694,9 +707,11 @@ mod tests {
     fn told_to_stop_it_stops_whatever_the_line_does() {
         let (url, _) = server(vec![(head(0, "200 OK"), BODY[..9].to_vec(), true)]);
         let (to, stop) = (file("stop"), AtomicBool::new(false));
+        // The line stays open and silent for 20 s, and is waited for as long: only the stop can end it before.
+        SILENT.set(Duration::from_secs(20));
         let started = Instant::now();
         let r = fetch(ask(&url), &to, None, &stop, &mut |_, _| stop.store(true, Ordering::Relaxed));
-        assert!(matches!(r, Err(Ended::Stopped)) && started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        assert!(matches!(r, Err(Ended::Stopped)) && started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let _ = std::fs::remove_file(&to);
     }
 }

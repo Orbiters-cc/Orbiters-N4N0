@@ -443,12 +443,13 @@ fn a_giver_that_cannot_verify_its_devices_with_orbiters_gives_nothing() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    // Orbiters out of reach for a, and its last verification grown old, before b asks again: fail closed.
+    // Orbiters out of reach for a, its last verification from before b asks again: fail closed.
     always_then(&mut a, &mut b, &who, |a, b| {
         a.down.store(true, Ordering::SeqCst);
-        never(a, b, Duration::from_secs(3), "-", |_, _| false);
+        pump_all(&mut [a, b], Duration::from_millis(300));
     });
-    never(&mut a, &mut b, Duration::from_secs(6), "a session given on a roster not verified with Orbiters", |_, b| user_of(b).is_some());
+    // b's question within a second, then the 3 s its give waits for a's roster at most.
+    never(&mut a, &mut b, Duration::from_millis(5500), "a session given on a roster not verified with Orbiters", |_, b| user_of(b).is_some());
     a.down.store(false, Ordering::SeqCst);
     until(&mut a, &mut b, "given once a's devices are verified again", |_, b| user_of(b).is_some());
 }
@@ -738,7 +739,13 @@ fn successive_presence_changes_all_reach_the_follower() {
     let online = json!({"type": "friend-online", "content": json!({"userId": friend, "location": "private", "platform": "standalonewindows", "user": {"id": friend, "displayName": "Nova", "status": "active"}}).to_string()}).to_string();
     let offline = json!({"type": "friend-offline", "content": json!({"userId": friend}).to_string()}).to_string();
     let presence = || follower.ctl.view().launcher.friend(friend).map(|f| f.presence);
-    for (message, expect) in [(&online, orbiters_core::launcher::Presence::InGame), (&offline, orbiters_core::launcher::Presence::Offline), (&online, orbiters_core::launcher::Presence::InGame), (&offline, orbiters_core::launcher::Presence::Offline)] {
+    use orbiters_core::launcher::Presence::{InGame, Offline};
+    // Last: the follower's acknowledgement of a batch lost on its way back (blocker 6). The host sends that batch again
+    // (applied once), and the message after it must not be taken for the batch already applied.
+    for (message, expect, acknowledgement_lost) in [(&online, InGame, false), (&offline, Offline, false), (&online, InGame, true), (&offline, Offline, false)] {
+        if acknowledgement_lost {
+            crate::controller::vrchat_devices::LOSE_ACK.lock().unwrap().insert(follower.actor.engine.id());
+        }
         host.ctl.vrchat_forward(VRCHAT, message);
         let start = Instant::now();
         while presence() != Some(expect) {
@@ -796,13 +803,16 @@ fn an_arrival_is_told_once_per_device() {
 
 // ---- Round 3 (VERIFY-S.md): each residual, end to end ------------------------------------------------------------------------
 
-/// [`vrchat_slow`] with the look taking `took`.
+/// [`vrchat_slow`] with the look going on while `slow` is set, `took` at most.
 fn vrchat_slow_for(who: Arc<Mutex<Option<&'static str>>>, slow: Arc<AtomicBool>, began: Arc<std::sync::atomic::AtomicUsize>, took: Duration) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
     let inner = vrchat(who);
     Arc::new(move |s: &Sent| {
         if s.url.ends_with("/auth/user") && slow.load(Ordering::SeqCst) {
             began.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(took);
+            let start = Instant::now();
+            while slow.load(Ordering::SeqCst) && start.elapsed() < took {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         inner(s)
     })
@@ -851,25 +861,27 @@ fn a_removal_committed_on_another_device_during_the_look_is_seen_before_giving()
     }
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-    a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_secs(4)));
+    a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_secs(30)));
     signed_out(&b, VRCHAT, &who);
     let b_id = b.actor.engine.id().to_string();
     until_all(&mut [&mut a, &mut b, &mut c], "a asks its person", |d| asks(d[0]) == [b_id.clone()]);
     slow.store(true, Ordering::SeqCst);
     answer(&mut a, Consent::Always);
     until_all(&mut [&mut a, &mut b, &mut c], "a's look under way", |_| began.load(Ordering::SeqCst) > 0);
-    let look = Instant::now();
-    // a reads its roster after the question (b still a member) ...
-    pump_all(&mut [&mut a, &mut b, &mut c], Duration::from_millis(1500));
+    // a reads its roster after the question (b still a member; every turn reads it) ...
+    a.pump();
     // ... then c removes b, and a does not read again before its look ends.
     c.press(Action::Remove(b_id.clone()));
     until_all(&mut [&mut c], "the removal committed", |d| d[0].status().devices.iter().all(|x| x.id != b_id));
     slow.store(false, Ordering::SeqCst);
-    while look.elapsed() < Duration::from_millis(4000 + 2000) {
+    // The look is over and a takes no turn: a give going by the read before it would leave now.
+    let over = Instant::now();
+    while over.elapsed() < Duration::from_millis(700) {
         assert!(user_of(&b).is_none(), "a session given to a device removed before the release");
         std::thread::sleep(Duration::from_millis(50));
     }
-    pump_all(&mut [&mut a, &mut b, &mut c], Duration::from_secs(4));
+    // a reads again (within the time its give waits for that), and b is no member any more.
+    pump_all(&mut [&mut a, &mut b, &mut c], Duration::from_millis(1500));
     assert!(user_of(&b).is_none(), "a session given to a device removed before the release");
 }
 
@@ -973,7 +985,7 @@ fn adoption_cut(meanwhile: impl FnOnce(&mut Dev)) {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_millis(2500)));
+    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_secs(30)));
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     slow.store(true, Ordering::SeqCst);
@@ -981,7 +993,7 @@ fn adoption_cut(meanwhile: impl FnOnce(&mut Dev)) {
     until(&mut a, &mut b, "b's look at the session under way", |_, _| began.load(Ordering::SeqCst) > 0);
     meanwhile(&mut b);
     slow.store(false, Ordering::SeqCst);
-    never(&mut a, &mut b, Duration::from_secs(5), "a session kept after its taking ended", |_, b| user_of(b).is_some());
+    never(&mut a, &mut b, Duration::from_millis(2500), "a session kept after its taking ended", |_, b| user_of(b).is_some());
 }
 
 #[test]
@@ -1033,7 +1045,8 @@ fn a_sign_in_vrchat_refuses_here_is_said_on_both_and_costs_the_giver_nothing() {
         answer_always(&mut a);
         until(&mut a, &mut b, "both say it", |a, b| not_taken(a) == Some(HandOver { here: false, why }) && not_taken(b) == Some(HandOver { here: true, why }));
         let looks = hand_outs(&a_sent);
-        never(&mut a, &mut b, Duration::from_secs(4), "tried again by itself", |_, _| hand_outs(&b_sent) > 1);
+        // (A device asks again a second or two after a round that brought nothing.)
+        never(&mut a, &mut b, Duration::from_millis(2500), "tried again by itself", |_, _| hand_outs(&b_sent) > 1);
         assert!(b_sent.lock().unwrap().iter().all(|s| s.method == "GET" && s.url.ends_with("/auth/user")), "nothing else was sent with it");
         assert_eq!((user_of(&a).as_deref(), a.ctl.vrchat_session_version(), hand_outs(&a_sent)), (Some(VRCHAT), version, looks), "the giver's session stays, not doubted");
         assert!(!a_sent.lock().unwrap().iter().any(|s| s.url.ends_with("/logout")));
@@ -1183,12 +1196,34 @@ fn later(srv: &MemServer, ms: u64) {
 /// Past a lease's life and the foundation's margin.
 const LEASE_LAPSED_MS: u64 = 6_000 + orbiters_sync::lease::GRACE_MS + 1_000;
 
+/// Less than the lease's life, and past the point a host renews it at.
+const RENEWAL_DUE_MS: u64 = 3_000;
+
 fn hosts(devs: &[&mut Dev]) -> usize {
     devs.iter().filter(|d| matches!(role_of(d), Some(Role::Host { .. }))).count()
 }
 
 fn lease_holder(d: &Dev) -> Option<orbiters_sync::DeviceId> {
     orbiters_sync::lease::observe(&d.actor.engine, crate::controller::vrchat_devices::LEASE_KIND, &format!("vrchat:{VRCHAT}"), crate::controller::unix_ms()).holder
+}
+
+/// The lease renewed twice, the server's clock moved each time to where a renewal is due; never more than one host.
+fn renewed_with_one_host(srv: &MemServer, devs: &mut [&mut Dev], what: &str) {
+    let ends = |d: &Dev| orbiters_sync::lease::observe(&d.actor.engine, crate::controller::vrchat_devices::LEASE_KIND, &format!("vrchat:{VRCHAT}"), crate::controller::unix_ms()).expires_at;
+    for _ in 0..2 {
+        let before = ends(devs[0]);
+        later(srv, RENEWAL_DUE_MS);
+        until_all(devs, "the lease renewed", |d| {
+            assert!(hosts(d) <= 1, "two hosts among {what}");
+            ends(d[0]) > before
+        });
+        for _ in 0..10 {
+            for i in 0..devs.len() {
+                devs[i].pump();
+                assert!(hosts(devs) <= 1, "two hosts among {what}");
+            }
+        }
+    }
 }
 
 /// S14: two contenders, then a third, for one VRChat account's events: once they have converged there is never more than one
@@ -1206,24 +1241,10 @@ fn the_event_lease_has_one_host_among_two_and_three_contenders() {
     signed_in(&a, &who);
     signed_in(&b, &who);
     until_all(&mut [&mut a, &mut b, &mut c], "two contenders: one host, one follower", |d| hosts(d) == 1 && d.iter().take(2).any(|x| matches!(role_of(x), Some(Role::Follow { .. }))));
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
-        for d in [&mut a, &mut b, &mut c] {
-            d.pump();
-        }
-        assert!(hosts(&[&mut a, &mut b, &mut c]) <= 1, "two hosts among two contenders");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    renewed_with_one_host(&srv, &mut [&mut a, &mut b, &mut c], "two contenders");
     signed_in(&c, &who);
     until_all(&mut [&mut a, &mut b, &mut c], "three contenders: one host, two followers", |d| hosts(d) == 1 && d.iter().filter(|x| matches!(role_of(x), Some(Role::Follow { .. }))).count() == 2);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        for d in [&mut a, &mut b, &mut c] {
-            d.pump();
-        }
-        assert!(hosts(&[&mut a, &mut b, &mut c]) <= 1, "two hosts among three contenders");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    renewed_with_one_host(&srv, &mut [&mut a, &mut b, &mut c], "three contenders");
 }
 
 /// S14: a former host (its lease lapsed while it was away, another device holds it now) that signs out says goodbye: the
@@ -1306,13 +1327,15 @@ fn a_revocation_not_kept_is_kept_in_the_background() {
     let start = Instant::now();
     loop {
         let kept = crate::controller::vrchat_devices::load(&share.key).unwrap();
-        if matches!(kept.entries.get(&crate::controller::vrchat_devices::grant_key(&b_id, VRCHAT)), Some(crate::controller::vrchat_devices::Entry::Revoked { .. })) {
+        let kept = matches!(kept.entries.get(&crate::controller::vrchat_devices::grant_key(&b_id, VRCHAT)), Some(crate::controller::vrchat_devices::Entry::Revoked { .. }));
+        // (The marks go right after it is kept, on that other thread: both are waited for.)
+        let marks = crate::controller::vrchat_devices::marked(&share.key);
+        if kept && marks == Ok(vec![]) {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "never kept without a turn");
+        assert!(start.elapsed() < Duration::from_secs(5), "without a turn: kept {kept}, its marks {marks:?}");
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(crate::controller::vrchat_devices::marked(&share.key), Ok(vec![]), "the marks go once kept");
 }
 
 /// A device that cannot mark a revocation's intent gives nothing (an Always included) and says so.
@@ -1371,7 +1394,7 @@ fn a_session_taken_while_the_taker_s_share_is_made_again_is_not_kept() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_millis(2500)));
+    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_secs(30)));
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     slow.store(true, Ordering::SeqCst);
@@ -1388,7 +1411,7 @@ fn a_session_taken_while_the_taker_s_share_is_made_again_is_not_kept() {
     switches_on(&b);
     until(&mut a, &mut b, "b's share made again", |_, b| b.ctl.devices_share().is_some_and(|s| s.share_generation() != before));
     slow.store(false, Ordering::SeqCst);
-    never(&mut a, &mut b, Duration::from_secs(5), "a session kept under a share made again", |_, b| user_of(b).is_some());
+    never(&mut a, &mut b, Duration::from_millis(2500), "a session kept under a share made again", |_, b| user_of(b).is_some());
     drop(held);
 }
 
@@ -1401,26 +1424,16 @@ fn a_give_paused_while_the_capability_is_asked_again_gives_nothing() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    let me = a.actor.engine.id();
-    let paused: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
-    let (flag, share) = (paused.clone(), Arc::downgrade(&a.ctl.devices_share().unwrap()));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().insert(me, Arc::new(move || {
-        if flag.lock().unwrap().is_none() {
-            *flag.lock().unwrap() = share.upgrade().map(|s| s.share_generation());
-            std::thread::sleep(Duration::from_millis(2000));
-        }
-    }));
+    let paused = pause_next_give(&a);
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     answer(&mut a, Consent::Always);
-    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.lock().unwrap().is_some());
-    let started = paused.lock().unwrap().unwrap();
-    // The hourly ask comes now (Orbiters answers yes, later).
+    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.is_there());
+    // The hourly ask comes now, and Orbiters answers yes, all in this turn.
     a.actor.capable_at = 0;
     a.pump();
-    pump_all(&mut [&mut a, &mut b], Duration::from_millis(2500));
-    assert!(!crate::controller::vrchat_devices::SENT.lock().unwrap().contains(&(me, started)), "handed off under the generation before the capability was asked again");
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
+    assert!(!a.ctl.devices_share().unwrap().needs_capability(), "Orbiters said yes again");
+    assert!(!paused.hands_off_once_let_go(), "handed off under the generation before the capability was asked again");
     until(&mut a, &mut b, "given by a later give", |_, b| user_of(b).is_some());
 }
 
@@ -1477,47 +1490,6 @@ fn a_sign_out_whose_member_changed_after_the_press_writes_nothing() {
     assert_eq!(crate::controller::vrchat_devices::load(&key).unwrap(), before, "a store written for a member no longer signed in");
 }
 
-/// Blocker 6: an acknowledgement lost on its way back: the host sends the same batch again (applied once), and the next
-/// message still arrives.
-#[test]
-fn a_lost_acknowledgement_loses_no_event() {
-    let srv = MemServer::default();
-    let (mut a, mut b) = linked(&srv);
-    let who = Arc::new(Mutex::new(Some(VRCHAT)));
-    signed_in(&a, &who);
-    signed_in(&b, &who);
-    for d in [&a, &b] {
-        d.ctl.update(|s| s.launcher.source = Source::SignedIn { user_id: VRCHAT.into(), name: "Pebble".into() });
-    }
-    until(&mut a, &mut b, "one host and one follower", hosting);
-    let (host, follower) = if matches!(role_of(&a), Some(Role::Host { .. })) { (&a, &b) } else { (&b, &a) };
-    let friend = "usr_00000000-0000-4000-8000-0000000000aa";
-    follower.ctl.test_list(orbiters_core::launcher::LauncherState {
-        source: Source::SignedIn { user_id: VRCHAT.into(), name: "Pebble".into() },
-        friends: vec![orbiters_core::launcher_feed::friend(&json!({"id": friend, "displayName": "Nova", "location": "offline"}), false).unwrap()],
-        ..Default::default()
-    });
-    follower.ctl.launcher_open_pipeline_for_tests();
-    let online = json!({"type": "friend-online", "content": json!({"userId": friend, "location": "private", "platform": "standalonewindows", "user": {"id": friend, "displayName": "Nova", "status": "active"}}).to_string()}).to_string();
-    let offline = json!({"type": "friend-offline", "content": json!({"userId": friend}).to_string()}).to_string();
-    let presence = || follower.ctl.view().launcher.friend(friend).map(|f| f.presence);
-    // The follower's acknowledgement of the batch with "online" is lost.
-    crate::controller::vrchat_devices::LOSE_ACK.lock().unwrap().insert(follower.actor.engine.id());
-    host.ctl.vrchat_forward(VRCHAT, &online);
-    let start = Instant::now();
-    while presence() != Some(orbiters_core::launcher::Presence::InGame) {
-        assert!(start.elapsed() < Duration::from_secs(10), "online never arrived");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // "offline" next: it must not be taken for the batch already applied.
-    host.ctl.vrchat_forward(VRCHAT, &offline);
-    let start = Instant::now();
-    while presence() != Some(orbiters_core::launcher::Presence::Offline) {
-        assert!(start.elapsed() < Duration::from_secs(10), "the message after a lost acknowledgement was lost (now {:?})", presence());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Blocker 6: a follower whose subscription is no longer renewed goes back to its own pipeline by itself (never left
 /// without live updates).
 #[test]
@@ -1553,7 +1525,7 @@ fn a_sleeping_game_pc_does_not_make_the_other_flap() {
     running(&b, true);
     until(&mut a, &mut b, "the game PC holds the events", |_, b| matches!(role_of(b), Some(Role::Host { .. })));
     // Past any earlier giving up of a's (its pause of a few seconds).
-    std::thread::sleep(Duration::from_millis(3200));
+    *a.ctl.devices_share().unwrap().yielded.lock().unwrap() = None;
     // b sleeps (no turn, its record says VRChat runs); its lease and its record age by the server's clock.
     later(&srv, LEASE_LAPSED_MS + 21_000);
     let start = Instant::now();
@@ -1563,7 +1535,8 @@ fn a_sleeping_game_pc_does_not_make_the_other_flap() {
         std::thread::sleep(Duration::from_millis(30));
     }
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(6) {
+    // Nothing holds a back from giving them up at any of these turns.
+    while start.elapsed() < Duration::from_millis(1500) {
         a.pump();
         assert!(matches!(role_of(&a), Some(Role::Host { .. })), "a gave the events up for a sleeping PC");
         std::thread::sleep(Duration::from_millis(30));
@@ -1612,32 +1585,60 @@ fn a_host_gives_the_lease_up_at_most_once_in_a_while() {
 
 // ---- Round 6 (VERIFY3-S.md): root causes A and B, events, marks ------------------------------------------------------------
 
-/// A give paused before its step on `giver`, with the share generation it holds recorded; returns the recorder.
-fn pause_next_give(giver: &Dev, for_: Duration) -> Arc<Mutex<Option<u64>>> {
+thread_local! {
+    /// Dropped as the thread it was put on ends: how a test knows that a give is over.
+    static UNTIL_THIS_THREAD_ENDS: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A give paused before its step, until the test lets it go.
+struct PausedGive {
+    giver: orbiters_sync::DeviceId,
+    /// The share generation it started in, once it is there.
+    started: Arc<Mutex<Option<u64>>>,
+    go: mpsc::Sender<()>,
+    over: mpsc::Receiver<()>,
+}
+
+impl PausedGive {
+    fn is_there(&self) -> bool {
+        self.started.lock().unwrap().is_some()
+    }
+
+    /// Lets it go on; whether it handed the session off, known once its thread has ended.
+    fn hands_off_once_let_go(self) -> bool {
+        let started = self.started.lock().unwrap().expect("a give is paused");
+        drop(self.go);
+        assert_eq!(self.over.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Disconnected), "the give ends");
+        crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&self.giver);
+        crate::controller::vrchat_devices::SENT.lock().unwrap().contains(&(self.giver, started))
+    }
+}
+
+/// The next give of `giver` is paused before its step.
+fn pause_next_give(giver: &Dev) -> PausedGive {
     let me = giver.actor.engine.id();
-    let paused: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+    let started: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
     // Only what is handed off from now counts (the setup's own hand-over is forgotten).
     crate::controller::vrchat_devices::SENT.lock().unwrap().retain(|(d, _)| *d != me);
-    let (flag, share) = (paused.clone(), Arc::downgrade(&giver.ctl.devices_share().unwrap()));
+    let (go, held) = mpsc::channel::<()>();
+    let (ending, over) = mpsc::channel::<()>();
+    let (first, flag, share) = (Mutex::new(Some((held, ending))), started.clone(), Arc::downgrade(&giver.ctl.devices_share().unwrap()));
     crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().insert(me, Arc::new(move || {
-        if flag.lock().unwrap().is_none() {
-            *flag.lock().unwrap() = share.upgrade().map(|s| s.share_generation());
-            std::thread::sleep(for_);
-        }
+        let Some((held, ending)) = first.lock().unwrap().take() else { return };
+        UNTIL_THIS_THREAD_ENDS.with(|t| *t.borrow_mut() = Some(ending));
+        *flag.lock().unwrap() = share.upgrade().map(|s| s.share_generation());
+        // Until the test drops its end (the limit is only against a hang).
+        let _ = held.recv_timeout(Duration::from_secs(60));
     }));
-    paused
+    PausedGive { giver: me, started, go, over }
 }
 
 /// a gives b Always, b signs out here and asks again, and a's next give is paused before its step.
-fn a_give_paused(a: &mut Dev, b: &mut Dev, who: &Arc<Mutex<Option<&'static str>>>, for_: Duration) -> (Arc<Mutex<Option<u64>>>, orbiters_sync::DeviceId) {
+fn a_give_paused(a: &mut Dev, b: &mut Dev, who: &Arc<Mutex<Option<&'static str>>>) -> PausedGive {
     always_then(a, b, who, |_, _| {});
-    let paused = pause_next_give(a, for_);
-    until(a, b, "a give paused before its step", |_, _| paused.lock().unwrap().is_some());
-    (paused, a.actor.engine.id())
-}
-
-fn handed_off(me: orbiters_sync::DeviceId, generation: u64) -> bool {
-    crate::controller::vrchat_devices::SENT.lock().unwrap().contains(&(me, generation))
+    let paused = pause_next_give(a);
+    until(a, b, "a give paused before its step", |_, _| paused.is_there());
+    paused
 }
 
 /// Blocker A: a device this PC removes gets nothing from the moment of the press, even while the roster lags (here: the
@@ -1649,13 +1650,10 @@ fn a_device_being_removed_here_gets_nothing_even_while_the_roster_lags() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
-    let started = paused.lock().unwrap().unwrap();
+    let paused = a_give_paused(&mut a, &mut b, &who);
     a.down.store(true, Ordering::SeqCst);
     a.press(Action::Remove(b.actor.engine.id().to_string()));
-    std::thread::sleep(Duration::from_millis(1800));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
-    assert!(!handed_off(me, started), "handed to a device this PC is removing");
+    assert!(!paused.hands_off_once_let_go(), "handed to a device this PC is removing");
     a.down.store(false, Ordering::SeqCst);
     never(&mut a, &mut b, Duration::from_secs(3), "a device being removed here got a session", |_, b| user_of(b).is_some());
 }
@@ -1669,11 +1667,11 @@ fn a_give_whose_roster_read_grew_old_gives_nothing() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(6000));
-    let started = paused.lock().unwrap().unwrap();
-    std::thread::sleep(Duration::from_millis(6500));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
-    assert!(!handed_off(me, started), "handed off on a roster read older than its freshness");
+    let paused = a_give_paused(&mut a, &mut b, &who);
+    // Its read, made before the pause, is older than what counts as fresh by the time it goes on.
+    *a.ctl.devices_share().unwrap().roster_fresh.lock().unwrap() = Duration::from_millis(50);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!paused.hands_off_once_let_go(), "handed off on a roster read older than its freshness");
 }
 
 /// Blocker D: the supervisor's own capability ask (and Retry) ends the share's clearance while it runs; a give in progress
@@ -1685,28 +1683,22 @@ fn the_supervisor_s_capability_ask_and_retry_end_the_clearance() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
-    let started = paused.lock().unwrap().unwrap();
+    let paused = a_give_paused(&mut a, &mut b, &who);
     let api = orbiters_core::account::Api::new(orbiters_core::account::Server::current());
     // Its cached answer has run out: it asks Orbiters now.
     a.ctl.devices.lock().unwrap().offered = None;
     let _ = a.ctl.devices_offered(&a.actor.account, &api, "token");
-    std::thread::sleep(Duration::from_millis(1800));
-    assert!(!handed_off(me, started), "handed off while the supervisor asked the capability again");
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
+    assert!(!paused.hands_off_once_let_go(), "handed off while the supervisor asked the capability again");
     until(&mut a, &mut b, "given once the actor's own ask said yes", |_, b| user_of(b).is_some());
     // Retry: the same.
     b.ctl.vrchat_command(here_only(&b));
     until(&mut a, &mut b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
-    let paused = pause_next_give(&a, Duration::from_millis(1500));
+    let paused = pause_next_give(&a);
     signed_out(&b, VRCHAT, &who);
     b.ctl.vrchat_allow_asks(scope_of(&b).as_ref());
-    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.lock().unwrap().is_some());
-    let started = paused.lock().unwrap().unwrap();
+    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.is_there());
     a.press(Action::Retry);
-    std::thread::sleep(Duration::from_millis(1800));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
-    assert!(!handed_off(me, started), "handed off after Retry");
+    assert!(!paused.hands_off_once_let_go(), "handed off after Retry");
 }
 
 /// Root cause A, giver: what a give was for changes while it waits for its step: another Orbiters member (then the same one
@@ -1719,25 +1711,19 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
-    let started = paused.lock().unwrap().unwrap();
+    let paused = a_give_paused(&mut a, &mut b, &who);
     a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     switches_on(&a);
-    std::thread::sleep(Duration::from_millis(1800));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
-    assert!(!handed_off(me, started), "handed off under a scope that changed (sharing off and on)");
+    assert!(!paused.hands_off_once_let_go(), "handed off under a scope that changed (sharing off and on)");
     // Re-enabling the single switch starts a new link on the next actor turn.
     a.pump();
     // Another member, then the first again.
-    let paused = pause_next_give(&a, Duration::from_millis(1500));
-    until(&mut a, &mut b, "another give paused", |_, _| paused.lock().unwrap().is_some());
-    let started = paused.lock().unwrap().unwrap();
+    let paused = pause_next_give(&a);
+    until(&mut a, &mut b, "another give paused", |_, _| paused.is_there());
     a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
     a.ctl.sign_in_for_test(&MEMBER.to_string());
-    std::thread::sleep(Duration::from_millis(1800));
-    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
-    assert!(!handed_off(me, started), "handed off under a member no longer signed in");
+    assert!(!paused.hands_off_once_let_go(), "handed off under a member no longer signed in");
 }
 
 /// Root cause A, an answer: pressed under one member, applied after another signed in: nothing written.
@@ -1892,10 +1878,11 @@ fn a_host_whose_feed_is_down_gives_the_events_up() {
         let host = if a_hosts { &a } else { &b };
         host.ctl.vrchat_forward_up(VRCHAT, false, false);
     }
-    pump_all(&mut [&mut a, &mut b], Duration::from_secs(8));
-    let (host, other) = if a_hosts { (&a, &b) } else { (&b, &a) };
-    assert!(!matches!(role_of(host), Some(Role::Host { .. })), "a host whose feed is down still holds the events");
-    assert!(!matches!(role_of(other), Some(Role::Follow { .. })), "its follower still follows it");
+    let host_holds = |a: &Dev, b: &Dev| matches!(role_of(if a_hosts { a } else { b }), Some(Role::Host { .. }));
+    let other_follows = |a: &Dev, b: &Dev| matches!(role_of(if a_hosts { b } else { a }), Some(Role::Follow { .. }));
+    until(&mut a, &mut b, "a host whose feed is down gives the events up, and its follower stops following it", |a, b| !host_holds(a, b) && !other_follows(a, b));
+    never(&mut a, &mut b, Duration::from_secs(1), "the events taken back with the feed still down", host_holds);
+    assert!(!other_follows(&a, &b), "its follower still follows it");
 }
 
 /// Blocker B: the taker's share ends (its actor drops it, as on a lost link) while a taking under way still holds it, and no
@@ -1907,7 +1894,7 @@ fn a_session_taken_while_the_taker_s_share_ends_is_not_kept() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_millis(2500)));
+    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_secs(30)));
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     slow.store(true, Ordering::SeqCst);
@@ -1919,7 +1906,7 @@ fn a_session_taken_while_the_taker_s_share_ends_is_not_kept() {
     let held = b.ctl.devices_share().unwrap();
     b.ctl.devices_drop_share(held.generation());
     slow.store(false, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::sleep(Duration::from_millis(1000));
     assert!(user_of(&b).is_none(), "a session kept under a share that ended");
     drop(held);
 }
@@ -1956,7 +1943,12 @@ fn signing_out_with_sync_off_still_blocks_automatic_restore() {
     b.ctl.vrchat_command(here_only(&b));
     until(&mut a, &mut b, "signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
     b.ctl.update(|s| s.settings.devices.sync = true);
-    never(&mut a, &mut b, Duration::from_secs(8), "signed back in after sign-out", |_, b| user_of(b).is_some());
+    // From its link's return on, b would ask within a second and be answered at once.
+    until(&mut a, &mut b, "b's link back", |_, b| {
+        assert!(user_of(b).is_none(), "signed back in after sign-out");
+        b.ctl.devices_share().is_some() && b.status().devices.iter().any(|d| d.link == Some(crate::device_link_view::LinkLine::Lan))
+    });
+    never(&mut a, &mut b, Duration::from_secs(3), "signed back in after sign-out", |_, b| user_of(b).is_some());
 }
 
 // ---- VRChat through another of the member's computers (batch 1239) ----------------------------------------------------------

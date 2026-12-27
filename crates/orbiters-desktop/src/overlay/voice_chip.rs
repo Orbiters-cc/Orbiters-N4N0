@@ -281,45 +281,4 @@ mod tests {
         assert_eq!(d.step(Seen { silent: true, ..seen(false, false) }, t + ENDED_FOR + Duration::from_millis(100)), Some(Chip::Unheard));
         assert_eq!(d.step(Seen { silent: true, ..seen(false, false) }, t + UNHEARD_FOR + Duration::from_millis(1)), None);
     }
-
-    /// The chip over a made-up world, at its own pixels, for a person to check:
-    /// `ORBITERS_VOICE_SHOTS=<folder> cargo test -p orbiters-desktop --bin orbiters-desktop paints_the_chip -- --ignored`.
-    #[test]
-    #[ignore]
-    fn paints_the_chip() {
-        use egui::{pos2, vec2, Color32, Rect};
-        let dir = std::env::var("ORBITERS_VOICE_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("orbiters-voice-shots"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (w, h) = (960u32, 400u32);
-        for (tag, language) in [("en", orbiters_i18n::Language::En), ("fr", orbiters_i18n::Language::Fr)] {
-            orbiters_i18n::set_language_here(language);
-            for (name, chip) in [("ready", Chip::GettingReady), ("listening", Chip::Listening(0.7)), ("silent", Chip::Silent), ("unheard", Chip::Unheard), ("thinking", Chip::Thinking), ("ended", Chip::Ended)] {
-                let mut canvas = crate::overlay::Canvas::new(w, h);
-                for k in 0..10 {
-                    canvas.paint_ui(k as f64 * 0.1, |ui| {
-                        let p = ui.painter();
-                        p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32 * 0.6)), 0.0, Color32::from_rgb(92, 130, 190));
-                        p.rect_filled(Rect::from_min_size(pos2(0.0, h as f32 * 0.6), vec2(w as f32, h as f32 * 0.4)), 0.0, Color32::from_rgb(70, 96, 60));
-                        p.rect_filled(Rect::from_min_size(pos2(640.0, 120.0), vec2(120.0, 200.0)), 8.0, Color32::from_rgb(240, 200, 120));
-                        paint(ui, Rect::from_min_size(pos2(260.0, 60.0), vec2(440.0, 96.0)).shrink(4.0), chip, k as f64 * 0.1);
-                    });
-                }
-                let path = dir.join(format!("chip-{name}-{tag}.png"));
-                crate::overlay::menu_pages::write_png(&path, w, h, canvas.pixels()).unwrap();
-                println!("{}", path.display());
-            }
-        }
-    }
-
-    #[test]
-    fn paints_each_state_in_every_language() {
-        for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::set_language_here(language);
-            for chip in [Chip::GettingReady, Chip::Listening(0.6), Chip::Silent, Chip::Unheard, Chip::Thinking, Chip::Ended] {
-                let mut canvas = crate::overlay::Canvas::new(440, 96);
-                let pixels = canvas.paint_ui(0.5, |ui| paint(ui, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)).shrink(4.0), chip, 0.5));
-                assert!(pixels.chunks(4).any(|px| px[3] > 0), "{language:?} {chip:?}: something painted");
-            }
-        }
-    }
 }

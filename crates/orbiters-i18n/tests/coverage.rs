@@ -88,6 +88,31 @@ fn every_translation_keeps_the_placeholders_of_its_english() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// A translation that is the English again was forgotten. Short ones may well be the same (a name, "Social" in French): of three words
+/// and more only names are and what German says alike, and of the shorter ones those of the app's cards never.
+#[test]
+fn no_translation_is_the_english_again() {
+    const ALIKE: [&str; 4] = ["Hide Avatars Beyond", "Maximum Shown Avatars", "Orbiters - N4N0 · Setup", "Orbiters - N4N0 · Update"];
+    const SHORT: [&str; 14] = [
+        "Switching avatar…", "Public Avatars", "Found", "Your favorites", "You wore", "By {author}", "Equip", "Wearing", "Show", "Not now", "Talk with N4N0?", "Talk",
+        "Take a 3D picture", "+1 Explorer point",
+    ];
+    let word = |w: &str| !w.contains('{') && w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+    let (mut same, mut short) = (Vec::new(), BTreeSet::<&str>::new());
+    for language in Language::TRANSLATED {
+        for (area, english, translated) in entries(language) {
+            let text = english.rsplit('\u{4}').next().unwrap_or(&english);
+            let listed = SHORT.iter().find(|s| **s == text);
+            short.extend(listed);
+            if translated == text && (listed.is_some() || text.split_whitespace().filter(|w| word(w)).count() > 2) && !ALIKE.contains(&text) {
+                same.push(format!("{area}/{}: {text:?}", language.tag()));
+            }
+        }
+    }
+    assert!(same.is_empty(), "\n{}", same.join("\n"));
+    assert_eq!(short.len(), SHORT.len(), "the app says no more than these of them: {short:?}");
+}
+
 /// Two areas giving one English text two translations: the glossary decides, or `tr_ctx` tells them apart. Which one showed would depend on the order of folders.
 #[test]
 fn one_english_text_has_one_translation() {

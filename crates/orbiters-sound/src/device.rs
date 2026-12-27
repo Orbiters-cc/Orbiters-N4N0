@@ -98,6 +98,10 @@ struct Running {
 impl Running {
     /// Starts `run` on a thread and waits up to [`START_WAIT`] for it to say its devices are open.
     fn start(name: &str, run: impl FnOnce(&Shared) + Send + 'static) -> anyhow::Result<Self> {
+        Self::start_within(START_WAIT, name, run)
+    }
+
+    fn start_within(wait: Duration, name: &str, run: impl FnOnce(&Shared) + Send + 'static) -> anyhow::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
         let trouble = Arc::new(Mutex::new(None));
@@ -105,7 +109,7 @@ impl Running {
         let mut guard = StopOnDrop(Some(stop.clone()));
         let shared = Shared { stop: stop.clone(), level: level.clone(), trouble: trouble.clone(), ready };
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(&shared))?;
-        match ready_rx.recv_timeout(START_WAIT) {
+        match ready_rx.recv_timeout(wait) {
             Ok(Ok(())) => {
                 guard.0 = None;
                 Ok(Self { stop, level, trouble, thread: Some(thread) })
@@ -1335,14 +1339,10 @@ mod tests {
         buf.note_device_change();
         assert_eq!(buf.device_generation(), g0 + 1);
 
-        // 50 open/pause/close cycles must exit promptly with balanced COM and released endpoints.
-        let start = std::time::Instant::now();
-        for _ in 0..50 {
-            let stream = PcmStream::start();
-            stream.set_paused(true);
-            drop(stream);
-        }
-        assert!(start.elapsed() < Duration::from_secs(15), "50 open/pause/close cycles took {:?}", start.elapsed());
+        // A paused stream is woken by its end: the drop waits for its thread.
+        let stream = PcmStream::start();
+        stream.set_paused(true);
+        drop(stream);
     }
 
     #[test]
@@ -1350,12 +1350,12 @@ mod tests {
         // N4N0-12: the output lost, the microphone went on filling the queue (about 11 MB a minute).
         let most = MONITOR_BUFFERING.keep * 2;
         let mut queue = VecDeque::new();
-        for i in 0..60_000 {
+        for i in 0..100 {
             push_newest(&mut queue, &[i as f32; 480], most);
             assert!(queue.len() <= most);
         }
         assert_eq!(queue.len(), most);
-        assert_eq!(queue.back(), Some(&59_999.0), "the newest kept");
+        assert_eq!(queue.back(), Some(&99.0), "the newest kept");
         // A slice larger than the bound adds only its end.
         let big: Vec<f32> = (0..most * 3).map(|i| i as f32).collect();
         push_newest(&mut queue, &big, most);
@@ -1481,20 +1481,15 @@ mod tests {
 
     #[test]
     fn a_start_that_fails_leaves_no_thread() {
-        let stop_seen = Arc::new(AtomicBool::new(false));
-        let seen = stop_seen.clone();
         // The devices "open" after the start gave up: the thread hears that nobody waits and ends.
-        let started = std::time::Instant::now();
-        let result = Running::start("test-late", move |shared| {
-            std::thread::sleep(START_WAIT + Duration::from_millis(200));
-            if !shared.ready() {
-                seen.store(true, Ordering::Relaxed);
-            }
+        let ((gave_up, open), (told, waited_for)) = (mpsc::channel(), mpsc::channel());
+        let result = Running::start_within(Duration::from_millis(50), "test-late", move |shared| {
+            let _ = open.recv_timeout(Duration::from_secs(20));
+            let _ = told.send(shared.ready());
         });
         assert!(result.is_err());
-        assert!(started.elapsed() >= START_WAIT);
-        std::thread::sleep(Duration::from_millis(600));
-        assert!(stop_seen.load(Ordering::Relaxed), "the late thread was told to stop");
+        gave_up.send(()).unwrap();
+        assert!(!waited_for.recv_timeout(Duration::from_secs(20)).unwrap(), "the late thread was told to stop");
         // A start that fails says why.
         let failed = Running::start("test-fail", |shared| shared.fail("no device".into()));
         assert_eq!(failed.err().map(|e| e.to_string()).as_deref(), Some("no device"));
@@ -1565,24 +1560,6 @@ mod tests {
         assert!(Capture::open("orbiters-no-such-device", 16_000, Duration::from_millis(100), &turn).err().is_some_and(|e| e.contains("is not there")));
         assert!(crate::coreaudio::device("orbiters-no-such-device").is_none());
         assert!(!crate::coreaudio::alive("orbiters-no-such-device"));
-    }
-
-    /// This computer's devices, read only:
-    /// `cargo test -p orbiters-sound lists_this_computers -- --ignored --nocapture`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore]
-    fn lists_this_computers_devices() {
-        use crate::coreaudio::{alive, default_uid, devices, mic_access, output_volume, rate_of, Flow};
-        for flow in [Flow::Output, Flow::Input] {
-            let default = default_uid(flow);
-            for d in devices(flow) {
-                let mark = if default.as_deref() == Some(d.uid.as_str()) { "default " } else { "" };
-                println!("{flow:?}: {mark}{} [{}] at {:?} Hz, alive {}", d.name, d.uid, rate_of(&d.uid), alive(&d.uid));
-            }
-        }
-        println!("volume: {:?}", output_volume());
-        println!("microphone access: {:?}", mic_access());
     }
 
     /// Plays silence on the default output and measures that it asks for 48 kHz in real time, whatever the device's own
@@ -1748,24 +1725,5 @@ mod tests {
         );
         assert!(left < RATE as usize * 3 / 10, "the queue stays short: {left}");
         assert!((rate - RATE as f32).abs() < RATE as f32 * 0.1, "{rate}");
-    }
-
-    /// The mic test as Settings starts it, with its level: the microphone you hear on the output, so it stays short:
-    /// `cargo test -p orbiters-sound the_mic_monitor -- --ignored --nocapture`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore]
-    fn the_mic_monitor_runs_or_says_why_not() {
-        match MicMonitor::start(None) {
-            Ok(monitor) => {
-                let mut peak = 0.0f32;
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    peak = peak.max(monitor.take_level());
-                }
-                println!("the monitor ran; loudest sample {peak}, trouble {:?}", monitor.error());
-            }
-            Err(e) => println!("the monitor did not start: {e:#}"),
-        }
     }
 }

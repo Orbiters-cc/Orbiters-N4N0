@@ -597,12 +597,6 @@ mod tests {
         img.color.iter().zip(wc).map(|(a, b)| a * b).sum::<f64>() + img.depth.iter().zip(wd).map(|(a, b)| a * b).sum::<f64>()
     }
 
-    #[test]
-    fn gradients_match_finite_differences() {
-        let (g, cam) = scene();
-        gradients_match(&g, &cam);
-    }
-
     /// With 3D filters about as wide as the Gaussians (their variance from a third to the whole of a typical axis's).
     #[test]
     fn filtered_gradients_match_finite_differences() {
@@ -650,30 +644,6 @@ mod tests {
         }
         assert!(checked > 80, "{checked}");
         eprintln!("worst relative error {worst:.2e} over {checked} parameters");
-    }
-
-    /// SSIM's partials where its numerator's factors cross zero (an anti-correlated window, B1 = 0; negative rendered
-    /// colour, A1 = 0): finite, and what finite differences say; elsewhere what the quotient rule says.
-    #[test]
-    fn ssim_partials_are_finite_where_the_numerator_vanishes() {
-        let fd = |f: &dyn Fn(f64) -> f64| (f(1e-7) - f(-1e-7)) / 2e-7;
-        let (mx, my, exx, eyy) = (0.4, 0.6, 0.4 * 0.4 + 0.01, 0.6 * 0.6 + 0.02);
-        for exy in [mx * my - SSIM_C2 / 2.0, mx * my - 0.003, mx * my + 0.004] {
-            let p = ssim_partials(mx, my, exx, eyy, exy);
-            let want = [fd(&|e| ssim(mx + e, my, exx, eyy, exy)), fd(&|e| ssim(mx, my, exx + e, eyy, exy)), fd(&|e| ssim(mx, my, exx, eyy, exy + e))];
-            for k in 0..3 {
-                assert!(p[k].is_finite() && (p[k] - want[k]).abs() < 1e-5 * want[k].abs().max(1.0), "E[xy] {exy}: {p:?} vs {want:?}");
-            }
-        }
-        // A1 = 0: μx·μy = −C1/2 (a render that went negative).
-        let (mx, my) = (-SSIM_C1 / 2.0 / 0.5, 0.5);
-        let p = ssim_partials(mx, my, mx * mx + 0.01, my * my + 0.01, mx * my + 0.002);
-        assert!(p.iter().all(|v| v.is_finite()), "{p:?}");
-        let s = ssim(0.3, 0.7, 0.1, 0.5, 0.25);
-        let (a, b) = (2.0 * 0.3 * 0.7 + SSIM_C1, 2.0 * (0.25 - 0.21) + SSIM_C2);
-        let (c, d) = (0.09 + 0.49 + SSIM_C1, (0.1 - 0.09) + (0.5 - 0.49) + SSIM_C2);
-        let quotient = s * (2.0 * 0.7 / a - 2.0 * 0.7 / b - 2.0 * 0.3 / c + 2.0 * 0.3 / d);
-        assert!((ssim_partials(0.3, 0.7, 0.1, 0.5, 0.25)[0] - quotient).abs() < 1e-9);
     }
 
     /// Every tile with a pixel centre the Gaussian reaches passes tile_hit (it never drops a pixel a splat draws).

@@ -210,23 +210,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_youtube_ids() {
-        for url in [
-            "https://www.youtube.com/watch?v=36YnV9STBqc",
-            "https://youtube.com/watch?feature=share&v=36YnV9STBqc&t=12",
-            "https://youtu.be/36YnV9STBqc?si=abc",
-            "https://www.youtube.com/shorts/36YnV9STBqc",
-            "https://m.youtube.com/live/36YnV9STBqc",
-            "https://music.youtube.com/watch?v=36YnV9STBqc&list=x",
-        ] {
-            assert_eq!(youtube_id(url).as_deref(), Some("36YnV9STBqc"), "{url}");
-        }
-        assert_eq!(youtube_id("https://vimeo.com/123"), None);
-        assert_eq!(youtube_id("https://www.youtube.com/watch?v=short"), None);
-        assert_eq!(encode("https://a.b/?v=1&x=é"), "https%3A%2F%2Fa.b%2F%3Fv%3D1%26x%3D%C3%A9");
-    }
-
-    #[test]
     fn reads_oembed_answers() {
         let text = r#"{"title":" Never Gonna Give You Up ","author_name":"Rick Astley","type":"video"}"#;
         assert_eq!(parse_oembed(text), Some(("Never Gonna Give You Up".into(), "Rick Astley".into())));

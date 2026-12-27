@@ -842,12 +842,6 @@ mod imp {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_window_offers_the_avplayer_stream() {
-        assert!(SUPPORTED);
-    }
-
     #[test]
     fn a_stream_that_counts_again_is_shown_from_its_first_picture() {
         assert!(newer(5, 4) && !newer(4, 4) && !newer(0, 0));

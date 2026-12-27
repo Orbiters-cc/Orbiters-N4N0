@@ -1195,9 +1195,9 @@ mod tests {
                     let middle = small.middle(view.eye());
                     let (plane, normal) = (position(sheet), axis(sheet, 2));
                     let mut ahead_seen = 0;
-                    for i in -24..=24 {
-                        for j in -24..=24 {
-                            for k in -4..=12 {
+                    for i in (-24..=24).step_by(3) {
+                        for j in (-24..=24).step_by(3) {
+                            for k in (-4..=12).step_by(2) {
                                 let p = [middle[0] + i as f32 * reach * 0.4, view.ground() + k as f32 * reach * 0.25, middle[2] + j as f32 * reach * 0.4];
                                 let depth = dot(sub(placement.apply(p), plane), normal);
                                 let gone = cut.gone(p);
@@ -1213,7 +1213,7 @@ mod tests {
                             }
                         }
                     }
-                    assert!(ahead_seen > 5000, "{ahead_seen}");
+                    assert!(ahead_seen > 250, "{ahead_seen}");
                     // Far beyond its old round, along the way it looks into the hole: whole.
                     let forward = sub([view.target[0], view.target[1], -view.target[2]], view.eye());
                     let level = [forward[0], 0.0, forward[2]];

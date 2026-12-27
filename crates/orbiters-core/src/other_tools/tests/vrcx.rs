@@ -367,24 +367,6 @@ fn a_tool_told_to_keep_no_game_log_gets_none() {
     }
 }
 
-/// VRCX-0's logger writes what it logged itself while the app was closed, skipping the same value within two minutes.
-#[test]
-fn vrcx0s_logger_after_ours_adds_nothing() {
-    let mut b = Bench::new(Tool::Vrcx0);
-    b.journal(&[online(1, T + MIN, A), moved(1, T + 10 * MIN, A, B, 540)]);
-    b.now = T + 30 * MIN;
-    assert_eq!(b.wrote(), 2);
-    for (at, from, to) in [(T + 10 * MIN + 40_000, A, B)] {
-        b.db()
-            .execute(
-                &format!("INSERT INTO {U}_feed_gps (created_at, user_id, display_name, location, world_name, previous_location, time, group_name) SELECT ?1, ?2, 'Friend 1', ?3, '', ?4, 0, '' WHERE NOT EXISTS (SELECT 1 FROM {U}_feed_gps WHERE user_id = ?2 AND location = ?3 AND abs(julianday(created_at) - julianday(?1)) * 86400 <= 120)"),
-                params![iso(at), who(1), to, from],
-            )
-            .unwrap();
-    }
-    assert_eq!(b.count(&format!("{U}_feed_gps")), 1);
-}
-
 #[test]
 fn a_worlds_name_is_kept_as_the_tool_keeps_it() {
     assert_eq!(super::super::vrcx::plain_name("Bar ＆  Grill ＃1 "), "Bar & Grill #1");

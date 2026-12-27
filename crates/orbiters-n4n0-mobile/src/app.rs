@@ -1165,8 +1165,10 @@ mod tests {
 
         core.act_now(Action::States(StateAction::Save { name: Some("Hoodie on".into()), size: false, pose: false, default: false }));
         wait_for("the saved state", || core.snapshot().n4n0.states.states.iter().any(|s| s.name == "Hoodie on" && s.parameters == 2));
-        let file = std::fs::read_to_string(d.join("avatar-states.json")).unwrap();
-        assert!(file.contains("Hoodie on") && file.contains("avtr_test"), "{file}");
+        // Shown first, written next.
+        let file = || std::fs::read_to_string(d.join("avatar-states.json")).unwrap_or_default();
+        wait_for("the state's file", || file().contains("Hoodie on"));
+        assert!(file().contains("avtr_test"), "{}", file());
         let id = core.snapshot().n4n0.states.states[0].id.clone();
         core.act_now(Action::States(StateAction::Default { id: Some(id.clone()) }));
         wait_for("the default", || core.snapshot().n4n0.states.states[0].default);
@@ -1180,7 +1182,7 @@ mod tests {
         while Instant::now() < deadline
             && !sent.iter().any(|(a, v): &(String, Vec<rosc::OscType>)| a == "/avatar/parameters/Hoodie" && v == &vec![rosc::OscType::Bool(true)])
         {
-            if let Ok((n, _)) = quest.recv_from(&mut buf) {
+            if let Ok(n) = orbiters_core::osc::hear(&quest, &mut buf) {
                 fn walk(p: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
                     match p {
                         rosc::OscPacket::Message(m) => out.push((m.addr, m.args)),
@@ -1225,7 +1227,7 @@ mod tests {
         }))
         .unwrap();
         quest.send_to(&packet, to_phone).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while core.latest.lock().unwrap().first(&format!("{PARAMETERS_PREFIX}GoLocoPose")).is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }

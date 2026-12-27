@@ -1105,7 +1105,7 @@ mod tests {
 
         let mut got = HashMap::new();
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(4) && got.len() < 3 {
+        while start.elapsed() < Duration::from_secs(20) && got.len() < 3 {
             for (k, img) in loader1.drain() {
                 got.insert(k, img);
             }

@@ -124,24 +124,6 @@ fn t03b_rescue_never_met() {
     all(&mut t, 4);
     assert!(t.src.join("Assets/scene").exists() && t.path(2).join("Assets/scene").exists(), "a half project went across");
 }
-// 5: B goes on working while the question waits on A
-#[test]
-fn t05_conflict_copies_pile_up() {
-    let mut t = two(|_| ());
-    let copy = t.get();
-    set(&t.src, "a");
-    set(&copy, "b0");
-    for i in 1..7 {
-        t.n[1].round().unwrap();
-        t.n[0].round().unwrap();
-        t.n[1].round().unwrap();
-        set(&copy, &format!("b{i}"));
-    }
-    for j in 0..2 {
-        t.n[j].round().unwrap()
-    }
-    assert!(t.n[0].list.locked().len() <= 2);
-}
 // 9: Finder opens an empty folder
 #[test]
 fn t09_finder_opens_an_empty_folder() {

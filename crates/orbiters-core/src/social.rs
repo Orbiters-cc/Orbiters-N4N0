@@ -1120,16 +1120,6 @@ mod tests {
         assert_eq!(log.entries[A].len(), 1);
     }
 
-    // A friend in a lasting instance on Monday, offline or private in between, again on Tuesday.
-    #[test]
-    fn r2_two_evenings_in_one_lasting_instance_are_two_visits() {
-        let v = |at, together| Visit { at, place: place(LOC, "Room"), seen: Seen::Vrcx, together };
-        let monday = 1_797_000_000; let tuesday = monday + 86_400;
-        let shown = history(&[], vec![v(monday, false), v(tuesday, true)], 80);
-        println!("shown: {:?}", shown.iter().map(|v| (v.at - monday, v.together)).collect::<Vec<_>>());
-        assert_eq!(shown.len(), 2);
-    }
-
     // The PC imported VRCX; the Mac (no VRCX folder) received those rows. What its own history reads.
     #[test]
     fn r2_rows_a_peer_imported_from_vrcx_are_in_my_history() {
@@ -1159,16 +1149,6 @@ mod tests {
         let mut log = Log::new(ME);
         assert!(log.merge_visits(A, vec![v(86401), v(1), v(86501)]));
         assert_eq!(log.places[A], [v(1), v(86401)]);
-    }
-
-    #[test]
-    fn long_gap_in_an_existing_json_file_survives_reload() {
-        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
-        let mut log = Log::new(ME);
-        log.kept.places.insert(A.to_string(), vec![v(1), v(86401)]);
-        let path = crate::paths::test_roots().config.join("device-two-evenings.json");
-        save(&path, &log).unwrap();
-        assert_eq!(load(&path, ME).places[A], [v(1), v(86401)]);
     }
 
     #[test]

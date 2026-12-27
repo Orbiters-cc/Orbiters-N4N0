@@ -544,7 +544,7 @@ fn a_host_heartbeats_and_says_when_its_feed_is_down() {
     let first = f.next_batch("usr_a", 1, false).unwrap();
     assert!(f.acknowledged(first.delivery, first.seq));
     assert!(f.next_batch("usr_a", 1, false).is_none(), "nothing due yet");
-    std::thread::sleep(HEARTBEAT + Duration::from_millis(50));
+    f.sent_at -= HEARTBEAT;
     let beat = f.next_batch("usr_a", 1, false).expect("a heartbeat");
     assert!(beat.m.is_empty() && beat.seq == first.seq + 1 && !beat.feed_down);
     assert!(f.acknowledged(beat.delivery, beat.seq));

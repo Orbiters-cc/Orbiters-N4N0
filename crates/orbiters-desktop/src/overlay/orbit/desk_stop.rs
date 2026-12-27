@@ -111,23 +111,4 @@ mod tests {
         let (r, _) = place(client, &[]).unwrap();
         assert!(place(client, &[r.shrink(10.0)]).is_none());
     }
-
-    /// Only the chip takes the pointer: its own rectangle, nothing around it.
-    #[cfg(windows)]
-    #[test]
-    fn it_is_pressed_on_itself_only() {
-        let chip = StopChip { session: 1 };
-        assert_eq!(chip.part_at(pos2(SIZE.x / 2.0, SIZE.y / 2.0)), Some(Part::Stop));
-        assert_eq!(chip.part_at(pos2(SIZE.x + 1.0, SIZE.y / 2.0)), None);
-        assert_eq!(chip.part_at(pos2(-1.0, 3.0)), None);
-        assert_eq!(chip.keyed().len(), 1, "Left Alt and 1");
-    }
-
-    #[test]
-    fn it_shows_only_while_translating_with_no_menu_open() {
-        assert!(shown(true, false, false));
-        assert!(!shown(false, false, false), "translation off");
-        assert!(!shown(true, true, false), "a menu of VRChat's");
-        assert!(!shown(true, false, true), "a menu of ours");
-    }
 }

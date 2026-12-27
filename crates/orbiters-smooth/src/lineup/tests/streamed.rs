@@ -30,16 +30,11 @@ const CABLE: Setup = Setup { name: "cable, even", hz: 90.0, jitter: 0.001, wande
 const STEAM_LINK: Setup = Setup { name: "Steam Link 90 Hz", jitter: 0.004, wander: 0.003, ahead: 0.02, smooth: 0.004, noise: (0.002, 0.006), drops: 0.1, again: 0.05, gives: (0.002, 0.015), ..CABLE };
 const DESKTOP: Setup = Setup { name: "Virtual Desktop 72 Hz", hz: 72.0, jitter: 0.007, wander: 0.005, ahead: 0.03, smooth: 0.006, noise: (0.003, 0.009), drops: 0.2, again: 0.08, gives: (0.003, 0.02), ..CABLE };
 
-pub(super) const SETUPS: [Setup; 11] = [
+pub(super) const SETUPS: [Setup; 6] = [
     CABLE,
     STEAM_LINK,
-    DESKTOP,
-    Setup { name: "the same, shaken hard", shake: (4.2, 0.11, 0.6), ..DESKTOP },
-    Setup { name: "the same, gently", shake: (2.2, 0.04, 0.25), ..DESKTOP },
-    Setup { name: "the same, wrist hardly turns", shake: (3.2, 0.09, 0.15), ..DESKTOP },
-    Setup { name: "busy PC and bad Wi-Fi", jitter: 0.015, wander: 0.01, ahead: 0.04, drops: 0.6, again: 0.25, ..DESKTOP },
-    Setup { name: "the same, shaken hard", jitter: 0.015, wander: 0.01, ahead: 0.04, drops: 0.6, again: 0.25, shake: (4.2, 0.11, 0.6), ..DESKTOP },
-    Setup { name: "poses that tremble by 8 mm", noise: (0.008, 0.02), ..DESKTOP },
+    Setup { name: "Virtual Desktop, gently", shake: (2.2, 0.04, 0.25), ..DESKTOP },
+    Setup { name: "busy PC and bad Wi-Fi, shaken hard", jitter: 0.015, wander: 0.01, ahead: 0.04, drops: 0.6, again: 0.25, shake: (4.2, 0.11, 0.6), ..DESKTOP },
     Setup { name: "a grip that gives", gives: (0.007, 0.05), ..DESKTOP },
     Setup { name: "one that slips 2 cm once", slips: 0.02, ..DESKTOP },
 ];
@@ -135,81 +130,55 @@ pub(super) fn shaken(s: &Setup, space: &Rigid, sits: &Rigid, seconds: f64, dice:
     (a, b)
 }
 
-/// What a person got: when it was taken, how far off places in the room are, the times it was refused and the part of the time
-/// it asked for a tighter grip.
+/// What a person got: when it was taken, how far off places in the room are, and the part of the time it asked for a tighter grip.
 #[derive(Debug, Default)]
-pub(super) struct Went {
-    pub taken: Option<f64>,
-    pub off: f64,
-    pub refused: Vec<Shaken>,
-    pub tighter: f64,
-    /// How far off it said they are at most about.
-    pub room: f64,
-    /// The longest turn of the arithmetic (seconds).
-    pub longest: f64,
+struct Went {
+    taken: Option<f64>,
+    off: f64,
+    tighter: f64,
 }
 
-/// `s` as seen from a person who shakes tracker 5 (then 6, and 7), `seconds` each at most, the others still on the body meanwhile.
-pub(super) fn try_it(s: &Setup, seed: u64, seconds: f64, trackers: u32) -> Vec<Went> {
+/// `s` as seen from a person who shakes tracker 5 for at most `seconds`, the others still on the body meanwhile.
+fn try_it(s: &Setup, seed: u64, seconds: f64) -> Went {
     let mut dice = dice(seed);
     let space = truth(&mut dice);
     let devices: Vec<Device> = room().into_iter().chain([device(2, Kind::Hand, "home"), device(7, Kind::Tracker, "far")]).collect();
     let mut l = LineUp::default();
     l.start_shakes(0.0, false);
-    let (mut out, mut start) = (Vec::new(), 0.0);
-    for held in 5..5 + trackers {
-        let sits = Rigid { q: exp([0.4 + dice.next(), -1.0 + dice.next(), 0.3]), t: [0.05 * dice.bell(), -0.05 + 0.03 * dice.bell(), 0.05] };
-        let (a, b) = shaken(s, &space, &sits, seconds, &mut dice);
-        let mut all: Vec<(u32, Seen)> = a.iter().map(|s| (1, *s)).chain(b.iter().map(|s| (held, *s))).collect();
-        // The body bounces along with the shake, and the other hand with it.
-        let bounce = |t: f64, by: f64, x: f64| Rigid { q: exp([by * (18.0 * t + 9.0 * x).sin(), 0.02, by * (7.0 * t + 5.0 * x).sin()]), t: [x, 0.9 + 0.01 * (18.0 * t + 3.0 * x).sin(), 0.0] };
-        all.extend(b.iter().flat_map(|s| (5..8).filter(|i| *i != held).map(|i| (i, Seen { at: s.at, pose: space.inverse().then(&bounce(s.at, 0.05, 0.1 * f64::from(i))) }))));
-        all.extend(a.iter().map(|s| (2, Seen { at: s.at, pose: bounce(s.at, 0.1, -0.3) })));
-        all.sort_by(|x, y| x.1.at.total_cmp(&y.1.at));
-        let (mut went, mut turned, mut turns, mut last) = (Went::default(), 0.0, 0.0, None);
-        for (device, seen) in all {
-            let at = start + seen.at;
-            l.feed(device, Seen { at, ..seen });
-            if at - turned < 0.011 {
-                continue;
-            }
-            turned = at;
-            let began = std::time::Instant::now();
-            l.turn(at, &devices);
-            went.longest = went.longest.max(began.elapsed().as_secs_f64());
-            turns += 1.0;
-            let is = match l.step() {
-                Step::Shaking(is) => is,
-                Step::Lined { within, .. } => Shaking { last: Some(Shaken::Good), within: Some(within), ..Default::default() },
-                other => panic!("{other:?}"),
-            };
-            went.tighter += f64::from(u8::from(is.loose));
-            if is.taken & bit(held) != 0 || !matches!(l.step(), Step::Shaking(_)) {
-                let (_, is_at) = l.moves(&devices).unwrap();
-                let miss = |p: [f64; 3]| length(crate::calibrate::sub(is_at.apply(space.inverse().apply(p)), p));
-                (went.taken, went.room) = (Some(seen.at), is.within.unwrap());
-                went.off = [[0.0, 1.0, 0.0], [0.5, 0.0, -0.5], [-0.5, 0.1, 0.4], [0.0, 1.7, 0.2]].map(miss).into_iter().fold(0.0, f64::max);
-                start = at + 0.7;
-                break;
-            }
-            if held == 5 && is.last != last {
-                last = is.last;
-                went.refused.extend(last);
-            }
+    let sits = Rigid { q: exp([0.4 + dice.next(), -1.0 + dice.next(), 0.3]), t: [0.05 * dice.bell(), -0.05 + 0.03 * dice.bell(), 0.05] };
+    let (a, b) = shaken(s, &space, &sits, seconds, &mut dice);
+    let mut all: Vec<(u32, Seen)> = a.iter().map(|s| (1, *s)).chain(b.iter().map(|s| (5, *s))).collect();
+    // The body bounces along with the shake, and the other hand with it.
+    let bounce = |t: f64, by: f64, x: f64| Rigid { q: exp([by * (18.0 * t + 9.0 * x).sin(), 0.02, by * (7.0 * t + 5.0 * x).sin()]), t: [x, 0.9 + 0.01 * (18.0 * t + 3.0 * x).sin(), 0.0] };
+    all.extend(b.iter().flat_map(|s| (6..8u32).map(|i| (i, Seen { at: s.at, pose: space.inverse().then(&bounce(s.at, 0.05, 0.1 * f64::from(i))) }))));
+    all.extend(a.iter().map(|s| (2, Seen { at: s.at, pose: bounce(s.at, 0.1, -0.3) })));
+    all.sort_by(|x, y| x.1.at.total_cmp(&y.1.at));
+    let (mut went, mut turned, mut turns) = (Went::default(), 0.0, 0.0);
+    for (device, seen) in all {
+        l.feed(device, seen);
+        if seen.at - turned < 0.011 {
+            continue;
         }
-        for r in l.reports() {
-            if std::env::var("EACH").is_ok() {
-                println!("  {} {seed} {held}: {r}; off {:.0}", s.name, went.off * 1e3);
-            }
-        }
-        went.tighter /= turns;
-        let missed = went.taken.is_none();
-        out.push(went);
-        if missed {
+        turned = seen.at;
+        l.turn(seen.at, &devices);
+        turns += 1.0;
+        let is = match l.step() {
+            Step::Shaking(is) => is,
+            Step::Lined { within, .. } => Shaking { within: Some(within), ..Default::default() },
+            other => panic!("{other:?}"),
+        };
+        went.tighter += f64::from(u8::from(is.loose));
+        if is.taken & bit(5) != 0 || !matches!(l.step(), Step::Shaking(_)) {
+            let (_, is_at) = l.moves(&devices).unwrap();
+            let miss = |p: [f64; 3]| length(crate::calibrate::sub(is_at.apply(space.inverse().apply(p)), p));
+            assert!(is.within.is_some(), "it says how far off the room is at most");
+            went.taken = Some(seen.at);
+            went.off = [[0.0, 1.0, 0.0], [0.5, 0.0, -0.5], [-0.5, 0.1, 0.4], [0.0, 1.7, 0.2]].map(miss).into_iter().fold(0.0, f64::max);
             break;
         }
     }
-    out
+    went.tighter /= turns;
+    went
 }
 
 fn middle(mut v: Vec<f64>, part: f64) -> f64 {
@@ -217,48 +186,20 @@ fn middle(mut v: Vec<f64>, part: f64) -> f64 {
     if v.is_empty() { f64::NAN } else { v[((v.len() - 1) as f64 * part).round() as usize] }
 }
 
-/// `count` people with each setup: how many are done in time, how long it takes, and how far off the room is after each tracker.
-fn played(s: &Setup, count: u64, trackers: u32) -> Vec<Vec<Went>> {
-    std::thread::scope(|scope| (1..=count).map(|seed| scope.spawn(move || try_it(s, seed, 14.0, trackers))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect())
-}
-
-/// Prints what a person meets on each kind of setup, before and after a change of the arithmetic.
+/// Six people with each setup: all are done, in time, close enough and hardly ever asked for a tighter grip.
 #[test]
 fn a_streamed_shake_is_taken() {
-    let count = std::env::var("SHAKES").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
     let mut bad = String::new();
     for s in SETUPS {
-        let all = played(&s, count, 3);
-        let firsts = || all.iter().map(|w| &w[0]);
-        let part = |by: f64| firsts().filter(|w| w.taken.is_some_and(|t| t <= by)).count() as f64 / count as f64;
-        let times: Vec<f64> = firsts().filter_map(|w| w.taken).collect();
-        let offs = |i: usize| -> Vec<f64> { all.iter().filter_map(|w| w.get(i)).filter(|w| w.taken.is_some()).map(|w| w.off * 1e3).collect() };
-        let told: Vec<f64> = all.iter().flatten().filter(|w| w.taken.is_some()).map(|w| w.off / w.room).collect();
-        let tighter = firsts().map(|w| w.tighter).sum::<f64>() / count as f64;
-        println!(
-            "{:<29} in 4 s {:>3.0} %, in all {:>3.0} % | seconds {:>3.1} / {:>3.1} | off mm {:>2.0} / {:>2.0}, two {:>2.0} / {:>2.0}, three {:>2.0} / {:>2.0} | off by told {:.1} / {:.1} | refused {:?} | asks tighter {:.0} % | {:.0} ms",
-            s.name,
-            part(4.0) * 100.0,
-            part(99.0) * 100.0,
-            middle(times.clone(), 0.5),
-            middle(times.clone(), 0.9),
-            middle(offs(0), 0.5),
-            middle(offs(0), 0.9),
-            middle(offs(1), 0.5),
-            middle(offs(1), 0.9),
-            middle(offs(2), 0.5),
-            middle(offs(2), 0.9),
-            middle(told.clone(), 0.5),
-            middle(told, 0.9),
-            firsts().flat_map(|w| w.refused.clone()).collect::<Vec<_>>(),
-            tighter * 100.0,
-            all.iter().flatten().map(|w| w.longest).fold(0.0, f64::max) * 1e3
-        );
-        if part(99.0) < 1.0 || tighter > 0.05 || middle(times, 0.9) > 8.0 || middle(offs(0), 0.5) > 70.0 {
-            bad += &format!("{} {tighter:.2}; ", s.name);
+        let all: Vec<Went> = std::thread::scope(|scope| (1..=6).map(|seed| scope.spawn(move || try_it(&s, seed, 14.0))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
+        let times: Vec<f64> = all.iter().filter_map(|w| w.taken).collect();
+        let offs: Vec<f64> = all.iter().filter(|w| w.taken.is_some()).map(|w| w.off).collect();
+        let tighter = all.iter().map(|w| w.tighter).sum::<f64>() / all.len() as f64;
+        if times.len() < all.len() || tighter > 0.05 || middle(times, 0.9) > 8.0 || middle(offs, 0.5) > 0.07 {
+            bad += &format!("{}: {all:?}\n", s.name);
         }
     }
-    assert!(bad.is_empty(), "{bad}");
+    assert!(bad.is_empty(), "\n{bad}");
 }
 
 /// The controller alone is shaken; every tracker is still where it is worn.

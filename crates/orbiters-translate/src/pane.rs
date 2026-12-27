@@ -39,11 +39,6 @@ pub fn frame_in_hand(controller: &M34) -> Pane {
     Pane { pose, size: FRAME_SIZE }
 }
 
-/// The frame's place in the controller's space, as SteamVR's tracked-device-relative transform wants it.
-pub fn frame_offset() -> M34 {
-    [[1.0, 0.0, 0.0, FRAME_IN_HAND[0]], [0.0, 1.0, 0.0, FRAME_IN_HAND[1]], [0.0, 0.0, 1.0, FRAME_IN_HAND[2]]]
-}
-
 /// A part of an eye's picture this small (pixels, its shorter side) is not read: the pane is too far or seen edge on.
 pub const SMALLEST_AREA: f32 = 64.0;
 /// Around the pane's outline, this share of its size is read too (a sign half in the frame is still read whole).
@@ -148,110 +143,9 @@ impl Steady {
     }
 }
 
-/// The hand-held frame's picture, `w` x `h` (straight RGBA): its four corners marked in `colour`, with a dark edge for any
-/// background, nothing between them (nothing floating has a frame: what it shows is the room). `reading` adds a small dot in its
-/// top right corner while a look is being read or translated through it.
-pub fn frame_picture(w: u32, h: u32, colour: [u8; 3], reading: bool) -> Vec<u8> {
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let s = w.min(h) as f32;
-    let (arm, thick, edge) = ((s * 0.22).round() as i32, (s * 0.035).round().max(2.0) as i32, (s * 0.015).round().max(1.0) as i32);
-    let put = |px: &mut Vec<u8>, x: i32, y: i32, c: [u8; 4]| {
-        if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
-            let i = ((y as u32 * w + x as u32) * 4) as usize;
-            if px[i + 3] < c[3] || c[3] == 255 {
-                px[i..i + 4].copy_from_slice(&c);
-            }
-        }
-    };
-    let (wi, hi) = (w as i32, h as i32);
-    let corners = [(0, 0, 1, 1), (wi - 1, 0, -1, 1), (wi - 1, hi - 1, -1, -1), (0, hi - 1, 1, -1)];
-    // The dark edge first, then the colour over it.
-    for (pass, grow, c) in [(0, edge, [0, 0, 0, 150]), (1, 0, [colour[0], colour[1], colour[2], 255])] {
-        let _ = pass;
-        for &(cx, cy, sx, sy) in &corners {
-            for a in -grow..arm + grow {
-                for t in -grow..thick + grow {
-                    put(&mut px, cx + sx * (a + edge), cy + sy * (t + edge), c);
-                    put(&mut px, cx + sx * (t + edge), cy + sy * (a + edge), c);
-                }
-            }
-        }
-    }
-    if reading {
-        let r = thick as f32 * 1.6;
-        let (dx, dy) = (wi as f32 - arm as f32 * 0.5, arm as f32 * 0.5);
-        for y in (dy - r - 2.0) as i32..=(dy + r + 2.0) as i32 {
-            for x in (dx - r - 2.0) as i32..=(dx + r + 2.0) as i32 {
-                let d = ((x as f32 - dx).powi(2) + (y as f32 - dy).powi(2)).sqrt();
-                if d <= r + 1.0 {
-                    put(&mut px, x, y, if d <= r { [colour[0], colour[1], colour[2], 255] } else { [0, 0, 0, 150] });
-                }
-            }
-        }
-    }
-    px
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{Mirror, IDENTITY};
-
-    /// An eye at the origin looking along -z, 90 degrees across, 1000 x 1000 pixels.
-    fn eye() -> EyeView {
-        EyeView { eye: IDENTITY, mirror: Mirror { from: [-1.0, -1.0], spans: [2.0, 2.0] }, size: [1000.0, 1000.0] }
-    }
-
-    /// A pane facing the eye at the origin, its middle at `at`.
-    fn facing(at: V3) -> Pane {
-        Pane { pose: [[1.0, 0.0, 0.0, at[0]], [0.0, 1.0, 0.0, at[1]], [0.0, 0.0, 1.0, at[2]]], size: FRAME_SIZE }
-    }
-
-    #[test]
-    fn a_frame_held_ahead_reads_only_what_is_inside_it() {
-        // 40 cm ahead: 0.18 m wide is 0.45 tangents, 225 px of 1000, about the middle.
-        let area = facing([0.0, 0.0, -0.4]).read_area(&eye()).expect("in view");
-        let [x, y, w, h] = area;
-        assert!((x as f32 + w as f32 / 2.0 - 500.0).abs() < 2.0 && (y as f32 + h as f32 / 2.0 - 500.0).abs() < 2.0, "{area:?}");
-        assert!((w as f32 - 225.0 * (1.0 + 2.0 * AREA_MARGIN)).abs() < 3.0, "{area:?}");
-        // Off to the right: its part moves right; out of view: clipped to the picture.
-        let right = facing([0.2, 0.0, -0.4]).read_area(&eye()).expect("in view");
-        assert!(right[0] > x + 200, "{right:?}");
-        let edge = facing([0.42, 0.0, -0.4]).read_area(&eye()).expect("half in view");
-        assert!(edge[0] + edge[2] <= 1000, "{edge:?}");
-    }
-
-    #[test]
-    fn a_frame_behind_far_or_turned_away_reads_nothing() {
-        assert_eq!(facing([0.0, 0.0, 0.4]).read_area(&eye()), None, "behind the eye");
-        assert_eq!(facing([0.0, 0.0, -6.0]).read_area(&eye()), None, "too small to read");
-        let mut away = facing([0.0, 0.0, -0.4]);
-        away.pose[0][0] = -1.0;
-        away.pose[2][2] = -1.0;
-        assert_eq!(away.read_area(&eye()), None, "its back to the eye");
-    }
-
-    #[test]
-    fn only_what_is_seen_through_it_shows() {
-        let frame = facing([0.0, 0.0, -0.4]);
-        let eye = [0.0, 0.0, 0.0];
-        assert!(frame.sees(eye, [0.0, 0.2, -3.0], 0.0), "a sign behind it, inside its outline");
-        assert!(!frame.sees(eye, [1.5, 0.0, -3.0], 0.0), "a sign beside it");
-        assert!(!frame.sees(eye, [0.0, 0.0, -0.2], 0.0), "between the eye and the frame");
-        assert!(frame.sees(eye, [0.05, 0.0, -0.4], 0.0), "on it (VRChat's camera panel shows its picture on itself)");
-        // 0.52 m up at 3 m crosses its face 6.9 cm up: outside its 6 cm, inside 2 cm more; 0.62 m crosses it at 8.3 cm.
-        assert!(!frame.sees(eye, [0.0, 0.52, -3.0], 0.0) && frame.sees(eye, [0.0, 0.52, -3.0], 0.02), "a margin");
-        assert!(!frame.sees(eye, [0.0, 0.62, -3.0], 0.02), "no more");
-    }
-
-    #[test]
-    fn the_frame_follows_the_hand_ahead_of_it() {
-        let hand: M34 = [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.3]];
-        let frame = frame_in_hand(&hand);
-        let at = origin(&frame.pose);
-        assert!((at[0] - 0.1).abs() < 1e-6 && (at[1] - 1.23).abs() < 1e-6 && (at[2] + 0.41).abs() < 1e-6, "{at:?}");
-        assert_eq!(frame_offset()[2][3], FRAME_IN_HAND[2]);
-    }
 
     #[test]
     fn a_frame_swung_about_is_not_steady() {
@@ -272,17 +166,5 @@ mod tests {
             moved.push(i as f64 / 90.0, turned(0.0, 0.01 * i as f32));
         }
         assert!(!moved.steady(), "0.9 m a second: {:?}", moved.speeds());
-    }
-
-    #[test]
-    fn the_frame_is_only_its_corners() {
-        let (w, h) = (300, 200);
-        let px = frame_picture(w, h, [0, 218, 109], false);
-        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
-        assert_eq!(alpha(150, 100), 0, "nothing in the middle: the room shows through");
-        assert_eq!(alpha(150, 5), 0, "nor along its edges between the corners");
-        assert!(alpha(10, 5) > 0 && alpha(w - 11, h - 6) > 0, "its corners are marked");
-        let reading = frame_picture(w, h, [0, 218, 109], true);
-        assert!(reading.iter().zip(&px).any(|(a, b)| a != b), "reading shows");
     }
 }

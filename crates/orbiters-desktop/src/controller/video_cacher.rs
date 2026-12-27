@@ -130,9 +130,9 @@ fn process_running(exe_name: &str) -> bool {
 }
 
 /// Launches `exe` detached in its own directory (matching `vr_start::start`) and verifies it stays alive
-/// (or hands off to an already-running instance). Returns the live child handle (if still running) or `None`
+/// for `within` (or hands off to an already-running instance). Returns the live child handle (if still running) or `None`
 /// if it handed off cleanly to an existing instance.
-fn launch_and_verify(exe: &Path, is_running: impl Fn() -> bool) -> Result<Option<std::process::Child>, Failure> {
+fn launch_and_verify(exe: &Path, within: Duration, is_running: impl Fn() -> bool) -> Result<Option<std::process::Child>, Failure> {
     let dir = exe.parent().ok_or(Failure::Write)?;
     let mut command = std::process::Command::new(exe);
     command
@@ -156,7 +156,7 @@ fn launch_and_verify(exe: &Path, is_running: impl Fn() -> bool) -> Result<Option
     #[cfg(not(windows))]
     let mut child = command.spawn().map_err(|_| Failure::Start)?;
 
-    let deadline = Instant::now() + START_VERIFY_WINDOW;
+    let deadline = Instant::now() + within;
     loop {
         match child.try_wait() {
             Ok(None) => {
@@ -297,7 +297,7 @@ impl Controller {
                     if orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
                         return Err(Failure::Start);
                     }
-                    launch_and_verify(exe, || process_running(EXE)).map(|_| ())
+                    launch_and_verify(exe, START_VERIFY_WINDOW, || process_running(EXE)).map(|_| ())
                 },
                 |status| {
                     match status {
@@ -515,7 +515,7 @@ mod tests {
                 Ok(())
             },
             |exe| {
-                let child = launch_and_verify(exe, || false)?;
+                let child = launch_and_verify(exe, START_VERIFY_WINDOW, || false)?;
                 live_child = child;
                 Ok(())
             },
@@ -557,7 +557,8 @@ mod tests {
             bad_payload.len() as u64,
             &bad_sha,
             |_, _| Ok(()),
-            |exe| launch_and_verify(exe, || false).map(|_| ()),
+            // (Its end is waited for, however long this computer takes to start it.)
+            |exe| launch_and_verify(exe, Duration::from_secs(60), || false).map(|_| ()),
             |s| bad_stages.push(s),
         );
         assert_eq!(err, Err(Failure::Start));

@@ -87,7 +87,9 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
-    ("programs", &["app", "mac", "service", "tray", "window"]),
+    ("programs", &["app", "mac", "service", "tray", "window",
+        // The program itself (program.rs): it calls the library's `main` and nothing else.
+        "program"]),
     // What developers run.
     ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
 ];

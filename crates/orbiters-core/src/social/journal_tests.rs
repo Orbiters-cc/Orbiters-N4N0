@@ -259,27 +259,31 @@ fn a_cut_at_every_byte_loses_the_torn_line_only() {
     let path = dir.file("log");
     let states = a_few_lines(&path);
     let (main, journal) = (std::fs::read(&path).unwrap(), std::fs::read(file_of(&path)).unwrap());
-    let cut_path = dir.file("cut");
-    for cut in 0..=journal.len() {
-        let whole = states.iter().rev().find(|(len, _)| *len <= cut as u64).unwrap();
-        for zeros in [false, true] {
-            let mut bytes = journal[..cut].to_vec();
-            if zeros {
-                bytes.resize(journal.len() + 512, 0);
-            }
-            std::fs::write(&cut_path, &main).unwrap();
-            std::fs::write(file_of(&cut_path), &bytes).unwrap();
-            let mut log = load(&cut_path, ME);
-            assert_eq!(log, whole.1, "cut at {cut}, zeros after: {zeros}");
-            if cut % 61 == 0 || whole.0 == cut as u64 {
-                assert!(log.add(&person(4), message(99)));
-                keep(&mut log, &cut_path).unwrap();
-                assert!(log.name(&person(4), "Later"));
-                keep(&mut log, &cut_path).unwrap();
-                assert_eq!(load(&cut_path, ME), log, "after a cut at {cut}, zeros after: {zeros}");
+    let cuts = |from: usize| {
+        let cut_path = dir.file(&format!("cut-{from}"));
+        std::fs::write(&cut_path, &main).unwrap();
+        for cut in (from..=journal.len()).step_by(4) {
+            let whole = states.iter().rev().find(|(len, _)| *len <= cut as u64).unwrap();
+            for zeros in [false, true] {
+                let mut bytes = journal[..cut].to_vec();
+                if zeros {
+                    bytes.resize(journal.len() + 512, 0);
+                }
+                std::fs::write(file_of(&cut_path), &bytes).unwrap();
+                let mut log = load(&cut_path, ME);
+                assert_eq!(log, whole.1, "cut at {cut}, zeros after: {zeros}");
+                if cut % 61 == 0 || whole.0 == cut as u64 {
+                    assert!(log.add(&person(4), message(99)));
+                    keep(&mut log, &cut_path).unwrap();
+                    assert!(log.name(&person(4), "Later"));
+                    keep(&mut log, &cut_path).unwrap();
+                    assert_eq!(load(&cut_path, ME), log, "after a cut at {cut}, zeros after: {zeros}");
+                    std::fs::write(&cut_path, &main).unwrap();
+                }
             }
         }
-    }
+    };
+    std::thread::scope(|s| (0..4).for_each(|from| drop(s.spawn({ let cuts = &cuts; move || cuts(from) }))));
     assert_eq!(dir.aside(), Vec::<PathBuf>::new());
 }
 

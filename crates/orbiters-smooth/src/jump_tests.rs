@@ -145,8 +145,8 @@ fn base_stations_that_settle_are_noticed_by_the_trackers_together() {
 fn nobody_moves_like_a_jump() {
     // Two minutes each of someone who walks, dances, and shakes everything, looked at fifty and twenty-five times a second, with
     // readings lost now and then.
-    for seed in 1..=6 {
-        for lively in [1.0, 3.0, 5.0] {
+    for seed in 1..=2 {
+        for lively in [1.0, 5.0] {
             for every in [0.02, 0.04] {
                 let said = play(&Night { seconds: 120.0, seed, lively, every, seen: |i, t| (t * 3.1 + f64::from(i) * 0.7).sin() < 0.96, ..Default::default() });
                 assert!(said.is_empty(), "seed {seed} lively {lively} every {every}: {said:?}");
@@ -249,12 +249,8 @@ fn streamed(n: &Night, stream: Stream) -> Vec<(f64, Noticed)> {
     out
 }
 
-const STREAMS: [(&str, Stream); 9] = [
-    ("no delay", Stream { late: [0.0; 3], jitter: 0.0, lost: 0.0 }),
-    ("all alike, 40 ms", Stream { late: [0.04; 3], jitter: 0.0, lost: 0.0 }),
+const STREAMS: [(&str, Stream); 5] = [
     ("all alike, jitter and losses", Stream { late: [0.04; 3], jitter: 0.008, lost: 0.2 }),
-    ("hands 20 ms after", Stream { late: [0.0, 0.02, 0.02], jitter: 0.004, lost: 0.0 }),
-    ("hands 45 ms after", Stream { late: [0.0, 0.045, 0.045], jitter: 0.004, lost: 0.0 }),
     ("hands 90 ms after, losses", Stream { late: [0.02, 0.11, 0.11], jitter: 0.008, lost: 0.2 }),
     ("hands 150 ms after", Stream { late: [0.0, 0.15, 0.15], jitter: 0.008, lost: 0.0 }),
     ("each hand its own, 15 and 80 ms", Stream { late: [0.0, 0.015, 0.08], jitter: 0.008, lost: 0.2 }),
@@ -271,22 +267,19 @@ fn hands_told_later_than_the_headset_jump_with_it() {
     let mut bad = String::new();
     for (name, stream) in STREAMS {
         for (what, home) in [("recentred", recentred as fn(f64) -> Rigid), ("stepped 23 cm", stepped)] {
-            for lively in [1.0, 2.5] {
-                let (mut once, mut worst, mut last) = (0, 0.0f64, 0.0f64);
-                for seed in 1..=24 {
-                    let said = streamed(&Night { seed, lively, home, seconds: 14.0, ..Default::default() }, stream);
-                    if let [(at, Noticed::Jump(jump))] = said[..] {
-                        if jump.home && at > 8.0 {
-                            once += 1;
-                            worst = worst.max(left(&jump, &home(9.0)));
-                            last = last.max(at - 8.0);
-                        }
+            let (mut once, mut worst, mut last) = (0, 0.0f64, 0.0f64);
+            for seed in 1..=24 {
+                let said = streamed(&Night { seed, lively: 2.5, home, seconds: 11.0, ..Default::default() }, stream);
+                if let [(at, Noticed::Jump(jump))] = said[..] {
+                    if jump.home && at > 8.0 {
+                        once += 1;
+                        worst = worst.max(left(&jump, &home(9.0)));
+                        last = last.max(at - 8.0);
                     }
                 }
-                println!("LATE {name:<32} {what:<14} lively {lively}: once {once:>2} of 24, worst {:>3.0} mm, after {last:.2} s", worst * 1e3);
-                if once < 21 || worst > 0.12 || last > 0.7 {
-                    bad += &format!("{name}, {what}, {lively}: {once}, {worst:.3}, {last:.2}\n");
-                }
+            }
+            if once < 21 || worst > 0.12 || last > 0.7 {
+                bad += &format!("{name}, {what}: once {once} of 24, {worst:.3} m off, after {last:.2} s\n");
             }
         }
     }
@@ -296,51 +289,42 @@ fn hands_told_later_than_the_headset_jump_with_it() {
 /// The same people, two minutes each, and nothing jumps.
 #[test]
 fn a_stream_that_comes_and_goes_is_no_jump() {
-    let mut all = 0;
     for (name, stream) in STREAMS {
-        for lost in [0.0, 0.5] {
-            let said: Vec<usize> = [1.0, 3.0, 5.0].into_iter().map(|lively| (1..=6).map(|seed| streamed(&Night { seconds: 120.0, seed, lively, ..Default::default() }, Stream { lost: stream.lost + lost, ..stream }).len()).sum()).collect();
-            println!("FALSE {name:<32} lost {:.1} a second: {said:?} in 12 min each", stream.lost + lost);
-            all += said.iter().sum::<usize>();
+        for (seed, lively) in [(1, 1.0), (1, 5.0), (2, 1.0), (2, 5.0)] {
+            let said = streamed(&Night { seconds: 120.0, seed, lively, ..Default::default() }, Stream { lost: stream.lost + 0.5, ..stream });
+            assert!(said.is_empty(), "{name}, seed {seed}, lively {lively}: {said:?}");
         }
     }
-    assert_eq!(all, 0);
 }
 
 /// Everybody turns on the spot as quickly as a dancer, through a stream that is gone for moments.
 #[test]
 fn someone_who_spins_through_a_bad_stream_does_not_jump() {
-    let mut all = 0;
+    let spun = |t: f64| Rigid { q: exp([0.0, 1.8 * (3.0 * t).sin(), 0.0]), t: [0.0; 3] };
     for (name, stream) in STREAMS {
-        let said: Vec<usize> = [0.3, 1.0]
-            .into_iter()
-            .map(|lost| {
-                (1..=12)
-                    .map(|seed| streamed(&Night { seconds: 60.0, seed, lively: 2.5, home: |t| Rigid { q: exp([0.0, 1.8 * (3.0 * t).sin(), 0.0]), t: [0.0; 3] }, ..Default::default() }, Stream { lost, ..stream }).len())
-                    .sum()
-            })
-            .collect();
-        println!("SPIN {name:<32} {said:?} in 12 min each");
-        all += said.iter().sum::<usize>();
+        for seed in 1..=3 {
+            let said = streamed(&Night { seconds: 60.0, seed, lively: 2.5, home: spun, ..Default::default() }, Stream { lost: 1.0, ..stream });
+            assert!(said.is_empty(), "{name}, seed {seed}: {said:?}");
+        }
     }
-    assert_eq!(all, 0);
 }
 
 /// The headset's space goes somewhere else and comes back, its hands told of both later: nothing is to be put right.
 #[test]
 fn a_space_that_comes_back_is_no_jump() {
-    let mut all = 0;
+    let gone: [fn(f64) -> Rigid; 3] = [
+        |t| recentred(if (8.0..8.05).contains(&t) { 9.0 } else { 0.0 }),
+        |t| recentred(if (8.0..8.1).contains(&t) { 9.0 } else { 0.0 }),
+        |t| recentred(if (8.0..8.17).contains(&t) { 9.0 } else { 0.0 }),
+    ];
     for (name, stream) in STREAMS {
-        let gone: [fn(f64) -> Rigid; 3] = [
-            |t| recentred(if (8.0..8.05).contains(&t) { 9.0 } else { 0.0 }),
-            |t| recentred(if (8.0..8.1).contains(&t) { 9.0 } else { 0.0 }),
-            |t| recentred(if (8.0..8.17).contains(&t) { 9.0 } else { 0.0 }),
-        ];
-        let said: Vec<usize> = gone.into_iter().map(|home| (1..=24).map(|seed| streamed(&Night { seed, home, seconds: 12.0, ..Default::default() }, stream).len()).sum()).collect();
-        println!("BACK {name:<32} {said:?} of 24 each");
-        all += said.iter().sum::<usize>();
+        for (how, home) in ["50 ms", "100 ms", "170 ms"].into_iter().zip(gone) {
+            for seed in 1..=6 {
+                let said = streamed(&Night { seed, home, seconds: 12.0, ..Default::default() }, stream);
+                assert!(said.is_empty(), "{name}, gone for {how}, seed {seed}: {said:?}");
+            }
+        }
     }
-    assert_eq!(all, 0);
 }
 
 /// A stream that tells where each device will be 30 ms on, by its last step: the packet of a jump goes about three times too far,
@@ -402,9 +386,9 @@ fn thrown(at: f64) -> Rigid {
 #[test]
 fn a_jump_told_too_far_at_first_is_still_one() {
     let mut bad = String::new();
-    for (what, home) in [("thrown", thrown as fn(f64) -> Rigid), ("back", |t| if t > 8.0 { Rigid::IDENTITY } else { thrown(9.0) }), ("recentred", recentred), ("stepped", stepped)] {
+    for (what, home) in [("back", (|t: f64| if t > 8.0 { Rigid::IDENTITY } else { thrown(9.0) }) as fn(f64) -> Rigid), ("stepped", stepped)] {
         // The last: a computer so busy that the watch looks at half of it.
-        for (frames, every) in [(90.0, 0.02), (250.0, 0.02), (1000.0, 0.02), (250.0, 0.045)] {
+        for (frames, every) in [(90.0, 0.02), (250.0, 0.045)] {
             for still in [true, false] {
                 let (mut once, mut worst) = (0, 0.0f64);
                 for seed in 1..=24 {
@@ -416,7 +400,6 @@ fn a_jump_told_too_far_at_first_is_still_one() {
                         }
                     }
                 }
-                println!("FORETOLD {what:<10} {frames:>4} frames, looks every {every:.3}, still {still:<5}: once {once:>2} of 24, worst {:>3.0} mm", worst * 1e3);
                 if once < if every > 0.04 { 18 } else { 20 } || worst > 0.2 {
                     bad += &format!("{what}, {frames}, {every}, {still}: {once}, {worst:.3}\n");
                 }

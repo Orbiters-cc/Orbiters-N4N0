@@ -397,26 +397,6 @@ mod tests {
         assert_eq!(t.flat().len(), LATTICE * 9);
     }
 
-    #[test]
-    fn the_steps_follow_the_filters() {
-        // Ink: dark under the threshold, paper above, the switch 1/9 wide.
-        assert_eq!(ink_tone(0.3, 0.65), 0.0);
-        assert_eq!(ink_tone(0.9, 0.65), 1.0);
-        assert!((ink_tone(0.65, 0.65) - 0.5).abs() < 1e-6);
-        // No grain leaves the ink as it is; fibres darker than the middle lighten it.
-        assert_eq!(grained(0.0, 0.2, 0.0), 0.0);
-        assert!((grained(0.0, 0.0, 1.0) - 0.25).abs() < 1e-6 && grained(0.0, 0.8, 1.0) == 0.0);
-        // Pencil: white paper stays white, black is shaded by the strokes and the rest.
-        assert_eq!(pencil_light(1.0, 0.7, 0.35), 1.0);
-        let k = 0.35 * 1.25 + 0.65 * 0.75;
-        assert!((pencil_light(0.0, 1.0, 0.35) - 0.0).abs() < 1e-6);
-        assert!((pencil_light(0.0, 0.0, 0.35) - (1.0 - 0.65 * 0.75 / k)).abs() < 1e-6);
-        assert_eq!(pencil_lines(0.0, 0.8), 1.0);
-        assert!(pencil_lines(0.2, 0.8) < 0.1);
-        assert!((pencil_tone(0.5, 0.6) - 0.5f32.powf(0.8)).abs() < 1e-6);
-        assert_eq!(colorize(0.0, [27, 26, 31], [243, 239, 230]), [27.0 / 255.0, 26.0 / 255.0, 31.0 / 255.0]);
-    }
-
     fn picture() -> Image {
         // Dark on the left half, light on the right, a mid grey band across.
         let (w, h) = (96u32, 64u32);
@@ -487,33 +467,6 @@ mod tests {
         for img in [&layer, &pencilled] {
             assert_eq!(img.data[0], [0.0; 4]);
             assert_eq!(img.data[20 * 40 + 20][3], 1.0);
-        }
-    }
-
-    #[test]
-    fn the_look_holds_at_any_size() {
-        // The same picture at its size and at twice it: the mean tone and the share of ink agree.
-        let small = picture();
-        let rgba = small.to_rgba8();
-        let mut big_px = Vec::new();
-        for y in 0..128usize {
-            for x in 0..192usize {
-                let i = ((y / 2) * 96 + x / 2) * 4;
-                big_px.extend_from_slice(&rgba.pixels[i..i + 4]);
-            }
-        }
-        let big = Image::from_rgba8(&Rgba8::new(192, 128, big_px));
-        for look in 0..2 {
-            let (mut a, mut b) = (small.clone(), big.clone());
-            if look == 0 {
-                ink_bleed(&mut a, &InkBleed::default());
-                ink_bleed(&mut b, &InkBleed::default());
-            } else {
-                pencil(&mut a, &Pencil::default());
-                pencil(&mut b, &Pencil::default());
-            }
-            let mean = |i: &Image| i.to_rgba8().pixels.chunks(4).map(|p| p[0] as f32).sum::<f32>() / (i.data.len() as f32);
-            assert!((mean(&a) - mean(&b)).abs() < 12.0, "look {look}: {} {}", mean(&a), mean(&b));
         }
     }
 

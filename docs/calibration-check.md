@@ -102,7 +102,7 @@ turning about the pivot 13 cm behind the eyes), snap turn (30° steps), sideways
 about 60 and 200 deg/s. Velocities are exact derivatives (tested).
 
 - The headset guide shows them as a script: `motions::script()`, 8 s to get ready, then each motion slowly then fast.
-- Harness: `CALCHECK_EXPORT=<folder> cargo test -p orbiters-desktop --bin orbiters-desktop calcheck::motions::tests::export_keyframes
+- Harness: `CALCHECK_EXPORT=<folder> cargo test -p orbiters-desktop --lib calcheck::motions::tests::export_keyframes
   -- --ignored --exact` writes keyframes, and `tools/calcheck/play_motion.py` plays one in the VR sandbox during a granted turn.
   Every sandbox figure must say: sandbox controllers report no velocity and the `pose` action eases each segment, so sandbox lag
   figures say nothing of a headset.
@@ -113,7 +113,7 @@ about 60 and 200 deg/s. Velocities are exact derivatives (tested).
 ## Scoring
 
 ```
-CALCHECK_FILE=<file> cargo test -p orbiters-desktop --bin orbiters-desktop calcheck::score::tests::score_file -- --ignored --exact --nocapture
+CALCHECK_FILE=<file> cargo test -p orbiters-desktop --lib calcheck::score::tests::score_file -- --ignored --exact --nocapture
 ```
 
 The report (markdown) has:
@@ -146,7 +146,7 @@ Camera timings: open to shown, take to carry, shown to the first look at or unde
 Baseline without a recording, from logs (`vr-test.log`, `translate.log`, `fps-frames-*.csv`):
 
 ```
-CALCHECK_LOGS=<logs folder> cargo test -p orbiters-desktop --bin orbiters-desktop calcheck::score::tests::baseline_from_logs -- --ignored --exact --nocapture
+CALCHECK_LOGS=<logs folder> cargo test -p orbiters-desktop --lib calcheck::score::tests::baseline_from_logs -- --ignored --exact --nocapture
 ```
 
 ## Cost
@@ -162,4 +162,4 @@ On:
 - the guide card, repainted at most once a second;
 - four fiducial overlays.
 
-The release bench is `cargo test --release -p orbiters-desktop --bin orbiters-desktop calcheck::tests::cost -- --ignored --nocapture`.
+The release bench is `cargo test --release -p orbiters-desktop --lib calcheck::tests::cost -- --ignored --nocapture`.

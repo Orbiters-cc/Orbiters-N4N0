@@ -472,7 +472,9 @@ fn the_persons_own_folders_are_never_taken_for_captures() {
 #[test]
 fn steamvr_settings_lose_only_the_apps_sections() {
     let left: serde_json::Value = serde_json::from_str(&without_steamvr_sections(STEAMVR_SETTINGS).unwrap()).unwrap();
-    assert_eq!(left.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), vec!["another.app".to_string(), "steamvr".to_string()]);
+    // (Whether the order of the file stays depends on what else is built with it.)
+    let names: std::collections::BTreeSet<&str> = left.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(names, ["another.app", "steamvr"].into());
     assert_eq!(without_steamvr_sections(r#"{"steamvr":{}}"#), None, "nothing of the app's: not written");
     assert_eq!(without_steamvr_sections("not json"), None);
 }

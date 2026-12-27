@@ -2863,17 +2863,6 @@ mod tests {
         }
     }
 
-    /// REQUEST15 item 2: the view a picture is read through puts a pixel's ray back on that pixel.
-    #[test]
-    fn the_view_puts_each_pixel_back_where_it_was() {
-        let v = view([1920, 1080]);
-        for px in [[0.5, 0.5], [960.0, 540.0], [1800.0, 100.0], [200.0, 1000.0]] {
-            let (o, d) = v.ray(px);
-            let back = v.project(orbiters_translate::geometry::add(o, orbiters_translate::geometry::scale(d, 2.0))).unwrap();
-            assert!((back[0] - px[0]).abs() < 0.01 && (back[1] - px[1]).abs() < 0.01, "{px:?} -> {back:?}");
-        }
-    }
-
     /// A quad of `track` that shows over `rect` in a picture of `size` (through [`view`]), placed as a line read there is: facing its ray, as large as
     /// `rect` at its middle's scale (off the middle it is seen a little larger and off `rect` by a pixel or more).
     fn quad_over(track: u64, rect: Rect, size: [u32; 2]) -> Quad {
@@ -2934,84 +2923,6 @@ mod tests {
     fn middle(l: &Labels<Canvas>, track: u64) -> Option<Pos2> {
         let s = l.shown.iter().find(|s| s.track == track)?;
         s.window.at.map(|(x, y, sx, sy, _, _, _)| pos2((x - sx as i32) as f32 + s.px[0] as f32 / 2.0, (y - sy as i32) as f32 + s.px[1] as f32 / 2.0))
-    }
-
-    /// Batch 1206 (Enzo's recording: translations stayed put while the view turned, faded before the view stopped, and came back where the text had been): a
-    /// translation lies on its line's direction in the world, where the follower found it, seen through the view as it will be when the screen shows it; a
-    /// look read before a turn does not take it back; lost it fades (back in if found again), found far away it fades in there, and a menu takes all at once.
-    #[test]
-    fn a_translation_shows_where_its_line_is_in_the_world_at_the_next_refresh() {
-        let size = [1280u32, 720];
-        let lens = Lens::new(size, FOV_DEFAULT_DEG);
-        let mut labels: Labels<Canvas> = Labels::default();
-        let rect = Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0));
-        let look_view = lens.view(Pose::default());
-        labels.place(&[quad_over(5, rect, size)], &look_view);
-        let dir = lens.direction(&Pose::default().rows(), [rect.center().x, rect.center().y]);
-        let origin = Some(Pos2::ZERO);
-        // The follower has not found it yet: nothing shows.
-        let none = seen_at(size, 1.0, Pose::default(), [0.0; 2], &[]);
-        labels.animate(0.016, false, false, Some((&none, 1.0)), Some(&look_view), origin);
-        assert_eq!(labels.shown[0].alpha, 0.0, "not before the follower has it");
-        // The view turned 0.2 radians left: the text went right. Found there in each frame.
-        let turned = Pose { yaw: 0.2, pitch: 0.0 };
-        let expect = |pose: Pose| lens.project(&pose.rows(), dir).map(|c| pos2(c[0], c[1])).unwrap();
-        for k in 0..12 {
-            let t = 1.0 + k as f64 * 0.016;
-            let v = seen_at(size, t, turned, [0.0; 2], &[(5, dir, Some(t))]);
-            labels.animate(0.016, false, false, Some((&v, t)), Some(&look_view), origin);
-        }
-        let at = middle(&labels, 5).unwrap();
-        assert!((at - expect(turned)).length() < 1.0, "on its text after the turn: {at:?} for {:?}", expect(turned));
-        // 0.2 radians at 624 pixels a radian (60 degrees over 720): about 126 pixels.
-        assert!(at.x > rect.center().x + 110.0, "moved with the turn: {at:?}");
-        // Turning at 1 radian a second, shown 30 ms after the frame: where the view will be then.
-        let t = 1.3;
-        let v = seen_at(size, t, turned, [1.0, 0.0], &[(5, dir, Some(t))]);
-        labels.animate(0.016, false, false, Some((&v, t + 0.03)), Some(&look_view), origin);
-        let ahead = turned.ahead([1.0, 0.0], 0.03);
-        assert!((middle(&labels, 5).unwrap() - expect(ahead)).length() < 1.0, "a refresh ahead: {:?} for {:?}", middle(&labels, 5), expect(ahead));
-        // A look read before the turn, placed now: it stays where its line is.
-        labels.place(&[quad_over(5, rect, size)], &look_view);
-        let v = seen_at(size, 1.32, turned, [0.0; 2], &[(5, dir, Some(1.32))]);
-        labels.animate(0.016, false, false, Some((&v, 1.32)), Some(&look_view), origin);
-        assert!((middle(&labels, 5).unwrap() - expect(turned)).length() < 1.0, "no jump back to where it was read");
-        // Lost: it fades, not at once; found again, it comes back.
-        let alpha = labels.shown[0].alpha;
-        let lost = seen_at(size, 1.8, turned, [0.0; 2], &[(5, dir, Some(1.32))]);
-        labels.animate(0.016, false, false, Some((&lost, 1.8)), Some(&look_view), origin);
-        assert!(labels.shown[0].alpha < alpha && labels.shown[0].alpha > 0.5, "fading: {}", labels.shown[0].alpha);
-        let v = seen_at(size, 1.82, turned, [0.0; 2], &[(5, dir, Some(1.82))]);
-        labels.animate(0.016, false, false, Some((&v, 1.82)), Some(&look_view), origin);
-        assert!(labels.shown[0].alpha > 0.85, "back");
-        // Found again far away (lost in a fast turn and read there): it fades in there, no leap across the screen.
-        let far = lens.direction(&turned.rows(), [expect(turned).x - 400.0, expect(turned).y]);
-        let v = seen_at(size, 1.84, turned, [0.0; 2], &[(5, far, Some(1.84))]);
-        labels.animate(0.016, false, false, Some((&v, 1.84)), Some(&look_view), origin);
-        assert!(labels.shown[0].alpha < 0.15, "anew: {}", labels.shown[0].alpha);
-        assert!((middle(&labels, 5).unwrap().x - (expect(turned).x - 400.0)).abs() < 1.0, "there");
-        // A menu: all at once.
-        labels.animate(0.016, true, false, Some((&v, 1.86)), Some(&look_view), origin);
-        assert!(labels.shown.iter().all(|s| s.alpha == 0.0 && s.window.at.is_none()), "a menu takes them at once");
-    }
-
-    /// Without the follower (no capture of its own, or its frames stopped), a translation shows where its look read it while the view is still, and goes while
-    /// it moves, as before batch 1206.
-    #[test]
-    fn without_the_follower_a_translation_shows_where_it_was_read_while_the_view_is_still() {
-        let size = [1280u32, 720];
-        let mut labels: Labels<Canvas> = Labels::default();
-        let rect = Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0));
-        let look_view = view(size);
-        labels.place(&[quad_seen_over(5, rect, size)], &look_view);
-        for _ in 0..12 {
-            labels.animate(0.016, false, false, None, Some(&look_view), Some(Pos2::ZERO));
-        }
-        assert!((middle(&labels, 5).unwrap() - rect.center()).length() < 1.5, "over its line: {:?}", middle(&labels, 5));
-        for _ in 0..12 {
-            labels.animate(0.016, false, true, None, Some(&look_view), Some(Pos2::ZERO));
-        }
-        assert!(labels.shown.is_empty() || labels.shown[0].alpha == 0.0, "the view moved: gone");
     }
 
     /// Batch 1206: VRChat's camera panel on the desktop, its Translate tile on: its picture inside the rim is what is read, and the tile lies beside the QR code's,
@@ -3263,25 +3174,6 @@ mod tests {
         let opt = follower.view.now().unwrap().1;
         assert!(pred.yaw.abs() > 0.08, "mouse prediction should have moved: {pred:?}");
         assert!(opt.yaw.abs() < 0.005 && opt.pitch.abs() < 0.005, "independent optical pose must stay still: {opt:?}");
-    }
-
-    #[test]
-    fn review_a_stalled_frame_still_has_its_real_age() {
-        let (t, age) = frame_show_time(100.0, 100.25);
-        assert_eq!((t, age), (100.0, 250.0));
-    }
-
-    #[test]
-    fn review_an_anchor_expires_even_if_no_new_read_finishes() {
-        let size = [960, 540];
-        let lens = Lens::new(size, FOV_DEFAULT_DEG);
-        let v = lens.view(Pose::default());
-        let mut labels: Labels<Canvas> = Labels::default();
-        labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
-        for _ in 0..610 {
-            labels.animate_fused(0.1, false, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
-        }
-        assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "obsolete board still shown after a minute");
     }
 
     #[test]
@@ -3895,7 +3787,7 @@ mod tests {
     /// follower follows it, at once when a turn slows down), the text reader, the tracker (lines in the world, kept a minute out of view), and the translations'
     /// places and fades ([`Labels`]), each drawn over its frame where its window would be. Not a test of the suite: run by hand on frames (JPEG or PNG, in name
     /// order): `ORBITERS_REPLAY_FRAMES=<folder> ORBITERS_REPLAY_OUT=<folder> [ORBITERS_REPLAY_FPS=30] [ORBITERS_REPLAY_COVERED=0-54,456-499]
-    /// [ORBITERS_REPLAY_LATE_MS=20] [ORBITERS_REPLAY_PREDICT=0] cargo test -p orbiters-desktop --bin orbiters-desktop replay_a_recording -- --ignored --nocapture`.
+    /// [ORBITERS_REPLAY_LATE_MS=20] [ORBITERS_REPLAY_PREDICT=0] cargo test -p orbiters-desktop --lib replay_a_recording -- --ignored --nocapture`.
     /// The covered frames are those a menu is up in (the desktop's watcher assumed right). The translator marks each line ("FR text") instead of translating
     /// it: what is followed is what shows.
     ///

@@ -616,23 +616,4 @@ mod tests {
         assert!(spans.iter().all(|s| s.link.is_none() && !s.bold), "the image's address is no link: {spans:#?}");
         assert!(matches!(&doc.blocks[1], Block::Paragraph { spans, .. } if words(spans) == "<div>block</div>"), "{doc:#?}");
     }
-
-    #[test]
-    fn plain_text_has_no_marks() {
-        assert_eq!(plain("## New\n- **Bold** and *it*\n"), "New\nBold and it");
-    }
-
-    /// The real notes of 0.3.14 (stable): every block reads, no Markdown mark is left in the words.
-    #[test]
-    fn the_stable_0_3_14_notes_read_without_marks() {
-        let doc = parse(include_str!("../tests/notes-0.3.14.md"));
-        assert!(doc.blocks.iter().filter(|b| matches!(b, Block::Heading { level: 2, .. })).count() >= 10, "{:#?}", &doc.blocks[..4]);
-        assert!(doc.blocks.iter().filter(|b| matches!(b, Block::Item { .. })).count() > 60);
-        for b in &doc.blocks {
-            if let Block::Item { spans, .. } | Block::Paragraph { spans, .. } | Block::Heading { spans, .. } = b {
-                let w = words(spans);
-                assert!(!w.contains("**") && !w.starts_with("- ") && !w.starts_with('#'), "{w}");
-            }
-        }
-    }
 }

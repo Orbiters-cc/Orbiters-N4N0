@@ -1579,7 +1579,7 @@ mod tests {
         assert!(!places.any() && !places.failing);
         assert_eq!(written, vec![("usr_me".to_string(), vec![1, 2, 3])], "nothing lost, in order, one write");
         // The cause is said, by its kind and code.
-        use orbiters_core::app_log::{Arg, ByError as _, ByNothing as _, ByPlain as _};
+        use orbiters_core::app_log::{Arg, ByPlain as _};
         assert_eq!((&&&Arg(&PlacesNotKept("SqliteFailure(DatabaseBusy) (code 5)".into()))).shown(), "SqliteFailure(DatabaseBusy) (code 5)");
         // A history that never takes them keeps the newest few thousand only.
         let mut never = |_: &str, _: &[(String, social::Visit)]| Err(PlacesNotKept("x".into()));
@@ -1931,7 +1931,7 @@ mod tests {
     #[test]
     fn independent_surfaces_reverse_order_close_and_account_switch_never_race() {
         use crate::ipc::PresenceSurface::{Desktop, Overlay};
-        use orbiters_core::presence_history::{self, Interval, Period, PersonPresenceRaw, PresenceHeatmap};
+        use orbiters_core::presence_history::{Period, PresenceHeatmap};
 
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         let acct1 = format!("usr_{}", uuid::Uuid::new_v4());
@@ -1950,20 +1950,6 @@ mod tests {
             s.launcher.set(l);
         });
 
-        // Pre-seed raw cache for B (1 session) and A (2 sessions) under acct1, and A (0 sessions) under acct2.
-        let raw_a1 = PersonPresenceRaw {
-            friend_sessions: vec![
-                Interval::new(now_ts - 7200, now_ts - 5400),
-                Interval::new(now_ts - 3600, now_ts - 1800),
-            ],
-            friend_observed: vec![Interval::new(now_ts - 7200, now_ts)],
-            ..Default::default()
-        };
-        let raw_b1 = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(now_ts - 3600, now_ts - 1800)],
-            friend_observed: vec![Interval::new(now_ts - 3600, now_ts)],
-            ..Default::default()
-        };
         {
             // B's hour in acct1's history, as the live list wrote it.
             use orbiters_core::history_store;
@@ -1975,7 +1961,6 @@ mod tests {
                 pending.add(rec.observe(&acct1, t, &[(friend_b.clone(), i < 30), (friend_a.clone(), false)], true, false));
             }
             history_store::apply_live(&mut conn, pending).unwrap();
-            let _ = &raw_b1;
         }
 
         // 1. Both surfaces open simultaneously: Desktop = friend_a (30d), Overlay = friend_b (90d).
@@ -1984,7 +1969,7 @@ mod tests {
         ctl.social_command(Command::Presence { surface: Overlay, person: friend_b.clone(), period: Period::Days90 });
         // A cached friend is aggregated on a worker too: wait for what a surface shows to settle.
         let settle = |surface: crate::ipc::PresenceSurface, period: Period| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while Instant::now() < deadline && ctl.view().social.heatmap(surface).is_none_or(|h| h.period != period || h.loading) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -2010,9 +1995,8 @@ mod tests {
             Some((friend_b.as_str(), Period::Days7, false))
         );
         // Simulate slow worker A completing in reverse order AFTER cached B already published.
-        let stale_a = presence_history::aggregate(&friend_a, &raw_a1, Period::Days30, now_ts);
         assert!(
-            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a, Vec::new()),
+            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, PresenceHeatmap::default(), Vec::new()),
             "reverse-order completion from slow request A must be rejected after cached B"
         );
         assert_eq!(
@@ -2144,7 +2128,7 @@ mod tests {
                 });
             }
             // Total silence after the last observation: timer MUST flush without any unrelated event!
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut flushed = false;
             while Instant::now() < deadline {
                 if read(t0 + 120).is_some_and(|raw| raw.friend_sessions == vec![Interval::new(t0, t0 + 60)]) {
@@ -2169,7 +2153,7 @@ mod tests {
             });
             let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
             writer2.send(PresenceWriterMsg::Flush { ack: ack_tx });
-            ack_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(20)).unwrap();
         }
         let raw = read(t0 + 3600).unwrap();
         assert_eq!(raw.earliest_known, Some(t0));

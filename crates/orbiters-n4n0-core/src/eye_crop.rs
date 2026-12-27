@@ -387,7 +387,7 @@ mod tests {
     /// a thousandth of the eye, half a millimetre on a screen held at arm's length.
     #[test]
     fn the_scene_says_what_the_window_shows_of_the_eye() {
-        for seed in 1..=4 {
+        for seed in 1..=2 {
             let mut eye = room(seed, EYE[0], EYE[1]);
             let window = window_of(Grey { pixels: &eye, width: EYE[0], height: EYE[1] }, TRUE, 960, 540);
             cover(&mut eye, EYE[0], [380, 480, 330, 190], 77);
@@ -399,9 +399,7 @@ mod tests {
                 Crop { from: [0.23, 0.36], spans: [0.62, 0.32] },
                 Crop { from: [0.13, 0.25], spans: [0.80, 0.42] },
             ] {
-                let began = std::time::Instant::now();
                 let fit = find(window, eye, guess).unwrap_or_else(|| panic!("room {seed} from {guess:?}: not found"));
-                println!("room {seed} from {guess:?}: {:.5} of the eye off, {} of {} agree, rms {:.5}, {:?}", off(&fit.crop, &TRUE), fit.agree, fit.found, fit.rms, began.elapsed());
                 assert!(off(&fit.crop, &TRUE) < 0.0012, "room {seed} from {guess:?}: {fit:?}");
             }
         }

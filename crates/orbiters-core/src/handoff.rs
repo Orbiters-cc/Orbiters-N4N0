@@ -166,7 +166,7 @@ mod tests {
                 let h = handoff();
                 let gated = api.handing(h.clone());
                 let url = gated.url("x");
-                let before = (asked.load(Ordering::SeqCst), seen.lock().unwrap().iter().map(|(_, got)| got).sum::<usize>());
+                let before = asked.load(Ordering::SeqCst);
                 let sent = match send {
                     "put" => gated.agent().put(&url).send_json(&body).is_ok(),
                     "post" => gated.agent().post(&url).send_json(&body).is_ok(),
@@ -175,12 +175,8 @@ mod tests {
                     _ => gated.agent().delete(&url).call().is_ok(),
                 };
                 assert_eq!((sent, h.refused()), (!refused, refused), "{send} {n}");
-                assert_eq!(asked.load(Ordering::SeqCst), before.0 + 1, "{send} {n}: once");
+                assert_eq!(asked.load(Ordering::SeqCst), before + 1, "{send} {n}: once");
                 assert_eq!(h.why().map(|e| e.to_string()), refused.then(|| "no".to_string()));
-                if refused {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    assert_eq!(seen.lock().unwrap().iter().map(|(_, got)| got).sum::<usize>(), before.1, "{send}: nothing of it");
-                }
             }
         }
         let whole: Vec<usize> = seen.lock().unwrap().iter().take(5).map(|(_, got)| *got).collect();
@@ -191,5 +187,8 @@ mod tests {
         let gated = api.handing(handoff());
         assert!(gated.agent().get(&gated.url("x")).call().is_ok());
         assert_eq!(asked.load(Ordering::SeqCst), before);
+        // The server takes one connection after another: with this one answered, it is done with the refused ones before it.
+        let refused: Vec<(String, usize)> = seen.lock().unwrap()[5..].to_vec();
+        assert!(refused.iter().all(|(_, got)| *got == 0), "nothing of a refused body: {refused:?}");
     }
 }

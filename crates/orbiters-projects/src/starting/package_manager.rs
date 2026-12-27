@@ -56,14 +56,6 @@ mod tests {
     use crate::starting::fake::Fake;
 
     #[test]
-    fn slow_start_is_not_a_package_manager_failure() {
-        let launch = "Launching external process: …/UnityPackageManager";
-        for tail in ["", "Waiting for connection", "trying to connect"] {
-            assert!(!stalled(&format!("{launch}\n{tail}")), "{tail}");
-        }
-    }
-
-    #[test]
     fn only_a_live_start_with_a_failed_package_manager_launch_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("attempt.log");

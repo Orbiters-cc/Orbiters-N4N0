@@ -196,7 +196,7 @@ fn a_pad_starts_a_flow_and_its_device_is_open_only_for_that() {
     k.ctl.flows_devices_look();
     assert!(k.ctl.view().automations.away.is_empty());
     assert_eq!(devices.opened(), ["Pads"]);
-    let until = |done: &dyn Fn() -> bool| (0..400).any(|_| done() || { std::thread::sleep(Duration::from_millis(5)); false });
+    let until = |done: &dyn Fn() -> bool| (0..4000).any(|_| done() || { std::thread::sleep(Duration::from_millis(5)); false });
     assert!(devices.says("Pads", [0x90, 36, 100]) && until(&|| !k.ctl.flows.locked().queue.is_empty()));
     k.turn();
     assert_eq!(k.went(), [Went::Done]);

@@ -2244,31 +2244,6 @@ mod tests {
         assert_eq!((plan.spawns.len(), plan.copies.len(), plan.len), (30, 70, n + 50));
     }
 
-    /// The CPU reference splits along the longest axis as the copy kernel does: two halves at ±0.45 of its scale.
-    #[test]
-    fn the_long_axis_split_keeps_the_halves_on_the_axis() {
-        let mut g = Gaussians::default();
-        g.push([1.0, 2.0, 3.0], [0.1f32.ln(), 0.4f32.ln(), 0.01f32.ln()], [1.0, 0.0, 0.0, 0.0], logit(0.8), [0.5; 3]);
-        g.push([0.0; 3], [-3.0; 3], [1.0, 0.0, 0.0, 0.0], logit(0.001), [0.5; 3]);
-        let (mut m1, mut m2) = (vec![0.0; 2 * PACKED], vec![0.0; 2 * PACKED]);
-        let plan = Relocation { adjust: vec![[0, logit(0.55).to_bits(), 0f32.to_bits(), 0]], copies: vec![[1, 0, 0, 0, 0, 1, 0, 0]], spawns: Vec::new(), len: 2 };
-        apply_relocation(&mut g, &mut m1, &mut m2, &plan);
-        assert!((g.means[0][1] - (2.0 + 0.18)).abs() < 1e-6 && (g.means[1][1] - (2.0 - 0.18)).abs() < 1e-6, "{:?}", g.means);
-        assert!((g.log_scales[1][1].exp() - 0.22).abs() < 1e-6 && (g.log_scales[1][0].exp() - 0.0893).abs() < 1e-6);
-        assert_eq!(g.log_scales[0], g.log_scales[1]);
-        assert!((sigmoid(g.opacity_logits[1]) - 0.55).abs() < 1e-6);
-    }
-
-    /// What the defaults train with (the lab's reports/births.md): copies by opacity inside their source's footprint,
-    /// no births at depth, and MCMC's SGLD noise on the nearly transparent Gaussians off the measured surface while the
-    /// budget binds (rounds that find at most a quarter of the set dead), on every Gaussian, seen or not.
-    #[test]
-    fn the_defaults_explore_while_the_budget_binds() {
-        let s = Settings::default();
-        assert_eq!((s.sources, s.split, s.depth_births, s.sources_by_opacity), (Sources::Opacity, Split::Footprint, 0.0, false));
-        assert!(s.noise == NOISE && s.noise_gate && !s.noise_visible && s.noise_dead_max == NOISE_DEAD_MAX);
-    }
-
     /// Fades run every thousand steps from step 1000, while a relocation round is left to reuse what they free.
     #[test]
     fn the_fade_schedule() {

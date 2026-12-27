@@ -482,23 +482,6 @@ mod tests {
         assert_eq!(cache_target("fr", "鏡", false), "fr");
     }
 
-    #[test]
-    #[ignore = "requires installed OCR and translation models and an offline capture of two mirror labels"]
-    fn read_both_mirror_labels_and_verify_their_french_translation() {
-        let picture = crate::picture::Picture::load_png(std::path::Path::new(&std::env::var("ORBITERS_MIRROR_PAIR").unwrap())).unwrap();
-        let mut engine = crate::pipeline::Engine::load(2).unwrap();
-        let area = [0, 0, picture.width, picture.height];
-        let (read, _) = engine.read_masked(picture.view(), [0; 2], area, None, &[]).unwrap();
-        let labels: Vec<_> = read.complete.iter().filter(|l| l.text == "鏡").collect();
-        assert_eq!(labels.len(), 2);
-        let mut model = crate::builtin::Builtin::load(2).unwrap();
-        let batch = Batch { target: "fr".into(), lines: vec![Item { text: labels[0].text.clone(), source: crate::language::guess(&labels[0].text).map(str::to_owned) }] };
-        let mut answers = vec![];
-        translate(&mut model, &batch, true, &[], &mut |_, text| answers.push(text)).unwrap();
-        assert_eq!(answers.len(), 1);
-        assert!(answers[0].to_lowercase().contains("miroir"), "{answers:?}");
-    }
-
     /// Batch 1209: a slash read as "ノ" still agrees with a translation back that writes the slash; nothing else is let through by it.
     #[test]
     fn a_slash_read_as_no_agrees_with_its_translation_back() {
@@ -509,27 +492,6 @@ mod tests {
         assert!(agrees("ノート", "ノート", "ja"));
         // A real "ノ" in a word is not a slash: with one back, nothing more agrees than before.
         assert!(!agrees("ノートノメモ", "ノート / メモ", "ja"));
-    }
-    /// Re-evaluate the measured provider answers with the exact production classifier.
-    #[test]
-    #[ignore = "requires a JSON recording of source, language, forward and reverse answers"]
-    fn measured_short_source_decisions() {
-        let path = std::env::var("ORBITERS_ROUNDTRIP_CASES").unwrap();
-        let rows: Vec<[String; 4]> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        for [source, lang, forward, back] in rows {
-            let outcome = if crate::addresses::only(&source) {
-                "address/code"
-            } else if !short(&source) {
-                "outside guard"
-            } else if crate::core::same_text(&source, &forward) {
-                "identical"
-            } else if lang != "fr" && agrees(&source, &back, &lang) {
-                "keep"
-            } else {
-                "reject"
-            };
-            println!("MEASURED {}", serde_json::to_string(&[source, lang, forward, back, outcome.to_owned()]).unwrap());
-        }
     }
 
     #[test]
@@ -615,24 +577,6 @@ mod tests {
         }
         for (i, key) in keys.iter().enumerate() {
             assert_eq!(cache.get(&cache_target("fr", key, true), key), Some(&out[i]));
-        }
-    }
-
-    /// Every label of a list, in the four languages, by the real translator, for a person to read. The same test run on an
-    /// older version says what that one showed.
-    #[test]
-    #[ignore = "requires the built-in translator and ORBITERS_LABELS, a file of English labels"]
-    fn labels_as_they_are_shown() {
-        let labels = std::fs::read_to_string(std::env::var("ORBITERS_LABELS").unwrap()).unwrap();
-        let labels: Vec<&str> = labels.lines().filter(|l| !l.is_empty()).collect();
-        let mut model = crate::builtin::Builtin::load(4).unwrap();
-        for target in ["fr", "es", "pt-BR", "ja"] {
-            let started = std::time::Instant::now();
-            for some in labels.chunks(crate::core::MOST_IN_BATCH) {
-                let batch = Batch { target: target.into(), lines: some.iter().map(|l| Item { text: (*l).into(), source: crate::language::guess(l).map(str::to_owned) }).collect() };
-                translate(&mut model, &batch, true, &[], &mut |i, text| println!("LABEL\t{target}\t{}\t{text}", some[i])).unwrap();
-            }
-            println!("TIME\t{target}\t{} labels\t{:?}", labels.len(), started.elapsed());
         }
     }
 }

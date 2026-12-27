@@ -679,7 +679,7 @@ mod tests {
         CallCommand::Offer { call, ice_servers: vec![], mic: None, muted: false, relay_only: false }
     }
 
-    /// Devices that take a second to open; how many are open.
+    /// Devices that open when they are let; how many are open.
     struct Slow(Arc<std::sync::atomic::AtomicUsize>);
 
     impl Sound for Slow {
@@ -702,28 +702,37 @@ mod tests {
         let (mut w, _rx) = worker();
         let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let opens = open.clone();
+        // One opening after the other, each held until it is let go. (20 s: a command that waits for its device fails the count
+        // below, it does not hang the test.)
+        let (begins, mut begun) = unbounded_channel();
+        let (let_go, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
         w.open = Some(Arc::new(move |_, _, _| {
-            std::thread::sleep(Duration::from_secs(1));
+            let held = held.lock().unwrap();
+            let _ = begins.send(());
+            let _ = held.recv_timeout(Duration::from_secs(20));
             opens.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Slow(opens.clone())) as Box<dyn Sound>)
         }));
         let (opened, mut opened_rx) = unbounded_channel();
         w.opened = opened;
         w.command(offer(1)).await;
-        let start = Instant::now();
         w.call_event((1, 0), PeerEvent::Connected).await;
+        begun.recv().await.unwrap();
         w.command(CallCommand::Mute { call: 1, on: true }).await;
         assert!(w.call.as_ref().unwrap().ends.muted.load(Ordering::Relaxed));
         w.command(CallCommand::Hangup { call: 1 }).await;
-        assert!(start.elapsed() < Duration::from_millis(700), "{:?}", start.elapsed());
+        assert_eq!(open.load(Ordering::SeqCst), 0, "no command waited for the device");
         assert!(w.call.is_none());
         // The next call, whose devices come after the first one's.
         w.command(offer(2)).await;
         w.call_event((2, 0), PeerEvent::Connected).await;
+        let_go.send(()).unwrap();
         let first = opened_rx.recv().await.unwrap();
         assert_eq!(first.0, 1);
         w.audio_opened(first);
         assert!(w.audio.is_none(), "another call's");
+        let_go.send(()).unwrap();
         let second = opened_rx.recv().await.unwrap();
         w.audio_opened(second);
         assert!(w.audio.is_some());
@@ -807,9 +816,14 @@ mod tests {
 
     /// A tone into `from`, until `to` hears it.
     async fn heard(from: &Worker, to: &Worker) -> bool {
+        heard_within(from, to, 200).await
+    }
+
+    /// The same for so many turns of 20 ms at most.
+    async fn heard_within(from: &Worker, to: &Worker, turns: usize) -> bool {
         let (mic, speaker) = (&from.call.as_ref().unwrap().ends.mic, &to.call.as_ref().unwrap().ends.speaker);
         speaker.lock().unwrap().clear();
-        for i in 0..200 {
+        for i in 0..turns {
             mic.push(&(0..960).map(|n| 0.3 * ((i * 960 + n) as f32 * 0.06).sin()).collect::<Vec<f32>>());
             tokio::time::sleep(Duration::from_millis(20)).await;
             if speaker.lock().unwrap().iter().any(|v| v.abs() > 0.1) {
@@ -851,7 +865,7 @@ mod tests {
             assert!(w.next.is_none() && w.call.as_ref().is_some_and(|c| c.round == 2) && w.connected.is_some());
         }
         assert!(heard(&a.0, &b.0).await);
-        assert!(!heard(&b.0, &a.0).await, "muted still");
+        assert!(!heard_within(&b.0, &a.0, 25).await, "muted still");
         // A candidate of the first connection, late: of no use, and no harm.
         let late = IceCandidate { candidate: "candidate:1 1 udp 1 127.0.0.1 9 typ host".into(), sdp_mid: Some("0".into()), sdp_mline_index: Some(0), ..Default::default() };
         b.0.command(CallCommand::Candidates { call: 1, candidates: vec![late] }).await;
@@ -876,7 +890,10 @@ mod tests {
         a.0.command(CallCommand::RemoteAnswer { call: 1, sdp }).await;
         join(&mut a, &mut b, 0).await;
         assert!(heard(&a.0, &b.0).await);
-        tokio::time::sleep(LOST_AFTER + Duration::from_secs(1)).await;
+        // Connected and last heard that much earlier.
+        a.0.since -= LOST_AFTER * 2;
+        a.0.call.as_mut().unwrap().started -= LOST_AFTER * 2;
+        assert!(a.0.call.as_ref().unwrap().quiet_for(a.0.since) > LOST_AFTER);
         a.0.watch.moved = true;
         a.0.tick().await;
         assert!(a.0.call.is_some() && a.0.watch.told.is_none() && a.0.next.is_none());

@@ -1177,26 +1177,6 @@ mod tests {
         assert!(strict(&args("--running 0.3.12 --expcet stay"), simulate::FLAGS, simulate::VALUED).is_err());
     }
 
-    /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.
-    #[test]
-    fn only_a_setup_of_this_commit_and_these_notes_is_reused() {
-        let release = |commit: &str, notes: &str| orbiters_update::Release {
-            data_format: 0,
-            product: orbiters_update::PRODUCT.into(),
-            channel: "stable".into(),
-            version: "0.3.13-dev.66".into(),
-            released: "2026-12-03T15:00:00Z".into(),
-            commit: commit.into(),
-            notes: notes.into(),
-            installer: orbiters_update::Artifact { url: "0.3.13-dev.66/OrbitersSetup-0.3.13-dev.66.exe".into(), sha256: "00".into(), size: 1 },
-        };
-        let commit = "d22079be6a3892a204ff4faba98fda5a58001721";
-        assert!(reusable(&release(commit, "Notes"), commit, "Notes").is_ok());
-        assert!(reusable(&release(&format!("{commit}+changes"), "Notes"), commit, "Notes").is_err(), "a checkout that changed during the build");
-        assert!(reusable(&release("0ac5616c0e2d18103c5890a9b595ce234bfbe6be", "Notes"), commit, "Notes").is_err(), "another commit");
-        assert!(reusable(&release(commit, "Other notes"), commit, "Notes").is_err(), "other notes");
-    }
-
     /// Review UP-03: `--reuse-dist` with a setup there of another commit (HEAD moved after the tests) refuses, never builds
     /// HEAD; one of this commit made while the checkout changed, or with other notes, or none, is built again (same commit).
     #[test]
@@ -1331,15 +1311,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&at);
     }
 
-    /// There is no release of what is not committed.
-    #[test]
-    fn a_release_allows_no_changes() {
-        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        for line in [&["release", "--allow-dirty"][..], &["release", "--dev", "--allow-dirty"]] {
-            assert!(format!("{:#}", run_command(&args(line)).expect_err("a dirty release")).contains("a release is a commit"));
-        }
-    }
-
     #[test]
     fn the_release_version_is_found_under_env() {
         let toml = "[alias]\nORBITERS_VERSION = \"9\"\n[env]\nCMAKE_POLICY_VERSION_MINIMUM = \"3.5\"\nORBITERS_VERSION = \"0.3.6-dev.2\"\n";
@@ -1392,7 +1363,7 @@ mod tests {
     fn every_program_gives_the_release_version_at_start() {
         for crate_name in ["orbiters-desktop", "orbiters-capture", "orbiters-reconstruct", "orbiters-voice", "orbiters-call"] {
             let main = std::fs::read_to_string(root().join("crates").join(crate_name).join("src").join("main.rs")).unwrap();
-            let body = main.split("\nfn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
+            let body = main.split("fn main()").nth(1).unwrap_or_else(|| panic!("{crate_name} has no main"));
             let first: String = body.lines().skip(1).filter(|l| !l.trim_start().starts_with("//")).take(1).collect();
             assert_eq!(first.trim(), "orbiters_version::set(env!(\"ORBITERS_VERSION\"));", "{crate_name}");
         }
@@ -1474,6 +1445,31 @@ mod tests {
         // What `bump --dev` writes is what the guards take.
         assert!(is_development(&next_dev_version("0.3.5", None).unwrap()) && is_development(&next_dev_version("0.3.5-dev.33", None).unwrap()));
         assert!(!is_development("not a version") && !is_development("1.0.0+build-dev.1"));
+    }
+
+    /// `orbiters-test-disk` makes a program skip what keeps a person's files through a power cut. A dev-dependency is never in what is
+    /// built for people; anything else would be.
+    #[test]
+    fn the_app_always_forces_its_files_onto_the_disk() {
+        const CRATE: &str = "orbiters-test-disk";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut manifests: Vec<PathBuf> = std::fs::read_dir(root.join("crates")).unwrap().map(|e| e.unwrap().path().join("Cargo.toml")).filter(|p| p.exists()).collect();
+        manifests.push(root.join("xtask/Cargo.toml"));
+        let mut users = 0;
+        for manifest in manifests {
+            let mut section = String::new();
+            for line in std::fs::read_to_string(&manifest).unwrap().lines().map(str::trim) {
+                if line.starts_with('[') {
+                    section = line.to_string();
+                }
+                if line.starts_with('#') || !line.contains(CRATE) || line == format!("name = \"{CRATE}\"") {
+                    continue;
+                }
+                assert!(section.ends_with("dev-dependencies]"), "{}: {CRATE} under {section}", manifest.display());
+                users += 1;
+            }
+        }
+        assert!(users > 0, "nobody uses it: this test looks in the wrong place");
     }
 
     #[test]

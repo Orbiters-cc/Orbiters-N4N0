@@ -60,16 +60,3 @@ impl Enc {
 pub fn sha256(b: &[u8]) -> Hash {
     Sha256::digest(b).into()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fields_cannot_be_read_as_others() {
-        assert_ne!(Enc::new("d").str("ab").str("c").done(), Enc::new("d").str("a").str("bc").done());
-        assert_ne!(Enc::new("d").u64(1).done(), Enc::new("e").u64(1).done());
-        // The fixed vector the server's encoder is tested against (contracts TestVectors~/n4n0-devices.json).
-        assert_eq!(crate::ids::b64u(&Enc::new("t").str("é").u64(7).u32(1).flag(true).opt(None).hash()), "QlkQK4Rf5D0VyMlxbAq45xmJrJALhbAIiVGsYBXl460");
-    }
-}

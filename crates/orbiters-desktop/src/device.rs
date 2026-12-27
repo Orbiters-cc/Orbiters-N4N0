@@ -232,63 +232,6 @@ mod mac_keyboard {
     pub fn is_azerty(layout: &str) -> bool {
         matches!(layout.rsplit('.').next().unwrap_or(layout), "French" | "French-PC" | "French-numerical" | "Belgian" | "ABC-AZERTY") // i18n: not shown
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn french_and_belgian_layouts_are_azerty() {
-            for layout in [
-                "com.apple.keylayout.French",
-                "com.apple.keylayout.French-PC",
-                "com.apple.keylayout.French-numerical",
-                "com.apple.keylayout.Belgian",
-                "com.apple.keylayout.ABC-AZERTY",
-            ] {
-                assert!(is_azerty(layout), "{layout}");
-            }
-            for layout in [
-                "com.apple.keylayout.US",
-                "com.apple.keylayout.ABC",
-                "com.apple.keylayout.SwissFrench",
-                "com.apple.keylayout.Canadian-CSA",
-                "com.apple.keylayout.German",
-            ] {
-                assert!(!is_azerty(layout), "{layout}");
-            }
-        }
-
-        /// The keyboard and language of this computer, from another thread than the main one, and the real clipboard
-        /// the same way (what it held is put back when it held text):
-        /// `cargo test -p orbiters-desktop reads_this_mac -- --ignored --nocapture`.
-        #[test]
-        #[ignore]
-        fn reads_this_mac() {
-            use orbiters_n4n0::Locale as _;
-            std::thread::spawn(|| {
-                println!("layout: {:?}", layout());
-                println!(
-                    "locale: {} of {}; keyboard {:?}",
-                    super::super::WindowsLocale.locale(),
-                    orbiters_ui::fonts::user_locale(),
-                    super::super::WindowsLocale.keyboard()
-                );
-                let mut clipboard = arboard::Clipboard::new().unwrap();
-                let held = clipboard.get_text();
-                println!("the clipboard holds text: {}", held.is_ok());
-                if let Ok(held) = held {
-                    clipboard.set_text("orbiters clipboard test").unwrap();
-                    assert_eq!(arboard::Clipboard::new().unwrap().get_text().unwrap(), "orbiters clipboard test");
-                    clipboard.set_text(held.clone()).unwrap();
-                    assert_eq!(clipboard.get_text().unwrap(), held);
-                    println!("copied, read back and put back from a thread that is not the main one");
-                }
-            })
-            .join()
-            .unwrap();
-        }
-    }
 }
 
 /// This computer's mouse.

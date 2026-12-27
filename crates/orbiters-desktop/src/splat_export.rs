@@ -834,33 +834,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every format of a real capture through the whole export, timed (a lab run, not by default; nothing is written in
-    /// the session): `ORBITERS_EXPORT_SESSION=<session folder> ORBITERS_EXPORT_OUT=<folder> cargo test -p
-    /// orbiters-desktop export_a_real_capture -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn export_a_real_capture() {
-        let dir = PathBuf::from(std::env::var("ORBITERS_EXPORT_SESSION").expect("ORBITERS_EXPORT_SESSION"));
-        let out = PathBuf::from(std::env::var("ORBITERS_EXPORT_OUT").expect("ORBITERS_EXPORT_OUT"));
-        std::fs::create_dir_all(&out).unwrap();
-        println!("{:?}", edits_now(&dir));
-        for format in Format::ALL {
-            let start = std::time::Instant::now();
-            let done = export(&dir, format, &out.join(file_name(&dir, "", format)), &Progress::default()).unwrap();
-            println!(
-                "{}: {} bytes ({:.2} a splat; estimated {}), {} splats, {} removed, {:.2} s, {:?}",
-                format.label(),
-                done.bytes,
-                done.bytes as f64 / done.splats as f64,
-                format.estimate(done.splats),
-                done.splats,
-                done.removed,
-                start.elapsed().as_secs_f32(),
-                done.saturated
-            );
-        }
-    }
-
     #[test]
     fn names_are_the_capture_folders_with_the_formats_extension() {
         assert_eq!(file_name(Path::new("C:/Sessions/Home 2026-11-02 21-30"), "Home", Format::Spz), "Home 2026-11-02 21-30.spz");

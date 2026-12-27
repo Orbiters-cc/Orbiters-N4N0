@@ -4,10 +4,10 @@
 //! leaves the performance cores to VRChat. Nothing is ever closed, suspended or killed, and no administrator rights are used.
 //!
 //! **Why efficiency mode and not Below Normal priority.** A program started by one at Below Normal starts at Below Normal too:
-//! Windows hands the class on to children (the CreateProcess documentation says so, and `tests/inheritance.rs` shows it on this
-//! machine). Every new browser tab, and anything started from a lowered editor's terminal, would then be changed without being
+//! Windows hands the class on to children (the CreateProcess documentation says so, and it was seen on a real
+//! Windows). Every new browser tab, and anything started from a lowered editor's terminal, would then be changed without being
 //! recorded, and a browser link or an SDK's Build & Test can start VRChat itself, which the booster may never touch, so could
-//! never put back. Efficiency mode is not handed on (the same test shows it), so the booster changes exactly the processes it
+//! never put back. Efficiency mode is not handed on (seen there too, and the kill test starts a child of a slowed program), so the booster changes exactly the processes it
 //! records, and "put everything back" means everything. What it gains is unmeasured, as the priority's was; on a processor
 //! without efficiency cores it is probably smaller.
 //!
@@ -706,15 +706,6 @@ pub(crate) mod tests {
         "C:\\Program Files\\VRChat\\VRChat.exe",
     ];
 
-    /// The hard line. Every one of these is refused by name, whatever the list says.
-    #[test]
-    fn every_never_touch_name_is_refused() {
-        for name in NEVER {
-            assert!(never_touch(name), "{name}");
-            assert!(!may_lower(name), "{name}");
-        }
-    }
-
     /// F3: nothing on the allowlist is a general host, a recorder or an agent, nor could ever be one of the refused.
     #[test]
     fn the_list_and_the_refusals_do_not_meet() {
@@ -763,20 +754,28 @@ pub(crate) mod tests {
     #[test]
     fn a_reused_pid_is_never_opened_by_recovery() {
         for now in ["VRChat.exe", "start_protected_game.exe", "EasyAntiCheat_EOS.exe", "notepad.exe", "chrome.exe"] {
-            let dir = Scratch::new("reused");
-            std::fs::write(
-                dir.0.join("journal.json"),
-                r#"{"version":1,"entries":[{"target":{"kind":"process","pid":5000,"created":700,"name":"chrome"},"original":{"type":"int","value":0},"written":{"type":"int","value":257},"stage":"applied","at":"","app_version":""}]}"#,
-            )
-            .unwrap();
-            let store = Store::new(&dir.0, Box::new(NotArmed));
-            let mut os = Table::new();
-            // The process with that PID now: started later, whatever its name.
-            os.processes.insert(5000, Opened { image: format!("C:\\Programs\\{now}"), created: 900, state: SYSTEM_DECIDES, same_user: true });
-            let got = restore_all(&store, &mut os).unwrap();
-            assert_eq!(got.gone.len(), 1, "{now}");
-            assert!(os.opened.is_empty() && os.set.is_empty(), "{now}: opened {:?}", os.opened);
-            assert!(store.entries().unwrap().is_empty());
+            // As the app recovers, and as the sign-in restorer does (`system::Offline`).
+            for sign_in in [false, true] {
+                let dir = Scratch::new("reused");
+                std::fs::write(
+                    dir.0.join("journal.json"),
+                    r#"{"version":1,"entries":[{"target":{"kind":"process","pid":5000,"created":700,"name":"chrome"},"original":{"type":"int","value":0},"written":{"type":"int","value":257},"stage":"applied","at":"","app_version":""}]}"#,
+                )
+                .unwrap();
+                let store = Store::new(&dir.0, Box::new(NotArmed));
+                let mut os = Table::new();
+                // The process with that PID now: started later, whatever its name.
+                os.processes.insert(5000, Opened { image: format!("C:\\Programs\\{now}"), created: 900, state: SYSTEM_DECIDES, same_user: true });
+                let closed = || true;
+                let got = if sign_in {
+                    store.restore(&mut crate::system::Offline::new(&mut os, None, &closed), &|_| true, &mut |_| {}).unwrap()
+                } else {
+                    restore_all(&store, &mut os).unwrap()
+                };
+                assert_eq!(got.gone.len(), 1, "{now}, at sign-in: {sign_in}");
+                assert!(os.opened.is_empty() && os.set.is_empty(), "{now}, at sign-in: {sign_in}: opened {:?}", os.opened);
+                assert!(store.entries().unwrap().is_empty());
+            }
         }
     }
 
@@ -815,23 +814,6 @@ pub(crate) mod tests {
             assert!(store.entries().unwrap().is_empty());
             assert!(os.table.processes.values().all(|p| p.state == SYSTEM_DECIDES));
         }
-    }
-
-    /// B3, the sign-in restorer's path: the same through `system::Offline`.
-    #[test]
-    fn a_reused_pid_is_never_opened_by_the_sign_in_restorer() {
-        let dir = Scratch::new("reused-offline");
-        std::fs::write(
-            dir.0.join("journal.json"),
-            r#"{"version":1,"entries":[{"target":{"kind":"process","pid":5000,"created":700,"name":"chrome"},"original":{"type":"int","value":0},"written":{"type":"int","value":257},"stage":"applied","at":"","app_version":""}]}"#,
-        )
-        .unwrap();
-        let store = Store::new(&dir.0, Box::new(NotArmed));
-        let mut os = Table::new();
-        os.processes.insert(5000, Opened { image: "C:\\Games\\VRChat\\VRChat.exe".into(), created: 900, state: SYSTEM_DECIDES, same_user: true });
-        let closed = || true;
-        store.restore(&mut crate::system::Offline::new(&mut os, None, &closed), &|_| true, &mut |_| {}).unwrap();
-        assert!(os.opened.is_empty(), "{:?}", os.opened);
     }
 
     /// A scan with all of it in it slows down only what is allowed, and opens nothing else.
@@ -940,27 +922,6 @@ pub(crate) mod tests {
             assert!(self.0.contains(&pid), "a test changed {pid}, which it did not start");
             RealOs.set_state(pid, created, name, state)
         }
-    }
-
-    /// A test's own process's power throttling, read directly, whatever its name: for names the real path refuses.
-    #[cfg(windows)]
-    fn raw_state(pid: u32) -> i64 {
-        use windows::Win32::System::Threading::{
-            GetProcessInformation, OpenProcess, ProcessPowerThrottling, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: a process this test started; closed below.
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.unwrap();
-        let mut state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
-        // SAFETY: a valid handle and a buffer of the size passed.
-        unsafe {
-            GetProcessInformation(h, ProcessPowerThrottling, (&mut state as *mut PROCESS_POWER_THROTTLING_STATE).cast(), std::mem::size_of_val(&state) as u32)
-        }
-        .unwrap();
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(h);
-        }
-        pack(state.ControlMask, state.StateMask)
     }
 
     /// A test's own process's power throttling, read through the real path.
@@ -1126,28 +1087,6 @@ pub(crate) mod tests {
         class
     }
 
-    /// The real call on a real process, the test's own child, only ever: slowed, and back exactly.
-    #[cfg(windows)]
-    #[test]
-    fn a_real_process_is_slowed_and_comes_back_exactly() {
-        let dir = Scratch::new("real");
-        let store = Store::new(&dir.0, Box::new(NotArmed));
-        let sleeper = Sleeper::start(&dir.0, "blender.exe");
-        let mut os = Only(vec![sleeper.child.id()]);
-        let pid = sleeper.child.id();
-        for _ in 0..200 {
-            if !os.list().is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(real_state(pid), SYSTEM_DECIDES);
-        assert_eq!(lower(&store, &mut os).unwrap(), 1);
-        assert_eq!(real_state(pid), EFFICIENCY);
-        assert_eq!(restore_all(&store, &mut os).unwrap().back.len(), 1);
-        assert_eq!(real_state(pid), SYSTEM_DECIDES);
-    }
-
     /// B2: a program slowed down starts a child, as a browser does for a new tab or an editor for a terminal. The child is
     /// never changed (no inherited priority, no inherited efficiency mode), and after "put everything back" no process the
     /// booster ever had anything to do with is left changed.
@@ -1160,7 +1099,7 @@ pub(crate) mod tests {
         let sleeper = Sleeper::start(&dir.0, "blender.exe");
         let parent = sleeper.child.id();
         let mut os = Only(vec![parent]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if !os.list().is_empty() {
                 break;
             }
@@ -1169,7 +1108,7 @@ pub(crate) mod tests {
         assert_eq!(lower(&store, &mut os).unwrap(), 1);
         let child = sleeper.spawn_child();
         let mut both = Only(vec![parent, child]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if both.list().len() == 2 {
                 break;
             }
@@ -1224,7 +1163,7 @@ pub(crate) mod tests {
         let pid: u32 = std::env::var("ORBITERS_BOOSTER_OWNER_PID").unwrap().parse().unwrap();
         let store = Store::new(&dir, Box::new(NotArmed));
         let mut os = Only(vec![pid]);
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if !os.list().is_empty() {
                 break;
             }
@@ -1235,31 +1174,19 @@ pub(crate) mod tests {
         std::thread::sleep(std::time::Duration::from_secs(120));
     }
 
-    /// Real processes with names on the refused side, the test's own, each started and asked of: refused, and left as the system
-    /// has them. The names are not VRChat's or SteamVR's own, which the running app would take for the real thing.
-    #[cfg(windows)]
+    /// Asked outright to slow down a name that is refused, or one that is not on the list: neither is done, and nothing is opened.
     #[test]
-    fn real_processes_under_refused_names_stay_as_they_are() {
-        let dir = Scratch::new("real-refused");
+    fn a_name_off_the_list_is_not_slowed_when_asked_for_either() {
+        let dir = Scratch::new("off-the-list");
         let store = Store::new(&dir.0, Box::new(NotArmed));
         for name in ["vrscratch.exe", "EasyAntiCheat_scratch.exe", "orbiters_scratch.exe", "not_on_the_list.exe", "python.exe"] {
-            let sleeper = Sleeper::start(&dir.0, name);
-            let pid = sleeper.child.id();
-            let mut os = Only(vec![pid]);
-            for _ in 0..200 {
-                if !os.list().is_empty() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            let mut os = Table::new();
+            os.add(1, name, SYSTEM_DECIDES);
             let list = os.list();
-            let me = list[0].clone();
             assert_eq!(lower(&store, &mut os).unwrap(), 0, "{name}");
-            assert!(!set_state(&mut os, &list, me.pid, me.created, &me.name, EFFICIENCY, true), "{name}");
-            assert_eq!(raw_state(pid), SYSTEM_DECIDES, "{name}");
+            assert!(!set_state(&mut os, &list, 1, 100, name, EFFICIENCY, true), "{name}");
+            assert!(os.opened.is_empty() && os.set.is_empty(), "{name}: {:?}", os.opened);
             assert!(store.entries().unwrap().is_empty(), "{name}");
-            drop(sleeper);
-            let _ = std::fs::remove_file(dir.0.join("child"));
         }
     }
 

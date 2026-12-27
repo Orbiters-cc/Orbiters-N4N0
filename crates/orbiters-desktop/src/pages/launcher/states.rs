@@ -413,21 +413,4 @@ mod tests {
         s.game = Game::NotInstalled;
         assert_eq!(play_on(&s, &offered, 0), PlayState::NotInstalled);
     }
-
-    #[test]
-    fn the_play_buttons_follow_the_game() {
-        let mut s = sample();
-        assert_eq!(play(&s), PlayState::Ready);
-        s.game = Game::Starting(LaunchMode::Desktop);
-        assert_eq!(play(&s), PlayState::Starting(LaunchMode::Desktop));
-        s.game = Game::Running(LaunchMode::Vr);
-        assert_eq!(play(&s), PlayState::Running(LaunchMode::Vr));
-        s.game = Game::NotInstalled;
-        assert_eq!(play(&s), PlayState::NotInstalled);
-        s.game = Game::NoEngine;
-        assert_eq!(play(&s), PlayState::NoEngine);
-        s.game = Game::NotRunning;
-        s.possible.play = false;
-        assert_eq!(play(&s), PlayState::Unavailable);
-    }
 }

@@ -476,9 +476,7 @@ mod tests {
     #[test]
     fn communities_are_balls_as_near_as_what_they_share() {
         let g = build(&crowd(223, 5000), View::Friends);
-        let t = std::time::Instant::now();
         let p = layout(&g, &HashMap::new());
-        println!("{} groups, {} links, {} communities, {:?}", g.nodes.len(), g.links.len(), g.communities.len(), t.elapsed()); // i18n: not shown (a test's output)
         let big = g.communities.iter().take_while(|c| c.size >= 60).count();
         assert!(big >= 4, "{big}");
         let of = |c: usize| g.nodes.iter().zip(&p).filter(move |(n, _)| n.community as usize == c).map(|(_, q)| *q);

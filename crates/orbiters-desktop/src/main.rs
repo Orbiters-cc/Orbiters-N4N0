@@ -55,6 +55,7 @@ mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod hand_player;
+mod home_character;
 mod space;
 mod vr_log;
 #[cfg(windows)]

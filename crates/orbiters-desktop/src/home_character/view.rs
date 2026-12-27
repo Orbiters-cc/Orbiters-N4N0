@@ -14,6 +14,7 @@ use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::{Light, Surroundings};
 use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
+use orbiters_character::rig::Part;
 use orbiters_character::stage::{Area, Pipes, Shot, Sight, Stage};
 use orbiters_i18n::tr;
 use orbiters_ui::{anim, surroundings};
@@ -319,8 +320,8 @@ impl View {
         if every.is_some() {
             touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, if due { dt } else { 0.0 });
             made.posed = false;
-        } else if !made.posed {
-            // Standing still, as it does after its intro.
+        } else if !made.posed && (window.still || made.player.time < made.player.act().intro_len) {
+            // Standing as it does after its intro, not halfway through it.
             made.player.seek(made.player.act().intro_len + made.player.act().crossfade);
             made.posed = true;
             made.drawn = None;
@@ -385,6 +386,19 @@ fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
     }
 }
 
+/// Whether the trunk or the head is before what lies this far along the ray: a tail is not taken through the back.
+fn hidden(player: &Player, eye: Vec3, dir: Vec3, depth: f32) -> bool {
+    let (rig, u) = (&player.rig, player.rig.unit);
+    let at = |p| rig.part(&player.skel, p).0;
+    let [hips, chest, head] = [Part::Hips, Part::Chest, Part::Head].map(at);
+    [(hips, chest, rig.body.waist_side), (chest, head, rig.body.head_side)].into_iter().any(|(a, b, wide)| {
+        (0..=6).map(|i| a.lerp(b, i as f32 / 6.0)).any(|p| {
+            let d = (p - eye).dot(dir);
+            d + 0.12 * u < depth && (eye + dir * d).distance(p) < wide * u
+        })
+    })
+}
+
 /// The nearest end of a bone one may take, under this ray.
 fn reach(player: &Player, eye: Vec3, dir: Vec3) -> Option<Hold> {
     let u = player.rig.unit;
@@ -394,7 +408,7 @@ fn reach(player: &Player, eye: Vec3, dir: Vec3) -> Option<Hold> {
             let depth = (to - eye).dot(dir);
             // Long bones carry thick fur: they are caught from farther. 1 is the edge of what counts.
             let off = (eye + dir * depth).distance(to) / (0.05 * u + from.distance(to) * 0.6);
-            if depth > 0.0 && off < best.0 {
+            if depth > 0.0 && off < best.0 && !hidden(player, eye, dir, depth) {
                 best = (off, Some(Hold { chain, bone, depth }));
             }
         }
@@ -545,9 +559,9 @@ mod tests {
         let time = |p: &Page| p.view.made.as_ref().unwrap().player.time;
         assert!(time(&page) > 4.0, "{}", time(&page));
         page.paused = true;
-        let before = (time(&page), Page::drawn(&page.frame(vec![])));
-        let after = page.frame(vec![]);
-        assert!(time(&page) == before.0 && Page::drawn(&after) == before.1 && before.1 > 9000);
+        let (before, first) = (time(&page), Page::drawn(&page.frame(vec![])));
+        let after = Page::drawn(&page.frame(vec![]));
+        assert!(time(&page) == before && after == first && first > 9000, "{before} {}, {first} {after}", time(&page));
         (page.paused, page.still) = (false, true);
         page.frame(vec![]);
         let stood = page.view.made.as_ref().unwrap().when;

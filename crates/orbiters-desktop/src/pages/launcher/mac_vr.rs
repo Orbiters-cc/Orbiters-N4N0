@@ -121,7 +121,8 @@ pub(super) fn turn(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Some(Press::Job(job)) => state.act(cx, clock, Action::VrJob(job)),
         Some(Press::Stop) => cx.ctl.stop_download(crate::controller::downloads::MAC_VR),
         Some(Press::Terms) => {
-            if let Err(e) = crate::controller::open_url(TOOLS_TERMS) {
+            let terms = vr.status.as_ref().map_or(TOOLS_TERMS, |s| s.tools.terms()).to_owned();
+            if let Err(e) = crate::controller::open_url(&terms) {
                 cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, format!("{e:#}"));
             }
         }
@@ -185,7 +186,8 @@ fn show(ui: &Ui, setup: &mut Setup, vr: &MacVr, asked: &mut Option<Press>) -> bo
     let response = Dialog::new(id, setup.from, title).glyph(icons::VIRTUAL_REALITY).width(520.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
             for (i, name) in STEPS.iter().enumerate() {
-                heading(ui, i, at, tr(name));
+                let old = i == 0 && i == at && vr.status.as_ref().is_some_and(VrStatus::outdated);
+                heading(ui, i, at, if old { tr("Update the parts for the headset") } else { tr(name) });
                 if i == at {
                     ui.horizontal_top(|ui| {
                         ui.add_space(34.0);
@@ -264,8 +266,8 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
     }
     match at {
         0 => {
-            let said = status.map_or(0, |s| if s.pack.installed { 0 } else { s.pack.bytes });
-            let needs = match said {
+            let needs = match status.map_or(0, VrStatus::to_download) {
+                _ if status.is_some_and(VrStatus::outdated) => tr("N4N0 needs a newer version of what sends VRChat's picture to the headset.").to_string(),
                 0 => tr("N4N0 downloads what sends VRChat's picture to the headset.").to_string(),
                 bytes => tr!("N4N0 downloads what sends VRChat's picture to the headset: {size}.", size = orbiters_ui::format::bytes(bytes as f64)),
             };
@@ -296,7 +298,7 @@ fn body(ui: &mut Ui, setup: &Setup, vr: &MacVr, at: usize, asked: &mut Option<Pr
             para(ui, tr("Use a USB cable that carries data (some only charge), and keep the headset awake."), 13.0, theme::fg_2());
             match status.map(|s| s.headset.state).unwrap_or_default() {
                 Headset::Several => told(ui, tr("Several devices are plugged in: leave only the headset.")),
-                Headset::Unsupported => told(ui, tr("What is plugged in is no Quest headset N4N0 knows.")),
+                Headset::Unsupported => told(ui, tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.")),
                 Headset::Offline | Headset::Other => told(ui, tr("The headset is there but does not answer: wake it, or unplug the cable and plug it in again.")),
                 _ => waiting(ui, tr("Waiting for the headset…")),
             }
@@ -365,7 +367,13 @@ fn footer(ui: &mut Ui, setup: &mut Setup, vr: &MacVr, at: usize, asked: &mut Opt
     let free = vr.job.is_none();
     match at {
         0 if status.is_some() => {
-            let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::Install) { tr("Try again") } else { tr("Download") };
+            let label = if vr.failed.as_ref().is_some_and(|(job, _)| *job == VrJob::Install) {
+                tr("Try again")
+            } else if status.is_some_and(VrStatus::outdated) {
+                tr("Update")
+            } else {
+                tr("Download")
+            };
             if press(ui, label, icons::DOWNLOAD_SIMPLE, Variant::Primary, "mac-vr-install", free) {
                 *asked = Some(Press::Job(VrJob::Install));
             }
@@ -487,7 +495,7 @@ pub fn settings(ui: &mut Ui, cx: &Cx, launch: &mut orbiters_core::vrchat_launch:
         });
     };
     if status.pack.installed || status.tools.installed {
-        let about = match status.pack.bytes {
+        let about = match status.on_disk() {
             0 => tr("Deletes what was downloaded for the headset from this Mac. VRChat and its settings stay.").to_string(),
             bytes => tr!("Deletes what was downloaded for the headset from this Mac: {size}. VRChat and its settings stay.", size = orbiters_ui::format::bytes(bytes as f64)),
         };

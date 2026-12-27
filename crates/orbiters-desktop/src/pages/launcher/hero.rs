@@ -584,15 +584,25 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         // What it uses, when it fits whole; the name alone otherwise.
         let sub = Txt::new(sub, 12.5).color(fg2);
         let fits = widgets::text_size(ui, &sub).x <= room;
-        let dy = if fits { -10.0 } else { 0.0 };
-        widgets::text_truncated(&p, pos2(x, r.center().y + dy), Align2::LEFT_CENTER, &Txt::new(title, 17.0).weight(weight::SEMIBOLD).tracking(-0.01).color(fg), room);
+        // A name too long for the button is smaller, then on lines of its own: always whole.
+        let name = |size: f32| Txt::new(title, size).weight(weight::SEMIBOLD).tracking(-0.01).color(fg);
+        let size = [17.0, 15.5].into_iter().find(|size| widgets::text_size(ui, &name(*size)).x <= room);
+        let galley = p.layout_job(name(size.unwrap_or(14.5)).line_height(if size.is_some() { 24.0 } else { 18.0 }).job(if size.is_some() { f32::INFINITY } else { room }));
+        let fits = fits && galley.rows.len() < 3;
+        let h = galley.size().y + if fits { 20.0 } else { 0.0 };
+        let top = r.center().y - h * 0.5;
+        let under = top + galley.size().y + 11.0;
+        p.galley(pos2(x, top), galley, fg);
         if fits {
-            widgets::text(&p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &sub);
+            widgets::text(&p, pos2(x, under), Align2::LEFT_CENTER, &sub);
         }
     } else {
         // In the invite's card: a pill, the icon and the name centred.
-        let txt = Txt::new(label, 14.0).weight(weight::SEMIBOLD).color(fg);
-        let w = widgets::text_size(ui, &txt).x + 26.0;
+        let name = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(fg);
+        let room = r.width() - 26.0 - 16.0;
+        let size = [14.0, 13.0, 12.0].into_iter().find(|size| widgets::text_size(ui, &name(*size)).x <= room).unwrap_or(12.0);
+        let txt = name(size);
+        let w = widgets::text_size(ui, &txt).x.min(room) + 26.0;
         let x0 = r.center().x - w * 0.5;
         if starting {
             let t = anim::working(&ctx) as f32;
@@ -600,7 +610,7 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         } else {
             widgets::icon(&p, pos2(x0 + 9.0, r.center().y), glyph, 17.0, fg);
         }
-        widgets::text(&p, pos2(x0 + 26.0, r.center().y), Align2::LEFT_CENTER, &txt);
+        widgets::text_truncated(&p, pos2(x0 + 26.0, r.center().y), Align2::LEFT_CENTER, &txt, room);
     }
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand);

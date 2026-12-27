@@ -53,10 +53,30 @@ pub struct Pack {
 }
 
 /// Google's platform-tools (`adb`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tools {
     pub installed: bool,
+    /// As [`Pack::bytes`].
+    pub bytes: u64,
+    /// Where Google's terms for them are, as the program says it: read through [`Tools::terms`].
+    pub terms: Option<String>,
+}
+
+impl Tools {
+    /// Google's terms: the program's address when it is one of Google's own, else [`TOOLS_TERMS`].
+    pub fn terms(&self) -> &str {
+        self.terms.as_deref().filter(|address| googles(address)).unwrap_or(TOOLS_TERMS)
+    }
+}
+
+/// An https address on google.com or android.com, with no name, port or odd letter that could lead elsewhere.
+fn googles(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    address.chars().all(|c| c.is_ascii_graphic() && c != '\\')
+        && ["google.com", "android.com"].iter().any(|own| host.strip_suffix(own).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))) // i18n: not shown (addresses)
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +108,7 @@ pub enum Need {
 
 impl VrStatus {
     pub fn lacks(&self) -> Option<Need> {
-        if !self.pack.installed || !self.tools.installed {
+        if !self.pack.installed || self.pack.update || !self.tools.installed {
             return Some(Need::Parts);
         }
         match self.headset.state {
@@ -97,6 +117,23 @@ impl VrStatus {
             Headset::Unauthorized => Some(Need::Allow),
             _ => Some(Need::Headset),
         }
+    }
+
+    /// The parts are there, of an earlier release than the program: it plays once they are updated.
+    pub fn outdated(&self) -> bool {
+        self.pack.installed && self.pack.update
+    }
+
+    /// What is to download; 0: not said (an update's size is not: `bytes` is then what the old ones take).
+    pub fn to_download(&self) -> u64 {
+        let of = |there: bool, bytes: u64| if there { 0 } else { bytes };
+        if self.outdated() { 0 } else { of(self.pack.installed, self.pack.bytes) + of(self.tools.installed, self.tools.bytes) }
+    }
+
+    /// What VR takes on this Mac.
+    pub fn on_disk(&self) -> u64 {
+        let of = |there: bool, bytes: u64| if there { bytes } else { 0 };
+        of(self.pack.installed, self.pack.bytes) + of(self.tools.installed, self.tools.bytes)
     }
 }
 
@@ -212,5 +249,20 @@ mod tests {
         assert_eq!(with(r#"{"state":"unauthorized"}"#), Some(Need::Allow));
         assert_eq!(with(r#"{"state":"ready","model":"Quest Pro","battery":80}"#), Some(Need::App), "nothing said of the app");
         assert_eq!(with(r#"{"state":"ready"},"app":{"installed":true,"version":"1.3.0","known":true}"#), None);
+        let old = look(r#"{"event":"vr_status","pack":{"installed":true,"update":true,"bytes":5},"tools":{"installed":true},"headset":{"state":"ready"},"app":{"installed":true}}"#);
+        assert_eq!((old.lacks(), old.to_download()), (Some(Need::Parts), 0), "a start with old parts is refused");
+        let half = look(r#"{"event":"vr_status","pack":{"installed":true,"bytes":5},"tools":{"installed":false,"bytes":7}}"#);
+        assert_eq!((half.to_download(), half.on_disk()), (7, 5));
+    }
+
+    #[test]
+    fn only_googles_own_address_is_opened_for_its_terms() {
+        let opened = |address: &str| Tools { terms: Some(address.into()), ..Default::default() }.terms() == address;
+        for own in ["https://developer.android.com/studio/terms.html", "https://google.com/a?b#c"] {
+            assert!(opened(own), "{own}");
+        }
+        for other in ["http://developer.android.com/", "https://notgoogle.com/", "https://google.com.evil.io/", "https://google.com@evil.io/", "https://evil.io\\.google.com/", "https://evil.io/google.com", "https://evil.io:1#.google.com", "file:///google.com"] {
+            assert!(!opened(other), "{other}");
+        }
     }
 }

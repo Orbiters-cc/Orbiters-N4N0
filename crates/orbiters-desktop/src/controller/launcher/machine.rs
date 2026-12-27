@@ -651,7 +651,7 @@ impl Machine for MacMachine {
         if matches!(failure.code.as_str(), "not_signed_in" | "sign_in_expired" | "not_installed") {
             self.signed_out.store(true, Ordering::Relaxed);
         }
-        if matches!(failure.code.as_str(), "vr_not_installed" | "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing") {
+        if matches!(failure.code.as_str(), "vr_not_installed" | "no_headset" | "unauthorized" | "several_headsets" | "headset_app_missing" | "vr_update_needed" | "headset_offline" | "unsupported_headset") {
             self.vr_refused.fetch_add(1, Ordering::Relaxed);
         }
         Some(failure.words)

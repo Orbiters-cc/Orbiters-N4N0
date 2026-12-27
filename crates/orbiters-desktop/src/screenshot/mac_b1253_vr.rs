@@ -6,10 +6,10 @@ use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
 use orbiters_core::mac_vr::{App, Headset, HeadsetSeen, MacVr, Pack, Stage, Tools, VrJob, VrRun, VrStatus};
 
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 17] = [
     "mac-b1253-vr-buttons", "mac-b1253-vr-step-parts", "mac-b1253-vr-step-downloading", "mac-b1253-vr-step-plug", "mac-b1253-vr-step-developer", "mac-b1253-vr-step-allow",
     "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-step-ready", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
-    "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off",
+    "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off", "mac-b1253-vr-step-update",
 ];
 
 fn part(name: &str) -> &str {
@@ -28,8 +28,8 @@ fn vr(part: &str) -> MacVr {
     MacVr {
         offered: true,
         status: Some(VrStatus {
-            pack: Pack { installed: there, version: there.then(|| "0.1.17".into()), update: false, bytes: 61_000_000 },
-            tools: Tools { installed: there },
+            pack: Pack { installed: there, version: there.then(|| "0.1.17".into()), update: part == "step-update", bytes: 61_000_000 },
+            tools: Tools { installed: there, bytes: 16_000_000, terms: None },
             headset: HeadsetSeen { state, model: ready.then(|| "Quest Pro".into()), battery: ready.then_some(80) },
             app: ready.then(|| App { installed, version: installed.then(|| "1.3.0".into()), known: installed.then_some(true) }),
             running: false,

@@ -70,7 +70,9 @@ pub fn words(code: &str, message: &str) -> String {
         "no_headset" => tr("No headset answers on the USB cable. Plug it in, wake it and try again.").into(),
         "unauthorized" => tr("The headset asks whether this Mac may use USB debugging: put it on and allow it.").into(),
         "several_headsets" => tr("Several devices are plugged in: leave only the headset.").into(),
-        "unsupported_headset" => tr("VRChat cannot be sent to the device that is plugged in: it is no Quest headset N4N0 knows.").into(),
+        "vr_update_needed" => tr("The parts for the headset need an update before you can play in VR.").into(),
+        "headset_offline" => tr("The headset is there but does not answer: wake it, or unplug the cable and plug it in again.").into(),
+        "unsupported_headset" => tr("What is plugged in is no Quest headset N4N0 knows. Unplug it and plug in your Quest.").into(),
         "headset_app_missing" => tr("The streaming app is not on the headset yet.").into(),
         "vr_busy" => tr("The headset is still used by the last start. Wait a moment and try again.").into(),
         "no_space" => tr("The headset has no room left for the app: free some space on it and try again.").into(),
@@ -229,7 +231,11 @@ pub fn vr_job(program: &Path, job: orbiters_core::mac_vr::VrJob, stop: &AtomicBo
     done.map_err(|failure| match failure.code.as_str() {
         // (Steam's words are not this download's.)
         "network" => tr("The download did not finish. Check the connection and try again.").into(),
-        "busy" => tr("VRChat runs in the headset: quit it first.").into(),
+        "no_space" if job == orbiters_core::mac_vr::VrJob::Install => tr("This Mac has no room left for the download: free some space and try again.").into(),
+        "damaged_download" => tr("The download arrived damaged and was not used. Try again.").into(),
+        "game_running" | "busy" => tr("VRChat is running: quit it and try again.").into(),
+        "other" if failure.words == "other" => tr("That did not work. Try again.").into(),
+        "other" => tr!("That did not work: {why} Try again.", why = format!("{}.", failure.words.trim_end_matches('.'))),
         _ => failure.words,
     })
 }

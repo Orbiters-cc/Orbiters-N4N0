@@ -61,6 +61,7 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   A press asks `vr status` first and plays, or leads through what lacks (`pages/launcher/mac_vr.rs`, one dialog, read again every 2 s while open; `orbiters_core::mac_vr`
   says what comes next). Nothing outside the headset tells a cable that only charges from Developer Mode being off: the person says "It is plugged in".
   Nothing is downloaded, and nothing goes on or off the headset, without that button's own press.
+  Parts older than the program (`pack.update`) are the first step again, as an update. The address of Google's terms is the program's only when it is Google's own (`Tools::terms`).
   A VR start says `--render-percent 100` (without it the engine takes the percent saved for the installation) and VRChat's 100 × 100 window; never `--no-vr`.
   VRChat saves that tiny size, so the next desktop start says the screen's (`obelisk::game_arguments_after`). While it waits for the headset, Stop ends N4N0's own
   obelisk-cli process, which counts as no early end. Panels over the game are off in VR (`panels_wanted`).

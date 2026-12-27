@@ -2127,11 +2127,12 @@ case "$1 $2" in
     echo '{"event":"error","code":"voile_failed","message":"m","key":null}'; exit 1 ;;
 "vr status")
     is() { [ -e "$root/$1" ] && echo true || echo false; }
-    echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"running\":false}" ;;
+    echo "{\"event\":\"vr_status\",\"pack\":{\"installed\":$(is vr-parts),\"update\":$(is vr-old),\"bytes\":60000000},\"tools\":{\"installed\":$(is vr-parts)},\"headset\":{\"state\":\"ready\",\"model\":\"Quest Pro\"},\"app\":{\"installed\":$(is vr-app)},\"running\":false}" ;;
 "vr install")
     echo '{"event":"progress","phase":"vr","done":30,"total":60}'
     while [ -e "$root/pause-vr" ]; do sleep 0.02; done
-    touch "$root/vr-parts"; echo '{"event":"done"}' ;;
+    if [ -e "$root/vr-install-fails" ]; then echo "{\"event\":\"error\",\"code\":\"$(cat "$root/vr-install-fails")\",\"message\":\"m\"}"; exit 1; fi
+    rm -f "$root/vr-old"; touch "$root/vr-parts"; echo '{"event":"done"}' ;;
 "vr headset")
     if [ -e "$root/vr-full" ]; then echo '{"event":"error","code":"no_space","message":"m"}'; exit 1; fi
     if [ "$3" = install ]; then touch "$root/vr-app"; else rm "$root/vr-app"; fi
@@ -2229,7 +2230,7 @@ fn play_in_vr_goes_through_the_engine_s_headset_and_a_desktop_start_after_it_is_
     std::fs::remove_file(root.join("pause-vr")).unwrap();
 
     // It lacks something: nothing runs, and the setup is asked for.
-    std::fs::write(root.join("vr-lacks"), "headset_app_missing").unwrap();
+    std::fs::write(root.join("vr-lacks"), "vr_update_needed").unwrap();
     assert!(matches!(play(), Notice::Sent { .. }));
     eventually(|| machine.play.attached().is_none());
     look();
@@ -2291,6 +2292,17 @@ fn what_vr_lacks_is_put_there_by_the_engine_and_read_again() {
     assert_eq!(vr().failed, Some((VrJob::InstallApp, super::super::obelisk_cli::words("no_space", ""))));
     std::fs::remove_file(root.join("vr-full")).unwrap();
     c.launcher_do(Action::VrJob(VrJob::InstallApp));
+    eventually(|| vr().job.is_none());
+    assert_eq!((lacks(), vr().failed), (Some(None), None));
+    // A newer program: its parts are the first step again, and a full Mac is not said as a full headset.
+    std::fs::write(root.join("vr-old"), "").unwrap();
+    std::fs::write(root.join("vr-install-fails"), "no_space").unwrap();
+    c.launcher_do(Action::VrJob(VrJob::Install));
+    eventually(|| vr().job.is_none());
+    assert_eq!(lacks(), Some(Some(Need::Parts)));
+    assert!(vr().failed.is_some_and(|(job, why)| job == VrJob::Install && why.contains("This Mac")));
+    std::fs::remove_file(root.join("vr-install-fails")).unwrap();
+    c.launcher_do(Action::VrJob(VrJob::Install));
     eventually(|| vr().job.is_none());
     assert_eq!((lacks(), vr().failed), (Some(None), None));
     let _ = std::fs::remove_dir_all(&root);

@@ -1,3 +1,4 @@
+use crate::mixer::AudioPacket;
 use super::*;
 use orbiters_core::video::{CropRect, FramingGuide, VideoFps, VideoResolution};
 use serde_json::Value;
@@ -530,6 +531,7 @@ fn two_sound_tracks(unplugged: bool) -> Result<()> {
     crate::voice::tests::whole_to_the_end(&video, 3.);
 
     // N4N0's own player plays the first.
+    use crate::player::MediaBackend as _;
     let mut reader = crate::probe::Reader::open(&video)?;
     let mut game = Vec::new();
     while let Some(packet) = reader.read_audio()? {

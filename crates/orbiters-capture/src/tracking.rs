@@ -569,7 +569,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut sources = vec![Box::new(Restarting { calls: 0, shift: 7 }) as Box<dyn PoseSource>, Box::new(Restarting { calls: 0, shift: 0 })];
         let rec = TrackingRecorder::start(Box::new(move || sources.pop()), &dir, orbiters_core::clock::now_ns(), 200.0).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // All there is: five times two devices, before and after.
+        until(&rec, "both runs of SteamVR", |r| r.counts().samples >= 20);
         let result = rec.finish().unwrap();
         assert_eq!((result.devices.len(), result.samples), (2, 20));
         let devices: Devices = serde_json::from_slice(&std::fs::read(dir.join("tracking.json")).unwrap()).unwrap();

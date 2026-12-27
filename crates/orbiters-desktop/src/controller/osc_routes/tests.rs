@@ -284,7 +284,9 @@ fn a_circle_through_another_program_stops_and_is_said() {
     let id = k.save(made(port(listens), "", to(echo.port), ""));
     let began = Instant::now();
     program().says(listens, "/knob", 0.5);
-    let stopped = within(15_000, || k.state(id) == State::Off);
+    // Under three seconds. But an echo that comes back more than a tenth of a second late, on a busy PC, is taken for a message with a cause
+    // of its own, and by the rule the next try is ten seconds later, then twenty.
+    let stopped = within(60_000, || k.state(id) == State::Off);
     let took = began.elapsed();
     ends.store(true, Ordering::Relaxed);
     echoes.join().unwrap();

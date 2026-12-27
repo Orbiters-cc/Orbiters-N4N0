@@ -2300,7 +2300,13 @@ mod tests {
             v_idx: 0, a_idx: 0, fail_after: None, eof_after_seek: false,
             seeks: 0, duration_s: 20.0, dropped_flag: None,
         }))).unwrap();
-        let mut last = 0.0;
+        // It is measured once it plays: how long a player takes to begin is not what this test asks.
+        let opened = Instant::now();
+        while player.state().position_s <= 0.0 {
+            assert!(opened.elapsed() < Duration::from_secs(20), "it never began: {:?}", player.state());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut last = player.state().position_s;
         for rate in [0.5, 2.0] {
             player.set_rate(rate);
             std::thread::sleep(Duration::from_millis(60));

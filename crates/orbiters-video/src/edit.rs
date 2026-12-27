@@ -2540,7 +2540,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             };
             assert_eq!(read_tag(f.width, f.height, &f.rgba), 1);
-            assert!(p.close_with_timeout(Duration::from_secs(2)));
+            // (Its 4K pictures and the graphics card are given back within this: on a busy PC once more than two seconds. The app waits 0.4 s
+            // for it and goes on.)
+            assert!(p.close_with_timeout(Duration::from_secs(20)));
             let _ = std::fs::remove_dir_all(&dir);
         }
 

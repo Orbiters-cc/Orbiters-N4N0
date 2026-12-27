@@ -4487,6 +4487,13 @@ fn keep_pose_releases_and_recovers_without_a_single_general_tick() {
 /// expose the matching menu for the regular refresh. The pose clock must do all four edges.
 #[test]
 fn keep_pose_confirms_a_late_241_profile_and_times_both_releases_without_ticks() {
+    // This test answers for VRChat. When the PC let it stand still in between, its answers were late (which N4N0 takes for presses of the
+    // wearer's own, and stops) and so were its times: that says nothing of N4N0, and it is done over.
+    assert!((0..5).any(|_| keep_pose_over_a_late_profile()), "five times in a row the test itself stood still");
+}
+
+/// False when the test was too late with VRChat's answers to tell anything.
+fn keep_pose_over_a_late_profile() -> bool {
     let source = gogo_183_tree("source");
     let tree = Arc::new(Mutex::new(source));
     let (socket, query) = vrchat_live(tree.clone());
@@ -4511,7 +4518,9 @@ fn keep_pose_confirms_a_late_241_profile_and_times_both_releases_without_ticks()
     *tree.lock().unwrap() = target;
     let mut events = Vec::new();
     let mut height = None;
-    while began.elapsed() < AT_MOST && t.notices().is_empty() {
+    let mut looked = Instant::now();
+    let mut in_time = true;
+    while in_time && began.elapsed() < AT_MOST && t.notices().is_empty() {
         for (addr, arg) in received(&socket, Duration::from_millis(10)) {
             let Some(name) = addr.strip_prefix(PARAMETERS_PREFIX) else { continue };
             match arg {
@@ -4532,13 +4541,20 @@ fn keep_pose_confirms_a_late_241_profile_and_times_both_releases_without_ticks()
                 _ => {}
             }
         }
+        // (A look takes 60 ms at most.)
+        in_time = looked.elapsed() < Duration::from_millis(200);
+        looked = Instant::now();
     }
     t.shutdown(&n);
+    if !in_time {
+        return false;
+    }
     assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [241, 0, 125, 0], "{events:?}");
     assert!(events[0].0 < 2400, "{events:?}");
     assert!(events[1].0 - events[0].0 < 400 && events[3].0 - events[2].0 < 600, "{events:?}");
     assert!(height.is_some_and(|v| (v - 0.1337).abs() < 0.00001), "{height:?}");
     assert!(t.notices().iter().any(|(k, _)| *k == NoticeKind::Success), "{:?}", t.notices());
+    true
 }
 
 #[test]

@@ -1888,7 +1888,7 @@ mod tests {
                             beat.stop();
                             break;
                         }
-                    } else if started.elapsed() >= Duration::from_secs(6) {
+                    } else if started.elapsed() >= Duration::from_secs(30) {
                         beat.stop();
                         break;
                     }

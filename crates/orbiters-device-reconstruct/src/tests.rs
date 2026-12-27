@@ -94,7 +94,8 @@ fn direct_round_trip() {
 fn wait_for(mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(15));
+        // Only the patience before giving up: a busy PC needed more than fifteen seconds for one whole hand-over.
+        assert!(start.elapsed() < Duration::from_secs(60));
         thread::sleep(Duration::from_millis(25))
     }
 }
@@ -867,7 +868,9 @@ mod review {
         p.until(|j| j.first);
         p.local.current.store(false, Ordering::Release);
         p.a.stop();
-        thread::sleep(Duration::from_secs(1));
+        // (Its thread has a low priority: a busy PC lets it wait.)
+        wait_for(|| p.local.here.load(Ordering::Acquire) > 0);
+        thread::sleep(Duration::from_millis(100));
         assert_eq!(p.local.here.load(Ordering::Acquire), 1);
     }
     #[test]

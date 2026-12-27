@@ -216,6 +216,12 @@ mod squircle_tests {
             let rec_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
             assert_eq!(rec_items[0].action, Action::CameraVideo);
             let _ = painted(|p| paint(p, Zone::CameraVideo, Zone::CameraVideo.units().size(), &f, None, None));
+            // The microphone is a button of its own on it (batch 1246).
+            f.camera.mic = Some(crate::state::VideoMic::On);
+            let with_mic = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(with_mic.iter().map(|i| i.action).collect::<Vec<_>>(), [Action::CameraVideo, Action::VideoMic]);
+            assert!(!with_mic[1].rect.contains(with_mic[0].rect.center()));
+            f.camera.mic = None;
             // Stopping: non-pressable Action::Idle so double-clicks cannot interfere.
             f.camera.video_state = VideoRecState::Stopping;
             let stop_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);

@@ -1,6 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 
-// Every sound track of a movie, in its order: whether a player uses it by itself, and for each quarter of a second the pitch heard (0: silent).
+// Every sound track of a movie, in its order: whether a player uses it by itself, how long it is, and for each quarter of a second the pitch heard (0: silent).
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 2) return 1;
@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
                 }
                 [pitches addObject:@(loudest > 1500 ? rises * 4 : 0)];
             }
-            [tracks addObject:@{@"on": @(track.enabled), @"hz": pitches}];
+            [tracks addObject:@{@"on": @(track.enabled), @"hz": pitches, @"seconds": @(CMTimeGetSeconds(track.timeRange.duration))}];
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:tracks options:0 error:nil];
         fwrite(json.bytes, 1, json.length, stdout);

@@ -895,25 +895,26 @@ mod tests {
 
     #[test]
     fn badge_accepts_paint_and_stops_only_inside_the_capsule() {
-        let status = VideoRecStatus { state: VideoRecState::Recording, ..Default::default() };
+        let status = VideoRecStatus { state: VideoRecState::Recording, mic: true, mic_track: true, ..Default::default() };
+        let (stop, mic) = (Some(desk_shared::BadgePress::Stop), Some(desk_shared::BadgePress::Mic(crate::state::VideoMic::On)));
         for (scale, zoom) in [(1.0, 1.0_f32), (2.0, 1.4)] {
             let size = (desk_shared::BADGE_SIZE * zoom).ceil();
             let px = [size.x as u32, size.y as u32];
             let mut canvas = crate::overlay::Canvas::zoomed(px[0], px[1], zoom);
             let pixels = desk_shared::video_badge(&mut canvas, &status);
-            for (at, painted, stop) in [
-                (pos2(286., 21.), true, true), (pos2(286., 8.), true, true),
-                (pos2(254., 8.), true, false), (pos2(286., 5.), true, false),
-                (pos2(286., 37.), true, false), (pos2(90., 21.), true, false),
-                (pos2(200., 21.), true, false),
-                (pos2(324., 21.), true, false), (pos2(329., 1.), false, false),
-                (pos2(1., 41.), false, false), (pos2(331., 21.), false, false),
+            for (at, painted, press) in [
+                (pos2(286., 21.), true, stop), (pos2(286., 8.), true, stop),
+                (pos2(254., 8.), true, None), (pos2(286., 5.), true, None),
+                (pos2(286., 37.), true, None), (pos2(90., 21.), true, None),
+                (pos2(200., 21.), true, mic), (pos2(250., 21.), true, None),
+                (pos2(324., 21.), true, None), (pos2(329., 1.), false, None),
+                (pos2(1., 41.), false, None), (pos2(331., 21.), false, None),
             ] {
                 let point = NSPoint::new(f64::from(at.x * zoom) / scale, f64::from(size.y - at.y * zoom) / scale);
                 let pixel = VideoBadge::pixel(point, scale, px[1]);
                 assert!(pixel.distance(at * zoom) < 0.001);
                 assert_eq!(PanelWindow::painted_at(px, pixels, pixel), painted, "{at:?}");
-                assert_eq!(desk_shared::badge_press(&status, pixel / zoom) == Some(desk_shared::BadgePress::Stop), stop, "{at:?}");
+                assert_eq!(desk_shared::badge_press(&status, pixel / zoom), press, "{at:?}");
             }
         }
     }

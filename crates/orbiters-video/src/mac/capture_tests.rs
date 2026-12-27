@@ -473,12 +473,13 @@ fn mac_published_recording_has_a_front_index() -> Result<()> {
     Ok(())
 }
 
-/// Every sound track of the movie at `path`: whether a player uses it by itself, and the pitch of each quarter of a second (0: silent).
-pub(crate) fn sounds(path: &Path) -> Vec<(bool, Vec<u64>)> {
+/// Every sound track of the movie at `path`: whether a player uses it by itself, the pitch of each quarter of a second (0: silent), and
+/// its seconds.
+pub(crate) fn sounds(path: &Path) -> Vec<(bool, Vec<u64>, f64)> {
     let output = Command::new(Temp::new().helper("sounds")).arg(path).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let tracks: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-    tracks.iter().map(|t| (t["on"].as_bool().unwrap(), t["hz"].as_array().unwrap().iter().map(|hz| hz.as_u64().unwrap()).collect())).collect()
+    tracks.iter().map(|t| (t["on"].as_bool().unwrap(), t["hz"].as_array().unwrap().iter().map(|hz| hz.as_u64().unwrap()).collect(), t["seconds"].as_f64().unwrap())).collect()
 }
 
 /// Batch 1246: the game (1000 Hz here) is the first track and the one a player uses, the microphone (440 Hz) the second; turned off or
@@ -548,6 +549,7 @@ fn two_sound_tracks(unplugged: bool) -> Result<()> {
         let heard = sounds(&copy.path);
         assert_eq!(heard.iter().map(|t| t.0).collect::<Vec<_>>(), [true, false], "{heard:?}");
         assert!(near(&heard[0].1[1..6], 1000), "{heard:?}");
+        assert!((heard[0].2 - heard[1].2).abs() < 0.01, "the voice stays with the game's sound: {heard:?}");
         assert!(near(&heard[1].1[..2], 440) && near(&heard[1].1[4..6], 0), "{heard:?}");
     }
     Ok(())

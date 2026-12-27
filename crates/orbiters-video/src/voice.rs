@@ -192,6 +192,19 @@ fn whole(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Says that each of `count` packets needs the one before it. Without that, macOS takes the sound for one from before edit lists were used
+/// for it, and leaves out another 2112 samples at its start.
+fn rolls(count: u32) -> Vec<u8> {
+    let mut group = words(&[0x0100_0000]);
+    group.extend(b"roll");
+    group.extend(words(&[2, 1]));
+    group.extend((-1i16).to_be_bytes());
+    let mut all = words(&[0]);
+    all.extend(b"roll");
+    all.extend(words(&[1, count, 1]));
+    [whole(b"sgpd", &group), whole(b"sbgp", &all)].concat()
+}
+
 fn words(of: &[u32]) -> Vec<u8> {
     of.iter().flat_map(|w| w.to_be_bytes()).collect()
 }
@@ -204,7 +217,8 @@ impl Sound {
         if let Some(whole) = self.length {
             length = length.min(whole.saturating_sub((from - self.begins).max(0) as u64));
         }
-        let first = (from.max(0) as u64 / PACKET) as usize;
+        // A packet is only right after the one before it: that one goes along, unheard.
+        let first = (from.max(0) as u64 / PACKET).saturating_sub(1) as usize;
         let last = ((from + length as i64).max(0) as u64).div_ceil(PACKET) as usize;
         self.packets.truncate(last);
         self.packets.drain(..first.min(self.packets.len()));
@@ -259,7 +273,9 @@ impl Sound {
             co64.extend(place.to_be_bytes());
             place += chunk.iter().map(|p| u64::from(p.1)).sum::<u64>();
         }
-        let table = [self.stsd.clone(), whole(b"stts", &words(&[0, 1, count as u32, PACKET as u32])), whole(b"stsc", &stsc), whole(b"stsz", &stsz), whole(b"co64", &co64)].concat();
+        // (One that starts with its first packet is left as the video's own first track is, so that the two stay together.)
+        let rolls = if self.begins > 0 { rolls(count as u32) } else { Vec::new() };
+        let table = [self.stsd.clone(), whole(b"stts", &words(&[0, 1, count as u32, PACKET as u32])), whole(b"stsc", &stsc), whole(b"stsz", &stsz), whole(b"co64", &co64), rolls].concat();
         let inner = [whole(b"smhd", &[0; 8]), whole(b"dinf", &whole(b"dref", &dref)), whole(b"stbl", &table)].concat();
         let media = [whole(b"mdhd", &mdhd), whole(b"hdlr", &hdlr), whole(b"minf", &inner)].concat();
         Ok(whole(b"trak", &[whole(b"tkhd", &tkhd), edits, whole(b"mdia", &media)].concat()))

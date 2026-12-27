@@ -285,6 +285,11 @@ impl State {
         ids.as_ref().is_some_and(|(_, ids)| ids.contains(id))
     }
 
+    /// What is said of `id`, who has no row in the list: a friend nobody here can name yet is one all the same.
+    pub(in crate::pages) fn not_listed(&self, id: &str) -> &'static str {
+        if self.data.is_friend(id) { tr("Friend") } else { tr("Not in your friends list") }
+    }
+
     /// What the controller knows now (the page keeps where the person was in the list).
     pub fn set_data(&mut self, data: Arc<LauncherState>) {
         self.no_kept_face.clear();

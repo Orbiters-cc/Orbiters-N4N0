@@ -1,4 +1,5 @@
 {
+  "This computer has no direct way to {device}. N4N0 has to run on both, and both have to reach each other directly, for example on the same network. Until then, you can sign in on this computer with the form below.": "This computer has no direct way to {device}. N4N0 has to run on both, and both have to sniff each other out directly, for example on the same network. Until then, you can sign in on this computer with the form below, awoo.",
   "Another of your devices did something in a VRChat group. See what in N4N0, Settings, My devices.": "Another of your devices did something in a VRChat pack. Sniff out what in N4N0, Settings, My devices.",
   "Answer it on the computer that is signed in to VRChat.": "Answer it on the computer that is signed in to VRChat, awoo.",
   "Asked {person} for an invite": "Asked {person} for an invite, nya",

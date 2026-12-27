@@ -815,6 +815,8 @@ pub(super) struct Share {
     weak_self: Mutex<Weak<Share>>,
     keeping: AtomicBool,
     pub(super) roster: Mutex<BTreeMap<DeviceId, Peer>>,
+    /// The roster was read once: the link answers a moment before, and whoever is not on it then is not known, not a stranger.
+    listed: AtomicBool,
     /// When the last successful read of the log BEGAN (the observation's own time), and a waiter for the next one.
     verified: Mutex<Option<Instant>>,
     verified_cv: Condvar,
@@ -902,6 +904,7 @@ impl Share {
             weak_self: Mutex::new(Weak::new()),
             keeping: AtomicBool::new(false),
             roster: Mutex::new(BTreeMap::new()),
+            listed: AtomicBool::new(false),
             verified: Mutex::new(None),
             verified_cv: Condvar::new(),
             link: Mutex::new(Weak::new()),
@@ -972,7 +975,7 @@ impl Share {
 
     pub(super) fn handlers(self: &Arc<Self>) -> orbiters_link::Handlers {
         let (ask, nudge, give, result, host, slot, desk) = (self.clone(), self.clone(), self.clone(), self.clone(), self.clone(), self.clone(), self.clone());
-        orbiters_link::Handlers::new()
+        let handlers = orbiters_link::Handlers::new()
             .on_request(wire::SESSION_ASK, move |from, body| {
                 let share = ask.clone();
                 async move {
@@ -1010,14 +1013,18 @@ impl Share {
                     Ok(reply.into())
                 }
             })
-            .on_request(wire::VRCHAT_THROUGH, move |from, body| {
-                let share = desk.clone();
-                async move { Ok(share.through_request(from, body.to_vec()).await.into()) }
-            })
             .on_request(wire::RATE_SLOT, move |from, body| {
                 let share = slot.clone();
                 async move { Ok(share.slot(&from, &body).into()) }
-            })
+            });
+        #[cfg(test)]
+        if self.ctl().is_some_and(|c| c.devices.locked().before_through) {
+            return handlers;
+        }
+        handlers.on_request(wire::VRCHAT_THROUGH, move |from, body| {
+            let share = desk.clone();
+            async move { Ok(share.through_request(from, body.to_vec()).await.into()) }
+        })
     }
 
     fn ctl(&self) -> Option<Shared> {
@@ -1816,6 +1823,7 @@ impl Share {
             let mut roster = self.roster.locked();
             let departed: Vec<String> = roster.keys().filter(|d| !t.roster.contains_key(d)).map(|d| d.to_string()).collect();
             *roster = t.roster.clone();
+            self.listed.store(true, Ordering::SeqCst);
             drop(roster);
             *self.verified.locked() = t.verified;
             if !departed.is_empty() {
@@ -1911,9 +1919,14 @@ impl Share {
         }
         let me = self.me.to_string();
         let signed_in = user.is_some();
+        // Its N4N0 answers for others ([`through`]): told without a way to it (one that does not say so may all the same).
+        #[cfg(not(test))]
+        let through = true;
+        #[cfg(test)]
+        let through = self.ctl().is_some_and(|c| !c.devices.locked().before_through);
         let t = engine.time(now);
         let held = engine.st.slots.iter().find(|(k, s)| k.starts_with("vrcstate/") && s.record.as_ref().is_some_and(|r| r.source == me) && s.writer == Some(self.me)).map(|(_, s)| (s.record.clone(), s.expires_at));
-        let same = held.as_ref().and_then(|(r, _)| r.as_ref()).is_some_and(|r| r.body["in"].as_bool() == Some(signed_in) && r.body["user"].as_str() == user && r.body["version"].as_u64() == Some(version) && r.body["vrchat"].as_bool().unwrap_or(false) == vrchat_here);
+        let same = held.as_ref().and_then(|(r, _)| r.as_ref()).is_some_and(|r| r.body["in"].as_bool() == Some(signed_in) && r.body["user"].as_str() == user && r.body["version"].as_u64() == Some(version) && r.body["vrchat"].as_bool().unwrap_or(false) == vrchat_here && r.body["through"].as_bool().unwrap_or(false) == through);
         let written = held.as_ref().map(|(_, exp)| exp.saturating_sub(STATE_TTL_MS));
         let due = evidence && self.wrote_state.locked().is_none_or(|w| t.saturating_sub(w) >= EVIDENCE_EVERY_MS) && written.is_none_or(|w| t.saturating_sub(w) >= EVIDENCE_EVERY_MS);
         let old = written.is_some_and(|w| t.saturating_sub(w) > STATE_TTL_MS / 4);
@@ -1922,7 +1935,11 @@ impl Share {
             return;
         }
         let since = if same { held.and_then(|(r, _)| r?.body["since"].as_u64()).unwrap_or(t) } else { t };
-        let body = json!({ "in": signed_in, "user": user, "since": since, "version": version, "vrchat": vrchat_here, "r": Engine::op_id() });
+        let mut body = json!({ "in": signed_in, "user": user, "since": since, "version": version, "vrchat": vrchat_here, "r": Engine::op_id() });
+        // Never "false": what does not say it is not known ([`Self::read_states`]).
+        if through {
+            body["through"] = json!(true);
+        }
         if engine.write(&Engine::op_id(), STATE_KIND, &me, body, false, STATE_TTL_MS, now).is_ok() {
             *self.wrote_state.locked() = Some(t);
         }
@@ -1933,6 +1950,7 @@ impl Share {
         let mut others = BTreeMap::new();
         let mut evidence = BTreeMap::new();
         let mut running = BTreeMap::new();
+        let mut newer = Vec::new();
         for (k, s) in &engine.st.slots {
             if !k.starts_with("vrcstate/") || s.expires_at <= t {
                 continue;
@@ -1940,6 +1958,9 @@ impl Share {
             let (Some(r), Some(writer)) = (s.record.as_ref(), s.writer) else { continue };
             if writer.to_string() != r.source || writer == self.me || r.deleted {
                 continue;
+            }
+            if r.body["through"].as_bool() == Some(true) {
+                newer.push(writer);
             }
             let (signed_in, user) = (r.body["in"].as_bool().unwrap_or(false), r.body["user"].as_str().map(str::to_string));
             let written = s.expires_at.saturating_sub(STATE_TTL_MS);
@@ -1949,6 +1970,7 @@ impl Share {
             others.insert(writer, (signed_in, user.clone(), r.body["since"].as_u64().unwrap_or(0)));
             evidence.insert(writer, (signed_in, user, r.body["version"].as_u64().unwrap_or(0), s.counter, s.expires_at.saturating_sub(STATE_TTL_MS)));
         }
+        self.looks.locked().are_newer(&newer);
         *self.others.locked() = others;
         *self.evidence.locked() = evidence;
         *self.running.locked() = running;

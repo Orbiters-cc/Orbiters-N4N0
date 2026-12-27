@@ -1,0 +1,9 @@
+{
+  "Your microphone, as a second sound track beside VRChat's. Most players play only VRChat's sound; a video editor shows both.": "把你的麦克风录成第二条音轨，与 VRChat 的声音分开。大多数播放器只播放 VRChat 的声音，视频编辑软件会显示两条音轨。",
+  "Mic off": "麦克风关",
+  "No mic": "无麦克风",
+  "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "没有录到你的麦克风，视频会继续录制 VRChat 的声音：{error}",
+  "Your microphone is not heard. The video goes on with VRChat's sound.": "听不到你的麦克风。视频会继续录制 VRChat 的声音。",
+  "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "你的声音会作为单独的音轨录进视频。按下即可关闭。",
+  "Your voice is not recorded in your videos. Press to turn it on.": "你的声音不会录进视频。按下即可开启。"
+}

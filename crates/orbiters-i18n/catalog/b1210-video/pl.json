@@ -10,7 +10,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "Liczba klatek na sekundę nagrywanych filmów. „Źródło” podąża za tempem kamery lub okna, do 120 fps.",
   "Higher quality looks sharper and makes larger files.": "Wyższa jakość wygląda ostrzej i daje większe pliki.",
   "Record microphone": "Nagrywaj mikrofon",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "Miksuje twój mikrofon do nagrań razem z dźwiękiem VRChat.",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "Gdy prowadnica kadrowania jest włączona, przycinaj nagranie do niej zamiast zachowywać cały kadr.",
   "video mp4 folder directory save": "wideo mp4 folder katalog zapis",
   "video resolution 1080p 720p source size": "wideo rozdzielczość 1080p 720p rozmiar źródła",

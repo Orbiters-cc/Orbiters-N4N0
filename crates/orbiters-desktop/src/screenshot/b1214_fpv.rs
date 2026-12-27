@@ -3,6 +3,7 @@
 //!   in the sidebar count (item 16: the count never over "Photos & captures");
 //! - `capture-fpv-menus`: the same with N4N0 menus on;
 //! - `capture-fpv-recording`: a first-person video at 0:42, its card a Stop;
+//! - `b1246-mic-off`, `b1246-mic-missing`: that video with its microphone turned off, and with none to hear;
 //! - `settings-fpv`: Settings' Video recording card with its two new switches.
 
 use super::{Page, Scenario};
@@ -28,9 +29,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         desktop_badge: true,
         first_person: true,
         with_menus: true,
+        mic: true,
+        mic_track: true,
         ..Default::default()
     };
-    scenarios.push(scene("capture-fpv-recording", Page::Sessions, recording));
+    scenarios.push(scene("capture-fpv-recording", Page::Sessions, recording.clone()));
+    let mut off = recording.clone();
+    (off.video_rec.mic, off.settings.video.microphone) = (false, false);
+    scenarios.push(scene("b1246-mic-off", Page::Sessions, off));
+    let mut missing = recording;
+    missing.video_rec.mic_missing = true;
+    scenarios.push(scene("b1246-mic-missing", Page::Sessions, missing));
     let mut settings = base;
     settings.settings.video.overlay_record_button = true;
     scenarios.push(scene("settings-fpv", Page::Settings, settings));

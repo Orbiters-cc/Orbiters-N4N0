@@ -10,7 +10,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "录制视频的每秒帧数。“来源”跟随相机或窗口的帧率，最高 120 fps。",
   "Higher quality looks sharper and makes larger files.": "画质越高越清晰，文件越大。",
   "Record microphone": "录制麦克风",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "把你的麦克风与 VRChat 的声音一起混入录制的视频。",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "启用构图参考框时，按框裁剪录制的视频，而不是保留完整画面。",
   "video mp4 folder directory save": "视频 mp4 文件夹 目录 保存",
   "video resolution 1080p 720p source size": "视频 分辨率 1080p 720p 来源 大小",

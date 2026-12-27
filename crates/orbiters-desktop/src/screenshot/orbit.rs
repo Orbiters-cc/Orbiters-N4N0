@@ -5326,7 +5326,7 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
     for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ja, "ja")] {
         orbiters_i18n::set_language(lang);
         for (desktop, place) in [(true, "desktop"), (false, "vr")] {
-            for (pill, state) in [(RecordPill { recording: false, seconds: 0 }, "rest"), (RecordPill { recording: true, seconds: 75 }, "recording")] {
+            for (pill, state) in [(RecordPill { recording: false, seconds: 0, mic: Some(crate::state::VideoMic::On) }, "rest"), (RecordPill { recording: true, seconds: 75, mic: Some(crate::state::VideoMic::On) }, "recording")] {
                 let mut facts = Facts { desktop, vr_close: !desktop, ..base.clone() };
                 facts.corner.record = Some(pill);
                 qm_scene(&format!("b1214-record-{place}-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures))?;

@@ -10,7 +10,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "Кадров в секунду в записанных видео. «Источник» следует частоте камеры или окна, до 120 кадр/с.",
   "Higher quality looks sharper and makes larger files.": "Чем выше качество, тем чётче картинка и больше файлы.",
   "Record microphone": "Записывать микрофон",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "Добавляет твой микрофон в видео вместе со звуком VRChat.",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "Когда рамка включена, видео обрезается по ней, а не сохраняется целым кадром.",
   "video mp4 folder directory save": "видео mp4 папка каталог сохранить",
   "video resolution 1080p 720p source size": "видео разрешение 1080p 720p источник размер",

@@ -1,0 +1,85 @@
+//! The microphone recorded beside a video, as Windows has it, put into it: an AAC file as an encoder streams it, made by each system's own
+//! encoder from a made-up tone.
+
+use super::*;
+use crate::encoder::EncoderConfig;
+
+/// Two seconds of 440 Hz, in 16 bits and stereo.
+fn tone() -> Vec<u8> {
+    (0..96_000).flat_map(|i| [((i as f32 * 440.0 / 48_000.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16; 2]).flat_map(i16::to_le_bytes).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn streamed(video: &Path) -> PathBuf {
+    let (wav, aac) = (video.with_extension("wav"), video.with_extension("aac"));
+    let sound = tone();
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + sound.len() as u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    bytes.extend(48_000u32.to_le_bytes());
+    bytes.extend(192_000u32.to_le_bytes());
+    bytes.extend(b"\x04\0\x10\0data");
+    bytes.extend((sound.len() as u32).to_le_bytes());
+    bytes.extend(sound);
+    std::fs::write(&wav, bytes).unwrap();
+    assert!(std::process::Command::new("afconvert").args(["-f", "adts", "-d", "aac"]).args([&wav, &aac]).status().unwrap().success());
+    aac
+}
+
+#[cfg(windows)]
+fn streamed(video: &Path) -> PathBuf {
+    let mut file = crate::encoder::VoiceFile::open(video).unwrap();
+    for (i, chunk) in tone().chunks(3840).enumerate() {
+        file.write(chunk, i as i64 * 200_000).unwrap();
+    }
+    file.finish().unwrap()
+}
+
+#[test]
+fn what_was_recorded_beside_a_video_becomes_its_second_sound_track() {
+    let dir = std::env::temp_dir().join(format!("orbiters-tests-{}", std::process::id())).join("voice");
+    std::fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("two.mp4");
+    let _ = std::fs::remove_file(&video);
+    let config = EncoderConfig { path: video.clone(), out_width: 320, out_height: 240, fps: 30, bitrate_bps: 500_000, with_audio: true, fragmented: false };
+    #[cfg(target_os = "macos")]
+    let mut writer = crate::encoder::AvEncoder::open(config).unwrap();
+    #[cfg(windows)]
+    let mut writer = crate::encoder::MfEncoder::open(config, None).unwrap();
+    for i in 0..60 {
+        writer.write_black_frame(i * 333_333, 333_333).unwrap();
+        if i < 50 {
+            for half in 0..2 {
+                writer.write_audio_pcm(&[0; 3840], (i * 2 + half) * 200_000, 200_000).unwrap();
+            }
+        }
+    }
+    writer.finalize().unwrap();
+    let before = crate::probe_mp4(&video).unwrap();
+
+    let aac = streamed(&video);
+    // Cut in the middle of a packet, as a computer that lost its power leaves it.
+    let whole = std::fs::read(&aac).unwrap();
+    std::fs::write(&aac, &whole[..whole.len() - 5]).unwrap();
+    let sound = adts(&aac).unwrap();
+    assert!(sound.packets.len() > 85, "{}", sound.packets.len());
+    join(&video, &sound).unwrap();
+
+    assert_eq!(tracks(&video).unwrap(), 2);
+    let after = crate::probe_mp4(&video).unwrap();
+    assert_eq!((after.video_frames, after.width, after.height), (before.video_frames, before.width, before.height), "the picture is as it was");
+    // Its packets, read back by their places in the new file.
+    let kept = second(&video).unwrap().unwrap();
+    let bytes = |sound: &Sound| {
+        let file = std::fs::read(&sound.file).unwrap();
+        sound.packets.iter().map(|(at, long)| file[*at as usize..][..*long as usize].to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!(bytes(&kept), bytes(&sound));
+    #[cfg(target_os = "macos")]
+    {
+        let heard = crate::capture::tests::sounds(&video);
+        assert_eq!((heard[0].0, heard[1].0), (true, false), "a player uses the first");
+        assert!(heard[1].1[1..7].iter().all(|hz| (430..=450).contains(hz)), "macOS plays it: {heard:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

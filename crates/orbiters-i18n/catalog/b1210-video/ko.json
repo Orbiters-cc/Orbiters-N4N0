@@ -10,7 +10,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "녹화 영상의 초당 프레임 수. ‘원본’은 카메라나 창의 속도를 따라가며 최대 120 fps예요.",
   "Higher quality looks sharper and makes larger files.": "품질이 높을수록 더 선명하고 파일이 커져요.",
   "Record microphone": "마이크 녹음",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "녹화 영상에 VRChat 소리와 함께 마이크를 섞어요.",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "구도 가이드가 켜져 있으면 전체 프레임 대신 가이드에 맞춰 영상을 잘라요.",
   "video mp4 folder directory save": "영상 mp4 폴더 디렉터리 저장",
   "video resolution 1080p 720p source size": "영상 해상도 1080p 720p 원본 크기",

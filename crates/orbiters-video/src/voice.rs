@@ -376,6 +376,6 @@ pub(crate) fn carry(source: &Path, made: &Path, start: f64, end: f64) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[path = "voice_tests.rs"]
 mod tests;

@@ -1,6 +1,6 @@
 #[cfg(test)]
 #[path = "capture_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 #[path = "window.rs"]
 mod window;
 

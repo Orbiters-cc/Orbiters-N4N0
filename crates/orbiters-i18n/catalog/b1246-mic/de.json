@@ -1,0 +1,9 @@
+{
+  "Your microphone, as a second sound track beside VRChat's. Most players play only VRChat's sound; a video editor shows both.": "Dein Mikrofon als zweite Tonspur neben der von VRChat. Die meisten Player spielen nur den Ton von VRChat, ein Videoeditor zeigt beide.",
+  "Mic off": "Mikro aus",
+  "No mic": "Kein Mikro",
+  "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "Dein Mikrofon wird nicht aufgenommen, das Video läuft mit dem Ton von VRChat weiter: {error}",
+  "Your microphone is not heard. The video goes on with VRChat's sound.": "Dein Mikrofon ist nicht zu hören. Das Video läuft mit dem Ton von VRChat weiter.",
+  "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "Deine Stimme wird in deinen Videos auf einer eigenen Tonspur aufgenommen. Drücken, um sie auszuschalten.",
+  "Your voice is not recorded in your videos. Press to turn it on.": "Deine Stimme wird in deinen Videos nicht aufgenommen. Drücken, um sie einzuschalten."
+}

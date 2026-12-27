@@ -134,4 +134,4 @@ fn listening(stop: &AtomicBool, listen: &Listen, control: &RecordingControl, sen
 
 #[cfg(test)]
 #[path = "mic_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -10,7 +10,6 @@
   "Frames per second of recorded videos. Source follows the camera or window rate, up to 120 fps.": "録画する動画のフレームレートです。「ソース」はカメラやウィンドウのレートに追従します（最大 120 fps）。",
   "Higher quality looks sharper and makes larger files.": "画質が高いほど鮮明になりますが、ファイルサイズも大きくなります。",
   "Record microphone": "マイクを録音",
-  "Mix your microphone into recorded videos alongside VRChat's sound.": "VRChatの音声と一緒にマイクの音声を動画にミックスします。",
   "When a framing guide is active, crop the recorded video to it instead of keeping the full frame.": "フレーミングガイドが表示されているとき、全体ではなくガイドの範囲に合わせて動画をトリミングして録画します。",
   "video mp4 folder directory save": "動画 mp4 フォルダ 保存先 録画",
   "video resolution 1080p 720p source size": "動画 解像度 1080p 720p ソース サイズ",

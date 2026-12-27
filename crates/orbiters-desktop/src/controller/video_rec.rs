@@ -1415,6 +1415,9 @@ impl Controller {
     }
 }
 
+#[cfg(test)]
+mod mic_tests;
+
 #[cfg(all(test, any(windows, target_os = "macos")))]
 fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, rosc::OscType)> {
     let until = Instant::now() + for_time;

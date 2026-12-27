@@ -22,6 +22,14 @@ pub struct TrackEdits {
     pub audio_offset_100ns: i64,
     /// Whether to write `edts`/`elst` edit lists (false for pure faststart-only remuxes like `index_recording`).
     pub write_elst: bool,
+    /// The pictures were all made by an encoder here: their colours are said where it left them out ([`crate::sps::with_hd_colours`]). Never
+    /// for a video of somebody else, whose colours are not known.
+    pub ours: bool,
+}
+
+impl TrackEdits {
+    /// A finished recording or a clip encoded anew: nothing cut.
+    pub const OURS: Self = Self { duration_100ns: 0, video_offset_100ns: 0, audio_offset_100ns: 0, write_elst: false, ours: true };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +219,9 @@ fn rebuild_trak(trak: &[u8], hdr: usize, movie_dur: u64, edits: &TrackEdits) -> 
         if &k == b"tkhd" && edits.write_elst {
             patch_tkhd_duration(&mut chunk, movie_dur)?;
         }
+        if &k == b"mdia" && edits.ours && handler.as_ref().is_some_and(|h| h == b"vide") {
+            chunk = with_colours(&chunk, &[b"minf", b"stbl", b"stsd", b"avc1", b"avcC"]).unwrap_or(chunk);
+        }
         body.extend_from_slice(&chunk);
         if &k == b"tkhd" && edits.write_elst && !edts_written {
             if let (Some(off_100ns), Some(mts)) = (track_offset_100ns, media_ts.filter(|&t| t > 0)) {
@@ -229,6 +240,37 @@ fn rebuild_trak(trak: &[u8], hdr: usize, movie_dur: u64, edits: &TrackEdits) -> 
     out.extend_from_slice(b"trak");
     out.extend_from_slice(&body);
     Ok(out)
+}
+
+/// The box `whole` with the colours said in the video header `path` leads to. None where they are said already, or for what is not understood.
+fn with_colours(whole: &[u8], path: &[&[u8; 4]]) -> Option<Vec<u8>> {
+    let kind = whole.get(4..8)?;
+    // What stands before the boxes inside: a count, and what an `avc1` says of its picture.
+    let inside = 8 + match kind {
+        b"stsd" => 8,
+        b"avc1" => 78,
+        _ => 0,
+    };
+    let mut out = whole.get(..inside)?.to_vec();
+    if let [next, rest @ ..] = path {
+        let children = child_boxes(whole, inside, whole.len()).ok()?;
+        let at = children.iter().position(|(k, ..)| k == *next)?;
+        for (n, (_, off, size, _)) in children.into_iter().enumerate() {
+            let child = &whole[off..off + size];
+            if n == at { out.extend(with_colours(child, rest)?) } else { out.extend(child) }
+        }
+    } else {
+        // `avcC`: five bytes and how many headers follow, one here, with its length.
+        let len = usize::from(u16::from_be_bytes(whole.get(14..16)?.try_into().ok()?));
+        let sps = crate::sps::with_hd_colours(whole.get(16..16 + len)?).filter(|_| whole[13] & 0x1F == 1)?;
+        out.extend(&whole[8..14]);
+        out.extend(u16::try_from(sps.len()).ok()?.to_be_bytes());
+        out.extend(sps);
+        out.extend(&whole[16 + len..]);
+    }
+    let size = u32::try_from(out.len()).ok()?;
+    out[..4].copy_from_slice(&size.to_be_bytes());
+    Some(out)
 }
 
 fn rebuild_moov(moov: &[u8], edits: &TrackEdits) -> io::Result<Vec<u8>> {

@@ -80,85 +80,6 @@ pub struct VideoEditResult {
     pub bitrate_bps: u32,
 }
 
-/// Whether pictures made with one H.264 header (SPS and PPS, Annex B) can be read with the other: the same but for what is only told about
-/// them (level, colours, timing). False for what is not understood.
-fn same_pictures(a: &[u8], b: &[u8]) -> bool {
-    /// What the pictures are read by: the numbers of the SPS up to its picture's edges, and the PPS as they are.
-    fn read_by(header: &[u8]) -> Option<(Vec<u32>, Vec<Vec<u8>>)> {
-        let starts: Vec<usize> = (0..header.len().saturating_sub(3)).filter(|&i| header[i..i + 3] == [0, 0, 1]).map(|i| i + 3).collect();
-        let (mut sps, mut pps) = (None, Vec::new());
-        for (n, &at) in starts.iter().enumerate() {
-            let mut unit = &header[at..starts.get(n + 1).map_or(header.len(), |next| next - 3)];
-            while let [rest @ .., 0] = unit {
-                unit = rest;
-            }
-            match unit.first()? & 0x1F {
-                7 if sps.is_none() => sps = Some(numbers(unit.get(1..)?)?),
-                8 => pps.push(unit.to_vec()),
-                _ => return None,
-            }
-        }
-        sps.filter(|_| !pps.is_empty()).map(|sps| (sps, pps))
-    }
-    fn numbers(unit: &[u8]) -> Option<Vec<u32>> {
-        // A 3 after two zeros is only there so that no start is seen in the middle.
-        let mut bytes = Vec::with_capacity(unit.len());
-        for &b in unit {
-            if !(b == 3 && bytes.ends_with(&[0, 0])) {
-                bytes.push(b);
-            }
-        }
-        let mut at = 24; // the profile, its limits, the level
-        let mut bit = || {
-            let b = bytes.get(at / 8)? >> (7 - at % 8) & 1;
-            at += 1;
-            Some(u32::from(b))
-        };
-        let mut out = vec![u32::from(*unit.first()?)];
-        let number = |bit: &mut dyn FnMut() -> Option<u32>| {
-            let mut zeros = 0;
-            while bit()? == 0 {
-                zeros += 1;
-                if zeros > 31 {
-                    return None;
-                }
-            }
-            (0..zeros).try_fold(1u32, |v, _| Some(v << 1 | bit()?)).map(|v| v - 1)
-        };
-        out.push(number(&mut bit)?); // its own number
-        match out[0] {
-            66 | 77 | 88 => {}
-            100 | 110 | 122 => {
-                let colours = number(&mut bit)?;
-                out.extend([colours, number(&mut bit)?, number(&mut bit)?, bit()?]);
-                // Tables of its own, or three planes apart: not read here.
-                if colours == 3 || bit()? == 1 {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-        out.push(number(&mut bit)?); // the length of a picture's number
-        let order = number(&mut bit)?;
-        out.push(order);
-        match order {
-            0 => out.push(number(&mut bit)?),
-            2 => {}
-            _ => return None,
-        }
-        out.extend([number(&mut bit)?, bit()?, number(&mut bit)?, number(&mut bit)?]); // pictures kept, gaps, width, height
-        let whole = bit()?;
-        out.extend([whole, if whole == 0 { bit()? } else { 0 }, bit()?]);
-        if bit()? == 1 {
-            for _ in 0..4 {
-                out.push(number(&mut bit)?);
-            }
-        }
-        Some(out)
-    }
-    !a.is_empty() && (a == b || read_by(a).is_some_and(|a| read_by(b) == Some(a)))
-}
-
 #[inline]
 fn round_even(v: u32) -> u32 {
     (v & !1).max(2)
@@ -824,7 +745,7 @@ mod imp {
             hooks,
         )?;
         check_cancelled(cancel)?;
-        rewrite_faststart_with_edits(raw_reencode.path(), guard.path(), TrackEdits::default()).context("faststart re-encode")?; // i18n: not shown
+        rewrite_faststart_with_edits(raw_reencode.path(), guard.path(), TrackEdits::OURS).context("faststart re-encode")?; // i18n: not shown
         crate::voice::carry(source, guard.path(), end_s - duration_s, end_s);
         drop(raw_reencode);
         if let Some(c) = &hooks.cancel_before_publish {
@@ -1073,7 +994,7 @@ mod imp {
             w_attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             let _ = w_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, crate::encoder::card_may_encode());
             // As the recordings are made: without it Windows' own encoder orders its pictures in another way, and no beginning of its own ever fits
-            // a recording of its own ([`same_pictures`]).
+            // a recording of its own ([`crate::sps::same_pictures`]).
             let _ = w_attrs.SetUINT32(&MF_LOW_LATENCY, 1);
             let dst_url = HSTRING::from(dest.as_os_str());
             let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&w_attrs)).context("open NV12 lead writer")?; // i18n: not shown
@@ -1342,8 +1263,8 @@ mod imp {
         let outcome = copy_res.map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         if let IndexCopyOutcome::Copied { .. } = outcome {
             // A microphone that cannot go in stays beside it, the video whole without it.
-            crate::mp4_edit::rewrite_with_voice(raw_guard.path(), dest, TrackEdits::default(), voice)
-                .or_else(|e| if voice.is_some() { rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()) } else { Err(e) })
+            crate::mp4_edit::rewrite_with_voice(raw_guard.path(), dest, TrackEdits::OURS, voice)
+                .or_else(|e| if voice.is_some() { rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::OURS) } else { Err(e) })
                 .map_err(|e| IndexFailure::Faststart { os_code: e.raw_os_error() })?;
         }
         Ok(outcome)
@@ -1485,7 +1406,7 @@ mod imp {
                 let lseq = read_seq_header(&lnv).unwrap_or_default();
                 // The file has one header for all its pictures (Windows' writer drops those put before a picture): made by another encoder than
                 // the source, the beginning would be shown black. Then the whole clip is encoded anew.
-                if !super::same_pictures(&lseq, &src_seq_header) {
+                if !crate::sps::same_pictures(&lseq, &src_seq_header) {
                     #[cfg(test)]
                     crate::encoder::OTHER_ENCODER.set(true);
                     orbiters_core::log_info!("video edit: made by another encoder, the clip is encoded whole"); // i18n: not shown (log)
@@ -2075,21 +1996,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// A trim's beginning, made anew, was shown black once the source came from another encoder (batch 1242): the file has one header for both.
-    #[test]
-    fn two_encoders_pictures_do_not_go_under_one_header() {
-        let unit = |hex: &str| [vec![0, 0, 1], (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()].concat();
-        let header = |sps: &str, pps: &str| [unit(sps), unit(pps)].concat();
-        // The graphics card's encoder, asked with and without colours: only what is told of the pictures differs.
-        let (card, plain) = (header("674d401e95a0280bfe5c05a808080a000007d00001d4c01e384d40", "68ee3c80"), header("674d401e95a0280bfe5c04400000fa00003a9803c709a8", "68ee3c80"));
-        assert_ne!(card, plain);
-        assert!(same_pictures(&card, &card) && same_pictures(&card, &plain) && same_pictures(&plain, &card));
-        // Windows' own encoder (the picture's numbers written in another way), another size, nothing, half a header.
-        assert!(!same_pictures(&card, &header("674d401e95a0280bfe5c04400000fa00003a9803c709a8", "68ce3c80")));
-        assert!(!same_pictures(&card, &header("674d401f95a014016ec05a808080a000007d00001d4c01e38554", "68ee3c80")));
-        assert!(!same_pictures(&[], &[]) && !same_pictures(&card, &[]) && !same_pictures(&card, &card[..12]) && !same_pictures(&card[..9], &card[..11]));
     }
 
     #[test]
@@ -2835,6 +2741,37 @@ mod tests {
                 assert!(t0.elapsed() < std::time::Duration::from_secs(10), "no frame from {}", path.display());
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+        }
+
+        /// Windows' own encoder does not say how its colours are meant, and a small video of it was shown too green, more so in each copy: its
+        /// recording, and a copy of a copy, keep the colours that were drawn, as the graphics card's do.
+        #[test]
+        fn a_small_video_keeps_its_colours_with_either_encoder() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-colours-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (w, h) = (854u32, 480u32);
+            for windows in [false, true] {
+                crate::encoder::WINDOWS_ENCODER.set(windows);
+                let pts = (0..12).map(|i| i * 333_333).collect();
+                let (enc, clip) = write_clip(&dir.join(format!("windows-{windows}.mp4")), (w, h, 30), pts, 333_333, vec![], i64::MAX);
+                enc.finish_recording().unwrap();
+                let copy = export(&clip.path, 0, clip.end, FramingGuide::None, false).path;
+                let again = export(&copy, 0, clip.end, FramingGuide::None, false).path;
+                for (name, path) in [("recorded", &clip.path), ("copied", &copy), ("copied again", &again)] {
+                    let (shown_w, shown_h, shown) = shown_first(path);
+                    assert_eq!((shown_w, shown_h), (w, h));
+                    let drawn = frame_pixels(w, h, 0);
+                    // The middle of the greenest and of the reddest squares below the number.
+                    for (x, y) in [(3, 38), (38, 3)] {
+                        let at = ((y + 42 * 8) * w + x + 42 * 10) as usize * 4;
+                        let (is, was) = (&shown[at..at + 3], [drawn[at + 2], drawn[at + 1], drawn[at]]);
+                        assert!((0..3).all(|c| is[c].abs_diff(was[c]) <= 16), "windows {windows}, {name}: {was:?} drawn, {is:?} shown");
+                    }
+                }
+            }
+            crate::encoder::WINDOWS_ENCODER.set(false);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
 
         /// A clip of one encoder trimmed while another is given: the beginning (made anew) and the rest (copied) are both seen, every picture in

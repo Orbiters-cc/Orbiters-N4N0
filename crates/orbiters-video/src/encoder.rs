@@ -602,7 +602,7 @@ impl MfEncoder {
             }
         } else if !stats.fragmented && !crate::mp4_edit::is_faststart(&stats.path).unwrap_or(false) {
             let fast = stats.path.with_extension("mp4.faststart");
-            if crate::mp4_edit::rewrite_faststart_with_edits(&stats.path, &fast, crate::mp4_edit::TrackEdits::default()).is_ok() {
+            if crate::mp4_edit::rewrite_faststart_with_edits(&stats.path, &fast, crate::mp4_edit::TrackEdits::OURS).is_ok() {
                 if crate::edit::rename_with_retry(&fast, &stats.path).is_err() {
                     let _ = std::fs::remove_file(&fast);
                 }

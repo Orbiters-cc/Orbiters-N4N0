@@ -221,4 +221,4 @@ Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`, `TRANSLUCENT`); `brightes
 
 `--screenshot ... --looks <corners>:<elements>:<frames>` draws any scene in them (`sharp:glass:plain`), `--glass
 solid|clear|panel|frosted` another material. `--gpu-bench frametime --surfaces glass:transparent/transparent:transparent` measures
-Home with its friends list (frames, then elements); `--glass solid/panel` a person's window.
+Home with its friends list (frames, then elements; `retro` among them: the retro theme); `--glass solid/panel` a person's window.

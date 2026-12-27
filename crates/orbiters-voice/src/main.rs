@@ -2323,7 +2323,8 @@ mod tests {
         let dir = temp("silent");
         let part = dir.join("model.part");
         let body: Vec<u8> = (0..60_000u32).map(|i| (i % 229) as u8).collect();
-        let silent = Duration::from_millis(800);
+        // The publisher's stand-in here has this long to answer too: 0.8 s were not enough on a busy computer, and it was called silent as well.
+        let silent = Duration::from_secs(4);
         // It never answers: the publisher's copy comes, in one request, and is the pinned file.
         let (mirror, release, held) = serve_silent(body.clone(), None);
         let (upstream, upstream_server) = serve(body.clone(), true);

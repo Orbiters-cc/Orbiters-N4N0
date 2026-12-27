@@ -2024,8 +2024,12 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     };
     // SAFETY: this test's own window and device.
     let chain = unsafe { CreateDXGIFactory1::<IDXGIFactory2>().and_then(|f| f.CreateSwapChainForHwnd(&gpu.device, window.0, &desc, None, None)) }.expect("a swap chain");
-    let mut pace = pace::Pace::default();
     let mut presented = 0u32;
+    // The count is given up when no picture comes in its first ten seconds. A card that stood still for that long shows nothing about it: then, and
+    // only then, all is done once more.
+    for _ in 0..4 {
+    let mut pace = pace::Pace::default();
+    let mut stood_still = None;
     // The longest time between two pictures, at least and at most, since it was last asked: a busy graphics card may hold one up for seconds, and
     // that is a freeze too.
     let (mut last, mut gap) = (None::<(Instant, Instant)>, (Duration::ZERO, Duration::ZERO));
@@ -2053,7 +2057,15 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
                 }
                 next += 1.0 / fps;
             }
-            told.extend(pace.turn(counting.then_some(window.0)).map(|s| s.expect("Windows counts this program's own pictures")));
+            told.extend(pace.turn(counting.then_some(window.0)).and_then(|s| {
+                if s.is_none() {
+                    // From the last picture before, or since this began.
+                    let longest = gap.1.max(last.map_or(began, |l| l.0).elapsed());
+                    assert!(longest >= Duration::from_secs(9), "Windows counts this program's own pictures; the longest pause was {longest:?}");
+                    stood_still = Some(longest);
+                }
+                s
+            }));
             std::thread::sleep(Duration::from_millis(4));
         }
         (told, f64::from(presented - before) / began.elapsed().as_secs_f64(), std::mem::take(&mut gap))
@@ -2065,6 +2077,10 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     let high = run(40.0, 3.0, true);
     let frozen = run(0.0, 1.6, true);
     let after = run(20.0, 1.5, true);
+    if let Some(longest) = stood_still {
+        println!("the card stood still for {longest:?}: once more");
+        continue;
+    }
     println!("low: {low:?}\nhigh: {high:?}\nfrozen: {frozen:?}\nafter: {after:?}");
     let rate = |of: &[orbiters_n4n0_core::senses::Second]| of.iter().map(|s| s.frames).sum::<u32>() as f64 * 1000.0 / of.iter().map(|s| s.span_ms).sum::<u32>().max(1) as f64;
     assert!((rate(&low.0) - low.1).abs() < 1.5, "{low:?}");
@@ -2073,4 +2089,7 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     // Within 100 ms before and 300 after of what it was: 1.6 s, unless the card stood still.
     let (least, most) = (after.2.0.as_millis() as u32, after.2.1.as_millis() as u32);
     assert!(least >= 1500 && (least - 100..=most + 300).contains(&longest), "a freeze of {least} to {most} ms: {longest} ms");
+    return;
+    }
+    panic!("the graphics card stood still for ten seconds four times");
 }

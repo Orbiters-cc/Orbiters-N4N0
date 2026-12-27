@@ -773,7 +773,7 @@ fn read_osc(socket: &UdpSocket, wait: Duration, enough: impl Fn(&[Message]) -> b
     let until = Instant::now() + wait;
     let mut buf = [0u8; 8192];
     while Instant::now() < until {
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                 unpack(packet, &mut out);
                 if enough(&out) {

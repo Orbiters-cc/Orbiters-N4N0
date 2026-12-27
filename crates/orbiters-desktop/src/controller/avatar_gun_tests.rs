@@ -177,7 +177,7 @@ fn the_osc_way_is_not_taken_once_the_instance_is_left() {
         assert!(p.selected());
         let mut buf = [0u8; 1024];
         let mut sent = 0;
-        while let Ok(n) = vrchat.recv(&mut buf) {
+        while let Ok(n) = orbiters_core::osc::hear(&vrchat, &mut buf) {
             sent += matches!(rosc::decoder::decode_udp(&buf[..n]), Ok((_, rosc::OscPacket::Message(m))) if m.addr == AVATAR_CHANGE) as usize;
         }
         assert_eq!(sent > 0, !left, "left: {left}");

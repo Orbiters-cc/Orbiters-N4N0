@@ -1889,6 +1889,22 @@ impl Drop for OscService {
     }
 }
 
+/// The next datagram at `socket`, within its own read timeout, for a test's stand-in: none is lost at that limit, as Windows
+/// can with a plain read (see [`OscService::start`]).
+#[cfg(any(test, feature = "test-support"))]
+pub fn hear(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<usize> {
+    let until = socket.read_timeout()?.map(|limit| Instant::now() + limit);
+    socket.set_nonblocking(true)?;
+    let got = loop {
+        match socket.recv_from(buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && until.is_none_or(|t| Instant::now() < t) => std::thread::sleep(Duration::from_millis(1)),
+            got => break got.map(|(n, _)| n),
+        }
+    };
+    socket.set_nonblocking(false)?;
+    got
+}
+
 #[cfg(test)]
 mod platform_tests {
     use super::*;

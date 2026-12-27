@@ -915,7 +915,7 @@ mod tests {
         let screen = format!("{PARAMETERS_PREFIX}{}", orbiters_contracts::n4n0::params::SCREEN_OPEN);
         // Until the screen's off is in; the clock is only against a hang.
         while !offs.contains(&screen) && started.elapsed() < Duration::from_secs(10) {
-            if let Ok(n) = stand_in.recv(&mut buf) {
+            if let Ok(n) = orbiters_core::osc::hear(&stand_in, &mut buf) {
                 if let Ok((_, rosc::OscPacket::Bundle(b))) = rosc::decoder::decode_udp(&buf[..n]) {
                     offs.extend(b.content.into_iter().filter_map(|p| match p {
                         rosc::OscPacket::Message(m) => Some(m.addr),

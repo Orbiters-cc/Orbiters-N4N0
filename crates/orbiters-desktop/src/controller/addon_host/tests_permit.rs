@@ -101,7 +101,7 @@ impl Rig {
         self.osc.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
         let mut bytes = [0u8; 1024];
         let mut poses = 0;
-        while let Ok(n) = self.osc.recv(&mut bytes) {
+        while let Ok(n) = orbiters_core::osc::hear(&self.osc, &mut bytes) {
             if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&bytes[..n]) {
                 poses += usize::from(m.addr == "/usercamera/Pose");
             }

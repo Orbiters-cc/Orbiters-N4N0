@@ -837,7 +837,7 @@ mod tests {
         std::thread::spawn(move || {
             let mut buf = [0u8; 1024];
             while !end.load(Ordering::Relaxed) {
-                let Ok(n) = vrchat.recv(&mut buf) else { continue };
+                let Ok(n) = orbiters_core::osc::hear(&vrchat, &mut buf) else { continue };
                 let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) else { continue };
                 if has_layer && m.addr == parameter(HIDE_SELF_PARAMETER) {
                     if let Some(ctl) = weak.upgrade() {

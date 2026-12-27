@@ -40,7 +40,7 @@ impl Program {
     fn hears(&self, ms: u64) -> Vec<OscMessage> {
         self.socket.set_read_timeout(Some(Duration::from_millis(ms))).unwrap();
         let mut buf = [0u8; 65_536];
-        self.socket.recv_from(&mut buf).map(|(n, _)| messages_in(&buf[..n])).unwrap_or_default()
+        orbiters_core::osc::hear(&self.socket, &mut buf).map(|n| messages_in(&buf[..n])).unwrap_or_default()
     }
 }
 
@@ -275,7 +275,7 @@ fn a_circle_through_another_program_stops_and_is_said() {
         let mut buf = [0u8; 2_048];
         socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         while !ended.load(Ordering::Relaxed) {
-            if let Ok((len, _)) = socket.recv_from(&mut buf) {
+            if let Ok(len) = orbiters_core::osc::hear(&socket, &mut buf) {
                 n.fetch_add(1, Ordering::Relaxed);
                 let _ = socket.send_to(&buf[..len], (Ipv4Addr::LOCALHOST, listens));
             }

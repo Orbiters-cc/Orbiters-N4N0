@@ -1406,7 +1406,7 @@ fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, ro
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     while Instant::now() < until {
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
                 out.push((m.addr, m.args[0].clone()));
             }

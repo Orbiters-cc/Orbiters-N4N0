@@ -31,7 +31,7 @@ impl Port {
     fn hears(&self, ms: u64) -> Option<OscMessage> {
         self.1.set_read_timeout(Some(Duration::from_millis(ms))).unwrap();
         let mut buf = [0u8; 4_096];
-        let n = self.1.recv_from(&mut buf).ok()?.0;
+        let n = orbiters_core::osc::hear(&self.1, &mut buf).ok()?;
         orbiters_core::osc::messages_in(&buf[..n]).into_iter().next()
     }
 }

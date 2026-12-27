@@ -1182,7 +1182,7 @@ mod tests {
         while Instant::now() < deadline
             && !sent.iter().any(|(a, v): &(String, Vec<rosc::OscType>)| a == "/avatar/parameters/Hoodie" && v == &vec![rosc::OscType::Bool(true)])
         {
-            if let Ok((n, _)) = quest.recv_from(&mut buf) {
+            if let Ok(n) = orbiters_core::osc::hear(&quest, &mut buf) {
                 fn walk(p: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
                     match p {
                         rosc::OscPacket::Message(m) => out.push((m.addr, m.args)),

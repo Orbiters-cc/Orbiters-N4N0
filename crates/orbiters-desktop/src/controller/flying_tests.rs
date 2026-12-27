@@ -63,7 +63,7 @@ fn received_so_far(ctl: &Shared, socket: &UdpSocket) -> Vec<(String, Vec<rosc::O
     let (mut out, since, mut buf) = (Vec::new(), Instant::now(), [0u8; 4096]);
     while !out.iter().any(|(address, _)| address == LAST_WORD) {
         assert!(since.elapsed() < Duration::from_secs(30), "the test's own word never came");
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                 take(packet, &mut out);
             }
@@ -84,7 +84,7 @@ fn take(packet: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
 fn received_at(socket: &UdpSocket, wait: Duration) -> Vec<(Instant, (String, Vec<rosc::OscType>))> {
     let (mut out, until, mut buf) = (Vec::new(), Instant::now() + wait, [0u8; 4096]);
     while Instant::now() < until {
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                 let mut came = Vec::new();
                 take(packet, &mut came);

@@ -1,0 +1,126 @@
+//! A single atomic file per avatar. The dependencies precede the character so
+//! a changed project costs only a header read. A cache miss is always recoverable.
+use super::*;
+use orbiters_character::format::{MOST_BYTES, VERSION};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+    time::SystemTime,
+};
+
+const READER: u32 = 1;
+const BUDGET: u64 = 768 << 20;
+const HEADER: usize = 4 << 20;
+
+type Stamp = (u64, SystemTime);
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = path.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Header {
+    reader: u32,
+    version: u32,
+    source: Source,
+    files: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+pub(super) fn path(s: &Source) -> PathBuf {
+    let key = crate::scene::model::xxh64(&serde_json::to_vec(s).unwrap_or_default(), 0);
+    crate::scene::cache_root().join("characters").join(format!("{key:016x}.orb"))
+}
+
+pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
+    let path = path(s);
+    let mut f = File::open(&path).ok()?;
+    let size = usize::try_from(f.metadata().ok()?.len()).ok()?;
+    let mut len = [0; 4];
+    f.read_exact(&mut len).ok()?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n > HEADER || size.checked_sub(n + 4)? > MOST_BYTES {
+        return None;
+    }
+    let mut header = vec![0; n];
+    f.read_exact(&mut header).ok()?;
+    let h: Header = serde_json::from_slice(&header).ok()?;
+    if h.reader != READER || h.version != VERSION || &h.source != s || h.files.is_empty() || h.files.len() > limits.max_files {
+        return None;
+    }
+    for (p, t) in h.files {
+        limits.check("checking avatar files").ok()?;
+        if stamp(&p) != t {
+            return None;
+        }
+    }
+    let mut bytes = vec![0; size - n - 4];
+    for block in bytes.chunks_mut(1 << 20) {
+        limits.check("reading cached avatar").ok()?;
+        f.read_exact(block).ok()?;
+    }
+    let c = Character::read(&bytes).ok()?;
+    let _ = File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
+    Some(c)
+}
+
+pub(super) fn save(s: &Source, c: &Character, mut files: Vec<PathBuf>, started: SystemTime, limits: &Limits) -> anyhow::Result<()> {
+    files.sort();
+    files.dedup();
+    anyhow::ensure!(files.len() <= limits.max_files, "too many avatar files");
+    let mut deps = Vec::new();
+    for p in files {
+        limits.check("saving avatar")?;
+        let t = stamp(&p);
+        if t.is_some_and(|(_, time)| time > started) {
+            return Ok(());
+        }
+        deps.push((p, t));
+    }
+    let header = serde_json::to_vec(&Header { reader: READER, version: VERSION, source: s.clone(), files: deps })?;
+    anyhow::ensure!(header.len() <= HEADER, "too many avatar dependencies");
+    let bytes = c.write()?;
+    anyhow::ensure!(bytes.len() <= MOST_BYTES, "avatar too large to cache");
+    limits.check("saving avatar")?;
+    let file = path(s);
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut f = File::create_new(&tmp)?;
+    let result = (|| -> anyhow::Result<()> {
+        f.write_all(&(header.len() as u32).to_le_bytes())?;
+        f.write_all(&header)?;
+        f.write_all(&bytes)?;
+        drop(f);
+        fs::rename(&tmp, &file)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result?;
+    trim(dir, BUDGET)
+}
+
+fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
+    let mut entries = vec![];
+    let mut total = 0;
+    for e in fs::read_dir(dir)?.flatten() {
+        let path = e.path();
+        if path.extension().is_some_and(|x| x == "orb") {
+            let Some((size, t)) = stamp(&path) else { continue };
+            entries.push((t, path, size));
+            total += size;
+        }
+    }
+    entries.sort();
+    for (_, path, size) in entries {
+        if total <= budget {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+    Ok(())
+}

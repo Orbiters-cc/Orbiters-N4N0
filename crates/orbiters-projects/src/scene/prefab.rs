@@ -141,6 +141,8 @@ pub struct Behaviour {
     pub script: Option<Ref>,
     /// Holds VRChat avatar descriptor fields (an SDK whose script is not the one known).
     pub avatar_fields: bool,
+    /// Only requested by the character reader, never by scene previews.
+    pub(crate) properties: Option<Box<Value>>,
 }
 
 /// A LOD group: only its most detailed level is drawn (the others stand in for it from far away, and would draw over
@@ -208,7 +210,12 @@ impl Obj {
             }
             Obj::Filter(f) => f.game_object = k(f.game_object),
             Obj::Light(l) => l.game_object = k(l.game_object),
-            Obj::Behaviour(b) => b.game_object = k(b.game_object),
+            Obj::Behaviour(b) => {
+                b.game_object = k(b.game_object);
+                if let Some(fields)=&mut b.properties {
+                    crate::character::fields::remap(fields,&k);
+                }
+            }
             Obj::Terrain(t) => t.game_object = k(t.game_object),
             Obj::Lod(l) => {
                 l.game_object = k(l.game_object);
@@ -297,6 +304,9 @@ pub struct Loader<'a> {
     pub artifact_models: usize,
     /// The scene file (a mesh saved in it is read from it).
     pub scene: Option<PathBuf>,
+    pub(crate) character: bool,
+    pub(crate) instance_roots: HashSet<i64>,
+    pub(crate) screen_shaders: HashSet<String>,
 }
 
 const MAX_DEPTH: usize = 24;
@@ -320,6 +330,9 @@ impl<'a> Loader<'a> {
             artifacts: HashMap::new(),
             artifact_models: 0,
             scene: None,
+            character: false,
+            instance_roots: HashSet::new(),
+            screen_shaders: HashSet::new(),
         }
     }
 
@@ -345,7 +358,10 @@ impl<'a> Loader<'a> {
                 return None;
             }
             match Artifact::open(&file, guid, self.limits.max_model_bytes) {
-                Ok(a) => Some(Arc::new(a)),
+                Ok(a) => {
+                    if self.character { self.files.push(file); }
+                    Some(Arc::new(a))
+                },
                 Err(e) => {
                     // Only worth saying when nothing else can read the model: an FBX is then read from its file.
                     if stale_too {
@@ -406,7 +422,7 @@ impl<'a> Loader<'a> {
                 continue;
             }
             match doc.class {
-                114 => {
+                114 | 95 if doc.class==114 || self.character => {
                     // Only its first lines: behaviours can be megabytes of a tool's data.
                     let head: String = doc.body.lines().take(16).collect::<Vec<_>>().join("\n");
                     let v = yaml::parse(&head);
@@ -423,6 +439,11 @@ impl<'a> Loader<'a> {
                             enabled: v.get("m_Enabled").as_bool().unwrap_or(true),
                             script,
                             avatar_fields,
+                            properties: (self.character && (doc.class==95 || [
+                                "blueprintId:", "ViewPosition:", "integrationType:", "bonesAsSpheres:", "ArmatureLink",
+                                "mergeTarget:", "boneReference:", "TargetTransform:", "GlobalWeight:", "FreezeToWorld:",
+                                "VRCFury", "bonePathOnAvatar:", "m_IsActive:"
+                            ].iter().any(|key|doc.mentions(key)))).then(||Box::new(doc.parse())),
                         }),
                     );
                 }
@@ -592,6 +613,7 @@ impl<'a> Loader<'a> {
             o.own_references(&source);
             if let Obj::Transform(t) = &mut o {
                 if t.father == 0 {
+                    if self.character && depth == 0 { self.instance_roots.insert(mixed(instance, *id)); }
                     t.father = parent;
                 }
             }
@@ -878,6 +900,9 @@ fn apply(obj: &mut Obj, path: &str, value: &Value, reference: Option<Ref>) {
             _ => {}
         },
         Obj::Behaviour(b) => {
+            if let Some(fields)=&mut b.properties {
+                crate::character::fields::apply(fields,path,value,reference);
+            }
             if path == "m_Enabled" {
                 b.enabled = value.as_bool().unwrap_or(b.enabled);
             }

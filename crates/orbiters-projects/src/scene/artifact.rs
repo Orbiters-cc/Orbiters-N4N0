@@ -277,6 +277,24 @@ impl Artifact {
         self.read(o)
     }
 
+    /// Avoid a second copy of native meshes' large blend shape buffers.
+    pub(crate) fn character_mesh(&self, id: i64, limits: &super::Limits, keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
+        let o = self.info.objects().iter().find(|o| o.id == id && o.class == 43).with_context(|| tr("an object its import did not make"))?;
+        let start = self.info.data_offset.checked_add(o.start).context("mesh outside the file")?;
+        ensure!(o.size as usize <= limits.max_model_memory / 3 && start.checked_add(o.size as u64).is_some_and(|end|self.path.metadata().is_ok_and(|m|end<=m.len())), "mesh outside its size limit");
+        let mut data = vec![0u8; o.size as usize];
+        {
+            let mut f = self.file.locked();
+            f.seek(SeekFrom::Start(start))?;
+            for block in data.chunks_mut(1<<20) {
+                limits.check("reading mesh data")?;
+                f.read_exact(block)?;
+            }
+        }
+        let (fields, vertices) = self.info.mesh_fields(o, &data)?;
+        super::mesh_asset::parse_selected(&fields, vertices, keep)
+    }
+
     /// A mesh the import made, by Unity's ID of it.
     pub fn mesh(&self, id: i64) -> anyhow::Result<ModelMesh> {
         super::mesh_asset::parse(&self.object(id, 43)?)

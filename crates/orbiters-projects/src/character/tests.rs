@@ -1,0 +1,241 @@
+use super::*;
+use crate::avatars::Avatar;
+use std::fs;
+
+fn fixture() -> (tempfile::TempDir, Source) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().to_owned();
+    fs::create_dir(project.join("Assets")).unwrap();
+    let scene_or_prefab = project.join("Assets/Stage.unity");
+    let source = Source { project, scene_or_prefab, object: "Paper".into(), avatar_id: "avtr_paper".into() };
+    let mut text = String::from("%YAML 1.1\n");
+    for (i, name) in [
+        "Paper",
+        "Hips",
+        "Spine",
+        "Head",
+        "LeftUpperArm",
+        "RightUpperArm",
+        "LeftUpperLeg",
+        "RightUpperLeg",
+        "Coat",
+        "Hips",
+        "Head",
+        "Hidden",
+        "Tool",
+        "Disabled",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let go = 100 + i;
+        let t = 200 + i;
+        let parent = [0, 200, 201, 202, 202, 202, 201, 201, 200, 208, 209, 200, 200, 200][i];
+        let active = usize::from(i != 11);
+        let tag = if i == 12 { "EditorOnly" } else { "Untagged" };
+        text+=&format!("--- !u!1 &{go}\nGameObject:\n  m_Name: {name}\n  m_IsActive: {active}\n  m_TagString: {tag}\n--- !u!4 &{t}\nTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Father: {{fileID: {parent}}}\n");
+        if i >= 10 {
+            let enabled = usize::from(i != 13);
+            text+=&format!("--- !u!137 &{}\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: {enabled}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n  m_Materials:\n  - {{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}}\n",300+i);
+        }
+    }
+    text += r#"--- !u!114 &501
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  blueprintId: avtr_paper
+--- !u!114 &502
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  ViewPosition: {x: 0, y: 1, z: 0}
+  customEyeLookSettings: {}
+--- !u!114 &503
+MonoBehaviour:
+  m_GameObject: {fileID: 109}
+  mergeTarget:
+    referencePath: Hips
+  prefix:
+  suffix:
+--- !u!114 &504
+MonoBehaviour:
+  m_GameObject: {fileID: 101}
+  integrationType: 1
+  rootTransform: {fileID: 202}
+  pull: 0.1
+  ignoreTransforms:
+  - {fileID: 203}
+"#;
+    let prefab = source.project.join("Assets/Model.prefab");
+    fs::write(&prefab, text).unwrap();
+    fs::write(prefab.with_extension("prefab.meta"), "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n").unwrap();
+    fs::write(
+        &source.scene_or_prefab,
+        r#"%YAML 1.1
+--- !u!1001 &1024
+PrefabInstance:
+  m_Modification:
+    m_Modifications:
+    - target: {fileID: 504, guid: 11111111111111111111111111111111, type: 3}
+      propertyPath: pull
+      value: 0.7
+      objectReference: {fileID: 0}
+    - target: {fileID: 203, guid: 11111111111111111111111111111111, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 1.75
+      objectReference: {fileID: 0}
+  m_SourcePrefab: {fileID: 100100000, guid: 11111111111111111111111111111111, type: 3}
+"#,
+    )
+    .unwrap();
+    (dir, source)
+}
+
+#[test]
+fn prefab_overrides_and_merged_coat_only() {
+    let (_d, s) = fixture();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes.len(), 1);
+    let head = c.bone(orbiters_character::format::HumanBone::Head).unwrap();
+    assert_eq!(c.skeleton.local_pos[head].y, 1.75);
+    assert_eq!(c.meshes[0].skin_bones, [head]);
+    assert_eq!(c.phys_bones[0].pull, 0.7);
+    assert_eq!(c.phys_bones[0].ignore, [head]);
+    assert_eq!(c.skeleton.names[c.phys_bones[0].root], "Spine");
+}
+
+#[test]
+fn changed_prefab_and_broken_source() {
+    let (_d, s) = fixture();
+    let read = || load(&s, &Limits::default());
+    assert_eq!(read().unwrap().view_position.y, 1.);
+    let file = s.project.join("Assets/Model.prefab");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("y: 1,", "y: 2.5,")).unwrap();
+    assert_eq!(read().unwrap().view_position.y, 2.5);
+    fs::write(file, b"bad").unwrap();
+    assert!(read().is_err());
+}
+
+#[test]
+fn newest_save_wins_then_hierarchy_order() {
+    let (_d, s) = fixture();
+    let other = s.project.join("Assets/Old.unity");
+    fs::File::create(&other).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100)).unwrap();
+    let avatars = [("Old", "A"), ("Stage", "Z"), ("Stage", "B")].map(|(scene, path)| Avatar {
+        id: s.avatar_id.clone(),
+        scene: format!("Assets/{scene}.unity"),
+        path: path.into(),
+        ..Default::default()
+    });
+    let p = Project { path: s.project, avatars: avatars.into(), ..Default::default() };
+    assert_eq!(find(&s.avatar_id, &[p]).unwrap().object, "B");
+}
+
+#[test]
+fn armature_link_refers_to_game_objects_and_not_transforms() {
+    let (_d, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let source = fs::read_to_string(&file).unwrap().replace(
+        "  mergeTarget:\n    referencePath: Hips",
+        r#"  references:
+    RefIds:
+    - rid: 42
+      type: {class: ArmatureLink, ns: VF.Model.Feature, asm: VRCFury}
+      data:
+        propBone: {fileID: 109}
+        recursive: 1
+        linkTo:
+        - useBone: 1
+          bone: 0"#,
+    );
+    fs::write(file, source).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes[0].skin_bones, [c.bone(HumanBone::Head).unwrap()]);
+}
+
+#[test]
+fn another_version_is_rebuilt_and_cancellation_also_stops_a_hit() {
+    let (_d, s) = fixture();
+    let limits = Limits::default();
+    let c = load(&s, &limits).unwrap();
+    let path = cache::path(&s);
+    let mut bytes = fs::read(&path).unwrap();
+    let offset = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize + 4;
+    bytes[offset + 8] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(cache::read(&s, &limits).is_none());
+    assert_eq!(load(&s, &limits).unwrap().name, c.name);
+    assert!(cache::read(&s, &limits).is_some());
+    let cancelled = Limits { cancel: Some(Arc::new(std::sync::atomic::AtomicBool::new(true))), ..limits };
+    assert!(load(&s, &cancelled).is_err());
+}
+
+#[test]
+fn expression_defaults_drive_simple_toggles() {
+    let (_d, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let source = fs::read_to_string(&file).unwrap().replace(
+        "  customEyeLookSettings: {}",
+        r#"  customEyeLookSettings: {}
+  expressionParameters: {fileID: 11400000, guid: 22222222222222222222222222222222}
+  baseAnimationLayers:
+  - type: 5
+    animatorController: {fileID: 9100000, guid: 33333333333333333333333333333333}"#,
+    );
+    fs::write(file, source).unwrap();
+    for (name, guid, text) in [
+        (
+            "Params.asset",
+            "2",
+            r#"--- !u!114 &11400000
+MonoBehaviour:
+  parameters:
+  - name: Show
+    defaultValue: 1
+"#,
+        ),
+        (
+            "FX.controller",
+            "3",
+            r#"--- !u!91 &9100000
+AnimatorController:
+  m_AnimatorLayers:
+  - m_StateMachine: {fileID: 1}
+--- !u!1107 &1
+AnimatorStateMachine:
+  m_DefaultState: {fileID: 2}
+--- !u!1102 &2
+AnimatorState:
+  m_Transitions:
+  - {fileID: 3}
+--- !u!1101 &3
+AnimatorStateTransition:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: Show
+  m_DstState: {fileID: 4}
+--- !u!1102 &4
+AnimatorState:
+  m_Motion: {fileID: 7400000, guid: 44444444444444444444444444444444}
+"#,
+        ),
+        (
+            "On.anim",
+            "4",
+            r#"--- !u!74 &7400000
+AnimationClip:
+  m_FloatCurves:
+  - curve:
+      m_Curve:
+      - value: 1
+    path: Hidden
+    classID: 1
+    attribute: m_IsActive
+"#,
+        ),
+    ] {
+        let dir = s.project.join("Assets");
+        fs::write(dir.join(name), text).unwrap();
+        fs::write(dir.join(format!("{name}.meta")), format!("guid: {}\n", guid.repeat(32))).unwrap();
+    }
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes.len(), 2, "{:?}", c.left_out);
+}

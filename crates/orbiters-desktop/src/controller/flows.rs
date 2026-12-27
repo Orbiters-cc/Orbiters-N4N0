@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 /// The flows whose repeat is under way, in the account's store: a service that finds any was closed in the middle of it.
 const REPEATING: &str = "flow_repeating"; // i18n: not shown (a store's key)
 /// The page's playground, in the account's store, and the most of it that is kept (bytes).
-const BOARD: &str = "flow_board"; // i18n: not shown (a store's key)
+pub(super) const BOARD: &str = "flow_board"; // i18n: not shown (a store's key)
 const BOARD_MOST: usize = 4 << 20;
 const TASK: &str = "flows"; // i18n: not shown (a task's name)
 /// A run whose checks cannot be known yet (the game's log catching up after a join) is looked at again this often.
@@ -91,6 +91,8 @@ enum End {
 #[derive(Default)]
 pub(super) struct Runtime {
     pub(super) engine: Engine,
+    /// Whose flows they are ([`super::automations::Runtime::account`]).
+    pub(super) book: Option<String>,
     /// The flow whose steps are being done.
     doing: Option<(u64, Option<End>)>,
     /// What [`REPEATING`] holds.
@@ -143,14 +145,46 @@ impl Runtime {
         self.parked.iter().map(|p| &p.run).chain(self.later.iter().map(|l| &l.run)).any(|r| r.flow == id)
     }
 
-    /// Another account signed in, or none: nothing of the one before waits any more.
-    fn of_account(&mut self, account: Option<&str>) {
-        if self.engine.account(account) {
-            (self.queue, self.waiting, self.parked, self.answers) = Default::default();
+    /// The flows are those of `book` now, and `signed` is signed in, or none is. Of other flows nothing waits any more. Of the same ones those
+    /// that need the account stop where they are when it is not there; those that need none go on. What was asked and is not any more.
+    fn of_account(&mut self, book: Option<&str>, signed: Option<&str>, flows: &[Flow], now: i64) -> Dropped {
+        let mut dropped = Dropped::default();
+        if self.book.as_deref() != book {
+            self.book = book.map(str::to_string);
+            self.engine.account(signed);
+            dropped.parked(std::mem::take(&mut self.parked));
+            (self.queue, self.waiting, self.answers) = Default::default();
             self.later.clear();
             self.repeating.clear();
             (self.told, self.gone) = (None, None);
+            if let Some(doing) = self.doing.as_mut() {
+                doing.1.get_or_insert(End::Off);
+            }
+        } else if self.engine.signed(signed, now) {
+            let signed = signed.unwrap_or_default();
+            let runs = |id: u64| flows.iter().any(|f| f.id == id && f.runs_for(signed));
+            self.queue.retain(|r| runs(r.flow));
+            self.waiting.retain(|r| runs(r.flow));
+            self.later.retain(|l| runs(l.run.flow));
+            let (still, gone) = std::mem::take(&mut self.parked).into_iter().partition(|p| runs(p.run.flow));
+            self.parked = still;
+            dropped.parked(gone);
         }
+        dropped
+    }
+}
+
+/// The questions and the requests of ChatGPT's that went with an account.
+#[derive(Default)]
+struct Dropped {
+    asks: Vec<u64>,
+    requests: Vec<String>,
+}
+
+impl Dropped {
+    fn parked(&mut self, gone: Vec<Parked>) {
+        self.asks.extend(gone.iter().map(|p| p.ask));
+        self.requests.extend(gone.iter().filter_map(|p| p.run.request()).map(str::to_string));
     }
 }
 
@@ -178,10 +212,20 @@ fn together(a: &[Person], b: &[Person]) -> Vec<Person> {
     all
 }
 
-/// Whether `flow` may use VRChat from this computer: every run asks it as it begins and as it goes on after a wait. A flow runs only
-/// where its own account is signed in.
+/// Whether `flow` may run on this computer now: every run asks it as it begins and as it goes on after a wait. One that needs its VRChat
+/// account runs only where that is signed in.
 fn vrchat_here(s: &Snapshot, flow: &Flow) -> bool {
-    signed_in(s) == Some(flow.account.as_str())
+    flow.runs_for(signed_in(s).unwrap_or_default())
+}
+
+/// Whose place in the game is asked about: the account signed in, else whoever plays on this computer. Empty: not known.
+pub(super) fn plays(s: &Snapshot) -> &str {
+    signed_in(s).or_else(|| automations::plays(&s.vrchat.world)).unwrap_or_default()
+}
+
+/// The account whose flows are open, unless another has signed in since: they are not run for that one.
+fn book<'s>(s: &'s Snapshot, st: &'s crate::automations_view::Status) -> Option<&'s str> {
+    st.account.as_deref().filter(|book| signed_in(s).is_none_or(|a| a == *book))
 }
 
 impl Controller {
@@ -241,17 +285,17 @@ impl Controller {
     pub(super) fn flows_observe(&self, s: &Snapshot) {
         let account = signed_in(s);
         let view = self.view();
-        // Another account's flows are never run on this list: they are read with it (automations_load), just before.
-        let st = Some(&view.automations).filter(|st| st.account.as_deref() == account);
+        // Another account's flows are never run on this list: they are read with it (automations_open), just before.
+        let st = Some(&view.automations).filter(|st| book(s, st).is_some());
         let any = st.is_some_and(|st| st.flows.iter().any(|f| f.on));
         let now = now_s();
-        if self.flows_devices_differ(st.map_or(&[], |st| &st.flows)) {
+        if self.flows_devices_differ(st.map_or(&[], |st| &st.flows), account.unwrap_or_default()) {
             self.flows_wake();
         }
         let mut started = false;
+        self.flows_of(s, st);
         {
             let mut rt = self.flows.locked();
-            rt.of_account(account);
             let listens = st.is_some_and(|st| rt.engine.listens(&st.flows, now));
             // Opening a port is the flows' own task's.
             let ears = rt.engine.hears(st.map_or(&[], |st| &st.flows), now).to_vec();
@@ -277,7 +321,13 @@ impl Controller {
             }
             if st.flows.iter().any(|f| f.on && f.start.of_a_place()) || rt.engine.follows_room() {
                 // The game's log says this one, whether the friends list is followed or not.
-                let room = account.and_then(|a| Some((super::social::own_instance(s)?, automations::room_of(&s.vrchat.world, s.vrchat.running, a).ok()?)));
+                let me = plays(s);
+                let room = super::social::own_instance(s).and_then(|at| Some((at, automations::room_of(&s.vrchat.world, s.vrchat.running, me).ok()?)));
+                // (The engine knows who is signed in, and leaves them out itself.)
+                let room = room.map(|(at, mut room)| {
+                    room.people.retain(|p| p.id != me);
+                    (at, room)
+                });
                 let spot = room.as_ref().map(|(location, room)| Spot { location, people: &room.people });
                 let runs = rt.engine.room(&st.flows, spot, &|id| known(s, id), now);
                 rt.queue.extend(runs);
@@ -313,6 +363,13 @@ impl Controller {
         if started {
             self.flows_wake();
         }
+    }
+
+    /// The runtime told whose flows there are and who is signed in; what goes with that goes from the page too.
+    fn flows_of(&self, s: &Snapshot, st: Option<&crate::automations_view::Status>) {
+        let dropped = self.flows.locked().of_account(st.and_then(|st| st.account.as_deref()), signed_in(s), st.map_or(&[], |st| &st.flows), now_s());
+        dropped.requests.iter().for_each(|r| self.chatgpt_end(r, "not_possible"));
+        self.flows_unasked(&dropped.asks);
     }
 
     /// The avatar said `name` is `value` (the thread that listens to VRChat): nothing unless a flow starts by one.
@@ -358,11 +415,16 @@ impl Controller {
 
     /// One turn of the task: everything that started, then how long until the next moment (none: until woken).
     pub(super) fn flows_turn(self: &Shared) -> Option<Duration> {
+        self.automations_open(&self.view(), true);
         let s = self.view();
-        let account = signed_in(&s).map(str::to_string);
-        let flows = s.automations.flows.clone();
+        let account = book(&s, &s.automations).map(str::to_string);
+        let flows = if account.is_some() { s.automations.flows.clone() } else { Vec::new() };
         let now = now_s();
-        let all: &[Flow] = if account.is_some() { &flows } else { &[] };
+        self.flows_of(&s, account.as_ref().map(|_| &s.automations));
+        let may = signed_in(&s).unwrap_or_default();
+        // Nothing is heard or measured for those that cannot run.
+        let all: Vec<Flow> = flows.iter().filter(|f| f.runs_for(may)).cloned().collect();
+        let all = all.as_slice();
         self.flows_devices(all, now);
         self.flows_ears(all, now);
         self.flows_senses(all, now);
@@ -374,7 +436,6 @@ impl Controller {
         let (tries, answers, missed, expired, due, look);
         {
             let mut rt = self.flows.locked();
-            rt.of_account(account.as_deref());
             let (runs, late) = rt.engine.clock(&flows, now, &offset);
             rt.queue.extend(runs);
             let runs = rt.engine.left(&flows, &|id| known(&s, id), now);
@@ -433,7 +494,7 @@ impl Controller {
     /// Runs `run`: judged now, counted, then its steps.
     fn flows_run(self: &Shared, mut run: Run) {
         let s = self.view();
-        let Some(account) = signed_in(&s).map(str::to_string) else { return };
+        let Some(account) = book(&s, &s.automations).map(str::to_string) else { return };
         let now = now_s();
         // ChatGPT is told of a run that cannot be; of the others nobody asked.
         let not = |run: &Run, result| run.request().into_iter().for_each(|r| self.chatgpt_end(r, result));
@@ -445,7 +506,7 @@ impl Controller {
         if flow.repeats() && self.flows.locked().under_way(flow.id) {
             return not(&run, "busy");
         }
-        let moment = Moment::new(here(&s, &account, now), s.vrchat.running, self.flows_around(&s, &account, &flow, &run.people), &offset);
+        let moment = Moment::new(here(&s, plays(&s), now), s.vrchat.running, self.flows_around(&s, &flow, &run.people), &offset);
         drop(s);
         let (verdict, people) = flow.judge(&run.people, &moment);
         match verdict {
@@ -512,7 +573,7 @@ impl Controller {
                 None => {}
             }
             let now = now_s();
-            let (n, list, at) = match walk.next(&steps, &mut run.people, now, |checks, people| self.flows_hold(account, flow, checks, people)) {
+            let (n, list, at) = match walk.next(&steps, &mut run.people, now, |checks, people| self.flows_hold(flow, checks, people)) {
                 Next::End => break,
                 Next::Rest { until } => return self.flows_lay_down(flow, Later { at: until, run, walk, steps, over: None }),
                 Next::Do { n, list, at } => (n, list, at),
@@ -548,7 +609,7 @@ impl Controller {
                 }
                 Step::Invite => self.flows_invite(account, &run),
                 Step::Wait { seconds } => return self.flows_lay_down(flow, Later { at: now + i64::from(*seconds), run, walk, steps, over: None }),
-                Step::Until { check, minutes } => match self.flows_come(account, flow, check, &run.people) {
+                Step::Until { check, minutes } => match self.flows_come(flow, check, &run.people) {
                     Ok(people) => {
                         run.people = people;
                         Ok(())
@@ -690,7 +751,7 @@ impl Controller {
     /// passed long ago (the computer slept).
     fn flows_go_on(self: &Shared, mut later: Later, now: i64) {
         let s = self.view();
-        let Some(account) = signed_in(&s).map(str::to_string) else { return };
+        let Some(account) = book(&s, &s.automations).map(str::to_string) else { return };
         let Some(flow) = s.automations.flows.iter().find(|f| f.id == later.run.flow && f.account == account && f.live(now) && vrchat_here(&s, f)).cloned() else { return };
         drop(s);
         if flow.steps_of(&later.run) != later.steps {
@@ -965,12 +1026,12 @@ impl Controller {
             });
         }
         let s = self.view();
-        let Some(account) = signed_in(&s).map(str::to_string) else { return };
+        let Some(account) = book(&s, &s.automations).map(str::to_string) else { return };
         let went = match answer {
             None => Went::Unanswered,
             Some(false) => Went::Refused,
             Some(true) => {
-                let Some(flow) = s.automations.flows.iter().find(|f| f.id == p.run.flow && f.account == account).cloned() else { return };
+                let Some(flow) = s.automations.flows.iter().find(|f| f.id == p.run.flow && f.account == account && vrchat_here(&s, f)).cloned() else { return };
                 // The yes was to what it did then ([`Self::flows_changed`] takes the question away).
                 if flow.steps_of(&p.run) != p.steps {
                     return p.run.request().into_iter().for_each(|r| self.chatgpt_end(r, "not_possible"));
@@ -1096,7 +1157,7 @@ impl Controller {
     pub(super) fn flows_save(&self, mut flow: Flow, instead_of: Option<Old>, by: SetBy) -> Result<u64, String> {
         let one = self.flow_writes.locked();
         let s = self.view();
-        let account = signed_in(&s).ok_or_else(|| tr("Sign in to VRChat in Settings first").to_string())?.to_string();
+        let account = book(&s, &s.automations).ok_or_else(Self::not_saved)?.to_string();
         let st = &s.automations;
         let now = now_s();
         flow.account = account;
@@ -1184,8 +1245,10 @@ impl Controller {
 
     /// A press on Run.
     pub(super) fn flows_press(&self, id: u64) -> Result<(), String> {
-        if !self.view().automations.flows.iter().any(|f| f.id == id && f.start == flows::Start::Press) {
-            return Err(tr("That automation is gone").into());
+        let s = self.view();
+        let flow = s.automations.flows.iter().find(|f| f.id == id && f.start == flows::Start::Press).ok_or_else(|| tr("That automation is gone").to_string())?;
+        if !vrchat_here(&s, flow) {
+            return Err(tr("Sign in to VRChat in Settings first").into());
         }
         self.flows_push(Run::new(id, now_s(), Vec::new(), Cause::Press));
         Ok(())
@@ -1281,7 +1344,7 @@ impl Controller {
     /// would see is not. Nothing is counted or written down.
     fn flows_tried(self: &Shared, flow: &Flow, token: u64) {
         let s = self.view();
-        let Some(account) = signed_in(&s).map(str::to_string) else { return };
+        let account = s.automations.account.clone().unwrap_or_default();
         let now = now_s();
         let friends = || s.launcher.friends.iter().filter(|f| automations::is_user_id(&f.id) && !orbiters_core::service_accounts::is_service(&f.id));
         let named = Who::Anyone;
@@ -1315,7 +1378,9 @@ impl Controller {
             }
         };
         let people: Vec<Person> = with.iter().cloned().collect();
-        let would_not = match flow.judge(&people, &Moment::new(here(&s, &account, now), s.vrchat.running, self.flows_around(&s, &account, flow, &people), &offset)).0 {
+        let signed_out = signed_in(&s).is_none() && flow.needs_vrchat();
+        let would_not = match flow.judge(&people, &Moment::new(here(&s, plays(&s), now), s.vrchat.running, self.flows_around(&s, flow, &people), &offset)).0 {
+            _ if signed_out => Some(automations::Why::SignedOut),
             Verdict::Act => None,
             Verdict::No(why) | Verdict::Unknown(why) => Some(why),
         };
@@ -1428,8 +1493,8 @@ pub(super) fn facts(s: &Snapshot, run: &Run, now: i64) -> Facts {
         _ => own(),
     };
     let place = super::social::own_instance(s);
-    let room = signed_in(s).filter(|_| place.is_some()).and_then(|a| automations::room_of(&s.vrchat.world, s.vrchat.running, a).ok());
-    let people = if signed_in(s).is_some() && place.is_none() { Some(0) } else { room.as_ref().map(|r| r.people.len()) };
+    let room = place.as_ref().and_then(|_| automations::room_of(&s.vrchat.world, s.vrchat.running, plays(s)).ok());
+    let people = if place.is_none() { Some(0) } else { room.as_ref().map(|r| r.people.len()) };
     let mut friends: Vec<Person> = room.map(|r| r.people.into_iter().filter(|p| known(s, &p.id).is_some()).collect()).unwrap_or_default();
     friends.sort_by(|a, b| a.name.cmp(&b.name));
     let access = s.vrchat.world.instance.as_deref().filter(|_| place.is_some());

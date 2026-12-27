@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 /// The feature Orbiters lets a member have (the owner's account alone at first).
 const FEATURE: &str = "n4n0-chatgpt"; // i18n: not shown (a feature's name)
 /// The switch and this computer's key in the account's store: a computer's own, never carried to another.
-const KEPT: &str = "chatgpt"; // i18n: not shown (a store's key)
+pub(super) const KEPT: &str = "chatgpt"; // i18n: not shown (a store's key)
 /// After a no, or no answer: asked again this much later at the earliest, by the page and by the stream's own turns.
 const AGAIN_PAGE: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_secs(600);
@@ -203,9 +203,10 @@ impl Controller {
             Key(rt.kept.key.clone())
         };
         let s = self.view();
-        let Some(account) = super::automations::signed_in(&s) else { return Vec::new() };
+        let signed = super::automations::signed_in(&s);
+        let Some(account) = s.automations.account.as_deref().filter(|a| signed.is_none_or(|s| s == *a)) else { return Vec::new() };
         let now = (unix_ms() / 1000) as i64;
-        let mine = s.automations.flows.iter().filter(|f| f.account == account && f.live(now) && f.start.asked());
+        let mine = s.automations.flows.iter().filter(|f| f.runs_for(signed.unwrap_or_default()) && f.live(now) && f.start.asked());
         mine.map(|f| (key.number(account, f.id, f.made_at), f.clone())).collect()
     }
 

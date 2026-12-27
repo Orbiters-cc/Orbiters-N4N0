@@ -15,7 +15,7 @@ use orbiters_core::settings::{AccountPins, PinnedAvatar};
 const NAMES: [&str; 14] = ["Copper Owl", "Sunset Kitsune", "Rubber Duck", "Moss Fox (winter coat)", "Walking Toaster", "Paper Crane", "Tiny Dragon", "Glass Cat", "Retro Astronaut", "Moon Rabbit", "Cloud Whale", "Pixel Knight", "Velvet Moth", "Cactus Pal"]; // i18n: not shown (made-up avatars)
 const ME: &str = "usr_00000000-0000-4000-8000-000000000009";
 
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 18] = [
     "b1252-wearing",
     "b1252-wearing-few",
     "b1252-wearing-pinned",
@@ -30,7 +30,28 @@ const SCENES: [&str; 14] = [
     "b1252-lane-gallery",
     "b1252-lane-scrolled",
     "b1252-lane-alone",
+    // The renderer's own picture: the made-up avatar of `orbiters_character::made_up`, or on this computer alone the one of a file
+    // the reader wrote (`ORBITERS_SHOW_CHARACTER`, `orbiters-projects`' example `character`).
+    "b1252-real",
+    "b1252-real-headphones",
+    "b1252-real-gallery",
+    "b1252-setting",
 ];
+
+fn real() -> std::sync::Arc<orbiters_character::format::Character> {
+    let read = std::env::var_os("ORBITERS_SHOW_CHARACTER").map(|file| {
+        let bytes = std::fs::read(file).expect("ORBITERS_SHOW_CHARACTER's file"); // i18n: not shown (developers')
+        orbiters_character::format::Character::read(&bytes).expect("a character") // i18n: not shown (developers')
+    });
+    std::sync::Arc::new(read.unwrap_or_else(|| orbiters_character::made_up::character(Default::default())))
+}
+
+/// Before frame `f` of a scene with the renderer: its worker is waited for.
+pub(super) fn wait(app: &mut App, name: &str, f: u32) {
+    if name.starts_with("b1252-real") && (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 
 fn id(n: usize) -> String {
     format!("avtr_00000000-0000-4000-8000-{n:012}")
@@ -60,6 +81,9 @@ fn figure(p: &egui::Painter, lane: Lane) {
 }
 
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
+    if name == "b1252-setting" {
+        return app.open_settings("appearance.home-avatar", 0.0);
+    }
     // The friends and Where, as for somebody signed in; without them (signed out, "alone"), the content has their room.
     if !matches!(name, "b1252-wearing-signed-out" | "b1252-wearing-nothing" | "b1252-lane-alone") {
         super::launcher::stand_in(ctx, app, super::launcher::data("launcher-list"));
@@ -81,7 +105,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
     if name.starts_with("b1252-lane") {
         home.character_mut().stand_in(figure, "nose-boop");
     }
-    if name == "b1252-lane-gallery" {
+    if name.starts_with("b1252-real") {
+        home.character_mut().give(ctx, real(), if name.ends_with("headphones") { "headphones-on" } else { "stroll-in" });
+    }
+    if name == "b1252-lane-gallery" || name == "b1252-real-gallery" {
         crate::pages::home::figure::open(ctx, true);
     }
 }
@@ -113,9 +140,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         }
         scenarios.push(Scenario {
             name,
-            page: Page::Home,
+            page: if name == "b1252-setting" { Page::Settings } else { Page::Home },
             snapshot: s,
-            frames: 90,
+            frames: if name.starts_with("b1252-real") { 480 } else { 90 },
             open_detail: false,
             toasts: vec![],
             pointer,

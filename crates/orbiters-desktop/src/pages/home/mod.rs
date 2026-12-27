@@ -254,14 +254,20 @@ impl State {
             return;
         }
         let ctx = ui.ctx().clone();
-        self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
-        let place = figure::place(page, self.launcher.shown()).filter(|_| self.character.ready());
+        let room = figure::place(page, self.launcher.shown());
+        match room {
+            // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
+            Some(at) => {
+                self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
+                self.character.show(ui, window, at.lane, &figure::ground(snap));
+            }
+            None => self.character.no_room(),
+        }
+        let place = room.filter(|_| self.character.ready());
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
         if place.is_none() {
             figure::open(&ctx, false);
-        } else if let Some((at, _)) = self.standing {
-            self.character.show(ui, window, at.lane, &figure::ground(snap));
         }
     }
 

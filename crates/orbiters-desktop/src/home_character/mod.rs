@@ -25,6 +25,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// Reading one avatar gives up after this.
 const READS_FOR: Duration = Duration::from_secs(120);
 
+/// How long it is kept made while the window is too narrow for it (one being resized gets it back at once).
+const CROWDED_FOR: Duration = Duration::from_secs(15);
+
 /// A file as it was last seen: when it was written, and how long it is.
 type Stamp = Option<(std::time::SystemTime, u64)>;
 
@@ -139,10 +142,14 @@ pub struct Host {
     working: Option<(String, Stop)>,
     looked: Option<Instant>,
     asleep: bool,
+    /// Since when the window has had no room for it.
+    crowded: Option<Instant>,
     /// The animation it plays, once one was given to it.
     playing: Option<String>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
+    /// Given its character by hand (the same): nobody's avatar is followed.
+    given: bool,
 }
 
 /// Whether `id` is one of the animations.
@@ -172,10 +179,9 @@ impl Host {
     /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
     /// `choose` keeps the animation it opened with, when that is another than the one saved.
     pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
-        if self.stand_in.is_some() {
+        if self.stand_in.is_some() || self.given {
             return;
         }
-        self.asleep = false;
         self.take(ctx, snap, choose);
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
@@ -288,7 +294,18 @@ impl Host {
     pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
         match self.stand_in {
             Some(draw) => draw(ui.painter(), lane),
-            None => self.view.show(ui, page, lane, ground),
+            None if self.has.is_some() => {
+                (self.asleep, self.crowded) = (false, None);
+                self.view.show(ui, page, lane, ground);
+            }
+            None => {}
+        }
+    }
+
+    /// The window has no room for it, once a frame: nothing is read, and after a while the graphics card has it back.
+    pub fn no_room(&mut self) {
+        if self.awake() && self.crowded.get_or_insert_with(Instant::now).elapsed() > CROWDED_FOR {
+            self.unseen();
         }
     }
 
@@ -316,6 +333,13 @@ impl Host {
     pub fn stand_in(&mut self, draw: fn(&egui::Painter, Lane), playing: &str) {
         self.stand_in = Some(draw);
         self.playing = Some(playing.into());
+    }
+
+    /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
+    pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
+        (self.given, self.has) = (true, Some(character.avatar_id.clone()));
+        self.view.set_character(ctx, Some(character));
+        self.play(playing);
     }
 }
 
@@ -395,7 +419,9 @@ mod tests {
         };
         assert!(until(&mut host, &wearing(9), &|h| h.from.is_some()));
         assert!(!host.ready() && !host.preparing() && loads.lock().unwrap().is_empty());
-        assert!(until(&mut host, &wearing(1), &|h| h.ready()));
+        assert!(until(&mut host, &wearing(1), &|h| h.has.as_deref() == Some(id(1).as_str())));
+        // (No graphics card here: the view makes nothing of it, and Home says that it is on its way.)
+        assert!(!host.ready() && host.preparing());
         assert_eq!(host.playing.as_deref(), Some("headphones-on"));
         // Another animation chosen stays through a change of avatar.
         host.play("nose-boop");
@@ -418,7 +444,7 @@ mod tests {
         std::fs::write(&scene, "two and more").unwrap();
         host.looked = None;
         assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
-        assert!(host.ready());
+        assert!(host.has.is_some());
         broken.store(false, Ordering::Relaxed);
         std::fs::write(&scene, "three and even more").unwrap();
         host.looked = None;

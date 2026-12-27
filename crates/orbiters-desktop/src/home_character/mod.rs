@@ -161,7 +161,7 @@ pub struct Host {
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
     /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
-    given: bool,
+    given: Option<Arc<Character>>,
     looked_for_file: bool,
 }
 
@@ -192,7 +192,13 @@ impl Host {
     /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
     /// `choose` keeps the animation it opened with, when that is another than the one saved.
     pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
-        if self.stand_in.is_some() || self.given {
+        if self.stand_in.is_some() {
+            return;
+        }
+        if let Some(c) = &self.given {
+            if self.view.is_empty() {
+                self.view.set_character(ctx, Some(c.clone()));
+            }
             return;
         }
         if !std::mem::replace(&mut self.looked_for_file, true) {
@@ -214,6 +220,10 @@ impl Host {
         let Some(avatar) = want else { return };
         if self.working.is_some() {
             return;
+        }
+        // Seen again after it let everything go: read once more, from what the reader kept of it.
+        if self.has.is_some() && self.view.is_empty() {
+            self.from = None;
         }
         let look = self.from.is_some();
         if look && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
@@ -356,7 +366,7 @@ impl Host {
 
     /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
     pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
-        (self.given, self.has) = (true, Some(character.avatar_id.clone()));
+        (self.given, self.has) = (Some(character.clone()), Some(character.avatar_id.clone()));
         self.view.set_character(ctx, Some(character));
         self.play(playing);
     }

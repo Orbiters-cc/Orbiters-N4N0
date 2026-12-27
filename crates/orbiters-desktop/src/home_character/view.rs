@@ -115,6 +115,7 @@ struct Hold {
 
 /// The character of one window.
 pub struct View {
+    /// What the avatar is made of, until it is on the graphics card: it is large.
     character: Option<Arc<Character>>,
     act: &'static Act,
     /// Another animation was asked for since the last picture.
@@ -168,7 +169,7 @@ impl View {
         }
     }
 
-    /// It is drawn (or will be again in a moment, after [`View::sleep`]).
+    /// It is drawn, or will be again in a moment after [`View::sleep`]: a page keeps its place.
     pub fn ready(&self) -> bool {
         match self.making.as_ref().and_then(|m| m.said.get()) {
             Some(said) => said.is_ok(),
@@ -188,7 +189,12 @@ impl View {
         })
     }
 
-    /// Lets go of everything on the graphics card (Home left, the window minimised). [`View::show`] makes it again.
+    /// Nothing of an avatar is here: none was given, or it was let go of ([`View::sleep`]) and has to be given again.
+    pub fn is_empty(&self) -> bool {
+        self.character.is_none() && self.made.is_none() && self.making.is_none()
+    }
+
+    /// Lets go of everything (Home left, the window minimised): the avatar is given again when it is seen again.
     pub fn sleep(&mut self) {
         (self.making, self.pipes, self.light, self.held, self.pointer) = (None, None, None, None, None);
         self.let_go();
@@ -265,7 +271,7 @@ impl View {
             player.seek(t);
         }
         self.made = Some(Made { stage, player, shown, at: None, drawn: None, when: f64::NEG_INFINITY, posed: false });
-        (self.stood, self.again, self.held) = (true, false, None);
+        (self.stood, self.again, self.held, self.character) = (true, false, None, None);
     }
 
     /// Draws the character into `page`, behind what is painted after it. Takes the pointer only over ears, a tail and other
@@ -544,7 +550,8 @@ mod tests {
         assert!(page.view.made.as_ref().unwrap().when == stood && Page::drawn(&page.frame(vec![])) > 9000);
         page.still = false;
         page.view.sleep();
-        assert!(page.view.made.is_none() && page.view.ready());
+        assert!(page.view.is_empty() && page.view.ready());
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::HUMAN))));
         (0..6).for_each(|_| drop(page.frame(vec![])));
         assert!(page.view.made.is_some());
         // One that cannot stand is refused in words, and nothing of the one before stays.

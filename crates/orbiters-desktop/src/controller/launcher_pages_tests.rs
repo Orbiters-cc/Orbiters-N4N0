@@ -305,6 +305,8 @@ fn a_cut_keeps_the_pages_that_are_in() {
     assert!(coming(&c.view(), 7).unwrap().boop_ready_at.is_some());
     // And joined where they are.
     let Whereabouts::World(place) = coming(&c.view(), 9).unwrap().whereabouts else { panic!("friend 9 is in a world") };
+    // (The look above found nothing here that runs VRChat where the test runs on a Mac.)
+    c.update(|s| s.launcher.possible.play = true);
     let went = c.launcher_do(by_me(Action::Play { mode: LaunchMode::Desktop, destination: Some(place.clone()) }));
     assert!(matches!(went, Some(Notice::Sent { .. })), "{went:?}");
     assert!(machine.started.lock().unwrap()[0].contains(&orbiters_core::vrchat_launch::link(&place.world_id, &place.instance_id)), "{:?}", machine.started.lock().unwrap());

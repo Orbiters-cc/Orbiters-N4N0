@@ -5357,7 +5357,7 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
     }
     // The line about the microphone (batch 1246), once a person: under the capsule in the headset, under the badge over the game on the desktop.
     let face = stop::Face::Recording { seconds: 2, no_sound: false, hidden: false, mic: None, line: true };
-    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Ru, "ru")] {
         orbiters_i18n::set_language(lang);
         let px = face.px();
         let mut canvas = Canvas::new(px[0], px[1]);

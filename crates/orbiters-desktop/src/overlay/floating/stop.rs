@@ -25,7 +25,7 @@ pub const WORDS: &str = orbiters_i18n::mark("Stop translating");
 pub const WIDTH_M: f32 = 0.22;
 pub const PX: [u32; 2] = [440, 96];
 /// With the line about the microphone under it ([`crate::overlay::mic_line`]).
-const LINE_PX: [u32; 2] = [440, 232];
+const LINE_PX: [u32; 2] = [440, 272];
 /// How far before the eyes, and how far over their line (radians): near the top of a headset's view, clear of its edge.
 pub const DISTANCE_M: f32 = 1.1;
 pub const ABOVE: f32 = 24.0 * std::f32::consts::PI / 180.0;

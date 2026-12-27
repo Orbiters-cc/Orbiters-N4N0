@@ -66,6 +66,8 @@ enum What {
     Frame,
     /// A drawing of surfaces, which are none: all in it stays as it is.
     Drawing,
+    /// The blur of a page's fixed head, over what the layer drew from this shape on ([`crate::blur::under`]).
+    Head { from: usize },
 }
 
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
@@ -314,6 +316,16 @@ pub(crate) fn filled(painter: &Painter, at: ShapeIdx, rect: Rect, radius: f32, c
     if looks::now().elements != Fill::Transparent {
         with(painter.ctx(), |s| s.drawn.push(Drawn { layer: painter.layer_id(), at: at.0, rect, what: What::Filled { radius, color, opacity: painter.opacity() } }));
     }
+}
+
+/// The band of a page's fixed head, which hides what was drawn `from` there on: what scrolls under it is no ground for what
+/// sits on it. Returns the place kept for the band's own shape.
+pub(crate) fn head(painter: &Painter, band: Rect, from: ShapeIdx) -> ShapeIdx {
+    let at = painter.add(Shape::Noop);
+    if looks::now().elements != Fill::Transparent {
+        with(painter.ctx(), |s| s.drawn.push(Drawn { layer: painter.layer_id(), at: at.0, rect: band, what: What::Head { from: from.0 } }));
+    }
+    at
 }
 
 /// A frame that lies over what it does not hold (the playground's bar, over its blocks): nothing shines through it, whatever is
@@ -610,6 +622,29 @@ struct Base {
     picture: bool,
 }
 
+/// All that the elements of a layer may lie on, as far as it is drawn.
+#[derive(Default)]
+struct Grounds {
+    /// Each with the index of its shape.
+    all: Vec<(usize, Base)>,
+    /// Fixed heads: their bands, and the shapes each hides.
+    heads: Vec<(Rect, std::ops::Range<usize>)>,
+    /// The shape that is looked at.
+    at: usize,
+}
+
+impl Grounds {
+    fn push(&mut self, base: Base) {
+        self.all.push((self.at, base));
+    }
+
+    /// What `rect` lies on: the last one drawn that holds it, and that no head's blur lies over there.
+    fn under(&self, rect: Rect) -> Option<&Base> {
+        let hidden = |at: usize| self.heads.iter().any(|(band, which)| which.contains(&at) && crate::blur::overlap(*band, rect));
+        self.all.iter().rev().find(|(at, b)| b.rect.expand(1.0).contains_rect(rect) && !hidden(*at)).map(|(_, b)| b)
+    }
+}
+
 /// No element is smaller than this (a dot, a bar, a count).
 const LEAST: f32 = 22.0;
 
@@ -631,16 +666,18 @@ pub(crate) fn elements(ctx: &Context, layers: &[LayerId]) {
         for layer in layers {
             let page = *layer == LayerId::background();
             let mut known = drawn.iter().filter(|d| d.layer == *layer).peekable();
-            let mut on: Vec<Base> = Vec::new();
+            let mut on = Grounds::default();
             let Some(list) = g.get_mut(*layer) else { continue };
             for i in if page { from } else { 0 }..list.next_idx().0 {
                 while known.next_if(|d| d.at < i).is_some() {}
                 let known = known.next_if(|d| d.at == i);
+                on.at = i;
                 list.mutate_shape(ShapeIdx(i), |s| {
                     let clip = s.clip_rect;
                     match known.map(|k| (&k.what, k.rect)) {
                         Some((What::Frame, rect)) => on.push(Base { rect, picture: false }),
                         Some((What::Drawing, rect)) => on.push(Base { rect, picture: true }),
+                        Some((What::Head { from }, band)) => on.heads.push((band, *from..i)),
                         Some((What::Filled { radius, color, opacity }, rect)) => {
                             if let Some(new) = element(rect, *radius, looks::corners(), *color, *opacity, fill, behind.as_ref(), page, &mut on, clip, ppp) {
                                 s.shape = new;
@@ -654,7 +691,7 @@ pub(crate) fn elements(ctx: &Context, layers: &[LayerId]) {
     });
 }
 
-fn each(s: &mut Shape, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut Vec<Base>, clip: Rect, ppp: f32) {
+fn each(s: &mut Shape, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut Grounds, clip: Rect, ppp: f32) {
     match s {
         Shape::Vec(all) => all.iter_mut().for_each(|s| each(s, fill, behind, page, on, clip, ppp)),
         Shape::Rect(r) if r.brush.is_some() => {
@@ -699,12 +736,12 @@ fn each(s: &mut Shape, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut
 
 /// What is drawn for one surface instead; `None`: it stays as it is.
 #[allow(clippy::too_many_arguments)]
-fn element(rect: Rect, radius: f32, corners: Corners, color: Color32, opacity: f32, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut Vec<Base>, clip: Rect, ppp: f32) -> Option<Shape> {
+fn element(rect: Rect, radius: f32, corners: Corners, color: Color32, opacity: f32, fill: Fill, behind: Option<&Behind>, page: bool, on: &mut Grounds, clip: Rect, ppp: f32) -> Option<Shape> {
     if rect.size().min_elem() < LEAST || !rect.is_finite() {
         return None;
     }
     let ink = ink(color);
-    let under = on.iter().rev().find(|b| b.rect.expand(1.0).contains_rect(rect));
+    let under = on.under(rect);
     let (first, picture) = (under.is_none(), under.is_some_and(|b| b.picture));
     if picture {
         return None;

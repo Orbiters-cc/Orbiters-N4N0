@@ -159,6 +159,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
                 });
             }
         });
+        crate::surface::head(ui.painter(), band, from);
         ui.painter().rect_filled(band, 0.0, crate::theme::alpha(crate::theme::ink_950(), 0.9));
         // Release any cached GPU blur band for this id when switching from Normal/Best look to Optimized.
         let has_band = textures
@@ -175,7 +176,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
     }
     let size = [(band.width() * ppp).round() as u32, (band.height() * ppp).round() as u32];
     let painter = beyond(ui, band);
-    let (layer, at, textures) = (ui.layer_id(), painter.add(Shape::Noop), textures.clone());
+    let (layer, at, textures) = (ui.layer_id(), crate::surface::head(&painter, band, from), textures.clone());
     crate::looks::once_drawn(ctx, move |ctx| {
         if atlas_changing(ctx, &textures) {
             // Text laid out this frame points into a font atlas the renderer gets only after this frame: blurred with
@@ -190,7 +191,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
 
 /// Whether some of `a` is in `b`. Two that only touch do not ([`Rect::intersects`] says they do): a band beside another one
 /// would cut that one off at its own end.
-fn overlap(a: Rect, b: Rect) -> bool {
+pub(crate) fn overlap(a: Rect, b: Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 

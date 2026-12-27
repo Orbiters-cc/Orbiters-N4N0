@@ -9,7 +9,7 @@ use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors
 use orbiters_core::settings::{OrbitSettings, Settings};
 use orbiters_ui::background::{self, Backdrop, Scene};
 use orbiters_ui::look::{self, Look};
-use orbiters_ui::{anim, faces, theme};
+use orbiters_ui::{anim, faces, looks, theme};
 
 pub fn tint(t: Tint) -> look::Tint {
     match t {
@@ -32,6 +32,32 @@ fn color([r, g, b]: [u8; 3]) -> Color32 {
 /// The colours chosen, before they are made readable ([`look::passing`]).
 pub fn look(a: &AppearanceSettings) -> Look {
     Look { tint: tint(a.tint), accent: color(a.accent) }
+}
+
+/// How things are drawn, as `a` says ([`orbiters_ui::looks`]).
+pub fn looks(a: &AppearanceSettings) -> looks::Looks {
+    use orbiters_core::appearance::{Corners, Fill, WindowTheme};
+    let fill = |f: Fill| match f {
+        Fill::Transparent => looks::Fill::Transparent,
+        Fill::Plain => looks::Fill::Plain,
+        Fill::Translucent => looks::Fill::Translucent,
+        Fill::Glass => looks::Fill::Glass,
+    };
+    looks::Looks {
+        theme: match a.theme() {
+            WindowTheme::Normal => looks::Theme::Normal,
+            WindowTheme::Retro => looks::Theme::Retro { color: color(a.retro_color()), pictures: a.retro_pictures() },
+        },
+        corners: match a.corners() {
+            Corners::Rounded => looks::Corners::Rounded,
+            Corners::Squircle => looks::Corners::Squircle,
+            Corners::Bevel => looks::Corners::Bevel,
+            Corners::Rabbet => looks::Corners::Rabbet,
+            Corners::Sharp => looks::Corners::Sharp,
+        },
+        elements: fill(a.elements()),
+        frames: fill(a.frames()),
+    }
 }
 
 /// A look chosen whole: surfaces, accent and what a background is drawn in.
@@ -141,6 +167,11 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
 /// The ground of the app's window where no background lies over it, in the look of `a`: what its frames are cleared with.
 pub fn plain_ground(a: &AppearanceSettings) -> Color32 {
     look::Tokens::of(&look(a)).ink_950
+}
+
+/// Takes up how the window is drawn, apart from its colours: the window alone, each frame ([`looks::set`]).
+pub fn follow_looks(settings: &Settings) {
+    looks::set(looks(&settings.appearance));
 }
 
 /// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the

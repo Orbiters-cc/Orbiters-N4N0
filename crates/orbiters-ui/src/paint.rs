@@ -1,6 +1,7 @@
 //! Painting helpers egui lacks: anti-aliased gradient fills of convex shapes, squircles, arcs, dashed circles and
 //! shadows. Colours interpolate in gamma space like CSS, so the web design's gradients carry over.
 
+use crate::looks::{self, Corners};
 use egui::{pos2, vec2, Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
 use std::f32::consts::TAU;
 
@@ -59,8 +60,16 @@ pub fn rounded_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     rounded_rect_points_corners(rect, [radius; 4])
 }
 
-/// Outline of a rectangle with its own radius per corner (top-left, top-right, bottom-right, bottom-left).
+/// Outline of a rectangle with its own radius per corner (top-left, top-right, bottom-right, bottom-left), in the corners of
+/// now ([`looks::corners`]): quarter circles unless they are cut.
 pub fn rounded_rect_points_corners(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    match looks::corners() {
+        Corners::Squircle | Corners::Rounded => circular_points_corners(rect, radii),
+        cut => looks::outline(rect, radii, cut),
+    }
+}
+
+pub(crate) fn circular_points_corners(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
     let limit = (rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
     let r = radii.map(|r| r.clamp(0.0, limit));
     let mut pts = Vec::with_capacity(4 * 12);
@@ -122,8 +131,16 @@ fn squircle_corner_arc(corner: usize, steps: usize) -> &'static [Vec2] {
 
 /// Outline of a rectangle with squircle corners, as the website's `corner-shape: squircle` (a superellipse of
 /// exponent 4): corner `r` is where the curve leaves each edge, like `border-radius` with that shape. A squircle
-/// looks about half as round as a circular corner of the same radius (see [`crate::theme::squircle`]).
+/// looks about half as round as a circular corner of the same radius (see [`crate::theme::squircle`]). With other corners
+/// chosen ([`looks::corners`]) it is the shape those give a radius half as large.
 pub fn squircle_points_corners(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    match looks::corners() {
+        Corners::Squircle => superellipse_points_corners(rect, radii),
+        other => looks::outline(rect, radii.map(|r| r * 0.5), other),
+    }
+}
+
+pub(crate) fn superellipse_points_corners(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
     let limit = (rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
     let r = radii.map(|r| r.clamp(0.0, limit));
     let mut pts = Vec::with_capacity(4 * 25);
@@ -199,7 +216,14 @@ pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32)
 pub fn nested_radius(frame: Rect, frame_radius: f32, inner: Rect) -> f32 {
     let limit = (frame.width() * 0.5).min(frame.height() * 0.5).max(0.0);
     let gap = (inner.top() - frame.top()).min(frame.bottom() - inner.bottom()).max(0.0);
-    (frame_radius.min(limit) - gap).max(0.0)
+    match looks::corners() {
+        Corners::Squircle => (frame_radius.min(limit) - gap).max(0.0),
+        // (Given as a squircle's all along: twice a quarter circle's. A cut's line is nearer the corner by less than the gap; a
+        // notch goes in as far.)
+        Corners::Rounded => (frame_radius.min(limit * 2.0) - 2.0 * gap).max(0.0),
+        Corners::Bevel => (frame_radius - 2.0 * gap * (2.0 - std::f32::consts::SQRT_2)).max(0.0),
+        Corners::Rabbet | Corners::Sharp => frame_radius,
+    }
 }
 
 /// A highlight inside a squircle frame (a segmented control's chosen half): the same corner shape as the frame's and
@@ -224,12 +248,12 @@ const MASK_BLEED: f32 = 1.0;
 /// fill on the square corner's side), anti-aliased along the curve only: their other edges lie on the frame's own fill.
 fn clipped_corners_mesh(inner: Rect, radius: f32, color: Color32, f: f32) -> Mesh {
     let limit = (inner.width() * 0.5).min(inner.height() * 0.5).max(0.0);
-    let r = radius.clamp(0.0, limit);
+    let shape = looks::corners();
+    let r = if shape == Corners::Squircle { radius.clamp(0.0, limit) } else { looks::reach(shape, (radius * 0.5).max(0.0), limit) };
     let mut mesh = Mesh::default();
     if r < 0.5 {
         return mesh;
     }
-    let steps = ((r * 0.5).ceil() as usize).clamp(8, 24);
     let corners = [
         (inner.left_top(), pos2(inner.left() + r, inner.top() + r), vec2(-1.0, -1.0)),
         (inner.right_top(), pos2(inner.right() - r, inner.top() + r), vec2(1.0, -1.0)),
@@ -238,7 +262,15 @@ fn clipped_corners_mesh(inner: Rect, radius: f32, color: Color32, f: f32) -> Mes
     ];
     for (ci, (hub, centre, out)) in corners.into_iter().enumerate() {
         // The curve as `squircle_points_corners` draws it, so that it is the frame's shape and not a likeness of it.
-        let curve: Vec<Pos2> = squircle_corner_arc(ci, steps).iter().map(|&u| centre + u * r).collect();
+        let curve: Vec<Pos2> = match shape {
+            Corners::Squircle => squircle_corner_arc(ci, ((r * 0.5).ceil() as usize).clamp(8, 24)).iter().map(|&u| centre + u * r).collect(),
+            Corners::Rounded => {
+                let steps = ((r * 0.6).ceil() as usize).clamp(3, 16);
+                (0..=steps).map(|i| centre + Vec2::angled((180.0 + 90.0 * (ci as f32 + i as f32 / steps as f32)).to_radians()) * r).collect()
+            }
+            cut => looks::corner_curve(cut, ci, hub, -out, r),
+        };
+        let steps = curve.len() - 1;
         let base = mesh.vertices.len() as u32;
         mesh.colored_vertex(hub, color);
         // The rim the fan goes round: from beside the square corner out along one of its sides, the curve, and back along
@@ -305,11 +337,14 @@ pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, u
 
 /// A texture (its `uv` part, spread over `rect`) inside a convex outline that runs clockwise on screen.
 pub fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
-    let n = points.len();
-    if n < 3 {
-        return;
+    if points.len() >= 3 {
+        painter.add(Shape::mesh(texture_mesh(points, rect, texture, uv, tint, feather(painter) * 0.5)));
     }
-    let f = feather(painter) * 0.5;
+}
+
+/// [`texture_in`]'s mesh, `f` points of feather on each side of the edge.
+pub(crate) fn texture_mesh(points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32, f: f32) -> Mesh {
+    let n = points.len();
     let uv_at = |p: Pos2| {
         let t = (p - rect.min) / rect.size().max(Vec2::splat(1e-3));
         pos2(uv.min.x + t.x * uv.width(), uv.min.y + t.y * uv.height())
@@ -333,7 +368,7 @@ pub fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui:
         let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
         mesh.indices.extend_from_slice(&[0, ii, ji, ii, io, jo, ii, jo, ji]);
     }
-    painter.add(Shape::mesh(mesh));
+    mesh
 }
 
 /// Fills a convex polygon, colouring each vertex with `color_at` and feathering the edge by one pixel.
@@ -411,9 +446,10 @@ pub fn fill_gradient(painter: &Painter, points: &[Pos2], g: &Gradient) {
     let len2 = d.length_sq().max(1e-6);
     let t_of = |p: Pos2| (p - g.start).dot(d) / len2;
     let mut mesh = Mesh::default();
-    for w in bounds.windows(2) {
+    let parts = looks::convex_parts(points);
+    for (part, w) in parts.iter().flat_map(|part| bounds.windows(2).map(move |w| (part, w))) {
         let (lo, hi) = (w[0], w[1]);
-        let piece = clip_half(&clip_half(points, |p| t_of(p) - lo), |p| hi - t_of(p));
+        let piece = clip_half(&clip_half(part, |p| t_of(p) - lo), |p| hi - t_of(p));
         if piece.len() < 3 {
             continue;
         }
@@ -466,7 +502,7 @@ pub fn shadow(painter: &Painter, rect: Rect, radius: f32, offset: Vec2, blur: f3
     if !r.is_finite() || r.width() <= 0.0 || r.height() <= 0.0 || color.a() == 0 {
         return;
     }
-    painter.add(Shape::mesh(shadow_mesh(r, radius + spread.max(0.0), blur, color)));
+    painter.add(Shape::mesh(shadow_mesh(r, looks::shadow_radius(radius) + spread.max(0.0), blur, color)));
 }
 
 /// Rings of [`shadow`], from inside the shape (or its middle line) to `blur` outside it.
@@ -604,6 +640,11 @@ pub fn clip_mesh_to_convex(mesh: &Mesh, shape: &[Pos2]) -> Mesh {
     let mut out = Mesh::default();
     let n = shape.len();
     if n < 3 {
+        return out;
+    }
+    let parts = looks::convex_parts(shape);
+    if parts.len() > 1 {
+        parts.iter().for_each(|part| out.append(clip_mesh_to_convex(mesh, part)));
         return out;
     }
     let area: f32 = (0..n).map(|i| shape[i].x * shape[(i + 1) % n].y - shape[(i + 1) % n].x * shape[i].y).sum();

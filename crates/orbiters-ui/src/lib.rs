@@ -25,6 +25,7 @@ pub mod icons;
 pub mod layout;
 pub mod logo;
 pub mod look;
+pub mod looks;
 pub mod markdown;
 mod meter;
 pub mod morph;
@@ -97,6 +98,8 @@ pub fn install(ctx: &egui::Context) {
     fonts::install(ctx);
     theme::apply(ctx);
     scrollbars::install(ctx);
+    // (Before the glass gathers what lies behind it: that is seen in the same corners.)
+    looks::install(ctx);
     glass::install(ctx);
 }
 

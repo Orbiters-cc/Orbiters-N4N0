@@ -441,7 +441,7 @@ fn is_glass(ctx: &Context, id: Id, textures: &Textures, area: Rect, study: &Stud
     if let Some(glass) = known {
         return glass;
     }
-    let glass = !study.solid && !crate::is_optimized() && hooked(ctx) && ready(textures) && (study.always || !slow(textures, area, ctx.pixels_per_point()));
+    let glass = !study.solid && crate::looks::now().frames == crate::looks::Fill::Glass && !crate::is_optimized() && hooked(ctx) && ready(textures) && (study.always || !slow(textures, area, ctx.pixels_per_point()));
     with(ctx, |all| all.open.push(Open { id, glass, textures: textures.clone(), pass }));
     glass
 }

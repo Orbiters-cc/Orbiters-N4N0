@@ -758,6 +758,10 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
     }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
     frame(painter, rect, radius, theme::surface_strong());
+    if crate::looks::corners() != crate::looks::Corners::Squircle {
+        paint::stroke_squircle(painter, rect, theme::squircle(radius), theme::hairline());
+        return;
+    }
     let feather = 1.0 / painter.ctx().pixels_per_point();
     painter.add(egui::Shape::mesh(squircle_stroke_mesh_fast(rect, theme::squircle(radius), theme::hairline(), feather)));
 }

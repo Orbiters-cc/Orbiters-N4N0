@@ -112,6 +112,11 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// What was kept of something drawn is out of date (another shape or material, [`crate::looks`]).
+pub(crate) fn changed() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// The process draws in `look` from now on. Contexts follow at their next frame ([`crate::follow`]).
 pub fn set_look(look: &Look) {
     set_look_over(look, None);

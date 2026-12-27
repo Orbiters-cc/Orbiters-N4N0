@@ -135,6 +135,25 @@ lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette
 (`orbiters:nunito:pattern-waves:accent`); the custom background's scenes are `appearance-custom-*` and
 `appearance-home-custom-*`. Frames at rest: `--idle-frames [--focused] --appearance <look>` or `--video`.
 
+## Theme, corners, elements, frames
+
+`orbiters_ui::looks` (batch 1247) says how things are drawn now, apart from their colours: the window's theme (Normal, or Retro
+with its colour and whether pictures keep theirs), the corners, and what elements and frames are made of. The window alone sets
+it, each frame, from the settings (`crate::appearance::follow_looks`); what draws elsewhere (the menus around VRChat's, N4N0's
+pages, the setup) keeps `Looks::ORBITERS`. `looks::with` says it for a thread, for a while: a choice drawn as what it gives.
+
+- In the settings each is `None` until the person chooses (`AppearanceSettings::frames()` and the like give what holds). What
+  an update makes the usual one then reaches who never chose, and nobody else.
+- **Corners** are the website's five (`CornerStylePicker.jsx`), by its ids and in its geometry. The window has drawn the
+  website's *squircles* all along (radii doubled, `theme::squircle`), so that is the usual choice and changes nothing;
+  *rounded* is the quarter circle. Draw with `paint`'s and `widgets`' helpers, or with egui's `rect_filled(…, theme::radius(…), …)`:
+  the first ask for the corners themselves, the second get them when the pass ends, before the glass copies the page. Never
+  build an outline by hand.
+- A circle stays one (a face, a dot, a knob), and so does a round mark up to 20 points tall (a count, a slider's track, a
+  label), as the website leaves its small things round. A larger pill is a control and takes the corner: in *sharp* it is a rectangle.
+- With Retro, corners and surfaces are the theme's own: `looks::now()` gives squircles and today's fills whatever was chosen
+  for Normal, which stays kept.
+
 ## Glass panels
 
 `orbiters_ui::glass::panel` (batch 1244): a window that opens over a page as a body of glass. The profile's window is the first

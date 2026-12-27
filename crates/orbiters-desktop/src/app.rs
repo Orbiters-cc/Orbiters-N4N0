@@ -664,6 +664,7 @@ impl App {
         }
         {
             let woken = ctx.clone();
+            crate::appearance::follow_looks(&snap.settings);
             if optimized {
                 crate::appearance::follow(&snap.settings, None, move || woken.request_repaint());
             } else {

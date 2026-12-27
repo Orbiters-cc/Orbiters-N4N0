@@ -754,6 +754,11 @@ impl App {
             let modal = self.modal_up(&ctx);
             self.chat.before_page(&ctx, &snap, modal);
         }
+        if self.page == Page::Home && self.friend_world.is_none() {
+            // The avatar worn, on Home: under the side menu's words and the page's cards.
+            let page = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
+            self.home.stand(ui, &snap, &self.ctl, full, page, self.visit);
+        }
         {
             self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).

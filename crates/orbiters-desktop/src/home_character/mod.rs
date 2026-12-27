@@ -1,3 +1,424 @@
-//! The worn avatar standing on Home (`orbiters-character`): its picture in the window ([`view`]).
+//! The worn avatar standing on Home (batch 1252): which avatar is worn, its character read from one of this computer's Unity
+//! projects (`orbiters_projects::character`) on a worker, given to the window's picture of it ([`view`]), and let go of again.
+//! Where it stands, its name and the gallery of animations are Home's (`pages/home/figure.rs`).
+//!
+//! Nothing is read, made or drawn while Home is not in front, while its switch is off, or when no project of this computer has
+//! the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
+//! log.
 
 pub mod view;
+
+use crate::state::Snapshot;
+use orbiters_character::format::Character;
+use orbiters_character::ANIMATIONS;
+use orbiters_core::settings::HomeSettings;
+use orbiters_projects::character::{self, Source};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use view::{Ground, Lane, View};
+
+/// How often the project's file is looked at while the character shows.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// Reading one avatar gives up after this.
+const READS_FOR: Duration = Duration::from_secs(120);
+
+/// A file as it was last seen: when it was written, and how long it is.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let m = path.metadata().ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// What a worker found.
+enum Found {
+    /// No project of this computer has it.
+    Nowhere,
+    Ready(Arc<Character>),
+    /// Why it cannot be shown (the log's).
+    Failed(String),
+    /// Looked at again: as it was.
+    Same,
+}
+
+/// The files an answer came from: another of either is looked at again.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct From {
+    source: Option<Source>,
+    file: Stamp,
+    /// The projects known on this computer.
+    projects: Stamp,
+}
+
+struct Answer {
+    avatar: String,
+    from: From,
+    found: Found,
+}
+
+/// Finds an avatar in this computer's projects, and reads it: the projects' own (`orbiters_projects::character`), or a test's.
+#[derive(Clone)]
+struct Reader {
+    projects: PathBuf,
+    find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
+    load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self {
+            projects: orbiters_projects::data_dir().join("unity-projects.json"),
+            find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
+            load: Arc::new(|source, cancel| {
+                let limits = character::Limits { cancel: Some(cancel), background: true, ..character::Limits::new(READS_FOR) };
+                limits.lower_priority();
+                character::load(source, &limits).map_err(|e| format!("{e:#}"))
+            }),
+        }
+    }
+}
+
+impl Reader {
+    /// `before`: what the last answer came from, when it is only looked at again.
+    fn read(&self, avatar: &str, before: Option<&From>, cancel: Arc<AtomicBool>) -> Answer {
+        let projects = stamp(&self.projects);
+        if let Some(b) = before {
+            let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
+            if b.projects == projects && b.file == file {
+                return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same };
+            }
+        }
+        let source = (self.find)(avatar);
+        let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
+        let from = From { source: source.clone(), file, projects };
+        let found = match source {
+            None => Found::Nowhere,
+            // The list of projects was written again, this one is as it was.
+            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file) => Found::Same,
+            Some(s) => match (self.load)(&s, cancel) {
+                Ok(c) => Found::Ready(c),
+                Err(e) => Found::Failed(e),
+            },
+        };
+        Answer { avatar: avatar.into(), from, found }
+    }
+}
+
+/// The character of one window's Home.
+#[derive(Default)]
+pub struct Host {
+    pub view: View,
+    reader: Option<Reader>,
+    /// The avatar asked for, and what its answer came from (`None` while it is read).
+    avatar: Option<String>,
+    from: Option<From>,
+    /// The view has this avatar's character.
+    has: Option<String>,
+    link: Option<(Sender<Answer>, Receiver<Answer>)>,
+    /// A worker is on its way for this avatar; it is told to stop here.
+    working: Option<(String, Arc<AtomicBool>)>,
+    looked: Option<Instant>,
+    asleep: bool,
+    /// The animation it plays, once one was given to it.
+    playing: Option<String>,
+    /// Drawn with shapes in the character's place (the screenshot review).
+    stand_in: Option<fn(&egui::Painter, Lane)>,
+}
+
+/// Whether `id` is one of the animations.
+pub fn is_animation(id: &str) -> bool {
+    ANIMATIONS.iter().any(|a| a.id == id)
+}
+
+/// The animation to open with: the last one chosen, or with "a different one each time" another than that one, by `chance`.
+pub fn opening(settings: &HomeSettings, chance: u64) -> &'static str {
+    let saved = ANIMATIONS.iter().position(|a| a.id == settings.animation).unwrap_or(0);
+    let at = match settings.different_each_time {
+        true => (saved + 1 + (chance % (ANIMATIONS.len() as u64 - 1)) as usize) % ANIMATIONS.len(),
+        false => saved,
+    };
+    ANIMATIONS[at].id
+}
+
+/// The avatar whose character Home shows: the one worn, unless it is switched off or drawn plainly (Optimized).
+fn wanted(snap: &Snapshot) -> Option<&str> {
+    if !snap.settings.home.character || snap.settings.orbit.rendering.is_optimized() {
+        return None;
+    }
+    crate::parts::public_avatars::worn_now(snap).filter(|id| orbiters_core::contracts::avatar_gun::is_avatar_id(id))
+}
+
+impl Host {
+    /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
+    /// `choose` keeps the animation it opened with, when that is another than the one saved.
+    pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
+        if self.stand_in.is_some() {
+            return;
+        }
+        self.asleep = false;
+        self.take(ctx, snap, choose);
+        let want = wanted(snap).map(str::to_string);
+        if want != self.avatar {
+            self.stop();
+            self.avatar = want.clone();
+            self.from = None;
+            if want.is_none() {
+                self.let_go(ctx);
+            }
+        }
+        let Some(avatar) = want else { return };
+        if self.working.is_some() {
+            return;
+        }
+        let look = self.from.is_some();
+        if look && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
+        let (tx, ctx, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
+        let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
+            let answer = reader.read(&of, before.as_ref(), stop);
+            // (Nothing new to show: no frame for it.)
+            let news = !matches!(answer.found, Found::Same);
+            let _ = tx.send(answer);
+            if news {
+                ctx.request_repaint();
+            }
+        });
+        if spawned.is_ok() {
+            self.working = Some((avatar, cancel));
+        }
+    }
+
+    /// What the workers found.
+    fn take(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
+        let answers: Vec<Answer> = self.link.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
+        let mut choose = Some(choose);
+        for answer in answers {
+            if self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) {
+                self.working = None;
+            }
+            // One asked for before another was worn.
+            if self.avatar.as_deref() != Some(answer.avatar.as_str()) {
+                continue;
+            }
+            let looked_again = self.from.is_some();
+            self.from = Some(answer.from);
+            match answer.found {
+                Found::Same => {}
+                Found::Nowhere => self.let_go(ctx),
+                Found::Failed(why) => {
+                    log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
+                    // Caught while Unity was writing it: the one shown stays, and it is looked at again.
+                    if !looked_again {
+                        self.let_go(ctx);
+                    }
+                }
+                Found::Ready(character) => {
+                    self.view.set_character(ctx, Some(character));
+                    // An avatar put on comes in; the same one saved again goes on as it was.
+                    if self.has.as_deref() != Some(answer.avatar.as_str()) {
+                        self.has = Some(answer.avatar);
+                        let id = match self.playing.as_deref() {
+                            Some(id) => ANIMATIONS.iter().find(|a| a.id == id).map_or(ANIMATIONS[0].id, |a| a.id),
+                            None => {
+                                let chance = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+                                opening(&snap.settings.home, chance)
+                            }
+                        };
+                        if id != snap.settings.home.animation {
+                            if let Some(choose) = choose.take() {
+                                choose(id);
+                            }
+                        }
+                        self.play(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plays an animation from its beginning, and stays with it.
+    pub fn play(&mut self, id: &str) {
+        self.playing = Some(id.to_string());
+        self.view.play(id);
+    }
+
+    /// The animation it has, or will have.
+    pub fn playing<'a>(&'a self, settings: &'a HomeSettings) -> &'a str {
+        self.playing.as_deref().unwrap_or(if is_animation(&settings.animation) { &settings.animation } else { ANIMATIONS[0].id })
+    }
+
+    /// It stands there: Home makes room for it.
+    pub fn ready(&self) -> bool {
+        self.stand_in.is_some() || (self.has.is_some() && self.view.ready())
+    }
+
+    /// The avatar worn is being read or made: it will stand there soon.
+    pub fn preparing(&self) -> bool {
+        !self.ready() && self.view.failed().is_none() && (self.has.is_some() || (self.working.is_some() && self.from.is_none()))
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
+        match self.stand_in {
+            Some(draw) => draw(ui.painter(), lane),
+            None => self.view.show(ui, page, lane, ground),
+        }
+    }
+
+    /// Home was left for a while, or the window is not seen (`pages/lifecycle.rs`): what it has on the graphics card goes.
+    pub fn unseen(&mut self) -> bool {
+        let had = !self.asleep && self.has.is_some();
+        if had {
+            self.asleep = true;
+            self.view.sleep();
+        }
+        had
+    }
+
+    pub fn awake(&self) -> bool {
+        !self.asleep && self.has.is_some()
+    }
+
+    fn stop(&mut self) {
+        if let Some((_, cancel)) = self.working.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn let_go(&mut self, ctx: &egui::Context) {
+        if self.has.take().is_some() {
+            self.view.set_character(ctx, None);
+        }
+    }
+
+    /// Something made up stands in the lane (the screenshot review), `playing` this animation.
+    pub fn stand_in(&mut self, draw: fn(&egui::Painter, Lane), playing: &str) {
+        self.stand_in = Some(draw);
+        self.playing = Some(playing.into());
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parts::public_avatars::Wears;
+    use std::sync::Mutex;
+
+    fn id(n: u8) -> String {
+        format!("avtr_00000000-0000-4000-8000-0000000000{n:02}")
+    }
+
+    fn wearing(n: u8) -> Snapshot {
+        let mut s = Snapshot::new(Default::default());
+        s.public_avatars.wears = Some(Wears { user: None, avatar: id(n) });
+        s
+    }
+
+    /// The last one chosen comes back; "a different one each time" never opens with the same one twice, and each of the others can come.
+    #[test]
+    fn it_opens_with_the_animation_chosen_or_with_another_each_time() {
+        let mut home = HomeSettings::default();
+        assert_eq!(opening(&home, 5), "headphones-on");
+        home.animation = "stroll-in".into();
+        assert_eq!(opening(&home, 5), "stroll-in");
+        home.animation = "one that is no more".into();
+        assert_eq!(opening(&home, 5), ANIMATIONS[0].id);
+        home.different_each_time = true;
+        home.animation = "too-cool".into();
+        let seen: std::collections::HashSet<_> = (0..40).map(|n| opening(&home, n)).collect();
+        assert!(seen.len() == ANIMATIONS.len() - 1 && !seen.contains("too-cool"));
+        // Kept in the settings with the rest of Home.
+        let (kept, left_out) = orbiters_core::settings::Settings::default().patched(&serde_json::json!({"home": {"animation": "nose-boop", "different_each_time": true}}));
+        assert!(left_out.is_empty() && kept.home.animation == "nose-boop" && kept.home.different_each_time && kept.home.character);
+    }
+
+    /// Nothing for an avatar no project has; the character for one that is there; another worn is read in its place; switched off,
+    /// it goes. A project saved again is read again, and one that cannot be read leaves what is shown.
+    #[test]
+    fn follows_the_avatar_worn_and_its_project() {
+        let dir = std::env::temp_dir().join(format!("orbiters-home-character-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scene = dir.join("Scene.unity");
+        std::fs::write(&scene, "one").unwrap();
+        let broken = Arc::new(AtomicBool::new(false));
+        let loads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            find: {
+                let (dir, scene) = (dir.clone(), scene.clone());
+                Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
+            },
+            load: {
+                let (broken, loads) = (broken.clone(), loads.clone());
+                Arc::new(move |s, _| {
+                    loads.lock().unwrap().push(s.avatar_id.clone());
+                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(Arc::new(Character::default())) }
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut host = Host { reader: Some(reader), ..Host::default() };
+        let until = |host: &mut Host, snap: &Snapshot, what: &dyn Fn(&Host) -> bool| {
+            (0..400).any(|_| {
+                host.follow(&ctx, snap, |_| {});
+                what(host) || {
+                    std::thread::sleep(Duration::from_millis(5));
+                    false
+                }
+            })
+        };
+        assert!(until(&mut host, &wearing(9), &|h| h.from.is_some()));
+        assert!(!host.ready() && !host.preparing() && loads.lock().unwrap().is_empty());
+        assert!(until(&mut host, &wearing(1), &|h| h.ready()));
+        assert_eq!(host.playing.as_deref(), Some("headphones-on"));
+        // Another animation chosen stays through a change of avatar.
+        host.play("nose-boop");
+        assert!(until(&mut host, &wearing(2), &|h| h.has.as_deref() == Some(id(2).as_str())));
+        assert_eq!(host.playing.as_deref(), Some("nose-boop"));
+        assert_eq!(*loads.lock().unwrap(), [id(1), id(2)]);
+        // Looked at again: the file is as it was, nothing is read.
+        host.looked = None;
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none()));
+        assert_eq!(loads.lock().unwrap().len(), 2);
+        // Saved while it cannot be read: what is shown stays.
+        broken.store(true, Ordering::Relaxed);
+        std::fs::write(&scene, "two and more").unwrap();
+        host.looked = None;
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 3));
+        assert!(host.ready());
+        broken.store(false, Ordering::Relaxed);
+        std::fs::write(&scene, "three and even more").unwrap();
+        host.looked = None;
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
+        // Switched off, or drawn plainly: nothing.
+        let mut off = wearing(2);
+        off.settings.home.character = false;
+        host.follow(&ctx, &off, |_| {});
+        assert!(!host.ready() && host.has.is_none() && host.avatar.is_none());
+        // An avatar that cannot be read at first leaves Home as it is.
+        broken.store(true, Ordering::Relaxed);
+        assert!(until(&mut host, &wearing(3), &|h| h.from.is_some()));
+        assert!(!host.ready() && !host.preparing());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Home left for a while: the graphics card gets back what it had, once.
+    #[test]
+    fn it_lets_the_graphics_card_go_once() {
+        let mut host = Host { has: Some(id(1)), ..Host::default() };
+        assert!(host.awake() && host.unseen() && !host.awake() && !host.unseen());
+        assert!(!Host::default().awake());
+    }
+}

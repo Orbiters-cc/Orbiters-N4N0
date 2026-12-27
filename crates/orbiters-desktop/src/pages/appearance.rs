@@ -9,7 +9,7 @@ use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::background::{self, Backdrop, Laid, Scene, Time};
+use orbiters_ui::background::{self, Backdrop, Laid, Time};
 use orbiters_ui::faces::{self, BUNDLED, INSTALLED};
 use orbiters_ui::look::{self, Look, Oklch};
 use orbiters_ui::photo::blur::Aperture;

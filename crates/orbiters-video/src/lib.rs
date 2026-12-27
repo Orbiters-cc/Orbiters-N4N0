@@ -361,6 +361,41 @@ pub fn recover_interrupted_recordings(_dir: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// The microphone of the finished video at `video`, where it could not be put into it: a sound file of the same name beside it (batch 1246).
+pub fn voice_beside(video: &Path) -> Option<PathBuf> {
+    Some(video.with_extension("aac")).filter(|path| path.is_file())
+}
+
+/// The file at `path`, while nobody else has it.
+#[cfg(any(windows, target_os = "macos"))]
+fn open_alone(path: &Path) -> Option<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(path).ok()
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(path).ok().filter(|file| file.try_lock().is_ok())
+}
+
+/// Takes away what a power cut left of a video being made again with its microphone ([`voice::join`]), as large as the video itself: only once
+/// that video is whole, and never one written to in the last `quiet_for`, or held.
+#[cfg(any(windows, target_os = "macos"))]
+fn remove_half_joined(dir: &Path, quiet_for: std::time::Duration) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for entry in read.flatten() {
+        let (half, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        let Some(video) = name.strip_suffix(".two").filter(|v| v.ends_with(".mp4") && [RECORDING_PREFIX, EDIT_PREFIX].iter().any(|p| v.starts_with(p))) else { continue };
+        let video = dir.join(video);
+        let quiet = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= quiet_for));
+        // (Each let go at once: Windows would keep the next one from reading it.)
+        let alone = |path: &Path| open_alone(path).map(drop).is_some();
+        if quiet && alone(&video) && voice::whole_file(&video) && probe_mp4(&video).is_ok_and(|info| info.video_frames > 0) && alone(&half) {
+            let _ = std::fs::remove_file(half);
+        }
+    }
+}
+
 /// Working files found not to play, by path, length and time written: not read again until they change.
 #[cfg(windows)]
 static NOT_PLAYABLE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>> =
@@ -368,7 +403,7 @@ static NOT_PLAYABLE: std::sync::LazyLock<std::sync::Mutex<std::collections::Hash
 
 #[cfg(windows)]
 fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::Duration) -> Vec<PathBuf> {
-    use std::os::windows::fs::OpenOptionsExt;
+    remove_half_joined(dir, quiet_for);
     let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
     for entry in read.flatten() {
@@ -383,6 +418,10 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
         if !modified.elapsed().is_ok_and(|age| age >= quiet_for) {
             continue;
         }
+        // Being made again with its microphone, or just stopped so: once it has another name, what is left of that would never be found.
+        if std::fs::metadata(voice::half(&path)).and_then(|m| m.modified()).is_ok_and(|at| !at.elapsed().is_ok_and(|age| age >= quiet_for)) {
+            continue;
+        }
         // A file found not to play is looked at again only once it changes: every scan of the folder (the gallery's, the
         // overlay's) would otherwise read it again.
         let version = (path.clone(), meta.len(), modified);
@@ -390,9 +429,7 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
             continue;
         }
         // Held open by anyone (the recorder writing it): not ours to move.
-        let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) else {
-            continue;
-        };
+        let Some(mut file) = open_alone(&path) else { continue };
         if let Ok(Some(end)) = fmp4::intact_prefix(&mut file) {
             // A torn mdat makes some readers fail only at the end. Verify the
             // complete fragments separately before replacing the working file.

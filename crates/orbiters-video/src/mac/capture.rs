@@ -308,6 +308,7 @@ fn publish(partial: &Path, base: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn recover(dir: &Path) -> Vec<PathBuf> {
+    crate::remove_half_joined(dir, Duration::from_secs(30));
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()

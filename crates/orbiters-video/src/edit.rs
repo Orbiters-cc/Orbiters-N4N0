@@ -428,7 +428,8 @@ pub(crate) fn index_with_voice(path: &Path) {
         fragmented: true,
         seek_degraded: false,
     };
-    if imp::index_recording(&stats).is_ok() {
+    // (One that has it already was stopped between getting it and letting its file go.)
+    if crate::voice::has(path) || imp::index_recording(&stats).is_ok() {
         crate::mic_file::join(path);
     }
 }
@@ -872,11 +873,13 @@ mod imp {
         let header = probe_mp4_header(path).map_err(|_| IndexFailure::ProbeSource)?;
         crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))
             .map_err(|_| IndexFailure::DiskSpace)?;
+        // The microphone beside it goes in with the same pass: no second copy for it.
+        let voice = crate::mic_file::beside(path);
         let guard = WorkingFileGuard::new(reserve_export(dir, "index").map_err(|_| IndexFailure::ReserveTemp)?);
         // No trim. Include the last whole AAC packet even when the advertised
         // duration ends at the video boundary.
         let end = header.duration_s + super::INDEX_LONGER_S;
-        let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
+        let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64, voice.as_ref())?;
         let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns, video_ms, audio_ms } = copied else {
             let first_ts_ms = match copied {
                 IndexCopyOutcome::NotAligned { first_ts_100ns } => first_ts_100ns / 10_000,
@@ -896,7 +899,7 @@ mod imp {
                 expected_h: stats.out_height,
             });
         }
-        if indexed.has_audio != header.has_audio {
+        if indexed.has_audio != (header.has_audio || crate::voice::has(guard.path())) {
             return Err(IndexFailure::AudioMismatch {
                 indexed_has_audio: indexed.has_audio,
                 source_has_audio: header.has_audio,
@@ -1206,7 +1209,7 @@ mod imp {
     /// Pure packet-passthrough MP4 remuxer used by [`index_recording`] to turn a finished fragmented recording into a
     /// standard faststart MP4 with zero video or audio re-encoding. Uses independent video and audio readers so
     /// Media Foundation's fragmented MP4 source never stalls or truncates either stream.
-    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64) -> Result<IndexCopyOutcome, super::IndexFailure> {
+    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64, voice: Option<&crate::voice::Sound>) -> Result<IndexCopyOutcome, super::IndexFailure> {
         use super::IndexFailure;
         let _mf = MfGuard::init().map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         let raw_guard = WorkingFileGuard::new(dest.with_extension("mp4.raw"));
@@ -1335,7 +1338,9 @@ mod imp {
         })();
         let outcome = copy_res.map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         if let IndexCopyOutcome::Copied { .. } = outcome {
-            rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default())
+            // A microphone that cannot go in stays beside it, the video whole without it.
+            crate::mp4_edit::rewrite_with_voice(raw_guard.path(), dest, TrackEdits::default(), voice)
+                .or_else(|e| if voice.is_some() { rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()) } else { Err(e) })
                 .map_err(|e| IndexFailure::Faststart { os_code: e.raw_os_error() })?;
         }
         Ok(outcome)

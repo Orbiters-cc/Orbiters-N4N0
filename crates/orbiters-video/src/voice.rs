@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 const PACKET: u64 = 1024;
 /// Packets written one after the other as one chunk: about a second.
 const CHUNK: usize = 48;
+/// The track's name in the file.
+const NAME: &[u8] = b"Microphone\0"; // i18n: not shown
 
 fn bad(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why) // i18n: not shown
@@ -251,7 +253,7 @@ impl Sound {
         let mut hdlr = words(&[0, 0]);
         hdlr.extend(b"soun");
         hdlr.extend([0; 12]);
-        hdlr.extend(b"Microphone\0"); // i18n: not shown (the track's name in the file)
+        hdlr.extend(NAME);
         let mut dref = words(&[0, 1]);
         dref.extend(whole(b"url ", &words(&[1])));
         let count = self.packets.len();
@@ -314,46 +316,54 @@ pub(crate) fn behind(path: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Writes `out`: the whole MP4 at `video`, `sound` as one more track after its own.
-pub(crate) fn add(video: &Path, sound: &Sound, out: &Path) -> io::Result<()> {
-    let mut input = File::open(video)?;
-    let len = input.metadata()?.len();
-    let boxes = read_top_boxes(&mut input, len)?;
-    let place = |name: &[u8; 4]| boxes.iter().find(|b| &b.kind == name).copied();
-    let (Some(moov_box), Some(mdat)) = (place(b"moov"), place(b"mdat")) else { return Err(bad("not a whole mp4")) }; // i18n: not shown
-    if place(b"moof").is_some() || moov_box.size > u64::from(u32::MAX) / 2 {
-        return Err(bad("not a whole mp4")); // i18n: not shown
-    }
-    let moov = read_box_bytes(&mut input, moov_box)?;
-    let (_, at, long, _) = child_boxes(&moov, 8, moov.len())?.into_iter().find(|b| &b.0 == b"mvhd").ok_or_else(|| bad("no mvhd"))?; // i18n: not shown
-    let movie_rate = read_mvhd_timescale(&moov[at..at + long])?.max(1);
-    let next = at + long - 4;
-    let id = word(&moov, next)?;
-    // Only the packets' places change with where they lie, not how long the track is.
-    let grows = sound.track(id, movie_rate, 0)?.len() as u64;
-    let bytes: u64 = sound.packets.iter().map(|p| u64::from(p.1)).sum();
-    let mut moov = moov;
-    moov.extend(sound.track(id, movie_rate, len + grows + 8)?);
-    let size = moov.len();
-    moov[..4].copy_from_slice(&(size as u32).to_be_bytes());
+/// Whether the whole MP4 at `path` has its microphone's track already ([`Sound::track`] names it).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn has(path: &Path) -> bool {
+    movie(path).ok().flatten().is_some_and(|moov| moov.windows(NAME.len()).any(|w| w == NAME))
+}
+
+/// Whether the MP4 at `path` is all there: no fragments, its index and its pictures, up to its end.
+pub(crate) fn whole_file(path: &Path) -> bool {
+    let boxes = File::open(path).and_then(|mut f| {
+        let len = f.metadata()?.len();
+        Ok((read_top_boxes(&mut f, len)?, len))
+    });
+    boxes.is_ok_and(|(boxes, len)| {
+        let has = |name: &[u8; 4]| boxes.iter().any(|b| &b.kind == name);
+        has(b"moov") && has(b"mdat") && !has(b"moof") && boxes.last().is_some_and(|b| b.offset + b.size == len)
+    })
+}
+
+/// How much longer `sound` makes `moov`, the index of a whole MP4.
+pub(crate) fn grows(moov: &[u8], sound: &Sound) -> io::Result<usize> {
+    let (_, movie_rate) = next_track(moov)?;
+    // (Only the packets' places change with where they lie, not how long the track is.)
+    Ok(sound.track(1, movie_rate, 0)?.len())
+}
+
+/// Where `moov` keeps the next track's number, and its units a second.
+fn next_track(moov: &[u8]) -> io::Result<(usize, u32)> {
+    let (_, at, long, _) = child_boxes(moov, 8, moov.len())?.into_iter().find(|b| &b.0 == b"mvhd").ok_or_else(|| bad("no mvhd"))?; // i18n: not shown
+    Ok((at + long - 4, read_mvhd_timescale(&moov[at..at + long])?.max(1)))
+}
+
+/// Puts `sound` into `moov` as one more track, not the one a player uses: its box ([`pour`]) begins at `at` in the file.
+pub(crate) fn put(moov: &mut Vec<u8>, sound: &Sound, at: u64) -> io::Result<()> {
+    let (next, movie_rate) = next_track(moov)?;
+    let id = word(moov, next)?;
+    moov.extend(sound.track(id, movie_rate, at + 8)?);
+    let size = u32::try_from(moov.len()).map_err(|_| bad("the index is too long"))?; // i18n: not shown
+    moov[..4].copy_from_slice(&size.to_be_bytes());
     moov[next..next + 4].copy_from_slice(&(id + 1).to_be_bytes());
-    for (at, bytes) in marks(&moov)? {
+    for (at, bytes) in marks(moov)? {
         moov[at..at + 2].copy_from_slice(&bytes);
     }
-    if mdat.offset > moov_box.offset {
-        shift_chunk_offsets(&mut moov, 8, size - grows as usize, grows as i64)?;
-    }
-    let mut made = io::BufWriter::with_capacity(1 << 20, File::create(out)?);
-    for b in &boxes {
-        if b.offset == moov_box.offset {
-            made.write_all(&moov)?;
-        } else {
-            input.seek(SeekFrom::Start(b.offset))?;
-            if io::copy(&mut (&mut input).take(b.size), &mut made)? != b.size {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-        }
-    }
+    Ok(())
+}
+
+/// Writes the packets of `sound`, as a box of their own.
+pub(crate) fn pour(sound: &Sound, made: &mut impl Write) -> io::Result<()> {
+    let bytes: u64 = sound.packets.iter().map(|p| u64::from(p.1)).sum();
     made.write_all(&u32::try_from(bytes + 8).map_err(|_| bad("the sound is too long"))?.to_be_bytes())?; // i18n: not shown
     made.write_all(b"mdat")?;
     let mut from = BufReader::with_capacity(1 << 18, File::open(&sound.file)?);
@@ -366,12 +376,62 @@ pub(crate) fn add(video: &Path, sound: &Sound, out: &Path) -> io::Result<()> {
         made.write_all(&packet)?;
         now = at + u64::from(*size);
     }
+    Ok(())
+}
+
+/// Writes `out`: the whole MP4 at `video`, `sound` as one more track after its own.
+pub(crate) fn add(video: &Path, sound: &Sound, out: &Path) -> io::Result<()> {
+    let mut input = File::open(video)?;
+    let len = input.metadata()?.len();
+    let boxes = read_top_boxes(&mut input, len)?;
+    let place = |name: &[u8; 4]| boxes.iter().find(|b| &b.kind == name).copied();
+    let (Some(moov_box), Some(mdat)) = (place(b"moov"), place(b"mdat")) else { return Err(bad("not a whole mp4")) }; // i18n: not shown
+    if place(b"moof").is_some() || moov_box.size > u64::from(u32::MAX) / 2 {
+        return Err(bad("not a whole mp4")); // i18n: not shown
+    }
+    let mut moov = read_box_bytes(&mut input, moov_box)?;
+    let (own, more) = (moov.len(), grows(&moov, sound)?);
+    if mdat.offset > moov_box.offset {
+        shift_chunk_offsets(&mut moov, 8, own, more as i64)?;
+    }
+    put(&mut moov, sound, len + more as u64)?;
+    let file = File::create(out)?;
+    // (Held while it is written, for the scan that takes away what a power cut left: Windows holds an open file by itself.)
+    #[cfg(not(windows))]
+    let _ = file.try_lock();
+    let mut made = io::BufWriter::with_capacity(1 << 20, file);
+    for b in &boxes {
+        if b.offset == moov_box.offset {
+            made.write_all(&moov)?;
+        } else {
+            input.seek(SeekFrom::Start(b.offset))?;
+            if io::copy(&mut (&mut input).take(b.size), &mut made)? != b.size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+    }
+    pour(sound, &mut made)?;
     made.into_inner().map_err(|e| e.into_error())?.sync_all()
 }
 
-/// Puts `sound` into the whole MP4 at `video`, which is replaced only once the new one is whole.
+/// The file a video is made again in, with its second sound, before it takes the video's place.
+pub(crate) fn half(video: &Path) -> PathBuf {
+    video.with_extension("mp4.two")
+}
+
+/// Puts `sound` into the whole MP4 at `video`, which is replaced only once the new one is whole. That takes the room of a second copy for a
+/// moment: where there is not that much, nothing is written.
 pub(crate) fn join(video: &Path, sound: &Sound) -> io::Result<()> {
-    let made = video.with_extension("mp4.two");
+    join_with(video, sound, video.parent().and_then(orbiters_core::disk::free_space))
+}
+
+/// [`join`] with `free` bytes on the disk (none: not known, tried).
+fn join_with(video: &Path, sound: &Sound, free: Option<u64>) -> io::Result<()> {
+    let bytes = std::fs::metadata(video)?.len() + sound.packets.iter().map(|p| u64::from(p.1)).sum::<u64>();
+    if free.is_some_and(|free| free < bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES)) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    let made = half(video);
     let done = add(video, sound, &made).and_then(|()| std::fs::rename(&made, video));
     if done.is_err() {
         let _ = std::fs::remove_file(&made);

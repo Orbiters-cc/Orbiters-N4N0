@@ -339,6 +339,11 @@ pub(crate) fn shift_chunk_offsets(buf: &mut [u8], start: usize, end: usize, delt
 ///
 /// Streams `mdat` in 1 MiB chunks without loading the video payload into RAM.
 pub fn rewrite_faststart_with_edits(src: &Path, dst: &Path, edits: TrackEdits) -> io::Result<()> {
+    rewrite_with_voice(src, dst, edits, None)
+}
+
+/// [`rewrite_faststart_with_edits`], and `voice` as a second sound track in the same pass (batch 1246).
+pub(crate) fn rewrite_with_voice(src: &Path, dst: &Path, edits: TrackEdits, voice: Option<&crate::voice::Sound>) -> io::Result<()> {
     let mut input = File::open(src)?;
     let len = input.metadata()?.len();
     let boxes = read_top_boxes(&mut input, len)?;
@@ -362,12 +367,23 @@ pub fn rewrite_faststart_with_edits(src: &Path, dst: &Path, edits: TrackEdits) -
     let raw_moov = read_box_bytes(&mut input, moov_box)?;
     let mut new_moov = rebuild_moov(&raw_moov, &edits)?;
 
+    let more = voice.map_or(Ok(0), |voice| crate::voice::grows(&new_moov, voice))?;
     // In the output file, `mdat` starts immediately after `ftyp` + `new_moov`.
-    let new_mdat_offset = (ftyp_bytes.len() + new_moov.len()) as u64;
+    let new_mdat_offset = (ftyp_bytes.len() + new_moov.len() + more) as u64;
     let delta = new_mdat_offset as i64 - mdat_box.offset as i64;
     let moov_hdr = 8;
     let moov_len = new_moov.len();
     shift_chunk_offsets(&mut new_moov, moov_hdr, moov_len, delta)?;
+    // Trailing boxes stay, but free/skip/vendor ones (`uuid`/`pdin`/`mfra` go, so strict uploaders like Twitter/X accept cleanly).
+    let trailing: Vec<TopBox> = boxes
+        .iter()
+        .copied()
+        .filter(|b| !matches!(&b.kind, b"ftyp" | b"moov" | b"mdat" | b"free" | b"skip" | b"wide" | b"uuid" | b"pdin" | b"mfra"))
+        .collect();
+    if let Some(voice) = voice {
+        let end = new_mdat_offset + mdat_box.size + trailing.iter().map(|b| b.size).sum::<u64>();
+        crate::voice::put(&mut new_moov, voice, end)?;
+    }
 
     let mut out = File::create(dst)?;
     if !ftyp_bytes.is_empty() {
@@ -386,12 +402,12 @@ pub fn rewrite_faststart_with_edits(src: &Path, dst: &Path, edits: TrackEdits) -
         remaining -= take as u64;
     }
 
-    // Preserve any trailing non-free/skip/vendor boxes (skipping `uuid`/`pdin`/`mfra` so strict uploaders like Twitter/X accept cleanly).
-    for b in &boxes {
-        if !matches!(&b.kind, b"ftyp" | b"moov" | b"mdat" | b"free" | b"skip" | b"wide" | b"uuid" | b"pdin" | b"mfra") {
-            let bytes = read_box_bytes(&mut input, *b)?;
-            out.write_all(&bytes)?;
-        }
+    for b in trailing {
+        let bytes = read_box_bytes(&mut input, b)?;
+        out.write_all(&bytes)?;
+    }
+    if let Some(voice) = voice {
+        crate::voice::pour(voice, &mut out)?;
     }
     out.flush()?;
     Ok(())

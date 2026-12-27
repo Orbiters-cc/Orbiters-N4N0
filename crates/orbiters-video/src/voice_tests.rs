@@ -95,7 +95,16 @@ fn what_was_recorded_beside_a_video_becomes_its_second_sound_track() {
     std::fs::write(&aac, &whole[..whole.len() - 5]).unwrap();
     let sound = adts(&aac).unwrap();
     assert!(sound.packets.len() > 85, "{}", sound.packets.len());
+    // In the pass that writes its index at the front, as a recording that ended gets it: the same tracks, nothing copied twice.
+    let at_once = dir.join("at-once.mp4");
+    crate::mp4_edit::rewrite_with_voice(&made, &at_once, Default::default(), Some(&sound)).unwrap();
+    // No room for a second copy: the video stays as it is, and nothing is left beside it.
+    let alone = std::fs::read(&video).unwrap();
+    let full = join_with(&video, &sound, Some(alone.len() as u64)).unwrap_err();
+    assert_eq!((full.kind(), half(&video).exists()), (io::ErrorKind::StorageFull, false));
+    assert!(std::fs::read(&video).unwrap() == alone && !has(&video));
     join(&video, &sound).unwrap();
+    assert!(has(&video) && said(&video) == said(&at_once), "{:?} {:?}", said(&video), said(&at_once));
 
     assert_eq!(tracks(&video).unwrap(), 2);
     let after = crate::probe_mp4(&video).unwrap();
@@ -107,11 +116,32 @@ fn what_was_recorded_beside_a_video_becomes_its_second_sound_track() {
         sound.packets.iter().map(|(at, long)| file[*at as usize..][..*long as usize].to_vec()).collect::<Vec<_>>()
     };
     assert_eq!(bytes(&kept), bytes(&sound));
+    assert_eq!(bytes(&second(&at_once).unwrap().unwrap()), bytes(&sound));
+    // Its pictures are found where the index says they are, either way.
+    assert_eq!(crate::extract_thumbnail(&at_once, 32).unwrap(), crate::extract_thumbnail(&video, 32).unwrap());
     #[cfg(target_os = "macos")]
     {
         let heard = crate::capture::tests::sounds(&video);
         assert_eq!((heard[0].0, heard[1].0), (true, false), "a player uses the first");
         assert!(heard[1].1[1..7].iter().all(|hz| (430..=450).contains(hz)), "macOS plays it: {heard:?}");
     }
+
+    // What a power cut leaves of making it again goes once the video is whole, nobody has it and it was not touched for a while.
+    let working = dir.join(".orbiters-edit-two.mp4");
+    let left = half(&working);
+    let whole = std::fs::read(&video).unwrap();
+    std::fs::write(&left, &whole[..whole.len() / 2]).unwrap();
+    std::fs::write(&working, &whole[..whole.len() - 9]).unwrap();
+    crate::remove_half_joined(&dir, std::time::Duration::ZERO);
+    assert!(left.exists(), "the video is not whole");
+    std::fs::write(&working, &whole).unwrap();
+    crate::remove_half_joined(&dir, std::time::Duration::from_secs(30));
+    assert!(left.exists(), "written a moment ago");
+    let held = crate::open_alone(&left).unwrap();
+    crate::remove_half_joined(&dir, std::time::Duration::ZERO);
+    assert!(left.exists(), "somebody has it");
+    drop(held);
+    crate::remove_half_joined(&dir, std::time::Duration::ZERO);
+    assert!(!left.exists() && working.exists());
     let _ = std::fs::remove_dir_all(dir);
 }

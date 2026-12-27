@@ -63,18 +63,28 @@ impl Voice {
     }
 }
 
-/// Puts the microphone recorded beside `video` into it, once it is whole. Where it cannot be, it stays a file of its own: [`keep`].
+/// The microphone recorded beside `video`, if there is one that can be read.
+pub(crate) fn beside(video: &Path) -> Option<crate::voice::Sound> {
+    let path = VoiceFile::beside(video);
+    let sound = path.is_file().then(|| crate::voice::adts(&path))?;
+    sound.inspect_err(|e| orbiters_core::log_warn!("video microphone not read: {e}", e = e)).ok() // i18n: not shown (log)
+}
+
+/// Puts the microphone recorded beside `video` into it, once it is whole, unless its index took it in already. Where it cannot be, it stays a
+/// file of its own: [`keep`].
 pub(crate) fn join(video: &Path) {
     let path = VoiceFile::beside(video);
     if !path.is_file() {
         return;
     }
-    match crate::voice::adts(&path).and_then(|sound| crate::voice::join(video, &sound)) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(path);
+    if !crate::voice::has(video) {
+        let Some(sound) = beside(video) else { return };
+        if let Err(e) = crate::voice::join(video, &sound) {
+            orbiters_core::log_warn!("video microphone kept beside the video: {e}", e = e); // i18n: not shown (log)
+            return;
         }
-        Err(e) => orbiters_core::log_warn!("video microphone kept beside the video: {e}", e = e), // i18n: not shown (log)
     }
+    let _ = std::fs::remove_file(path);
 }
 
 /// `video` got its own name `published`: a microphone still beside it gets the same.

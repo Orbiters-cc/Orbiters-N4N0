@@ -744,6 +744,13 @@ impl App {
             }
             orbiters_ui::surface::ground(ui.painter(), full);
         }
+        orbiters_ui::surroundings::mark(ui.painter(), full);
+        if let Some(gpu) = self.gpu.as_ref() {
+            let (sparing, saving) = crate::power::now();
+            let still = snap.settings.reduce_motion || crate::appearance::system_reduces_motion();
+            let paused = saving || !visible_now || (snap.vrchat.running && snap.steamvr.running);
+            crate::home_character::view::tell(&ctx, crate::home_character::view::Window { gpu: gpu.clone(), still, paused, sparing });
+        }
 
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
         let body = Rect::from_min_max(pos2(full.left(), full.top() + TITLE_H), full.max);
@@ -753,6 +760,11 @@ impl App {
             self.projects.warm();
             let modal = self.modal_up(&ctx);
             self.chat.before_page(&ctx, &snap, modal);
+        }
+        if self.page == Page::Home && self.friend_world.is_none() {
+            // The avatar worn, on Home: under the side menu's words and the page's cards.
+            let page = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
+            self.home.stand(ui, &snap, &self.ctl, full, page, self.visit);
         }
         {
             self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));

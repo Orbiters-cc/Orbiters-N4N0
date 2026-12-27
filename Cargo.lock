@@ -2856,6 +2856,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.33.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
+dependencies = [
+ "bytemuck",
+ "serde_core",
+]
+
+[[package]]
 name = "glib"
 version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5454,6 +5464,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiters-character"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "image",
+ "postcard",
+ "serde",
+ "wgpu",
+]
+
+[[package]]
 name = "orbiters-contracts"
 version = "0.1.0"
 dependencies = [
@@ -5531,6 +5554,7 @@ dependencies = [
  "objc2-user-notifications 0.3.2",
  "orbiters-addon",
  "orbiters-booster",
+ "orbiters-character",
  "orbiters-contracts",
  "orbiters-core",
  "orbiters-device-reconstruct",
@@ -5779,6 +5803,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "futures",
+ "glam",
  "image",
  "indexmap",
  "junction",
@@ -5788,6 +5813,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "orbiters-character",
  "orbiters-core",
  "orbiters-home",
  "orbiters-i18n",

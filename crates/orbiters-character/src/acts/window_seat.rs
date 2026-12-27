@@ -1,0 +1,294 @@
+//! A card of the interface slides out behind it and nudges it. It pats the thing, hops on, the card sinks and rocks,
+//! and then this is the best seat in the house.
+use super::kit::*;
+
+const IDLE: f32 = 16.0;
+/// The card arrives; the hand pats it; the hop: feet leave, seat meets card.
+const BUMP: f32 = 1.72;
+const PAT: f32 = 2.42;
+const UP: f32 = 3.02;
+const DOWN: f32 = 3.30;
+/// How far the card gives under it.
+const GIVES: f32 = 0.075;
+const TURN: f32 = -42.0;
+/// Where it stands before it sits, and the card's middle.
+const FRONT: f32 = 0.20;
+const GAIT: Gait = Gait { step: 0.44, width: 0.6, arms: 19.0, ..Gait::HAPPY };
+const STEPS: u32 = 4;
+const START: f32 = -0.62;
+
+pub const ACT: Act = Act { id: "window-seat", intro_len: 5.7, idle_len: IDLE, echo: 0.0, crossfade: 0.9, intro, idle };
+
+fn stand_at() -> Root {
+    Root::at(vec3(0.05, 0.0, FRONT), -8.0)
+}
+fn stance(ctx: &Ctx) -> [Foot; 2] {
+    let [l, r] = ctx.feet(&stand_at(), 1.0, 8.0);
+    [l.moved(0.05, 0.0, -4.0), r]
+}
+fn seated() -> Root {
+    Root::at(vec3(0.03, 0.0, 0.0), TURN)
+}
+
+/// The card: its top's middle, its roll toward +x, its pitch.
+#[derive(Clone, Copy)]
+struct Card {
+    at: Vec3,
+    roll: f32,
+}
+/// Its top while it carries: high enough for the legs to dangle.
+fn low(ctx: &Ctx) -> f32 {
+    0.585 + ctx.shin_longer()
+}
+fn card_props(ctx: &Ctx, c: Card, light: f32) -> Vec<Prop> {
+    let (w, d, h) = (0.56 * ctx.girth(), 0.28, 0.036);
+    let body = vec3(0.020, 0.024, 0.027);
+    let green = vec3(0.03, 0.85, 0.36) * light;
+    let q = Quat::from_rotation_y(TURN.to_radians()) * Quat::from_rotation_z(-c.roll.to_radians());
+    let put = |p: Vec3, s: Vec3| Prop::new(Solid::Box, c.at + q * (p - Vec3::Y * h * 0.5), s).turned(TURN, 0.0, c.roll);
+    vec![
+        put(Vec3::ZERO, vec3(w, h, d)).color(body).metal(0.1, 0.55),
+        // The lit line of a chosen card, all round its edge.
+        put(vec3(0.0, 0.0, d * 0.5), vec3(w + 0.006, 0.008, 0.006)).glowing(green),
+        put(vec3(0.0, 0.0, -d * 0.5), vec3(w + 0.006, 0.008, 0.006)).glowing(green),
+        put(vec3(w * 0.5, 0.0, 0.0), vec3(0.006, 0.008, d)).glowing(green),
+        put(vec3(-w * 0.5, 0.0, 0.0), vec3(0.006, 0.008, d)).glowing(green),
+    ]
+}
+fn card(ctx: &Ctx, t: f32) -> Card {
+    // Out from behind the page, past its place, back into it.
+    let x = track(
+        t,
+        &[(0.75, -2.5, Ease::Hold), (BUMP, 0.02, Ease::Out), (BUMP + 0.4, -0.07, Ease::InOut), (PAT + 0.4, -0.07, Ease::Hold), (UP, 0.03, Ease::InOut)],
+    );
+    let loaded = spring(t - DOWN, 1.05, 0.20);
+    let pats = 0.028 * wobble(t - PAT, 1.9, 0.22) + 0.028 * wobble(t - PAT - 0.26, 1.9, 0.22);
+    let y = low(ctx) + GIVES - GIVES * loaded - pats * (1.0 - smooth((t - UP) / 0.2)) + 0.008 * (t * 2.2).sin() * (1.0 - smooth((t - 4.6) / 0.8));
+    let roll = -9.0 * window(t, 0.9, BUMP, 0.3) + 6.0 * wobble(t - BUMP, 1.3, 0.25) * (1.0 - smooth((t - DOWN) / 0.2)) + 10.0 * wobble(t - DOWN, 0.95, 0.17);
+    Card { at: vec3(x, y, -0.015), roll }
+}
+fn card_idle(ctx: &Ctx, t: f32) -> Card {
+    Card { at: vec3(0.03, low(ctx) + 0.007 * wave(t, IDLE, 3, 0.0), -0.015), roll: 1.1 * wave(t, IDLE, 2, 0.2) }
+}
+
+/// Hips on the card: what the hips' offset is when its top is at `y`.
+fn on(ctx: &Ctx, y: f32) -> f32 {
+    y + ctx.seat() - 1.0
+}
+/// Sitting: arms straight at its sides, shoulders up to the ears, head tipped.
+fn sitting(ctx: &Ctx) -> Pose {
+    let mut p = Pose {
+        hips: vec3(0.0, on(ctx, low(ctx)), -0.01),
+        pelvis: j(-5.0, 0.0, 0.0),
+        spine: j(4.0, 0.0, 2.0),
+        chest: j(3.0, 6.0, 2.0),
+        upper_chest: j(3.0, 5.0, 1.0),
+        neck: j(2.0, 5.0, 0.0),
+        head: j(-3.0, 6.0, 7.0),
+        ..Pose::default()
+    };
+    let a = Arm { shrug: 17.0, reach: 4.0, fwd: 2.0, side: 16.0, elbow: 6.0, fingers: Fingers { thumb: 0.3, spread: 0.2, ..fingers(0.42) }, ..Arm::default() };
+    p = p.arms(a);
+    p.leg_l = Leg { fwd: 82.0, side: -1.0, out: 0.0, knee: 78.0, foot: -14.0 };
+    p.leg_r = Leg { fwd: 80.0, side: -1.0, out: 0.0, knee: 82.0, foot: -14.0 };
+    p.tail = Tail { lift: 6.0, side: -4.0, sway: -36.0, curl: 6.0, ..Tail::default() };
+    p
+}
+/// Hands on the card's edge beside the hips.
+fn gripping(ctx: &Ctx, hold: f32) -> [Hand; 2] {
+    [0, 1].map(|k| {
+        let s = if k == 0 { -1.0 } else { 1.0 };
+        hand(ctx, k, Space::Hips, vec3(s * 0.185, -0.115, 0.055), vec3(s * 0.25, -0.35, 0.9), vec3(0.0, -1.0, -0.3), vec3(s, 0.0, -0.7)).held(hold)
+    })
+}
+/// Legs swinging by turns; `x` in swings.
+fn swing(p: &mut Pose, x: f32, k: f32) {
+    let s = (x * std::f32::consts::TAU).sin();
+    let late = ((x - 0.12) * std::f32::consts::TAU).sin();
+    p.leg_l.knee -= 17.0 * s * k;
+    p.leg_r.knee += 17.0 * s * k;
+    p.leg_l.foot += 9.0 * late * k;
+    p.leg_r.foot -= 9.0 * late * k;
+}
+const SWINGS: f32 = 14.0;
+
+fn path(t: f32) -> Root {
+    let k = travel(t, START, walk_end(START, STEPS, &GAIT), 0.1, 0.5);
+    Root { pos: vec3(-0.12, 0.0, -1.75).lerp(stand_at().pos, k), ..stand_at() }
+}
+
+fn intro(t: f32, ctx: &Ctx) -> Frame {
+    let mut f = Frame::new(ctx);
+    let w = walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path);
+    let c = card(ctx, t);
+    let sat = Ease::InOut.over(t, UP - 0.04, DOWN);
+    f.root = w.root.mix(seated(), sat);
+    f.feet = w.feet;
+    // Feet leave the ground, and from there on the legs hang.
+    let off = Ease::InOut.over(t, UP, UP + 0.16);
+    for foot in &mut f.feet {
+        foot.roll += 34.0 * Ease::In.over(t, UP - 0.12, UP);
+        foot.pos.y += 0.16 * Ease::In.over(t, UP, UP + 0.2);
+        foot.hold = 1.0 - off;
+    }
+    let press = window(t, UP - 0.36, UP + 0.02, 0.17);
+    let body = |t: f32| {
+        let c = card(ctx, t);
+        let mut easy = stand::relaxed();
+        easy.tail = Tail { lift: 10.0, side: 14.0, sway: 40.0, curl: 26.0, ..Tail::default() };
+        easy = easy.gaze(j(-3.0, 0.0, 3.0));
+        // The nudge: hips go with it, the head stays behind, arms come up a little.
+        let mut hit = easy;
+        hit.hips += vec3(0.055, -0.02, 0.05);
+        hit = hit.torso(j(-7.0, 0.0, -11.0)).gaze(j(0.0, 0.0, 9.0));
+        hit.arm_l = Arm { shrug: 12.0, fwd: 24.0, side: 34.0, elbow: 58.0, fingers: Fingers::OPEN, ..Arm::default() };
+        hit.arm_r = Arm { shrug: 12.0, fwd: 12.0, side: 40.0, elbow: 48.0, fingers: Fingers::OPEN, ..Arm::default() };
+        // What have we here? Turned over the left shoulder to look down at it.
+        let mut look = easy + stand::shift(0.7);
+        look.hips.z += 0.03;
+        look = look.torso(j(5.0, -26.0, -4.0));
+        look.neck = j(10.0, -20.0, 0.0);
+        look.head = j(14.0, -20.0, -4.0);
+        let mut load = easy;
+        load.hips = vec3(0.0, -0.10, -0.06);
+        load = load.torso(j(20.0, 0.0, 0.0)).gaze(j(-14.0, 0.0, 0.0));
+        load.arm_l = Arm { fwd: -34.0, side: 18.0, elbow: 20.0, fingers: Fingers::RELAXED, ..Arm::default() };
+        load.arm_r = load.arm_l;
+        let mut fly = sitting(ctx);
+        fly.hips.y = -0.14;
+        fly = fly.torso(j(6.0, 0.0, 0.0));
+        fly.arm_l = Arm { shrug: 10.0, fwd: 40.0, side: 44.0, elbow: 30.0, fingers: Fingers::OPEN, ..Arm::default() };
+        fly.arm_r = fly.arm_l;
+        fly.leg_l.fwd = 58.0;
+        fly.leg_r.fwd = 50.0;
+        // The seat gives way.
+        let mut whoa = sitting(ctx);
+        whoa = whoa.torso(j(-9.0, 0.0, 0.0)).gaze(j(5.0, 0.0, 0.0));
+        whoa.arm_l = Arm { shrug: 16.0, fwd: 46.0, side: 70.0, elbow: 34.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
+        whoa.arm_r = Arm { shrug: 16.0, fwd: 14.0, side: 84.0, elbow: 40.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
+        whoa.leg_l.knee = 34.0;
+        whoa.leg_r.knee = 46.0;
+        let mut p = track(
+            t,
+            &[
+                (BUMP - 0.03, easy, Ease::Hold),
+                (BUMP + 0.15, hit, Ease::InOut),
+                (BUMP + 0.5, look, Ease::InOut),
+                (UP - 0.32, look, Ease::Hold),
+                (UP - 0.07, load, Ease::InOut),
+                (UP + 0.13, fly, Ease::InOut),
+                (DOWN + 0.14, whoa, Ease::InOut),
+                (DOWN + 0.55, whoa, Ease::Hold),
+                (DOWN + 1.15, sitting(ctx), Ease::InOut),
+            ],
+        );
+        p += walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path).pose;
+        // On the card the hips are where the card is; the trunk keeps upright against its rocking.
+        let on_it = Ease::InOut.over(t, DOWN - 0.06, DOWN + 0.02);
+        p.hips.y += (on(ctx, c.at.y) - p.hips.y) * on_it;
+        p.pelvis.lean += c.roll * on_it;
+        p = p.torso(j(0.0, 0.0, -1.5 * c.roll) * on_it).gaze(j(0.0, 0.0, 0.5 * c.roll) * on_it);
+        let flap = window(t, DOWN + 0.02, DOWN + 0.95, 0.2) * c.roll;
+        p.arm_l.side += 3.0 * flap;
+        p.arm_r.side -= 3.0 * flap;
+        // Relief: the shoulders come down, then up again for fun.
+        p = p.torso(j(5.0, 0.0, 0.0) * window(t, DOWN + 0.95, DOWN + 1.75, 0.35));
+        swing(&mut p, (t - 5.7) * SWINGS / IDLE, Ease::InOut.over(t, 4.5, 5.6) * 1.03);
+        p
+    };
+    f.pose = overlap(t, Lag::default(), body);
+    // The left hand pats the card: twice, flat.
+    let pat = window(t, PAT - 0.26, PAT + 0.44, 0.2);
+    let clap = 0.045 * (window(t, PAT - 0.24, PAT + 0.0, 0.1) + window(t, PAT + 0.06, PAT + 0.26, 0.09));
+    let grips = gripping(ctx, Ease::InOut.over(t, DOWN + 0.62, DOWN + 1.05));
+    if t < UP {
+        f.hands[0] = Hand {
+            hold: pat,
+            pos: vec3(c.at.x - 0.155 * ctx.girth(), c.at.y + 0.022 + clap, 0.03),
+            turn: 0.9,
+            fingers: vec3(-0.7, 0.05, -0.7),
+            palm: vec3(0.0, -1.0, 0.0),
+            elbow_out: 0.0,
+        };
+        f.hand_space[0] = Space::Stage;
+    } else {
+        f.hands = grips;
+    }
+    let you = you(ctx);
+    let thing = vec3(-0.5, 0.55, 0.1);
+    f.look = Look {
+        at: track(
+            t,
+            &[
+                (BUMP + 0.1, you, Ease::Hold),
+                (BUMP + 0.28, thing, Ease::InOut),
+                (PAT + 0.36, thing, Ease::Hold),
+                (PAT + 0.5, you, Ease::InOut),
+                (DOWN, you, Ease::Hold),
+                (DOWN + 0.12, vec3(-0.6, 0.0, 1.2), Ease::InOut),
+                (DOWN + 0.62, vec3(-0.6, 0.0, 1.2), Ease::Hold),
+                (DOWN + 0.8, you, Ease::InOut),
+            ],
+        ),
+        eyes: 1.0,
+        head: 0.65 - 0.3 * window(t, BUMP + 0.2, PAT + 0.4, 0.15),
+        body: 0.0,
+    };
+    let fright = window(t, BUMP, BUMP + 0.6, 0.08) + window(t, DOWN, DOWN + 0.75, 0.08);
+    let glad = Ease::InOut.over(t, DOWN + 0.72, DOWN + 1.0);
+    f.face = Face {
+        wide: 0.8 * fright,
+        pupils: -0.3 * fright,
+        jaw: 0.4 * window(t, DOWN, DOWN + 0.75, 0.08) + 0.15 * window(t, BUMP, BUMP + 0.4, 0.08),
+        ..Face::default()
+    }
+    .smile(0.5 * window(t, PAT, 7.0, 0.3))
+    .grin(0.75 * glad * (1.0 - 0.6 * smooth((t - 5.0) / 0.7)))
+    .brows(0.5 * fright + 0.3 * glad);
+    f.face = f.face.ears(0.25 * fright, 0.0, 0.2 * glad).blink(blink_at(t, 0.7).max(blink_at(t, PAT + 0.4)).max(blink_at(t, DOWN + 0.72))).blink(0.0 * press);
+    breathe(&mut f.pose, &mut f.face, window(t, DOWN + 0.7, DOWN + 1.8, 0.4), 1.4);
+    f.props = card_props(ctx, c, 0.55 + 0.6 * window(t, BUMP - 0.05, BUMP + 0.4, 0.1) + 0.5 * window(t, DOWN, DOWN + 0.5, 0.1));
+    f.skin.opacity = smooth(t / 0.4);
+    f
+}
+
+fn idle(t: f32, ctx: &Ctx) -> Frame {
+    let mut f = Frame::new(ctx);
+    f.root = seated();
+    let c = card_idle(ctx, t);
+    for foot in &mut f.feet {
+        foot.hold = 0.0;
+    }
+    // It bends over to see its own feet dangle; later it stretches both legs and wiggles the toes.
+    let under = |t: f32| window(t, 5.0, 7.4, 0.6);
+    let kick = |t: f32| Ease::InOut.over(t, 10.6, 11.1) * (1.0 - Ease::InOut.over(t, 12.5, 13.2));
+    f.pose = overlap(t, Lag::default(), |t| {
+        let c = card_idle(ctx, t);
+        let mut p = sitting(ctx);
+        p.hips.y = on(ctx, c.at.y);
+        p.pelvis.lean += c.roll;
+        p = p.torso(j(17.0 * under(t) - 9.0 * kick(t), 0.0, -1.5 * c.roll)).gaze(j(16.0 * under(t) - 2.0 * kick(t), 0.0, 6.0 * under(t) - 9.0 * kick(t)));
+        let easy = 0.85 + 0.3 * wave(t, IDLE, 1, 0.1);
+        swing(&mut p, t * SWINGS / IDLE, easy * (1.0 - kick(t)));
+        let k = kick(t);
+        let toes = (t * 9.0).sin() * window(t, 11.0, 12.6, 0.3);
+        p.leg_l.knee += (22.0 - p.leg_l.knee) * k;
+        p.leg_r.knee += (26.0 - p.leg_r.knee) * k;
+        p.leg_l.foot += (16.0 + 15.0 * toes) * k;
+        p.leg_r.foot += (16.0 - 15.0 * toes) * k;
+        p.tail += Tail { sway: 18.0 * wave(t, IDLE, 5, 0.1), curl: 12.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        p
+    });
+    drift(&mut f.pose, t, IDLE, 71, 0.9);
+    f.hands = gripping(ctx, 1.0);
+    f.face = Face::default().smile(0.7).grin(0.55 * kick(t)).brows(0.2 + 0.4 * under(t)).blink(blinks(t, IDLE, 5, 37)).ears(0.0, 0.0, 0.2 * under(t));
+    f.face.ear_back_r = 0.3 * window(t, 8.6, 8.9, 0.11);
+    breathe(&mut f.pose, &mut f.face, breath(t, IDLE, 4), 1.1);
+    let you = you(ctx);
+    let feet = vec3(-0.35, 0.15, 0.5);
+    let at = glances(t, IDLE, &[(0.0, you), (3.2, page(ctx)), (4.9, feet), (7.0, you), (10.7, feet), (12.4, you)]);
+    f.look.head = 0.6 - 0.3 * under(t);
+    toward_pointer(ctx, &mut f, at, 0.3);
+    f.props = card_props(ctx, c, 0.5);
+    f
+}

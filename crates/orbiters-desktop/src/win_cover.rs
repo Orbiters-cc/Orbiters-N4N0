@@ -641,28 +641,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn query_visibility_detects_real_cover_layered_cover_and_minimize() {
-        use windows::core::{w, HSTRING, Owned};
+        use windows::core::w;
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows::Win32::System::StationsAndDesktops::{
-            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
-            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
-        };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetForegroundWindow, SetWindowPos, ShowWindow,
+            CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow,
             HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE, SW_RESTORE,
             SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_POPUP,
         };
 
-        let name = HSTRING::from(format!("OrbitersWinCover-{}", uuid::Uuid::new_v4()));
-        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
-        // SAFETY: isolated test desktop owned by this test until the worker thread exits.
-        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
-        let handle = (*desktop).0 as usize;
-        let input_front = unsafe { GetForegroundWindow() };
-
-        let result = std::thread::spawn(move || {
-            // SAFETY: attach fresh thread to our private desktop before creating any windows.
-            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
+        crate::test_desktop::on_its_own("OrbitersWinCover", || {
             let module = unsafe { GetModuleHandleW(None) }.expect("module");
             let make = |ex: WINDOW_EX_STYLE, x: i32, y: i32, w_px: i32, h_px: i32| unsafe {
                 let hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, x, y, w_px, h_px, None, None, Some(module.into()), None)
@@ -695,11 +682,6 @@ mod tests {
             }
             assert_eq!(query_visibility(target.0 as isize, true), Visibility::Visible, "restored & uncovered");
             unsafe { let _ = DestroyWindow(target); }
-        })
-        .join();
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
-        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing touched input desktop focus");
+        });
     }
 }

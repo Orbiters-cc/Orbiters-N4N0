@@ -67,23 +67,7 @@ fn battery() -> bool {
     #[cfg(test)]
     return false;
     #[cfg(not(test))]
-    on_battery()
-}
-#[cfg_attr(test, allow(dead_code))]
-fn on_battery() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !crate::mac_display::on_power()
-    }
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-        let mut status = SYSTEM_POWER_STATUS::default();
-        // SAFETY: the OS writes to this local structure only for the call.
-        unsafe { GetSystemPowerStatus(&mut status).is_ok() && status.ACLineStatus == 0 }
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    false
+    crate::power::on_battery()
 }
 fn recording(s: &Snapshot) -> bool {
     s.capture.state != CaptureState::Idle || s.video_rec.state != state::VideoRecState::Idle

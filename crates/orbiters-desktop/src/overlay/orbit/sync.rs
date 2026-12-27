@@ -1581,10 +1581,12 @@ impl Panels {
         let social = self.facts.sheet == Some(Sheet::Social) && self.open.is_some();
         let keyboard = self.field_focused();
         let dictation = social && self.social.dictating.is_some() || self.facts.sheet == Some(Sheet::Problem) && self.open.is_some() && self.problem.dictating.is_some();
-        let state = (keyboard || self.serving || dictation, dictation, keyboard);
-        if self.reported.unwrap_or((false, false, false)) != state {
+        // Called up by the person, or only open for its keyboard: the service listens at the first and never at the second.
+        let called = self.serving;
+        let state = (keyboard || called || dictation, dictation, keyboard, called);
+        if self.reported.unwrap_or_default() != state {
             self.reported = Some(state);
-            self.backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2 });
+            self.backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2, called: state.3 });
         }
     }
 

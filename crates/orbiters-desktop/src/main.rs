@@ -55,6 +55,8 @@ mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod hand_player;
+mod home_character;
+mod power;
 mod space;
 mod vr_log;
 #[cfg(windows)]
@@ -175,6 +177,8 @@ static MEMORY: orbiters_core::diagnostics::Memory = orbiters_core::diagnostics::
 mod test_alloc;
 #[cfg(all(test, windows))]
 mod test_crash;
+#[cfg(all(test, windows))]
+mod test_desktop;
 
 /// A development build reads switches from `<its name>.env` beside it, `ORBITERS_…=value` a line: the VR sandbox's
 /// shared session starts every agent's program with the session controller's own environment, so a test build cannot

@@ -42,6 +42,7 @@ pub mod retro;
 pub mod scrollbars;
 pub mod software;
 pub mod steps;
+pub mod surroundings;
 pub mod svg_glyph;
 pub mod text_audit;
 pub mod theme;

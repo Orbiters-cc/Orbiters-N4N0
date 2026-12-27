@@ -58,6 +58,8 @@ pub(super) fn watch() -> Watch {
     let _ = std::thread::Builder::new().name("overlay-watch".into()).spawn(move || {
         let mut progress = Progress::default();
         let mut last = 0;
+        // Whether this pause's place was written.
+        let mut placed = false;
         loop {
             // Four looks a second find a stall of a second as well as ten did (batch 1230 idle: six fewer wake-ups a second).
             std::thread::sleep(Duration::from_millis(250));
@@ -69,6 +71,12 @@ pub(super) fn watch() -> Watch {
             // An idle overlay still turns but need not submit a texture.
             let stuck = turn != 0 && turn == last;
             last = turn;
+            // Seen twice in the same turn: 250 to 500 ms in it. Where it stands is written now, whether or not it goes on after.
+            if !stuck {
+                placed = false;
+            } else if !std::mem::replace(&mut placed, true) {
+                crate::vr_log::append("overlay-exits.log", Some(crate::vr_log::ROTATE_AT), format!("{} pid={} the loop stands still in \"{}\" at {}\n", orbiters_core::now_utc_iso(), std::process::id(), super::orbit::block::step_now(), stack::of(render))); // i18n: not shown (local exit journal)
+            }
             let pending = stuck || frame_progress::active().any(|(_, work)| matches!(work, Work::Submit | Work::Upload | Work::FrameSync));
             if progress.stalled(Instant::now(), frame_progress::counts(), pending) {
                 report(progress.counts, render, stuck);
@@ -94,6 +102,114 @@ fn report((accepted, refused): (u64, u64), render: u32, stuck: bool) {
     let system = sample.as_ref().map(|g| g.system.round());
     let overlay = sample.map(|g| g.of(&[pid]).0.round());
     log(format!("OpenVR load percent cpu={cpu:?} gpu={system:?} overlay_gpu={overlay:?} now={:?}", frame_progress::counts())); // i18n: not shown (local exit journal)
+}
+
+/// Where a thread of this process stands: its calls as `module+offset`, read with the release's own symbols afterwards. No names, no memory.
+mod stack {
+    /// Calls kept, the innermost first.
+    const DEEP: usize = 40;
+
+    #[cfg(target_arch = "x86_64")]
+    fn calls(thread: u32) -> ([usize; DEEP], usize) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::Debug::{GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, CONTEXT_FULL_AMD64, UNW_FLAG_NHANDLER};
+        use windows::Win32::System::Threading::{OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME};
+        /// Windows wants a thread's registers on a 16 byte boundary.
+        #[repr(align(16))]
+        struct Registers(CONTEXT);
+        let mut at = [0usize; DEEP];
+        let mut n = 0;
+        let mut registers = Registers(CONTEXT { ContextFlags: CONTEXT_FULL_AMD64, ..Default::default() });
+        // SAFETY: the thread is one of ours, never this one; it is let go on before the handle closes. Nothing is allocated, locked or written while it is
+        // held (it may hold the heap's lock): only its registers and its own stack are read, through the unwind tables of the modules loaded.
+        unsafe {
+            if thread == windows::Win32::System::Threading::GetCurrentThreadId() {
+                return (at, 0);
+            }
+            let Ok(handle) = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, false, thread) else { return (at, 0) };
+            if SuspendThread(handle) != u32::MAX {
+                if GetThreadContext(handle, &mut registers.0).is_ok() {
+                    let now = &mut registers.0;
+                    while n < DEEP && now.Rip != 0 {
+                        at[n] = now.Rip as usize;
+                        n += 1;
+                        let mut base = 0u64;
+                        let entry = RtlLookupFunctionEntry(now.Rip, &mut base, None);
+                        if entry.is_null() {
+                            // A function that keeps no frame (or none of a module's): its caller is on top of the stack; further in, the chain is lost.
+                            if n > 1 {
+                                break;
+                            }
+                            now.Rip = *(now.Rsp as *const u64);
+                            now.Rsp += 8;
+                            continue;
+                        }
+                        let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
+                        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, now.Rip, entry, now, &mut data, &mut frame, None);
+                    }
+                }
+                ResumeThread(handle);
+            }
+            let _ = CloseHandle(handle);
+        }
+        (at, n)
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fn calls(_thread: u32) -> ([usize; DEEP], usize) {
+        ([0; DEEP], 0)
+    }
+
+    /// The module an address is in, by its file's name, and how far into it.
+    fn named(address: usize) -> String {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+        let mut module = HMODULE::default();
+        // SAFETY: an address looked up, never read; the module's count is left alone.
+        let found = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(address as *const u16), &mut module) };
+        if found.is_err() {
+            return "?".into();
+        }
+        let mut path = [0u16; 520];
+        // SAFETY: a module just found, a buffer with its size.
+        let n = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
+        let path = String::from_utf16_lossy(&path[..n]);
+        format!("{}+{:x}", path.rsplit('\\').next().unwrap_or_default(), address - module.0 as usize)
+    }
+
+    pub(super) fn of(thread: u32) -> String {
+        let (at, n) = calls(thread);
+        at[..n].iter().map(|a| named(*a)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    #[test]
+    fn a_thread_that_waits_is_found_where_it_waits_and_goes_on() {
+        let (id, ids) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let waiting = std::thread::spawn(move || {
+            // SAFETY: this thread's own number.
+            id.send(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }).unwrap();
+            wait.recv().is_ok()
+        });
+        let thread = ids.recv().unwrap();
+        let ours = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let mut seen = String::new();
+        // It may still be on its way to the wait.
+        for _ in 0..200 {
+            seen = of(thread);
+            if seen.starts_with("ntdll.dll+") && seen.contains(&ours) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(seen.starts_with("ntdll.dll+") && seen.contains(&ours), "{seen}");
+        go.send(()).unwrap();
+        assert!(waiting.join().unwrap(), "let go on");
+        // SAFETY: this thread's own number.
+        assert_eq!(of(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }), "", "never itself");
+    }
 }
 
 #[cfg(test)]

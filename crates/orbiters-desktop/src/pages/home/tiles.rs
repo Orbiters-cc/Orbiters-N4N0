@@ -5,7 +5,7 @@ use crate::overlay::menu_ui;
 pub(super) const HOME_HEADING_H: f32 = 40.0;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::super::network::State, launcher: &mut super::super::launcher::State, acts: &mut Vec<Act>) {
+pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::super::network::State, launcher: &mut super::super::launcher::State, wearing: &mut super::wearing::State, preparing: bool, acts: &mut Vec<Act>) {
     let mut customize = false;
     // The title alone (Enzo, batch 1209: no "N4N0 menu" over it, no hint under it); while N4N0 listens, its state beside it.
     block(ui, cx, 0, HOME_HEADING_H, |ui, rect| {
@@ -29,6 +29,9 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     if customize {
         cx.go = Some(super::super::Go::Settings("appearance"));
     }
+
+    // The avatars worn lately, and which one now (batch 1252).
+    super::wearing::section(ui, cx, wearing, 1, preparing);
 
     // Play in VR, Play in Desktop (always, with the VRChat profile they start on), an invite received with both in it;
     // then the account's own profile, changed where it shows (REQUEST15 7).

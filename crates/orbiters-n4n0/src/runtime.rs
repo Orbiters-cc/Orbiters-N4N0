@@ -3052,7 +3052,7 @@ impl N4n0 {
             self.voice_cancel();
         }
         if overlay {
-            self.menu_overlay_state(false, false);
+            self.menu_overlay_state(false, false, false);
         }
         self.publish();
     }
@@ -3420,9 +3420,9 @@ impl N4n0 {
             }
             Command::TestAfk { on } => self.n4n0.locked().test_afk = on,
             Command::TestTouch => self.touch(),
-            Command::MenuState { open, dictation, keyboard } => {
+            Command::MenuState { open, dictation, keyboard, called } => {
                 self.n4n0.locked().screen.overlay_keyboard = open && keyboard;
-                self.menu_overlay_state(open, dictation)
+                self.menu_overlay_state(open, dictation, called)
             }
             Command::Tracking { on, ms } => self.update_settings(|s| {
                 s.tracking.enabled = on;

@@ -221,13 +221,17 @@ pub enum Command {
         on: bool,
     },
     /// The overlay's N4N0 menu opened or closed, and whether a sentence N4N0 hears is what to search for (its search
-    /// page is up). Opening it makes N4N0 listen.
+    /// page is up). Calling it up makes N4N0 listen.
     MenuState {
         open: bool,
         dictation: bool,
         /// Its keyboard shows: the computer's keyboard types there.
         #[serde(default)]
         keyboard: bool,
+        /// The person called N4N0's menu itself up. Its other pages (YouTube's search from a tile) are open for the keyboard
+        /// alone: nobody who opens them asked to be listened to.
+        #[serde(default)]
+        called: bool,
     },
     /// The SteamVR button for N4N0's menu while the avatar has N4N0's screen: opens the screen, or closes it.
     ToggleScreen,

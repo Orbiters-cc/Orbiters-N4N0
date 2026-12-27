@@ -10,6 +10,30 @@ pub struct Status {
     /// The account's avatar favourites (batch 1216 [15]).
     #[serde(default)]
     pub favorites: Favorites,
+    /// The avatar the account wears, kept also while VRChat does not run (`controller/wearing.rs`, batch 1252).
+    #[serde(default)]
+    pub wears: Option<Wears>,
+}
+
+/// An avatar worn, and by which VRChat account (`None`: the last one worn on this computer, whoever wore it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wears {
+    pub user: Option<String>,
+    pub avatar: String,
+}
+
+/// The avatar worn now: the game's own word while VRChat runs, else what VRChat last said of the account signed in. A local test
+/// avatar (`local:…`) is told as it is.
+pub fn worn_now(s: &crate::state::Snapshot) -> Option<&str> {
+    if let Some(id) = s.n4n0.avatar_id.as_deref().filter(|_| s.vrchat.running) {
+        return Some(id);
+    }
+    let w = s.public_avatars.wears.as_ref()?;
+    let theirs = match (&w.user, &s.vrchat_login.user) {
+        (Some(wore), Some(now)) => *wore == now.id,
+        _ => true,
+    };
+    theirs.then_some(w.avatar.as_str())
 }
 
 /// The VRChat account's avatar favourites as every surface shows them: read once (kept five minutes, read again by the

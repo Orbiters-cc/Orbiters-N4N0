@@ -410,8 +410,8 @@ fn readers(count: usize, waited_for: bool, seeks: Option<bool>, processors: usiz
 }
 
 /// `f` of every item, in their order, `readers` at once: a session is some seventy questions to the disk, each of which
-/// waits for the system, its first reading above all. One after the other, 1,000 sessions nothing had read yet took 6 to 9 s on
-/// an SSD, and 1.2 to 2.7 s when they had just been read (batch 1241). All of it is done on this thread when no other can be had.
+/// waits for the system, its first reading above all. 1,000 sessions nothing had read yet: 3.6 s one after the other, 1.3 s with eight
+/// readers, on an SSD (medians of five, batch 1241); 0.4 and 0.1 s when they had just been read. All of it is done on this thread when no other can be had.
 fn each_beside<T: Sync, R: Send>(items: &[T], readers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let read = || {

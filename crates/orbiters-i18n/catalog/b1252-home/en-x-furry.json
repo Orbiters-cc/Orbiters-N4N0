@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "What Home shows beside its cards, tail included",
   "Show my avatar on Home": "Let my avatar hang out on Home",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "The avatar you wear hangs out beside Home's cards, when a Unity project on this computer has it.",
-  "character model figure standing animation 3D wearing Unity": "character model fluffy figure standing animation 3D wearing Unity"
+  "character model figure standing animation 3D wearing Unity": "character model fluffy figure standing animation 3D wearing Unity",
+  "This avatar has no hips to stand on.": "This avatar has no hips to stand on, tail or not.",
+  "This avatar has no head.": "This avatar has no head to pat.",
+  "This avatar is missing an arm.": "This avatar is missing an arm (or a paw).",
+  "This avatar is missing a leg.": "This avatar is missing a leg (or a hind paw).",
+  "This avatar doesn't stand on its feet.": "This avatar doesn't stand on its paws.",
+  "There is nothing to see of this avatar.": "There is no fluff to see on this avatar."
 }

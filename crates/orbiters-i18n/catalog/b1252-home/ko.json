@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "홈이 카드 옆에 보여 주는 것",
   "Show my avatar on Home": "홈에 내 아바타 표시",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "이 컴퓨터의 Unity 프로젝트에 착용한 아바타가 있으면 홈의 카드 옆에 서 있어요.",
-  "character model figure standing animation 3D wearing Unity": "캐릭터 모델 서 있는 애니메이션 3D 착용 Unity"
+  "character model figure standing animation 3D wearing Unity": "캐릭터 모델 서 있는 애니메이션 3D 착용 Unity",
+  "This avatar has no hips to stand on.": "이 아바타에는 서 있을 엉덩이가 없어요.",
+  "This avatar has no head.": "이 아바타에는 머리가 없어요.",
+  "This avatar is missing an arm.": "이 아바타에는 팔 하나가 없어요.",
+  "This avatar is missing a leg.": "이 아바타에는 다리 하나가 없어요.",
+  "This avatar doesn't stand on its feet.": "이 아바타는 발로 서 있지 않아요.",
+  "There is nothing to see of this avatar.": "이 아바타에는 보여 줄 것이 없어요."
 }

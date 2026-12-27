@@ -1,6 +1,6 @@
 //! `b1252-figure-*` scenes (batch 1252): an avatar made up in code standing on Home as the worn one does, drawn by the real view
 //! and lit by the window's background: Glass (the default look), a light picture, a warm one, a strong accent on a plain ground,
-//! a moving scene, and Retro. `ORBITERS_HOME_CHARACTER=<file>` puts a character read from a project in its place,
+//! a moving scene, and Retro. `ORBITERS_SHOW_CHARACTER=<file>` puts a character read from a project in its place,
 //! `ORBITERS_SHOT_ANIMATION=<id>` plays another animation, `--extend <frames>` goes on with it.
 
 use super::{b1252_home, Page, Scenario};

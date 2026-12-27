@@ -20,24 +20,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view::{Ground, Lane, View};
 
-/// A developer's look at one character's file ([`Character::write`]), without a project or an account.
-const FILE: &str = "ORBITERS_HOME_CHARACTER";
-
-pub fn from_file() -> Option<Arc<Character>> {
-    let file = std::env::var_os(FILE)?;
-    match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|b| Character::read(&b)) {
-        Ok(c) => Some(Arc::new(c)),
-        Err(e) => {
-            log_info!("home character: {FILE} was not read: {e:#}"); // i18n: not shown (the log)
-            None
-        }
-    }
-}
-
 /// How often the project's file is looked at while the character shows.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// Reading one avatar gives up after this.
 const READS_FOR: Duration = Duration::from_secs(120);
+
+/// How long it is kept made while the window is too narrow for it (one being resized gets it back at once).
+const CROWDED_FOR: Duration = Duration::from_secs(15);
+
+/// `ORBITERS_SHOW_CHARACTER=<file>`: a developer's look at one character ([`Character::write`]), without a project or an account.
+pub fn from_file() -> Option<Arc<Character>> {
+    let file = std::env::var_os("ORBITERS_SHOW_CHARACTER")?;
+    match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|b| Character::read(&b)) {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            log_info!("home character: the file to show was not read: {why}", why = format!("{e:#}")); // i18n: not shown (the log)
+            None
+        }
+    }
+}
 
 /// A file as it was last seen: when it was written, and how long it is.
 type Stamp = Option<(std::time::SystemTime, u64)>;
@@ -63,8 +64,19 @@ enum Found {
 struct From {
     source: Option<Source>,
     file: Stamp,
+    /// Every file it was read from, in one number (`character::files_now`).
+    files: Option<u64>,
     /// The projects known on this computer.
     projects: Stamp,
+}
+
+/// Tells the worker it was made for to stop, once it is let go of.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 struct Answer {
@@ -78,6 +90,7 @@ struct Answer {
 struct Reader {
     projects: PathBuf,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
+    files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
     load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
 }
 
@@ -86,9 +99,9 @@ impl Default for Reader {
         Self {
             projects: orbiters_projects::data_dir().join("unity-projects.json"),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
+            files: Arc::new(character::files_now),
             load: Arc::new(|source, cancel| {
-                let limits = character::Limits { cancel: Some(cancel), background: true, ..character::Limits::new(READS_FOR) };
-                limits.lower_priority();
+                let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
                 character::load(source, &limits).map_err(|e| format!("{e:#}"))
             }),
         }
@@ -101,19 +114,24 @@ impl Reader {
         let projects = stamp(&self.projects);
         if let Some(b) = before {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-            if b.projects == projects && b.file == file {
+            if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
                 return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same };
             }
         }
         let source = (self.find)(avatar);
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-        let from = From { source: source.clone(), file, projects };
+        let files = source.as_ref().and_then(|s| (self.files)(s));
+        let mut from = From { source: source.clone(), file, files, projects };
         let found = match source {
             None => Found::Nowhere,
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file) => Found::Same,
+            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, cancel) {
-                Ok(c) => Found::Ready(c),
+                Ok(c) => {
+                    // (What it was read from may be other files than before.)
+                    from.files = (self.files)(&s);
+                    Found::Ready(c)
+                }
                 Err(e) => Found::Failed(e),
             },
         };
@@ -133,14 +151,16 @@ pub struct Host {
     has: Option<String>,
     link: Option<(Sender<Answer>, Receiver<Answer>)>,
     /// A worker is on its way for this avatar; it is told to stop here.
-    working: Option<(String, Arc<AtomicBool>)>,
+    working: Option<(String, Stop)>,
     looked: Option<Instant>,
     asleep: bool,
+    /// Since when the window has had no room for it.
+    crowded: Option<Instant>,
     /// The animation it plays, once one was given to it.
     playing: Option<String>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
-    /// One made up or read from a file stands there, whatever is worn (the screenshot review, [`FILE`]).
+    /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
     given: bool,
     looked_for_file: bool,
 }
@@ -172,23 +192,19 @@ impl Host {
     /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
     /// `choose` keeps the animation it opened with, when that is another than the one saved.
     pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
-        if self.stand_in.is_some() {
+        if self.stand_in.is_some() || self.given {
             return;
         }
-        self.asleep = false;
-        if !self.given && !std::mem::replace(&mut self.looked_for_file, true) {
+        if !std::mem::replace(&mut self.looked_for_file, true) {
             if let Some(c) = from_file() {
                 self.give(ctx, c, opening(&snap.settings.home, 0));
+                return;
             }
-        }
-        if self.given {
-            self.view.prepare(ctx);
-            return;
         }
         self.take(ctx, snap, choose);
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
-            self.stop();
+            self.working = None;
             self.avatar = want.clone();
             self.from = None;
             if want.is_none() {
@@ -217,7 +233,7 @@ impl Host {
             }
         });
         if spawned.is_ok() {
-            self.working = Some((avatar, cancel));
+            self.working = Some((avatar, Stop(cancel)));
         }
     }
 
@@ -246,6 +262,10 @@ impl Host {
                     }
                 }
                 Found::Ready(character) => {
+                    if !character.left_out.is_empty() {
+                        let some: Vec<&str> = character.left_out.iter().take(12).map(String::as_str).collect();
+                        log_info!("home character: {count} things of the avatar are not shown: {some}", count = character.left_out.len(), some = some.join("; ")); // i18n: not shown (the log)
+                    }
                     self.view.set_character(ctx, Some(character));
                     // An avatar put on comes in; the same one saved again goes on as it was.
                     if self.has.as_deref() != Some(answer.avatar.as_str()) {
@@ -293,7 +313,18 @@ impl Host {
     pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
         match self.stand_in {
             Some(draw) => draw(ui.painter(), lane),
-            None => self.view.show(ui, page, lane, ground),
+            None if self.has.is_some() => {
+                (self.asleep, self.crowded) = (false, None);
+                self.view.show(ui, page, lane, ground);
+            }
+            None => {}
+        }
+    }
+
+    /// The window has no room for it, once a frame: nothing is read, and after a while the graphics card has it back.
+    pub fn no_room(&mut self) {
+        if self.awake() && self.crowded.get_or_insert_with(Instant::now).elapsed() > CROWDED_FOR {
+            self.unseen();
         }
     }
 
@@ -311,23 +342,10 @@ impl Host {
         !self.asleep && self.has.is_some()
     }
 
-    fn stop(&mut self) {
-        if let Some((_, cancel)) = self.working.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
     fn let_go(&mut self, ctx: &egui::Context) {
         if self.has.take().is_some() {
             self.view.set_character(ctx, None);
         }
-    }
-
-    /// This character stands there, whatever is worn.
-    pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
-        (self.given, self.has) = (true, Some("given".into())); // i18n: not shown (in an avatar's id's place)
-        self.view.set_character(ctx, Some(character));
-        self.play(playing);
     }
 
     /// Something made up stands in the lane (the screenshot review), `playing` this animation.
@@ -335,11 +353,12 @@ impl Host {
         self.stand_in = Some(draw);
         self.playing = Some(playing.into());
     }
-}
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        self.stop();
+    /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
+    pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
+        (self.given, self.has) = (true, Some(character.avatar_id.clone()));
+        self.view.set_character(ctx, Some(character));
+        self.play(playing);
     }
 }
 
@@ -387,11 +406,16 @@ mod tests {
         std::fs::write(&scene, "one").unwrap();
         let broken = Arc::new(AtomicBool::new(false));
         let loads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let files = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let reader = Reader {
             projects: dir.join("projects.json"),
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
+            },
+            files: {
+                let files = files.clone();
+                Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
             },
             load: {
                 let (broken, loads) = (broken.clone(), loads.clone());
@@ -414,7 +438,9 @@ mod tests {
         };
         assert!(until(&mut host, &wearing(9), &|h| h.from.is_some()));
         assert!(!host.ready() && !host.preparing() && loads.lock().unwrap().is_empty());
-        assert!(until(&mut host, &wearing(1), &|h| h.ready()));
+        assert!(until(&mut host, &wearing(1), &|h| h.has.as_deref() == Some(id(1).as_str())));
+        // (No graphics card here: the view makes nothing of it, and Home says that it is on its way.)
+        assert!(!host.ready() && host.preparing());
         assert_eq!(host.playing.as_deref(), Some("headphones-on"));
         // Another animation chosen stays through a change of avatar.
         host.play("nose-boop");
@@ -425,16 +451,23 @@ mod tests {
         host.looked = None;
         assert!(until(&mut host, &wearing(2), &|h| h.working.is_none()));
         assert_eq!(loads.lock().unwrap().len(), 2);
+        // A material of it saved, the scene as it was: read again, once.
+        files.store(2, Ordering::Relaxed);
+        for _ in 0..2 {
+            host.looked = None;
+            assert!(until(&mut host, &wearing(2), &|h| h.working.is_none()));
+        }
+        assert_eq!(loads.lock().unwrap().len(), 3);
         // Saved while it cannot be read: what is shown stays.
         broken.store(true, Ordering::Relaxed);
         std::fs::write(&scene, "two and more").unwrap();
         host.looked = None;
-        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 3));
-        assert!(host.ready());
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
+        assert!(host.has.is_some());
         broken.store(false, Ordering::Relaxed);
         std::fs::write(&scene, "three and even more").unwrap();
         host.looked = None;
-        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 5));
         // Switched off, or drawn plainly: nothing.
         let mut off = wearing(2);
         off.settings.home.character = false;

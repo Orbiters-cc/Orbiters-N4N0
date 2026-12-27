@@ -49,6 +49,13 @@ pub fn find(avatar_id: &str, projects: &[Project]) -> Option<Source> {
         .map(|(_, scene_or_prefab, object, project)| Source { project: project.clone(), scene_or_prefab, object: object.clone(), avatar_id: avatar_id.into() })
 }
 
+/// The files the avatar was last read from (its scene, prefabs, materials, pictures), as they are now, in one number: compared to
+/// the one after [`load`], it says whether to load again. `None` when nothing of it was kept. Reads no file but the kept one's
+/// head; on a worker.
+pub fn files_now(source: &Source) -> Option<u64> {
+    cache::files_now(source)
+}
+
 /// On a dedicated worker. Set limits.cancel to stop an obsolete request.
 pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     let limits = Limits { background: true, ..limits.clone() };

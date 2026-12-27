@@ -270,3 +270,6 @@ crates/orbiters-desktop/src/worlds/shrink/tests.rs
 # Character conversion reports go to the log and the command-line exporter only.
 crates/orbiters-projects/src/character
 crates/orbiters-character/src/format.rs
+# The worn avatar's body, animations and drawing (batch 1252): names of bones, shaders and made-up avatars, and errors for the log;
+# the window words what a person reads (home_character/view.rs).
+crates/orbiters-character

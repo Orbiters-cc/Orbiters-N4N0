@@ -28,6 +28,18 @@ const READS_FOR: Duration = Duration::from_secs(120);
 /// How long it is kept made while the window is too narrow for it (one being resized gets it back at once).
 const CROWDED_FOR: Duration = Duration::from_secs(15);
 
+/// `ORBITERS_SHOW_CHARACTER=<file>`: a developer's look at one character ([`Character::write`]), without a project or an account.
+pub fn from_file() -> Option<Arc<Character>> {
+    let file = std::env::var_os("ORBITERS_SHOW_CHARACTER")?;
+    match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|b| Character::read(&b)) {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            log_info!("home character: the file to show was not read: {why}", why = format!("{e:#}")); // i18n: not shown (the log)
+            None
+        }
+    }
+}
+
 /// A file as it was last seen: when it was written, and how long it is.
 type Stamp = Option<(std::time::SystemTime, u64)>;
 
@@ -148,8 +160,9 @@ pub struct Host {
     playing: Option<String>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
-    /// Given its character by hand (the same): nobody's avatar is followed.
-    given: bool,
+    /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
+    given: Option<Arc<Character>>,
+    looked_for_file: bool,
 }
 
 /// Whether `id` is one of the animations.
@@ -179,8 +192,20 @@ impl Host {
     /// Home is in front, once a frame: another avatar worn is read, a project saved again is read again, and what came is shown.
     /// `choose` keeps the animation it opened with, when that is another than the one saved.
     pub fn follow(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: impl FnOnce(&'static str)) {
-        if self.stand_in.is_some() || self.given {
+        if self.stand_in.is_some() {
             return;
+        }
+        if let Some(c) = &self.given {
+            if self.view.is_empty() {
+                self.view.set_character(ctx, Some(c.clone()));
+            }
+            return;
+        }
+        if !std::mem::replace(&mut self.looked_for_file, true) {
+            if let Some(c) = from_file() {
+                self.give(ctx, c, opening(&snap.settings.home, 0));
+                return;
+            }
         }
         self.take(ctx, snap, choose);
         let want = wanted(snap).map(str::to_string);
@@ -195,6 +220,10 @@ impl Host {
         let Some(avatar) = want else { return };
         if self.working.is_some() {
             return;
+        }
+        // Seen again after it let everything go: read once more, from what the reader kept of it.
+        if self.has.is_some() && self.view.is_empty() {
+            self.from = None;
         }
         let look = self.from.is_some();
         if look && self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
@@ -337,7 +366,7 @@ impl Host {
 
     /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
     pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
-        (self.given, self.has) = (true, Some(character.avatar_id.clone()));
+        (self.given, self.has) = (Some(character.clone()), Some(character.avatar_id.clone()));
         self.view.set_character(ctx, Some(character));
         self.play(playing);
     }

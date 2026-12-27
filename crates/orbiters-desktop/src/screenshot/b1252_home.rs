@@ -39,11 +39,7 @@ const SCENES: [&str; 18] = [
 ];
 
 fn real() -> std::sync::Arc<orbiters_character::format::Character> {
-    let read = std::env::var_os("ORBITERS_SHOW_CHARACTER").map(|file| {
-        let bytes = std::fs::read(file).expect("ORBITERS_SHOW_CHARACTER's file"); // i18n: not shown (developers')
-        orbiters_character::format::Character::read(&bytes).expect("a character") // i18n: not shown (developers')
-    });
-    std::sync::Arc::new(read.unwrap_or_else(|| orbiters_character::made_up::character(orbiters_character::made_up::Build { fine: 3, ..orbiters_character::made_up::Build::DIGITIGRADE })))
+    crate::home_character::from_file().unwrap_or_else(|| std::sync::Arc::new(orbiters_character::made_up::character(orbiters_character::made_up::Build { fine: 3, ..orbiters_character::made_up::Build::DIGITIGRADE })))
 }
 
 /// Before frame `f` of a scene with the renderer: its worker is waited for.

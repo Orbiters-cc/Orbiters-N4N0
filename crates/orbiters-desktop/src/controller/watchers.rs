@@ -607,6 +607,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     current_n4n0_avatar.as_deref(),
                 ) {
                     public_avatars::remember_worn(avatar_id);
+                    ctl.wears_in_game(avatar_id);
                     ctl.on_avatar_changed();
                     ctl.n4n0.on_avatar_in_log(avatar_id.to_string());
                 }

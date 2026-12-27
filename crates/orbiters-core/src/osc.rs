@@ -305,10 +305,10 @@ pub fn host_info(name: &str, osc_ip: Ipv4Addr, osc_port: u16) -> serde_json::Val
     })
 }
 
-/// The OSC socket's read timeout: the receiving thread looks whether the service stopped this often, in case the wake-up
-/// of [`OscService`]'s `Drop` is lost. A minute in this crate's tests, so that a stop that waited for it rather than being
-/// woken takes a minute and shows, whatever the speed of the machine (with a second, a busy one could not tell them apart).
-const RECEIVE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(15) };
+/// How long [`OscService`]'s `Drop` rings its receiving thread before it leaves it to itself. A minute in this crate's tests,
+/// so that a stop whose ringing is not heard takes a minute and shows, whatever the speed of the machine (with a second, a
+/// busy one could not tell them apart).
+const RING_FOR: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(15) };
 
 /// OSCQuery requests answered at once at most: each has a thread for up to a second and a half.
 const MAX_ANSWERING: usize = 8;
@@ -908,8 +908,9 @@ impl OscService {
             eprintln!("OSC port {} is taken ({e}): another one", ports.osc);
             udp_socket(SocketAddr::from((bound, 0)))
         })?;
-        // Woken at once when the service stops (see `Drop`); the timeout only in case that wake-up is lost.
-        udp.set_read_timeout(Some(RECEIVE_TIMEOUT))?;
+        // It is read without a time limit, and rung awake when the service stops (see `Drop`): Windows can lose a datagram
+        // that comes just as a read with a limit gives up (measured on busy cores: 137 of 2,104 with 50 ms, 5 of 205 with a
+        // second, none of 1,287 without), and that one could be a press on the avatar's menu.
         let osc_port = udp.local_addr()?.port();
         let http = TcpListener::bind(SocketAddr::from((bound, ports.query))).or_else(|e| {
             if ports.query == 0 {
@@ -947,11 +948,9 @@ impl OscService {
                         Ok(got) => got,
                         Err(e) => {
                             if listener_lost(&e) { return; }
-                            // Not the read timeout: a socket the system took back (a phone's app that was suspended)
-                            // fails at once, every time, until the service is started again.
-                            if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
-                                std::thread::sleep(Duration::from_millis(100));
-                            }
+                            // A socket the system took back (a phone's app that was suspended) fails at once, every
+                            // time, until the service is started again.
+                            std::thread::sleep(Duration::from_millis(100));
                             continue;
                         }
                     };
@@ -1863,15 +1862,29 @@ impl Drop for OscService {
         if let Some(a) = &self.announcement {
             let _ = announce(a, 0);
         }
-        // The receiving thread and the OSCQuery server wait for what comes next: an empty datagram and a connection
-        // wake them, to see they are done. One that cannot be woken ends on its own later rather than holding up the
-        // app's end.
-        let _ = self.sender.send_to(&[], (self.bound, self.osc_port));
+        // The receiving thread and the OSCQuery server wait for what comes next: empty datagrams and a connection wake
+        // them, to see they are done. One that cannot be woken is left behind rather than holding up the app's end.
+        let ring = || drop(self.sender.send_to(&[], (self.bound, self.osc_port)));
+        ring();
         let woken = TcpStream::connect_timeout(&SocketAddr::from((self.bound, self.query_port)), Duration::from_millis(500)).is_ok();
+        let since = Instant::now();
         for t in self.threads.drain(..) {
-            if woken || t.thread().name() != Some("oscquery-http") {
-                let _ = t.join();
+            match t.thread().name() {
+                Some("oscquery-http") if !woken => continue,
+                // A ring can be lost (a full buffer, whose datagrams wake it too): again until it is heard.
+                Some("osc-receive") => {
+                    while !t.is_finished() && since.elapsed() < RING_FOR {
+                        ring();
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if !t.is_finished() {
+                        eprintln!("the OSC receiver was not heard to stop");
+                        continue;
+                    }
+                }
+                _ => {}
             }
+            let _ = t.join();
         }
     }
 }
@@ -2107,6 +2120,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let sink = got.clone();
         let svc = OscService::start("Orbiters - N4N0 test", &["OrbitersRecord".into()], Network::Loopback { vrchat_port: 9 }, false, move |e, at| sink.lock().unwrap().push((e, at))).unwrap();
+        assert_eq!(svc.sender.read_timeout().unwrap(), None, "Windows can lose what comes just as a read with a limit gives up");
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         let send = |addr: &str, args: Vec<OscType>| {
             let msg = OscPacket::Message(OscMessage { addr: addr.into(), args });
@@ -2457,7 +2471,7 @@ mod tests {
         // Stopping wakes the server: it ends at once.
         let started = Instant::now();
         drop(svc);
-        assert!(started.elapsed() < PATIENCE, "the stop waited for the read timeout rather than waking the threads: {:?}", started.elapsed());
+        assert!(started.elapsed() < PATIENCE, "the threads were not woken by the stop: {:?}", started.elapsed());
     }
 
     #[test]
@@ -2651,7 +2665,7 @@ mod tests {
         // Stopping wakes the threads bound on the network address: it ends at once.
         let started = Instant::now();
         drop(svc);
-        assert!(started.elapsed() < PATIENCE, "the stop waited for the read timeout rather than waking the threads: {:?}", started.elapsed());
+        assert!(started.elapsed() < PATIENCE, "the threads were not woken by the stop: {:?}", started.elapsed());
     }
 
     #[cfg(not(target_vendor = "apple"))]

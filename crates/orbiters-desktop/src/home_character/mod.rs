@@ -20,6 +20,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view::{Ground, Lane, View};
 
+/// A developer's look at one character's file ([`Character::write`]), without a project or an account.
+const FILE: &str = "ORBITERS_HOME_CHARACTER";
+
+pub fn from_file() -> Option<Arc<Character>> {
+    let file = std::env::var_os(FILE)?;
+    match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|b| Character::read(&b)) {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            log_info!("home character: {FILE} was not read: {e:#}"); // i18n: not shown (the log)
+            None
+        }
+    }
+}
+
 /// How often the project's file is looked at while the character shows.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// Reading one avatar gives up after this.
@@ -126,6 +140,9 @@ pub struct Host {
     playing: Option<String>,
     /// Drawn with shapes in the character's place (the screenshot review).
     stand_in: Option<fn(&egui::Painter, Lane)>,
+    /// One made up or read from a file stands there, whatever is worn (the screenshot review, [`FILE`]).
+    given: bool,
+    looked_for_file: bool,
 }
 
 /// Whether `id` is one of the animations.
@@ -159,6 +176,15 @@ impl Host {
             return;
         }
         self.asleep = false;
+        if !self.given && !std::mem::replace(&mut self.looked_for_file, true) {
+            if let Some(c) = from_file() {
+                self.give(ctx, c, opening(&snap.settings.home, 0));
+            }
+        }
+        if self.given {
+            self.view.prepare(ctx);
+            return;
+        }
         self.take(ctx, snap, choose);
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
@@ -295,6 +321,13 @@ impl Host {
         if self.has.take().is_some() {
             self.view.set_character(ctx, None);
         }
+    }
+
+    /// This character stands there, whatever is worn.
+    pub fn give(&mut self, ctx: &egui::Context, character: Arc<Character>, playing: &str) {
+        (self.given, self.has) = (true, Some("given".into())); // i18n: not shown (in an avatar's id's place)
+        self.view.set_character(ctx, Some(character));
+        self.play(playing);
     }
 
     /// Something made up stands in the lane (the screenshot review), `playing` this animation.

@@ -923,7 +923,8 @@ pub(crate) fn toned_away(textures: &Textures, id: TextureId) {
     }
 }
 
-pub(crate) fn is_at_once(textures: &Textures) -> bool {
+/// Every frame of this renderer is kept ([`at_once`]): what is drawn must not depend on when a thread is done.
+pub fn is_at_once(textures: &Textures) -> bool {
     textures.read().callback_resources.get::<GlassResources>().is_some_and(|g| g.at_once)
 }
 

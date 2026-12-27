@@ -114,25 +114,26 @@ fn a_chain_that_forks_stays_in_one_piece() {
 fn hinge_and_polar_limits_hold_and_colliders_keep_out() {
     use orbiters_character::physdata::ColliderSettings;
     let (sk, cfg) = rig();
-    let pull = |cfg: &PhysBoneSettings, colliders: Vec<ColliderSettings>, to: Vec3| {
+    let pull = |cfg: &PhysBoneSettings, colliders: Vec<ColliderSettings>, to: Option<Vec3>| {
         let mut sk = sk.clone();
         let mut c = PhysBoneChain::new(cfg.clone(), colliders.into(), &sk);
         for _ in 0..90 {
             sk.reset_pose();
             sk.update_world();
-            c.grab(Some((1, to)));
+            c.grab(to.map(|to| (1, to)));
             c.step(&mut sk, 1.0 / 60.0);
         }
         sk.world_pos(2)
     };
     // A hinge turns about x only, a polar limit about x and z.
     let hinge = PhysBoneSettings { limit_type: 2, max_angle_x: 45.0, ..cfg.clone() };
-    let p = pull(&hinge, vec![], Vec3::new(3.0, 1.0, 3.0));
+    let p = pull(&hinge, vec![], Some(Vec3::new(3.0, 1.0, 3.0)));
     assert!(p.x.abs() < 1e-3 && (p.z.atan2(p.y).to_degrees() - 45.0).abs() < 0.5, "{p}");
     let polar = PhysBoneSettings { limit_type: 3, max_angle_x: 45.0, max_angle_z: 20.0, ..cfg.clone() };
-    let p = pull(&polar, vec![], Vec3::new(9.0, 0.1, 0.0));
+    let p = pull(&polar, vec![], Some(Vec3::new(9.0, 0.1, 0.0)));
     assert!((p.x.asin().to_degrees() - 20.0).abs() < 0.5, "{p}");
-    let ball = ColliderSettings { enabled: true, radius: 0.5, position: Vec3::new(0.9, 0.6, 0.0), rotation: Quat::IDENTITY, root: 0, ..Default::default() };
-    let p = pull(&PhysBoneSettings { colliders: vec![0], ..cfg.clone() }, vec![ball.clone()], Vec3::new(3.0, 2.0, 0.0));
+    // (A bone that is held goes where the hand is; one that is not stays out of the ball it would stand in.)
+    let ball = ColliderSettings { enabled: true, radius: 0.5, position: Vec3::new(0.2, 1.1, 0.0), rotation: Quat::IDENTITY, root: 0, ..Default::default() };
+    let p = pull(&PhysBoneSettings { colliders: vec![0], ..cfg.clone() }, vec![ball.clone()], None);
     assert!(p.distance(ball.position) > 0.45, "{p}");
 }

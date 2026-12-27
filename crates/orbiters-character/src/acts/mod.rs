@@ -27,8 +27,8 @@ pub struct Act {
 }
 
 /// In the order of [`crate::ANIMATIONS`].
-pub static ACTS: [Act; 8] =
-    [headphones_on::ACT, five_more_minutes::ACT, nose_boop::ACT, too_cool::ACT, window_seat::ACT, stroll_in::ACT, arcane_summon::ACT, glitch_warp::ACT];
+pub static ACTS: &[Act] =
+    &[headphones_on::ACT, five_more_minutes::ACT, nose_boop::ACT, too_cool::ACT, window_seat::ACT, stroll_in::ACT, arcane_summon::ACT, glitch_warp::ACT];
 
 pub fn act(id: &str) -> Option<&'static Act> {
     ACTS.iter().find(|a| a.id == id)
@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn the_list_says_what_is_played() {
-        for (i, a) in crate::ANIMATIONS.iter().zip(&ACTS) {
+        for (i, a) in crate::ANIMATIONS.iter().zip(ACTS) {
             assert_eq!(i.id, a.id);
             assert!((i.intro - a.intro_len).abs() < 1e-3 && (i.idle - a.idle_len).abs() < 1e-3, "{}", i.id);
         }

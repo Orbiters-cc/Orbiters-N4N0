@@ -44,7 +44,7 @@ pub struct AnimationInfo {
 }
 
 /// All of them, in the order they are offered.
-pub const ANIMATIONS: [AnimationInfo; 8] = [
+pub const ANIMATIONS: &[AnimationInfo] = &[
     AnimationInfo { id: "headphones-on", intro: 6.0, idle: 16.8 },
     AnimationInfo { id: "five-more-minutes", intro: 6.0, idle: 18.0 },
     AnimationInfo { id: "nose-boop", intro: 4.9, idle: 12.0 },

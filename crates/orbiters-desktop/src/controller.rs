@@ -778,6 +778,8 @@ impl Controller {
             watch_dirs.push(dir);
         }
         watch_dirs.push(requests_dir);
+        // The loops that ask the network begin once those the friends wait for are there too (`scheduler::ORDER`).
+        let network = self.scheduler.hold();
         let folders_watched = orbiters_core::folder_watch::watch("ctl-folders", watch_dirs, move || {
             if let Some(ctl) = ctl_weak.upgrade() {
                 ctl.rests.wake("account");
@@ -809,6 +811,7 @@ impl Controller {
         self.start_groups_explore();
         stage("sign-in loops"); // i18n: not shown (the start trace)
         self.start_launcher();
+        drop(network);
         self.start_n4n0();
         self.start_perf();
         stage("game loops"); // i18n: not shown (the start trace)

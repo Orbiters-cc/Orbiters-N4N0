@@ -7,7 +7,8 @@
 //! `vr-audio`, `fps-booster`, `diagnostics-names`) with two lightweight lanes:
 //! - [`Lane::Local`]: 1 shared thread (`ctl-local`) for fast non-blocking local/state loops.
 //! - [`Lane::Io`]: 2 shared worker threads (`ctl-io-0`, `ctl-io-1`) for network/disk loops, leasing
-//!   each task exclusively so a slow HTTP request in one loop never stalls another.
+//!   each task exclusively. Two slow requests hold both: whom a person waits for has the next free one ([`ORDER`]), the others
+//!   in the order they came.
 //!
 //! Every scheduled task registers its turn counter in `Controller::rests`, wakes immediately on
 //! watched [`Snapshot`] changes, `rests.wake(name)`, `rests.wake_all()`, or its timeout, and never
@@ -69,6 +70,8 @@ struct Task {
 struct LaneInner {
     tasks: Vec<Task>,
     closed: bool,
+    /// The app starts: no loop has its first turn before those of [`ORDER`] are there ([`Scheduler::hold`]).
+    held: bool,
 }
 
 struct LaneState {
@@ -114,16 +117,46 @@ const AFTER_PANIC: Duration = Duration::from_secs(60);
 /// wait for it, so it has the first free thread of its lane. With Orbiters slow (5 s an answer), it waited behind three rounds of
 /// questions nobody was waiting for: 15 s at each start. The others keep their order and the lane's other thread.
 pub(super) const FIRST: &str = "vrchat-feature"; // i18n: not shown (a worker's name)
+/// The signed-in account's own picture ([`Controller::vrchat_portrait_tick`]).
+pub(super) const PORTRAIT: &str = "vrchat-portrait"; // i18n: not shown (a worker's name)
+/// The friends list's loop ([`Controller::launcher_tick`]). Its first look needs no network and is what the window's first picture
+/// waits for (`App::ready_first_page`).
+const FRIENDS: &str = "launcher"; // i18n: not shown (a worker's name)
+/// Who has a free thread before the loops that waited longer: what this run's friends wait for, one after the other, then the
+/// account's own picture.
+const ORDER: [&str; 3] = [FIRST, FRIENDS, PORTRAIT];
+
+/// The loop whose turn it is: the first of [`ORDER`] that is ready, else the one there longest.
+fn whose_turn(tasks: &[Task], now: Instant) -> Option<usize> {
+    // The own picture waits until the friends were read: beside them it would hold the lane's other thread, and with VRChat slow
+    // nothing else would have a turn. Whoever ends a turn looks here again, so it is not forgotten.
+    let friends_read = tasks.iter().any(|t| t.name == FRIENDS && t.step.is_none());
+    let ready = |t: &Task| t.step.is_some() && !t.done && (t.dirty || t.next_at.is_some_and(|at| at <= now)) && !(friends_read && t.name == PORTRAIT);
+    let rank = |t: &Task| ORDER.iter().position(|name| *name == t.name).unwrap_or(ORDER.len());
+    tasks.iter().enumerate().filter(|(_, t)| ready(t)).min_by_key(|(_, t)| rank(t)).map(|(i, _)| i)
+}
+
+/// While it lives, no loop of the I/O lane has its first turn ([`Scheduler::hold`]).
+pub(super) struct Hold(Arc<LaneState>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.inner.locked().held = false;
+        self.0.cond.notify_all();
+    }
+}
 
 fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
     loop {
         let picked = {
             let mut inner = lane.inner.locked();
             loop {
+                if inner.held && !inner.closed {
+                    inner = lane.cond.wait_locked(inner);
+                    continue;
+                }
                 let now = Instant::now();
-                let ready = |t: &Task| t.step.is_some() && !t.done && (t.dirty || t.next_at.is_some_and(|at| at <= now));
-                let ready_idx = inner.tasks.iter().position(|t| t.name == FIRST && ready(t)).or_else(|| inner.tasks.iter().position(ready));
-                if let Some(i) = ready_idx {
+                if let Some(i) = whose_turn(&inner.tasks, now) {
                     let task = &mut inner.tasks[i];
                     let id = task.id;
                     let name = task.name;
@@ -222,6 +255,14 @@ impl Scheduler {
             Lane::Local => &self.local,
             Lane::Io => &self.io,
         }
+    }
+
+    /// Until what it gives is dropped, the I/O lane only takes loops in. Its two threads used to begin with whichever two came
+    /// first, while the app was still starting the others: with a slow server, those answers were waited for before the first of
+    /// [`ORDER`] had a turn at all.
+    pub(super) fn hold(&self) -> Hold {
+        self.io.inner.locked().held = true;
+        Hold(self.io.clone())
     }
 
     pub(super) fn on_publish(&self, snap: &Snapshot) {
@@ -393,6 +434,66 @@ mod tests {
         holds[0].send(()).unwrap();
         assert_eq!([next(&rx), next(&rx), next(&rx), next(&rx)], [FIRST, "other-1", "other-2", "other-3"]);
         holds[1].send(()).unwrap();
+        ctl.scheduler.close();
+    }
+
+    /// 10WH: at the start the loops that came first took both threads, before the sign-in's question and the friends were there.
+    #[test]
+    fn the_start_s_first_turns_are_the_sign_in_s_and_the_friends() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut holds = Vec::new();
+        let network = ctl.scheduler.hold();
+        for name in ["slow-1", "slow-2", FIRST, FRIENDS] {
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let tx = tx.clone();
+            holds.push(go);
+            ctl.schedule(Lane::Io, name, |_| (), move |_| {
+                tx.send(name).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                Step::Done
+            });
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "nobody has a turn before all are there");
+        drop(network);
+        let next = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let mut first = [next(), next()];
+        first.sort();
+        assert_eq!(first, [FRIENDS, FIRST]);
+        drop(holds);
+        let mut then = [next(), next()];
+        then.sort();
+        assert_eq!(then, ["slow-1", "slow-2"], "the others have theirs after them");
+        ctl.scheduler.close();
+    }
+
+    /// 10WH: the own picture comes after the friends, and leaves the other thread to the others meanwhile.
+    #[test]
+    fn the_own_picture_waits_for_the_friends_and_the_others_do_not() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let network = ctl.scheduler.hold();
+        let friends = tx.clone();
+        ctl.schedule(Lane::Io, FRIENDS, |_| (), move |_| {
+            friends.send(FRIENDS).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+            Step::Wait(None)
+        });
+        for name in [PORTRAIT, "other"] {
+            let tx = tx.clone();
+            ctl.schedule(Lane::Io, name, |_| (), move |_| {
+                tx.send(name).unwrap();
+                Step::Wait(None)
+            });
+        }
+        drop(network);
+        let mut first = [rx.recv_timeout(Duration::from_secs(20)).unwrap(), rx.recv_timeout(Duration::from_secs(20)).unwrap()];
+        first.sort();
+        assert_eq!(first, [FRIENDS, "other"]);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "not while the friends are read");
+        go.send(()).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), PORTRAIT, "and right after them");
         ctl.scheduler.close();
     }
 }

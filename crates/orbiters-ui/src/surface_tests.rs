@@ -173,6 +173,48 @@ fn a_tinted_block_keeps_its_hue_and_a_bar_over_blocks_hides_them() {
     }
 }
 
+/// The friends list and a window over the page are each a copy of their own in one frame, and the window's device times them: not
+/// one frame is refused by the GPU's validation (a refused frame is not drawn at all; the pictures' device has no clock). When the
+/// timer's own buffers are refused, the timer gives up and the glass is drawn as before.
+#[test]
+fn a_window_over_the_friends_list_is_drawn_in_every_frame_with_the_gpus_clock() {
+    for adapter in Offscreen::every_window_gpu() {
+        let name = adapter.get_info().name;
+        let mut gpu = Offscreen::timed(adapter).expect("a device");
+        let clock = gpu.device().features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let refused = Arc::new(egui::mutex::Mutex::new(Vec::new()));
+        let r = refused.clone();
+        gpu.device().on_uncaptured_error(Arc::new(move |e| r.lock().push(e.to_string())));
+        let ctx = Context::default();
+        crate::install(&ctx);
+        set_textures(&ctx, gpu.textures());
+        let textures = gpu.textures().clone();
+        let timer = |of: &dyn Fn(&mut crate::meter::Meter) -> bool| textures.write().callback_resources.get_mut::<BackdropResources>().is_some_and(|r| of(&mut r.meter));
+        let mut draw = |i: u8| {
+            let page = |p: &Painter| {
+                pane(p, CARD, 18.0, theme::ink_900());
+                if i > 1 {
+                    crate::front::layer(p.ctx(), egui::LayerId::new(egui::Order::Foreground, Id::unique("test-window")), true);
+                    let over = p.clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, Id::unique("test-window")));
+                    glass::panel(&over, Id::unique("test-window"), p.clip_rect(), CARD.translate(vec2(150.0, 120.0)), 24.0, 1.0);
+                }
+            };
+            frame(&mut gpu, &ctx, of(Fill::Transparent, Fill::Glass), &colour(Color32::from_gray(40 + 10 * i)), &page)
+        };
+        (0..12).for_each(|i| drop(draw(i)));
+        assert!(refused.lock().is_empty(), "{name}: {:?}", refused.lock());
+        assert!(!clock || glass::took(&textures).is_some(), "{name}: nothing was timed");
+        let made = glass::made(&textures);
+        timer(&|m| {
+            m.lose();
+            true
+        });
+        (12..20).for_each(|i| drop(draw(i)));
+        assert!(refused.lock().is_empty(), "{name}, the timer lost: {:?}", refused.lock());
+        assert!(timer(&|m| m.gave_up()) && glass::made(&textures) >= made + 8, "{name}: drawn on without it");
+    }
+}
+
 /// What scrolls under a page's heading is blurred there in the look it has below it: no edge where the band ends.
 #[test]
 fn a_card_under_a_band_is_of_what_it_is_beside_it() {

@@ -920,7 +920,7 @@ impl Backdrop {
             }
         }
         if timed {
-            meter.end(encoder);
+            meter.end(self.pass);
         }
     }
 }
@@ -938,7 +938,7 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
         let stamp = if self.ground { crate::background::stamp(resources, self.area, self.pass) } else { 0 };
         let toned = crate::glass::toned_now(resources);
         let Some(res) = resources.get_mut::<BackdropResources>() else { return Vec::new() };
-        res.meter.read(queue);
+        res.meter.read(device, queue, self.pass);
         forget_old(res, self.pass);
         let mut backdrop = res.take(device, self.id);
         let linear_target = res.linear_target;

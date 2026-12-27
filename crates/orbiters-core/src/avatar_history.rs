@@ -17,6 +17,7 @@
 
 use crate::avatar_search::{Platform, PublicAvatar, Rank};
 use crate::contracts::avatar_gun::{is_avatar_id, vrchat_picture};
+use crate::locks::*;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -84,7 +85,7 @@ fn write_record(path: &Path, record: &Record) {
 
 /// What VRChat said of these avatars, kept in `path` (nothing written when it is known already).
 pub fn learn(path: &Path, said: &[(String, Fact)]) {
-    let _one = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = RECORD.locked();
     let mut record = record_at(path);
     let before = record.facts.clone();
     for (id, fact) in said.iter().filter(|(id, _)| is_avatar_id(id)) {
@@ -116,7 +117,7 @@ pub fn remember(path: &Path, id: &str, name: Option<&str>, now: u64) {
     if !is_avatar_id(id) {
         return;
     }
-    let _one = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = RECORD.locked();
     let mut record = record_at(path);
     let name = name.map(str::to_string).filter(|n| !n.trim().is_empty()).or_else(|| record.avatars.get(id).map(|(_, n)| n.clone())).unwrap_or_default();
     record.avatars.insert(id.to_string(), (now, name.chars().take(120).collect()));

@@ -16,6 +16,7 @@ use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
 use orbiters_character::rig::Part;
 use orbiters_character::stage::{Area, Pipes, Shot, Sight, Stage};
+use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_ui::{anim, surroundings};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -235,7 +236,7 @@ impl View {
             let _ = said.set(match stage {
                 Ok(Some(stage)) => {
                     log_info!("home character: made in {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
-                    *made.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stage);
+                    *made.locked() = Some(stage);
                     Ok(())
                 }
                 Ok(None) => return,
@@ -267,7 +268,7 @@ impl View {
             self.let_go();
             return;
         }
-        let Some((stage, mut player)) = self.making.take().and_then(|m| m.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) else { return };
+        let Some((stage, mut player)) = self.making.take().and_then(|m| m.made.locked().take()) else { return };
         // The same avatar saved again goes on where it was; its picture is replaced in place.
         let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
         let shown = self.made.take().and_then(|m| m.shown);

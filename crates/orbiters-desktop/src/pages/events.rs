@@ -2306,7 +2306,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     let (r, a) = super::entering(ui, cx, index.min(8), r);
                     let mut p = ui.painter().clone();
                     p.multiply_opacity(a);
-                    widgets::text(&p, pos2(r.left(), r.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(label, 18.0).weight(weight::SEMIBOLD).tracking(-0.01));
+                    widgets::text(&p, pos2(r.left(), r.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), 18.0).weight(weight::SEMIBOLD).tracking(-0.01));
                     let count = tr_n("{count} event", "{count} events", group.len() as u64);
                     widgets::text(&p, pos2(r.left(), r.top() + 35.0), Align2::LEFT_CENTER, &Txt::new(count, 12.0).color(theme::fg_3()));
                     ui.add_space(14.0);

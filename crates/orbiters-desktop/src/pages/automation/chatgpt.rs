@@ -158,7 +158,7 @@ fn head(ui: &mut Ui, glyph: &str, title: &str) {
     let width = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     widgets::icon(ui.painter(), pos2(r.left() + 9.0, r.center().y), glyph, 16.0, theme::accent());
-    widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD), width - 28.0);
+    widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 15.0).weight(weight::SEMIBOLD), width - 28.0);
     ui.add_space(6.0);
 }
 

@@ -462,7 +462,7 @@ fn pill_content(p: &egui::Painter, r: Rect, glyph: &str, label: &str, color: Col
 }
 
 /// How wide a pill with this label is.
-fn pill_width(ui: &Ui, label: &str) -> f32 {
+pub(super) fn pill_width(ui: &Ui, label: &str) -> f32 {
     widgets::text_size(ui, &Txt::new(orbiters_ui::retro::caps(label), 12.5).weight(weight::SEMIBOLD)).x + 20.0 + 26.0
 }
 

@@ -2644,7 +2644,7 @@ impl Editor {
         }
         ui.add_space(22.0);
         let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-        widgets::text(ui.painter(), pos2(left + labels, r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("What it did"), 14.0).weight(weight::SEMIBOLD));
+        widgets::text(ui.painter(), pos2(left + labels, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("What it did")), 14.0).weight(weight::SEMIBOLD));
         for (well, says, at) in lines {
             let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
             if !ui.is_rect_visible(r) {

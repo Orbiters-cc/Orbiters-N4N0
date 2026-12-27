@@ -310,7 +310,7 @@ fn frame(
     }
     let t = Rect::from_min_size(pos2(head.left(), head.center().y - 16.0), vec2(32.0, 32.0));
     tile(child.painter(), t);
-    let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(title, 14.5).weight(weight::SEMIBOLD));
+    let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 14.5).weight(weight::SEMIBOLD));
     if let Some(c) = count {
         widgets::pill_at(child.painter(), &child, pos2(tr.right() + 8.0, head.center().y), None, &c);
     }

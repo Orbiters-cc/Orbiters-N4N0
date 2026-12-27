@@ -609,6 +609,11 @@ pub fn arc_colored(painter: &Painter, center: Pos2, radius: f32, start: f32, swe
     if sweep.abs() < 1e-4 || width <= 0.0 {
         return;
     }
+    if crate::retro::cuts_round() {
+        // Its ring is a cut square there ([`ring`]): it runs along that.
+        crate::retro::along_box(painter, center, radius, start, sweep, egui::Stroke::new(width, color_at(center)));
+        return;
+    }
     let f = feather(painter);
     let half = width * 0.5;
     let segs = ((sweep.abs() * radius / 3.0).ceil() as usize).clamp(4, 256);

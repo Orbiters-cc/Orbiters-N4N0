@@ -414,7 +414,8 @@ fn nameplate(p: &egui::Painter, plate: Rect, colours: Option<[[u8; 3]; 2]>, art:
     widgets::frame(p, plate, R, theme::surface_strong());
     let points = paint::squircle_points(plate, theme::squircle(R));
     let along = |at: Pos2| ((at.x - plate.left()) / plate.width().max(1.0)).clamp(0.0, 1.0);
-    if let Some([a, b]) = colours.map(|c| c.map(|[r, g, b]| Color32::from_rgb(r, g, b))) {
+    // (In the one colour of Retro both would be the same bright block, and the name's end of it mud: the plate and its picture.)
+    if let Some([a, b]) = colours.filter(|_| !orbiters_ui::retro::on()).map(|c| c.map(|[r, g, b]| Color32::from_rgb(r, g, b))) {
         paint::fill_convex(p, &points, |at| theme::mix(a, b, along(at)));
     }
     if let Some(t) = art {

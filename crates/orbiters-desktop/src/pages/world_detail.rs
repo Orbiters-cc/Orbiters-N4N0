@@ -682,7 +682,7 @@ impl State {
             }
 
             // Create a new instance bar.
-            let create_title = Txt::new(tr("New instance"), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
+            let create_title = Txt::new(orbiters_ui::retro::caps(tr("New instance")), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
             let g = ui.painter().layout_job(create_title.job(ui.available_width()));
             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, theme::fg());
@@ -733,7 +733,7 @@ impl State {
             ui.add_space(10.0);
 
             // Live instances list (part of the single page scroll — no nested ScrollArea).
-            let open_title = Txt::new(tr("Open instances"), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
+            let open_title = Txt::new(orbiters_ui::retro::caps(tr("Open instances")), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
             let g = ui.painter().layout_job(open_title.job(ui.available_width()));
             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, theme::fg());
@@ -1052,7 +1052,7 @@ fn section_heading(ui: &mut Ui, glyph: &str, title: &str) {
         let (icon_r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
         widgets::icon(ui.painter(), icon_r.center(), glyph, 16.0, theme::accent());
         ui.add_space(6.0);
-        let g = ui.painter().layout_job(Txt::new(title, 15.0).weight(weight::SEMIBOLD).color(theme::fg()).job(ui.available_width()));
+        let g = ui.painter().layout_job(Txt::new(orbiters_ui::retro::caps(title), 15.0).weight(weight::SEMIBOLD).color(theme::fg()).job(ui.available_width()));
         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
         ui.painter().galley(r.min, g, theme::fg());
     });

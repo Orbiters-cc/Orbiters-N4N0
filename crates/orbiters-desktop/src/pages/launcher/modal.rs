@@ -460,7 +460,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     // An instance that takes the account without asking: Select (into Where) in Request invite's place (REQUEST23).
     let select = matches!(reach, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let label = if select.is_some() { tr_ctx("choose an instance", "Select") } else { tr("Request invite") };
-    let wide = |l: &str| widgets::text_size(ui, &Txt::new(l, 12.5).weight(weight::SEMIBOLD)).x + 46.0;
+    let wide = |l: &str| super::row::pill_width(ui, l);
     let pill_w = match reach {
         // As wide as what it says: Select leaves the world's name its room beside Join.
         Reach::Ready | Reach::Waiting | Reach::SignIn => wide(label),
@@ -492,7 +492,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         _ => None,
     };
     let join_label = tr("Join");
-    let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(orbiters_ui::retro::caps(join_label), 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
+    let join_w = if join.is_some() { wide(join_label) } else { 0.0 };
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     let title = Txt::new(title, 16.0).weight(weight::SEMIBOLD);

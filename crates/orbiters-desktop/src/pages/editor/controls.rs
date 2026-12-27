@@ -88,7 +88,7 @@ pub(super) fn header(ui: &mut Ui, glyph: &str, color: Color32, title: &str, sub:
     let tile = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(34.0, 34.0));
     p.rect_filled(tile, theme::radius(11.0), theme::alpha(color, 0.16));
     widgets::icon(p, tile.center(), glyph, 17.0, color);
-    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), w - 46.0);
+    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 15.5).weight(weight::SEMIBOLD), w - 46.0);
     p.galley(pos2(tile.right() + 12.0, r.top() + 22.0), galley, theme::fg_3());
     ui.add_space(10.0);
 }

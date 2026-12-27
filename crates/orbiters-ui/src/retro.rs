@@ -368,6 +368,40 @@ pub fn box_shape(rect: Rect, cuts: [f32; 4], fill: Color32, stroke: Stroke, ppp:
     Shape::Path(PathShape { points, closed: true, fill, stroke: if width > 0.0 { Stroke::new(width, stroke.color).into() } else { egui::epaint::PathStroke::NONE } })
 }
 
+/// An arc's part of the cut square its ring is drawn as: from the angle `start` (0 at the right, clockwise) over `sweep`.
+pub(crate) fn along_box(painter: &Painter, center: Pos2, radius: f32, start: f32, sweep: f32, stroke: Stroke) {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let ppp = painter.ctx().pixels_per_point();
+    let width = whole(stroke.width, ppp);
+    let rect = snapped(Rect::from_center_size(center, Vec2::splat(radius * 2.0 + width)), ppp).shrink(width * 0.5);
+    let cut = round_cut(radius);
+    let mut points = cut_points(rect, [cut; 4]);
+    // From the middle of the top round to it.
+    let first = usize::from(cut >= 0.5) + 1;
+    points.rotate_left(first);
+    points.insert(0, rect.center_top());
+    points.push(rect.center_top());
+    let whole_way: f32 = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let (from, long) = if sweep < 0.0 { (start + sweep, -sweep) } else { (start, sweep) };
+    let from = ((from + FRAC_PI_2) / TAU).rem_euclid(1.0) * whole_way;
+    let to = from + (long / TAU).min(1.0) * whole_way;
+    // (Twice round: a part may pass the start.)
+    let mut line: Vec<Pos2> = Vec::new();
+    let mut at = 0.0;
+    for p in points.windows(2).chain(points.windows(2)) {
+        let side = p[0].distance(p[1]);
+        let (a, b) = ((from - at) / side.max(1e-3), (to - at) / side.max(1e-3));
+        if b > 0.0 && a < 1.0 {
+            if line.is_empty() {
+                line.push(p[0].lerp(p[1], a.max(0.0)));
+            }
+            line.push(p[0].lerp(p[1], b.min(1.0)));
+        }
+        at += side;
+    }
+    painter.add(Shape::line(line, Stroke::new(width, stroke.color)));
+}
+
 /// [`box_shape`], drawn.
 pub fn cut_box(painter: &Painter, rect: Rect, cut: f32, fill: Color32, stroke: Stroke) {
     painter.add(box_shape(rect, [cut; 4], fill, stroke, painter.ctx().pixels_per_point()));
@@ -570,11 +604,11 @@ pub(crate) fn finish(ctx: &Context) {
         layers.push(LayerId::background());
     }
     let masks = seen_by(color, |all| {
-        let mut pass = Pass { ppp, bright: Vec::new(), kept: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
+        let mut pass = Pass { ppp, under: Vec::new(), kept: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
         ctx.graphics_mut(|g| {
             for layer in layers {
                 let Some(list) = g.get_mut(layer) else { continue };
-                pass.bright.clear();
+                pass.under.clear();
                 pass.kept.clear();
                 pass.kept.extend(kept.iter().filter(|(l, _)| *l == layer).map(|(_, r)| *r));
                 for i in 0..list.next_idx().0 {
@@ -593,11 +627,24 @@ pub(crate) fn finish(ctx: &Context) {
     }));
 }
 
+/// Something words may lie on: the step and the opacity at its corners (top left, top right, bottom left, bottom right), as a
+/// veil that fades out is dark at one end only.
+struct Under {
+    area: Rect,
+    corners: [(f32, f32); 4],
+    bright: bool,
+}
+
+/// Pages write light words on a picture, over a veil of their own: it counts as something dark.
+const PICTURE: f32 = 0.3;
+/// How light (OKLCH) what lies under a word may be before a dark word is read better on it than a light one.
+const TURN: f32 = 0.54;
+
 struct Pass<'a> {
     all: &'a mut All,
     ppp: f32,
-    /// What is bright and large enough to carry words, in the order drawn; a dark thing on one is noted too.
-    bright: Vec<(Rect, bool)>,
+    /// What is bright and large enough to carry words, in the order drawn; what lies on such a thing is noted too.
+    under: Vec<Under>,
     kept: Vec<Rect>,
     /// What the shape in hand is cut to.
     clip: Rect,
@@ -618,12 +665,31 @@ impl Pass<'_> {
     /// The colour `c` of a mark or a word at `p`: dark where something bright lies under it.
     fn on(&mut self, c: Color32, p: Pos2) -> Color32 {
         let seen = self.all.see(c);
-        let lit = self.bright.iter().rev().find(|(r, _)| r.contains(p)).is_some_and(|(_, bright)| *bright);
-        if lit && seen.step > 0.42 {
+        if seen.step > 0.42 && self.light_under(p) > TURN {
             // (What is quiet there stays quieter than what is not.)
             return self.ink.gamma_multiply(f32::from(c.a()) / 255.0);
         }
         seen.to
+    }
+
+    /// How light it is at `p`, by all that lies there: a veil over a bright plate makes it dark again.
+    fn light_under(&self, p: Pos2) -> f32 {
+        let (mut light, mut through) = (0.0, 1.0);
+        for u in self.under.iter().rev().filter(|u| u.area.contains(p)) {
+            let at = ((p - u.area.min) / u.area.size().max(Vec2::splat(1.0))).clamp(Vec2::ZERO, Vec2::splat(1.0));
+            let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            let of = |f: fn(&(f32, f32)) -> f32| {
+                let [a, b, c, d] = u.corners.each_ref().map(f);
+                mix(mix(a, b, at.x), mix(c, d, at.x), at.y)
+            };
+            let opacity = of(|c| c.1);
+            light += through * opacity * self.all.ramp.light(of(|c| c.0));
+            through *= 1.0 - opacity;
+            if through < 0.02 {
+                break;
+            }
+        }
+        light + through * PANEL
     }
 
     /// A line's colour: a hairline of a little white is a line of this theme.
@@ -662,9 +728,7 @@ impl Pass<'_> {
                 let at = p.points.iter().fold(Vec2::ZERO, |a, v| a + v.to_vec2()) / p.points.len().max(1) as f32;
                 if p.fill != Color32::TRANSPARENT {
                     p.fill = self.on(p.fill, at.to_pos2());
-                    if p.fill.a() > 200 && self.all.see(p.fill).step > 0.6 {
-                        self.lit(Rect::from_points(&p.points), true);
-                    }
+                    self.lies(Rect::from_points(&p.points), p.fill);
                 }
                 self.path_stroke(&mut p.stroke, at.to_pos2());
             }
@@ -705,10 +769,19 @@ impl Pass<'_> {
         }
     }
 
-    fn lit(&mut self, rect: Rect, bright: bool) {
-        // (A dark thing matters only on a bright one.)
-        if self.bright.len() < 512 && (bright || self.bright.iter().any(|(r, b)| *b && r.intersects(rect))) {
-            self.bright.push((rect, bright));
+    /// Notes that a thing of the colour `c`, as drawn, lies at `area`.
+    fn lies(&mut self, area: Rect, c: Color32) {
+        if c.a() > 0 {
+            let step = self.all.see(c).step;
+            self.note(area, [(step, f32::from(c.a()) / 255.0); 4]);
+        }
+    }
+
+    fn note(&mut self, area: Rect, corners: [(f32, f32); 4]) {
+        // (What is not bright matters only on what is.)
+        let bright = corners.iter().any(|(step, opacity)| *step > 0.6 && *opacity > 0.45);
+        if self.under.len() < 512 && area.intersects(self.clip) && (bright || self.under.iter().any(|u| u.bright && u.area.intersects(area))) {
+            self.under.push(Under { area, corners, bright });
         }
     }
 
@@ -718,6 +791,9 @@ impl Pass<'_> {
             let Some(tint) = m.vertices.iter().map(|v| v.color).find(|c| c.a() > 0) else { return };
             let least = tint.r().min(tint.g()).min(tint.b());
             if i32::from(tint.a()) - i32::from(least) <= 2 {
+                if !self.under.is_empty() {
+                    self.note(m.calc_bounds(), [(PICTURE, f32::from(tint.a()) / 255.0); 4]);
+                }
                 return;
             }
             self.masks.insert(m.texture_id);
@@ -728,11 +804,17 @@ impl Pass<'_> {
             }
         }
         if m.texture_id == TextureId::default() && m.vertices.len() <= 128 {
-            // (All of it: words at the dark end of a gradient are read on that. The soft edge has no colour.)
-            let mut solid = m.vertices.iter().filter(|v| v.color.a() > 0).peekable();
-            if solid.peek().is_some() && solid.all(|v| v.color.a() > 200 && self.all.see(v.color).step > 0.6) {
-                self.lit(m.calc_bounds(), true);
-            }
+            // What it is at each corner: its vertex nearest to that, or the one just inside it where that is the soft edge, which
+            // has no colour.
+            let area = m.calc_bounds();
+            let corners = [area.left_top(), area.right_top(), area.left_bottom(), area.right_bottom()].map(|corner| {
+                let nearest = |seen: bool| m.vertices.iter().filter(|v| !seen || v.color.a() > 0).map(|v| (v.pos.distance(corner), v.color)).min_by(|a, b| a.0.total_cmp(&b.0));
+                match (nearest(false), nearest(true)) {
+                    (Some((edge, _)), Some((d, c))) if d < edge + 2.5 => (self.all.see(c).step, f32::from(c.a()) / 255.0),
+                    _ => (0.0, 0.0),
+                }
+            });
+            self.note(area, corners);
         }
     }
 
@@ -804,18 +886,21 @@ impl Pass<'_> {
             let color = self.on(c.fill, c.center);
             // The ring a dot is cut out of what it lies on with.
             if seen.dot == Sign::None && seen.step < 0.42 {
+                self.lies(Rect::from_center_size(c.center, Vec2::splat(r * 2.2)), color);
                 return Shape::rect_filled(Rect::from_center_size(c.center, Vec2::splat(r * 2.2)), 0.0, color);
             }
             // (Off is drawn in the faintest words' colour.)
             let said = if seen.dot == Sign::None && seen.step > 0.6 { Sign::Ok } else { seen.dot };
             return sign(c.center, r, said, color);
         }
+        // The glow round a dot.
+        if r <= 13.0 && c.stroke.width == 0.0 && seen.dot != Sign::None && c.fill.a() < 64 {
+            return Shape::Noop;
+        }
         let area = Rect::from_center_size(c.center, Vec2::splat(r * 2.0));
         let fill = if c.fill.a() > 0 { self.on(c.fill, c.center) } else { c.fill };
         let ring = Stroke::new(c.stroke.width, if c.stroke.width > 0.0 { self.line(c.stroke.color, c.center) } else { Color32::TRANSPARENT });
-        if fill.a() > 200 {
-            self.lit(area, seen.step > 0.6);
-        }
+        self.lies(area, fill);
         // (A button over a picture.)
         let ring = if ring.width == 0.0 && seen.step < 0.42 && (0.35..0.95).contains(&(f32::from(c.fill.a()) / 255.0)) && r < 40.0 { Stroke::new(1.0, self.at(DIM, 1.0)) } else { ring };
         box_shape(area.expand(c.stroke.width * 0.5), [round_cut(r); 4], fill, ring, self.ppp)
@@ -835,6 +920,8 @@ impl Pass<'_> {
             if !plain && brush.fill_texture_id != TextureId::default() {
                 self.masks.insert(brush.fill_texture_id);
                 r.fill = self.to(r.fill);
+            } else if plain && !self.under.is_empty() {
+                self.note(r.rect, [(PICTURE, f32::from(r.fill.a()) / 255.0); 4]);
             }
             r.stroke.color = self.line(r.stroke.color, r.rect.center());
             if !round {
@@ -862,9 +949,7 @@ impl Pass<'_> {
         let stroked = r.stroke.width > 0.0 && r.stroke.color.a() > 0;
         let edge = if stroked { self.all.see(r.stroke.color).sign } else { Sign::None };
         let mut stroke = Stroke::new(r.stroke.width, if stroked { self.line(r.stroke.color, at) } else { Color32::TRANSPARENT });
-        if r.fill.a() > 200 {
-            self.lit(r.rect, seen.step > 0.6);
-        }
+        self.lies(r.rect, fill);
         let boxed = round && side >= 14.0;
         if warns && !solid && boxed {
             fill = self.at(PANEL, opacity * 7.0);
@@ -1049,6 +1134,23 @@ mod tests {
         let before = format!("{:?}", drawn(Looks::ORBITERS, page));
         assert_ne!(before, format!("{:?}", drawn(retro(COLORS[0]), page)));
         assert_eq!(before, format!("{:?}", drawn(Looks::ORBITERS, page)));
+    }
+
+    /// On a bright plate under a veil that is dark at the left: the name there is read on the veil, what is written at the right on
+    /// the plate.
+    #[test]
+    fn words_are_judged_by_all_that_lies_under_them() {
+        let shapes = drawn(retro(COLORS[0]), |p| {
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 40.0));
+            let plate = paint::squircle_points(r, 12.0);
+            paint::fill_convex(p, &plate, |_| theme::WARN);
+            paint::fill_convex(p, &plate, |at| theme::black(0.8 * (1.0 - (at.x - r.left()) / r.width()).clamp(0.0, 1.0)));
+            for x in [60.0, 280.0] {
+                crate::widgets::text(p, pos2(x, r.center().y), egui::Align2::CENTER_CENTER, &theme::Txt::new("Nova", 13.0).color(theme::fg()));
+            }
+        });
+        let words: Vec<f32> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.override_text_color.unwrap_or(t.fallback_color)) } else { None }).map(crate::look::luminance).collect();
+        assert!(words.len() == 2 && words[0] > 0.5 && words[1] < 0.02, "{words:?}");
     }
 
     #[test]

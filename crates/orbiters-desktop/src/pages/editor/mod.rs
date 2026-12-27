@@ -928,7 +928,7 @@ fn save(source: &Source, edit: &Edit, target: &std::path::Path, view: Option<&fi
 fn tint(kind: orbiters_ui::photo::Kind) -> Color32 {
     use orbiters_ui::photo::Kind;
     match kind {
-        Kind::Light => theme::WARN,
+        Kind::Light => orbiters_ui::retro::kind(theme::WARN),
         Kind::Color => theme::VIOLET,
         Kind::Curves => theme::CYAN,
         Kind::Vignette => theme::fg_2(),

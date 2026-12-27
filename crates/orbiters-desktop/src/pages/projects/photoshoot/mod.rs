@@ -1998,7 +1998,7 @@ fn draw_icon_heading(ui: &mut Ui, glyph: &'static str, color: Color32, title: &s
     let badge = Rect::from_min_size(row.min, vec2(32.0, 32.0));
     ui.painter().rect_filled(badge, theme::radius(10.0), theme::alpha(color, 0.14));
     widgets::icon(ui.painter(), badge.center(), glyph, 16.0, color);
-    widgets::text(ui.painter(), pos2(badge.right() + 12.0, badge.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD));
+    widgets::text(ui.painter(), pos2(badge.right() + 12.0, badge.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 15.0).weight(weight::SEMIBOLD));
     ui.add_space(8.0);
 }
 

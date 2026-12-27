@@ -719,6 +719,9 @@ impl ChatBar {
         if let Bar::Icon(_) = bar {
             panel::n4n0_face(&p, rect.center(), 9.0);
             if unread {
+                if orbiters_ui::retro::on() {
+                    p.circle_filled(rect.center() + vec2(8.0, -7.0), 5.0, theme::ink_900());
+                }
                 p.circle_filled(rect.center() + vec2(8.0, -7.0), 3.5, theme::accent());
                 p.circle_stroke(rect.center() + vec2(8.0, -7.0), 3.5, egui::Stroke::new(1.5, theme::ink_900()));
             }
@@ -729,7 +732,12 @@ impl ChatBar {
             panel::n4n0_face(&p, pos2(rect.left() + 15.0, rect.center().y), 8.0);
         }
         if unread {
-            p.circle_filled(pos2(rect.left() + 21.0, rect.center().y - 6.5), 3.0, theme::accent());
+            let at = pos2(rect.left() + 21.0, rect.center().y - 6.5);
+            if orbiters_ui::retro::on() {
+                // (The face is as bright as the dot: it is cut out of it.)
+                p.circle_filled(at, 4.5, theme::ink_900());
+            }
+            p.circle_filled(at, 3.0, theme::accent());
         }
         let mut right = rect.right() - 6.0;
         if gate(snap) == Gate::Ready && snap.n4n0.voice.installed {

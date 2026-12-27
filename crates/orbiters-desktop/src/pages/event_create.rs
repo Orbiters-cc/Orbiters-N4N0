@@ -2146,7 +2146,7 @@ fn section_head(ui: &mut Ui, id: Id, glyph: &str, title: &str, summary: &str, op
     p.rect_filled(tile, theme::radius(10.0), theme::alpha(theme::accent(), 0.12));
     widgets::icon(p, tile.center(), glyph, 16.0, theme::accent());
     let right = if switch.is_some() { 120.0 } else { 44.0 };
-    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD), w - 90.0 - right);
+    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 14.0).weight(weight::SEMIBOLD), w - 90.0 - right);
     widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(summary, 12.0).color(if invalid { theme::DANGER } else { theme::fg_3() }), w - 90.0 - right);
     let caret = pos2(r.right() - 22.0, r.center().y);
     widgets::icon(p, caret, if open { icons::CARET_UP } else { icons::CARET_DOWN }, 14.0, theme::fg_3());

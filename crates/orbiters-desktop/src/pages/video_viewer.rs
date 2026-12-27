@@ -1437,7 +1437,7 @@ impl VideoViewer {
 
         // Trim header + exact sub-second endpoints + clear Set start / Set end buttons at playhead.
         let (tr_h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-        widgets::text(ui.painter(), pos2(tr_h.left(), tr_h.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Trim"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
+        widgets::text(ui.painter(), pos2(tr_h.left(), tr_h.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Trim")), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
         ui.add_space(3.0);
 
         let trim_summary = tr!(
@@ -1464,7 +1464,7 @@ impl VideoViewer {
 
         ui.add_space(10.0);
         let (cr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-        widgets::text(ui.painter(), pos2(cr.left(), cr.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Crop & framing"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
+        widgets::text(ui.painter(), pos2(cr.left(), cr.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Crop & framing")), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
         ui.add_space(5.0);
 
         // Original + Social media group (matching camera framing picker grouping).

@@ -170,7 +170,15 @@ fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: t
   A new state told apart by its colour alone needs a form, a glyph or a word of its own.
 - **Pictures** are put in the one colour by the painter (`mono`, in `vendor/egui-wgpu`), unless they keep theirs. Whatever must
   keep its colours always (a colour being chosen, a QR code) says `retro::keep(painter, rect)`.
-- **Capitals** (`retro::caps`) for controls, tabs, titles and badges; never for names, messages or sentences.
+- **Capitals** (`retro::caps`) for controls, tabs, badges and headings, by one rule: the headings of a page, of a section and of
+  a card are in capitals on every page; a window or a menu over the page, a row and a tile say theirs as it is written, and so
+  does what is empty or went wrong. Never for names, messages or sentences. What is measured to make room for a word is the word
+  in capitals too, and a measure that is kept is kept with `faces::generation()`: the letters change with the theme.
+- **Words on something bright** are made dark by the pass, by all that lies under them there: a veil over a bright plate, or a
+  picture on it, takes light words again. A picture counts as dark, so a page keeps a veil of its own under words on one.
+- **What the pass cannot know** a page says: `retro::chosen` for what lies under the one chosen among several, `retro::kind` for a
+  colour that says what a thing is and not how it is (a brand, a paid badge: it would be drawn as a warning), `retro::face` for a
+  face in a round frame. What is live is no danger and has a disc, no tape.
 
 `--appearance retro[:<#rrggbb>[:pictures]]` draws any screenshot scene in it; the last word keeps the pictures' colours.
 

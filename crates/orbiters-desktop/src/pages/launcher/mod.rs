@@ -1240,7 +1240,9 @@ pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::Textur
     let points = paint::squircle_points(rect, radius);
     let shows = |at: Pos2| {
         let t = ((at.x - rect.left()) / rect.width().max(1.0) - from) / (1.0 - from).max(0.01);
-        0.62 * anim::ease::in_out(t.clamp(0.0, 1.0))
+        // (Under words all of one colour a picture keeps back.)
+        let most = if orbiters_ui::retro::on() { 0.36 } else { 0.62 };
+        most * anim::ease::in_out(t.clamp(0.0, 1.0))
     };
     if fill == Color32::TRANSPARENT {
         paint::texture_faded(p, &points, rect, texture.id(), uv, |at| theme::white(strength * shows(at)));

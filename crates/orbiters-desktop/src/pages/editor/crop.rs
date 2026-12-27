@@ -641,7 +641,7 @@ fn tool(ui: &mut Ui, id: Id, r: Rect, label: &str, on: bool, enabled: bool, draw
     let p = ui.painter();
     let c = r.center();
     let rad = r.width() * 0.5 * (1.0 - 0.08 * press);
-    p.circle_filled(c, rad, if on { theme::alpha(theme::accent(), 0.16 + 0.06 * hover) } else { theme::white(0.04 + 0.06 * hover) });
+    p.circle_filled(c, rad, orbiters_ui::retro::chosen(if on { theme::alpha(theme::accent(), 0.16 + 0.06 * hover) } else { theme::white(0.04 + 0.06 * hover) }, f32::from(on)));
     let color = if !enabled {
         theme::fg_4()
     } else if on {

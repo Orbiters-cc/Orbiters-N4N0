@@ -60,7 +60,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: 
     let p = ui.painter().clone();
     let mut y = r.top();
     if titled {
-        widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Instances together")), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
         y += HEAD_H;
     }
     let note = |glyph: &str, text: &str, color: Color32, fill: Color32| {

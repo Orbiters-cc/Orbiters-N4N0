@@ -239,7 +239,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, person: &str,
     };
     entrance.section(ui, CAPTION_H + body, &mut |ui, r| {
         let p = ui.painter().clone();
-        let caption = widgets::text(&p, pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Groups"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
+        let caption = widgets::text(&p, pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Groups")), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
         if !list.is_empty() {
             widgets::text(&p, pos2(caption.right() + 8.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(list.len().to_string(), 13.0).color(theme::fg_3()));
         }

@@ -681,7 +681,7 @@ fn added(ui: &mut Ui, e: &CalendarEvent, page: &Overview, invites: Option<&Invit
     p.hline(head.x_range(), head.top(), theme::hairline());
     let y = head.bottom() - 18.0;
     logo::paint(&p, Rect::from_center_size(pos2(head.left() + 10.0, y), logo::size_for_width(20.0)), logo::Look::default());
-    widgets::text(&p, pos2(head.left() + 28.0, y), Align2::LEFT_CENTER, &Txt::new(tr("On Orbiters"), 13.5).weight(weight::SEMIBOLD));
+    widgets::text(&p, pos2(head.left() + 28.0, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("On Orbiters")), 13.5).weight(weight::SEMIBOLD));
     if let Some(url) = orbiters_page(development, page) {
         let b = widgets::Button::new(tr("Open on Orbiters")).icon(icons::ARROW_SQUARE_OUT).size(widgets::Size::Sm).id_salt(("event-orbiters", e.id.as_str()));
         let bw = b.desired_width(ui);

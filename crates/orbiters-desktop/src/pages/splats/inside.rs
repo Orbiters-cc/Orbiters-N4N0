@@ -466,7 +466,7 @@ impl Viewer {
         x += 44.0;
         if seen {
             let on = self.inside.display;
-            let back = if on { theme::alpha(theme::accent(), 0.35) } else { theme::black(0.55) };
+            let back = orbiters_ui::retro::chosen(if on { theme::alpha(theme::accent(), 0.35) } else { theme::black(0.55) }, f32::from(on));
             if IconButton::new(icons::EYE, mark("What is far away or poorly seen")).size(36.0, 16.0).backdrop(back).id_salt("inside-display").show_at(ui, at(x)).clicked() {
                 self.inside.display = !on;
             }

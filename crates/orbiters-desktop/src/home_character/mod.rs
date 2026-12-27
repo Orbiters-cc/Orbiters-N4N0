@@ -49,6 +49,8 @@ enum Found {
 struct From {
     source: Option<Source>,
     file: Stamp,
+    /// Every file it was read from, in one number (`character::files_now`).
+    files: Option<u64>,
     /// The projects known on this computer.
     projects: Stamp,
 }
@@ -73,6 +75,7 @@ struct Answer {
 struct Reader {
     projects: PathBuf,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
+    files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
     load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
 }
 
@@ -81,9 +84,9 @@ impl Default for Reader {
         Self {
             projects: orbiters_projects::data_dir().join("unity-projects.json"),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
+            files: Arc::new(character::files_now),
             load: Arc::new(|source, cancel| {
-                let limits = character::Limits { cancel: Some(cancel), background: true, ..character::Limits::new(READS_FOR) };
-                limits.lower_priority();
+                let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
                 character::load(source, &limits).map_err(|e| format!("{e:#}"))
             }),
         }
@@ -96,19 +99,24 @@ impl Reader {
         let projects = stamp(&self.projects);
         if let Some(b) = before {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-            if b.projects == projects && b.file == file {
+            if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
                 return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same };
             }
         }
         let source = (self.find)(avatar);
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-        let from = From { source: source.clone(), file, projects };
+        let files = source.as_ref().and_then(|s| (self.files)(s));
+        let mut from = From { source: source.clone(), file, files, projects };
         let found = match source {
             None => Found::Nowhere,
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file) => Found::Same,
+            Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, cancel) {
-                Ok(c) => Found::Ready(c),
+                Ok(c) => {
+                    // (What it was read from may be other files than before.)
+                    from.files = (self.files)(&s);
+                    Found::Ready(c)
+                }
                 Err(e) => Found::Failed(e),
             },
         };
@@ -229,6 +237,10 @@ impl Host {
                     }
                 }
                 Found::Ready(character) => {
+                    if !character.left_out.is_empty() {
+                        let some: Vec<&str> = character.left_out.iter().take(12).map(String::as_str).collect();
+                        log_info!("home character: {count} things of the avatar are not shown: {some}", count = character.left_out.len(), some = some.join("; ")); // i18n: not shown (the log)
+                    }
                     self.view.set_character(ctx, Some(character));
                     // An avatar put on comes in; the same one saved again goes on as it was.
                     if self.has.as_deref() != Some(answer.avatar.as_str()) {
@@ -351,11 +363,16 @@ mod tests {
         std::fs::write(&scene, "one").unwrap();
         let broken = Arc::new(AtomicBool::new(false));
         let loads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let files = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let reader = Reader {
             projects: dir.join("projects.json"),
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
+            },
+            files: {
+                let files = files.clone();
+                Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
             },
             load: {
                 let (broken, loads) = (broken.clone(), loads.clone());
@@ -389,16 +406,23 @@ mod tests {
         host.looked = None;
         assert!(until(&mut host, &wearing(2), &|h| h.working.is_none()));
         assert_eq!(loads.lock().unwrap().len(), 2);
+        // A material of it saved, the scene as it was: read again, once.
+        files.store(2, Ordering::Relaxed);
+        for _ in 0..2 {
+            host.looked = None;
+            assert!(until(&mut host, &wearing(2), &|h| h.working.is_none()));
+        }
+        assert_eq!(loads.lock().unwrap().len(), 3);
         // Saved while it cannot be read: what is shown stays.
         broken.store(true, Ordering::Relaxed);
         std::fs::write(&scene, "two and more").unwrap();
         host.looked = None;
-        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 3));
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
         assert!(host.ready());
         broken.store(false, Ordering::Relaxed);
         std::fs::write(&scene, "three and even more").unwrap();
         host.looked = None;
-        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 4));
+        assert!(until(&mut host, &wearing(2), &|h| h.working.is_none() && loads.lock().unwrap().len() == 5));
         // Switched off, or drawn plainly: nothing.
         let mut off = wearing(2);
         off.settings.home.character = false;

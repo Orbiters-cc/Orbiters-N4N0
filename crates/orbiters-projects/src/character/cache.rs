@@ -32,9 +32,9 @@ pub(super) fn path(s: &Source) -> PathBuf {
     crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}.orb"))
 }
 
-pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
-    let path = path(s);
-    let mut f = File::open(&path).ok()?;
+/// The kept file of `s`, read up to its character, what it was read from, and how many bytes the character takes.
+fn open(s: &Source) -> Option<(File, Header, usize)> {
+    let mut f = File::open(path(s)).ok()?;
     let size = usize::try_from(f.metadata().ok()?.len()).ok()?;
     let mut len = [0; 4];
     f.read_exact(&mut len).ok()?;
@@ -45,7 +45,19 @@ pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
     let mut header = vec![0; n];
     f.read_exact(&mut header).ok()?;
     let h: Header = serde_json::from_slice(&header).ok()?;
-    if h.reader != READER || h.version != VERSION || &h.source != s || h.files.is_empty() || h.files.len() > limits.max_files {
+    (h.reader == READER && h.version == VERSION && &h.source == s && !h.files.is_empty()).then_some((f, h, size - n - 4))
+}
+
+/// The files the kept character was read from, as they are now, in one number: another one, and it is read again.
+pub(super) fn files_now(s: &Source) -> Option<u64> {
+    let (_, h, _) = open(s)?;
+    let now: Vec<_> = h.files.into_iter().map(|(p, _)| (stamp(&p), p)).collect();
+    Some(crate::scene::model::xxh64(&serde_json::to_vec(&now).ok()?, 0))
+}
+
+pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
+    let (mut f, h, size) = open(s)?;
+    if h.files.len() > limits.max_files {
         return None;
     }
     for (p, t) in h.files {
@@ -54,7 +66,7 @@ pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
             return None;
         }
     }
-    let mut bytes = vec![0; size - n - 4];
+    let mut bytes = vec![0; size];
     for block in bytes.chunks_mut(1 << 20) {
         limits.check("reading cached avatar").ok()?;
         f.read_exact(block).ok()?;
@@ -66,7 +78,7 @@ pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
     {
         return None;
     }
-    let _ = File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
+    let _ = File::options().write(true).open(path(s)).and_then(|f| f.set_modified(SystemTime::now()));
     Some(c)
 }
 
@@ -148,6 +160,23 @@ fn trim(dir: &Path, budget: u64) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Any file it was read from, saved again or gone, is seen; nothing kept says nothing.
+    #[test]
+    fn a_file_saved_again_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (scene, material) = (dir.path().join("a.unity"), dir.path().join("fur.mat"));
+        fs::write(&scene, "scene").unwrap();
+        fs::write(&material, "red").unwrap();
+        let s = Source { project: dir.path().into(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: format!("avtr_{}", uuid::Uuid::new_v4()) };
+        assert_eq!(files_now(&s), None);
+        let started = SystemTime::now() + std::time::Duration::from_secs(60);
+        save(&s, &Character::default(), vec![scene, material.clone()], started, &Limits::default()).unwrap();
+        let kept = files_now(&s).unwrap();
+        assert_eq!(files_now(&s), Some(kept));
+        fs::write(&material, "bright red").unwrap();
+        assert_ne!(files_now(&s), Some(kept));
+        fs::remove_file(path(&s)).unwrap();
+    }
     #[test]
     fn least_recently_used_files_go_first() {
         let dir = tempfile::tempdir().unwrap();

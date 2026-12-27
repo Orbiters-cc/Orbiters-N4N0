@@ -274,6 +274,7 @@ pub enum Look {
     SocialSend,
     SocialAttach,
     SocialAttached,
+    SocialKeyCap(char),
     SocialLive,
     SocialLiveFace(usize),
     /// A message's press area, the row of the message pressed (Copy, Report…, ×), the report's reason, its Include, its Send / Cancel.
@@ -306,11 +307,12 @@ pub enum Look {
     FootprintView(Option<crate::live_graph::LiveView>),
     /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`]).
     FootprintOff(crate::footprint_view::TurnOff),
-    /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a button (its action
+    /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
     /// says which).
     PublicAvatarTile(usize),
     PublicAvatarField,
     PublicAvatarChip,
+    PublicAvatarKey,
     PublicAvatarButton,
     HistoryRow(usize),
     HistoryCopy(usize),
@@ -349,6 +351,7 @@ pub enum Look {
     ProblemPicture,
     ProblemSend,
     ProblemAgain,
+    ProblemKey(char),
     /// The first-person video's button left of Free space ([`RecordPill`]).
     RecordPill,
     /// The videos' microphone (batch 1246): on the camera's Video tile, and beside the record button above the pages.

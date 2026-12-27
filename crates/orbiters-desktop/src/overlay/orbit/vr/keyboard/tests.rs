@@ -13,7 +13,7 @@ fn up() -> Typed {
     let page = [Quad { transform: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.55], [0.0, 0.0, 1.0, -0.75]] }, width: 0.7, height: 0.45 }];
     let mut typed = Typed::default();
     let field = Field { which: Which::Problem, enter: Enter::Done, starts: false };
-    typed.turn(Some(field), KeyboardLayout::Qwerty, Some(&Scene { head, page: &page, menus: &[], hand: None, size: 1.0 }), Default::default(), true, 0.011);
+    typed.turn(Some(field), KeyboardLayout::Qwerty, Some(&Scene { head, page: &page, menus: &[], size: 1.0 }), Default::default(), true, 0.011);
     typed
 }
 
@@ -98,4 +98,42 @@ fn a_hand_on_the_keyboard_is_blocked_and_never_the_menus_pointer() {
     // The right lets its key go: nothing of the menus' is let go.
     let (pointer, let_go, ..) = turn([true, false], [false, true], [true, false]);
     assert_eq!((pointer, let_go), (Some(0), None));
+}
+
+/// Around VRChat's Quick Menu the page is on the hand, and only there: the wheel's and the camera's stand where they opened, and so does the menu asked for by
+/// itself, also over an open Quick Menu.
+#[test]
+fn only_the_quick_menu_s_page_is_on_a_hand() {
+    use super::super::on_a_hand;
+    use crate::overlay::orbit::Around;
+    assert!(on_a_hand(Some(Around::QuickMenu), false));
+    for (menu, standalone) in [(Some(Around::QuickMenu), true), (Some(Around::Wheel), false), (Some(Around::Camera), false), (None, false)] {
+        assert!(!on_a_hand(menu, standalone), "{menu:?} {standalone}");
+    }
+}
+
+/// The keyboard goes as the menu is taken in a hand, a trigger down on a key: the trigger stays taken from VRChat while the laser is on the menu, and is no press
+/// of the page's until it is pulled again.
+#[test]
+fn a_trigger_down_on_a_key_as_it_goes_presses_nothing_of_the_page() {
+    let (mut routes, mut block, mut panel_press) = ([CameraTrigger::default(); 2], Block::default(), [false; 2]);
+    let (mut active, mut was) = (None, [false; 2]);
+    let mut turn = |on: bool, keys: bool, down: bool| {
+        let asked = block.blocked();
+        let mut triggers = [false, down];
+        let routed = route_pointer(
+            PointerState { camera_triggers: &mut routes, block: &mut block, panel_press: &mut panel_press, active, trigger_was: was },
+            [false, on], [false, keys], [false; 2], &mut triggers, |_| (false, false), asked, [None; 2], |_| [None; 2],
+        );
+        (active, was) = (routed.active, triggers);
+        // As the update takes a press: the pointer's hand, down now and not before.
+        (routed.active == Some(1) && triggers[1] && !routed.was[1] && routed.press_allowed[1], routed.blocked[1])
+    };
+    turn(false, true, false);
+    assert_eq!(turn(false, true, true), (false, true));
+    for _ in 0..5 {
+        assert_eq!(turn(true, false, true), (false, true), "held on, now over the page");
+    }
+    turn(true, false, false);
+    assert_eq!(turn(true, false, true), (true, true), "pulled again");
 }

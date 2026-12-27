@@ -588,6 +588,7 @@ impl Panels {
             }
             // Shown or not: another tab, the sheet or the menu closed, and what turned on its side panel stops at once, not started again (verify-r15 B2).
             worlds.set_shown(self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds));
+            worlds.set_keys_apart(self.facts.keys_apart);
             worlds.update_alone(snap, &self.backend);
             if self.facts.sheet == Some(Sheet::Worlds) && !worlds.open {
                 self.close_sheet();
@@ -775,6 +776,7 @@ impl Panels {
             reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)).or_else(|| elsewhere.first().and_then(|dir| snap.away(dir)).map(|a| a.fraction)),
             waiting: snap.reconstruct_queue.len(),
             desktop: snap.n4n0.desktop_mode || !snap.steamvr.running,
+            keys_apart: self.stands && !snap.n4n0.desktop_mode && snap.steamvr.running,
             // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value
             // (batch 1203: the tile was lit from the setting while its press flipped the menu's own copy).
             fast_walk: menu.fast_walk,
@@ -869,18 +871,22 @@ impl Panels {
             social: if self.facts.sheet != Some(Sheet::Social) {
                 panels::social_sheet::preview(snap, &self.social, orbiters_core::launcher_seen::now())
             } else {
-                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.assistant_now(snap), self.social_list_at());
+                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.no_page_keys(), self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
                 if !snap.settings.reduce_motion
                     && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
                 {
                     s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;
+                }
+                // A question that is not read whole over the keys takes their place until it is answered (what is typed stays).
+                if s.keys && talk_question.as_deref().is_some_and(|q| !panels::talk_question_fits_over_keys(q)) {
+                    s.keys = false;
                 }
                 s
             },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) {
-                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.avatars_cursor);
+                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.no_page_keys(), self.avatars_cursor, self.stage.host.menu.layout);
                 facts.favorite_page = self.avatar_favorite_page.as_ref().map(|(_, page)| *page);
                 facts
             } else { Default::default() },
@@ -1047,7 +1053,7 @@ impl Panels {
         self.problem_turn(snap);
         let desktop = self.facts.desktop;
         let mut left_menu_field = false;
-        // In a headset a page that is typed in has its keyboard at once, however it was come to.
+        // In a headset a page that is typed in has its keyboard at once, however it was come to, on it or apart.
         let typed = (on_sheet && !desktop && self.stage.host.menu.shows_keyboard()).then_some(self.stage.host.menu.page);
         if self.menu_typed != typed {
             self.menu_typed = typed;
@@ -1056,7 +1062,7 @@ impl Panels {
                 self.dirty_takeover();
             }
         }
-        let menu_focused = on_sheet && self.menu_typing;
+        let menu_focused = on_sheet && (self.menu_typing || !self.facts.no_page_keys());
         let host = &mut self.stage.host;
         let mut effects = if menu_focused {
             let on_search = host.menu.page == Page::Search;

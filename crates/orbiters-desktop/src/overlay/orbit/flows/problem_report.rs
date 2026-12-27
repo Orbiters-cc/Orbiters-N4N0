@@ -1,4 +1,4 @@
-//! "Report a problem" from the bug over every page (batch 1235), as a person does it: the bug, what went wrong, words typed on the headset's keyboard and the
+//! "Report a problem" from the bug over every page (batch 1235), as a person does it: the bug, what went wrong, words typed on the page's keys and the
 //! computer's, or spoken; Send; and what the page says then. On a headset's sheet and on a screen's.
 
 use super::*;
@@ -36,20 +36,19 @@ fn a_problem_is_told_from_the_bug_on_any_page_and_sent_once() {
         assert_eq!(person.find(Action::ProblemSend), None);
         person.press(Action::ProblemWhat(What::HearsNot));
         person.turns(2);
-        // Words: on the keyboard under the page in a headset, on the computer's anywhere.
+        // Words: on the page's keys in a headset, on the computer's anywhere.
         person.press(Action::ProblemField);
         person.turns(2);
         assert!(person.panels.field_focused(), "the computer's keys go to the field, and no shortcut is taken from them");
-        assert_eq!(person.panels.keyboard_for().is_some(), !desktop, "the headset's own keyboard comes up, on a screen none does");
+        assert_eq!(person.find(Action::ProblemType('h')).is_some(), !desktop);
         if !desktop {
-            let snap = person.snap.clone();
-            for key in [KeyInput::Text("H".into()), KeyInput::Text("i".into())] {
-                person.panels.type_key(&key, &snap);
+            for c in ['h', 'i'] {
+                person.press(Action::ProblemType(c));
+                person.turns(1);
             }
-            person.turns(1);
             assert_eq!(person.panels.facts.problem.words, "Hi");
-            person.panels.type_key(&KeyInput::Backspace, &snap);
-            person.panels.type_key(&KeyInput::Backspace, &snap);
+            person.press(Action::ProblemBackspace);
+            person.press(Action::ProblemBackspace);
             person.turns(1);
             assert_eq!(person.panels.facts.problem.words, "");
         }

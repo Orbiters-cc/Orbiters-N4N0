@@ -2871,6 +2871,15 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
+    /// Whether the menus this is on stand still in the room, where what is typed has a keyboard apart from the page. A key held as that changes is over with.
+    pub fn set_keys_apart(&mut self, apart: bool) {
+        if self.panel.keys_apart != apart {
+            self.panel.set_keys_apart(apart);
+            self.backspace_held = None;
+            self.panel.backspace_pressed = false;
+        }
+    }
+
     /// The headset's keyboard was put away.
     pub fn stop_typing(&mut self) {
         if self.open {

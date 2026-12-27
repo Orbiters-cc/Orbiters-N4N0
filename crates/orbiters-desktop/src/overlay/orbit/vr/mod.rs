@@ -471,6 +471,12 @@ impl Drop for OrbitVr {
     }
 }
 
+/// Whether the page of these menus is on the hand that opened them: around VRChat's Quick Menu, which is on that hand. The wheel's page and the
+/// camera's stand in the room where they opened, and so does the menu asked for by itself (`standalone`), wherever it is then put.
+fn on_a_hand(menu: Option<Around>, standalone: bool) -> bool {
+    menu == Some(Around::QuickMenu) && !standalone
+}
+
 /// Controller `device` and its pose `lead` seconds from now, while it is tracked.
 fn device_ahead(steamvr: &vr::Client, lead: f32, device: u32) -> Option<(u32, Matrix34)> {
     let mut poses = [Pose::default(); MAX_DEVICES];
@@ -1545,12 +1551,14 @@ impl OrbitVr {
             (Some(Around::Wheel), Open::Wheel(hand)) if !standalone => wheel_scale(self.wheel_fractions[hand], settings.vr_size),
             _ => settings.vr_size,
         };
+        // Whether the panels are held or placed is decided here, for their plane and for the keyboard of what is typed on them.
+        let held = on_a_hand(menu, standalone);
         let plane = match (menu, open) {
             _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size }),
             (Some(Around::Wheel), Open::Wheel(hand)) => devices[hand].map(|d| wheel_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, menu_size)),
             // Where the camera is: camera-core's Follow settles a jump itself, every step checked clear of the camera's picture (Enzo, F19).
             (Some(Around::Camera), _) => camera_plane,
-            (Some(Around::QuickMenu), Open::QuickMenu(hand)) => devices[hand].map(|d| quick_menu_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
+            (Some(Around::QuickMenu), Open::QuickMenu(hand)) if held => devices[hand].map(|d| quick_menu_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
             _ => None,
         };
         // A hand out of tracking for a moment: the parts stay where it was.
@@ -1711,6 +1719,7 @@ impl OrbitVr {
         self.panels.takeover_place = Some(sheet_place_at(Zone::Takeover, page));
         self.panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
         self.panels.view_taken = cx.world_status.small_taken;
+        self.panels.set_stands(!held);
         self.panels.set_open(menu, places, cx.snap);
         // The standalone menu opens on All tools, and its page closed closes it, after the presses below.
         if standalone && !self.standalone.homed {
@@ -2041,7 +2050,7 @@ impl OrbitVr {
             }
         }
         // The keyboard under the page (batch 1253): the hands on it are none of the menus' pointers ([`keyboard`]).
-        let on_keys = self.keyboard_turn(&cx, menu, standalone, sheet_up, page, &head, hands_at, open, dt).then(|| {
+        let on_keys = self.keyboard_turn(&cx, menu, standalone, sheet_up, page, &head, dt).then(|| {
             let hands = std::array::from_fn(|h| keyboard::Hand {
                 ray: lasers[h].map(|tip| space::ray(&tip)),
                 part: hits[h].map(|(_, _, hit)| hit.distance),
@@ -2261,6 +2270,8 @@ impl OrbitVr {
         }
         turn.clicked |= self.keyboard.typed.triggers(&mut self.panels, cx.snap, std::array::from_fn(|h| triggers[h] && on_keys[h]), was, press_allowed, now);
         self.trigger_was = triggers;
+        // Backspace held on a page's keyboard, after the let-gos: nothing more goes once the trigger is up.
+        turn.clicked |= self.panels.hold_backspace(cx.snap);
 
         // Beams, from the tip to where they end.
         for hand in 0..2 {
@@ -2914,7 +2925,7 @@ impl OrbitVr {
 
     /// The keyboard's turn: up for the field that is typed in, under its page, among the menus as they lie at rest. Says whether it is there.
     #[allow(clippy::too_many_arguments)]
-    fn keyboard_turn(&mut self, cx: &Cx<'_, '_>, menu: Option<Around>, standalone: bool, sheet_up: bool, page: f32, head: &Matrix34, hands: [Option<Matrix34>; 2], open: Open, dt: f32) -> bool {
+    fn keyboard_turn(&mut self, cx: &Cx<'_, '_>, menu: Option<Around>, standalone: bool, sheet_up: bool, page: f32, head: &Matrix34, dt: f32) -> bool {
         let field = self.panels.keyboard_for().filter(|_| self.aligning.is_none());
         let gone = !self.keyboard.visible();
         if field.is_none() && gone {
@@ -2933,20 +2944,13 @@ impl OrbitVr {
                 _ => menus.push(quad),
             }
         }
-        // VRChat's own menu round its plane, and its camera's panel.
+        // VRChat's wheel round its plane, and its camera's panel.
         let around = |plane: &Plane, [width, height]: [f32; 2]| Quad { transform: plane.frame, width: width * plane.unit, height: height * plane.unit };
-        match menu {
-            Some(Around::QuickMenu) if !standalone => menus.push(around(&plane, [704.0, 524.0])),
-            Some(Around::Wheel) if !standalone => menus.push(around(&plane, [218.0, 218.0])),
-            _ => {}
+        if menu == Some(Around::Wheel) && !standalone {
+            menus.push(around(&plane, [218.0, 218.0]));
         }
         menus.extend(self.camera_plane_now.as_ref().map(|camera| around(camera, camera_track::PANEL_SIZE)));
-        let holds = match open {
-            _ if standalone => self.standalone.held(),
-            Open::Wheel(hand) | Open::QuickMenu(hand) => Some(hand),
-            Open::Closed => None,
-        };
-        let scene = super::keyboard::place::Scene { head: *head, page: &pages, menus: &menus, hand: holds.and_then(|h| hands[h]), size: cx.snap.settings.orbit.vr_size };
+        let scene = super::keyboard::place::Scene { head: *head, page: &pages, menus: &menus, size: cx.snap.settings.orbit.vr_size };
         let now = super::keyboard::place::Now { typed_on: false, carried: standalone && self.standalone.held().is_some(), at_once: cx.snap.settings.reduce_motion };
         self.keyboard.typed.turn(field, self.panels.stage.host.menu.layout, Some(&scene), now, gone, dt);
         field.is_some()

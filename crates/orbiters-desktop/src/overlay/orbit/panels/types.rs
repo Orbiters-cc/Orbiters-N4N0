@@ -64,12 +64,17 @@ pub enum Action {
     AvatarGunPick(usize),
     AvatarGunRetry,
     /// Public Avatars ([`public_avatars_sheet`]): the sheet; an avatar pressed (its place in the page's tiles); a list's Show
-    /// more; Try again; the search field; the platform and rank chips; Equip.
+    /// more; Try again; the search field; a key of its keyboard (space included), Backspace, Search; the platform and rank
+    /// chips; Equip.
     PublicAvatars,
     PublicAvatarPick(usize),
     PublicAvatarMore(crate::public_avatars::Kind),
     PublicAvatarRetry,
     PublicAvatarField,
+    PublicAvatarKey(char),
+    PublicAvatarBackspace,
+    PublicAvatarClear,
+    PublicAvatarDone,
     PublicAvatarPlatform,
     PublicAvatarRank,
     /// The last-upload chip, the order chip, the maker in the pane (their avatars), the maker's chip (taken off).
@@ -172,6 +177,9 @@ pub enum Action {
     ProblemPicture,
     ProblemSend,
     ProblemAgain,
+    ProblemType(char),
+    ProblemBackspace,
+    ProblemKeysAway,
     /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
     FreeSpace,
     /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
@@ -337,10 +345,14 @@ pub enum Action {
     SocialWrite,
     SocialInstances(bool),
     SocialWith(bool),
+    /// The composer (batch 1202): a key of the page's keyboard, Backspace, the keys put away, Send, the microphone for the field, a
+    /// picture to join to the message and its removal.
+    SocialType(char),
+    SocialBackspace,
+    SocialKeysAway,
     /// The search over Social's people (batch 1202 round 5): typing in it, and emptying it.
     SocialFind,
     SocialFindClear,
-    /// The composer (batch 1202): Send, the microphone for the field, a picture to join to the message and its removal.
     SocialSend,
     SocialMic,
     SocialAttach,
@@ -871,6 +883,9 @@ pub struct Facts {
     pub waiting: usize,
     /// VRChat in desktop mode: no fast walk, no tracking, and a real keyboard.
     pub desktop: bool,
+    /// The menus stand still in the room: what is typed has a keyboard of its own under the page, and the page draws none
+    /// ([`crate::overlay::orbit::keyboard`]). On the hand that holds them the keys are the page's.
+    pub keys_apart: bool,
     pub fast_walk: bool,
     /// What would make it the better way, when it is on and goes through the play space.
     pub fast_walk_lesser: Option<&'static str>,
@@ -1070,6 +1085,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// The page typed in draws no keys of its own: a screen's has the computer's keyboard, one that stands in the room the headset's.
+    pub fn no_page_keys(&self) -> bool {
+        self.desktop || self.keys_apart
+    }
+
     /// A Mac overlay must not offer a Play action the window will ignore.
     pub fn offers_hand_player(&self) -> bool {
         !self.mac || crate::hand_player::SUPPORTED

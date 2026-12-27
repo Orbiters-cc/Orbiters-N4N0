@@ -168,6 +168,7 @@ use recents::*;
 mod sheets;
 mod sync;
 mod actions;
+mod erase;
 pub mod keyboard;
 mod problem;
 mod typing;
@@ -589,6 +590,10 @@ pub struct Panels {
     share: camera_share::CameraShare,
     /// A share button pressed: it acts when let go on it, never when its part went away under the trigger.
     share_held: Option<Action>,
+    /// Backspace held on the page's keyboard (batch 1233, [`erase`]).
+    backspace_held: Option<orbiters_n4n0_core::menu::erase::HeldBackspace>,
+    /// The menus stand still in the room, on no hand ([`Self::set_stands`]).
+    stands: bool,
     /// "Share 3D capture" (REQUEST18 3): the first time's question up on its tile, for the capture it names; that capture's
     /// thumbnail (its folder, and the picture once read), and the read under way.
     share_asking: Option<u64>,
@@ -910,6 +915,8 @@ impl Panels {
             web: None,
             share: Default::default(),
             share_held: None,
+            backspace_held: None,
+            stands: false,
             share_asking: None,
             share_thumb: None,
             share_thumb_coming: None,
@@ -2523,17 +2530,17 @@ fn social_faces(
 }
 
 /// The Windows GPU sheet, software fallback and page worker must paint the same controls their hit tests use.
-fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, field_focused: bool) {
+fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, hide_keyboard: bool, field_focused: bool) {
     if panels::states_sheet::on_states(view.menu) {
         panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, facts.deleting_state.as_deref(), view.hover, view.pressed);
         return;
     }
     if retro {
-        menu_retro::draw_for(p, egui::Pos2::ZERO, view, true);
+        menu_retro::draw_for(p, egui::Pos2::ZERO, view, hide_keyboard);
     } else {
-        panels::menu_page_for(p, view, true, field_focused);
+        panels::menu_page_for(p, view, hide_keyboard, field_focused);
     }
-    panels::history_sheet::draw_on_menu(p, view.menu, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
+    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
 }
 
 #[cfg(test)]

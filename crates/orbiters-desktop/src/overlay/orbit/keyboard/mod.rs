@@ -1,7 +1,8 @@
 //! The headset's own keyboard (batch 1253, the owner: "The keyboard is too small and it would be nice if it was a separate element that
 //! appears a bit on an angle to make it easier to use and closer to the user"): what its keys are, where each lies, what a press on one
 //! says, and how it is drawn. Where it stands is [`place`]'s, whose text it types in is [`super::typing`]'s, and its overlay and the hands'
-//! lasers are `super::vr::keyboard`'s. On a screen there is none: the computer has a keyboard.
+//! lasers are `super::vr::keyboard`'s. It is there for menus that stand in the room: on the hand that holds them the page has its keys, and on a screen
+//! the computer has a keyboard.
 //!
 //! Its keys hang free, with nothing behind them, as everything that floats does. The room round a key is the key's: a laser between two is on
 //! the nearer one, never on nothing.
@@ -328,7 +329,7 @@ fn paint_key(p: &Painter, key: Key, rect: Rect, now: &Look, hovered: bool, press
             widgets::icon(p, rect.center() - vec2(0.0, 9.0), icons::KEYBOARD, 36.0, ink);
             widgets::icon(p, rect.center() + vec2(0.0, 22.0), icons::CARET_DOWN, 22.0, ink);
         }
-        Key::Other => words(if now.signs { "ABC" } else { "?123" }, 30.0, weight::SEMIBOLD), // i18n: not shown (letters and signs, the same in every language)
+        Key::Other => words(if now.signs { "ABC" } else { "@#é" }, 30.0, weight::SEMIBOLD), // i18n: not shown (letters and signs, the same in every language)
         Key::Shift => shift(p, rect.center(), ink, now.shift),
         Key::Enter => {
             let (icon, said) = match now.enter {

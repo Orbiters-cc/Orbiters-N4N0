@@ -51,10 +51,27 @@ impl Panels {
         self.field_focused()
     }
 
+    /// Whether the menus stand still in the room, or are on the hand that holds them (`super::vr` lays them and says so): what is typed goes on in the other
+    /// keyboard, with its words, its caret and its layout, which are the field's. A key held as they change is over with: the trigger still down
+    /// presses none of the other's.
+    pub fn set_stands(&mut self, stands: bool) {
+        if self.stands == stands {
+            return;
+        }
+        self.stands = stands;
+        self.facts.keys_apart = stands && !self.facts.desktop;
+        self.backspace_held = None;
+        self.stage.host.dirty = true;
+        self.dirty_takeover();
+        if let Some(worlds) = self.stage.worlds.as_mut() {
+            worlds.set_keys_apart(self.facts.keys_apart);
+        }
+    }
+
     fn typed_in(&self) -> Option<Which> {
         self.open?;
         match self.facts.sheet? {
-            Sheet::Menu => (self.menu_typing && self.stage.host.menu.shows_keyboard()).then_some(Which::Menu(self.stage.host.menu.page)),
+            Sheet::Menu => ((self.menu_typing || !self.facts.no_page_keys()) && self.stage.host.menu.shows_keyboard()).then_some(Which::Menu(self.stage.host.menu.page)),
             Sheet::Worlds => self.stage.worlds.as_ref().filter(|w| w.typing()).map(|w| Which::World(w.page())),
             Sheet::Social => self.social.typing.then_some(if self.social.finding { Which::SocialSearch } else { Which::SocialMessage }),
             Sheet::PublicAvatars => self.avatars_typing.then_some(Which::PublicAvatars),
@@ -63,9 +80,10 @@ impl Panels {
         }
     }
 
-    /// The field the headset's keyboard comes up for: none on a screen, which has the computer's.
+    /// The field the headset's keyboard comes up for: none on a screen, which has the computer's, and none while the menus are on the hand that holds
+    /// them, where the page has its keys.
     pub fn keyboard_for(&self) -> Option<Field> {
-        let which = self.typed_in().filter(|_| !self.facts.desktop && self.takeover.is_some())?;
+        let which = self.typed_in().filter(|_| self.facts.keys_apart && self.takeover.is_some())?;
         let enter = match which {
             Which::Menu(Page::Search) | Which::World(WorldPage::Typing) | Which::PublicAvatars => Enter::Search,
             Which::SocialMessage => Enter::Send,

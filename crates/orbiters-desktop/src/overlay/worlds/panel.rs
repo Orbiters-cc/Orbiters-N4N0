@@ -550,9 +550,10 @@ pub struct Panel {
     pub page: Page,
     pub query: String,
     pub results_page: usize,
-    /// On a sheet, whose head has the way back: this panel's own does not show. Nor do its keys: a headset's menus have a keyboard of their own
-    /// (`overlay::orbit::keyboard`).
+    /// On a sheet, whose head has the way back: this panel's own does not show.
     pub on_sheet: bool,
+    /// On a sheet that stands still in the room: what is typed has a keyboard of its own (`overlay::orbit::keyboard`), and this panel draws none.
+    pub keys_apart: bool,
     /// That keyboard was put away while something is written: the field brings it back.
     keys_away: bool,
     /// Whether things move, or are simply there (Reduce motion).
@@ -1518,14 +1519,21 @@ impl Panel {
         self.dirty = true;
     }
 
-    /// Whether the page draws keys: the panel standing alone in a headset.
+    /// Whether the page draws keys: in a headset, where no keyboard stands apart.
     fn has_keys(&self, status: &Status) -> bool {
-        status.headset && !self.on_sheet
+        status.headset && !self.keys_apart
+    }
+
+    /// Its keys are now a keyboard apart, or the page's again. What was typed stays; one put away is not, where the page has its keys.
+    pub fn set_keys_apart(&mut self, apart: bool) {
+        self.keys_apart = apart;
+        self.keys_away &= apart;
+        self.dirty = true;
     }
 
     /// The list a world's page came from: what was searched, still typed in; where a headset's own keyboard would come up over it, only read.
     fn back_to_list(&self, status: &Status) -> Page {
-        if self.query.is_empty() || status.headset && self.on_sheet { Page::Browse } else { Page::Typing }
+        if self.query.is_empty() || status.headset && self.keys_apart { Page::Browse } else { Page::Typing }
     }
 
     /// The headset's keyboard put away: a search shows what it found, and what is being written stays.
@@ -4985,12 +4993,14 @@ mod tests {
         assert!(vr_targets.iter().any(|(t, _)| matches!(t, Target::Key(_))), "VR keeps on-screen keyboard");
         assert!(vr_targets.iter().filter(|(t, _)| matches!(t, Target::Card(_))).all(|(_, r)| r.bottom() <= 240.0), "VR cards stay above keyboard");
 
-        // On the headset's sheet the keyboard is its own, apart: the page has the room, and no key.
-        let sheet = Panel { page: Page::Typing, on_sheet: true, ..Default::default() };
+        // On the sheet of a menu held in a hand too; on one that stands in the room the keyboard is its own, apart: the page has the room, and no key.
+        let held = Panel { page: Page::Typing, on_sheet: true, ..Default::default() };
+        assert!(held.targets(&vr_data).iter().any(|(t, _)| matches!(t, Target::Key(_))));
+        let sheet = Panel { page: Page::Typing, on_sheet: true, keys_apart: true, ..Default::default() };
         let targets: Vec<Target> = sheet.targets(&vr_data).into_iter().map(|(t, _)| t).collect();
         assert!(!targets.iter().any(|t| matches!(t, Target::Key(_) | Target::Space | Target::Backspace)), "no keys on the sheet's page");
         assert_eq!(targets.iter().filter(|t| matches!(t, Target::Card(_))).count(), desktop_cards);
-        let mut sheet = Panel { page: Page::Compose(Compose::Comment), on_sheet: true, draft: "Lovely".into(), ..Default::default() };
+        let mut sheet = Panel { page: Page::Compose(Compose::Comment), on_sheet: true, keys_apart: true, draft: "Lovely".into(), ..Default::default() };
         assert!(sheet.typing() && !sheet.targets(&vr_data).iter().any(|(t, _)| matches!(t, Target::Key(_))));
         assert!(sheet.stop_typing(&vr_data, 1.0).is_empty() && !sheet.typing());
         assert_eq!((sheet.page, sheet.draft.as_str()), (Page::Compose(Compose::Comment), "Lovely"), "put away, what was written stays");

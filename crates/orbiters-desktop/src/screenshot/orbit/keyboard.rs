@@ -1,5 +1,6 @@
-//! `--only orbit-keyboard`: the headset's own keyboard (batch 1253) with the page it types in, as the eyes see both where they stand
-//! ([`place`]): on the Quick Menu held in either hand and before a page in the room, in both looks; then its keys alone, in each state and language.
+//! `--only orbit-keyboard`: what is typed in a headset (batch 1253), as the eyes see it, in both looks: a page that stands in the room with the keyboard
+//! under it ([`place`]), and the same page on the Quick Menu held in either hand, with its keys on it. Then the keyboard's keys alone, in each state
+//! and language.
 
 use super::*;
 use crate::overlay::floating::space::{self, V3};
@@ -73,7 +74,7 @@ fn sampled(pixels: &[u8], px: [u32; 2], uv: [f32; 2]) -> [f32; 4] {
     std::array::from_fn(|c| (at(x0, y0, c) * (1.0 - tx) + at(x1, y0, c) * tx) * (1.0 - ty) + (at(x0, y1, c) * (1.0 - tx) + at(x1, y1, c) * tx) * ty)
 }
 
-/// What an eye at `eye`, looking down by `down` degrees and to the side by `side`, sees of the pictures, each before the ones after it where nearer.
+/// What an eye at `eye`, looking down by `down` degrees and to the side by `side`, sees of the pictures, each over the ones before it, as SteamVR draws them in their order.
 fn seen(eye: V3, down: f32, side: f32, things: &[(Quad, &[u8], [u32; 2])]) -> Vec<u8> {
     let mut view = ground(Ground::Dark, EYE_PX, EYE_PX);
     let (sd, cd) = down.to_radians().sin_cos();
@@ -88,8 +89,7 @@ fn seen(eye: V3, down: f32, side: f32, things: &[(Quad, &[u8], [u32; 2])]) -> Ve
             for (sx, sy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
                 let (a, b) = (((x as f32 + sx) / EYE_PX as f32 * 2.0 - 1.0) * half, (1.0 - (y as f32 + sy) / EYE_PX as f32 * 2.0) * half);
                 let way = space::unit(std::array::from_fn(|i| ahead[i] + right[i] * a + up[i] * b)).unwrap();
-                let mut hits: Vec<_> = things.iter().filter_map(|(quad, pixels, px)| Some((quad.hit(eye, way, 0.0)?, pixels, px))).collect();
-                hits.sort_by(|a, b| b.0.distance.total_cmp(&a.0.distance));
+                let hits: Vec<_> = things.iter().filter_map(|(quad, pixels, px)| Some((quad.hit(eye, way, 0.0)?, pixels, px))).collect();
                 let mut out = [0.0f32; 4];
                 for (hit, pixels, px) in hits {
                     let c = sampled(pixels, *px, hit.uv);
@@ -106,13 +106,13 @@ fn seen(eye: V3, down: f32, side: f32, things: &[(Quad, &[u8], [u32; 2])]) -> Ve
     view
 }
 
-/// Where the Quick Menu is and its hand, held at `at` with its face to the eyes.
-fn held(eye: V3, at: V3, hand: usize) -> (Plane, Matrix34) {
+/// Where the Quick Menu is, held at `at` with its face to the eyes.
+fn held(eye: V3, at: V3, hand: usize) -> Plane {
     let to = space::unit(space::sub(eye, at)).unwrap();
     let right = space::unit(space::cross([0.0, 1.0, 0.0], to)).unwrap();
     let menu = space::from_axes(right, space::cross(to, right), to, at);
     let grip = space::compose(&menu, &space::inverse(&quick_menu_plane(&Matrix34::IDENTITY, hand, &Tune::default(), 1.0).frame));
-    (quick_menu_plane(&grip, hand, &Tune::default(), 1.0), grip)
+    quick_menu_plane(&grip, hand, &Tune::default(), 1.0)
 }
 
 pub(in crate::screenshot) fn shots(out: &Path) -> anyhow::Result<()> {
@@ -129,34 +129,41 @@ pub(in crate::screenshot) fn shots(out: &Path) -> anyhow::Result<()> {
     for (tag, style) in [("modern", OrbitSettings::default()), ("retro", retro())] {
         panels::set_style(&style);
         let idle = Facts { orbit: style, ..idle.clone() };
-        // YouTube's search, Social's message and a problem told, each on its own page.
-        let youtube = Facts { sheet: Some(Sheet::Menu), sheet_title: "YouTube".into(), ..idle.clone() };
-        let social = Facts { sheet: Some(Sheet::Social), sheet_title: panels::social_sheet::TITLE.into(), ..social_facts(&many, &SocialState { draft: "Where is Nova".into(), typing: true, ..Default::default() }, false, &idle) };
-        let problem = {
-            use panels::problem_sheet::ProblemFacts;
-            let told = ProblemFacts { can_dictate: true, with_picture: true, shot: Some((1, [400, 400])), signed_in: true, what: Some(crate::problem_report::What::HearsNot), words: "It worked before I changed worlds".into(), typing: true, ..Default::default() };
-            Facts { sheet: Some(Sheet::Problem), sheet_title: orbiters_i18n::tr(panels::problem_sheet::TITLE).into(), problem: told, ..social_facts(&many, &SocialState::default(), false, &idle) }
-        };
-        for (page, facts, enter) in [("youtube", &youtube, Enter::Search), ("social", &social, Enter::Send), ("problem", &problem, Enter::Done)] {
-            let draw = |px: [u32; 2]| if page == "youtube" { youtube_search_picture(facts, false, px) } else { sheet_picture_pointed(facts.sheet.unwrap(), facts, px, None) };
-            // Two hands on it: one pointing, one with its trigger down.
-            let keys = picture_of_keys(&Look { enter, hover: [Some(Key::Char('s')), Some(Key::Char('n'))], down: [false, true], ..look(style) });
-            for (stand, at) in [("room", None), ("menu-left", Some((0, [-0.12, 1.32, -0.45]))), ("menu-right", Some((1, [0.14, 1.24, -0.42])))] {
+        // YouTube's search, Social's message and a problem told, each on its own page: standing in the room, then in either hand.
+        for (stand, at) in [("room", None), ("menu-left", Some((0, [-0.12, 1.32, -0.45]))), ("menu-right", Some((1, [0.14, 1.24, -0.42])))] {
+            let apart = at.is_none();
+            let idle = Facts { keys_apart: apart, ..idle.clone() };
+            let social_of = |state: &SocialState| Facts { desktop: false, ..social_facts(&many, state, apart, &idle) };
+            let youtube = Facts { sheet: Some(Sheet::Menu), sheet_title: "YouTube".into(), ..idle.clone() };
+            let social = Facts { sheet: Some(Sheet::Social), sheet_title: panels::social_sheet::TITLE.into(), ..social_of(&SocialState { draft: "Where is Nova".into(), typing: true, ..Default::default() }) };
+            let problem = {
+                use panels::problem_sheet::ProblemFacts;
+                let told = ProblemFacts { can_dictate: true, with_picture: true, shot: Some((1, [400, 400])), signed_in: true, what: Some(crate::problem_report::What::HearsNot), words: "It worked before I changed worlds".into(), typing: true, keys: !apart, ..Default::default() };
+                Facts { sheet: Some(Sheet::Problem), sheet_title: orbiters_i18n::tr(panels::problem_sheet::TITLE).into(), problem: told, ..social_of(&SocialState::default()) }
+            };
+            for (page, facts, enter) in [("youtube", &youtube, Enter::Search), ("social", &social, Enter::Send), ("problem", &problem, Enter::Done)] {
+                let draw = |px: [u32; 2]| if page == "youtube" { youtube_search_picture(facts, false, px) } else { sheet_picture_pointed(facts.sheet.unwrap(), facts, px, None) };
                 let (image, px, center, unit) = sheet_on_menu(facts, &draw, at.is_some());
-                let (plane, grip) = match at {
+                let plane = match at {
                     Some((hand, at)) => held(eye, at, hand),
-                    None => (sheet_plane(&head, 1.0), Matrix34::IDENTITY),
+                    None => sheet_plane(&head, 1.0),
                 };
-                let whole = window_quad(&plane, px, center, unit);
+                let mut things: Vec<(Quad, &[u8], [u32; 2])> = vec![(window_quad(&plane, px, center, unit), &image, px)];
                 let part = |zone: Zone| plane.quad(&zones::place(zone, vec2(px[0] as f32, px[1] as f32)).map(|p| zones::Placed { rect: egui::Rect::from_min_max(((p.rect.min - center) / unit).to_pos2(), ((p.rect.max - center) / unit).to_pos2()), center: pos2(0.0, 0.0), unit: 1.0, ..p }).unwrap(), 0.0, 0.004);
                 let pages = [part(Zone::Takeover), part(Zone::SheetBack)];
-                let menus = [Quad { transform: plane.frame, width: 704.0 * plane.unit, height: 524.0 * plane.unit }];
-                let scene = Scene { head, page: &pages, menus: if at.is_some() { &menus } else { &[] }, hand: at.map(|_| grip), size: 1.0 };
-                let stands = place::place(&scene);
-                // Looking between the page and the keys.
-                let between = space::sub(std::array::from_fn(|i| (space::position(&pages[0].transform)[i] + space::position(&stands.transform)[i]) / 2.0), eye);
-                let (down, side) = ((-between[1]).atan2(between[0].hypot(between[2])).to_degrees(), between[0].atan2(-between[2]).to_degrees());
-                save(&format!("keyboard-{tag}-{page}-{stand}"), &seen(eye, down, side, &[(whole, &image, px), (stands, &keys, PX)]), [EYE_PX, EYE_PX])?;
+                let mut looked_at = space::position(&pages[0].transform);
+                let keys;
+                if apart {
+                    // Two hands on it: one pointing, one with its trigger down.
+                    keys = picture_of_keys(&Look { enter, hover: [Some(Key::Char('s')), Some(Key::Char('n'))], down: [false, true], ..look(style) });
+                    let stands = place::place(&Scene { head, page: &pages, menus: &[], size: 1.0 });
+                    // Looking between the page and the keys.
+                    looked_at = std::array::from_fn(|i| (looked_at[i] + space::position(&stands.transform)[i]) / 2.0);
+                    things.push((stands, &keys, PX));
+                }
+                let to = space::sub(looked_at, eye);
+                let (down, side) = ((-to[1]).atan2(to[0].hypot(to[2])).to_degrees(), to[0].atan2(-to[2]).to_degrees());
+                save(&format!("keyboard-{tag}-{page}-{stand}"), &seen(eye, down, side, &things), [EYE_PX, EYE_PX])?;
             }
         }
         for (state, now) in [

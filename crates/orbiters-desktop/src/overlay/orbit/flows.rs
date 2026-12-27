@@ -6397,6 +6397,7 @@ fn a_capture_that_never_comes_is_not_waited_for_on_another_page() {
     assert_eq!((person.panels.facts.sheet, person.panels.to_show.is_some()), (Some(Sheet::Settings), false));
 }
 
+mod backspace_apart;
 mod backspace_held;
 mod keyboard;
 #[cfg(windows)]

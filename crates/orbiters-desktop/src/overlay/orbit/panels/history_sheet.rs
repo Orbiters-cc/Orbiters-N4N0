@@ -291,27 +291,33 @@ pub fn show_recent(menu: &orbiters_n4n0_core::menu::Menu) -> bool {
 }
 
 /// Where the `i`-th recently watched video suggestion lies on YouTube search.
-pub fn recent_row_rect(i: usize) -> Rect {
-    r(32.0, 140.0 + i as f32 * 124.0, 960.0, 112.0)
+/// Desktop (`hide_keyboard = true`) uses generous rows matching History; VR (`hide_keyboard = false`) uses
+/// compact rows that stay completely above the on-screen keyboard (`y < 300`).
+pub fn recent_row_rect(i: usize, hide_keyboard: bool) -> Rect {
+    if hide_keyboard {
+        r(32.0, 140.0 + i as f32 * 124.0, 960.0, 112.0)
+    } else {
+        r(32.0, 122.0 + i as f32 * 60.0, 960.0, 54.0)
+    }
 }
 
 /// What is at `p` on N4N0's menu's page on the sheet, for History and empty-query recent suggestions:
 /// [`ON_MENU`] on the History button, [`recent_hit(i)`] on one of the last 3 watched videos when the query is empty.
-pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, recent_count: usize, cacher: VideoCacher, p: Pos2) -> Option<usize> {
+pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, recent_count: usize, cacher: VideoCacher, p: Pos2) -> Option<usize> {
     if !on_search(menu) {
         return None;
     }
     if SEARCH_BUTTON.contains(p) {
         return Some(ON_MENU);
     }
-    if let Some(rect) = install_rect(menu, cacher) {
+    if let Some(rect) = install_rect(menu, hide_keyboard, cacher) {
         if rect.contains(p) {
             return Some(INSTALL_HIT);
         }
     }
     if show_recent(menu) {
         for i in 0..recent_count.min(RECENT_MAX) {
-            if recent_row_rect(i).contains(p) {
+            if recent_row_rect(i, hide_keyboard).contains(p) {
                 return Some(recent_hit(i));
             }
         }
@@ -332,27 +338,27 @@ fn install_words(cacher: VideoCacher) -> String {
 /// The room of the cross that stops its download, at the button's end.
 const STOP_W: f32 = 26.0;
 
-fn install_font() -> FontId {
-    look::font(16.0, weight::BOLD)
+fn install_font(hide_keyboard: bool) -> FontId {
+    look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::BOLD)
 }
 
 /// Where "Fix video players" lies on YouTube search with nothing typed: right under the search field, at its right end, in the row of
-/// "Recently watched" (which keeps its left end): the recent rows keep their place. None when VRCVideoCacher
+/// "Recently watched" (which keeps its left end): the recent rows keep their place, above a headset's keyboard. None when VRCVideoCacher
 /// is installed, or while it is checked.
-pub fn install_rect(menu: &orbiters_n4n0_core::menu::Menu, cacher: VideoCacher) -> Option<Rect> {
+pub fn install_rect(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, cacher: VideoCacher) -> Option<Rect> {
     if !show_recent(menu) || !cacher.shown() {
         return None;
     }
-    let font = install_font();
+    let font = install_font(hide_keyboard);
     let words = install_words(cacher);
     let stop = if cacher.can_stop() { STOP_W } else { 0.0 };
-    let wide = (measure(&words, &font) + 62.0 + stop).ceil();
-    let (top, high) = (92.0, 40.0);
+    let wide = (measure(&words, &font) + if hide_keyboard { 62.0 } else { 52.0 } + stop).ceil();
+    let (top, high) = if hide_keyboard { (92.0, 40.0) } else { (86.0, 32.0) };
     Some(r(992.0 - wide, top, wide, high))
 }
 
 /// The button, its live progress bar while downloading, and beside it: why a try failed or confirmation once ready.
-fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hovered: bool, pressed: bool) {
+fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: bool, hovered: bool, pressed: bool) {
     let radius = look::radius(rect.height() / 2.0);
     let busy = cacher.in_progress();
     let ready = cacher == VideoCacher::Ready;
@@ -377,7 +383,7 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hovered: bool, pre
     } else if ready {
         p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(theme::OK, 0.65)), egui::StrokeKind::Inside);
     }
-    let icon_size = 19.0;
+    let icon_size = if hide_keyboard { 19.0 } else { 16.0 };
     let lead = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
     let (glyph, tint) = match cacher {
         VideoCacher::Downloading { .. } | VideoCacher::Installing | VideoCacher::InSteam => (icons::DOWNLOAD_SIMPLE, look::accent()),
@@ -387,7 +393,7 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hovered: bool, pre
         _ => (icons::FILM_STRIP, ink),
     };
     widgets::icon(p, lead, glyph, icon_size, tint);
-    let font = install_font();
+    let font = install_font(hide_keyboard);
     let words = install_words(cacher);
     p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
     if cacher.can_stop() {
@@ -405,8 +411,8 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hovered: bool, pre
         _ => None,
     };
     if let Some((note, color)) = side_note {
-        let font = look::font(14.0, weight::MEDIUM);
-        let heading = measure(tr(RECENT_HEADING), &look::font(16.0, weight::SEMIBOLD));
+        let font = look::font(if hide_keyboard { 14.0 } else { 12.5 }, weight::MEDIUM);
+        let heading = measure(tr(RECENT_HEADING), &look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::SEMIBOLD));
         let room = rect.left() - 16.0 - (36.0 + heading + 20.0);
         if room > 60.0 {
             p.text(pos2(rect.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, fit(p, &note, &font, room), font, color);
@@ -419,6 +425,7 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hovered: bool, pre
 pub fn draw_on_menu(
     p: &Painter,
     menu: &orbiters_n4n0_core::menu::Menu,
+    hide_keyboard: bool,
     recent: &[HistoryRow],
     copied: Option<usize>,
     cacher: VideoCacher,
@@ -429,22 +436,22 @@ pub fn draw_on_menu(
         return;
     }
     draw_round_button(p, SEARCH_BUTTON, hover == Some(ON_MENU), pressed == Some(ON_MENU));
-    if let Some(rect) = install_rect(menu, cacher) {
-        draw_install(p, rect, cacher, hover == Some(INSTALL_HIT), pressed == Some(INSTALL_HIT));
+    if let Some(rect) = install_rect(menu, hide_keyboard, cacher) {
+        draw_install(p, rect, cacher, hide_keyboard, hover == Some(INSTALL_HIT), pressed == Some(INSTALL_HIT));
     }
     if !show_recent(menu) || recent.is_empty() {
         return;
     }
-    let heading_y = 114.0;
-    let heading_size = 16.0;
+    let heading_y = if hide_keyboard { 114.0 } else { 104.0 };
+    let heading_size = if hide_keyboard { 16.0 } else { 14.0 };
     text(p, pos2(36.0, heading_y), Align2::LEFT_CENTER, tr(RECENT_HEADING), heading_size, weight::SEMIBOLD, look::muted());
     for (i, row) in recent.iter().take(RECENT_MAX).enumerate() {
-        let rect = recent_row_rect(i);
+        let rect = recent_row_rect(i, hide_keyboard);
         let id_hit = recent_hit(i);
         let is_hover = hover == Some(id_hit);
         let is_press = pressed == Some(id_hit);
         let is_copied = copied == Some(row.index);
-        let radius = look::radius(16.0);
+        let radius = look::radius(if hide_keyboard { 16.0 } else { 12.0 });
         let fill = if is_press {
             look::tile_down()
         } else if is_hover {
@@ -459,39 +466,46 @@ pub fn draw_on_menu(
             Stroke::new(if is_hover { 1.5 } else { 1.0 }, if is_hover { look::accent() } else { Color32::from_white_alpha(26) }),
             egui::StrokeKind::Inside,
         );
-        let pad = 8.0;
+        let pad = if hide_keyboard { 8.0 } else { 4.0 };
         let thumb_h = rect.height() - pad * 2.0;
         let thumb_w = (thumb_h * 16.0 / 9.0).round();
         let picture = Rect::from_min_size(pos2(rect.left() + pad, rect.top() + pad), vec2(thumb_w, thumb_h));
-        let thumb_radii = [theme::squircle(12.0); 4];
+        let thumb_radii = [theme::squircle(if hide_keyboard { 12.0 } else { 8.0 }); 4];
         match row.picture {
             Some(tex) => squircle_picture(p, picture, thumb_radii, tex, cover_uv(picture.size()), if is_press { Color32::from_gray(200) } else { Color32::WHITE }),
             None => {
                 orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(picture, thumb_radii), |_| theme::ink_750());
-                widgets::icon(p, picture.center(), if row.youtube { icons::YOUTUBE_LOGO } else { icons::FILM_STRIP }, 34.0, look::muted());
+                widgets::icon(p, picture.center(), if row.youtube { icons::YOUTUBE_LOGO } else { icons::FILM_STRIP }, if hide_keyboard { 34.0 } else { 22.0 }, look::muted());
             }
         }
-        let action_w = if is_copied { 120.0 } else { 48.0 };
-        let left = picture.right() + 16.0;
+        let action_w = if is_copied { 120.0 } else if hide_keyboard { 48.0 } else { 38.0 };
+        let left = picture.right() + if hide_keyboard { 16.0 } else { 12.0 };
         let room = (rect.right() - action_w - 20.0 - left).max(80.0);
         let colour = if row.link_only { look::muted() } else { look::label() };
-        let mut job = egui::text::LayoutJob::simple(row.title.clone(), look::font(18.0, weight::BOLD), colour, room);
-        job.wrap.max_rows = 2;
-        job.wrap.break_anywhere = row.link_only;
-        job.wrap.overflow_character = Some('\u{2026}');
-        let title = p.layout_job(job);
-        let high = title.size().y;
-        let top = rect.center().y - (high + 22.0) / 2.0;
-        p.galley(pos2(left, top), title, colour);
-        let font = look::font(15.0, weight::MEDIUM);
-        paint_fit(p, pos2(left, top + high + 12.0), Align2::LEFT_CENTER, &row.meta, font, room, look::muted());
+        if hide_keyboard {
+            let mut job = egui::text::LayoutJob::simple(row.title.clone(), look::font(18.0, weight::BOLD), colour, room);
+            job.wrap.max_rows = 2;
+            job.wrap.break_anywhere = row.link_only;
+            job.wrap.overflow_character = Some('\u{2026}');
+            let title = p.layout_job(job);
+            let high = title.size().y;
+            let top = rect.center().y - (high + 22.0) / 2.0;
+            p.galley(pos2(left, top), title, colour);
+            let font = look::font(15.0, weight::MEDIUM);
+            paint_fit(p, pos2(left, top + high + 12.0), Align2::LEFT_CENTER, &row.meta, font, room, look::muted());
+        } else {
+            let title_font = look::font(16.0, weight::BOLD);
+            paint_fit(p, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &row.title, title_font, room, colour);
+            let meta_font = look::font(13.0, weight::MEDIUM);
+            paint_fit(p, pos2(left, rect.center().y + 10.0), Align2::LEFT_CENTER, &row.meta, meta_font, room, look::muted());
+        }
         // Right side: play affordance, turning into a Copied pill right after a press.
         if is_copied {
-            let badge = Rect::from_center_size(pos2(rect.right() - 16.0 - 52.0, rect.center().y), vec2(104.0, 36.0));
+            let badge = Rect::from_center_size(pos2(rect.right() - 16.0 - 52.0, rect.center().y), vec2(104.0, if hide_keyboard { 36.0 } else { 30.0 }));
             p.tile_filled(badge, look::radius(badge.height() / 2.0), theme::mix(look::accent(), Color32::WHITE, 0.45));
             paint_fitted(p, badge.center(), Align2::CENTER_CENTER, tr("Copied"), 15.0, weight::BOLD, badge.width() - 16.0, 12.5, look::on_accent());
         } else {
-            let d = 42.0;
+            let d = if hide_keyboard { 42.0 } else { 32.0 };
             let c = pos2(rect.right() - 16.0 - d / 2.0, rect.center().y);
             let btn_fill = if is_press {
                 theme::mix(look::accent(), Color32::BLACK, 0.25)
@@ -875,20 +889,26 @@ mod tests {
         let _ = menu.press(Target::YouTube);
         assert!(show_recent(&menu));
 
-        // 3 rows fit within 576 and hit-test cleanly.
+        // Desktop: 3 rows fit within 576 and hit-test cleanly.
         for i in 0..RECENT_MAX {
-            let rect = recent_row_rect(i);
-            assert!(rect.top() >= 96.0 && rect.bottom() <= 550.0, "row {i}: {rect:?}");
-            assert_eq!(menu_hit(&menu, facts.rows.len(), VideoCacher::Installed, rect.center()), Some(recent_hit(i)));
+            let rect = recent_row_rect(i, true);
+            assert!(rect.top() >= 96.0 && rect.bottom() <= 550.0, "desktop row {i}: {rect:?}");
+            assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, rect.center()), Some(recent_hit(i)));
             assert_eq!(recent_index(recent_hit(i)), Some(i));
         }
+        // VR: 3 compact rows stay completely above the keyboard (y < 300).
+        for i in 0..RECENT_MAX {
+            let rect = recent_row_rect(i, false);
+            assert!(rect.top() >= 96.0 && rect.bottom() <= 300.0, "VR row {i}: {rect:?}");
+            assert_eq!(menu_hit(&menu, false, facts.rows.len(), VideoCacher::Installed, rect.center()), Some(recent_hit(i)));
+        }
         // History button still hit-tests to ON_MENU.
-        assert_eq!(menu_hit(&menu, facts.rows.len(), VideoCacher::Installed, SEARCH_BUTTON.center()), Some(ON_MENU));
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, SEARCH_BUTTON.center()), Some(ON_MENU));
         assert_eq!(recent_index(ON_MENU), None);
 
         // Once the user types a query, recent suggestions hide and do not capture clicks.
         menu.type_text("lofi");
         assert!(!show_recent(&menu));
-        assert_eq!(menu_hit(&menu, facts.rows.len(), VideoCacher::Installed, recent_row_rect(0).center()), None);
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, recent_row_rect(0, true).center()), None);
     }
 }

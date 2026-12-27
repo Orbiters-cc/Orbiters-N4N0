@@ -1,9 +1,10 @@
 //! Where the headset's keyboard stands: under the page it types in as the eyes see it, nearer than it, leaning to the face as a desk's keyboard
-//! does, and clear of the page, of VRChat's own menu and of the hand that holds them. It stays put in the room while it is typed on; when the
-//! menu has gone elsewhere it comes after it.
+//! does, and clear of the page and of the rest of the menus. It stays put in the room while it is typed on; when the menu has gone elsewhere it
+//! comes after it. It is there for menus that stand in the room: on the hand that holds them it would hang out of reach (the owner), and the keys
+//! are the page's.
 //!
 //! "Under as the eyes see it" is a plane through the eyes with the page over it and the keyboard below: neither then hides the other, and they
-//! cannot meet. Only a menu held so low that this would put the keys at the person's feet has it lie over the menu's foot instead, before it.
+//! cannot meet. Only a menu put so low that this would have the keys at the person's feet has them lie over its foot instead, before it.
 
 use super::SIZE;
 use crate::overlay::floating::space::{self, Quad, V3};
@@ -22,36 +23,31 @@ const LEAN: f32 = 8.0;
 const GAP: f32 = 3.0;
 /// How low its middle may be to clear the whole menu's foot, and at all.
 const LOW: f32 = 56.0;
-const LOWEST: f32 = 60.0;
-/// Its middle is never higher than this, over a page held high.
+const LOWEST: f32 = 68.0;
+/// The least of its size it is, under a page put so low that there is no more room for it.
+const LEAST: f32 = 0.78;
+/// Its middle is never higher than this, over a page put high.
 const HIGHEST: f32 = 24.0;
-/// What is left between it and anything else, and round the hand's controller and forearm.
+/// What is left between it and anything else.
 const CLEAR_M: f32 = 0.025;
-const HAND_M: f32 = 0.07;
-/// Turned aside about the person, away from the hand, when the hand is in the way.
-const ASIDE: [f32; 7] = [0.0, 10.0, 20.0, 30.0, -10.0, -20.0, -30.0];
 
 /// What it stands among, this turn.
 pub struct Scene<'a> {
     pub head: Matrix34,
     /// The page and its head: to be read over it. The first is what it stands before.
     pub page: &'a [Quad],
-    /// VRChat's own menu, and the rest of ours.
+    /// VRChat's wheel or its camera, and the rest of ours.
     pub menus: &'a [Quad],
-    /// The controller of the hand that holds them.
-    pub hand: Option<Matrix34>,
     /// The menus' size (Settings).
     pub size: f32,
 }
 
 /// The level way to what it stands before, and to the right of it.
-fn ways(scene: &Scene, aside: f32) -> (V3, V3) {
+fn ways(scene: &Scene) -> (V3, V3) {
     let eyes = space::position(&scene.head);
     let level = |v: V3| space::unit([v[0], 0.0, v[2]]);
     let to = scene.page.first().map(|q| space::sub(space::position(&q.transform), eyes)).filter(|v| v[0].hypot(v[2]) > 0.08);
     let ahead = to.and_then(level).or_else(|| level(space::scale(space::axis(&scene.head, 2), -1.0))).unwrap_or([0.0, 0.0, -1.0]);
-    let (sin, cos) = aside.to_radians().sin_cos();
-    let ahead = [ahead[0] * cos - ahead[2] * sin, 0.0, ahead[0] * sin + ahead[2] * cos];
     (ahead, [-ahead[2], 0.0, ahead[0]])
 }
 
@@ -117,10 +113,7 @@ fn apart(a: &Quad, b: &Quad) -> f32 {
 
 /// How much is left round it beyond what must be: under 0, it is in something.
 pub fn room(at: &Quad, scene: &Scene) -> f32 {
-    let menus = scene.page.iter().chain(scene.menus).filter(|q| q.width > 0.0).map(|q| apart(at, q) - CLEAR_M);
-    // From the controller's front to the forearm.
-    let hand = scene.hand.iter().flat_map(|grip| (0..=6).map(move |i| space::apply(grip, [0.0, 0.0, -0.06 + 0.04 * i as f32]))).map(|p| at.nearest(p).1 - HAND_M);
-    menus.chain(hand).fold(f32::MAX, f32::min)
+    scene.page.iter().chain(scene.menus).filter(|q| q.width > 0.0).map(|q| apart(at, q) - CLEAR_M).fold(f32::MAX, f32::min)
 }
 
 /// How much of the page it hides, in degrees up from the page's foot.
@@ -137,33 +130,28 @@ pub fn hides(at: &Quad, scene: &Scene) -> f32 {
 pub fn place(scene: &Scene) -> Quad {
     let eyes = space::position(&scene.head);
     let size = scene.size.clamp(0.8, 1.25);
+    let way = ways(scene);
+    let below = |quads: &[Quad], size: f32| foot(quads, eyes, way.0).map_or(HIGHEST, |f| f + GAP + half(size));
+    let all = below(scene.page, size).max(below(scene.menus, size));
+    // Put low: under the page alone, and smaller by what is missing.
+    let over = below(scene.page, size) - LOWEST;
+    let size = if over > 0.0 { (size * (1.0 - over / half(size))).max(LEAST).min(size) } else { size };
+    let under = if all <= LOW { all } else { below(scene.page, size).min(LOWEST) }.max(HIGHEST);
+    let before = scene.page.first().map_or(FAR_M, |q| space::dot(space::sub(space::position(&q.transform), eyes), way.0) - BEFORE_PAGE_M);
+    let most = FAR_M.min(before / under.to_radians().cos()).max(NEAR_M);
+    // As far as it may be; nearer where that is in something, and the least in it when nowhere is clear.
     let mut best: Option<(f32, Quad)> = None;
-    // To the side the hand is not on first.
-    let away = scene.hand.map_or(1.0, |h| {
-        let (_, right) = ways(scene, 0.0);
-        if space::dot(space::sub(space::position(&h), eyes), right) > 0.0 { -1.0 } else { 1.0 }
-    });
-    for aside in ASIDE {
-        let way = ways(scene, aside * away);
-        let below = |quads: &[Quad]| foot(quads, eyes, way.0).map_or(HIGHEST, |f| f + GAP + half(size));
-        let page = below(scene.page);
-        let all = page.max(below(scene.menus));
-        let under = if all <= LOW { all } else { page.min(LOWEST) }.max(HIGHEST);
-        let before = scene.page.first().map_or(FAR_M, |q| space::dot(space::sub(space::position(&q.transform), eyes), way.0) - BEFORE_PAGE_M);
-        let most = FAR_M.min(before / under.to_radians().cos()).max(NEAR_M);
-        for step in 0..=6 {
-            let far = most + (NEAR_M - most) * step as f32 / 6.0;
-            let at = standing(eyes, way, far, under, size);
-            let room = room(&at, scene);
-            if room >= 0.0 {
-                return at;
-            }
-            if best.as_ref().is_none_or(|(b, _)| room > *b) {
-                best = Some((room, at));
-            }
+    for step in 0..=6 {
+        let at = standing(eyes, way, most + (NEAR_M - most) * step as f32 / 6.0, under, size);
+        let room = room(&at, scene);
+        if room >= 0.0 {
+            return at;
+        }
+        if best.as_ref().is_none_or(|(b, _)| room > *b) {
+            best = Some((room, at));
         }
     }
-    best.map_or_else(|| standing(eyes, ways(scene, 0.0), FAR_M, 40.0, size), |(_, at)| at)
+    best.map_or_else(|| standing(eyes, way, FAR_M, 40.0, size), |(_, at)| at)
 }
 
 /// How far the menu must have gone for the keyboard to come after it, and how long it must have been still; so far, at once.

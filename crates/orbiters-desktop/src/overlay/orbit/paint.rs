@@ -216,12 +216,12 @@ impl Panels {
         page.items.clone_from(&frame.items);
         page.hover = match &frame.scene {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
-            page_painter::Scene::Menu { menu, .. } => self.sheet_pointer.and_then(|p| {
+            page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
                 if panels::states_sheet::on_states(menu) {
                     return panels::states_sheet::menu_hit(menu, frame.facts.deleting_state.as_deref(), p);
                 }
-                panels::history_sheet::menu_hit(menu, frame.facts.history.rows.len(), frame.facts.video_cacher, p).or_else(|| {
-                    if menu.shows_keyboard() && p.y >= KEYS_TOP {
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), frame.facts.video_cacher, p).or_else(|| {
+                    if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
                     } else {
                         layout::hit_pointable(layout::shown(menu), menu, p.x, p.y).map(|(n, _)| n)
@@ -384,9 +384,10 @@ impl Panels {
                 let skin_for = (chosen.accent, orbiters_i18n::language(), orbiters_ui::theme::generation());
                 if self.stage.skin_for != skin_for { self.stage.skin_for = skin_for; self.stage.skin = page_skin(chosen.accent); }
                 let pictures = self.stage.host.paint_pictures(retro && !retro_here);
-                let field_focused = self.menu_typing;
+                let hide_keyboard = self.facts.no_page_keys();
+                let field_focused = !hide_keyboard || self.menu_typing;
                 self.stage.host.dirty = false;
-                page_painter::Scene::Menu { menu: std::sync::Arc::new(self.stage.host.menu.clone()), skin: self.stage.skin.clone(), retro, field_focused, pictures }
+                page_painter::Scene::Menu { menu: std::sync::Arc::new(self.stage.host.menu.clone()), skin: self.stage.skin.clone(), retro, hide_keyboard, field_focused, pictures }
             }
             Sheet::Worlds => {
                 let Some(worlds) = self.stage.worlds.as_mut() else { return };
@@ -568,14 +569,15 @@ impl Panels {
                     (panel.hover, panel.pressed)
                 };
                 let retro = self.stage.retro;
-                let field_focused = self.menu_typing;
+                let hide_keyboard = self.facts.no_page_keys();
+                let field_focused = !hide_keyboard || self.menu_typing;
                 let stage = &mut self.stage;
                 let host = &stage.host;
                 let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
                 let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
                 self.drawn.pass();
                 let frame = stage.canvas.tessellate_frame(time, |p| {
-                    draw_menu_sheet(p, &view, &self.facts, retro, field_focused);
+                    draw_menu_sheet(p, &view, &self.facts, retro, hide_keyboard, field_focused);
                 });
                 let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
                 if let Some(panel) = self.takeover.as_mut() {
@@ -958,10 +960,11 @@ impl Panels {
                     let host = &stage.host;
                     let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
                     let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
-                    let field_focused = self.menu_typing;
+                    let hide_keyboard = self.facts.no_page_keys();
+                    let field_focused = !hide_keyboard || self.menu_typing;
                     self.drawn.pass();
                     stage.canvas.paint(time, |p| {
-                        draw_menu_sheet(p, &view, &self.facts, retro, field_focused);
+                        draw_menu_sheet(p, &view, &self.facts, retro, hide_keyboard, field_focused);
                     });
                     stage.canvas_to(panel, &mut show);
                 }

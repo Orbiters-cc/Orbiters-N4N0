@@ -1,4 +1,5 @@
-//! The headset's own keyboard (batch 1253) as a person uses it, turn by turn: two hands, a laser and a trigger each, on the keyboard `vr` stands under the
+//! The headset's keyboard (batch 1253): the page's own keys while the menu is on the hand that holds it, and the keyboard that stands apart while the menu
+//! stands in the room. The latter is here as a person uses it, turn by turn: two hands, a laser and a trigger each, on the keyboard `vr` stands under the
 //! page typed in ([`super::super::vr::keyboard::Typed`]), and what is typed read where it belongs.
 use super::*;
 use crate::overlay::floating::space::{self, Quad};
@@ -6,8 +7,8 @@ use crate::overlay::orbit::keyboard::place::Scene;
 use crate::overlay::orbit::keyboard::{self, Key, SIZE};
 use crate::overlay::orbit::vr::keyboard::{Hand, Typed};
 use crate::overlay::orbit::vr::sheet_plane;
-use crate::overlay::worlds::panel::{Compose, Page as WorldPage, Status};
-use orbiters_n4n0_core::menu::{KeyboardLayout, Page};
+use crate::overlay::worlds::panel::{Compose, Page as WorldPage, Status, Target as WorldTarget};
+use orbiters_n4n0_core::menu::{KeyInput, KeyboardLayout, Page};
 use orbiters_openvr::Matrix34;
 
 /// Every field that is typed in on the menus' pages.
@@ -38,9 +39,17 @@ impl Written {
         }
     }
 
-    /// Its page open in a headset with `text` typed, the caret after it.
+    /// Its page open in a headset, on a menu that stands in the room, with `text` typed, the caret after it.
     pub(super) fn open(self, text: &str) -> Person {
+        let p = self.opened(text, true);
+        assert!(p.panels.keyboard_for().is_some(), "{self:?}: its keyboard is up");
+        p
+    }
+
+    /// The same, `stands` in the room or on the hand that holds it.
+    fn opened(self, text: &str, stands: bool) -> Person {
         let mut p = Person::new();
+        p.panels.set_stands(stands);
         p.around = Some(Around::QuickMenu);
         p.turns(3);
         let snap = p.snap.clone();
@@ -91,8 +100,51 @@ impl Written {
             self.turn(&mut p);
         }
         assert_eq!(self.text(&p), text, "{self:?}");
-        assert!(p.panels.keyboard_for().is_some(), "{self:?}: its keyboard is up");
         p
+    }
+
+    /// Where the page's own key for `c` is, on a page that shows it.
+    fn page_key(self, p: &mut Person, c: char) -> Option<(usize, egui::Pos2)> {
+        let sheet = p.panels.all().count() - 1;
+        match self {
+            YouTube => {
+                let page = orbiters_n4n0_core::menu::layout::shown(&p.panels.stage.host.menu);
+                let r = page.elements.iter().find(|e| e.target == Target::Key(c)).expect("its key").rect;
+                let at = (sheet, egui::pos2(r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0));
+                // Drawn without its keys, the page has nothing there.
+                p.panels.hover(Some(at));
+                let there = p.panels.takeover.as_ref().is_some_and(|t| t.hover.is_some());
+                p.panels.hover(None);
+                there.then_some(at)
+            }
+            WorldSearch | WorldComment => p.panels.stage.worlds.as_ref().unwrap().target_for_test(WorldTarget::Key(c)).map(|at| (sheet, at)),
+            PublicAvatars => p.find(Action::PublicAvatarKey(c)),
+            SocialSearch | SocialMessage => p.find(Action::SocialType(c)),
+            ProblemWords => p.find(Action::ProblemType(c)),
+        }
+    }
+
+    /// Pulls the trigger on the page's own `c`, and keeps it down.
+    fn press_page_key(self, p: &mut Person, c: char) {
+        let at = self.page_key(p, c).unwrap_or_else(|| panic!("{self:?}: no {c:?} on its page"));
+        p.panels.hover(Some(at));
+        self.turn(p);
+        let snap = p.snap.clone();
+        p.panels.press(&snap);
+        self.turn(p);
+    }
+
+    fn let_go_of_the_page(self, p: &mut Person) {
+        p.panels.release();
+        self.turn(p);
+        p.panels.hover(None);
+        self.turn(p);
+    }
+
+    fn turns(self, p: &mut Person, n: usize) {
+        for _ in 0..n {
+            self.turn(p);
+        }
     }
 
     pub(super) fn turn(self, p: &mut Person) {
@@ -114,12 +166,12 @@ pub(super) struct Typist {
     /// The key each laser is at.
     pub(super) at: [Option<Key>; 2],
     pub(super) down: [bool; 2],
-    was: [bool; 2],
+    pub(super) was: [bool; 2],
     /// A press that began with the trigger still VRChat's.
-    game_s: [bool; 2],
+    pub(super) game_s: [bool; 2],
+    /// The trigger went down on the page and is still down (`vr`'s `panel_press`).
+    pub(super) page_s: [bool; 2],
 }
-
-const LAYOUT: KeyboardLayout = KeyboardLayout::Qwerty;
 
 impl Typist {
     /// One turn. Whether something went.
@@ -127,9 +179,10 @@ impl Typist {
         let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, 0.0]] };
         let plane = sheet_plane(&head, 1.0);
         let page = [Quad { transform: plane.frame, width: 704.0 * plane.unit, height: 446.0 * plane.unit }];
-        let scene = Scene { head, page: &page, menus: &[], hand: None, size: 1.0 };
-        self.typed.turn(p.panels.keyboard_for(), LAYOUT, Some(&scene), Default::default(), false, 0.008);
-        let keys = keyboard::keys(LAYOUT, self.typed.board.signs, orbiters_i18n::language());
+        let scene = Scene { head, page: &page, menus: &[], size: 1.0 };
+        let layout = p.panels.stage.host.menu.layout;
+        self.typed.turn(p.panels.keyboard_for(), layout, Some(&scene), Default::default(), false, 0.008);
+        let keys = keyboard::keys(layout, self.typed.board.signs, orbiters_i18n::language());
         let quad = self.typed.at();
         let hands = [0, 1].map(|h| {
             let ray = self.at[h].zip(quad).map(|(key, quad)| {
@@ -138,15 +191,16 @@ impl Typist {
                 let from = [if h == 0 { -0.2 } else { 0.2 }, 1.25, 0.0];
                 (from, space::unit(space::sub(to, from)).unwrap())
             });
-            Hand { ray, part: None, busy: false }
+            Hand { ray, part: None, busy: self.page_s[h] }
         });
         let on = self.typed.aim(true, hands, |_| true);
         for h in 0..2 {
-            assert!(self.at[h].is_none() || p.panels.keyboard_for().is_none() || on[h], "hand {h} is on {:?}", self.at[h]);
+            assert!(self.at[h].is_none() || p.panels.keyboard_for().is_none() || on[h] || self.page_s[h], "hand {h} is on {:?}", self.at[h]);
         }
         let fresh = self.game_s.map(|g| !g);
         let snap = p.snap.clone();
-        let went = self.typed.triggers(&mut p.panels, &snap, self.down, self.was, fresh, p.now());
+        let now = p.now();
+        let went = self.typed.triggers(&mut p.panels, &snap, [0, 1].map(|h| self.down[h] && on[h]), self.was, fresh, now);
         self.was = self.down;
         went
     }
@@ -263,7 +317,7 @@ fn put_away_it_keeps_the_words_and_the_field_brings_it_back() {
             SocialMessage => p.panels.act(Action::SocialWrite, &snap, &mut out),
             ProblemWords => p.panels.act(Action::ProblemField, &snap, &mut out),
             WorldSearch | WorldComment => {
-                p.press_world(crate::overlay::worlds::panel::Target::Field, &relay());
+                p.press_world(WorldTarget::Field, &relay());
             }
             YouTube => {
                 let page = orbiters_n4n0_core::menu::layout::shown(&p.panels.stage.host.menu);
@@ -318,6 +372,115 @@ fn it_goes_with_the_menu_and_with_the_page() {
             assert!(t.typed.hit(1).is_none() && !p.panels.field_focused(), "{into:?} closed {closed}");
         }
     }
+}
+
+/// On the hand that holds the menu nothing floats beside it (the owner: "it would make it hard to reach"): the keys are on the page, in every field, and type
+/// there. Standing in the room the page has none, and the keyboard is up.
+#[test]
+fn on_a_hand_the_keys_are_the_page_s_and_in_the_room_they_stand_apart() {
+    for into in Written::ALL {
+        let mut p = into.opened("", false);
+        assert_eq!(p.panels.keyboard_for(), None, "{into:?}: nothing beside a menu in a hand");
+        assert!(p.panels.field_focused(), "{into:?}: the computer's keys go in it too");
+        for c in "kit".chars() {
+            into.press_page_key(&mut p, c);
+            into.let_go_of_the_page(&mut p);
+        }
+        assert_eq!(into.text(&p).to_lowercase(), "kit", "{into:?}");
+        let mut p = into.open("kit");
+        assert_eq!(into.page_key(&mut p, 'e'), None, "{into:?}: no keys on a page in the room");
+    }
+}
+
+/// Put in the room from the hand while something is typed, and back: the other keyboard is there in that turn, with the words, the caret and the layout.
+#[test]
+fn the_menu_put_down_or_taken_goes_on_in_the_other_keyboard() {
+    for into in Written::ALL {
+        for layout in [KeyboardLayout::Qwerty, KeyboardLayout::Azerty] {
+            let mut p = into.opened("kite", false);
+            p.panels.stage.host.menu.layout = layout;
+            if let Some(worlds) = p.panels.stage.worlds.as_mut() {
+                worlds.panel.layout = layout;
+            }
+            let snap = p.snap.clone();
+            p.panels.type_key(&KeyInput::Left, &snap);
+            into.turns(&mut p, 3);
+            let placed = into.page_key(&mut p, 'a');
+            into.press_page_key(&mut p, 'a');
+            into.let_go_of_the_page(&mut p);
+            assert_eq!(into.text(&p), "kitae", "{into:?}: on the page, where the caret is");
+            p.panels.set_stands(true);
+            into.turn(&mut p);
+            assert!(p.panels.keyboard_for().is_some(), "{into:?}: at once");
+            let mut t = Typist::default();
+            t.tap(&mut p, into, 1, Key::Char('b'));
+            t.tap(&mut p, into, 0, Key::Left);
+            assert_eq!(into.text(&p), "kitabe", "{into:?}: in the room, where the caret was");
+            assert_eq!(p.panels.stage.host.menu.layout, layout);
+            p.panels.set_stands(false);
+            into.turn(&mut p);
+            assert_eq!(p.panels.keyboard_for(), None, "{into:?}: at once");
+            into.turns(&mut p, 3);
+            assert_eq!(into.page_key(&mut p, 'a'), placed, "{into:?}: the same keys as before, {layout:?}");
+            into.press_page_key(&mut p, 'c');
+            into.let_go_of_the_page(&mut p);
+            assert_eq!(into.text(&p), "kitacbe", "{into:?}: on the hand again, where the caret was");
+        }
+    }
+}
+
+/// A trigger down as the menu is put in the room or taken: what it pressed was typed once, it presses nothing of the other keyboard, a Backspace held ends, and
+/// the next pull is one letter.
+#[test]
+fn a_key_held_as_the_menu_changes_is_typed_once() {
+    for into in Written::ALL {
+        // From the hand to the room, on a letter.
+        let mut p = into.opened("kite", false);
+        into.press_page_key(&mut p, 'a');
+        p.panels.set_stands(true);
+        let mut t = Typist { at: [None, Some(Key::Char('b'))], down: [false, true], was: [false, true], page_s: [false, true], ..Default::default() };
+        for _ in 0..100 {
+            t.turn(&mut p);
+            into.turn(&mut p);
+        }
+        assert_eq!(into.text(&p), "kitea", "{into:?}: once, and nothing of the keyboard that came");
+        p.panels.release();
+        t.page_s[1] = false;
+        t.let_go(&mut p);
+        into.turn(&mut p);
+        t.tap(&mut p, into, 1, Key::Char('b'));
+        assert_eq!(into.text(&p), "kiteab", "{into:?}");
+        // And back, on its Backspace, held long enough to go on by itself.
+        t.at[1] = Some(Key::Backspace);
+        t.down[1] = true;
+        t.turn(&mut p);
+        into.turn(&mut p);
+        assert_eq!(into.text(&p), "kitea", "{into:?}");
+        p.panels.set_stands(false);
+        let snap = p.snap.clone();
+        for _ in 0..100 {
+            into.turn(&mut p);
+            assert!(!t.turn(&mut p) && !p.panels.hold_backspace(&snap), "{into:?}");
+        }
+        assert_eq!(into.text(&p), "kitea", "{into:?}");
+        assert!(!t.typed.board.holds(1), "{into:?}: it holds nothing any more");
+        t.let_go(&mut p);
+        into.press_page_key(&mut p, 'c');
+        into.let_go_of_the_page(&mut p);
+        assert_eq!(into.text(&p), "kiteac", "{into:?}");
+    }
+    // A Backspace of the page, held as the menu is put in the room.
+    let mut p = SocialMessage.opened("kite", false);
+    let at = p.find(Action::SocialBackspace);
+    p.panels.hover(at);
+    let snap = p.snap.clone();
+    p.panels.press(&snap);
+    p.panels.set_stands(true);
+    for _ in 0..100 {
+        SocialMessage.turn(&mut p);
+        assert!(!p.panels.hold_backspace(&snap));
+    }
+    assert_eq!(SocialMessage.text(&p), "kit");
 }
 
 /// On a computer's screen there is none, in any field: the computer has its own.

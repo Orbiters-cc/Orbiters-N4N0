@@ -1,5 +1,6 @@
 //! Public Avatars in VR and in desktop mode (batch 1201 E, `docs/public-avatars.md`), reached from All tools: the gallery
-//! (`crate::public_avatars`) as the 3D worlds panel shows worlds. Its head: the search field and chips that step through the platforms and
+//! (`crate::public_avatars`) as the 3D worlds panel shows worlds. Its head: the search field (pressed, the page's keyboard
+//! comes up, the same keys as the 3D worlds panel's; Search puts it away) and two chips that step through the platforms and
 //! the ranks. Under it, on the left, the lists as sections of a grid of three (VRChat's pictures, names, who made them),
 //! the only part that scrolls; on the right, the avatar picked: its picture, who made it, its platforms and ranks, and Equip,
 //! which puts it on in VRChat on this press only (controller/public_avatars.rs) or says what to do.
@@ -9,7 +10,7 @@ use crate::controller::vrchat_data::Scope;
 use crate::public_avatars::{self as gallery, Checked, EquipView, Kind, Load};
 use crate::state::Snapshot;
 use orbiters_core::avatar_search::{Filters, Platform, PublicAvatar, Rank};
-use orbiters_n4n0_core::menu::FieldCursor;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout};
 
 /// The head's height, where the lists start, the grid's margins and columns, the side pane.
 pub const TOP: f32 = 72.0;
@@ -25,7 +26,7 @@ const NAME_H: f32 = 46.0;
 /// The side pane, and the scroll bar between it and the grid.
 const PANE: Rect = Rect { min: Pos2 { x: 652.0, y: TOP }, max: Pos2 { x: 1000.0, y: 568.0 } };
 pub const BAR_X: f32 = X + GRID_W + 4.0;
-/// The head: the field and the chips.
+/// The head: the field, the two chips; while typing, Search in the chips' place.
 const FIELD: Rect = Rect { min: Pos2 { x: X, y: 10.0 }, max: Pos2 { x: 392.0, y: 58.0 } };
 /// With a maker picked: the field shorter, the maker's chip (× takes it off) beside it.
 const FIELD_SHORT: Rect = Rect { min: Pos2 { x: X, y: 10.0 }, max: Pos2 { x: 200.0, y: 58.0 } };
@@ -34,6 +35,7 @@ const PLATFORM: Rect = Rect { min: Pos2 { x: 404.0, y: 10.0 }, max: Pos2 { x: 55
 const RANK: Rect = Rect { min: Pos2 { x: 558.0, y: 10.0 }, max: Pos2 { x: 704.0, y: 58.0 } };
 const WITHIN: Rect = Rect { min: Pos2 { x: 712.0, y: 10.0 }, max: Pos2 { x: 852.0, y: 58.0 } };
 const SORT: Rect = Rect { min: Pos2 { x: 860.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
+const DONE: Rect = Rect { min: Pos2 { x: 404.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
 
 pub const OPEN_WHY: &str = mark("Find a public avatar and wear it in VRChat.");
 pub const TILE_LINE: &str = mark("Find an avatar and wear it");
@@ -75,7 +77,10 @@ pub struct SheetSection {
 pub struct AvatarsFacts {
     pub query: String,
     pub typing: bool,
+    /// On-screen keyboard shows (in a headset while typing; never on desktop).
+    pub keys: bool,
     pub cursor: FieldCursor,
+    pub keyboard: KeyboardLayout,
     pub filters: Filters,
     /// The maker picked, if any (their list alone shows).
     pub author: Option<orbiters_core::avatar_search::Author>,
@@ -94,12 +99,13 @@ pub struct AvatarsFacts {
 }
 
 /// The page's facts from the gallery and the snapshot.
-pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool) -> AvatarsFacts {
-    facts_for(g, snap, typing, FieldCursor::default())
+pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: KeyboardLayout) -> AvatarsFacts {
+    facts_for(g, snap, typing, false, FieldCursor::default(), keyboard)
 }
 
-/// The page's facts, with the search field's caret.
-pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, cursor: FieldCursor) -> AvatarsFacts {
+/// The page's facts, knowing whether this is the desktop overlay (`desktop`: never shows the on-screen keyboard)
+/// and the search field's caret.
+pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: bool, cursor: FieldCursor, keyboard: KeyboardLayout) -> AvatarsFacts {
     use crate::parts::public_avatars::Star;
     let user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.as_str());
     let favorites = &snap.public_avatars.favorites;
@@ -127,7 +133,7 @@ pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, cursor: Fi
         }
         (label, enabled, matches!(star, Star::On { .. }))
     });
-    AvatarsFacts { favorite, favorite_rows, favorite_result, favorite_page: None, favorite_reading: favorites.reading, query: g.query().to_string(), typing, cursor, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
+    AvatarsFacts { favorite, favorite_rows, favorite_result, favorite_page: None, favorite_reading: favorites.reading, query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
 }
 
 /// What a list lays, from the list's top (unscrolled).
@@ -188,6 +194,9 @@ fn layout(f: &AvatarsFacts) -> (Vec<Laid>, f32) {
 
 /// How far the list scrolls.
 pub fn max_scroll(f: &AvatarsFacts) -> f32 {
+    if f.keys {
+        return 0.0;
+    }
     (TOP + layout(f).1 + 8.0 - 576.0).max(0.0)
 }
 
@@ -218,10 +227,45 @@ pub fn shown(f: &AvatarsFacts, scroll: f32) -> Vec<usize> {
         .collect()
 }
 
+/// The keyboard's keys, as the 3D worlds panel lays its own (`overlay/worlds/panel.rs`, `keys`): digits, three rows of letters,
+/// Backspace at the end of the last, then the space bar.
+fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect)> {
+    let rows: [&str; 4] = match layout {
+        KeyboardLayout::Qwerty => ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-"],
+        KeyboardLayout::Azerty => ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn'-"],
+    };
+    let (w, gap, h) = (88.0f32, 8.0f32, 50.0f32);
+    let top = 240.0;
+    let mut out = Vec::new();
+    for (row_n, row) in rows.iter().enumerate() {
+        let y = top + row_n as f32 * (h + gap);
+        let n = row.chars().count() as f32;
+        let mut x = if row_n == 3 { 36.0 } else { 36.0 + (10.0 - n) * (w + gap) / 2.0 };
+        for c in row.chars() {
+            out.push((Action::PublicAvatarKey(c), Rect::from_min_size(pos2(x, y), vec2(w, h))));
+            x += w + gap;
+        }
+        if row_n == 3 {
+            out.push((Action::PublicAvatarBackspace, Rect::from_min_max(pos2(x, y), pos2(988.0, y + h))));
+        }
+    }
+    let y = top + 4.0 * (h + gap);
+    out.push((Action::PublicAvatarKey(' '), Rect::from_min_max(pos2(228.0, y), pos2(796.0, y + h))));
+    // Everything typed away at once, beside the space bar.
+    out.push((Action::PublicAvatarClear, Rect::from_min_max(pos2(804.0, y), pos2(988.0, y + h))));
+    out
+}
+
 /// What can be pressed.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.public_avatars;
-    let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
+    let show_keys = f.keys && !facts.no_page_keys();
+    let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() && !show_keys { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
+    if show_keys {
+        out.push(Item { action: Action::PublicAvatarDone, rect: DONE, look: Look::PublicAvatarButton });
+        out.extend(keys(f.keyboard).into_iter().map(|(action, rect)| Item { action, rect, look: Look::PublicAvatarKey }));
+        return out;
+    }
     if f.author.is_some() {
         out.push(Item { action: Action::PublicAvatarMakerClear, rect: MAKER, look: Look::PublicAvatarChip });
     }
@@ -430,9 +474,23 @@ pub fn next_rank(r: Option<Rank>) -> Option<Rank> {
     }
 }
 
-/// The page under its items: the lists' names, their lines and grey tiles, the side pane's words.
+/// The page under its items: the lists' names, their lines and grey tiles, the side pane's words, the keyboard's room.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.public_avatars;
+    if f.keys && !facts.no_page_keys() {
+        // What the search finds, said under the field while typing.
+        let said = f.sections.first().map(|s| match &s.load {
+            Load::Loading => tr("Searching…").to_string(),
+            Load::Off(why) | Load::Failed(why) => why.clone(),
+            Load::Ready { .. } if !s.tiles.is_empty() => orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} avatar", "{count} avatars", s.tiles.len() as u64), &[("count", &s.tiles.len())]),
+            Load::Ready { .. } => s.note.clone().unwrap_or_default(),
+        });
+        let words = said.filter(|w| !w.is_empty()).unwrap_or_else(|| tr(mark("Type the avatar's name, then Search.")).to_string());
+        let mut job = egui::text::LayoutJob::simple(words, look::font(16.0, weight::MEDIUM), look::muted(), 940.0);
+        job.halign = egui::Align::Center;
+        p.galley(pos2(512.0, 120.0), p.layout_job(job), look::muted());
+        return;
+    }
     let list = p.with_clip_rect(Rect::from_min_max(pos2(0.0, TOP - 6.0), pos2(BAR_X - 2.0, 576.0)));
     let scroll = facts.gallery_scroll;
     let at = |y: f32| y + TOP - scroll;
@@ -759,11 +817,33 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icon, 18.0, if set { look::accent() } else { look::muted() });
             p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
+        Look::PublicAvatarKey => {
+            let radius = look::radius(10.0);
+            p.tile_filled(rect, radius, if pressed { look::accent() } else if hovered { look::tile_hover() } else { look::tile() });
+            let ink = if pressed { look::on_accent() } else { look::label() };
+            match item.action {
+                Action::PublicAvatarBackspace => widgets::icon(p, rect.center(), icons::BACKSPACE, 22.0, ink),
+                Action::PublicAvatarClear => {
+                    let font = look::font(17.0, weight::SEMIBOLD);
+                    let words = fit(p, tr("Clear"), &font, rect.width() - 52.0);
+                    let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+                    let start = rect.center().x - (wide + 28.0) / 2.0;
+                    widgets::icon(p, pos2(start + 9.0, rect.center().y), icons::X, 18.0, ink);
+                    p.text(pos2(start + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+                }
+                Action::PublicAvatarKey(' ') => {}
+                Action::PublicAvatarKey(c) => {
+                    p.text(rect.center(), Align2::CENTER_CENTER, c.to_string(), look::font(22.0, weight::SEMIBOLD), ink);
+                }
+                _ => {}
+            }
+        }
         Look::PublicAvatarButton if matches!(item.action, Action::PublicAvatarFavorites | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritesRefresh | Action::PublicAvatarFavoritePage(_)) => {
             draw_favorite_item(p, item, f, hovered, pressed);
         }
         Look::PublicAvatarButton => {
             let (icon, words, primary, enabled) = match item.action {
+                Action::PublicAvatarDone => (icons::MAGNIFYING_GLASS, tr("Search").to_string(), true, true),
                 Action::PublicAvatarMore(_) => (icons::PLUS, tr(gallery::MORE).to_string(), false, true),
                 Action::PublicAvatarRetry => (icons::ARROW_CLOCKWISE, tr(gallery::RETRY).to_string(), false, true),
                 Action::ConnectVrchat => (icons::SIGN_IN, tr("Sign in to VRChat").to_string(), false, true),
@@ -846,7 +926,7 @@ mod tests {
 
     fn facts_of(g: &Gallery, typing: bool) -> Facts {
         let snap = Snapshot::new(Default::default());
-        Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(g, &snap, typing), ..Facts::default() }
+        Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(g, &snap, typing, KeyboardLayout::Qwerty), ..Facts::default() }
     }
 
     fn gallery(featured: usize) -> Gallery {
@@ -881,13 +961,32 @@ mod tests {
         assert!(shown(&f.public_avatars, 0.0).contains(&0));
     }
 
-    /// While its search is typed in, the page is the same: what it finds shows and scrolls (a headset's keyboard is not on it).
+    /// Typing in VR: the field, Search, the keyboard's keys (every letter once, Backspace, space); nothing scrolls.
+    /// Typing on desktop: NO on-screen keyboard, the avatar list stays visible and scrollable.
     #[test]
-    fn typing_leaves_the_page_as_it_is() {
-        let (still, typed) = (facts_of(&gallery(20), false), facts_of(&gallery(20), true));
-        let at = |f: &Facts| items(f).iter().map(|i| (i.look, i.rect)).collect::<Vec<_>>();
-        assert_eq!(at(&still), at(&typed));
-        assert!(max_scroll(&typed.public_avatars) > 0.0);
+    fn typing_shows_the_keyboard_and_search() {
+        let f = facts_of(&gallery(20), true);
+        let laid = items(&f);
+        assert!(laid.iter().any(|i| i.action == Action::PublicAvatarDone));
+        for c in "abcdefghijklmnopqrstuvwxyz0123456789 ".chars() {
+            assert_eq!(laid.iter().filter(|i| i.action == Action::PublicAvatarKey(c)).count(), 1, "{c:?}");
+        }
+        assert!(laid.iter().any(|i| i.action == Action::PublicAvatarBackspace));
+        assert!(laid.iter().any(|i| i.action == Action::PublicAvatarClear));
+        assert!(!laid.iter().any(|i| matches!(i.look, Look::PublicAvatarTile(_))));
+        assert_eq!(max_scroll(&f.public_avatars), 0.0);
+
+        let snap = Snapshot::new(Default::default());
+        let desk = Facts {
+            desktop: true,
+            sheet: Some(Sheet::PublicAvatars),
+            public_avatars: super::facts_for(&gallery(20), &snap, true, true, FieldCursor::default(), KeyboardLayout::Qwerty),
+            ..Facts::default()
+        };
+        let laid = items(&desk);
+        assert!(!laid.iter().any(|i| matches!(i.action, Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear)), "no on-screen keyboard on desktop");
+        assert!(laid.iter().any(|i| matches!(i.look, Look::PublicAvatarTile(_))), "grid stays visible on desktop while typing");
+        assert!(max_scroll(&desk.public_avatars) > 0.0, "grid stays scrollable on desktop while typing");
     }
 
     /// Picked: Equip in the pane; signed out, what to do instead (Sign in to VRChat), never Equip enabled.
@@ -902,7 +1001,7 @@ mod tests {
         });
         let mut snap = Snapshot::new(Default::default());
         snap.vrchat_login.allowed = true;
-        let f = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(&g, &snap, false), ..Facts::default() };
+        let f = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(&g, &snap, false, KeyboardLayout::Qwerty), ..Facts::default() };
         let laid = items(&f);
         assert!(laid.iter().any(|i| i.action == Action::PublicAvatarEquip && i.rect.left() >= PANE.left()));
         let equip = f.public_avatars.equip.as_ref().unwrap();
@@ -943,7 +1042,7 @@ mod tests {
         fav.groups = ["Party", "Full", "Locked"].iter().enumerate()
             .map(|(i, name)| FavoriteGroup { tag: format!("avatars{i}"), name: name.to_string(), usable: i != 2 }).collect();
         fav.avatars.push(AvatarFavorite { id: "fav".into(), avatar: "another".into(), group: "avatars1".into() });
-        let mut f = super::facts(&g, &snap, false);
+        let mut f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
         f.favorite_page = Some(0);
         let avatar = &f.selected.as_ref().unwrap().0;
         assert!(matches!(f.favorite_rows[0].command(Some("usr_a"), avatar), Some(Command::Favorite { group: Some(tag), on: true, .. }) if tag == "avatars0"));
@@ -955,7 +1054,7 @@ mod tests {
         assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorites));
         assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorite(0)));
         snap.public_avatars.favorites.avatars[0].avatar = id;
-        let f = super::facts(&g, &snap, false);
+        let f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
         assert!(f.tiles[0].favorite);
         assert_eq!(f.favorite_rows.len(), 1);
         assert!(matches!(f.favorite_rows[0].command(Some("usr_a"), &f.tiles[0].avatar), Some(Command::Favorite { group: None, on: false, .. })));

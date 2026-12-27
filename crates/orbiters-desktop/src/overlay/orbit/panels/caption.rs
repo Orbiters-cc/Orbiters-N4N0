@@ -307,8 +307,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip | Action::PublicAvatarUndo
         | Action::PublicAvatarFavorites | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritePage(_) | Action::PublicAvatarFavoritesRefresh => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
-        Action::PublicAvatarMore(_) | Action::PublicAvatarRetry => return None,
+        Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         // The keys of Social's page say nothing: the field shows what they type.
+        Action::SocialType(_) | Action::SocialBackspace | Action::SocialKeysAway => return None,
         Action::SocialDeselect | Action::SocialCopy | Action::SocialReason(_) | Action::SocialInclude | Action::SocialReportSend | Action::SocialReportCancel => return None,
         Action::SocialSelect(_) | Action::SocialReport => return social_sheet::caption(action, facts),
         Action::Social
@@ -369,7 +370,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::ProblemMic
         | Action::ProblemPicture
         | Action::ProblemSend
-        | Action::ProblemAgain => return problem_sheet::caption(action, facts),
+        | Action::ProblemAgain
+        | Action::ProblemType(_)
+        | Action::ProblemBackspace
+        | Action::ProblemKeysAway => return problem_sheet::caption(action, facts),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll

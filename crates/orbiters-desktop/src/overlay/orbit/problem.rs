@@ -3,7 +3,7 @@ use super::panels::{self, Action, Sheet};
 use super::Panels;
 use crate::problem_report::{Board, What, WORDS_MOST};
 use crate::state::Snapshot;
-use orbiters_n4n0_core::menu::FieldCursor;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyInput};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,8 @@ impl Panels {
             words: d.words.clone(),
             cursor: d.cursor,
             typing: d.typing,
+            keys: d.typing && !self.facts.no_page_keys(),
+            keyboard: self.stage.host.menu.layout,
             dictating: d.dictating.is_some(),
             can_dictate: snap.settings.n4n0.enabled && self.assistant_now(snap),
             with_picture: d.with_picture,
@@ -76,6 +78,14 @@ impl Panels {
                 self.problem.typing = true;
                 self.problem.cursor.to_end();
                 self.problem.keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
+                self.report_menu();
+            }
+            Action::ProblemType(c) => {
+                let typed = panels::social_sheet::typed(&self.problem.words, c);
+                self.problem_key(&KeyInput::Text(typed));
+            }
+            Action::ProblemKeysAway => {
+                self.problem.typing = false;
                 self.report_menu();
             }
             Action::ProblemMic => {

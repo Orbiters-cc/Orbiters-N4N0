@@ -1763,9 +1763,10 @@ fn verify2_play_recovers_after_replacing_pick() {
     assert!(h.state.launcher_mut().places.desk.rechecking());
     click(&mut h, "Previous instances");
     click(&mut h, "Harbor Market");
+    // Chosen, asked again by Play, and now for the new pick: all out before an answer comes.
+    undrawn_until(&h, "the new pick asked about", |h| instance_checks(h) >= 3);
     let_out(&h, go);
     frames_until(&mut h, "replacement chosen", |h| h.state.launcher_mut().places.chosen_key().is_some());
-    assert!(instance_checks(&h) >= 3);
     assert!(h.state.launcher_mut().places.making().is_none(), "replacement resolved but Play is permanently busy");
     // And Play goes where the choice is, once.
     h.frame(vec![key(Key::Escape)]);

@@ -964,8 +964,14 @@ fn a_folder_held_for_a_moment_is_moved_and_removed() {
     };
     let file = held(&from);
     assert!(fsx::rename_new(&from, &to).is_err(), "it is held");
-    let_go_soon(file);
-    settled(5, || fsx::rename_new(&from, &to)).unwrap();
+    // Let go of at the first refusal, so that no slow thread uses up the time there is.
+    let (mut file, mut tries) = (Some(file), 0);
+    let moved = settled(5, || {
+        tries += 1;
+        fsx::rename_new(&from, &to).inspect_err(|_| drop(file.take()))
+    });
+    assert!(tries > 1, "it was held at the first try");
+    moved.unwrap_or_else(|e| panic!("let go of at the first of {tries} tries, held by another program since: {e}"));
     fs::create_dir(&from).unwrap();
     let mut tries = 0;
     let there = settled(5, || {

@@ -2507,7 +2507,8 @@ mod tests {
                 let short = dir.join(format!("cut-{cut}.mp4"));
                 std::fs::write(&short, &bytes[..cut]).unwrap();
                 let mut p = open(&short);
-                let st = p.wait_ready(Duration::from_secs(10));
+                // Windows itself now and then waits before it reads: once 22 s on a busy PC (batch 1242), then it went on.
+                let st = p.wait_ready(Duration::from_secs(60));
                 assert!(!st.loading, "cut at {cut}: still loading");
                 if st.error.is_none() {
                     assert_eq!(first_tag(&p), Some(0), "cut at {cut}: first frame");

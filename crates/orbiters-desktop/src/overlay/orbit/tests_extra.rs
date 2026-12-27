@@ -526,6 +526,17 @@ mod b1213_media_tests {
         news.looked();
         assert!(!news.due(Some(3), false, ms(10000)));
         assert_eq!(news.due(Some(3), true, ms(10001)), cfg!(target_os = "macos"));
+        // Files that land without a pause: looked at all the same, three quarters of a second after the first, and as long after that look.
+        let mut busy = MediaNews::default();
+        assert!(!busy.due(Some(0), true, ms(0)));
+        let mut looks = Vec::new();
+        for n in 1..=40 {
+            if busy.due(Some(n), true, ms(n * 50)) {
+                looks.push(n * 50);
+                busy.looked();
+            }
+        }
+        assert_eq!(looks, [800, 1600]);
         let mut polled = MediaNews::default();
         assert!(!polled.due(None, false, ms(0)), "no look out of the gallery");
         assert!(polled.due(None, true, ms(0)), "a look as the gallery shows");

@@ -93,6 +93,9 @@ pub(super) const LIST_AGAIN: Duration = Duration::from_millis(400);
 /// How long the folders stay quiet after the system told of a change before they are looked at: a picture is written in several steps, a video is
 /// finished at once ([`orbiters_video::is_finished_video`] keeps one being written out).
 pub(super) const MEDIA_QUIET: Duration = Duration::from_millis(250);
+/// The longest the first of those notices waits for that quiet: many files landing without a pause (a folder copied in, a sync) kept a picture just
+/// taken from the gallery for as long as they went on.
+pub(super) const MEDIA_AT_LAST: Duration = Duration::from_millis(750);
 /// How often the folders are looked at while the gallery shows where the system tells nothing of them (a Mac).
 pub(super) const MEDIA_POLL: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 4 });
 
@@ -105,18 +108,21 @@ pub(super) struct MediaNews {
     pub(super) seen: Option<u64>,
     /// The last notice not yet acted on.
     pub(super) pending: Option<Instant>,
+    /// The first one since the folders were last looked at.
+    pub(super) first: Option<Instant>,
     pub(super) polled: Option<Instant>,
 }
 
 impl MediaNews {
-    /// Whether to look at the folders now, from the notices so far (`None`: the system gives none): once their changes have gone quiet, while the
-    /// gallery shows (out of it, the news waits for it).
+    /// Whether to look at the folders now, from the notices so far (`None`: the system gives none): once their changes have gone quiet, or
+    /// [`MEDIA_AT_LAST`] after the first of them, while the gallery shows (out of it, the news waits for it).
     pub(super) fn due(&mut self, notices: Option<u64>, in_gallery: bool, now: Instant) -> bool {
         match notices {
             Some(n) if self.seen.is_none() => self.seen = Some(n),
             Some(n) if self.seen != Some(n) => {
                 self.seen = Some(n);
                 self.pending = Some(now);
+                self.first.get_or_insert(now);
             }
             Some(_) => {}
             None if in_gallery && self.polled.is_none_or(|t| now.duration_since(t) >= MEDIA_POLL) => {
@@ -130,12 +136,14 @@ impl MediaNews {
             self.polled = Some(now);
             self.pending = Some(now.checked_sub(MEDIA_QUIET).unwrap_or(now));
         }
-        in_gallery && self.pending.is_some_and(|t| now.duration_since(t) >= MEDIA_QUIET)
+        in_gallery
+            && (self.pending.is_some_and(|t| now.duration_since(t) >= MEDIA_QUIET) || self.first.is_some_and(|t| now.duration_since(t) >= MEDIA_AT_LAST))
     }
 
     /// The folders were looked at.
     pub(super) fn looked(&mut self) {
         self.pending = None;
+        self.first = None;
     }
 }
 

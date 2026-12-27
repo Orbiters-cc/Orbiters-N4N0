@@ -1165,8 +1165,10 @@ mod tests {
 
         core.act_now(Action::States(StateAction::Save { name: Some("Hoodie on".into()), size: false, pose: false, default: false }));
         wait_for("the saved state", || core.snapshot().n4n0.states.states.iter().any(|s| s.name == "Hoodie on" && s.parameters == 2));
-        let file = std::fs::read_to_string(d.join("avatar-states.json")).unwrap();
-        assert!(file.contains("Hoodie on") && file.contains("avtr_test"), "{file}");
+        // Shown first, written next.
+        let file = || std::fs::read_to_string(d.join("avatar-states.json")).unwrap_or_default();
+        wait_for("the state's file", || file().contains("Hoodie on"));
+        assert!(file().contains("avtr_test"), "{}", file());
         let id = core.snapshot().n4n0.states.states[0].id.clone();
         core.act_now(Action::States(StateAction::Default { id: Some(id.clone()) }));
         wait_for("the default", || core.snapshot().n4n0.states.states[0].default);

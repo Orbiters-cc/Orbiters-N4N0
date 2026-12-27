@@ -1449,6 +1449,8 @@ mod imp {
                 // The file has one header for all its pictures (Windows' writer drops those put before a picture): made by another encoder than
                 // the source, the beginning would be shown black. Then the whole clip is encoded anew.
                 if !super::same_pictures(&lseq, &src_seq_header) {
+                    #[cfg(test)]
+                    crate::encoder::OTHER_ENCODER.set(true);
                     orbiters_core::log_info!("video edit: made by another encoder, the clip is encoded whole"); // i18n: not shown (log)
                     return Ok(StreamCopyOutcome::NotAligned);
                 }
@@ -2928,9 +2930,24 @@ mod tests {
         /// rest losslessly, producing a strict progressive faststart MP4 (`moof == 0`, `mvex == false`, `moov` before
         /// `mdat`, valid `avc1` + `mp4a`, accurate durations, non-black first frame, exact A/V sync).
         /// Also verifies finalized recordings produce faststart MP4s.
+        ///
+        /// The graphics card's encoder may be taken for one of the two (it has a few at a time for the whole computer): then the clip is encoded
+        /// whole, and it is all looked at again with Windows' encoder, which is always there.
         #[test]
         fn smart_trim_and_finalized_recording_produce_strict_faststart_progressive_mp4() {
-            let dir = std::env::temp_dir().join(format!("orbiters-edit-smart-{}", std::process::id()));
+            crate::encoder::OTHER_ENCODER.set(false);
+            if !smart_trim_and_finalized_recording(false) {
+                assert!(crate::encoder::OTHER_ENCODER.get(), "mid-GOP multi-GOP trim must use Smart-Trim");
+                crate::encoder::WINDOWS_ENCODER.set(true);
+                let smart = smart_trim_and_finalized_recording(true);
+                crate::encoder::WINDOWS_ENCODER.set(false);
+                assert!(smart, "mid-GOP multi-GOP trim must use Smart-Trim, with Windows' encoder for both");
+            }
+        }
+
+        /// Whether the trim was a Smart-Trim; everything else holds for either.
+        fn smart_trim_and_finalized_recording(windows: bool) -> bool {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-smart-{windows}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
 
@@ -2953,7 +2970,6 @@ mod tests {
             let smart = export(&clip.path, clip.pts[mid], clip.pts[end_f], FramingGuide::None, true);
             let full = export(&clip.path, clip.pts[mid], clip.pts[mid + 20], FramingGuide::Ratio1x1, false);
 
-            assert!(smart.smart_trimmed || smart.stream_copied, "mid-GOP multi-GOP trim must use Smart-Trim");
             check_trim(&clip, &smart.path, mid, end_f, "smart mid-GOP");
 
             // 3. Strict progressive faststart MP4 compliance on BOTH smart-trimmed AND re-encoded (cropped) outputs!
@@ -2975,6 +2991,7 @@ mod tests {
             assert!(avg_luma > 20.0, "first frame must not be black (avg_luma={avg_luma:.1})");
 
             let _ = std::fs::remove_dir_all(&dir);
+            smart.smart_trimmed || smart.stream_copied
         }
 
         /// The viewer's player and copies on a real recording, `ORBITERS_LIVE_CLIP=<mp4>` (read only: it is copied into

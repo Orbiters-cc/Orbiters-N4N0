@@ -2026,6 +2026,9 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     let chain = unsafe { CreateDXGIFactory1::<IDXGIFactory2>().and_then(|f| f.CreateSwapChainForHwnd(&gpu.device, window.0, &desc, None, None)) }.expect("a swap chain");
     let mut pace = pace::Pace::default();
     let mut presented = 0u32;
+    // The longest time between two pictures, at least and at most, since it was last asked: a busy graphics card may hold one up for seconds, and
+    // that is a freeze too.
+    let (mut last, mut gap) = (None::<(Instant, Instant)>, (Duration::ZERO, Duration::ZERO));
     // Presents at `fps` for `for_s`, the loop turning as the panels' does: the seconds told meanwhile, and the rate it did reach.
     let mut run = |fps: f64, for_s: f64, counting: bool| {
         let (began, before) = (Instant::now(), presented);
@@ -2033,6 +2036,7 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
         while began.elapsed().as_secs_f64() < for_s {
             if fps > 0.0 && began.elapsed().as_secs_f64() >= next {
                 presented += 1;
+                let from = Instant::now();
                 // SAFETY: this test's own device, chain and picture.
                 unsafe {
                     let picture: ID3D11Texture2D = chain.GetBuffer(0).expect("the picture");
@@ -2044,12 +2048,15 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
                     }
                     chain.Present(0, DXGI_PRESENT(0)).ok().expect("presented");
                 }
+                if let Some((begun, ended)) = last.replace((from, Instant::now())) {
+                    gap = (gap.0.max(from - ended), gap.1.max(begun.elapsed()));
+                }
                 next += 1.0 / fps;
             }
             told.extend(pace.turn(counting.then_some(window.0)).map(|s| s.expect("Windows counts this program's own pictures")));
             std::thread::sleep(Duration::from_millis(4));
         }
-        (told, f64::from(presented - before) / began.elapsed().as_secs_f64())
+        (told, f64::from(presented - before) / began.elapsed().as_secs_f64(), std::mem::take(&mut gap))
     };
     assert!(run(40.0, 1.2, false).0.is_empty(), "nothing is counted that nobody wants");
     run(8.0, 1.2, true);
@@ -2063,5 +2070,7 @@ fn the_frames_of_a_window_are_counted_at_their_own_rate() {
     assert!((rate(&low.0) - low.1).abs() < 1.5, "{low:?}");
     assert!((rate(&high.0) - high.1).abs() < 4.0, "{high:?}");
     let longest = frozen.0.iter().chain(&after.0).map(|s| s.longest_ms).max().unwrap_or(0);
-    assert!((1500..=1900).contains(&longest), "a freeze of 1.6 s: {longest} ms");
+    // Within 100 ms before and 300 after of what it was: 1.6 s, unless the card stood still.
+    let (least, most) = (after.2.0.as_millis() as u32, after.2.1.as_millis() as u32);
+    assert!(least >= 1500 && (least - 100..=most + 300).contains(&longest), "a freeze of {least} to {most} ms: {longest} ms");
 }

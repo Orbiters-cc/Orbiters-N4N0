@@ -132,10 +132,10 @@ impl Panels {
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
                             if panels::states_sheet::on_states(menu) {
                                 panels::states_sheet::menu_hit(menu, self.facts.deleting_state.as_deref(), p)
-                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, self.facts.video_cacher, p) {
-                                // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, recent_count, self.facts.video_cacher, p) {
+                                // YouTube's History button & empty-query recent videos (before the KEYS_TOP filter).
                                 Some(hit)
-                            } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
+                            } else if menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
                             } else {
                                 let page = layout::shown(menu);
@@ -239,7 +239,6 @@ impl Panels {
         self.pressed_facts = self.list.iter().chain(self.takeover.iter()).find(|p| p.hover.is_some()).and_then(|p| p.displayed.clone()).or_else(|| self.stage.presented.as_ref().map(|(_, facts, _)| facts.clone()));
         self.pressed_at = None;
         let mut out = self.press_what(snap);
-        self.backspace_pressed();
         // Only what this press opened comes out of it: a sheet opened later (a request of the service's, a view taken back) comes as it did.
         self.pressed_at = None;
         if self.drag.is_none() { self.pressed_facts = None; }
@@ -932,9 +931,7 @@ impl Panels {
             | Action::ProblemMic
             | Action::ProblemPicture
             | Action::ProblemSend
-            | Action::ProblemAgain
-            | Action::ProblemType(_)
-            | Action::ProblemKeysAway => self.problem_act(action, snap, out),
+            | Action::ProblemAgain => self.problem_act(action, snap, out),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -1795,37 +1792,11 @@ impl Panels {
                 self.dirty_takeover();
             }
             Action::PublicAvatarField => {
-                if self.facts.desktop {
-                    self.avatars_typing = true;
-                } else {
-                    self.avatars_typing = !self.avatars_typing;
-                }
-                if self.avatars_typing {
-                    self.avatars_cursor.to_end();
-                    self.avatars_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
-                } else {
-                    self.avatars.search_now();
-                }
-                self.report_menu();
-                self.dirty_takeover();
-            }
-            Action::PublicAvatarKey(c) => {
-                let mut query = self.avatars.query().to_string();
-                let _ = self.avatars_cursor.apply(&mut query, orbiters_core::avatar_search::QUERY_MAX, true, &orbiters_n4n0_core::menu::KeyInput::Text(c.to_string()), || None, |_| {});
-                self.avatars.set_query(&query);
-                self.dirty_takeover();
-            }
-            Action::PublicAvatarClear => {
-                self.avatars.set_query("");
+                self.avatars_typing = true;
                 self.avatars_cursor.to_end();
-                self.dirty_takeover();
-            }
-            Action::PublicAvatarBackspace | Action::SocialBackspace | Action::ProblemBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
-            Action::PublicAvatarDone => {
-                self.avatars_typing = false;
-                self.avatars.search_now();
+                self.avatars_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
                 self.report_menu();
-                self.avatars_to_top();
+                self.dirty_takeover();
             }
             Action::PublicAvatarPlatform => {
                 self.avatars_typing = false;
@@ -2033,22 +2004,6 @@ impl Panels {
                 self.social.search.clear();
                 self.social.search_cursor.to_end();
                 self.social_list_to_top();
-                self.dirty_takeover();
-            }
-            Action::SocialType(c) if self.social.finding => {
-                let _ = self.social.search_cursor.apply(&mut self.social.search, panels::social_sheet::MESSAGE_MOST, true, &orbiters_n4n0_core::menu::KeyInput::Text(c.to_string()), || None, |_| {});
-                self.social_list_to_top();
-                self.dirty_takeover();
-            }
-            Action::SocialType(c) => {
-                let most = panels::social_sheet::most_typed(&self.action_facts().social);
-                let typed = panels::social_sheet::typed(&self.social.draft, c);
-                let _ = self.social.draft_cursor.apply(&mut self.social.draft, most, true, &orbiters_n4n0_core::menu::KeyInput::Text(typed), || None, |_| {});
-                self.dirty_takeover();
-            }
-            Action::SocialKeysAway => {
-                self.social.typing = false;
-                self.report_menu();
                 self.dirty_takeover();
             }
             Action::SocialSend => self.social_send_draft(snap),
@@ -2366,7 +2321,6 @@ impl Panels {
         self.seeking = None;
         self.volume_held = None;
         self.share_held = None;
-        self.backspace_held = None;
         // An action a real let-go already earned (`pressed_late`, with the facts it was pressed on) is not cancelled: it runs once,
         // at the next turn, menu or not ([`Panels::run_pending`]; verify-vr: a menu closing before that turn erased it).
         if let Some(drag) = self.drag.take() {
@@ -2392,7 +2346,6 @@ impl Panels {
     }
 
     pub fn release(&mut self) {
-        self.backspace_held = None;
         if let Some(web) = self.web.as_mut() {
             web.release();
         }

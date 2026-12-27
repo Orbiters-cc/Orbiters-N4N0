@@ -90,6 +90,7 @@ use camera::*;
 mod present;
 mod riding;
 use riding::Riding;
+pub(super) mod keyboard;
 pub use present::{compose_sheet, page_row, SheetPicture};
 pub(super) use present::{compose_part, compose_part_cut, compose_part_cut_parallel, part_shows};
 use present::*;
@@ -298,6 +299,8 @@ pub struct OrbitVr {
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
     camera_history_devices: [Option<u32>; 2],
+    /// The keyboard under the page that is typed in (batch 1253).
+    keyboard: keyboard::HeadsetKeyboard,
     /// The hand player in the headset (batch 1214).
     hand: hand_screen::HandScreen,
     /// The hand players of the people around, followed (batch 1214, step 4).
@@ -582,6 +585,7 @@ impl OrbitVr {
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_history_devices: [None; 2],
+            keyboard: Default::default(),
             hand: hand_screen::HandScreen::new(),
             hand_watch: hand_watch::HandWatch::new(),
             hand_eyes: hand_eyes::Eyes::new(),
@@ -699,6 +703,7 @@ impl OrbitVr {
         self.panels.evict_idle_caches(true);
         self.give_back_hidden(cx.overlay, cx.presenter);
         self.closing.rest(cx.overlay, cx.presenter);
+        self.keyboard.give_back(cx.overlay, Some(cx.presenter));
         #[cfg(windows)]
         if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
             gpu.clear_all_textures();
@@ -709,6 +714,7 @@ impl OrbitVr {
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.space_card.destroy(overlay);
+        self.keyboard.destroy(overlay);
         self.closing.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
@@ -742,7 +748,7 @@ impl OrbitVr {
             presenter.forget(*h);
             self.sent.forget(*h);
         }
-        gone.len()
+        gone.len() + usize::from(self.keyboard.give_back(overlay, Some(presenter)))
     }
 
     /// Says to Settings whether the block can work. SteamVR's own setting is turned on here once, as the panels are wanted; that it can be turned off again in SteamVR is the person's.
@@ -883,7 +889,9 @@ impl OrbitVr {
     /// A turn of the overlay's loop.
     /// What its caches hold, in bytes ([`super::super::held_bytes`]).
     pub fn held_bytes(&self) -> Vec<(&'static str, u64)> {
-        self.panels.held_bytes()
+        let mut held = self.panels.held_bytes();
+        held.push(("VR keyboard", self.keyboard.held_bytes())); // i18n: not shown (a name in the memory record)
+        held
     }
 
     /// Whether the camera scanner is active for this turn.
@@ -895,7 +903,7 @@ impl OrbitVr {
     /// new picture with how many. Both nothing while what shows is at rest.
     /// Whether an overlay of ours is up now, as SteamVR took it ([`ours_up`]).
     pub fn ours_up(&self) -> bool {
-        ours_up(&self.sent)
+        ours_up(&self.sent) || self.keyboard.visible()
     }
 
     pub fn take_drawn(&mut self) -> (u64, Vec<(String, u32)>) {
@@ -2032,6 +2040,21 @@ impl OrbitVr {
                 self.camera_squeezes[h] = Default::default();
             }
         }
+        // The keyboard under the page (batch 1253): the hands on it are none of the menus' pointers ([`keyboard`]).
+        let on_keys = self.keyboard_turn(&cx, menu, standalone, sheet_up, page, &head, hands_at, open, dt).then(|| {
+            let hands = std::array::from_fn(|h| keyboard::Hand {
+                ray: lasers[h].map(|tip| space::ray(&tip)),
+                part: hits[h].map(|(_, _, hit)| hit.distance),
+                busy: self.panel_press[h] || self.camera_triggers[h].held() || (self.active == Some(h) && trigger_was[h]),
+            });
+            let takes = self.keyboard.takes();
+            self.keyboard.typed.aim(takes, hands, |point| super::super::actions::hit_in_view(cx.steamvr, &head, point))
+        }).unwrap_or_default();
+        for h in (0..2).filter(|&h| on_keys[h]) {
+            (hits[h], cluster_now[h], waiting_for_squeeze[h]) = (None, None, false);
+            self.camera_squeezes[h] = Default::default();
+            self.trigger_owner[h] = None;
+        }
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         let active_block = cx.actions.blocked_active();
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
@@ -2050,7 +2073,7 @@ impl OrbitVr {
         let samples = |ok: bool, actions: &Actions| if ok { actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
         let routed = route_pointer(
             PointerState { camera_triggers: &mut self.camera_triggers, block: &mut self.block, panel_press: &mut self.panel_press, active: self.active, trigger_was: self.trigger_was },
-            on, near_camera, &mut triggers,
+            on, on_keys, near_camera, &mut triggers,
             |h| {
                 let fresh = overrides() && laser_ages[h].is_some_and(|(_, age)| age.is_zero() || age + laser_sampled.elapsed() <= LASER_HOLD);
                 (on[h] && fresh, waiting_for_squeeze[h] && fresh)
@@ -2128,7 +2151,7 @@ impl OrbitVr {
         }
         self.grip_was = grips;
         self.stuck.beat(blocked != [false; 2] || grip_taken != [false; 2]);
-        if hits.iter().any(Option::is_some) {
+        if hits.iter().any(Option::is_some) || on_keys != [false; 2] {
             self.pointing_since = now;
         }
         let quick_menu = matches!(self.buttons.open(), Open::QuickMenu(_));
@@ -2236,19 +2259,20 @@ impl OrbitVr {
                 self.panels.release();
             }
         }
+        turn.clicked |= self.keyboard.typed.triggers(&mut self.panels, cx.snap, std::array::from_fn(|h| triggers[h] && on_keys[h]), was, press_allowed, now);
         self.trigger_was = triggers;
-        // Backspace held on a page's keyboard, after the let-gos: nothing more goes once the trigger is up.
-        turn.clicked |= self.panels.hold_backspace(cx.snap);
 
         // Beams, from the tip to where they end.
         for hand in 0..2 {
-            let beam = hits[hand].zip(lasers[hand]).zip(devices[hand]).map(|(((panel, _, hit), tip), device)| laser::Laser {
+            let keys = self.keyboard.typed.hit(hand).zip(self.keyboard.typed.at()).map(|(hit, at)| (hit.point, at.transform));
+            let ends = keys.or(hits[hand].map(|(panel, _, hit)| (hit.point, where_seen[panel].0.transform)));
+            let beam = ends.zip(lasers[hand]).zip(devices[hand]).map(|(((end, surface), tip), device)| laser::Laser {
                 device,
                 grip: poses[device as usize].device_to_absolute,
                 tip,
                 eyes: space::position(&head),
-                end: hit.point,
-                surface: where_seen[panel].0.transform,
+                end,
+                surface,
                 pressed: triggers[hand],
             });
             self.lasers.update(cx.overlay, cx.presenter, hand, beam);
@@ -2265,6 +2289,9 @@ impl OrbitVr {
         }
         // VRChat's own menu, as far as it reaches round its plane, and each part of ours that shows. What is in a sheet's hole is told apart where it is used.
         turn.menus_up = quads.iter().zip(self.panels.all()).filter(|(_, p)| p.shown).map(|((q, _), _)| super::super::worlds::stereo::MenuBox { place: q.transform, width: q.width, height: q.height }).collect();
+        if let Some(at) = self.keyboard.typed.at().filter(|_| self.keyboard.visible()) {
+            turn.menus_up.push(super::super::worlds::stereo::MenuBox { place: at.transform, width: at.width, height: at.height });
+        }
         if let Some(plane) = self.plane.as_ref() {
             let (width, height) = match menu {
                 Some(Around::Wheel) => (218.0, 218.0),
@@ -2314,6 +2341,10 @@ impl OrbitVr {
         }
         // Pictures, then each overlay where it goes.
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);
+        if self.keyboard.show(cx.overlay, cx.presenter, &mut self.panels.shell_ctx, &self.key, cx.snap, now, dt) {
+            // Every slot of SteamVR's is taken: the parts that are away give theirs, and it asks again.
+            self.give_back_hidden(cx.overlay, cx.presenter);
+        }
         for h in 0..2 {
             if let Some(zone) = self.trigger_owner[h].filter(|&z| !self.sent.accepts_input(z) || !sheet_pressable(z, self.sheet_unshown)) {
                 super::super::vr_log::line(&format!("trigger release: hand {h}, {zone:?} hidden or not submitted")); // i18n: not shown (diagnostics)
@@ -2881,7 +2912,46 @@ impl OrbitVr {
         *self.photons.get_or_insert_with(|| steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0))
     }
 
-    /// Everything down and the trigger free, at once.
+    /// The keyboard's turn: up for the field that is typed in, under its page, among the menus as they lie at rest. Says whether it is there.
+    #[allow(clippy::too_many_arguments)]
+    fn keyboard_turn(&mut self, cx: &Cx<'_, '_>, menu: Option<Around>, standalone: bool, sheet_up: bool, page: f32, head: &Matrix34, hands: [Option<Matrix34>; 2], open: Open, dt: f32) -> bool {
+        let field = self.panels.keyboard_for().filter(|_| self.aligning.is_none());
+        let gone = !self.keyboard.visible();
+        if field.is_none() && gone {
+            self.keyboard.typed.turn(None, Default::default(), None, Default::default(), gone, dt);
+            return false;
+        }
+        let Some(plane) = self.plane else { return false };
+        let (mut pages, mut menus) = (Vec::new(), Vec::new());
+        for part in self.panels.all().filter(|p| p.shown && !Zone::CAMERA.contains(&p.zone)) {
+            let sheet = matches!(part.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
+            let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
+            let quad = on.quad(&clear_of_sheet_at(part.placed, sheet_up, page), 0.0, near(part.zone, sheet_up));
+            match part.zone {
+                Zone::Takeover => pages.insert(0, quad),
+                Zone::SheetBack => pages.push(quad),
+                _ => menus.push(quad),
+            }
+        }
+        // VRChat's own menu round its plane, and its camera's panel.
+        let around = |plane: &Plane, [width, height]: [f32; 2]| Quad { transform: plane.frame, width: width * plane.unit, height: height * plane.unit };
+        match menu {
+            Some(Around::QuickMenu) if !standalone => menus.push(around(&plane, [704.0, 524.0])),
+            Some(Around::Wheel) if !standalone => menus.push(around(&plane, [218.0, 218.0])),
+            _ => {}
+        }
+        menus.extend(self.camera_plane_now.as_ref().map(|camera| around(camera, camera_track::PANEL_SIZE)));
+        let holds = match open {
+            _ if standalone => self.standalone.held(),
+            Open::Wheel(hand) | Open::QuickMenu(hand) => Some(hand),
+            Open::Closed => None,
+        };
+        let scene = super::keyboard::place::Scene { head: *head, page: &pages, menus: &menus, hand: holds.and_then(|h| hands[h]), size: cx.snap.settings.orbit.vr_size };
+        let now = super::keyboard::place::Now { typed_on: false, carried: standalone && self.standalone.held().is_some(), at_once: cx.snap.settings.reduce_motion };
+        self.keyboard.typed.turn(field, self.panels.stage.host.menu.layout, Some(&scene), now, gone, dt);
+        field.is_some()
+    }
+
     /// "Grab to drag" ends: the tools stay where they are, for the avatar worn.
     fn let_go_of_the_tools(&mut self) {
         if let Some((m, rad)) = self.tools_drag.end() {
@@ -2890,6 +2960,7 @@ impl OrbitVr {
         }
     }
 
+    /// Everything down and the trigger free, at once.
     /// `with_effect`: closed by the person, not gone with the headset, the dashboard or a loading world: its picture may burn, all the rest is
     /// as at once as without.
     fn close(&mut self, cx: &mut Cx<'_, '_>, with_effect: bool) {
@@ -2908,6 +2979,7 @@ impl OrbitVr {
             gpu.clear_caches();
         }
         self.camera_squeezes = Default::default();
+        self.keyboard.close(cx.overlay);
         self.release_closed_triggers(cx);
         self.let_go_of_the_tools();
         self.tools_grip = [false; 2];

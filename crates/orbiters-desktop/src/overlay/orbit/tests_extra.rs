@@ -139,17 +139,17 @@ mod social_search {
         act(&mut panels, Action::SocialFind, &snap);
         assert!(panels.social.typing && panels.social.finding);
         for c in "kitx".chars() {
-            act(&mut panels, Action::SocialType(c), &snap);
+            panels.type_key(&orbiters_n4n0_core::menu::KeyInput::Text(c.to_string()), &snap);
         }
-        act(&mut panels, Action::SocialBackspace, &snap);
-        assert_eq!(panels.social.search, "kit", "the page's keys type in the search, as they are");
+        panels.type_key(&orbiters_n4n0_core::menu::KeyInput::Backspace, &snap);
+        assert_eq!(panels.social.search, "kit", "the headset's keyboard types in the search, as they are");
         assert!(panels.social.draft.is_empty(), "not in the message");
         assert_eq!(panels.facts.gallery_scroll, 0.0, "what it finds shows from the first");
         let found: Vec<String> = panels.facts_of(&snap).social.rows.iter().filter(|r| r.header.is_none()).map(|r| r.name.clone()).collect();
         assert_eq!(found, vec!["Kite Runner".to_string(), "Quiet Kite".into()], "both found, in the window's sections (offline both)");
         // The composer's field pressed: the keys write the message again.
         act(&mut panels, Action::SocialWrite, &snap);
-        act(&mut panels, Action::SocialType('h'), &snap);
+        panels.type_key(&orbiters_n4n0_core::menu::KeyInput::Text("H".into()), &snap);
         assert_eq!((panels.social.search.as_str(), panels.social.draft.as_str()), ("kit", "H"));
         // Back in the search, cleared, then the computer's keys: a name and Enter opens the first found, and lets the keys go.
         act(&mut panels, Action::SocialFind, &snap);
@@ -277,8 +277,8 @@ mod desktop_typing_audit_tests {
         p.act(Action::PublicAvatarField, &snap, &mut out);
         assert!(p.typing(), "field_focused reports true so keys::capture swallows Shift+L from VRChat");
         let facts = p.facts_of(&snap);
-        assert!(!facts.public_avatars.keys, "no on-screen keyboard in desktop mode");
-        assert!(!panels::sheet_items(Sheet::PublicAvatars, &facts).iter().any(|i| matches!(i.action, Action::PublicAvatarKey(_))));
+        assert!(facts.public_avatars.typing);
+        assert_eq!(p.keyboard_for(), None, "no on-screen keyboard in desktop mode");
         send_keys(&mut p, &mut snap, &[
             KeyInput::Text("L".into()),
             KeyInput::Text("axy".into()),

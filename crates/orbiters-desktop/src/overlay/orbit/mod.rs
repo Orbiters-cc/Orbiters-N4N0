@@ -168,8 +168,9 @@ use recents::*;
 mod sheets;
 mod sync;
 mod actions;
-mod erase;
+pub mod keyboard;
 mod problem;
+mod typing;
 mod paint;
 
 /// What the sheet's page is drawn on: its canvas, and what draws there, as their textures are that canvas's own. Made anew when the window's size changes the canvas's.
@@ -544,8 +545,10 @@ pub struct Panels {
     pub back_place: Option<Placed>,
     pub hint_place: Option<Placed>,
     pub takeover_place: Option<Placed>,
-    /// Whether the search/typing field on `Sheet::Menu` has focus on desktop (Escape leaves it first).
+    /// Whether the search/typing field on `Sheet::Menu` has focus (Escape leaves it first; in a headset, the keyboard is up for it).
     menu_typing: bool,
+    /// The page of N4N0's menu that was typed in last turn, in a headset: another, however it came, is typed in from the start.
+    menu_typed: Option<orbiters_n4n0_core::menu::Page>,
     /// What the service was last told of the sheet (open, dictation, keyboard).
     reported: Option<(bool, bool, bool)>,
     /// The service's last request for N4N0's menu (`N4n0Status::menu_request`) seen here, and whether All tools (or a page of the menu
@@ -586,8 +589,6 @@ pub struct Panels {
     share: camera_share::CameraShare,
     /// A share button pressed: it acts when let go on it, never when its part went away under the trigger.
     share_held: Option<Action>,
-    /// Backspace held on the page's keyboard (batch 1233, [`erase`]).
-    backspace_held: Option<orbiters_n4n0_core::menu::erase::HeldBackspace>,
     /// "Share 3D capture" (REQUEST18 3): the first time's question up on its tile, for the capture it names; that capture's
     /// thumbnail (its folder, and the picture once read), and the read under way.
     share_asking: Option<u64>,
@@ -884,6 +885,7 @@ impl Panels {
             hint_place: None,
             takeover_place: None,
             menu_typing: true,
+            menu_typed: None,
             reported: None,
             request_seen: None,
             assistant_seen: None,
@@ -908,7 +910,6 @@ impl Panels {
             web: None,
             share: Default::default(),
             share_held: None,
-            backspace_held: None,
             share_asking: None,
             share_thumb: None,
             share_thumb_coming: None,
@@ -963,27 +964,6 @@ impl Panels {
     pub fn draws_straight(mut self) -> Self {
         self.straight = true;
         self
-    }
-
-    /// Single source of truth for whether any text input in the overlay currently has focus (desktop or VR).
-    /// Controls physical keyboard capture, desktop shortcut suppression, and key routing.
-    pub fn field_focused(&self) -> bool {
-        if self.open.is_none() {
-            return false;
-        }
-        match self.facts.sheet {
-            Some(Sheet::Menu) => self.stage.host.menu.shows_keyboard() && (!self.facts.desktop || self.menu_typing),
-            Some(Sheet::Worlds) => self.stage.worlds.as_ref().is_some_and(|w| w.typing()),
-            Some(Sheet::Social) => self.social.typing,
-            Some(Sheet::PublicAvatars) => self.avatars_typing,
-            Some(Sheet::Problem) => self.problem.typing,
-            _ => false,
-        }
-    }
-
-    /// Any text field of the overlay currently has focus and takes what is typed.
-    pub fn typing(&self) -> bool {
-        self.field_focused()
     }
 
     pub fn open_menu(&self) -> Option<Around> {
@@ -2543,17 +2523,17 @@ fn social_faces(
 }
 
 /// The Windows GPU sheet, software fallback and page worker must paint the same controls their hit tests use.
-fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, hide_keyboard: bool, field_focused: bool) {
+fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, field_focused: bool) {
     if panels::states_sheet::on_states(view.menu) {
         panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, facts.deleting_state.as_deref(), view.hover, view.pressed);
         return;
     }
     if retro {
-        menu_retro::draw_for(p, egui::Pos2::ZERO, view, hide_keyboard);
+        menu_retro::draw_for(p, egui::Pos2::ZERO, view, true);
     } else {
-        panels::menu_page_for(p, view, hide_keyboard, field_focused);
+        panels::menu_page_for(p, view, true, field_focused);
     }
-    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
+    panels::history_sheet::draw_on_menu(p, view.menu, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
 }
 
 #[cfg(test)]

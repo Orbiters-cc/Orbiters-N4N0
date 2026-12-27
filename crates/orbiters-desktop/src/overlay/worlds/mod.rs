@@ -2263,6 +2263,16 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.open && self.panel.typing()
     }
 
+    /// The page it is on.
+    pub fn page(&self) -> panel::Page {
+        self.panel.page
+    }
+
+    /// Whether Backspace has something to take.
+    pub fn can_erase(&mut self) -> bool {
+        self.panel.can_erase()
+    }
+
     /// Opens the panel in the menu's place.
     pub fn open_panel(&mut self, layout: KeyboardLayout) {
         self.catalog.refresh(&self.source);
@@ -2850,30 +2860,42 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     pub fn keys(&mut self, keys: &[(u32, orbiters_n4n0_core::menu::KeyInput)]) {
         let newest = keys.last().map_or(0, |(n, _)| *n);
         let Some(seen) = self.keys_seen.replace(newest) else { return };
-        if !self.open || !keys.iter().any(|(n, _)| n.wrapping_sub(seen) as i32 > 0) {
-            return;
+        let new: Vec<_> = keys.iter().filter(|(n, _)| n.wrapping_sub(seen) as i32 > 0).map(|(_, key)| key.clone()).collect();
+        self.type_keys(&new);
+    }
+
+    /// These keys, typed while the panel types. What they ask is done on the next turn.
+    pub fn type_keys(&mut self, keys: &[orbiters_n4n0_core::menu::KeyInput]) {
+        if self.open && !keys.is_empty() {
+            self.typed(|panel, d, time| keys.iter().flat_map(|key| panel.key(key, d, time)).collect());
         }
+    }
+
+    /// The headset's keyboard was put away.
+    pub fn stop_typing(&mut self) {
+        if self.open {
+            self.typed(|panel, d, time| panel.stop_typing(d, time));
+        }
+    }
+
+    fn typed(&mut self, what: impl FnOnce(&mut Panel, &Data, f64) -> Vec<Action>) {
         let entries = self.entries();
         let status = self.status();
         let time = self.time();
         let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
         let picked = self.picked().cloned();
-        for (n, key) in keys {
-            if n.wrapping_sub(seen) as i32 > 0 {
-                let d = Data {
-                    entries: &entries,
-                    picked: picked.as_ref(),
-                    status: &status,
-                    feedback: &self.feedback,
-                    facts: &self.facts,
-                    thumb: &no_thumb,
-                    picture: &no_picture,
-                    now: unix_now(),
-                };
-                let actions = self.panel.key(key, &d, time);
-                self.deferred.extend(actions);
-            }
-        }
+        let d = Data {
+            entries: &entries,
+            picked: picked.as_ref(),
+            status: &status,
+            feedback: &self.feedback,
+            facts: &self.facts,
+            thumb: &no_thumb,
+            picture: &no_picture,
+            now: unix_now(),
+        };
+        let actions = what(&mut self.panel, &d, time);
+        self.deferred.extend(actions);
         if self.deferred.iter().any(|a| matches!(a, Action::Leave)) {
             self.open = false;
         }

@@ -180,6 +180,26 @@ A press on a world opens its details on a side panel beside the list, which narr
 
 Where no wing lies beside it (from the wheel, in a narrow window, with its tiles hidden), its tools are tabs (`head_tabs`): from any sheet to any other. Beside the wing they would only repeat it, and the head says the sheet's name. All tools has no tabs anywhere, as its large tiles are the same things (Enzo). Every other sheet has them, beside the wing as well, named; a page with no tab of its own has them as small icons on a screen, to leave its name room. In a headset they are named or not there: when the head has something else to say, they go. Who comes to All tools has the main features on the wing already and came for the rest: the accessories have two full rows of tiles that say what they do, and the main features stay the largest.
 
+## The keyboard in the headset
+
+A text field of a page (YouTube's search, a name, a friend, Worlds' search and comments, Public Avatars, Social's search and its message, Report a
+problem) has a keyboard of its own in a headset (batch 1253, the owner's words: "too small", "a separate element that appears a bit on an angle",
+"closer to the user"). It is one more SteamVR overlay (`vr/keyboard.rs`), under the page and nearer, leaning towards the face; the page keeps its whole
+height, laid out as on a screen, where the computer's own keyboard types and none of ours shows.
+
+| | |
+| --- | --- |
+| Whose text | `typing.rs`: the one field with the focus (`Panels::keyboard_for`), and a key going into it (`type_key`), the same way as the computer's keys |
+| Its keys | `keyboard/mod.rs`: five rows of 11.5 keys, letters or signs with the language's accents, in the person's layout. The rooms of the keys cover it without gaps. The wide key says what it does: Search, Send or Done. Shift is for one letter, pressed twice until pressed again, and by itself where a sentence starts (a message, a report). The last key puts it away and keeps the words |
+| Where it stands | `keyboard/place.rs`: under the lowest edge of the page and of the menu as the eyes see them, 40 to 70 cm away, about 78 cm wide at the furthest (a key is 5 to 6 degrees across), turned to the face. It is never in the page, VRChat's menu, its camera's panel, or the hand and forearm holding the menu: it goes nearer or aside for them. It stays where it is while a laser is on it, and comes after a menu that was moved once that menu rests |
+| Whose hands | Both at once: each laser has its own key. `Typed::aim` gives the keyboard the hands whose lasers are on it with nothing of the menus nearer, and those that went down on a key, until let go. Such a hand is never the menus' one pointer (`route_pointer`'s `keys`), and its trigger is taken from VRChat by the same block as on any part |
+| Held | Backspace as everywhere (`menu::erase`); the arrows go on; a letter is typed once |
+| It goes | With the typing (Enter, the last key, another page) and at once with the menu |
+
+`--screenshot <folder> --only orbit-keyboard` paints it with the page above it, as the eyes see both, on either hand and in the room, in both looks.
+N4N0's floating menu, the floating Worlds panel, the avatar's own screen and the hand player's search keep the keys on their own page. The keyboard of
+this computer's screen (`floating/screen/keys.rs`) is another thing: keys by their place, with Ctrl, Alt and Windows, for any window of the computer.
+
 ## The sheet of settings
 
 Opened from All tools: where the tiles lie (`OrbitLayout`: the wing, or the strip under the tabs, which the narrow window has anyway), whether they spring, the output Windows uses when SteamVR starts (`vr_audio.output`, the same setting as the app's page), and the look (`OrbitSettings::theme`). Modern takes an accent (`look::accent()`, for everything of these parts and the world's panel, and through `page_skin` for N4N0's pages inside a sheet, which are drawn here: nothing to update on the avatar, whose own screen is another drawing and stays as it is). The colour bar is a drag, seen as it moves and saved when let go.

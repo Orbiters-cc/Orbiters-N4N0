@@ -5,7 +5,7 @@
 //! Invite, Request and Instances, what passed between you as bubbles filling the rest (`controller/social.rs`), scrolling on its own
 //! (never one inside the other), and the composer at the foot: what a message goes with, the field, the microphone and Send. Typing
 //! never leaves the screen: the computer's keyboard types in the field (the service hands its keys over, as Worlds' search has them),
-//! and in a headset the page's own keys come up under the conversation.
+//! and in a headset its keyboard comes up under the page ([`super::super::keyboard`]).
 //!
 //! Two lists scroll on one page: the sheet's one scroll ([`Facts::gallery_scroll`]) belongs to the list the pointer is over, the other
 //! keeps its place here ([`SocialFacts::list_scroll`], [`SocialFacts::talk_from_end`]); they change hands only at rest ([`SocialList`]).
@@ -22,7 +22,7 @@ use orbiters_core::launcher::{Friend, InviteKind, LauncherState, Presence, Sourc
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use orbiters_core::social::{Kind, Way};
-use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout};
+use orbiters_n4n0_core::menu::FieldCursor;
 
 pub const TITLE: &str = mark("Social");
 pub const OPEN_WHY: &str = mark("Your friends and N4N0: boop, invite, ask for an invite with a message, see where people were.");
@@ -78,12 +78,6 @@ const STATUS_Y: f32 = 492.0;
 const BAR_TOP: f32 = 506.0;
 const BAR_H: f32 = 58.0;
 const BUTTON_H: f32 = 44.0;
-const KEY_H: f32 = 46.0;
-const KEY_GAP: f32 = 6.0;
-const KEYS_TOP: f32 = TALK_BOTTOM - 5.0 * KEY_H - 4.0 * KEY_GAP;
-/// The ground the page's keys lie on, and where what is over them ends.
-const KEYS_GROUND: Rect = Rect { min: Pos2 { x: PANE_X - 8.0, y: KEYS_TOP - 8.0 }, max: Pos2 { x: PANE_R + 8.0, y: TALK_BOTTOM + 8.0 } };
-pub(super) const OVER_KEYS: f32 = KEYS_TOP - 14.0;
 /// The chip of a picture joined to the message, over the composer.
 const ATTACHED_TOP: f32 = BAR_TOP - 4.0 - 46.0;
 
@@ -578,9 +572,6 @@ pub struct SocialFacts {
     pub draft: String,
     pub draft_cursor: FieldCursor,
     pub typing: bool,
-    /// The page's own keys show (a headset, while typing).
-    pub keys: bool,
-    pub keyboard: KeyboardLayout,
     /// The microphone: listening for the field (a friend's), N4N0 listening (its own conversation), whether it can.
     pub dictating: bool,
     pub listening: bool,
@@ -667,8 +658,6 @@ impl PartialEq for SocialFacts {
             && self.draft == other.draft
             && self.draft_cursor == other.draft_cursor
             && self.typing == other.typing
-            && self.keys == other.keys
-            && self.keyboard == other.keyboard
             && self.dictating == other.dictating
             && self.listening == other.listening
             && self.can_dictate == other.can_dictate
@@ -913,10 +902,9 @@ pub fn preview(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
     SocialFacts { wing, tile, ..Default::default() }
 }
 
-/// The page's facts, from the snapshot and what the overlay keeps. `desktop`: the mouse and the computer's keyboard (no keys on the page).
+/// The page's facts, from the snapshot and what the overlay keeps.
 /// `list_at`: how far the people's list is scrolled now (the rows near it are the ones given).
-#[allow(clippy::too_many_arguments)]
-pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyboard: KeyboardLayout, assistant_now: bool, list_at: f32) -> SocialFacts {
+pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, assistant_now: bool, list_at: f32) -> SocialFacts {
     let room = room(snap);
     let searching = !state.search.trim().is_empty();
     let only = only_with_n4n0(snap, state);
@@ -1024,8 +1012,6 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         draft: state.draft.clone(),
         draft_cursor: state.draft_cursor,
         typing: state.typing,
-        keys: state.typing && !desktop,
-        keyboard,
         dictating: state.dictating.is_some(),
         listening: snap.n4n0.listening,
         scroll_on: state.scroll_on,
@@ -1222,11 +1208,9 @@ pub fn composer(f: &SocialFacts) -> bool {
     }
 }
 
-/// Where the conversation's list ends: over the composer, over the page's keys while they show, or at the page's foot.
+/// Where the conversation's list ends: over the composer, or at the page's foot.
 pub fn talk_bottom(f: &SocialFacts) -> f32 {
-    if f.keys {
-        OVER_KEYS
-    } else if !composer(f) {
+    if !composer(f) {
         LIST_BOTTOM
     } else if f.attached.is_some() || f.selected.is_some() {
         // A picture's chip, or a message's Copy and Report…, over the composer.
@@ -2185,32 +2169,8 @@ fn attached_rect() -> Rect {
     r(PANE_X + 8.0, ATTACHED_TOP, 300.0, 46.0)
 }
 
-/// The page's keys while typing in a headset: digits, three rows of letters, then the space bar, Backspace and Done.
-fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect, Look)> {
-    let rows: [&str; 4] = match layout {
-        KeyboardLayout::Qwerty => ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?"],
-        KeyboardLayout::Azerty => ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn',.?"],
-    };
-    let w = ((PANE_R - PANE_X) - 9.0 * KEY_GAP) / 10.0;
-    let mut out = Vec::new();
-    for (n, row) in rows.iter().enumerate() {
-        let y = KEYS_TOP + n as f32 * (KEY_H + KEY_GAP);
-        for (i, c) in row.chars().enumerate() {
-            out.push((Action::SocialType(c), r(PANE_X + i as f32 * (w + KEY_GAP), y, w, KEY_H), Look::SocialKeyCap(c)));
-        }
-    }
-    let y = KEYS_TOP + 4.0 * (KEY_H + KEY_GAP);
-    let at = |from: f32, units: f32| r(PANE_X + from * (w + KEY_GAP), y, units * w + (units - 1.0) * KEY_GAP, KEY_H);
-    out.push((Action::SocialType('!'), at(0.0, 1.0), Look::SocialKeyCap('!')));
-    out.push((Action::SocialType(' '), at(1.0, 5.0), Look::SocialKeyCap(' ')));
-    out.push((Action::SocialType('-'), at(6.0, 1.0), Look::SocialKeyCap('-')));
-    out.push((Action::SocialBackspace, at(7.0, 2.0), Look::SocialKeyCap('\u{8}')));
-    out.push((Action::SocialKeysAway, at(9.0, 1.0), Look::SocialKeyCap('\u{1b}')));
-    out
-}
-
 /// What can be pressed: the people of the list in view, the head's buttons, what the conversation's list shows that can be pressed,
-/// the composer and, while typing in a headset, the keys.
+/// and the composer.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.social;
     let mut out = vec![
@@ -2304,7 +2264,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             }
         }
     }
-    if f.selected.is_some() && !f.keys {
+    if f.selected.is_some() {
         let (copy, report, close) = act_rects();
         out.push(Item { action: Action::SocialCopy, rect: copy, look: Look::SocialAct(0) });
         out.push(Item { action: if f.can_report { Action::SocialReport } else { Action::Idle }, rect: report, look: Look::SocialAct(1) });
@@ -2318,7 +2278,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             out.push(Item { action: if idle || !f.can_invite { Action::Idle } else { Action::SocialWith(true) }, rect: invite, look: Look::SocialWith(true) });
             // Pressable while it cannot too (it does nothing then): pointed at, its caption says why ([`caption`]).
             out.push(Item { action: if idle { Action::Idle } else { Action::SocialAttach }, rect: picture, look: Look::SocialAttach });
-            if f.attached.is_some() && !f.keys {
+            if f.attached.is_some() {
                 out.push(Item { action: Action::SocialDetach, rect: attached_rect(), look: Look::SocialAttached });
             }
         }
@@ -2331,10 +2291,6 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         }
         let can_send = f.can_write && !f.busy && (!f.draft.trim().is_empty() || (f.attached.is_some() && f.open != SocialKey::N4n0));
         out.push(Item { action: if can_send { Action::SocialSend } else { Action::Idle }, rect: send, look: Look::SocialSend });
-    }
-    // In a headset, the keys type in the composer's field, or in the search (over a room's page too).
-    if f.keys {
-        out.extend(keys(f.keyboard).into_iter().map(|(action, rect, look)| Item { action, rect, look }));
     }
     out
 }
@@ -2373,11 +2329,6 @@ fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
 /// came to, the list's notes.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.social;
-    // The keys lie on a ground of their own: what is said ends over it, and nothing shows between them (batch 1235: they lay on
-    // N4N0's words).
-    if f.keys {
-        p.tile_filled(KEYS_GROUND, look::radius(18.0), look::header());
-    }
     // The sections' headers (the window's friends column's), "Want to play with you" header, then the list's foot.
     let offset = list_offset(facts);
     let list = p.with_clip_rect(list_view());
@@ -2872,21 +2823,6 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(13.5, if active { weight::BOLD } else { weight::SEMIBOLD });
             draw_segmented_option(&p, rect, crate::presence_heatmap_ui::period_short(period), font, active, hovered || pressed);
         }
-        Look::SocialKeyCap(c) => {
-            let rect = item.rect;
-            p.tile_filled(rect, look::radius(10.0), fill(false));
-            match c {
-                '\u{8}' => widgets::icon(p, rect.center(), icons::BACKSPACE, 22.0, look::label()),
-                '\u{1b}' => widgets::icon(p, rect.center(), icons::CARET_DOWN, 22.0, look::label()),
-                ' ' => {}
-                c => {
-                    let shown: String = if f.finding {
-                        c.to_string()
-                    } else if f.draft.is_empty() || f.draft.ends_with(['.', '!', '?']) || f.draft.ends_with(". ") || f.draft.ends_with("! ") || f.draft.ends_with("? ") { c.to_uppercase().collect() } else { c.to_string() };
-                    p.text(rect.center(), Align2::CENTER_CENTER, shown, look::font(20.0, weight::SEMIBOLD), look::label());
-                }
-            }
-        }
         Look::SocialPlayButton => {
             let Some(pi) = &f.play_intent else { return };
             let phase = crate::play_intent_ui::phase_from_step(f.play_phase, f.play_reduce_motion);
@@ -3000,15 +2936,11 @@ pub fn draw_overlay(p: &Painter, facts: &Facts, hovered: Option<&Item>) {
     p.text(tip_rect.center(), Align2::CENTER_CENTER, fit(p, tip, &font, tw - 12.0), font, look::label());
 }
 
-/// A key's letter as it goes in: a capital at the start of the message and of a sentence.
-pub fn typed(draft: &str, c: char) -> String {
-    let trimmed = draft.trim_end();
-    let start = trimmed.is_empty() || trimmed.ends_with(['.', '!', '?']);
-    if start && c.is_alphabetic() && (draft.is_empty() || draft.ends_with(' ')) {
-        c.to_uppercase().collect()
-    } else {
-        c.to_string()
-    }
+/// Whether a sentence starts at the caret: the headset's keyboard writes a capital there by itself.
+pub fn starts_a_sentence(text: &str, cursor: FieldCursor) -> bool {
+    let before: String = text.chars().take(cursor.index(text)).collect();
+    let said = before.trim_end();
+    said.is_empty() || said.len() < before.len() && said.ends_with(['.', '!', '?', '。', '！', '？'])
 }
 
 /// What the caption says of the page's parts.
@@ -3276,7 +3208,7 @@ mod tests {
 
     /// The facts with the people's list scrolled to `scroll`.
     fn at(s: &Snapshot, state: &SocialState, scroll: f32) -> Facts {
-        Facts { sheet: Some(Sheet::Social), gallery_scroll: scroll, social: facts(s, state, 0, true, KeyboardLayout::Qwerty, true, scroll), ..Facts::default() }
+        Facts { sheet: Some(Sheet::Social), gallery_scroll: scroll, social: facts(s, state, 0, true, scroll), ..Facts::default() }
     }
 
     fn names(f: &Facts) -> Vec<String> {
@@ -3425,24 +3357,12 @@ mod tests {
         assert_eq!(of(&signed_out, &SocialState::default()).social.foot, ListFoot::SignedOut);
     }
 
-    /// Typing in the search: in a headset the page's keys come up (over a room's page too) and type it as it is; the composer's field is
-    /// not the one lit; on the desktop no keys show.
+    /// Typing in the search, the composer's field is not the one lit; writing a message, the search is not.
     #[test]
-    fn the_search_types_with_the_page_s_keys_in_a_headset() {
+    fn only_the_field_typed_in_is_lit() {
         let s = crowd(20, 5, 5);
-        let state = SocialState { typing: true, finding: true, search: "sam".into(), ..Default::default() };
-        let headset = Facts { social: facts(&s, &state, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..of(&s, &state) };
-        assert!(headset.social.finding && headset.social.keys);
-        let laid = items(&headset);
-        assert!(laid.iter().filter(|i| matches!(i.action, Action::SocialType(_))).count() >= 40);
-        let room = Facts { social: facts(&s, &SocialState { open: SocialKey::Room, ..state.clone() }, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..headset.clone() };
-        assert!(items(&room).iter().any(|i| matches!(i.action, Action::SocialType(_))), "keys over a room's page");
-        let desktop = of(&s, &state);
-        assert!(desktop.social.finding && !desktop.social.keys);
-        assert!(!items(&desktop).iter().any(|i| matches!(i.action, Action::SocialType(_))));
-        // Writing a message: the search is not what takes the keys.
-        let writing = of(&s, &SocialState { typing: true, ..Default::default() });
-        assert!(!writing.social.finding);
+        assert!(of(&s, &SocialState { typing: true, finding: true, search: "sam".into(), ..Default::default() }).social.finding);
+        assert!(!of(&s, &SocialState { typing: true, ..Default::default() }).social.finding);
     }
 
     /// The two lists keep their own places: the conversation's scroll is the sheet's only while the pointer is over it.
@@ -3482,11 +3402,6 @@ mod tests {
         assert!(laid.iter().all(|i| i.look != Look::SocialSend || i.action == Action::Idle), "nothing typed: Send waits");
         let typed = of(&s, &SocialState { open: key, draft: "See you there".into(), typing: true, ..Default::default() });
         assert!(items(&typed).iter().any(|i| i.action == Action::SocialSend));
-        // No separate Write page: the field is Write, and in a headset the keys come on the same page.
-        let headset = Facts { social: facts(&s, &SocialState { open: key, typing: true, ..Default::default() }, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..f.clone() };
-        let keys: Vec<Item> = items(&headset).into_iter().filter(|i| matches!(i.action, Action::SocialType(_))).collect();
-        assert!(keys.len() >= 40, "every letter: {}", keys.len());
-        assert!(keys.iter().all(|k| k.rect.left() >= PANE_X - 0.1 && k.rect.bottom() <= BAR_TOP && k.rect.height() >= 44.0));
         // Signed out of VRChat: nothing goes.
         let mut l = (*s.launcher).clone();
         l.source = Source::Nothing;
@@ -3607,7 +3522,7 @@ mod tests {
                 from_name: "Friend 03".into(), from_icon: String::new(), emoji: None, received_at: 20,
             });
             assert!(panels.facts_of(&s).social.tile.unread.is_some());
-            let preview = |now| facts(&s, &panels.social, now, desktop, KeyboardLayout::Qwerty, true, 0.0).tile;
+            let preview = |now| facts(&s, &panels.social, now, true, 0.0).tile;
             assert_ne!(preview(21).unread, preview(5000).unread);
             s.launcher.boops.clear();
             assert_eq!(panels.facts_of(&s).social.tile, opened.tile);
@@ -3745,11 +3660,17 @@ mod tests {
 
     #[test]
     fn a_capital_starts_the_message_and_each_sentence() {
-        assert_eq!(typed("", 's'), "S");
-        assert_eq!(typed("See you", ' '), " ");
-        assert_eq!(typed("See you ", 't'), "t");
-        assert_eq!(typed("Done. ", 'n'), "N");
-        assert_eq!(typed("Done.", 'n'), "n", "no space yet: a decimal or an address");
+        let end = FieldCursor::default();
+        assert!(starts_a_sentence("", end) && starts_a_sentence("Done. ", end) && starts_a_sentence("Really?  ", end));
+        assert!(!starts_a_sentence("See you ", end) && !starts_a_sentence("Se", end));
+        assert!(!starts_a_sentence("Done.", end), "no space yet: a decimal or an address");
+        // Where the caret is, not where the text ends.
+        let mut moved = FieldCursor::default();
+        let mut text = "Hi".to_string();
+        for _ in 0..2 {
+            let _ = moved.apply(&mut text, 64, false, &orbiters_n4n0_core::menu::KeyInput::Left, || None, |_| {});
+        }
+        assert!(starts_a_sentence(&text, moved));
     }
 
     /// Enzo, 2026-12-04: "The call button should be grayed out when the user doesn't have Orbiters N4N0 and logged in on it".

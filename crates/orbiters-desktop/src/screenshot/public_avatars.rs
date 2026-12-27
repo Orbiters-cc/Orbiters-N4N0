@@ -178,7 +178,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 /// tools offering it. The language is the run's (`--language`).
 pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::panels::{public_avatars_sheet, Action, Facts, Sheet};
-    use orbiters_n4n0_core::menu::KeyboardLayout;
     let lang = orbiters_i18n::language().tag();
     let hd = egui::vec2(1280.0, 720.0);
     let desk = Facts { n4n0: true, desktop: true, beside_wing: true, ..Default::default() };
@@ -193,7 +192,7 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
     let facts_of = |state: &str, signed_in: bool, typing: bool, snap: &crate::state::Snapshot| {
         let mut g = crate::public_avatars::Gallery::default();
         g.stand_in(staged(state, signed_in));
-        public_avatars_sheet::facts(&g, snap, typing, KeyboardLayout::Qwerty)
+        public_avatars_sheet::facts(&g, snap, typing)
     };
     let mut busy = snap.clone();
     busy.public_avatars.equip = Some(Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Busy, serial: 1, previous: None, undo_of: None, account: None }); // i18n: not shown (a made-up avatar)
@@ -214,7 +213,7 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         ("few", facts_of("few", true, false, &snap), 0.0, None),
         ("picked", facts_of("picked", true, false, &snap), 0.0, Some(Action::PublicAvatarEquip)),
         ("scrolled", facts_of("browse", true, false, &snap), 4000.0, None),
-        ("typing", facts_of("search", true, true, &snap), 0.0, Some(Action::PublicAvatarKey('x'))),
+        ("typing", facts_of("search", true, true, &snap), 0.0, None),
         ("searched", facts_of("search", true, false, &snap), 0.0, None),
         ("no-database", facts_of("no-database", true, false, &snap), 0.0, None),
         ("maker", facts_of("maker", true, false, &snap), 0.0, Some(Action::PublicAvatarMakerClear)),

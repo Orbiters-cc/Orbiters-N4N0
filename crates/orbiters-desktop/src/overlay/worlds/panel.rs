@@ -550,8 +550,11 @@ pub struct Panel {
     pub page: Page,
     pub query: String,
     pub results_page: usize,
-    /// On a sheet, whose head has the way back: this panel's own does not show.
+    /// On a sheet, whose head has the way back: this panel's own does not show. Nor do its keys: a headset's menus have a keyboard of their own
+    /// (`overlay::orbit::keyboard`).
     pub on_sheet: bool,
+    /// That keyboard was put away while something is written: the field brings it back.
+    keys_away: bool,
     /// Whether things move, or are simply there (Reduce motion).
     pub moves: bool,
     /// When the side panel last started to come or go.
@@ -1509,9 +1512,32 @@ impl Panel {
             }
             self.page = page;
             self.page_at = time;
+            self.keys_away = false;
             self.cursor.to_end();
         }
         self.dirty = true;
+    }
+
+    /// Whether the page draws keys: the panel standing alone in a headset.
+    fn has_keys(&self, status: &Status) -> bool {
+        status.headset && !self.on_sheet
+    }
+
+    /// The list a world's page came from: what was searched, still typed in; where a headset's own keyboard would come up over it, only read.
+    fn back_to_list(&self, status: &Status) -> Page {
+        if self.query.is_empty() || status.headset && self.on_sheet { Page::Browse } else { Page::Typing }
+    }
+
+    /// The headset's keyboard put away: a search shows what it found, and what is being written stays.
+    pub fn stop_typing(&mut self, d: &Data, time: f64) -> Vec<Action> {
+        self.dirty = true;
+        match self.page {
+            Page::Typing => self.press(Target::Done, d, time),
+            _ => {
+                self.keys_away = true;
+                Vec::new()
+            }
+        }
     }
 
     /// The world whose page shows.
@@ -1754,7 +1780,7 @@ impl Panel {
             Page::Typing => {
                 out.push((Target::Field, self.field_here()));
                 out.push((Target::Done, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0))));
-                let limit = if d.status.headset { PER_ROW } else { PER_ROW * 3 };
+                let limit = if self.has_keys(d.status) { PER_ROW } else { PER_ROW * 3 };
                 let owned;
                 let results = match precomputed {
                     Some(r) => r,
@@ -1766,7 +1792,7 @@ impl Panel {
                 for (i, _) in results.iter().enumerate().take(limit) {
                     out.push((Target::Card(i), compact_rect(i)));
                 }
-                if d.status.headset {
+                if self.has_keys(d.status) {
                     out.extend(keys(self.layout, false));
                 }
             }
@@ -1918,7 +1944,7 @@ impl Panel {
                 if let Some(live) = self.live.as_mut() {
                     live.full = false;
                 }
-                self.go(if self.query.is_empty() { Page::Browse } else { Page::Typing }, time);
+                self.go(self.back_to_list(status), time);
                 Vec::new()
             }
             Target::SmallBack => vec![Action::SmallBack],
@@ -1932,7 +1958,7 @@ impl Panel {
             }
             Target::Back => match self.page {
                 Page::Detail => {
-                    self.go(if self.query.is_empty() { Page::Browse } else { Page::Typing }, time);
+                    self.go(self.back_to_list(status), time);
                     Vec::new()
                 }
                 Page::Typing | Page::Filter => {
@@ -1961,6 +1987,7 @@ impl Panel {
                 if self.page != Page::Compose(Compose::Comment) && self.page != Page::Compose(Compose::Reason) {
                     self.go(Page::Typing, time);
                 }
+                self.keys_away = false;
                 Vec::new()
             }
             Target::Done => match self.page {
@@ -2404,7 +2431,7 @@ impl Panel {
 
     /// Whether the computer's keyboard should type here.
     pub fn typing(&self) -> bool {
-        matches!(self.page, Page::Typing | Page::Compose(_))
+        self.page == Page::Typing || matches!(self.page, Page::Compose(_)) && !self.keys_away
     }
 
     /// The page's ground: its sheet's (the window's background, as every page of a sheet has it) where it lies on one and the look has one; its own
@@ -2489,10 +2516,10 @@ impl Panel {
                     } else {
                         tr("No world matches")
                     };
-                    let empty_y = if d.status.headset { 162.0 } else { 290.0 };
+                    let empty_y = if self.has_keys(d.status) { 162.0 } else { 290.0 };
                     text(p, pos2(512.0, empty_y), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
                 }
-                if d.status.headset {
+                if self.has_keys(d.status) {
                     self.keyboard(p, &targets, shown);
                 }
             }
@@ -4957,6 +4984,18 @@ mod tests {
         let vr_targets: Vec<(Target, Rect)> = panel.targets(&vr_data);
         assert!(vr_targets.iter().any(|(t, _)| matches!(t, Target::Key(_))), "VR keeps on-screen keyboard");
         assert!(vr_targets.iter().filter(|(t, _)| matches!(t, Target::Card(_))).all(|(_, r)| r.bottom() <= 240.0), "VR cards stay above keyboard");
+
+        // On the headset's sheet the keyboard is its own, apart: the page has the room, and no key.
+        let sheet = Panel { page: Page::Typing, on_sheet: true, ..Default::default() };
+        let targets: Vec<Target> = sheet.targets(&vr_data).into_iter().map(|(t, _)| t).collect();
+        assert!(!targets.iter().any(|t| matches!(t, Target::Key(_) | Target::Space | Target::Backspace)), "no keys on the sheet's page");
+        assert_eq!(targets.iter().filter(|t| matches!(t, Target::Card(_))).count(), desktop_cards);
+        let mut sheet = Panel { page: Page::Compose(Compose::Comment), on_sheet: true, draft: "Lovely".into(), ..Default::default() };
+        assert!(sheet.typing() && !sheet.targets(&vr_data).iter().any(|(t, _)| matches!(t, Target::Key(_))));
+        assert!(sheet.stop_typing(&vr_data, 1.0).is_empty() && !sheet.typing());
+        assert_eq!((sheet.page, sheet.draft.as_str()), (Page::Compose(Compose::Comment), "Lovely"), "put away, what was written stays");
+        sheet.press(Target::Field, &vr_data, 2.0);
+        assert!(sheet.typing(), "and the field brings the keyboard back");
 
         // Submit button label is "Search" and translated in all languages.
         assert_eq!(SEARCH_SUBMIT_LABEL, "Search");

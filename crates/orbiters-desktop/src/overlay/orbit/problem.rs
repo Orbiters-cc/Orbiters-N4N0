@@ -3,7 +3,7 @@ use super::panels::{self, Action, Sheet};
 use super::Panels;
 use crate::problem_report::{Board, What, WORDS_MOST};
 use crate::state::Snapshot;
-use orbiters_n4n0_core::menu::{FieldCursor, KeyAction, KeyInput};
+use orbiters_n4n0_core::menu::FieldCursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,8 +51,6 @@ impl Panels {
             words: d.words.clone(),
             cursor: d.cursor,
             typing: d.typing,
-            keys: d.typing && !self.facts.desktop,
-            keyboard: self.stage.host.menu.layout,
             dictating: d.dictating.is_some(),
             can_dictate: snap.settings.n4n0.enabled && self.assistant_now(snap),
             with_picture: d.with_picture,
@@ -78,14 +76,6 @@ impl Panels {
                 self.problem.typing = true;
                 self.problem.cursor.to_end();
                 self.problem.keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
-                self.report_menu();
-            }
-            Action::ProblemType(c) => {
-                let typed = panels::social_sheet::typed(&self.problem.words, c);
-                self.problem_key(&KeyInput::Text(typed));
-            }
-            Action::ProblemKeysAway => {
-                self.problem.typing = false;
                 self.report_menu();
             }
             Action::ProblemMic => {
@@ -118,43 +108,18 @@ impl Panels {
         self.dirty_takeover();
     }
 
-    fn problem_key(&mut self, key: &KeyInput) {
-        let d = &mut self.problem;
-        let _ = d.cursor.apply(&mut d.words, WORDS_MOST, true, key, || None, |_| {});
-    }
-
-    /// The page's Backspace held, or pressed.
-    pub(super) fn problem_erase(&mut self, key: &KeyInput) {
-        self.problem_key(key);
-    }
-
     /// Once a turn: the computer's keys and N4N0's dictation for the page's field.
     pub(super) fn problem_turn(&mut self, snap: &Snapshot) {
-        use orbiters_n4n0::Clipboard as _;
         if self.facts.sheet != Some(Sheet::Problem) {
             return;
         }
         if self.problem.typing {
             let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
             let seen = self.problem.keys_seen.replace(newest).unwrap_or(newest);
-            let mut done = false;
-            for (n, key) in snap.n4n0.keys.iter().filter(|(n, _)| n.wrapping_sub(seen) as i32 > 0) {
-                let _ = n;
-                let d = &mut self.problem;
-                let action = d.cursor.apply(&mut d.words, WORDS_MOST, true, key, || crate::device::WindowsClipboard.paste(), |s| {
-                    let _ = crate::device::WindowsClipboard.copy(s);
-                });
-                match action {
-                    KeyAction::Edited => self.dirty_takeover(),
-                    KeyAction::Ignored => {}
-                    // Enter ends the words; it sends nothing (Send is pressed).
-                    KeyAction::Submit | KeyAction::Leave => done = true,
+            for (_, key) in snap.n4n0.keys.iter().filter(|(n, _)| n.wrapping_sub(seen) as i32 > 0) {
+                if self.problem.typing {
+                    self.problem_key(key);
                 }
-            }
-            if done {
-                self.problem.typing = false;
-                self.report_menu();
-                self.dirty_takeover();
             }
         }
         let Some(since) = self.problem.dictating else { return };

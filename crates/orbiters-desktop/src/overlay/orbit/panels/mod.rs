@@ -490,29 +490,10 @@ fn lines_at_most(text: &str, width: f32, size: f32) -> f32 {
 
 /// The font a question is written in whole on Ask N4N0's page and the height its words take; `None` when it does not fit.
 fn talk_question_font(question: &str) -> Option<(f32, f32)> {
-    talk_question_font_in(question, TALK_QUESTION_ROOM)
-}
-
-fn talk_question_font_in(question: &str, room: f32) -> Option<(f32, f32)> {
     TALK_QUESTION_FONTS.into_iter().find_map(|(size, line)| {
         let height = lines_at_most(question, TALK_WIDTH - 36.0, size) * line;
-        (height <= room).then_some((size, height))
+        (height <= TALK_QUESTION_ROOM).then_some((size, height))
     })
-}
-
-/// The room a question's words have over the page's keys: its card has no head there.
-const TALK_QUESTION_ROOM_OVER_KEYS: f32 = 64.0;
-
-/// Whether `question` is read whole over the page's keys. One that is not takes their place until it is answered: what does not
-/// show whole is not answered ([`talk_question_fits`]).
-pub fn talk_question_fits_over_keys(question: &str) -> bool {
-    talk_question_font_in(question, TALK_QUESTION_ROOM_OVER_KEYS).is_some()
-}
-
-/// Where the foot of N4N0's conversation is: over the composer, or over the page's keys while they show (batch 1235: they lay on its
-/// words).
-pub(super) fn talk_foot(facts: &Facts) -> f32 {
-    if facts.social.keys { social_sheet::OVER_KEYS } else { TALK_FOOT }
 }
 
 /// Whether Ask N4N0's page shows all of `question`: what it does not show whole is not answered there (verify4-r21 P6).
@@ -522,11 +503,6 @@ pub fn talk_question_fits(question: &str) -> bool {
 
 /// The question card at the foot of Ask N4N0's page: as tall as its question needs.
 fn talk_question_card(facts: &Facts) -> Rect {
-    if facts.social.keys {
-        let words = facts.talk_question.as_deref().and_then(|q| talk_question_font_in(q, TALK_QUESTION_ROOM_OVER_KEYS)).map_or(TALK_QUESTION_ROOM_OVER_KEYS, |(_, h)| h);
-        let height = 12.0 + words + 60.0;
-        return Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - height), vec2(TALK_WIDTH, height));
-    }
     let words = facts.talk_question.as_deref().map_or(23.0, |q| talk_question_font(q).map_or(TALK_QUESTION_ROOM, |(_, h)| h));
     let height = 48.0 + words + 72.0;
     Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - 4.0 - height), vec2(TALK_WIDTH, height))
@@ -542,7 +518,7 @@ fn talk_retry(facts: &Facts) -> Option<&(u64, String, bool)> {
 }
 
 fn talk_retry_rect(facts: &Facts) -> Rect {
-    Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
+    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
 }
 
 /// "N4N0 hears nothing from …", with its way out, at the foot of the conversation (batch 1235); a question or what is being done
@@ -551,7 +527,7 @@ const TALK_SILENT_HEIGHT: f32 = 60.0;
 
 pub(super) fn talk_silent_rect(facts: &Facts) -> Option<Rect> {
     let silent = matches!(facts.talk, TalkNow::Silent | TalkNow::Unheard) && facts.talk_question.is_none() && facts.talk_doing.is_none();
-    silent.then(|| Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_SILENT_HEIGHT), vec2(TALK_WIDTH, TALK_SILENT_HEIGHT)))
+    silent.then(|| Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_SILENT_HEIGHT), vec2(TALK_WIDTH, TALK_SILENT_HEIGHT)))
 }
 
 fn talk_silent_button(strip: Rect) -> Rect {
@@ -563,16 +539,16 @@ pub(super) fn talk_bottom(facts: &Facts) -> f32 {
     let end = if facts.talk_question.is_some() {
         talk_question_card(facts).top() - 8.0
     } else if facts.talk_doing.is_some() {
-        talk_foot(facts) - TALK_DOING_HEIGHT - 8.0
+        TALK_FOOT - TALK_DOING_HEIGHT - 8.0
     } else if let Some(strip) = talk_silent_rect(facts) {
         strip.top() - 8.0
     } else if talk_retry(facts).is_some() {
         talk_retry_rect(facts).top() - 8.0
-    } else if facts.social.selected.is_some() && !facts.social.keys {
+    } else if facts.social.selected.is_some() {
         // The row of the line pressed (Copy, Report…) over the composer.
         TALK_FOOT - 50.0
     } else {
-        talk_foot(facts)
+        TALK_FOOT
     };
     end.max(TALK_TOP)
 }
@@ -591,7 +567,7 @@ pub(super) fn talk_items(facts: &Facts) -> Vec<Item> {
     // Its question, answered with a press as well as by voice.
     if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
         let card = talk_question_card(facts);
-        let y = card.bottom() - 44.0 - if facts.social.keys { 8.0 } else { 14.0 };
+        let y = card.bottom() - 44.0 - 14.0;
         out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, y, 170.0, 44.0), look: Look::AskAnswer(true) });
         out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, y, 170.0, 44.0), look: Look::AskAnswer(false) });
     }
@@ -2223,16 +2199,12 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         let card = talk_question_card(facts);
         p.tile_filled(card, look::radius(look::CARD_RADIUS), theme::mix(look::tile(), look::accent(), 0.10));
         p.tile_stroke(card, look::radius(look::CARD_RADIUS), Stroke::new(1.5, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
-        // Over the page's keys its words come first, without a head.
-        let over_keys = facts.social.keys;
-        let (words_top, under) = if over_keys { (10.0, 56.0) } else { (46.0, 66.0) };
-        if !over_keys {
-            widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
-            text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
-        }
+        let (words_top, under) = (46.0, 66.0);
+        widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
+        text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
         // As large as it fits; were a glyph wider than said, smaller rather than cut.
         let room = card.height() - words_top - 2.0 - under;
-        let mut size = talk_question_font_in(question, if over_keys { TALK_QUESTION_ROOM_OVER_KEYS } else { TALK_QUESTION_ROOM }).map_or(12.0, |(size, _)| size);
+        let mut size = talk_question_font(question).map_or(12.0, |(size, _)| size);
         let mut galley = p.layout(question.clone(), look::font(size, weight::MEDIUM), look::label(), card.width() - 36.0);
         while galley.size().y > room && size > 8.0 {
             size -= 1.0;
@@ -2242,9 +2214,9 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         shown.galley(card.min + vec2(18.0, words_top), galley, look::label());
         let hint = look::font(15.0, weight::MEDIUM);
         let words = if facts.talk_question_id.is_some() { tr("Or say yes or no") } else { "" };
-        p.text(pos2(card.left() + 18.0, card.bottom() - if over_keys { 30.0 } else { 36.0 }), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
+        p.text(pos2(card.left() + 18.0, card.bottom() - 36.0), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
     } else if let Some(doing) = &facts.talk_doing {
-        let strip = Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
+        let strip = Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
         p.tile_filled(strip, look::radius(strip.height() / 2.0), look::tile());
         p.circle_filled(pos2(strip.left() + 22.0, strip.center().y), 6.0, look::accent());
         let font = look::font(16.5, weight::SEMIBOLD);

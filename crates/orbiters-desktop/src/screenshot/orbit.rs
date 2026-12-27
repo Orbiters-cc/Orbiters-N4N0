@@ -11,6 +11,8 @@ use egui::{pos2, vec2, Color32, ColorImage, TextureOptions, Vec2};
 use orbiters_ui::offscreen::save_png;
 use std::path::{Path, PathBuf};
 
+pub(super) mod keyboard;
+
 /// Four recent captures, with stand-in pictures (dusk colours) that `paint` makes textures of.
 pub(super) fn recent() -> panels::Gallery {
     [("Sky Dream", "3D picture, ready"), ("Rainy Skyline", "Reconstructing 42%"), ("Pacific Dreams (Night)", "Recording, waiting"), ("After The Rain", "3D picture, ready")]
@@ -3489,7 +3491,7 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
             panels::menu_page_for(p, &view, facts.desktop, true);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
-            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, facts.video_cacher, hover, None);
+            panels::history_sheet::draw_on_menu(p, &menu, &facts.history.rows, facts.history.copied, facts.video_cacher, hover, None);
         });
     }
     let from = canvas.pixels().to_vec();
@@ -3927,7 +3929,7 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
 /// The overlay's facts for Social on `snap`, as the overlay makes them, faces to show as pictures (every fifth still loading: its
 /// initial) once [`picture`] or [`sheet_picture`] paints them.
 pub(super) fn social_facts(snap: &crate::state::Snapshot, state: &panels::SocialState, desktop: bool, idle: &Facts) -> Facts {
-    let mut social = panels::social_sheet::facts(snap, state, orbiters_core::launcher_seen::now(), desktop, orbiters_n4n0_core::menu::KeyboardLayout::Qwerty, true, state.list_scroll);
+    let mut social = panels::social_sheet::facts(snap, state, orbiters_core::launcher_seen::now(), true, state.list_scroll);
     social.pictures = vec![(panels::SocialKey::N4n0, egui::TextureId::default(), [1, 1])];
     // N4N0's conversation is the old Ask page's (batch 1202): its lines as the overlay gives them there.
     let n4n0 = state.open == panels::SocialKey::N4n0;
@@ -4200,15 +4202,15 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
         ] {
             qm_scene(&format!("social-n4n0-talk-{name}"), out, hd, &n4n0(Facts { talk, talk_auto: auto, talk_mic: mic.clone(), talk_hears: hears, ..base.clone() }), None, Some(Sheet::Social))?;
         }
-        // And over the page's keys: the words end above them, a question and what is being done too.
+        // And typed in, with a long talk, a question and a silent microphone over the composer.
         let typing = SocialState { draft: "Where is Nova".into(), typing: true, ..Default::default() };
         let keys = social_facts(&many, &typing, false, &idle);
         let long: Vec<(bool, String)> = (0..8).map(|i| (i % 2 == 0, if i % 2 == 0 { "What is on tonight?".to_string() } else { format!("Answer {i}: three rooms are open tonight, the Rooftop Lounge with twelve people, the Rain Cabin with four, and the Night Cinema, which starts its film at nine.") })).collect();
-        qm_scene("social-n4n0-keys-long", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), ..keys.clone() }), None, Some(Sheet::Social))?;
-        qm_scene("social-n4n0-keys-question", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), talk_question: Some("Boop \"Nova Sample\"?".into()), talk_question_id: Some(1), ..keys.clone() }), None, Some(Sheet::Social))?;
-        qm_scene("social-n4n0-keys-silent", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long, talk: TalkNow::Silent, talk_mic: mic, talk_hears: hears, ..keys.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-typing-long", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), ..keys.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-typing-question", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), talk_question: Some("Boop \"Nova Sample\"?".into()), talk_question_id: Some(1), ..keys.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-typing-silent", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long, talk: TalkNow::Silent, talk_mic: mic, talk_hears: hears, ..keys.clone() }), None, Some(Sheet::Social))?;
         use panels::say::Say;
-        // "Report a problem" (row 34): as it opens, with the keys, with no picture, not reached, sent; on a screen too.
+        // "Report a problem" (row 34): as it opens, typed in, with no picture, not reached, sent; on a screen too.
         {
             use panels::problem_sheet::ProblemFacts;
             use crate::problem_report::{Sending, What};
@@ -4219,7 +4221,7 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
             for (name, from, problem) in [
                 ("problem-new", &base, new.clone()),
                 ("problem-told", &base, told.clone()),
-                ("problem-keys", &base, ProblemFacts { typing: true, keys: true, ..told.clone() }),
+                ("problem-typing", &base, ProblemFacts { typing: true, ..told.clone() }),
                 ("problem-no-picture", &base, ProblemFacts { shot: None, signed_in: false, ..told.clone() }),
                 ("problem-unreached", &base, ProblemFacts { sending: Sending::Unreached, with_picture: false, ..told.clone() }),
                 ("problem-sending", &base, ProblemFacts { sending: Sending::Sending, ..told.clone() }),
@@ -4230,7 +4232,7 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
                 qm_scene(name, out, hd, &of(from, problem), None, Some(Sheet::Problem))?;
             }
         }
-        qm_scene("social-n4n0-keys-empty", out, hd, &n4n0(Facts { sayable: vec![Say::PauseMusic, Say::Picture, Say::LightOn, Say::BackSoon], talk_lines: Vec::new(), talk_refs: Vec::new(), ..keys }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-typing-empty", out, hd, &n4n0(Facts { sayable: vec![Say::PauseMusic, Say::Picture, Say::LightOn, Say::BackSoon], talk_lines: Vec::new(), talk_refs: Vec::new(), ..keys }), None, Some(Sheet::Social))?;
         qm_scene("social-n4n0-empty-bare", out, hd, &n4n0(Facts { sayable: vec![Say::WorldsLike, Say::Youtube, Say::OpenPictures, Say::OpenMicrophones], talk_lines: Vec::new(), talk_refs: Vec::new(), ..base.clone() }), None, Some(Sheet::Social))?;
         qm_scene("social-n4n0-empty", out, hd, &n4n0(Facts { sayable: vec![Say::PauseMusic, Say::Picture, Say::LightOn, Say::BackSoon], talk_lines: Vec::new(), talk_refs: Vec::new(), ..base.clone() }), None, Some(Sheet::Social))?;
     }
@@ -4503,7 +4505,7 @@ pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
             ..Default::default()
         });
         let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
-        let mut pa = public_avatars_sheet::facts_for(&g, &snap, typing, true, FieldCursor::default(), KeyboardLayout::Qwerty);
+        let mut pa = public_avatars_sheet::facts_for(&g, &snap, typing, FieldCursor::default());
         let (w, h) = (hd.x as u32, hd.y as u32);
         let mut ground = Canvas::new(w, h);
         stand_in_menu(Around::QuickMenu, hd, &mut ground);
@@ -4593,7 +4595,7 @@ pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
             canvas.paint(0.4, |p| {
                 let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
                 panels::menu_page_for(p, &view, desktop, true);
-                history_sheet::draw_on_menu(p, &menu, desktop, &recent_facts.rows, None, crate::parts::video_cacher::Status::Installed, None, None);
+                history_sheet::draw_on_menu(p, &menu, &recent_facts.rows, None, crate::parts::video_cacher::Status::Installed, None, None);
             });
         }
         let from = canvas.pixels().to_vec();
@@ -5910,7 +5912,7 @@ pub(super) fn b1218_tools_shots(out: &Path) -> anyhow::Result<()> {
                 page(&file, &|p| {
                     let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
                     panels::menu_page_for(p, &view, desktop, true);
-                    history_sheet::draw_on_menu(p, &menu, desktop, &recent_rows, None, cacher, hover, None);
+                    history_sheet::draw_on_menu(p, &menu, &recent_rows, None, cacher, hover, None);
                 })?;
             }
         }
@@ -6002,7 +6004,7 @@ pub(super) fn b1219_tools_shots(out: &Path) -> anyhow::Result<()> {
                 page(&file, &|p| {
                     let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
                     panels::menu_page_for(p, &view, desktop, true);
-                    history_sheet::draw_on_menu(p, &menu, desktop, &recent_rows, None, cacher, hover, None);
+                    history_sheet::draw_on_menu(p, &menu, &recent_rows, None, cacher, hover, None);
                 })?;
             }
         }

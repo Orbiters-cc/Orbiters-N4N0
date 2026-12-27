@@ -38,7 +38,7 @@ impl Drop for PixelBuffer {
 #[derive(Clone)]
 pub(super) enum Scene {
     Native,
-    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, hide_keyboard: bool, field_focused: bool, pictures: HashMap<String, egui::TextureId> },
+    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, field_focused: bool, pictures: HashMap<String, egui::TextureId> },
     Worlds(super::super::worlds::PaintSnapshot),
 }
 impl Scene {
@@ -426,12 +426,12 @@ impl Engine {
         super::super::record_phase(4, at.elapsed());
         let hover = match &mut request.scene {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
-            Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
+            Scene::Menu { menu, .. } => request.pointer.and_then(|p| {
                 if panels::states_sheet::on_states(menu) {
                     return panels::states_sheet::menu_hit(menu, request.facts.deleting_state.as_deref(), p);
                 }
-                panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), request.facts.video_cacher, p).or_else(|| {
-                    if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
+                panels::history_sheet::menu_hit(menu, request.facts.history.rows.len(), request.facts.video_cacher, p).or_else(|| {
+                    if menu.shows_keyboard() && p.y >= super::KEYS_TOP {
                         return None;
                     }
                     let page = orbiters_n4n0_core::menu::layout::shown(menu);
@@ -453,10 +453,10 @@ impl Engine {
             self.page.set_restyle_off(matches!(&request.scene, Scene::Menu { menu, .. } if !panels::states_sheet::on_states(menu)));
             self.page.paint(request.time, |p| match &request.scene {
                 Scene::Native => panels::paint_sheet_with_items(p, request.sheet, &request.facts, &items, hover, request.pressed),
-                Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
+                Scene::Menu { menu, skin, retro, field_focused, pictures } => {
                     let picture = |id: &str| pictures.get(id).copied();
                     let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                    super::draw_menu_sheet(p, &view, &request.facts, *retro, *hide_keyboard, *field_focused);
+                    super::draw_menu_sheet(p, &view, &request.facts, *retro, *field_focused);
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

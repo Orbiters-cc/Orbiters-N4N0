@@ -1967,33 +1967,6 @@ fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Batch 1235 (the owner's picture: the page's keys lay on the assistant's words): with the keys up, N4N0's words, its question, what it is doing and
-/// "hears nothing" all end over the keys, and their buttons too; a question that would not show whole there puts the keys away.
-#[test]
-fn nothing_of_the_conversation_lies_under_the_keys() {
-    let social = |keys| SocialFacts { keys, typing: keys, open: SocialKey::N4n0, ..Default::default() };
-    let base = Facts { sheet: Some(Sheet::Social), talk: TalkNow::Ready, social: social(true), ..Facts::default() };
-    let cases = [
-        base.clone(),
-        Facts { talk_question: Some("Boop someone?".into()), talk_question_id: Some(1), ..base.clone() },
-        Facts { talk_doing: Some("Looking".into()), ..base.clone() },
-        Facts { talk: TalkNow::Silent, talk_mic: "Made-up microphone".into(), ..base.clone() },
-        Facts { talk_retry: Some((1, "No answer".into(), true)), ..base.clone() },
-    ];
-    for facts in cases {
-        let keys = sheet_items(Sheet::Social, &facts).into_iter().filter(|i| matches!(i.look, Look::SocialKeyCap(_))).map(|i| i.rect.top()).fold(f32::MAX, f32::min);
-        assert!(keys < f32::MAX, "the keys show");
-        assert!(talk_foot(&facts) + 4.0 <= keys && talk_bottom(&facts) <= talk_foot(&facts), "{:?}: words to {}, keys from {keys}", facts.talk, talk_bottom(&facts));
-        for item in talk_items(&facts) {
-            assert!(item.rect.bottom() + 4.0 <= keys, "{:?} is over the keys", item.look);
-        }
-        let without = Facts { social: social(false), ..facts.clone() };
-        assert!(talk_bottom(&without) > talk_bottom(&facts), "and lower again once they are away");
-    }
-    assert!(talk_question_fits_over_keys("Boop someone?"));
-    assert!(!talk_question_fits_over_keys(&"Invite everyone who is in the room with you now. ".repeat(8)));
-}
-
 /// Second Mac pass (2026-12-21; Windows too): the line over N4N0's composer is one sentence of the catalog in every case, never pieces joined
 /// with " · ": Japanese showed a lone 「ボタンで」 ("by the button") over the talk button, its verb in another widget.
 #[test]

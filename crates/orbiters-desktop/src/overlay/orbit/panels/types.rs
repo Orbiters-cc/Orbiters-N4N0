@@ -64,17 +64,12 @@ pub enum Action {
     AvatarGunPick(usize),
     AvatarGunRetry,
     /// Public Avatars ([`public_avatars_sheet`]): the sheet; an avatar pressed (its place in the page's tiles); a list's Show
-    /// more; Try again; the search field; a key of its keyboard (space included), Backspace, Search; the platform and rank
-    /// chips; Equip.
+    /// more; Try again; the search field; the platform and rank chips; Equip.
     PublicAvatars,
     PublicAvatarPick(usize),
     PublicAvatarMore(crate::public_avatars::Kind),
     PublicAvatarRetry,
     PublicAvatarField,
-    PublicAvatarKey(char),
-    PublicAvatarBackspace,
-    PublicAvatarClear,
-    PublicAvatarDone,
     PublicAvatarPlatform,
     PublicAvatarRank,
     /// The last-upload chip, the order chip, the maker in the pane (their avatars), the maker's chip (taken off).
@@ -177,9 +172,6 @@ pub enum Action {
     ProblemPicture,
     ProblemSend,
     ProblemAgain,
-    ProblemType(char),
-    ProblemBackspace,
-    ProblemKeysAway,
     /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
     FreeSpace,
     /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
@@ -345,14 +337,10 @@ pub enum Action {
     SocialWrite,
     SocialInstances(bool),
     SocialWith(bool),
-    /// The composer (batch 1202): a key of the page's keyboard, Backspace, the keys put away, Send, the microphone for the field, a
-    /// picture to join to the message and its removal.
-    SocialType(char),
-    SocialBackspace,
-    SocialKeysAway,
     /// The search over Social's people (batch 1202 round 5): typing in it, and emptying it.
     SocialFind,
     SocialFindClear,
+    /// The composer (batch 1202): Send, the microphone for the field, a picture to join to the message and its removal.
     SocialSend,
     SocialMic,
     SocialAttach,

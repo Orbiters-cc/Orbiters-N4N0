@@ -10,6 +10,8 @@ crates/orbiters-desktop/src/overlay/orbit/panels/gallery_draw.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/words.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/mic_sheet.rs
 crates/orbiters-desktop/src/overlay/orbit/mod.rs
+crates/orbiters-desktop/src/overlay/orbit/keyboard/mod.rs
+crates/orbiters-desktop/src/overlay/orbit/vr/keyboard.rs
 crates/orbiters-desktop/src/overlay/orbit/panel.rs
 crates/orbiters-desktop/src/overlay/orbit/recents.rs
 crates/orbiters-desktop/src/overlay/orbit/sheets.rs

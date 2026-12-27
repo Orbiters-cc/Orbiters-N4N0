@@ -11,3 +11,5 @@ serde = { workspace = true }
 glam = { version = "0.33", features = ["serde", "bytemuck"] }
 bytemuck = { workspace = true }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }

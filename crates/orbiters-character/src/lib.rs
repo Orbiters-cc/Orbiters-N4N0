@@ -1,10 +1,36 @@
 //! The worn avatar standing on Home, without Unity: what `orbiters-projects` reads of it from a Unity project's files
-//! ([`format`]), its body ([`skeleton`]) and its PhysBones ([`physdata`]). No avatar is kept in this repository: they are
-//! people's own, and tests make up theirs.
+//! ([`format`]), its body ([`skeleton`], [`measure`], [`rig`]), its PhysBones ([`physdata`], [`physbone`]), the animations
+//! ([`acts`]), what plays them ([`player`]) and what draws them ([`stage`], lit by [`light`]). No avatar is kept in this
+//! repository: they are people's own, and tests make up theirs.
+//!
+//! Unity's space throughout: left-handed, +Y up, +Z forward; the character looks along +Z at the viewer, its own right is
+//! +X and the picture's left. Animations count in hip heights: the hips stand at y = 1.
 
+pub mod acts;
+pub mod anim;
+pub mod check;
+pub mod ctx;
+mod expand;
+pub mod face;
 pub mod format;
+pub mod frame;
+pub mod fx;
+pub mod light;
+pub mod linear;
+pub mod made_up;
+pub mod measure;
+pub mod mesh;
+pub mod physbone;
 pub mod physdata;
+pub mod pictures;
+pub mod player;
+pub mod pose;
+pub mod props;
+pub mod rig;
 pub mod skeleton;
+pub mod stage;
+
+pub use glam;
 
 /// One of the animations the character has: how it comes in, then what it goes on with for as long as Home shows.
 #[derive(Clone, Copy, Debug, PartialEq)]

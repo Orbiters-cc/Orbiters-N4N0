@@ -22,6 +22,11 @@ pub struct Skeleton {
     pub world: Vec<Mat4>,
     /// The product of the local rotations alone, without scale.
     pub world_rot: Vec<Quat>,
+    /// The last bone under each, once it has been asked for; and which bones a change reaches, while it spreads.
+    #[serde(skip)]
+    last: Vec<u32>,
+    #[serde(skip)]
+    reached: Vec<bool>,
 }
 
 impl Skeleton {
@@ -39,6 +44,8 @@ impl Skeleton {
             local_scale: scale,
             world: vec![Mat4::IDENTITY; n],
             world_rot: vec![Quat::IDENTITY; n],
+            last: vec![],
+            reached: vec![],
         };
         s.update_world();
         s
@@ -110,12 +117,22 @@ impl Skeleton {
 
     /// World matrices of `root` and everything under it, after its local pose changed.
     pub fn update_from(&mut self, root: usize) {
+        if self.last.len() != self.len() {
+            self.last = (0..self.len() as u32).collect();
+            for i in (1..self.len()).rev() {
+                let p = self.parents[i] as usize;
+                self.last[p] = self.last[p].max(self.last[i]);
+            }
+            self.reached = vec![false; self.len()];
+        }
         self.update_one(root);
-        let mut dirty = vec![false; self.len()];
-        dirty[root] = true;
-        for i in root + 1..self.len() {
-            if self.parents[i] >= 0 && dirty[self.parents[i] as usize] {
-                dirty[i] = true;
+        let last = self.last[root] as usize;
+        self.reached[root] = true;
+        for i in root + 1..=last {
+            // A parent before `root` was not reached; what an earlier call left there is not looked at.
+            let p = self.parents[i] as usize;
+            self.reached[i] = p >= root && self.reached[p];
+            if self.reached[i] {
                 self.update_one(i);
             }
         }

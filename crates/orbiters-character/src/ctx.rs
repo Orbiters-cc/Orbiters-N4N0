@@ -1,0 +1,92 @@
+//! What an animation is given: the moment, and what it may know of the body and the page.
+use crate::frame::{Foot, Frame, Root, Space};
+use crate::measure::Body;
+use crate::rig::{Part, Rig};
+use crate::skeleton::Skeleton;
+use glam::Vec3;
+use std::sync::Arc;
+
+/// Seconds since the intro began, or since what follows it began (0 to its length).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Intro(f32),
+    Idle(f32),
+}
+
+/// The same for the same moment, in any order.
+pub struct Ctx {
+    rig: Arc<Rig>,
+    rest: Arc<Skeleton>,
+    /// The avatar's measures in hip heights.
+    pub body: Body,
+    /// Where the mouse points, in stage space, on a plane between the character and the viewer.
+    pub pointer: Vec3,
+    /// How much the pointer matters now: 0 no mouse or long still, 1 moving near. Changes smoothly.
+    pub attention: f32,
+}
+
+impl Ctx {
+    pub fn new(rig: Arc<Rig>, rest: Arc<Skeleton>) -> Self {
+        Self { body: rig.body, rig, rest, pointer: Vec3::new(0.0, 1.5, 3.0), attention: 0.0 }
+    }
+
+    /// Feet as modelled under the character, toes slightly out.
+    pub fn stand(&self, root: &Root) -> [Foot; 2] {
+        self.feet(root, 1.0, 8.0)
+    }
+
+    /// Feet under the character: `width` 1 as modelled, toes turned `out` degrees.
+    pub fn feet(&self, root: &Root, width: f32, out: f32) -> [Foot; 2] {
+        self.rig.feet(root, width, out)
+    }
+
+    /// A place on the body the animations were composed on, on this one ([`Rig::fit`]).
+    pub fn fit(&self, space: Space, p: Vec3) -> Vec3 {
+        self.rig.fit(space, p)
+    }
+
+    /// How wide it stands against that body.
+    pub fn wide(&self) -> f32 {
+        (self.body.stand_half / Body::REFERENCE.stand_half).clamp(0.5, 2.0)
+    }
+
+    /// How broad it is against that body, and how tall: circles round it and pillars beside it go with these.
+    pub fn girth(&self) -> f32 {
+        let r = &Body::REFERENCE;
+        (self.body.shoulder_half / r.shoulder_half).max(self.body.hip_side / r.hip_side).clamp(0.7, 1.6)
+    }
+    pub fn tall(&self) -> f32 {
+        (self.body.height / Body::REFERENCE.height).clamp(0.7, 1.4)
+    }
+
+    /// The hips above what it sits on.
+    pub fn seat(&self) -> f32 {
+        0.135 * self.rig.wide()
+    }
+
+    /// How much longer the leg below the knee is than that body's: a seat is so much higher.
+    pub fn shin_longer(&self) -> f32 {
+        let r = &Body::REFERENCE;
+        (self.body.shin + self.body.ankle - r.shin - r.ankle).clamp(-0.2, 0.12)
+    }
+
+    /// Where a part is in this frame, in stage space. It poses the whole body: for a moment, not for every frame.
+    pub fn place(&self, f: &Frame, part: Part) -> Vec3 {
+        let mut s = (*self.rest).clone();
+        self.rig.apply(&mut s, f);
+        self.rig.part(&s, part).0 / self.rig.unit
+    }
+
+    /// Places to look at. The person at the screen:
+    pub fn you(&self) -> Vec3 {
+        Vec3::new(0.05, self.body.eyes, 7.0)
+    }
+    /// Home's content, on its left (-x).
+    pub fn page(&self) -> Vec3 {
+        Vec3::new(-3.2, self.body.eyes - 0.35, 4.0)
+    }
+    /// The tabs, on its right (+x).
+    pub fn tabs(&self) -> Vec3 {
+        Vec3::new(2.6, self.body.eyes - 0.15, 4.0)
+    }
+}

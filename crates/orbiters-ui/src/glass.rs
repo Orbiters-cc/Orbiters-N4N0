@@ -697,7 +697,7 @@ fn finish(ctx: &Context) {
         let full = [(w.area.width() * ppp).round(), (w.area.height() * ppp).round()];
         let hole = if w.hole.is_positive() { [w.hole.min.x, w.hole.min.y, w.hole.max.x, w.hole.max.y] } else { [0.0; 4] };
         let composite = Composite::of(&w.page, w.area, ppp, full).around(hole);
-        let callback = BackdropCallback { id: w.id, content, area: w.area, size, composite, pass, now: ctx.input(|i| i.time), ground: true, around: true };
+        let callback = BackdropCallback { id: w.id, content, area: w.area, size, composite, pass, now: ctx.input(|i| i.time), ground: true, every: ground_every(), around: true };
         ctx.graphics_mut(|g| g.entry(w.layer).set(w.placeholder, w.clip, egui_wgpu::Callback::new_paint_callback(w.area, callback).into()));
     }
 }
@@ -708,6 +708,8 @@ struct GlassResources {
     samples: u32,
     device: wgpu::Device,
     made: Arc<OnceLock<Pipelines>>,
+    /// The window's backgrounds drawn once more: all that a copy without glass over it needs ([`ahead_of_copies`]).
+    again: Arc<OnceLock<crate::background::AgainPipelines>>,
     asked: bool,
     at_once: bool,
 }
@@ -719,12 +721,11 @@ struct Pipelines {
     inside: wgpu::RenderPipeline,
     part: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    again: crate::background::AgainPipelines,
 }
 
 /// Room for the glass of a renderer (once per renderer): nothing is compiled until a page that opens one asks ([`ahead`]).
 pub fn install_wgpu(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    resources.insert(GlassResources { format, samples: msaa_samples.max(1), device: device.clone(), made: Arc::default(), asked: false, at_once: false });
+    resources.insert(GlassResources { format, samples: msaa_samples.max(1), device: device.clone(), made: Arc::default(), again: Arc::default(), asked: false, at_once: false });
 }
 
 /// Has the pipelines made, for a page from which a panel of glass can open: they are there when it does. Costs nothing once
@@ -750,10 +751,40 @@ fn maker(textures: &Textures) -> Option<impl FnOnce() + Send + 'static> {
     let layout = renderer.callback_resources.get::<BackdropResources>()?.composite_layout.clone();
     let g = renderer.callback_resources.get_mut::<GlassResources>()?;
     g.asked = true;
-    let (device, format, samples, made) = (g.device.clone(), g.format, g.samples, g.made.clone());
+    let (device, format, samples, made, again) = (g.device.clone(), g.format, g.samples, g.made.clone(), g.again.clone());
     Some(move || {
+        again.get_or_init(|| crate::background::AgainPipelines::new(&device));
         made.get_or_init(|| Pipelines::new(&device, format, samples, &layout));
     })
+}
+
+/// Whether the window's backgrounds can be drawn into a copy that no glass lies over ([`crate::surroundings`]); has what that
+/// takes made (once: `asked`) where it is not there yet, and wakes `ctx` when it is.
+pub(crate) fn ahead_of_copies(ctx: &Context, textures: &Textures, asked: &mut bool) -> bool {
+    let (device, again, at_once) = {
+        let renderer = textures.read();
+        let Some(g) = renderer.callback_resources.get::<GlassResources>() else { return false };
+        if g.again.get().is_some() {
+            return true;
+        }
+        (g.device.clone(), g.again.clone(), g.at_once)
+    };
+    let make = move || {
+        again.get_or_init(|| crate::background::AgainPipelines::new(&device));
+    };
+    if at_once {
+        make();
+        return true;
+    }
+    if std::mem::replace(asked, true) {
+        return false;
+    }
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new().name("orbiters-copies".into()).spawn(move || {
+        make();
+        ctx.request_repaint();
+    });
+    false
 }
 
 fn ready(textures: &Textures) -> bool {
@@ -778,9 +809,9 @@ pub(crate) fn around(resources: &egui_wgpu::CallbackResources) -> Option<&wgpu::
 
 /// The backgrounds behind the glass over `area`, to draw into its copy.
 pub(crate) fn ground(device: &wgpu::Device, queue: &wgpu::Queue, resources: &mut egui_wgpu::CallbackResources, area: Rect, pass: u64) -> Vec<crate::background::Again> {
-    let Some(made) = resources.get::<GlassResources>().map(|g| g.made.clone()) else { return Vec::new() };
-    let Some(pipelines) = made.get() else { return Vec::new() };
-    crate::background::again(device, queue, resources, &pipelines.again, area, pass)
+    let Some(made) = resources.get::<GlassResources>().map(|g| g.again.clone()) else { return Vec::new() };
+    let Some(again) = made.get() else { return Vec::new() };
+    crate::background::again(device, queue, resources, again, area, pass)
 }
 
 impl Pipelines {
@@ -822,7 +853,6 @@ impl Pipelines {
             edge: pipeline(&whole, "vs_edge", "fs_edge"),
             inside: pipeline(&whole, "vs_inside", "fs_inside"),
             part: pipeline(&whole, "vs_part", "fs_part"),
-            again: crate::background::AgainPipelines::new(device),
             layout,
         }
     }

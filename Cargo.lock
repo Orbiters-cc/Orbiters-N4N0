@@ -5470,8 +5470,10 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glam",
+ "image",
  "postcard",
  "serde",
+ "wgpu",
 ]
 
 [[package]]

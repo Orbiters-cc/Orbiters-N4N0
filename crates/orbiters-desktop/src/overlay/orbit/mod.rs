@@ -546,8 +546,8 @@ pub struct Panels {
     pub takeover_place: Option<Placed>,
     /// Whether the search/typing field on `Sheet::Menu` has focus on desktop (Escape leaves it first).
     menu_typing: bool,
-    /// What the service was last told of the sheet (open, dictation, keyboard).
-    reported: Option<(bool, bool, bool)>,
+    /// What the service was last told of the sheet (open, dictation, keyboard, called up by the person).
+    reported: Option<(bool, bool, bool, bool)>,
     /// The service's last request for N4N0's menu (`N4n0Status::menu_request`) seen here, and whether All tools (or a page of the menu
     /// on the sheet) shows because of one: on the desktop it is N4N0's menu when the avatar's screen does not take it ([`Panels::serve_menu`]).
     request_seen: Option<u32>,
@@ -1994,7 +1994,7 @@ impl Drop for Panels {
         self.stop_talking();
         self.cancel();
         if self.reported.is_some_and(|r| r.0) {
-            self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
+            self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
         }
     }
 }

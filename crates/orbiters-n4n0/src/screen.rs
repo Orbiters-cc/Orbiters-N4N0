@@ -257,6 +257,8 @@ pub(crate) struct ScreenRuntime {
     /// The overlay's menu: open, and whether a sentence N4N0 hears is what to search for.
     pub overlay_open: bool,
     pub overlay_dictation: bool,
+    /// It is open because the person called N4N0's menu up, not only for its keyboard.
+    pub overlay_called: bool,
     /// The overlay's menu shows its keyboard.
     pub overlay_keyboard: bool,
     /// Bumped to ask the overlay to open its menu.
@@ -414,6 +416,7 @@ impl Default for ScreenRuntime {
             last_activity: now,
             overlay_open: false,
             overlay_dictation: false,
+            overlay_called: false,
             overlay_keyboard: false,
             menu_request: 0,
             menu_source: Default::default(),
@@ -1653,11 +1656,13 @@ impl N4n0 {
     }
 
     /// The overlay's menu opened, closed, or moved to or from its search page.
-    pub(crate) fn menu_overlay_state(self: &Shared, open: bool, dictation: bool) {
+    pub(crate) fn menu_overlay_state(self: &Shared, open: bool, dictation: bool, called: bool) {
         let listen = {
             let mut rt = self.n4n0.locked();
             let s = &mut rt.screen;
-            let opened = open && !s.overlay_open;
+            let called = open && called;
+            let opened = called && !s.overlay_called;
+            s.overlay_called = called;
             s.overlay_open = open;
             s.overlay_dictation = open && dictation;
             if open {

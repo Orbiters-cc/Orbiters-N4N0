@@ -1623,7 +1623,7 @@ impl Drop for Teardown<'_> {
     fn drop(&mut self) {
         self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
-        self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
+        self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false, called: false });
         if !self.steamvr_gone {
             if let Ok(mut play) = self.steamvr.chaperone_setup() {
                 self.space.end(&mut play);

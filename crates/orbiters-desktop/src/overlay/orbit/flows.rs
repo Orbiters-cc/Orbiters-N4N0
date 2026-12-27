@@ -129,6 +129,8 @@ fn the_service_s_menu_request_opens_all_tools_on_the_desktop() {
     ask(&mut person, false);
     assert_eq!(person.panels.facts.sheet, Some(Sheet::All), "the Menu toggle opens All tools beside VRChat's wheel");
     assert_eq!(opened(&heard).last(), Some(&true), "and the service hears N4N0's menu shows: {:?}", opened(&heard));
+    let called = |heard: &Heard| heard.n4n0.lock().unwrap().iter().rev().find_map(|c| match c { N4n0Command::MenuState { called, .. } => Some(*called), _ => None });
+    assert_eq!(called(&heard), Some(true), "called up: N4N0 listens");
     ask(&mut person, true);
     assert_eq!(person.panels.facts.sheet, None, "a toggling request closes it");
     assert_eq!(opened(&heard).last(), Some(&false));

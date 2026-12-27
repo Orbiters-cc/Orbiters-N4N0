@@ -517,6 +517,7 @@ pub mod quit_all;
 pub(crate) mod video_cacher;
 pub mod notice_switch;
 pub mod public_avatars;
+mod wearing;
 pub mod avatar_cache;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, prepare_noting as prepare_upload_noting, Prepared};

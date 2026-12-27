@@ -1,0 +1,6 @@
+# Batch 1252, the worn avatar on Home: Wearing above Where, the character beside the content with its animations, and Appearance's
+# switch for it (pages/appearance.rs is another area's; its new texts are here).
+crates/orbiters-desktop/src/pages/home/wearing.rs
+crates/orbiters-desktop/src/pages/home/figure.rs
+crates/orbiters-desktop/src/controller/wearing.rs
+crates/orbiters-desktop/src/home_character/mod.rs

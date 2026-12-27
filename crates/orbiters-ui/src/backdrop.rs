@@ -77,11 +77,24 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
     let (size, low) = copied(area, ppp, DENSITY);
     let full = [(area.width() * ppp).round(), (area.height() * ppp).round()];
     let composite = Composite::of(&look, area, ppp, full);
-    let under = Under { layers: &[(source, from.0..usize::MAX)], area, low, size, base: look.base, waits: false, stand_ins: &[] };
-    let Some(content) = under.gather(ctx, textures, id) else { return false };
-    let pass = ctx.cumulative_pass_nr();
-    painter.add(egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, now: 0.0, ground: false, around: false }));
+    if atlas_changing(ctx, textures) && !is_held(textures, id) {
+        return false;
+    }
+    let to = ctx.graphics(|g| g.get(source).map_or(0, |l| l.next_idx().0));
+    let (painter, at, textures) = (painter.clone(), painter.add(Shape::Noop), textures.clone());
+    crate::looks::once_drawn(ctx, move |ctx| {
+        // (Without its words for one frame where the font atlas was replaced since.)
+        let under = Under { layers: &[(source, from.0..to)], area, low, size, base: look.base, waits: false, stand_ins: &[] };
+        let content = under.gather_anyway(ctx, &textures, id);
+        let pass = ctx.cumulative_pass_nr();
+        painter.set(at, egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, now: 0.0, ground: false, around: false }));
+    });
     true
+}
+
+/// Whether there is a copy from before.
+fn is_held(textures: &Textures, id: Id) -> bool {
+    textures.read().callback_resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&id)).is_some_and(|b| b.targets.is_some())
 }
 
 /// The size of the copy of `area` at `density` (of the window's own), in pixels, and the pixels a point has in it.
@@ -140,7 +153,7 @@ impl Under<'_> {
     fn gather(&self, ctx: &egui::Context, textures: &Textures, id: Id) -> Option<Content> {
         // Text laid out this frame points into a font atlas the renderer gets only after it: last frame's copy is painted.
         if atlas_changing(ctx, textures) {
-            return self.is_held(textures, id).then_some(Content::Last);
+            return is_held(textures, id).then_some(Content::Last);
         }
         Some(self.now(ctx, textures, id, true))
     }
@@ -149,10 +162,6 @@ impl Under<'_> {
     /// replaced (blurred, for one frame).
     pub(crate) fn gather_anyway(&self, ctx: &egui::Context, textures: &Textures, id: Id) -> Content {
         self.gather(ctx, textures, id).unwrap_or_else(|| self.now(ctx, textures, id, false))
-    }
-
-    fn is_held(&self, textures: &Textures, id: Id) -> bool {
-        textures.read().callback_resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&id)).is_some_and(|b| b.targets.is_some())
     }
 
     /// Seconds until a page that changed is due, where a copy of this size is held.

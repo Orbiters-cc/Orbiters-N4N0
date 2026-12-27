@@ -173,13 +173,19 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
         }
         return;
     }
-    if atlas_changing(ctx, textures) {
-        // Text laid out this frame points into a font atlas the renderer gets only after this frame: blurred with
-        // the one it has, it would come out garbled. The content stays sharp for this one frame.
-        return;
-    }
     let size = [(band.width() * ppp).round() as u32, (band.height() * ppp).round() as u32];
-    blurred(ui, id, textures, from, band, size, ppp);
+    let painter = beyond(ui, band);
+    let (layer, at, textures) = (ui.layer_id(), painter.add(Shape::Noop), textures.clone());
+    crate::looks::once_drawn(ctx, move |ctx| {
+        if atlas_changing(ctx, &textures) {
+            // Text laid out this frame points into a font atlas the renderer gets only after this frame: blurred with
+            // the one it has, it would come out garbled. The content stays sharp for this one frame.
+            return;
+        }
+        if let Some(callback) = blurred(ctx, layer, id, &textures, from..at, band, size, ppp) {
+            painter.set(at, egui_wgpu::Callback::new_paint_callback(band, callback));
+        }
+    });
 }
 
 /// Whether some of `a` is in `b`. Two that only touch do not ([`Rect::intersects`] says they do): a band beside another one
@@ -188,9 +194,10 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 
-/// The copy of what passes under `band`, blurred, in its place.
-fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, size: [u32; 2], ppp: f32) {
-    let (ctx, layer_id, pass) = (ui.ctx(), ui.layer_id(), ui.ctx().cumulative_pass_nr());
+/// The copy of what passes under `band` (the shapes `which`), blurred, to be painted in its place.
+#[allow(clippy::too_many_arguments)]
+fn blurred(ctx: &egui::Context, layer_id: egui::LayerId, id: Id, textures: &Textures, which: std::ops::Range<ShapeIdx>, band: Rect, size: [u32; 2], ppp: f32) -> Option<BlurCallback> {
+    let pass = ctx.cumulative_pass_nr();
     // (Its buffers are kept from frame to frame.)
     thread_local! {
         static SCRATCH: std::cell::RefCell<(Vec<(ShapeIdx, Rect)>, Vec<TextureId>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
@@ -207,7 +214,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
 
         ctx.graphics_mut(|g| {
             let list = g.entry(layer_id);
-            for i in from.0..list.next_idx().0 {
+            for i in which.start.0..which.end.0.min(list.next_idx().0) {
                 let idx = ShapeIdx(i);
                 list.mutate_shape(idx, |s| {
                     if !overlap(s.clip_rect, band) {
@@ -232,7 +239,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
             }
         });
         if hits.is_empty() {
-            return;
+            return None;
         }
 
         if shape_hashable {
@@ -256,7 +263,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                 });
             drop(renderer);
             if cache_hit {
-                let callback = BlurCallback {
+                return Some(BlurCallback {
                     id,
                     primitives: egui::mutex::Mutex::new(Vec::new()),
                     textures: Vec::new(),
@@ -266,9 +273,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                     shape_fingerprint: Some(shape_fp),
                     cached: true,
                     pass,
-                };
-                beyond(ui, band).add(egui_wgpu::Callback::new_paint_callback(band, callback));
-                return;
+                });
             }
         }
 
@@ -317,7 +322,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                 h.finish()
             }
         };
-        let callback = BlurCallback {
+        Some(BlurCallback {
             id,
             primitives: egui::mutex::Mutex::new(primitives),
             textures: used,
@@ -327,9 +332,8 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
             shape_fingerprint: shape_fp,
             cached: false,
             pass,
-        };
-        beyond(ui, band).add(egui_wgpu::Callback::new_paint_callback(band, callback));
-    });
+        })
+    })
 }
 
 /// `ui`'s painter, also over what `band` reaches of the left of it.

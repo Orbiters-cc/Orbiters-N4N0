@@ -173,6 +173,31 @@ fn a_tinted_block_keeps_its_hue_and_a_bar_over_blocks_hides_them() {
     }
 }
 
+/// What scrolls under a page's heading is blurred there in the look it has below it: no edge where the band ends.
+#[test]
+fn a_card_under_a_band_is_of_what_it_is_beside_it() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let textures = gpu.textures().clone();
+    let band = Rect::from_min_max(Pos2::ZERO, pos2(SIZE.x, 180.0));
+    for elements in [Fill::Transparent, Fill::Plain, Fill::Translucent, Fill::Glass] {
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), ..Default::default() };
+        let mut ui = |ui: &mut egui::Ui| {
+            colour(Color32::from_rgb(120, 60, 90))(ui.painter());
+            ground(ui.painter(), ui.max_rect());
+            let from = crate::blur::next_shape(ui);
+            crate::widgets::frame(ui.painter(), CARD, 18.0, theme::surface());
+            crate::blur::under(ui, Id::unique("test-band"), &textures, from, band);
+        };
+        let picture = looks::with(of(elements, Fill::Glass), || {
+            gpu.frame(&ctx, input(), &mut ui, false).expect("a frame");
+            gpu.frame(&ctx, input(), &mut ui, true).expect("a frame").expect("its picture")
+        });
+        let [above, below] = [177.0, 183.0].map(|y| at(&picture, pos2(CARD.center().x, y)));
+        let apart = (0..3).map(|i| above[i].abs_diff(below[i])).max().unwrap_or(0);
+        assert!(apart <= 4, "{elements:?}: {above:?} in the band, {below:?} under it");
+    }
+}
+
 /// The panel of glass is cut by its shader, a page's surface by its triangles: both along the same outline, for every corner.
 #[test]
 fn the_shader_and_the_triangles_cut_the_same_corners() {

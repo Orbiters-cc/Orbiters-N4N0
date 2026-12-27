@@ -17,7 +17,7 @@ use egui::epaint::{RectShape, StrokeKind};
 use egui::Mesh;
 use egui::{vec2, Color32, Context, LayerId, Pos2, Rect, Shape, Stroke, Vec2};
 use std::cell::Cell;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Theme {
@@ -195,13 +195,40 @@ pub fn install(ctx: &Context) {
     ctx.on_end_pass("orbiters-looks", Arc::new(|ui: &mut egui::Ui| finish(&ui.ctx().clone())));
 }
 
+/// What is drawn is given another look when the pass ends.
+fn later() -> bool {
+    !crate::retro::on() && (now().elements != Fill::Transparent || !matches!(corners(), Corners::Squircle | Corners::Rounded))
+}
+
+type Waiting = Arc<Mutex<Vec<Box<dyn FnOnce(&Context) + Send>>>>;
+
+fn waiting(ctx: &Context) -> Waiting {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Waiting>(egui::Id::unique("orbiters-looks-waiting")).clone())
+}
+
+/// Runs `f`, which draws what is drawn by now a second time (blurred, under a bar), once that has the look it is seen in: at once, or
+/// when this pass ends.
+pub(crate) fn once_drawn(ctx: &Context, f: impl FnOnce(&Context) + Send + 'static) {
+    if later() {
+        waiting(ctx).lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(f));
+    } else {
+        f(ctx);
+    }
+}
+
 fn finish(ctx: &Context) {
+    dress(ctx);
+    let all = std::mem::take(&mut *waiting(ctx).lock().unwrap_or_else(|e| e.into_inner()));
+    all.into_iter().for_each(|f| f(ctx));
+}
+
+fn dress(ctx: &Context) {
     crate::retro::finish(ctx);
     if crate::retro::on() {
         return;
     }
     let mut layers: Vec<LayerId> = Vec::new();
-    if now().elements != Fill::Transparent || !matches!(corners(), Corners::Squircle | Corners::Rounded) {
+    if later() {
         layers = ctx.memory(|m| m.layer_ids().collect());
         if !layers.contains(&LayerId::background()) {
             layers.push(LayerId::background());

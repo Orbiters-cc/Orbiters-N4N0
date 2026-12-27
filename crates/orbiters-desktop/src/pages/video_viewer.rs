@@ -879,7 +879,8 @@ impl VideoViewer {
 
     fn paint_video_stage_inner(&mut self, ui: &mut Ui, rect: Rect, cx: Option<&mut Cx>) {
         let radius = theme::radius(14.0);
-        ui.painter().rect_filled(rect, radius, Color32::from_rgb(10, 11, 15));
+        // (A picture's own ground: nothing shines through beside it, whatever elements are made of.)
+        orbiters_ui::surface::cover_rounded(ui.painter(), rect, 14.0, Color32::from_rgb(10, 11, 15));
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
 
         let can_play = self.can_play();

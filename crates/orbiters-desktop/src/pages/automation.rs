@@ -982,7 +982,7 @@ impl SignIn {
         let b = Self::button();
         let w = b.desired_width(ui);
         let p = ui.painter();
-        widgets::frame(p, at, 18.0, theme::mix(theme::surface_soft(), theme::WARN, 0.1));
+        widgets::frame(p, at, theme::CARD_RADIUS, theme::alpha(theme::WARN, 0.1));
         widgets::icon(p, pos2(at.left() + 30.0, at.center().y), icons::SIGN_IN, 18.0, theme::WARN);
         p.galley(pos2(at.left() + 54.0, at.center().y - g.size().y * 0.5), g, theme::fg());
         let r = Rect::from_min_size(pos2(at.right() - 12.0 - w, at.center().y - 16.0), vec2(w, 32.0));

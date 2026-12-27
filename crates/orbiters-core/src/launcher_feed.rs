@@ -880,6 +880,7 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
         "user-update" | "user-location" => {
             out.me = true;
             if let Some(me) = &mut state.me {
+                crate::vrchat_api::note_wears(&me.id, user.get("currentAvatar").and_then(Value::as_str).unwrap_or_default());
                 if !user.is_null() {
                     let mut v = user.clone();
                     v["id"] = Value::String(me.id.clone());

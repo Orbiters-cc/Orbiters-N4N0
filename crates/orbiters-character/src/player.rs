@@ -1,0 +1,218 @@
+//! Plays an animation: asks it for frames, poses the skeleton, lets the PhysBones follow at their fixed rate, and
+//! remembers the last moments for trails and echoes.
+use crate::acts::Act;
+use crate::ctx::{Ctx, Phase};
+use crate::format::Character;
+use crate::frame::Frame;
+
+use crate::physbone::PhysBoneChain;
+use crate::physdata::ColliderSettings;
+use crate::rig::{PARTS, Part, Rig, Shaped};
+use crate::skeleton::Skeleton;
+use glam::{Mat4, Quat, Vec3};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// Steps a second when a time is reached by playing up to it.
+pub const RATE: f32 = 60.0;
+/// How long the past is remembered: the longest trail.
+const PAST: f32 = 0.6;
+
+struct Moment {
+    time: f32,
+    parts: Vec<(Vec3, Quat)>,
+    /// Kept only for an animation that draws echoes.
+    palette: Vec<Mat4>,
+}
+
+pub struct Player {
+    pub rig: Arc<Rig>,
+    pub skel: Skeleton,
+    chains: Vec<PhysBoneChain>,
+    /// Every mesh's bones one after another, with their bind poses.
+    binds: Vec<(usize, Mat4)>,
+    act: &'static Act,
+    /// Seconds since the intro began; it stops growing once the idle has been round.
+    pub time: f32,
+    pub ctx: Ctx,
+    pub frame: Frame,
+    /// The face's shapes at this moment.
+    pub shaped: Vec<Shaped>,
+    history: VecDeque<Moment>,
+    started: bool,
+}
+
+impl Player {
+    /// `binds` are [`crate::mesh::Model`]'s.
+    pub fn new(c: &Character, rig: Arc<Rig>, skel: Skeleton, binds: Vec<(usize, Mat4)>, act: &'static Act) -> Self {
+        let colliders: Arc<[ColliderSettings]> = c.colliders.clone().into();
+        let chains = c
+            .phys_bones
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                let mut p = p.clone();
+                // Never a bone the animations move; and where it says so, none that another PhysBone has.
+                p.ignore.extend((p.root..skel.len()).filter(|&i| rig.human[i] && skel.under(i, p.root)));
+                if p.ignore_other_phys_bones {
+                    p.ignore.extend(c.phys_bones.iter().filter(|o| o.enabled && o.root != p.root && skel.under(o.root, p.root)).map(|o| o.root));
+                }
+                PhysBoneChain::new(p, colliders.clone(), &skel)
+            })
+            .collect();
+        let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
+        let frame = Frame::new(&ctx);
+        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false }
+    }
+
+    pub fn act(&self) -> &'static Act {
+        self.act
+    }
+
+    /// From the beginning.
+    pub fn play(&mut self, act: &'static Act) {
+        self.act = act;
+        self.time = 0.0;
+        self.started = false;
+        self.history.clear();
+    }
+
+    pub fn chains(&self) -> &[PhysBoneChain] {
+        &self.chains
+    }
+    pub fn chains_mut(&mut self) -> &mut [PhysBoneChain] {
+        &mut self.chains
+    }
+
+    fn pose(&mut self, time: f32) {
+        self.frame = self.act.frame_at(&self.ctx, time);
+        self.shaped = self.rig.apply(&mut self.skel, &self.frame);
+        self.rig.faces.weights(&self.frame.face, &mut self.shaped);
+    }
+
+    /// Goes on by `dt` seconds and leaves the skeleton posed for that moment.
+    pub fn advance(&mut self, dt: f32) {
+        if !self.started {
+            self.started = true;
+            self.pose(self.time);
+            for c in &mut self.chains {
+                c.reset(&self.skel);
+            }
+            // The tail and the ears have settled before anyone looks.
+            if !self.chains.is_empty() {
+                let (pos, rot) = (self.skel.local_pos.clone(), self.skel.local_rot.clone());
+                for _ in 0..60 {
+                    self.skel.local_pos.copy_from_slice(&pos);
+                    self.skel.local_rot.copy_from_slice(&rot);
+                    self.skel.update_world();
+                    self.step(1.0 / RATE);
+                }
+            }
+            self.remember();
+        }
+        self.time += dt;
+        // Hours of standing there would wear a clock's small digits off.
+        let round = self.act.intro_len + self.act.crossfade + self.act.idle_len;
+        if self.time > round + self.act.idle_len {
+            self.time -= self.act.idle_len;
+            for m in &mut self.history {
+                m.time -= self.act.idle_len;
+            }
+        }
+        self.pose(self.time);
+        self.step(dt.max(0.0));
+        if dt > 0.0 {
+            self.remember();
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        for c in &mut self.chains {
+            c.step(&mut self.skel, dt);
+        }
+    }
+
+    /// Goes to a time from a standing start: the last two seconds before it are played so that the tail has its motion.
+    pub fn seek(&mut self, time: f32) {
+        self.play(self.act);
+        self.time = (time - 2.0).max(0.0);
+        self.advance(0.0);
+        let n = ((time - self.time) * RATE).ceil() as u32;
+        let dt = (time - self.time) / n.max(1) as f32;
+        for _ in 0..n {
+            self.advance(dt);
+        }
+    }
+
+    /// The bones' matrices for every mesh, one after another.
+    pub fn palette(&self) -> impl Iterator<Item = Mat4> + '_ {
+        self.binds.iter().map(|(b, bind)| self.skel.world[*b] * *bind)
+    }
+
+    fn remember(&mut self) {
+        // The oldest one's lists are used again.
+        let mut m = if self.history.front().is_some_and(|m| m.time < self.time - PAST) { self.history.pop_front() } else { None }.unwrap_or(Moment {
+            time: 0.0,
+            parts: vec![],
+            palette: vec![],
+        });
+        m.time = self.time;
+        m.parts.clear();
+        m.parts.extend(PARTS.iter().map(|&p| self.rig.part(&self.skel, p)));
+        m.palette.clear();
+        if self.act.echo > 0.0 {
+            m.palette.extend(self.binds.iter().map(|(b, bind)| self.skel.world[*b] * *bind));
+        }
+        self.history.push_back(m);
+        while self.history.front().is_some_and(|m| m.time < self.time - PAST) {
+            self.history.pop_front();
+        }
+        let echo = self.time - self.act.echo - 0.05;
+        self.history.iter_mut().take_while(|m| m.time < echo).for_each(|m| m.palette = vec![]);
+    }
+
+    /// A part some seconds ago (the oldest remembered when it is longer than that).
+    pub fn part_at(&self, p: Part, ago: f32) -> (Vec3, Quat) {
+        let k = PARTS.iter().position(|q| *q == p).unwrap_or(0);
+        let want = self.time - ago;
+        if ago <= 0.0 || self.history.is_empty() {
+            return self.rig.part(&self.skel, p);
+        }
+        let i = self.history.iter().rposition(|m| m.time <= want).unwrap_or(0);
+        let a = &self.history[i];
+        match self.history.get(i + 1) {
+            Some(b) if b.time > a.time && want > a.time => {
+                let x = ((want - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
+                (a.parts[k].0.lerp(b.parts[k].0, x), a.parts[k].1.slerp(b.parts[k].1, x))
+            }
+            _ => a.parts[k],
+        }
+    }
+
+    /// [`Self::palette`] some seconds ago, where the animation has echoes.
+    pub fn palette_at(&self, ago: f32) -> Option<&[Mat4]> {
+        let want = self.time - ago;
+        let kept = || self.history.iter().filter(|m| !m.palette.is_empty());
+        kept().rev().find(|m| m.time <= want).or(kept().next()).map(|m| m.palette.as_slice())
+    }
+}
+
+impl Act {
+    pub fn phase_at(&self, time: f32) -> Phase {
+        if time < self.intro_len { Phase::Intro(time) } else { Phase::Idle((time - self.intro_len).rem_euclid(self.idle_len)) }
+    }
+
+    /// The frame at a time since the intro began, the intro fading into the first idle.
+    pub fn frame_at(&self, ctx: &Ctx, time: f32) -> Frame {
+        let f = self.sample(self.phase_at(time), ctx);
+        let into = time - self.intro_len;
+        if into >= 0.0 && into < self.crossfade { self.sample(Phase::Intro(time), ctx).mix(f, crate::anim::smooth(into / self.crossfade)) } else { f }
+    }
+
+    pub fn sample(&self, phase: Phase, ctx: &Ctx) -> Frame {
+        match phase {
+            Phase::Intro(t) => (self.intro)(t, ctx),
+            Phase::Idle(t) => (self.idle)(t, ctx),
+        }
+    }
+}

@@ -467,6 +467,7 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.blur", Appearance, appearance::BACKGROUND, mark("Blur"), appearance::BLUR_ABOUT, mark("soft gaussian lens bokeh directional blur strength shape hexagon wallpaper picture video"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&["appearance-blur", "appearance-blur-amount", "appearance-lens-shape"]),
+    e("appearance.home-avatar", Appearance, appearance::HOME, appearance::HOME_AVATAR, appearance::HOME_AVATAR_ABOUT, mark("character model figure standing animation 3D wearing Unity")).controls(&["appearance-home-avatar"]),
     // N4N0 companion.
     e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),
     e("n4n0.show-bot", N4n0, "N4N0", mark("Show N4N0"), mark("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same."), mark("bot hide visible beams")).controls(&["n4n0-bot"]),

@@ -3,6 +3,7 @@
 use orbiters_test_disk as _;
 
 pub mod avatars;
+pub mod character;
 pub mod blender;
 mod builtin_templates;
 mod bundled_templates;

@@ -1,0 +1,634 @@
+//! The character in the window: made beside the interface (its meshes and pictures on a worker), drawn with the window's own
+//! graphics device behind what the page paints after it, lit by the window's background as it is drawn, and touched with the
+//! pointer. It never turns.
+//!
+//! It is drawn only by a page that asks ([`View::show`]), at most [`RATE`] times a second, and at half of that where the
+//! window is not in use or runs on a battery ([`Pace`]). A frame between two of those shows the picture there is.
+
+use crate::gpu::Handles;
+use eframe::egui_wgpu::wgpu;
+use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
+use orbiters_character::acts::{Act, ACTS};
+use orbiters_character::format::Character;
+use orbiters_character::glam::{Vec2, Vec3};
+use orbiters_character::light::{Light, Surroundings};
+use orbiters_character::measure::Missing;
+use orbiters_character::player::Player;
+use orbiters_character::rig::Part;
+use orbiters_character::stage::{Area, Pipes, Shot, Sight, Stage};
+use orbiters_i18n::tr;
+use orbiters_ui::{anim, surroundings};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Pictures a second at most.
+const RATE: f64 = 60.0;
+/// Seconds its first picture waits for the light.
+const WAITS_FOR: f64 = 1.0;
+/// The pointer is looked at this long after it last moved.
+const LOOKED_AT: f32 = 3.0;
+
+/// Where the character stands, in points: the free column between the page's cards, and the ground's height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lane {
+    pub left: f32,
+    pub right: f32,
+    /// The ground's y.
+    pub floor: f32,
+    /// How tall the character is drawn, from the ground to the top of its head (ears go over it).
+    pub height: f32,
+}
+
+/// What a page may say of the ground behind it. The light is read from the window's background itself
+/// ([`orbiters_ui::surroundings`]), so there is nothing to say today.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ground {}
+
+/// What the window knows that the view has to: told once a frame, before the page ([`tell`]).
+#[derive(Clone)]
+pub struct Window {
+    pub gpu: Handles,
+    /// Motion is not wanted: it stands still.
+    pub still: bool,
+    /// The graphics card is needed elsewhere (VRChat in VR), or the computer saves its battery: the picture there is stays.
+    pub paused: bool,
+    /// On a battery.
+    pub sparing: bool,
+}
+
+fn window_id() -> Id {
+    Id::unique("home-character-window")
+}
+
+pub fn tell(ctx: &Context, window: Window) {
+    ctx.data_mut(|d| d.insert_temp(window_id(), Arc::new(window)));
+}
+
+fn told(ctx: &Context) -> Option<Arc<Window>> {
+    ctx.data(|d| d.get_temp(window_id()))
+}
+
+/// Seconds between two pictures; none: what is there stays.
+fn pace(w: &Window, focused: bool, used: bool) -> Option<f64> {
+    if w.still || w.paused {
+        None
+    } else if !focused || w.sparing || !used {
+        Some(2.0 / RATE)
+    } else {
+        Some(1.0 / RATE)
+    }
+}
+
+/// On the graphics card.
+struct Made {
+    stage: Stage,
+    player: Player,
+    /// Its picture as egui knows it, and which one that is.
+    shown: Option<(TextureId, wgpu::Texture)>,
+    /// Where on the page (pixels) that lies.
+    at: Option<Area>,
+    drawn: Option<(Shot, Light)>,
+    when: f64,
+    /// It stood still for a while: posed once.
+    posed: bool,
+}
+
+/// On its way: what the worker says, and how to stop it.
+struct Making {
+    made: Arc<Mutex<Option<(Stage, Player)>>>,
+    /// Whether it can stand there, once that is known.
+    said: Arc<OnceLock<Result<(), Missing>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The bone of a PhysBone the pointer is over or holds: which chain, which of its bones, and how far from the eye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hold {
+    chain: usize,
+    bone: usize,
+    depth: f32,
+}
+
+/// The character of one window.
+pub struct View {
+    /// What the avatar is made of, until it is on the graphics card: it is large.
+    character: Option<Arc<Character>>,
+    act: &'static Act,
+    /// Another animation was asked for since the last picture.
+    again: bool,
+    made: Option<Made>,
+    making: Option<Making>,
+    pipes: Option<Arc<Pipes>>,
+    gpu: Option<Handles>,
+    /// It stood there since this avatar came: a page keeps its place while it is made again.
+    stood: bool,
+    light: Option<Light>,
+    waits: Option<f64>,
+    held: Option<Hold>,
+    pointer: Option<(egui::Pos2, f32)>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            character: None,
+            act: &ACTS[0],
+            again: false,
+            made: None,
+            making: None,
+            pipes: None,
+            gpu: None,
+            stood: false,
+            light: None,
+            waits: None,
+            held: None,
+            pointer: None,
+        }
+    }
+}
+
+impl View {
+    /// Another avatar, or none. Its pictures and buffers are made on a worker; the one before stays until the new one is ready.
+    pub fn set_character(&mut self, ctx: &Context, c: Option<Arc<Character>>) {
+        self.making = None;
+        self.character = c;
+        if self.character.is_none() {
+            self.stood = false;
+            self.sleep();
+        } else {
+            self.make(ctx);
+        }
+    }
+
+    /// Plays an animation's intro from the start, then its idle ([`orbiters_character::ANIMATIONS`]).
+    pub fn play(&mut self, id: &str) {
+        if let Some(act) = orbiters_character::acts::act(id) {
+            (self.act, self.again) = (act, true);
+        }
+    }
+
+    /// It is drawn, or will be again in a moment after [`View::sleep`]: a page keeps its place.
+    pub fn ready(&self) -> bool {
+        match self.making.as_ref().and_then(|m| m.said.get()) {
+            Some(said) => said.is_ok(),
+            None => self.stood,
+        }
+    }
+
+    /// Why the avatar cannot be shown, in the person's words.
+    pub fn failed(&self) -> Option<&str> {
+        self.making.as_ref()?.said.get()?.err().map(|m| match m {
+            Missing::Hips => tr("This avatar has no hips to stand on."),
+            Missing::Head => tr("This avatar has no head."),
+            Missing::Arms => tr("This avatar is missing an arm."),
+            Missing::Legs => tr("This avatar is missing a leg."),
+            Missing::NotStanding => tr("This avatar doesn't stand on its feet."),
+            Missing::Mesh => tr("There is nothing to see of this avatar."),
+        })
+    }
+
+    /// Nothing of an avatar is here: none was given, or it was let go of ([`View::sleep`]) and has to be given again.
+    pub fn is_empty(&self) -> bool {
+        self.character.is_none() && self.made.is_none() && self.making.is_none()
+    }
+
+    /// Lets go of everything (Home left, the window minimised): the avatar is given again when it is seen again.
+    pub fn sleep(&mut self) {
+        (self.making, self.pipes, self.light, self.waits, self.held, self.pointer) = (None, None, None, None, None, None);
+        self.let_go();
+        self.gpu = None;
+    }
+
+    fn let_go(&mut self) {
+        if let (Some(Made { shown: Some((id, _)), .. }), Some(gpu)) = (self.made.take(), &self.gpu) {
+            gpu.textures.write().free_texture(&id);
+        }
+    }
+
+    /// Has it made where nothing of it is (a page that waits for [`View::ready`] before it shows it).
+    pub fn prepare(&mut self, ctx: &Context) {
+        if self.made.is_none() && self.making.is_none() {
+            self.make(ctx);
+        }
+    }
+
+    /// Has the worker make what the graphics card needs.
+    fn make(&mut self, ctx: &Context) {
+        let (Some(w), Some(c), None) = (told(ctx), self.character.clone(), &self.making) else { return };
+        let pipes = self.pipes.get_or_insert_with(|| Arc::new(Pipes::new(&w.gpu.device))).clone();
+        self.gpu = Some(w.gpu.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let making = Making { made: Arc::default(), said: Arc::default(), stop };
+        let (device, queue, ctx) = (w.gpu.device.clone(), w.gpu.queue.clone(), ctx.clone());
+        let (made, said, stop) = (making.made.clone(), making.said.clone(), making.stop.clone());
+        let make = move || {
+            let began = Instant::now();
+            let stage = Stage::new(&device, &queue, pipes, &c, &|| stop.load(Ordering::Relaxed));
+            drop(c);
+            let _ = said.set(match stage {
+                Ok(Some(stage)) => {
+                    log_info!("home character: made in {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
+                    *made.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stage);
+                    Ok(())
+                }
+                Ok(None) => return,
+                Err(why) => {
+                    log_info!("home character: not shown: {why}", why = why); // i18n: not shown (the log)
+                    Err(why)
+                }
+            });
+            ctx.request_repaint();
+        };
+        // (Where every frame is kept, a picture never depends on when a thread is done.)
+        let made = if orbiters_ui::glass::is_at_once(&w.gpu.textures) {
+            make();
+            true
+        } else {
+            std::thread::Builder::new().name("home-character-view".into()).spawn(make).is_ok()
+        };
+        if made {
+            self.making = Some(making);
+        }
+    }
+
+    /// What the worker made.
+    fn take(&mut self) {
+        let Some(said) = self.making.as_ref().and_then(|m| m.said.get()) else { return };
+        if said.is_err() {
+            // (What was said stays, for the page.)
+            self.stood = false;
+            self.let_go();
+            return;
+        }
+        let Some((stage, mut player)) = self.making.take().and_then(|m| m.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) else { return };
+        // The same avatar saved again goes on where it was; its picture is replaced in place.
+        let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
+        let shown = self.made.take().and_then(|m| m.shown);
+        player.play(self.act);
+        if let Some(t) = time {
+            player.seek(t);
+        }
+        self.made = Some(Made { stage, player, shown, at: None, drawn: None, when: f64::NEG_INFINITY, posed: false });
+        (self.stood, self.again, self.held, self.character) = (true, false, None, None);
+    }
+
+    /// Draws the character into `page`, behind what is painted after it. Takes the pointer only over ears, a tail and other
+    /// PhysBones one may grab, in its own lane; everything on the page above it wins.
+    pub fn show(&mut self, ui: &mut Ui, page: Rect, lane: Lane, _ground: &Ground) {
+        let ctx = ui.ctx().clone();
+        let Some(window) = told(&ctx) else { return };
+        self.take();
+        self.prepare(&ctx);
+        let Some(made) = &mut self.made else { return };
+        let ppp = ctx.pixels_per_point();
+        // (The picture is drawn pixel for pixel.)
+        let origin = pos2((page.left() * ppp).round() / ppp, (page.top() * ppp).round() / ppp);
+        let shot = Shot {
+            page: [(page.right() - origin.x) * ppp, (page.bottom() - origin.y) * ppp],
+            x: ((lane.left + lane.right) * 0.5 - origin.x) * ppp,
+            floor: (lane.floor - origin.y) * ppp,
+            tall: lane.height * ppp,
+        };
+        if shot.page.iter().any(|s| *s < 8.0) || shot.tall < 8.0 {
+            return;
+        }
+        let seen = surroundings::look(ui.painter(), &window.gpu.textures);
+        let to = seen.map(|p| {
+            let [x0, y0, x1, y1] = p.area;
+            let across = |x: f32| (x - x0) / (x1 - x0).max(1.0);
+            let down = |y: f32| (y - y0) / (y1 - y0).max(1.0);
+            let s = Surroundings { width: p.width, height: p.height, pixels: p.pixels.clone() };
+            s.light([across(lane.left), across(lane.right)], down(lane.floor - lane.height), down(lane.floor))
+        });
+        let (now, focused) = ctx.input(|i| (i.time, i.viewport().focused.unwrap_or(true)));
+        let every = pace(&window, focused, !anim::is_resting(&ctx) || self.held.is_some());
+        let since = now - made.when;
+        // (A frame that comes a little early is that one: the screen's own beat is not ours.)
+        let due = every.is_some_and(|e| since >= e * 0.75);
+        let dt = if since.is_finite() { since.clamp(0.0, 0.1) as f32 } else { 0.0 };
+        if self.again {
+            made.player.play(self.act);
+            (self.again, self.held, made.posed) = (false, None, false);
+        }
+        if every.is_some() {
+            touch(ui, made, &shot, origin, lane, page, &mut self.held, &mut self.pointer, if due { dt } else { 0.0 });
+            made.posed = false;
+        } else if !made.posed && (window.still || made.player.time < made.player.act().intro_len) {
+            // Standing as it does after its intro, not halfway through it.
+            made.player.seek(made.player.act().intro_len + made.player.act().crossfade);
+            made.posed = true;
+            made.drawn = None;
+        }
+        match (&mut self.light, to) {
+            (Some(l), Some(to)) if every.is_some() => {
+                if due {
+                    l.follow(to, dt);
+                }
+            }
+            (l, Some(to)) => *l = Some(to),
+            (Some(_), None) => {}
+            // (Its first picture waits for the light it stands in, a frame or three; where that never comes, a studio's.)
+            (None, None) if now - *self.waits.get_or_insert(now) < WAITS_FOR => {
+                ctx.request_repaint();
+                return;
+            }
+            (None, None) => {}
+        }
+        let light = self.light.unwrap_or_default();
+        if due || made.drawn != Some((shot, light)) {
+            if due {
+                made.player.advance(dt);
+                made.when = now;
+            }
+            draw(made, &window.gpu, &light, &shot);
+            made.drawn = Some((shot, light));
+        }
+        if let (Some((id, texture)), Some(at)) = (&made.shown, made.at) {
+            let rect = Rect::from_min_size(origin + vec2(at.x as f32, at.y as f32) / ppp, vec2(at.width as f32, at.height as f32) / ppp);
+            let uv = Rect::from_min_max(egui::Pos2::ZERO, pos2(at.width as f32 / texture.width() as f32, at.height as f32 / texture.height() as f32));
+            ui.painter().with_clip_rect(page.intersect(ui.clip_rect())).image(*id, rect, uv, egui::Color32::WHITE);
+        }
+        if let Some(e) = every {
+            ctx.request_repaint_after(Duration::from_secs_f64((made.when + e - now).max(0.0)));
+        }
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
+/// Its picture at this moment.
+fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("home character") }); // i18n: not shown (a debug label of the graphics driver)
+    made.at = made.stage.draw(&gpu.device, &gpu.queue, &mut encoder, &made.player, light, shot);
+    gpu.queue.submit([encoder.finish()]);
+    let (Some((view, _)), Some(texture)) = (made.stage.picture(), made.stage.picture_texture()) else { return };
+    match &mut made.shown {
+        Some((_, known)) if known == texture => {}
+        Some((id, known)) => {
+            gpu.textures.write().update_egui_texture_from_wgpu_texture(&gpu.device, view, wgpu::FilterMode::Linear, *id);
+            *known = texture.clone();
+        }
+        None => {
+            let id = gpu.textures.write().register_native_texture(&gpu.device, view, wgpu::FilterMode::Linear);
+            made.shown = Some((id, texture.clone()));
+        }
+    }
+}
+
+/// Whether the trunk or the head is before what lies this far along the ray: a tail is not taken through the back.
+fn hidden(player: &Player, eye: Vec3, dir: Vec3, depth: f32) -> bool {
+    let (rig, u) = (&player.rig, player.rig.unit);
+    let at = |p| rig.part(&player.skel, p).0;
+    let [hips, chest, head] = [Part::Hips, Part::Chest, Part::Head].map(at);
+    [(hips, chest, rig.body.waist_side), (chest, head, rig.body.head_side)].into_iter().any(|(a, b, wide)| {
+        (0..=6).map(|i| a.lerp(b, i as f32 / 6.0)).any(|p| {
+            let d = (p - eye).dot(dir);
+            d + 0.12 * u < depth && (eye + dir * d).distance(p) < wide * u
+        })
+    })
+}
+
+/// The nearest end of a bone one may take, under this ray.
+fn reach(player: &Player, eye: Vec3, dir: Vec3) -> Option<Hold> {
+    let u = player.rig.unit;
+    let mut best: (f32, Option<Hold>) = (1.0, None);
+    for (chain, c) in player.chains().iter().enumerate().filter(|(_, c)| c.grabbable()) {
+        for (bone, _, from, to) in c.bones(&player.skel) {
+            let depth = (to - eye).dot(dir);
+            // Long bones carry thick fur: they are caught from farther. 1 is the edge of what counts.
+            let off = (eye + dir * depth).distance(to) / (0.05 * u + from.distance(to) * 0.6);
+            if depth > 0.0 && off < best.0 && !hidden(player, eye, dir, depth) {
+                best = (off, Some(Hold { chain, bone, depth }));
+            }
+        }
+    }
+    let mut hold = best.1?;
+    // The solver turns only the bone that is held and lets the rest trail: one two nearer the root is held, so that a good part
+    // of an ear or a tail comes along. Never the first one, which hardly bends.
+    let c = &player.chains()[hold.chain];
+    let above = |b: usize| c.bones(&player.skel).find(|l| l.0 == b).and_then(|l| l.1);
+    for _ in 0..2 {
+        match above(hold.bone) {
+            Some(up) if above(up).is_some() => hold.bone = up,
+            _ => break,
+        }
+    }
+    Some(hold)
+}
+
+/// The pointer: the eyes may follow it, and it takes hold of what one may grab.
+#[allow(clippy::too_many_arguments)]
+fn touch(ui: &mut Ui, made: &mut Made, shot: &Shot, origin: egui::Pos2, lane: Lane, page: Rect, held: &mut Option<Hold>, pointer: &mut Option<(egui::Pos2, f32)>, dt: f32) {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| held.is_some() || page.contains(*p));
+    let still = match (at, &pointer) {
+        (Some(p), Some((q, still))) if p == *q => still + dt,
+        (Some(_), _) => 0.0,
+        (None, _) => LOOKED_AT,
+    };
+    *pointer = at.map(|p| (p, still));
+    let u = made.player.rig.unit;
+    let ray = at.map(|p| Sight::new(&made.player, shot).ray(Vec2::new(p.x - origin.x, p.y - origin.y) * ppp));
+    // Its lane alone: what lies beside it on the page is the page's.
+    let over = match (at, ray, &held) {
+        (_, _, Some(_)) => *held,
+        (Some(p), Some((eye, dir)), None) if (lane.left..=lane.right).contains(&p.x) && !ctx.input(|i| i.pointer.any_down() && !i.pointer.any_pressed()) => reach(&made.player, eye, dir),
+        _ => None,
+    };
+    if let (Some(hold), Some(p)) = (over, at) {
+        let r = ui.interact(Rect::from_center_size(p, vec2(24.0, 24.0)), Id::unique("home-character-grab"), Sense::drag());
+        let down = r.is_pointer_button_down_on() || r.dragged();
+        if r.hovered() || down {
+            ctx.set_cursor_icon(if down { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        }
+        *held = down.then_some(hold);
+    } else {
+        *held = None;
+    }
+    let taken = held.map(|h| h.chain);
+    for (i, c) in made.player.chains_mut().iter_mut().enumerate() {
+        let to = match (taken, *held, ray) {
+            (Some(t), Some(h), Some((eye, dir))) if t == i => Some((h.bone, eye + dir * h.depth)),
+            _ => None,
+        };
+        c.grab(to);
+    }
+    let near = f32::from(at.is_some() && still < LOOKED_AT);
+    let a = &mut made.player.ctx.attention;
+    *a += (near - *a) * (1.0 - (-dt * 5.0).exp());
+    if let Some((eye, dir)) = ray.filter(|(_, d)| d.z < -1e-3) {
+        let to = (eye + dir * ((3.0 * u - eye.z) / dir.z).max(0.2)) / u;
+        let p = &mut made.player.ctx.pointer;
+        *p = p.lerp(to, 1.0 - (-dt * 14.0).exp());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, Event, PointerButton, RawInput};
+    use orbiters_character::made_up::{character, Build};
+    use orbiters_ui::offscreen::Offscreen;
+
+    const SIZE: egui::Vec2 = vec2(480.0, 600.0);
+    const LANE: Lane = Lane { left: 120.0, right: 360.0, floor: 540.0, height: 420.0 };
+
+    struct Page {
+        gpu: Offscreen,
+        ctx: Context,
+        view: View,
+        t: f64,
+        still: bool,
+        paused: bool,
+    }
+
+    impl Page {
+        fn on(gpu: Offscreen) -> Self {
+            let ctx = Context::default();
+            orbiters_ui::install(&ctx);
+            Self { gpu, ctx, view: View::default(), t: 0.0, still: false, paused: false }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> egui::ColorImage {
+            self.t += 1.0 / 60.0;
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, SIZE);
+            let mut input = RawInput { screen_rect: Some(screen), time: Some(self.t), events, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+            let window = Window { gpu: Handles::of_offscreen(&self.gpu), still: self.still, paused: self.paused, sparing: false };
+            let view = &mut self.view;
+            let draw = |ui: &mut Ui| {
+                ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(14, 16, 22));
+                surroundings::mark(ui.painter(), screen);
+                tell(ui.ctx(), window.clone());
+                view.prepare(ui.ctx());
+                view.show(ui, screen, LANE, &Ground::default());
+            };
+            self.gpu.frame(&self.ctx, input, draw, true).expect("a frame").expect("its picture")
+        }
+
+        /// How many pixels are not the page's.
+        fn drawn(image: &egui::ColorImage) -> usize {
+            image.pixels.iter().filter(|p| p.r().abs_diff(14) > 6 || p.g().abs_diff(16) > 6 || p.b().abs_diff(22) > 6).count()
+        }
+    }
+
+    /// Every shader is compiled as the window's are (optimized, on its own backend) on each GPU it may draw on, and every animation
+    /// draws the character on the page.
+    #[test]
+    fn every_animation_draws_on_every_window_gpu() {
+        for adapter in Offscreen::every_window_gpu() {
+            let name = adapter.get_info().name;
+            let mut page = Page::on(Offscreen::on(adapter).unwrap_or_else(|e| panic!("{name}: {e:#}")));
+            page.frame(vec![]);
+            page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::DIGITIGRADE))));
+            assert!(page.view.ready(), "{name}");
+            for act in ACTS {
+                page.view.play(act.id);
+                (0..4).for_each(|_| drop(page.frame(vec![])));
+                page.view.made.as_mut().unwrap().player.seek(act.intro_len + 1.0);
+                let n = Page::drawn(&page.frame(vec![]));
+                assert!(n > 9000, "{name}, {}: {n} pixels", act.id);
+            }
+        }
+    }
+
+    /// It goes on while it may, stands still where motion is not wanted, keeps its picture while paused, and comes back by itself
+    /// after it let the graphics card go.
+    #[test]
+    fn it_moves_rests_sleeps_and_comes_back() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let mut page = Page::on(gpu);
+        page.frame(vec![]);
+        assert!(!page.view.ready());
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::HUMAN))));
+        assert!(page.view.ready() && page.view.failed().is_none());
+        page.view.play("stroll-in");
+        (0..300).for_each(|_| drop(page.frame(vec![])));
+        let time = |p: &Page| p.view.made.as_ref().unwrap().player.time;
+        assert!(time(&page) > 4.0, "{}", time(&page));
+        page.paused = true;
+        let (before, first) = (time(&page), Page::drawn(&page.frame(vec![])));
+        let after = Page::drawn(&page.frame(vec![]));
+        assert!(time(&page) == before && after == first && first > 9000, "{before} {}, {first} {after}", time(&page));
+        (page.paused, page.still) = (false, true);
+        page.frame(vec![]);
+        let stood = page.view.made.as_ref().unwrap().when;
+        page.frame(vec![]);
+        assert!(page.view.made.as_ref().unwrap().when == stood && Page::drawn(&page.frame(vec![])) > 9000);
+        page.still = false;
+        page.view.sleep();
+        assert!(page.view.is_empty() && page.view.ready());
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::HUMAN))));
+        (0..6).for_each(|_| drop(page.frame(vec![])));
+        assert!(page.view.made.is_some());
+        // One that cannot stand is refused in words, and nothing of the one before stays.
+        let mut c = character(Build::HUMAN);
+        c.meshes.clear();
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(c)));
+        page.frame(vec![]);
+        assert!(!page.view.ready() && page.view.failed().is_some() && page.view.made.is_none());
+        page.view.set_character(&page.ctx.clone(), None);
+        assert!(!page.view.ready() && page.view.failed().is_none());
+    }
+
+    /// A press on the tail takes it along and lets it go; a press elsewhere takes nothing, and nothing turns it.
+    #[test]
+    fn a_tail_is_taken_by_the_pointer_and_nothing_else_is() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let mut page = Page::on(gpu);
+        page.frame(vec![]);
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::DIGITIGRADE))));
+        page.view.play("too-cool");
+        (0..420).for_each(|_| drop(page.frame(vec![])));
+        // Where on the page the bones one may take end.
+        let ends = |p: &Page| -> Vec<Vec<egui::Pos2>> {
+            let m = p.view.made.as_ref().unwrap();
+            let shot = m.drawn.unwrap().0;
+            let sight = Sight::new(&m.player, &shot);
+            m.player.chains().iter().filter(|c| c.grabbable()).map(|c| c.bones(&m.player.skel).filter_map(|b| sight.at(b.3)).map(|p| pos2(p.x, p.y)).collect()).collect()
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let at = ends(&page).into_iter().max_by_key(Vec::len).unwrap()[3];
+        assert!((LANE.left..LANE.right).contains(&at.x), "{at}");
+        page.frame(vec![Event::PointerMoved(at)]);
+        page.frame(vec![]);
+        page.frame(vec![button(at, true)]);
+        page.frame(vec![]);
+        assert!(page.view.held.is_some());
+        let far = at + vec2(-50.0, -110.0);
+        page.frame(vec![Event::PointerMoved(far)]);
+        (0..60).for_each(|_| drop(page.frame(vec![])));
+        let near = ends(&page).into_iter().flatten().map(|p| p.distance(far)).fold(f32::MAX, f32::min);
+        assert!(page.view.held.is_some() && near < 0.6 * at.distance(far), "{near}");
+        page.frame(vec![button(far, false)]);
+        page.frame(vec![]);
+        assert!(page.view.held.is_none());
+        // Its chest: nothing is held.
+        let chest = pos2(240.0, 300.0);
+        page.frame(vec![Event::PointerMoved(chest)]);
+        page.frame(vec![button(chest, true)]);
+        page.frame(vec![]);
+        assert!(page.view.held.is_none());
+    }
+
+    #[test]
+    fn it_draws_no_more_than_it_has_to() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let w = Window { gpu: Handles::of_offscreen(&gpu), still: false, paused: false, sparing: false };
+        assert_eq!(pace(&w, true, true), Some(1.0 / 60.0));
+        assert_eq!([pace(&w, false, true), pace(&w, true, false), pace(&Window { sparing: true, ..w.clone() }, true, true)], [Some(1.0 / 30.0); 3]);
+        assert_eq!([pace(&Window { still: true, ..w.clone() }, true, true), pace(&Window { paused: true, ..w }, true, true)], [None, None]);
+    }
+}

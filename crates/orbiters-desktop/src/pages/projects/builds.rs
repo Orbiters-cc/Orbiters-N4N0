@@ -79,7 +79,7 @@ impl Shared {
 pub(super) struct Builder {
     shared: Arc<Shared>,
     done: Option<mpsc::Receiver<Done>>,
-    /// Projects whose still was asked for this session.
+    /// Projects whose still was asked for, and not let go of since ([`Self::forget_still`]).
     stills_asked: HashSet<PathBuf>,
 }
 
@@ -125,7 +125,7 @@ impl Builder {
         self.shared.wake.notify_one();
     }
 
-    /// A still for `project`'s card, after the builds (once a session).
+    /// A still for `project`'s card, after the builds (once, until it is let go of).
     pub fn still(&mut self, project: &Path) {
         if self.stills_asked.contains(project) {
             return;
@@ -134,6 +134,11 @@ impl Builder {
         let mut q = self.shared.queue();
         q.stills.push_back(project.to_path_buf());
         self.shared.wake.notify_one();
+    }
+
+    /// `project`'s still was let go of: asked for again, it is read again (kept on the disk, no scene is drawn for it).
+    pub fn forget_still(&mut self, project: &Path) {
+        self.stills_asked.remove(project);
     }
 
     /// The light stills are drawn in (the 3D view's choice).
@@ -146,6 +151,11 @@ impl Builder {
         let q = self.shared.queue();
         q.running.as_ref().is_some_and(|r| r.project == project && r.guid.as_deref() == Some(guid))
             || q.builds.iter().any(|(p, s)| p == project && s.guid == guid)
+    }
+
+    #[cfg(test)]
+    pub fn stills_waiting(&self) -> Vec<PathBuf> {
+        self.shared.queue().stills.iter().cloned().collect()
     }
 
     /// What finished since the last frame.

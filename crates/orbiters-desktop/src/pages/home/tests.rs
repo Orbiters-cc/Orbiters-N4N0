@@ -57,6 +57,10 @@ impl Backend for Recorder {
     }
     fn vrchat_data(&self, _scope: crate::controller::vrchat_data::Scope, request: crate::controller::vrchat_data::Request) -> crate::controller::vrchat_data::Result {
         use crate::controller::vrchat_data::{Request, Response};
+        // Home's Wearing asks for its list whenever it shows (its own tests: wearing.rs): nobody wore anything here.
+        if matches!(request, Request::Wearing { .. }) {
+            return Ok(Response::Wearing(Vec::new()));
+        }
         self.asked.lock().unwrap().push(format!("{request:?}"));
         match request {
             Request::CreateInstance { world, access, region } => Ok(Response::CreatedInstance(orbiters_core::vrchat_api::WorldInstance {

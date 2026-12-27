@@ -113,9 +113,14 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     } else {
         card(ui, 3, FONT, icons::TEXT_T, tr(looks::SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
     }
+    // The avatar worn, on Home (batch 1252): in Retro too.
+    let home = &mut draft.home;
+    card(ui, 5, HOME, icons::HOUSE, tr("What Home shows beside its cards"), &mut |ui| {
+        widgets::field(ui, tr(HOME_AVATAR), Some(tr(HOME_AVATAR_ABOUT)), 48.0, |ui| changed |= widgets::toggle(ui, "appearance-home-avatar", &mut home.character));
+    });
     let can = !a.is_orbiters() || orbit.has_own_accent();
     let mut asked = false;
-    card(ui, 5, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The theme, the colors, the font, the size and the background, as they were."), &mut |ui| {
+    card(ui, 6, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The theme, the colors, the font, the size and the background, as they were."), &mut |ui| {
         ui.add_space(6.0);
         asked |= Button::new(tr("Reset")).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).enabled(can).show(ui).clicked();
     });
@@ -1047,6 +1052,10 @@ fn custom_look(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
 }
 
 pub const MOTION_WHY: &str = mark("It moves while this window is in front and in use, and rests after half a minute. Not while playing: while VRChat or SteamVR runs it costs a game nothing.");
+
+pub const HOME: &str = mark("Home");
+pub const HOME_AVATAR: &str = mark("Show my avatar on Home");
+pub const HOME_AVATAR_ABOUT: &str = mark("The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.");
 
 /// The settings' two switches about motion, as the one choice they are.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1284,32 +1284,9 @@ fn a_window_is_vrchat_s_only_while_its_process_and_class_say_so() {
 #[test]
 fn ours_stay_under_a_topmost_cover_of_a_topmost_vrchat() {
     let _alone = windows_alone();
-    use windows::core::{HSTRING, Owned};
-    use windows::Win32::System::StationsAndDesktops::{
-        CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
-    };
-
     // A system error dialog on the input desktop can override even a successful SetWindowPos.
     // Give these three windows their own real z-order for the duration of this test.
-    let name = HSTRING::from(format!("OrbitersTopmostCover-{}", uuid::Uuid::new_v4()));
-    let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
-    // SAFETY: this test owns the new desktop until its window thread has exited.
-    let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
-    let handle = (*desktop).0 as usize;
-    // The window thread's own check of the keyboard sees its private desktop only; the input desktop is asked here.
-    // SAFETY: a plain query.
-    let input_front = unsafe { GetForegroundWindow() };
-    let result = std::thread::spawn(move || {
-        // SAFETY: the desktop handle is process-wide. This new thread has no windows or hooks yet.
-        unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test window thread");
-        check_topmost_cover_order();
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
-    // SAFETY: a plain query.
-    assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    crate::test_desktop::on_its_own("OrbitersTopmostCover", check_topmost_cover_order);
 }
 
 fn check_topmost_cover_order() {
@@ -1853,27 +1830,7 @@ fn the_sheet_s_composition_window_is_out_of_a_window_video_as_every_other() {
 /// topmost or above a covering window on first show or re-show.
 #[test]
 fn place_lays_z_order_before_showing() {
-    use windows::core::{HSTRING, Owned};
-    use windows::Win32::System::StationsAndDesktops::{
-        CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
-        DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
-    };
-    let name = HSTRING::from(format!("OrbitersPlaceOrder-{}", uuid::Uuid::new_v4()));
-    let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
-    // SAFETY: isolated test desktop owned until the window thread exits.
-    let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
-    let handle = (*desktop).0 as usize;
-    let input_front = unsafe { GetForegroundWindow() };
-    let result = std::thread::spawn(move || {
-        // SAFETY: fresh thread with no windows yet.
-        unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
-        check_place_lays_before_showing();
-    })
-    .join();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
-    assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    crate::test_desktop::on_its_own("OrbitersPlaceOrder", check_place_lays_before_showing);
 }
 
 fn check_place_lays_before_showing() {

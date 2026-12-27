@@ -87,7 +87,7 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
         let under = Under { layers: &[(source, from.0..to)], area, low, size, base: look.base, waits: false, stand_ins: &[] };
         let content = under.gather_anyway(ctx, &textures, id);
         let pass = ctx.cumulative_pass_nr();
-        painter.set(at, egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, now: 0.0, ground: false, around: false }));
+        painter.set(at, egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, now: 0.0, ground: false, every: Duration::ZERO, around: false }));
     });
     true
 }
@@ -350,6 +350,8 @@ pub(crate) struct BackdropCallback {
     pub now: f64,
     /// What lies behind the window's pages is drawn in the copy too, from its own picture ([`crate::background::again`]).
     pub ground: bool,
+    /// How often what moves by itself in that is taken up at most.
+    pub every: Duration,
     /// Painted around [`Composite::around`]'s hole.
     pub around: bool,
 }
@@ -573,6 +575,11 @@ pub(crate) struct Backdrop {
 }
 
 impl Backdrop {
+    /// The copy as it was drawn, not blurred.
+    pub(crate) fn content(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| t.content.texture())
+    }
+
     /// What the composite reads (and the glass).
     pub(crate) fn reads(&self) -> Option<&wgpu::BindGroup> {
         self.targets.as_ref().map(|t| &t.composite)
@@ -825,7 +832,8 @@ impl Backdrop {
             };
             Step { target: target.clone(), size, from, into, down }
         };
-        let content = view(size, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        // (Read back by [`crate::surroundings`].)
+        let content = view(size, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         // Down: level i from level i - 1 (level 0 is the copy).
         let downs: Vec<wgpu::TextureView> = (1..=LEVELS).map(|i| view(sizes[i], made)).collect();
         let mut passes = Vec::new();
@@ -958,7 +966,7 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
             }
             let redrawn = content.textures.iter().any(|(id, t, _)| matches!(t, Source::Native(_)) && !toned.same(id, backdrop.toned));
             // (Pictures the app draws itself are told by nothing to have changed: seen through glass, they move as often as it does.)
-            let due = !self.ground || backdrop.left(self.now, crate::glass::ground_every()).is_none();
+            let due = !self.ground || backdrop.left(self.now, self.every).is_none();
             if textures_changed || (redrawn && due) || backdrop.shows != Some(content.fingerprint) {
                 let mirrored = &backdrop.mirrored;
                 backdrop.kept = content
@@ -981,7 +989,7 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
             }
         }
         if !redraw && self.ground && stamp != backdrop.ground && backdrop.shows.is_some() {
-            redraw = backdrop.left(self.now, crate::glass::ground_every()).is_none();
+            redraw = backdrop.left(self.now, self.every).is_none();
         }
         if redraw {
             let ground = if self.ground { crate::glass::ground(device, queue, resources, self.area, self.pass) } else { Vec::new() };

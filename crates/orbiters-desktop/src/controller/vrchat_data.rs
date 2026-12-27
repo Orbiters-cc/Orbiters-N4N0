@@ -224,6 +224,12 @@ pub enum Request {
     /// Public Avatars: the avatars this computer saw the person wear (VRCX, N4N0's own record, completed by VRCNext's
     /// cache; `orbiters_core::avatar_history`), read here: [`Response::PublicAvatarPage`].
     WornAvatars,
+    /// Home's Wearing (`controller/wearing.rs`, batch 1252): the avatars worn lately, the person's own private uploads with them,
+    /// and the pinned `ids`; with `ask`, VRChat is asked about those nobody named yet: [`Response::Wearing`].
+    Wearing {
+        ids: Vec<String>,
+        ask: bool,
+    },
     /// Public Avatars: the avatars of the maker `author` (`usr_…`), page `page`: the account's own when it is theirs
     /// ([`Response::PublicAvatarPage`]), else what the avatar databases this app may ask found ([`Response::PublicAvatars`]).
     AuthorAvatars {
@@ -356,6 +362,7 @@ pub enum Response {
     /// One avatar's details, when VRChat says it is public.
     PublicAvatar(Option<Box<orbiters_core::avatar_search::Details>>),
     ListError(ListError),
+    Wearing(Vec<orbiters_core::avatar_history::WornAvatar>),
     /// A group's open instances, the fullest first.
     GroupInstances(Vec<orbiters_core::vrchat_api::GroupInstance>),
 }
@@ -746,6 +753,10 @@ impl Controller {
                     let searcher = super::public_avatars::searcher().locked();
                     let avatars = orbiters_core::avatar_history::read_here(user.as_deref()).into_iter().filter(|a| !searcher.hidden(&a.id)).collect();
                     Response::PublicAvatarPage { avatars, more: false }
+                }
+                Request::Wearing { ids, ask } => {
+                    anyhow::ensure!(ids.len() <= orbiters_core::settings::PINS_MOST, "too many pinned avatars"); // i18n: not shown (the log)
+                    Response::Wearing(self.wearing(&source, scope_user(&self.view()).as_deref(), &ids, ask, scope.keeps()))
                 }
                 Request::AuthorAvatars { author, page } => {
                     anyhow::ensure!(author.starts_with("usr_") && author.len() <= 64, "{}", tr("That is not a VRChat account."));

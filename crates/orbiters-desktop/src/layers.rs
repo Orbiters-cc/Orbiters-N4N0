@@ -82,6 +82,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "computer_screen",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
+        // Batch 1252: the avatar worn, standing on Home: which one, its reading, and its picture in the window.
+        "home_character",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
         "update_pending"]),
     ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),

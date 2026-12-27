@@ -29,9 +29,11 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+pub mod figure;
 mod tiles;
 mod views;
 mod vr_settings;
+pub mod wearing;
 mod youtube;
 #[cfg(test)]
 mod tests;
@@ -184,6 +186,12 @@ pub struct State {
     /// What is told to the Orbiters team, kept while the app runs, and its page asked for from elsewhere.
     feedback: feedback::State,
     feedback_asked: bool,
+    /// The avatars worn lately, above Where (batch 1252).
+    wearing: wearing::State,
+    /// The avatar worn, standing beside the content (the window's Home alone), where it stands, and how far the content has
+    /// moved aside for it.
+    character: crate::home_character::Host,
+    standing: Option<(figure::Place, f32)>,
 }
 
 impl State {
@@ -232,6 +240,47 @@ impl State {
         std::hash::Hasher::finish(&h)
     }
 
+    /// Home itself shows, not a page opened from it: as the last frame left it.
+    fn itself(&self) -> bool {
+        self.holder.is_none() && !self.avatars_open && !self.all_tools && !self.groups.page_open() && self.shown.is_none_or(|p| p == Page::Home)
+    }
+
+    /// The avatar worn standing on Home, drawn before the side menu and the page so that both lie over it: read when it is one of
+    /// this computer's projects', placed between them. `window`: the whole of it, `page`: beside the side menu, before it slides in.
+    pub fn stand(&mut self, ui: &mut Ui, snap: &crate::state::Snapshot, ctl: &crate::backend::Ctl, window: Rect, page: Rect, visit: u64) {
+        let before = self.standing.take();
+        if !self.itself() {
+            figure::open(ui.ctx(), false);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let room = figure::place(page, self.launcher.shown());
+        match room {
+            // (Drawn before it is asked whether it is there: what a worker made of it is taken as it is drawn.)
+            Some(at) => {
+                self.character.follow(&ctx, snap, |id| ctl.patch_settings(serde_json::json!({ "home": { "animation": id } })));
+                self.character.show(ui, window, at.lane, &figure::ground(snap));
+            }
+            None => self.character.no_room(),
+        }
+        let place = room.filter(|_| self.character.ready());
+        let moved = figure::moved(&ctx, visit, place.is_some());
+        self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
+        if place.is_none() {
+            figure::open(&ctx, false);
+        }
+    }
+
+    /// The character's host (the screenshot review stands one in).
+    pub fn character_mut(&mut self) -> &mut crate::home_character::Host {
+        &mut self.character
+    }
+
+    /// Wearing (the screenshot review stages it).
+    pub fn wearing_mut(&mut self) -> &mut wearing::State {
+        &mut self.wearing
+    }
+
     /// Whether a closed Public Avatars state is still resident and can be dropped after the unseen dwell.
     pub fn has_closed_avatars(&self) -> bool {
         !self.avatars_open && self.avatars.is_some()
@@ -252,6 +301,8 @@ impl State {
         (include_friends && self.launcher.has_unseen_cache())
             || self.groups.has_unseen_cache()
             || self.has_closed_avatars()
+            || self.wearing.has_unseen_cache()
+            || self.character.awake()
             || super::launcher::vr_start::has_textures()
     }
 
@@ -264,6 +315,8 @@ impl State {
         }
         shed |= self.groups.release_pictures();
         shed |= self.drop_closed_avatars();
+        shed |= self.wearing.release_pictures();
+        shed |= self.character.unseen();
         shed |= super::launcher::vr_start::clear_textures();
         shed
     }
@@ -487,7 +540,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing } = state;
+    // The avatar worn stands beside Home itself alone.
+    let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
     // On Mac, read only while the music card (under All tools) or the music page shows.
     // The watch keeps the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -545,7 +600,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let from = orbiters_ui::blur::next_shape(ui);
     // Home itself has the launcher on its right: the friends list (or its rail on a narrow window).
     let full = ui.max_rect();
-    let side = (page == Page::Home && launcher.shown()).then(|| super::launcher::side(full.width()));
+    let standing = standing.filter(|_| page == Page::Home && !*all_tools);
+    let side = (page == Page::Home && launcher.shown()).then(|| match standing {
+        Some((at, _)) if at.rail => super::launcher::Side::Rail,
+        _ => super::launcher::side(full.width()),
+    });
+    let aside = standing.map_or(0.0, |(at, moved)| (at.aside * moved).round());
     let (content, right_margin) = match side {
         Some(s) => {
             let column = Rect::from_min_max(pos2(full.right() - super::launcher::GAP - s.width(), full.top() + cx.top + 8.0), pos2(full.right() - super::launcher::GAP, full.bottom() - super::launcher::GAP));
@@ -576,7 +636,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let top = Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0));
             ui.scroll_to_rect_animation(top, Some(egui::Align::TOP), egui::style::ScrollAnimation::duration(0.35));
         }
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
+        // Beside the character: the wheel still scrolls the page over it.
+        let mut beside = ui.available_rect_before_wrap();
+        beside.min.x += aside;
+        ui.scope_builder(UiBuilder::new().max_rect(beside).id_salt("home-beside"), |ui| egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
             // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its
             // results).
@@ -592,7 +655,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     if *all_tools {
                         tools(ui, cx, menu, copied_id, &mut acts)
                     } else {
-                        home(ui, cx, menu, copied_id, network, launcher, &mut acts);
+                        home(ui, cx, menu, copied_id, network, launcher, wearing, character.preparing(), &mut acts);
                         super::groups::home_section(ui, cx, groups);
                     }
                 }
@@ -616,7 +679,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }));
                 }
             }
-        });
+        }));
     }).state.clamped_offset().y;
     // Escape goes back to Home (to All tools from a feature opened there), unless the page took it for itself (a
     // rename it cancels): asked after the page.
@@ -633,6 +696,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
         super::launcher::side_panel(&mut cu, cx, launcher, column, side);
         super::launcher::over_page(ui, cx, launcher, full);
+    }
+    // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
+    if let Some((at, moved)) = standing {
+        let button = figure::controls(ui, cx, character, at.lane, moved);
+        figure::gallery(ui, cx, character, full, at.lane, button);
     }
     cx.visit = visit;
     cx.entered = entered;

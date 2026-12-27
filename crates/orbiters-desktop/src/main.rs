@@ -356,6 +356,12 @@ fn main() -> anyhow::Result<()> {
             single::signal(single::Request::Show);
             Ok(())
         }
+        // An option this program was built without (a developer build's, another system's): never a start of the app.
+        Some(other) if !harness::starts_the_app(other) => {
+            #[cfg(windows)]
+            harness::join_the_console();
+            Err(anyhow::anyhow!("{other}: {}", harness::UNKNOWN)) // i18n: not shown (a developer's command line)
+        }
         _ => {
             let start = relaunch::Relaunch::parse(&args);
             service::run(start.hidden, start.page)

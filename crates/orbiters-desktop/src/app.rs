@@ -335,6 +335,7 @@ impl App {
         let state_changed = self.last_cache_state != Some(state_key);
         let due = self.last_cache_tick.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_millis(250));
         if !state_changed && !due && !self.cache_tracker.has_pending_prune() {
+            self.cache_tracker.keep_waiting(ctx, now);
             return pages::lifecycle::Reclaimed::default();
         }
         self.last_cache_state = Some(state_key);
@@ -2206,7 +2207,13 @@ impl eframe::App for App {
         let shown = self.cover.visible().filter(|_| self.windowed);
         #[cfg(windows)]
         let shown = self.windowed.then(|| {
-            let unoccluded = self.ctl.window_gate().is_none_or(|g| g.visibility() == crate::win_cover::Visibility::Visible);
+            let unoccluded = self.ctl.window_gate().is_none_or(|g| {
+                let visible = g.visibility() == crate::win_cover::Visibility::Visible;
+                if visible {
+                    g.watch_for_cover();
+                }
+                visible
+            });
             unoccluded && vp_visible
         });
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -2953,6 +2960,62 @@ mod tests {
         assert!(reclaimed.background_shed, "minimized triggers background shed");
         assert!(!app.projects.has_unseen_textures(), "active page textures shed when minimized");
         assert!(ctx.tex_manager().read().meta(id).is_none(), "nothing else holds the texture");
+    }
+
+    /// A sheet, a dialog or a friend's card left open kept every page's pictures for as long as the window was away. On screen beside VRChat
+    /// it still does: what it lies over would come back in front of the person.
+    #[test]
+    fn a_hidden_window_drops_its_pictures_whatever_it_has_open() {
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let start = std::time::Instant::now();
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Projects, 1.0);
+        let tex = ctx.load_texture("shown-thumb", egui::ColorImage::filled([64, 64], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+        app.projects.put_thumb_for_test("avtr_shown".into(), tex, 1);
+        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        let mut away = |app: &mut App, minimized: bool, after: std::time::Duration| {
+            let mut reclaimed = pages::lifecycle::Reclaimed::default();
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                orbiters_ui::front::hold(ctx, egui::Id::unique("a-sheet"));
+                assert!(app.modal_up(ctx));
+                reclaimed = app.let_go_of_unseen_with(ctx, start + after, &snap, false, minimized, true);
+            });
+            reclaimed.background_shed
+        };
+        let (long, hidden) = (pages::lifecycle::BACKGROUND_SHED_FOR, pages::lifecycle::HIDDEN_SHED_FOR);
+        assert!(!away(&mut app, false, std::time::Duration::ZERO) && !away(&mut app, false, long * 4), "on screen: what is open holds");
+        assert!(app.projects.has_unseen_textures());
+        assert!(!away(&mut app, true, long * 5));
+        assert!(away(&mut app, true, long * 5 + hidden), "minimized: nothing holds");
+        assert!(!app.projects.has_unseen_textures());
+    }
+
+    /// Minimized while a pass was still owed (in the middle of a movement): that pass came sooner than the clean-up's look at its
+    /// timers, and the wait for the clean-up was lost with it.
+    #[test]
+    fn a_window_minimized_in_the_middle_of_a_movement_still_waits_for_its_clean_up() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(Arc::new(pages::capture::tests::Recorder::default()));
+        let snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        let start = std::time::Instant::now();
+        let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = waits.clone();
+        ctx.set_request_repaint_callback(move |asked| seen.lock().unwrap().push(asked.delay));
+        let mut pass = |minimized: bool, ms: u64| {
+            waits.lock().unwrap().clear();
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.let_go_of_unseen_with(ctx, start + std::time::Duration::from_millis(ms), &snap, false, minimized, true);
+            });
+            waits.lock().unwrap().last().copied()
+        };
+        pass(false, 0);
+        ctx.request_repaint();
+        assert_eq!(pass(true, 300), Some(std::time::Duration::ZERO), "the pass that was owed");
+        let wait = pass(true, 400).expect("the clean-up's own pass is asked for again");
+        assert!(wait >= pages::lifecycle::HIDDEN_SHED_FOR - std::time::Duration::from_millis(100) && wait <= pages::lifecycle::HIDDEN_SHED_FOR, "{wait:?}");
     }
 
     /// On a real GPU: a minimized window gives back what its background is drawn into and its pages' textures, by the driver's own

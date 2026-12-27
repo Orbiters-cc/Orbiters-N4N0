@@ -78,8 +78,9 @@ const HINT_S: f64 = 5.0;
 pub(super) struct Previews {
     pipelines: Option<Arc<Pipelines>>,
     current: Option<Current>,
-    /// The project shown before (switching back shows it at once).
+    /// The project shown before (switching back shows it at once), and when it was left.
     previous: Option<Current>,
+    left_at: f64,
     window: Option<Morph>,
     /// When the window opened (its hint).
     opened_at: f64,
@@ -172,6 +173,8 @@ struct Current {
     /// A file loading, and the scene (GUID) it shows.
     loading: Job<Result<(Scene, String), String>>,
     scene: Option<Scene>,
+    /// The file `scene` is of while it rests ([`Current::rest`]).
+    rested: Option<(PathBuf, SystemTime)>,
     /// The scene (GUID) `scene` shows.
     shown_guid: Option<String>,
     error: Option<String>,
@@ -198,6 +201,7 @@ impl Current {
             file: None,
             loading: Job::default(),
             scene: None,
+            rested: None,
             shown_guid: None,
             error: None,
             shown_at: 0.0,
@@ -221,6 +225,28 @@ impl Current {
 
     fn listed(&self) -> bool {
         self.listed_at > f64::NEG_INFINITY
+    }
+
+    /// Lets go of its scene but for the picture last drawn, where its camera is and what was chosen: the next frame shows that picture and
+    /// loads the file again, and nothing on the page tells. Whether there was something to let go.
+    fn rest(&mut self) -> bool {
+        // (One still loading is as large as one shown.)
+        let loading = self.loading.running();
+        if !loading && self.scene.as_ref().is_none_or(Scene::resting) {
+            return false;
+        }
+        self.loading = Job::default();
+        if self.scene.as_ref().is_some_and(|s| !s.resting()) {
+            self.rested = self.file.clone().filter(|_| !loading);
+        }
+        self.file = None;
+        if !self.scene.as_mut().is_some_and(Scene::rest) {
+            self.scene = None;
+        }
+        // Not watched meanwhile: listed again at once.
+        self._watch = None;
+        self.changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        true
     }
 }
 
@@ -388,14 +414,26 @@ impl Previews {
             let before = self.current.take();
             self.current = Some(match self.previous.take() {
                 Some(mut p) if p.project == project => {
-                    // Back to a project shown a moment ago: there at once, a short rise.
-                    p.shown_at = now - REVEAL_S * 0.45;
+                    // Back to a project shown a moment ago: there at once, a short rise (its picture as it is when it rests).
+                    let resting = p.scene.as_ref().is_some_and(Scene::resting);
+                    p.shown_at = now - REVEAL_S * if resting { 1.0 } else { 0.45 };
                     p
                 }
                 _ => Current::new(project),
             });
             self.previous = before;
+            self.left_at = now;
             self.window = None;
+        }
+        // Two scenes are twice the memory: the one left keeps its picture alone once nobody went back to it for as long as a page left keeps
+        // its own.
+        if self.previous.as_ref().is_some_and(|p| p.scene.as_ref().is_some_and(|s| !s.resting()) || p.loading.running()) {
+            let left = crate::pages::lifecycle::UNSEEN_FOR.as_secs_f64() - (now - self.left_at);
+            if left > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            } else if let Some(p) = &mut self.previous {
+                p.rest();
+            }
         }
         let fixture = self.fixture.clone();
         if fixture.is_none() {
@@ -458,8 +496,14 @@ impl Previews {
             let built = matches!(s.source, Source::Built(_) | Source::Stale(_));
             s.source.entry().map(|e| (e.path.clone(), e.modified, s.scene.guid.clone(), built))
         });
+        if want.is_none() && !c.loading.running() && c.scene.as_ref().is_some_and(Scene::resting) {
+            // Its file went while it rested: there is nothing to turn.
+            c.scene = None;
+        }
         if let Some((path, modified, guid, built)) = want.filter(|w| c.file.as_ref() != Some(&(w.0.clone(), w.1))) {
-            if !c.loading.running() {
+            // A covered window still runs its pages: not loaded again behind the picture it rests on until it is in view.
+            let unseen = c.scene.as_ref().is_some_and(Scene::resting) && !crate::win_cover::is_shown(ctx);
+            if !c.loading.running() && !unseen {
                 c.file = Some((path.clone(), modified));
                 c.error = None;
                 let (device, queue, pipelines) = (gpu.device.clone(), gpu.queue.clone(), self.pipelines.clone());
@@ -501,13 +545,21 @@ impl Previews {
                     if first || c.shown_guid.as_ref() != Some(&guid) {
                         c.camera = Some(Camera::new(&scene.header, true));
                     }
-                    c.shown_at = now;
+                    // The scene that rested is back under its picture: no rise again. A file saved since rises as any does.
+                    let rested = c.rested.take();
+                    let again = c.scene.as_ref().is_some_and(Scene::resting) && rested.is_some() && rested == c.file;
+                    if !again {
+                        c.shown_at = now;
+                    }
                     c.scene = Some(scene);
                     c.shown_guid = Some(guid);
                     c.error = None;
                 }
                 Err(e) => {
                     log_warn!("project preview: {e}", e = e);
+                    if c.scene.as_ref().is_some_and(Scene::resting) {
+                        c.scene = None;
+                    }
                     c.error = Some(e);
                 }
             }
@@ -532,6 +584,21 @@ impl Previews {
         self.current = None;
         self.previous = None;
         true
+    }
+
+    /// The window is not seen: the stills go, and the scenes rest ([`Current::rest`]), the one in its own window too: it is there as it was
+    /// left when the window is back.
+    pub(super) fn rest_unseen(&mut self) -> bool {
+        if self.fixture.is_some() || self.fixture_stills {
+            return false;
+        }
+        let mut shed = !self.stills.is_empty();
+        self.stills.clear();
+        self.stills.shrink_to_fit();
+        for c in [self.current.as_mut(), self.previous.as_mut()].into_iter().flatten() {
+            shed |= c.rest();
+        }
+        shed
     }
 
     /// What the worker finished: a build lands in the project's scenes at once (and they are listed again), a still
@@ -1918,6 +1985,114 @@ mod tests {
     #[ignore]
     fn another_process_s_scene() {
         State::default().stage_preview("projects-preview-no-scene");
+    }
+
+    /// On a real GPU: a preview nobody sees gives its memory back and keeps its picture, its camera and what was chosen; seen again it shows
+    /// that picture at once, then turns as before without rising again. The project shown before does the same after a moment.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_preview_nobody_sees_keeps_its_picture_alone() {
+        use orbiters_ui::offscreen::Offscreen;
+
+        let _gpu_lock = crate::gpu::testing::lock();
+        let Ok(gpu) = Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let handles = crate::gpu::Handles::of_offscreen(&gpu);
+        let held = || {
+            let _ = gpu.device().poll(eframe::wgpu::PollType::wait_indefinitely());
+            gpu.device().generate_allocator_report().map_or(0, |r| r.allocations.iter().map(|a| a.size).sum::<u64>())
+        };
+        let root = std::env::temp_dir().join(format!("orbiters-preview-rest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let [one, two] = ["one", "two"].map(|name| {
+            let project = root.join(name);
+            std::fs::create_dir_all(project.join(file::FOLDER)).unwrap();
+            std::fs::write(project.join(file::FOLDER).join("stand-in.preview"), stand_in()).unwrap();
+            project
+        });
+        let ctx = egui::Context::default();
+        let mut pv = Previews { scene_light: Some(true), ..Default::default() };
+        let size = (640, 480);
+        // A frame at `time` showing `project`: the picture it draws, once there is one.
+        let frame = |pv: &mut Previews, time: f64, project: &Path| {
+            let mut drawn = None;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                pv.follow(ui.ctx(), &handles, project);
+                let c = pv.current.as_mut().unwrap();
+                if c.scene.is_some() {
+                    let (view, _) = frame_view(ui.ctx(), c, false, 0.1, true);
+                    drawn = Some(c.scene.as_mut().unwrap().render(&handles, size, view));
+                }
+            });
+            out.textures_delta.clear();
+            drawn
+        };
+        let loaded = |pv: &mut Previews, time: f64, project: &Path| {
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !(frame(pv, time, project).is_some() && !pv.current.as_ref().unwrap().scene.as_ref().unwrap().resting()) {
+                assert!(std::time::Instant::now() < limit, "not loaded: {:?}", pv.current.as_ref().unwrap().error);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        loaded(&mut pv, 1.0, &one);
+        // Turned by the person, and at rest.
+        let c = pv.current.as_mut().unwrap();
+        let cam = c.camera.as_mut().unwrap();
+        cam.goal.yaw += 1.0;
+        cam.now = cam.goal;
+        c.touched = true;
+        let (yaw, shown_at) = (cam.goal.yaw, c.shown_at);
+        let before = frame(&mut pv, 20.0, &one).unwrap();
+        let full = held();
+
+        assert!(pv.rest_unseen() && !pv.rest_unseen(), "once");
+        let rested = held();
+        assert!(rested < full / 2, "its memory is back: {full} then {rested}");
+
+        // Covered by another window, its page still runs: nothing is loaded for nobody.
+        crate::win_cover::set_shown(&ctx, false);
+        for i in 0..40 {
+            assert_eq!(frame(&mut pv, 50.0 + f64::from(i), &one), Some(before));
+            assert!(!pv.current.as_ref().unwrap().loading.running());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::win_cover::set_shown(&ctx, true);
+
+        // Back: the same picture on the first frame, then the scene itself, as it was left.
+        assert_eq!(frame(&mut pv, 100.0, &one), Some(before));
+        loaded(&mut pv, 100.1, &one);
+        let c = pv.current.as_ref().unwrap();
+        assert_eq!((c.camera.as_ref().unwrap().now.yaw, c.touched, c.shown_at), (yaw, true, shown_at), "as it was left, and no rise");
+
+        // Another project: the first one stays whole for a moment, then rests.
+        let resting = |pv: &Previews| pv.previous.as_ref().unwrap().scene.as_ref().unwrap().resting();
+        loaded(&mut pv, 200.0, &two);
+        let moment = crate::pages::lifecycle::UNSEEN_FOR.as_secs_f64();
+        frame(&mut pv, 200.0 + moment - 1.0, &two);
+        assert!(!resting(&pv), "a moment ago: at once, whole");
+        frame(&mut pv, 200.0 + moment + 1.0, &two);
+        assert!(resting(&pv));
+        assert!(frame(&mut pv, 300.0, &one).is_some(), "back to it: its picture on the first frame");
+        loaded(&mut pv, 300.1, &one);
+        assert_eq!(pv.current.as_ref().unwrap().camera.as_ref().unwrap().now.yaw, yaw);
+
+        // Its file saved while it rested: the new one rises as any does.
+        assert!(pv.rest_unseen());
+        std::fs::write(one.join(file::FOLDER).join("stand-in.preview"), stand_in_scene("Saved again")).unwrap();
+        // (Once the folder is listed again: until then it is the scene that was there.)
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while pv.current.as_ref().unwrap().shown_at < 400.0 {
+            assert!(std::time::Instant::now() < limit, "the saved file never showed");
+            frame(&mut pv, 400.0, &one);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(pv.current.as_ref().unwrap().scene.as_ref().unwrap().header.scene.name, "Saved again");
+        drop(pv);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -418,6 +418,21 @@ pub(super) struct Scene {
     pub header: preview::Header,
     pub timings: Timings,
     pipelines: Arc<Pipelines>,
+    /// What it is drawn from; none while it rests ([`Scene::rest`]).
+    loaded: Option<Loaded>,
+    /// The reveal the shadow map was last drawn at.
+    shadow_reveal: Option<f32>,
+    light: Light,
+    light_mode: LightMode,
+    targets: Option<Targets>,
+    texture: Option<(egui::TextureId, orbiters_ui::blur::Textures)>,
+    last: Option<(View, (u32, u32))>,
+    /// The part of the texture the last frame covers.
+    uv: egui::Rect,
+}
+
+/// A scene's pictures, meshes and what binds them: hundreds of MB on the graphics card, and as much of the window's committed memory.
+struct Loaded {
     meshes: Vec<MeshBuffers>,
     instances: wgpu::Buffer,
     /// Zeros for a mesh without lightmap UVs (as long as the longest mesh).
@@ -435,13 +450,6 @@ pub(super) struct Scene {
     mirror_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
-    /// The reveal the shadow map was last drawn at.
-    shadow_reveal: Option<f32>,
-    light: Light,
-    light_mode: LightMode,
-    targets: Option<Targets>,
-    texture: Option<(egui::TextureId, orbiters_ui::blur::Textures)>,
-    last: Option<(View, (u32, u32))>,
 }
 
 impl Drop for Scene {
@@ -822,24 +830,27 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
         header: h.clone(),
         timings: Timings::default(),
         pipelines: pipelines.clone(),
-        meshes,
-        instances,
-        no_lightmap_uv,
-        lightmaps,
-        materials,
-        draws,
-        blend_order,
-        frame,
-        mirror_frame,
-        shadow_frame,
-        frame_group,
-        mirror_group,
-        shadow_group,
-        shadow_view,
+        loaded: Some(Loaded {
+            meshes,
+            instances,
+            no_lightmap_uv,
+            lightmaps,
+            materials,
+            draws,
+            blend_order,
+            frame,
+            mirror_frame,
+            shadow_frame,
+            frame_group,
+            mirror_group,
+            shadow_group,
+            shadow_view,
+        }),
         shadow_reveal: None,
         targets: None,
         texture: None,
         last: None,
+        uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
     }
 }
 
@@ -1015,9 +1026,25 @@ impl Scene {
         self.pipelines.clone()
     }
 
+    /// Lets go of what it is drawn from and keeps its last picture, which [`Scene::render`] gives until the file is loaded again: for a
+    /// window nobody sees. False when it was never drawn: there is nothing to keep of it.
+    pub fn rest(&mut self) -> bool {
+        self.loaded = None;
+        // (The picture is held by its registration with egui; the multisampled colour and depth beside it are not needed.)
+        self.targets = None;
+        self.texture.is_some()
+    }
+
+    pub fn resting(&self) -> bool {
+        self.loaded.is_none()
+    }
+
     /// Draws `view` at `size` pixels if it changed since the last frame drawn, then returns the texture and the part of
     /// it the frame covers.
     pub fn render(&mut self, gpu: &crate::gpu::Handles, size: (u32, u32), view: View) -> (egui::TextureId, egui::Rect) {
+        if let (None, Some((id, _))) = (&self.loaded, &self.texture) {
+            return (*id, self.uv);
+        }
         let device = &gpu.device;
         let size = (size.0.clamp(16, 8192), size.1.clamp(16, 8192));
         // Grows to what is asked, shrinks once far larger than needed (a window closing back into its card keeps the
@@ -1039,6 +1066,7 @@ impl Scene {
         }
         let t = self.targets.as_ref().unwrap();
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(size.0 as f32 / t.size.0 as f32, size.1 as f32 / t.size.1 as f32));
+        self.uv = uv;
         let id = self.texture.as_ref().unwrap().0;
         if self.last == Some((view, size)) {
             return (id, uv);
@@ -1078,8 +1106,9 @@ impl Scene {
     }
 
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32), view: View) {
-        let h = &self.header;
         let look = self.look();
+        let h = &self.header;
+        let Some(on) = self.loaded.as_mut() else { return };
         let focus = h.focus;
         let center = focus.center();
         let radius = focus.radius().max(0.05);
@@ -1172,21 +1201,21 @@ impl Scene {
             u
         };
         let q = queue;
-        q.write_buffer(&self.frame, 0, bytemuck::cast_slice(&uniform(&view_proj, view.eye, false)));
+        q.write_buffer(&on.frame, 0, bytemuck::cast_slice(&uniform(&view_proj, view.eye, false)));
         // Mirrored in the ground: y → 2g − y.
         let reflect: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0 * ground_y, 0.0, 1.0];
         let mirrored_eye = [view.eye[0], 2.0 * ground_y - view.eye[1], view.eye[2]];
-        q.write_buffer(&self.mirror_frame, 0, bytemuck::cast_slice(&uniform(&mul(&view_proj, &reflect), mirrored_eye, true)));
+        q.write_buffer(&on.mirror_frame, 0, bytemuck::cast_slice(&uniform(&mul(&view_proj, &reflect), mirrored_eye, true)));
         let shadow_needed = self.shadow_reveal != Some(reveal_y);
         if shadow_needed {
-            q.write_buffer(&self.shadow_frame, 0, bytemuck::cast_slice(&uniform(&light.view_proj, view.eye, false)));
+            q.write_buffer(&on.shadow_frame, 0, bytemuck::cast_slice(&uniform(&light.view_proj, view.eye, false)));
         }
 
         // See-through draws far to near.
         let eye = view.eye;
         let dist = |d: &Draw| (0..3).map(|k| (d.center[k] - eye[k]).powi(2)).sum::<f32>();
-        let draws = &self.draws;
-        self.blend_order.sort_by(|&a, &b| dist(&draws[b]).total_cmp(&dist(&draws[a])));
+        let draws = &on.draws;
+        on.blend_order.sort_by(|&a, &b| dist(&draws[b]).total_cmp(&dist(&draws[a])));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("project preview") }); // i18n: not shown (a debug label of the graphics driver)
         let pl = &self.pipelines;
@@ -1196,7 +1225,7 @@ impl Scene {
                 label: Some("preview shadow"), // i18n: not shown (a debug label of the graphics driver)
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
+                    view: &on.shadow_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -1205,12 +1234,12 @@ impl Scene {
                 multiview_mask: None,
             });
             pass.set_pipeline(&pl.shadow);
-            pass.set_bind_group(0, &self.shadow_group, &[]);
-            pass.set_vertex_buffer(1, self.instances.slice(..));
+            pass.set_bind_group(0, &on.shadow_group, &[]);
+            pass.set_vertex_buffer(1, on.instances.slice(..));
             // Only when it is seen: a baked world's key light casts nothing, its shadows are in its lightmaps.
             if light.shadow > 0.0 || light.ground_shadow > 0.0 {
-                for d in self.draws.iter().filter(|d| d.shadows) {
-                    self.draw_one(&mut pass, d);
+                for d in on.draws.iter().filter(|d| d.shadows) {
+                    on.draw_one(&mut pass, d);
                 }
             }
         }
@@ -1236,33 +1265,35 @@ impl Scene {
             pass.set_viewport(0.0, 0.0, w as f32, hgt as f32, 0.0, 1.0);
             pass.set_scissor_rect(0, 0, w, hgt);
             pass.set_pipeline(&pl.background);
-            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(0, &on.frame_group, &[]);
             pass.draw(0..3, 0..1);
-            pass.set_vertex_buffer(1, self.instances.slice(..));
+            pass.set_vertex_buffer(1, on.instances.slice(..));
             if look.ground {
                 pass.set_pipeline(&pl.ground);
                 pass.draw(0..4, 0..1);
                 // The reflection: every draw mirrored (its winding flips), fading with height above the ground.
-                pass.set_bind_group(0, &self.mirror_group, &[]);
-                for d in &self.draws {
-                    pass.set_pipeline(&pl.mirror[self.cull_of(d, true)]);
-                    self.draw_lit(&mut pass, d);
+                pass.set_bind_group(0, &on.mirror_group, &[]);
+                for d in &on.draws {
+                    pass.set_pipeline(&pl.mirror[on.cull_of(d, true)]);
+                    on.draw_lit(&mut pass, d);
                 }
-                pass.set_bind_group(0, &self.frame_group, &[]);
+                pass.set_bind_group(0, &on.frame_group, &[]);
             }
-            for d in self.draws.iter().filter(|d| self.materials[d.material].alpha != Alpha::Blend) {
-                pass.set_pipeline(&pl.opaque[self.cull_of(d, false)]);
-                self.draw_lit(&mut pass, d);
+            for d in on.draws.iter().filter(|d| on.materials[d.material].alpha != Alpha::Blend) {
+                pass.set_pipeline(&pl.opaque[on.cull_of(d, false)]);
+                on.draw_lit(&mut pass, d);
             }
-            for &i in &self.blend_order {
-                let d = &self.draws[i];
-                pass.set_pipeline(&pl.blend[self.cull_of(d, false)]);
-                self.draw_lit(&mut pass, d);
+            for &i in &on.blend_order {
+                let d = &on.draws[i];
+                pass.set_pipeline(&pl.blend[on.cull_of(d, false)]);
+                on.draw_lit(&mut pass, d);
             }
         }
         queue.submit([encoder.finish()]);
     }
+}
 
+impl Loaded {
     fn cull_of(&self, d: &Draw, mirror: bool) -> usize {
         let face = match self.materials[d.material].cull {
             Cull::Off => None,

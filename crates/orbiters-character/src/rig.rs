@@ -443,11 +443,16 @@ impl Rig {
         for (i, c) in [f.thumb, f.index, f.middle, f.ring, f.little].into_iter().enumerate() {
             let dir = r.finger_dir[i];
             let mut d = d_hand;
+            if i == 0 && c < -0.2 {
+                // Held up it stands off the fist, wherever it lies at rest.
+                let up = (Vec3::Z - Vec3::Y * 0.3 - palm * 0.1).normalize();
+                d *= Quat::IDENTITY.slerp(Quat::from_rotation_arc(dir, up), ((-c - 0.2) * 10.0).min(1.0));
+            }
             for (j, &b) in r.b.fingers[i].iter().enumerate() {
                 if i == 0 {
                     // Across the palm, toward the little finger.
                     let axis = dir.cross((palm * 0.75 - Vec3::Z * 0.65).normalize()).normalize_or(Vec3::Y);
-                    d *= Quat::from_axis_angle(axis, deg([26.0, 38.0, 52.0][j] * c));
+                    d *= Quat::from_axis_angle(axis, deg([26.0, 38.0, 52.0][j] * c.max(-0.2)));
                     if j == 0 {
                         d *= Quat::from_rotation_x(-deg(f.spread * 14.0));
                     }

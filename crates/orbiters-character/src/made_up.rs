@@ -239,12 +239,8 @@ fn picture() -> Picture {
         }
     }
     let mut data = vec![];
-    let mut e = png::Encoder::new(&mut data, w, h);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    if let Ok(mut out) = e.write_header() {
-        let _ = out.write_image_data(&rows);
-    }
+    let png = image::codecs::png::PngEncoder::new(&mut data);
+    let _ = image::ImageEncoder::write_image(png, &rows, w, h, image::ExtendedColorType::Rgba8);
     Picture { width: w, height: h, linear: false, data }
 }
 

@@ -1,5 +1,6 @@
 //! Tears into the lane through a crackling vertical rift, braces hard, and leans into a cocky rebel stance with limb glitch slips.
 use super::kit::*;
+use crate::measure::Body;
 
 pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, intro, idle };
 
@@ -46,6 +47,13 @@ fn rebel_pose() -> Pose {
     };
     p.tail = Tail { lift: 12.0, side: -34.0, curl: 28.0, sway: -26.0, ..Tail::default() };
     p
+}
+
+/// The right fist beside its shoulder, the thumb over it: back, up and outward, so that it is seen from ahead.
+fn thumb_over_shoulder(ctx: &Ctx, hold: f32) -> Hand {
+    let b = &Body::REFERENCE;
+    let at = vec3(b.shoulder_half + 0.075, b.shoulders_up + 0.115, 0.075);
+    hand(ctx, 1, Space::Chest, at, vec3(-0.37, 0.86, 0.35), vec3(-0.60, 0.07, -0.80), vec3(0.45, -1.0, 0.25)).held(hold)
 }
 
 /// Forward-lunging phase-dash posture bursting out of the vertical rift.
@@ -316,6 +324,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     .blink(blink_at(t, 1.88).max(blink_at(t, 2.86)));
     breathe(&mut f.pose, &mut f.face, window(t, 1.9, 3.35, 0.55), 0.95);
 
+    f.hands[1] = thumb_over_shoulder(ctx, Ease::InOut.over(t, 1.9, 2.65));
+    f.hand_space[1] = Space::Chest;
     f.look = Look { at: ctx.you(), eyes: 1.0, head: 0.65, body: 0.0 };
     f
 }
@@ -325,6 +335,10 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.root = mark();
     f.feet = stance(ctx);
     f.pose = overlap(t, Lag::default().times(0.85), idle_body);
+
+    // Its slip shakes the hand loose for a moment; it hangs while the body leans over to the cards.
+    f.hands[1] = thumb_over_shoulder(ctx, (1.0 - window(t, 7.4, 9.3, 0.38)) * (1.0 - 0.35 * window(t, 4.75, 5.28, 0.10)));
+    f.hand_space[1] = Space::Chest;
 
     // Action 1 (1.58..1.98s) & Action 2 (4.80..5.20s): Short crisp glitch slips with local pixel sparks + brief chromatic echo!
     let slip1 = window(t, 1.56, 2.00, 0.06);

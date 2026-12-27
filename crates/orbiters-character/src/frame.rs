@@ -173,8 +173,6 @@ linear! {
     pub struct Skin {
         /// 0 invisible, 1 solid.
         pub opacity: f32,
-        /// Light added over the whole surface.
-        pub glow: Vec3,
         /// Glow along the outline as seen by the camera.
         pub rim: Vec3,
         /// Flat color over the material: rgb and how much (1 a pure silhouette).
@@ -186,24 +184,15 @@ linear! {
         /// Color of the burning edge (above 1 it glows), and the edge's width, 1 normal.
         pub edge: Vec3,
         pub edge_width: f32,
-        /// Specks of this size, in hip heights; 0 means 0.05.
-        pub grain: f32,
-        /// Hologram: scanlines and transparency, 0 to 1.
-        pub hologram: f32,
-        pub hologram_color: Vec3,
         /// Pieces torn sideways, 0 to 1.
         pub glitch: f32,
-        /// Ink around the body: color and width in thousandths of a hip height.
-        pub outline: Vec4,
         /// The body dragged out against its movement: the direction and length of the drag, stage space.
         pub smear: Vec3,
-        /// Shine, 0 as the material (matte), 1 wet.
-        pub gloss: f32,
     }
 }
 impl Default for Skin {
     fn default() -> Self {
-        Self { opacity: 1.0, edge: Vec3::new(0.2, 1.6, 0.8), edge_width: 1.0, hologram_color: Vec3::new(0.25, 1.0, 0.65), ..Self::zero() }
+        Self { opacity: 1.0, edge: Vec3::new(0.2, 1.6, 0.8), edge_width: 1.0, ..Self::zero() }
     }
 }
 
@@ -264,8 +253,6 @@ pub struct Frame {
     pub props: Vec<crate::props::Prop>,
     /// A flash over the avatar's area: color, and how much (kept soft at the edges).
     pub flash: Vec4,
-    /// The scene's air: color and how thick it is at the character, 0 to 1, more toward the ground.
-    pub haze: Vec4,
 }
 
 impl Frame {
@@ -287,7 +274,6 @@ impl Frame {
             fx: vec![],
             props: vec![],
             flash: Vec4::ZERO,
-            haze: Vec4::ZERO,
         }
     }
 
@@ -335,7 +321,6 @@ impl Frame {
             skin: self.skin.mix(o.skin, t),
             ghosts: if t < 0.5 { self.ghosts } else { o.ghosts },
             flash: self.flash.lerp(o.flash, t),
-            haze: self.haze.lerp(o.haze, t),
             backs: self.backs,
             fx: self.fx,
             props: self.props,

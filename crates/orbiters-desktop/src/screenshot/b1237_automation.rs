@@ -15,7 +15,7 @@
 //!   `-bring`: the last blocks;
 //! - `b1237-osc-more`: routes of a MIDI device, of lights and over a connection; `b1237-route-knob`, `-lights`, `-network`, `-universe`, `-wire`, `-note`:
 //!   their ends in the editor;
-//! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
+//! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools; `b1247-automation-listens`: the microphone open for a flow's phrases.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
 //! then the same with Reduce motion.
@@ -321,6 +321,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1237-automation-empty", Page::Automation, empty.clone()));
     scenarios.push(scene("b1237-automation-list", Page::Automation, list.clone()));
     scenarios.push(scene("b1237-automation-wrong", Page::Automation, wrong));
+    // The microphone on the side bar's own row, open for a flow's phrases.
+    let mut listens = list.clone();
+    listens.n4n0.voice.phrases = true;
+    listens.n4n0.voice.mic = Some("Made-up microphone".into());
+    scenarios.push(scene("b1247-automation-listens", Page::Automation, listens));
     let mut second = list.clone();
     second.automations.rules.clear();
     second.friend_watch.watches.clear();

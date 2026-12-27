@@ -479,6 +479,18 @@ pub fn over_window(painter: &Painter, rect: Rect, radius: f32) {
     }
 }
 
+/// The outline a card of `radius` has here, for a picture that lies in the whole of it; `None` in the usual looks.
+pub fn card_outline(rect: Rect, radius: f32) -> Option<Vec<Pos2>> {
+    on().then(|| cut_points(rect, [cut(radius, rect.width().min(rect.height())); 4]))
+}
+
+/// The line of a card again, over a picture that lies in the whole of it. Nothing in the usual looks.
+pub fn over_card(painter: &Painter, rect: Rect, radius: f32) {
+    if on() {
+        cut_box(painter, rect, cut(radius, rect.width().min(rect.height())), Color32::TRANSPARENT, Stroke::new(1.0, edge()));
+    }
+}
+
 fn window_line(painter: &Painter, rect: Rect, radius: f32, fill: Color32, opacity: f32) {
     let c = cut(radius, rect.width().min(rect.height()));
     let line = theme::alpha(theme::accent(), 0.85 * opacity);

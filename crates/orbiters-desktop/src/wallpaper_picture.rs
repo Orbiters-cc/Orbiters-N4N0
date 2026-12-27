@@ -229,11 +229,15 @@ fn telling_frame(path: &Path) -> Option<VideoStill> {
     best.map(|(_, still)| still)
 }
 
+/// How long a video is given to open before it counts as one that does not play here. Windows' reader now and then waits before it reads, once
+/// 22 s on a busy computer, and a good video was refused after eight. (Asked for on a thread of its own.)
+const OPENS_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The first picture of the video at `path`, as the system's decoder gives it; none when it cannot be played here.
 pub fn first_frame(path: &Path) -> Option<image::RgbaImage> {
     use orbiters_video::player::VideoPlayer;
     let mut player = VideoPlayer::open(path.to_path_buf(), false, None, std::sync::Arc::new(|| {})).ok()?;
-    let state = player.wait_ready(std::time::Duration::from_secs(8));
+    let state = player.wait_ready(OPENS_WITHIN);
     let frame = if state.error.is_none() { player.current_frame() } else { None };
     player.close_with_timeout(std::time::Duration::from_secs(2));
     let frame = frame?;
@@ -528,9 +532,10 @@ mod tests {
         // Not a picture: refused, nothing more kept.
         let text = orbiters_core::paths::stand_ins().join("wallpaper-picture").join("notes.png");
         std::fs::write(&text, b"not a picture").unwrap();
-        let before = std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().count();
         assert!(matches!(keep(&text), Err(Refused::NotAPicture)));
-        assert_eq!(std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().count(), before);
+        // (Its own bytes are looked for, not the number of files: the folder is shared with the tests beside this one.)
+        let kept_as_it_is = |e: std::fs::DirEntry| std::fs::read(e.path()).is_ok_and(|b| b == b"not a picture");
+        assert!(!std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().flatten().any(kept_as_it_is));
         // Forgotten: its file goes, unless it is the one kept now; a name not of ours is never looked for.
         forget(&name, &name);
         assert!(kept.is_file());

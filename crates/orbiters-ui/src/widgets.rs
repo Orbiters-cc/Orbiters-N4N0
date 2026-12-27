@@ -1129,8 +1129,15 @@ impl<'a> IconButton<'a> {
         let press = anim::toggle(ctx, resp.id.with("press"), resp.is_pointer_button_down_on() && self.blocked.is_none(), Spring::SNAPPY);
         let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.12 * press) * crate::morph::bounce(ctx, rect));
         let p = ui.painter();
-        if let Some(c) = self.backdrop {
-            p.circle_filled(r.center(), r.width() * 0.5, c);
+        match self.backdrop {
+            // (The dark under one over a picture lets it through: a bright picture in Retro's one colour is as light as the icon.)
+            Some(c) if retro::on() && c.a() > 80 && c.r().max(c.g()).max(c.b()) < 40 => {
+                retro::cut_box(p, r, retro::round_cut(r.width() * 0.5), theme::ink_950(), egui::Stroke::new(1.0, retro::edge()));
+            }
+            Some(c) => {
+                p.circle_filled(r.center(), r.width() * 0.5, c);
+            }
+            None => {}
         }
         let (bg, fg) = if self.blocked.is_some() {
             (Color32::TRANSPARENT, theme::fg_4())

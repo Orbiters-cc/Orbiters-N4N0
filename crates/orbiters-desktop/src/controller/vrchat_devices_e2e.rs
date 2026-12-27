@@ -906,8 +906,9 @@ fn taking_always_back_waits_for_a_hand_off_in_progress_and_then_nothing_leaves()
         }
         *out.lock().unwrap() = Some(Duration::ZERO);
         let (share, b_key, out) = (share.clone(), b_key.clone(), out.clone());
+        // (From here on, not from when that thread gets its turn: on a busy computer it began over a second later.)
+        let pressed = Instant::now();
         std::thread::spawn(move || {
-            let pressed = Instant::now();
             if let Some(share) = share.upgrade() {
                 share.revoke(&share.scope_now(), &b_key);
             }
@@ -918,7 +919,7 @@ fn taking_always_back_waits_for_a_hand_off_in_progress_and_then_nothing_leaves()
     until(&mut a, &mut b, "the revocation ended", |_, _| waited.lock().unwrap().is_some_and(|w| !w.is_zero()));
     *crate::controller::vrchat_devices::GIVE_HOOK.lock().unwrap() = None;
     let waited = waited.lock().unwrap().unwrap();
-    assert!(waited >= Duration::from_millis(700), "the revocation returned while a hand-off was still before the transport ({waited:?})");
+    assert!(waited >= Duration::from_millis(1500), "the revocation returned while a hand-off was still before the transport ({waited:?})");
     // The one decided before the revocation arrives; the next is asked of the person.
     until(&mut a, &mut b, "b signed in by the hand-off decided first", |_, b| user_of(b).is_some());
     b.ctl.vrchat_command(here_only(&b));
@@ -2135,7 +2136,9 @@ fn a_press_is_done_once_by_the_other_computer_which_says_so_and_a_flow_never_is(
     // The same, pressed.
     b.ctl.launcher_action(boop(), true);
     until(&mut a, &mut b, "the boop sent by a", |_, _| !done(&a_sent).is_empty());
-    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().vrchat_deeds.len() == 1);
+    // (Written down before it is sent, as one that is not sure yet.)
+    until(&mut a, &mut b, "a says what it did for b", |a, _| a.status().vrchat_deeds.first().is_some_and(|d| d.sure));
+    assert_eq!(a.status().vrchat_deeds.len(), 1);
     let deed = a.status().vrchat_deeds[0].clone();
     assert_eq!((deed.kind, deed.person.as_str(), deed.sure), (crate::devices::DeedKind::Boop, "Nova", true));
     assert!(b.status().vrchat_deeds.is_empty());

@@ -144,6 +144,16 @@ pub fn tokens(color: Color32) -> Tokens {
     }
 }
 
+/// What lies under the one chosen among several: `usual`, the look's own faint tint, and here the lit block (its words are made
+/// dark where the pass ends). `amount` is how far it is chosen, 0 to 1.
+pub fn chosen(usual: Color32, amount: f32) -> Color32 {
+    if on() && amount > 0.0 {
+        crate::theme::mix(usual, crate::theme::accent(), amount.min(1.0))
+    } else {
+        usual
+    }
+}
+
 /// What stands for a colour of the theme that is no token.
 pub fn hot() -> Color32 {
     theme::caret()
@@ -274,7 +284,7 @@ fn seen_by<R>(color: Color32, f: impl FnOnce(&mut All) -> R) -> R {
     })
 }
 
-/// What is drawn inside `rect` in this pass keeps its colours: a colour the person is choosing.
+/// What is seen inside `rect` in this pass keeps its colours, pictures too: a colour the person is choosing, a picture being made.
 pub fn keep(painter: &Painter, rect: Rect) {
     if on() {
         KEPT.with(|k| k.borrow_mut().push((painter.layer_id(), rect.expand(1.5))));
@@ -439,15 +449,17 @@ pub(crate) fn button(p: &Painter, r: Rect, variant: crate::widgets::Variant, hov
 }
 
 /// A switch: a block at one end of its slot. On, it is lit and a stroke stands where it was; off, it is an empty outline.
-pub(crate) fn switch(p: &Painter, slot: Rect, at: f32, lit: f32, hover: bool) {
+pub fn switch(p: &Painter, slot: Rect, at: f32, lit: f32, hover: bool) {
     let line = theme::mix(theme::fg_4(), theme::accent(), lit.max(if hover { 0.6 } else { 0.0 }));
     cut_box(p, slot, 5.0, theme::ink_900(), Stroke::new(1.0, line));
-    let side = slot.height() - 8.0;
-    let block = Rect::from_min_size(pos2(slot.left() + 4.0 + at * (slot.width() - 8.0 - side), slot.top() + 4.0), Vec2::splat(side));
+    // (Some pages have a smaller one, or one that is zoomed.)
+    let edge = (slot.height() * 0.16).clamp(2.0, 4.0);
+    let side = slot.height() - 2.0 * edge;
+    let block = Rect::from_min_size(pos2(slot.left() + edge + at * (slot.width() - 2.0 * edge - side), slot.top() + edge), Vec2::splat(side));
     cut_box(p, block, 3.0, theme::alpha(theme::accent(), lit), Stroke::new(1.0, line));
     if lit > 0.02 {
-        let x = slot.left() + 4.0 + side * 0.5;
-        p.line_segment([pos2(x, slot.center().y - 5.0), pos2(x, slot.center().y + 5.0)], Stroke::new(2.0, theme::alpha(theme::accent(), lit)));
+        let (x, half) = (slot.left() + edge + side * 0.5, slot.height() * 0.2);
+        p.line_segment([pos2(x, slot.center().y - half), pos2(x, slot.center().y + half)], Stroke::new(2.0, theme::alpha(theme::accent(), lit)));
     }
 }
 
@@ -525,7 +537,7 @@ pub(crate) fn finish(ctx: &Context) {
         layers.push(LayerId::background());
     }
     let masks = seen_by(color, |all| {
-        let mut pass = Pass { ppp, bright: Vec::new(), kept: Vec::new(), masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
+        let mut pass = Pass { ppp, bright: Vec::new(), kept: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
         ctx.graphics_mut(|g| {
             for layer in layers {
                 let Some(list) = g.get_mut(layer) else { continue };
@@ -533,7 +545,10 @@ pub(crate) fn finish(ctx: &Context) {
                 pass.kept.clear();
                 pass.kept.extend(kept.iter().filter(|(l, _)| *l == layer).map(|(_, r)| *r));
                 for i in 0..list.next_idx().0 {
-                    list.mutate_shape(egui::layers::ShapeIdx(i), |s| pass.shape(&mut s.shape));
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                        pass.clip = s.clip_rect;
+                        pass.shape(&mut s.shape);
+                    });
                 }
             }
         });
@@ -551,7 +566,9 @@ struct Pass<'a> {
     /// What is bright and large enough to carry words, in the order drawn; a dark thing on one is noted too.
     bright: Vec<(Rect, bool)>,
     kept: Vec<Rect>,
-    /// Pictures that are a shape in a colour (a logo, a drawn icon): their colour is ours already.
+    /// What the shape in hand is cut to.
+    clip: Rect,
+    /// Pictures that are a shape in a colour (a logo, a drawn icon), whose colour is ours already; and those that keep theirs.
     masks: HashSet<TextureId>,
     ink: Color32,
 }
@@ -587,8 +604,9 @@ impl Pass<'_> {
 
     fn shape(&mut self, s: &mut Shape) {
         if !self.kept.is_empty() {
-            let area = s.visual_bounding_rect();
+            let area = s.visual_bounding_rect().intersect(self.clip);
             if self.kept.iter().any(|k| k.contains_rect(area)) {
+                self.keep_pictures(s);
                 return;
             }
         }
@@ -635,6 +653,16 @@ impl Pass<'_> {
                 b.stroke.color = self.to(b.stroke.color);
             }
             Shape::Noop | Shape::Callback(_) => {}
+        }
+    }
+
+    /// The painter leaves the pictures of a shape that keeps its colours as they are.
+    fn keep_pictures(&mut self, s: &Shape) {
+        match s {
+            Shape::Vec(all) => all.iter().for_each(|s| self.keep_pictures(s)),
+            Shape::Mesh(m) => drop(self.masks.insert(m.texture_id)),
+            Shape::Rect(r) => drop(r.brush.as_ref().map(|b| self.masks.insert(b.fill_texture_id))),
+            _ => {}
         }
     }
 
@@ -960,6 +988,21 @@ mod tests {
     }
 
     /// Going back to the usual theme leaves nothing: what a page draws is what it drew before.
+    /// A photo being edited, larger than what it is cut to: not in the one colour, as the picture beside it is.
+    #[test]
+    fn a_picture_being_made_keeps_its_colours_and_the_next_one_does_not() {
+        let (made, shown) = (TextureId::User(1), TextureId::User(2));
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let canvas = Rect::from_min_size(pos2(20.0, 20.0), Vec2::splat(60.0));
+        drawn(retro(COLORS[0]), |p| {
+            keep(p, canvas);
+            p.with_clip_rect(canvas).image(made, canvas.expand(30.0), whole, Color32::WHITE);
+            p.image(shown, canvas.translate(vec2(100.0, 0.0)), whole, Color32::WHITE);
+        });
+        let kept = egui_wgpu::mono::now().expect("pictures are in the one colour").keep;
+        assert!(kept.contains(&made) && !kept.contains(&shown), "{kept:?}");
+    }
+
     #[test]
     fn the_usual_look_is_as_it_was_after_the_retro_one() {
         let page = |p: &Painter| {

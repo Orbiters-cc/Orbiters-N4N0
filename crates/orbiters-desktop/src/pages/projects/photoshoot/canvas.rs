@@ -126,6 +126,7 @@ pub(super) fn show_stage_and_framing(
         if let Some(tex) = shown_tex {
             // At the picture's own aspect: a picture of another shape (one asked before the mode changed) is fitted, never stretched.
             let (uv, at) = true_aspect(stage_rect.shrink(1.0), tex.size_vec2());
+            orbiters_ui::retro::keep(&p, at);
             paint::squircle_texture(&p, at, [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
         } else {
             feedback::shimmer(&p, stage_rect.shrink(1.0), 15.0);

@@ -607,10 +607,14 @@ pub(super) fn draw_compact_toggle(
     if !enabled {
         p.multiply_opacity(0.35);
     }
-    p.rect_filled(sw, theme::radius(sw.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
-    let knob_r = 7.0;
-    let cx = sw.left() + 2.5 + knob_r + k * (sw.width() - 5.0 - knob_r * 2.0);
-    p.circle_filled(pos2(cx, sw.center().y), knob_r, Color32::WHITE);
+    if orbiters_ui::retro::on() {
+        orbiters_ui::retro::switch(&p, sw, k.clamp(0.0, 1.0), fill, resp.hovered());
+    } else {
+        p.rect_filled(sw, theme::radius(sw.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
+        let knob_r = 7.0;
+        let cx = sw.left() + 2.5 + knob_r + k * (sw.width() - 5.0 - knob_r * 2.0);
+        p.circle_filled(pos2(cx, sw.center().y), knob_r, Color32::WHITE);
+    }
     if enabled {
         let _ = resp.on_hover_cursor(CursorIcon::PointingHand);
     }

@@ -24,6 +24,11 @@ pub fn set(mono: Option<Mono>) {
     NOW.with(|n| *n.borrow_mut() = mono);
 }
 
+/// What this thread paints now.
+pub fn now() -> Option<Mono> {
+    NOW.with(|n| n.borrow().clone())
+}
+
 /// Whether the texture `id` is drawn in one colour now. (egui's own atlas, its first texture, holds the letters: never.)
 fn wanted(id: TextureId) -> bool {
     id != TextureId::default() && NOW.with(|n| n.borrow().as_ref().is_some_and(|m| !m.keep.contains(&id)))

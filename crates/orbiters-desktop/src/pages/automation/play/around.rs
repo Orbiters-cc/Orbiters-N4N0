@@ -465,9 +465,13 @@ fn switch(ui: &mut Ui, id: Id, r: Rect, on: bool, able: bool) -> bool {
     if !able {
         p.multiply_opacity(0.4);
     }
-    p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), k.clamp(0.0, 1.0)));
-    let x = r.left() + r.height() * 0.5 + k * (r.width() - r.height());
-    p.circle_filled(pos2(x, r.center().y), r.height() * 0.36, Color32::WHITE);
+    if orbiters_ui::retro::on() {
+        orbiters_ui::retro::switch(&p, r, k.clamp(0.0, 1.0), k.clamp(0.0, 1.0), resp.hovered());
+    } else {
+        p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), k.clamp(0.0, 1.0)));
+        let x = r.left() + r.height() * 0.5 + k * (r.width() - r.height());
+        p.circle_filled(pos2(x, r.center().y), r.height() * 0.36, Color32::WHITE);
+    }
     if resp.has_focus() {
         p.rect_stroke(r.expand(2.5), theme::radius(r.height()), Stroke::new(1.5, theme::white(0.6)), egui::StrokeKind::Inside);
     }

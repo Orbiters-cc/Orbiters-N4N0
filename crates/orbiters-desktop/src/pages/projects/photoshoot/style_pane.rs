@@ -1096,7 +1096,7 @@ fn draw_text_tab(
             } else {
                 Stroke::NONE
             };
-            ui.painter().rect_filled(r, theme::radius(14.0), fill);
+            ui.painter().rect_filled(r, theme::radius(14.0), orbiters_ui::retro::chosen(fill, f32::from(selected)));
             if border.width > 0.0 {
                 ui.painter().rect_stroke(r, theme::radius(14.0), border, StrokeKind::Inside);
             }

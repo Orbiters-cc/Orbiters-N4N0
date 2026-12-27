@@ -1563,7 +1563,7 @@ impl Chooser {
             // "give" into "take back", or make it someone's new membership, makes it another control, which that press is not
             // on (Major 3, verify4 F1).
             let resp = ui.interact(cr, Id::unique(("assign", o.id.as_str(), m.user_id.as_str(), &membership, r.id.as_str(), has)), if may && !busy { Sense::click() } else { Sense::hover() });
-            let fill = if has { theme::alpha(theme::accent(), 0.2) } else { theme::ink_700() };
+            let fill = orbiters_ui::retro::chosen(if has { theme::alpha(theme::accent(), 0.2) } else { theme::ink_700() }, f32::from(has));
             p.rect_filled(cr, theme::radius(15.0), if resp.hovered() && may { theme::mix(fill, theme::fg(), 0.08) } else { fill });
             let color = if may { if has { theme::accent() } else { theme::fg() } } else { theme::fg_4() };
             widgets::text(&p, cr.center(), Align2::CENTER_CENTER, &Txt::new(label, 13.0).weight(weight::MEDIUM).color(color));

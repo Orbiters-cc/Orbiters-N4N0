@@ -607,7 +607,7 @@ fn font_list(fonts: &mut Fonts, ui: &mut Ui, id: Id, chosen: &mut String) {
                 let selected = *chosen == f.key;
                 let hover = orbiters_ui::anim::toggle(&ctx, rid.with("hover"), resp.hovered(), orbiters_ui::anim::Spring::SNAPPY);
                 let p = ui.painter();
-                p.rect_filled(r.shrink(1.0), theme::radius(10.0), if selected { theme::alpha(theme::accent(), 0.14) } else { theme::white(0.04 * hover) });
+                p.rect_filled(r.shrink(1.0), theme::radius(10.0), orbiters_ui::retro::chosen(if selected { theme::alpha(theme::accent(), 0.14) } else { theme::white(0.04 * hover) }, f32::from(selected)));
                 // Made a few a frame, so scrolling never waits on many at once.
                 let preview = if fonts.previews.contains_key(&f.key) || made < 4 {
                     made += 1;

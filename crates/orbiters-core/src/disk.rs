@@ -62,6 +62,16 @@ pub fn device(root: &Path) -> Device {
     }
 }
 
+/// Whether reading here and there on the disk that holds `dir` costs it time, by what it says itself ([`device`]). Links are followed: a
+/// library is often moved to another disk with one. `None` for a disk without a letter (a network's) and off Windows.
+pub fn seeks(dir: &Path) -> Option<bool> {
+    use std::path::{Component, Prefix};
+    let real = dir.canonicalize().ok()?;
+    let Some(Component::Prefix(prefix)) = real.components().next() else { return None };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return None };
+    device(Path::new(&format!("{}:\\", char::from(letter)))).seeks // i18n: not shown (a disk's root)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::os::windows::ffi::OsStrExt;
@@ -164,6 +174,21 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    /// A folder's disk is asked as its root is, and what is no folder has no disk.
+    #[test]
+    fn a_folder_is_asked_through_its_disk() {
+        let here = std::env::temp_dir();
+        #[cfg(windows)]
+        {
+            let real = here.canonicalize().unwrap();
+            let letter = real.to_string_lossy().trim_start_matches(r"\\?\").chars().next().unwrap();
+            assert_eq!(super::seeks(&here), super::device(std::path::Path::new(&format!("{letter}:\\"))).seeks);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(super::seeks(&here), None);
+        assert_eq!(super::seeks(&here.join("orbiters-no-such-folder")), None);
+    }
+
     /// Production 12-18..12-22: a full disk was reported for every file it kept from being written. Once a run now.
     #[test]
     fn a_full_disk_is_reported_once_a_run() {

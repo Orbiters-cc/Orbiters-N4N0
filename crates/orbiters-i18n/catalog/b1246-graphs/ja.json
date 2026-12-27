@@ -1,0 +1,11 @@
+{
+  "Smooth in your headset at {rate} Hz: at most {ms} ms": "ヘッドセットの {rate} Hz で滑らか: 最大 {ms} ms",
+  "Smooth on this screen at {rate} Hz: at most {ms} ms": "この画面の {rate} Hz で滑らか: 最大 {ms} ms",
+  "Lower is better": "低いほど良い",
+  "At rest: no frame to draw": "休止中: 描くフレームなし",
+  "no frame": "フレームなし",
+  "Above the dashed line, a frame takes longer than this screen waits for one.": "破線より上では、1フレームにかかる時間がこの画面の待ち時間を超えます。",
+  "Programs": "プログラム",
+  "How long each frame of N4N0 takes to make, over the last five minutes. Lower is better.": "N4N0 が各フレームを作るのにかかる時間（直近5分間）。低いほど良いです。",
+  "N4N0 beside VRChat and the whole computer, over the last five minutes.": "N4N0 と VRChat、コンピューター全体の比較（直近5分間）。"
+}

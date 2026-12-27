@@ -126,6 +126,7 @@ pub(super) fn show_stage_and_framing(
         if let Some(tex) = shown_tex {
             // At the picture's own aspect: a picture of another shape (one asked before the mode changed) is fitted, never stretched.
             let (uv, at) = true_aspect(stage_rect.shrink(1.0), tex.size_vec2());
+            orbiters_ui::retro::keep(&p, at);
             paint::squircle_texture(&p, at, [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
         } else {
             feedback::shimmer(&p, stage_rect.shrink(1.0), 15.0);
@@ -544,7 +545,7 @@ fn draw_framing_card(ui: &mut Ui, width: f32, compact: bool, state: &mut StateDt
             cu.painter(),
             pos2(hdr.left(), hdr.center().y),
             Align2::LEFT_CENTER,
-            &Txt::new(tr("Framing"), 12.5).weight(weight::SEMIBOLD),
+            &Txt::new(orbiters_ui::retro::caps(tr("Framing")), 12.5).weight(weight::SEMIBOLD),
         );
         if draw_card_link(&mut cu, "ps-ref-fit", hdr, tr("Fit"), Some(tr("The whole body in every view, at one scale."))) {
             act.reset_framing = true;
@@ -612,7 +613,7 @@ fn draw_framing_card(ui: &mut Ui, width: f32, compact: bool, state: &mut StateDt
         cu.painter(),
         pos2(hdr.left(), hdr.center().y),
         Align2::LEFT_CENTER,
-        &Txt::new(tr("Framing"), 12.5).weight(weight::SEMIBOLD),
+        &Txt::new(orbiters_ui::retro::caps(tr("Framing")), 12.5).weight(weight::SEMIBOLD),
     );
     if draw_card_link(&mut cu, "ps-reset-framing", hdr, tr("Reset"), Some(tr("Default zoom, centered, facing the camera."))) {
         act.reset_framing = true;
@@ -769,7 +770,7 @@ pub(super) fn draw_card_link(
     label: &str,
     tooltip: Option<&str>,
 ) -> bool {
-    let txt = Txt::new(label, 11.0).weight(weight::MEDIUM);
+    let txt = Txt::new(orbiters_ui::retro::caps(label), 11.0).weight(weight::MEDIUM);
     let w = widgets::text_size(ui, &txt).x + 16.0;
     let r = Rect::from_min_size(pos2(header.right() - w, header.center().y - 11.0), vec2(w, 22.0));
     let id = ui.scope_id().with(salt);

@@ -4,15 +4,16 @@
 //! series' value there. Here the legend also says each series' value now, so that the two programs compare at a glance.
 //! The whole computer is also drawn apart by its stroke (dotted, thinner), not by its colour alone (batch 1208, verification
 //! L7: its grey and VRChat's orange are close in light and for colour-blind eyes).
+//!
+//! In Retro, which has one colour, the two programs are told apart by form: VRChat's line is quieter and carries diamonds, filled on a
+//! solid line and hollow on a dashed one, on the graph, in the legend and under the pointer alike ([`beads`]).
 
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Shape, Stroke, Ui};
 use orbiters_i18n::tr;
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets;
+use orbiters_ui::{retro, widgets};
 
-/// The website's colours for the two programs.
-pub const N4N0: Color32 = Color32::from_rgb(0x39, 0x87, 0xe5);
-pub const VRCHAT: Color32 = Color32::from_rgb(0xd9, 0x59, 0x26);
+pub use crate::live_graph::*;
 
 /// The whole computer's grey: lighter than VRChat's orange on a dark page, darker on a light one, so that the two differ in
 /// lightness too (and the line is dotted besides).
@@ -24,120 +25,78 @@ pub fn whole(ui: &Ui) -> Color32 {
     }
 }
 
-/// How a line is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stroke2 {
-    Solid,
-    /// A second measure of the same program.
-    Dashed,
-    /// The whole computer (or card): thinner, dotted.
-    Dotted,
-}
-
-/// Two points further apart than this many of the cadence are not joined: nothing was measured between them.
-const GAP_CADENCES: f32 = 2.5;
-
-/// One line of the graph.
-pub struct Line<'a> {
-    pub label: &'a str,
-    pub color: Color32,
-    pub stroke: Stroke2,
-    /// One value a point (`None`: not measured then).
-    pub values: Vec<Option<f32>>,
-}
-
-/// A graph: the points' times (ms since 1970, oldest first), its lines, a level drawn across it (the headset's budget), and
-/// the least height of its scale.
-pub struct Graph<'a> {
-    pub unit: &'a str,
-    pub times: Vec<u64>,
-    pub lines: Vec<Line<'a>>,
-    pub guide: Option<(f32, String)>,
-    pub floor: f32,
-    /// How much time it spans, ms, and its right edge: now (ms since 1970). Points sit at their real ages: a reading kept from
-    /// before the card closed is drawn as old as it is (batch 1208, verification L4).
-    pub span_ms: u64,
-    pub now_ms: u64,
-    /// Whether each point is joined to the one before ([`joined`]): not across a gap, nor (graphics card) across two cards.
-    pub joins: Vec<bool>,
-    /// The newest point is fresh (within that gap of now): only then does the legend say values "now".
-    pub fresh: bool,
-    /// A figure said in the legend that is no line of the graph (VRChat's frames per second beside frame times): no mark.
-    pub extra_legend: Option<String>,
-    /// That figure under the pointer (aligned with `times`), `(label, value)`: no mark either.
-    pub extra_tip: Option<(&'a str, Vec<Option<String>>)>,
-}
-
-/// The longest time between two joined points, for a cadence.
-pub fn gap_ms(every_ms: u64) -> u64 {
-    (every_ms.max(1_000) as f32 * GAP_CADENCES) as u64
-}
-
-/// Whether a point (at `at`, made at a cadence of `every_ms`) is joined to the one before it: within a gap of the slower of
-/// their two cadences, each point bringing its own (re-check of batch 1208, L6: the median of the last twenty broke the line
-/// for ten points when a Mac went from a second to 15 s).
-pub fn joined(before: (u64, u64), at: (u64, u64)) -> bool {
-    at.0.saturating_sub(before.0) <= gap_ms(before.1.max(at.1))
-}
-
-/// A value in its unit, as the legend and the pointer say it.
-pub fn value(v: Option<f32>, unit: &str) -> String {
-    match v {
-        None => crate::footprint_view::NONE.to_string(),
-        Some(v) if unit == "%" && v >= 10.0 => format!("{v:.0} %"),
-        Some(v) if unit == "%" => format!("{v:.1} %"),
-        Some(v) if unit == "GB" => crate::footprint_view::mb(v * 1024.0),
-        Some(v) => format!("{v:.1} {unit}"),
+/// The colour a line is drawn in: in Retro N4N0's is the brightest.
+fn ink(color: Color32) -> Color32 {
+    match color {
+        _ if !retro::on() => color,
+        N4N0 => theme::fg(),
+        VRCHAT => theme::accent(),
+        _ => theme::fg_3(),
     }
 }
 
-/// The scale's top and its step: about four round steps over the highest value (a tenth of room above it), never under
-/// `floor`.
-pub fn scale(highest: f32, floor: f32) -> (f32, f32) {
-    let want = (highest.max(0.0) * 1.1).max(floor).max(1e-3);
-    let raw = want / 4.0;
-    let magnitude = 10f32.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * magnitude).find(|s| *s >= raw * 0.999).unwrap_or(10.0 * magnitude);
-    ((want / step).ceil() * step, step)
+/// VRChat's diamond on its lines, in Retro.
+fn diamond(p: &egui::Painter, c: egui::Pos2, r: f32, stroke: Stroke2) {
+    let points = vec![c - vec2(0.0, r), c + vec2(r, 0.0), c + vec2(0.0, r), c - vec2(r, 0.0)];
+    let fill = if stroke == Stroke2::Dashed { theme::ink_900() } else { theme::accent() };
+    p.add(Shape::convex_polygon(points, fill, Stroke::new(1.3, theme::accent())));
 }
 
-/// The runs of points to join, as index ranges: broken where a value is missing or a point is not joined to the one before.
-pub fn runs(joins: &[bool], values: &[Option<f32>]) -> Vec<std::ops::Range<usize>> {
+/// How far apart the diamonds are.
+const BEADS: f32 = 56.0;
+
+/// Where they are on a line through `points`, left to right: at the same places across the graph whatever moves under them, and at
+/// its end when it is too short to pass one.
+fn beads(points: &[egui::Pos2], left: f32) -> Vec<egui::Pos2> {
     let mut out = Vec::new();
-    let mut start: Option<usize> = None;
-    for i in 0..joins.len().min(values.len()) {
-        let joined = i > 0 && joins[i];
-        if values[i].is_none() {
-            if let Some(s) = start.take() {
-                out.push(s..i);
-            }
-        } else if let Some(s) = start.filter(|_| !joined) {
-            out.push(s..i);
-            start = Some(i);
-        } else if start.is_none() {
-            start = Some(i);
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut k = ((a.x - left) / BEADS).floor() + 1.0;
+        while left + k * BEADS <= b.x {
+            out.push(a.lerp(b, (left + k * BEADS - a.x) / (b.x - a.x).max(1e-3)));
+            k += 1.0;
         }
     }
-    if let Some(s) = start {
-        out.push(s..joins.len().min(values.len()));
+    if out.is_empty() {
+        out.extend(points.last().copied());
     }
     out
 }
 
+/// How strongly a stretch with no frame is shaded.
+const REST_SHADE: f32 = 0.08;
+
 /// A line's mark in the legend and under the pointer, centred on `c`.
 fn mark(p: &egui::Painter, c: egui::Pos2, color: Color32, stroke: Stroke2) {
+    let of_vrchat = retro::on() && color == VRCHAT;
+    let color = ink(color);
     match stroke {
+        // (There a line's mark is a piece of it.)
+        Stroke2::Solid if retro::on() => {
+            p.line_segment([c - vec2(6.0, 0.0), c + vec2(7.0, 0.0)], Stroke::new(if of_vrchat { 1.4 } else { 2.6 }, color));
+        }
         Stroke2::Solid => {
             p.circle_filled(c, 4.5, color);
         }
         Stroke2::Dashed => {
             p.add(Shape::dashed_line(&[c - vec2(5.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(2.0, color), 3.0, 2.0));
         }
+        Stroke2::Shade => {
+            p.rect_filled(Rect::from_center_size(c, vec2(12.0, 12.0)), 0.0, theme::alpha(theme::fg(), 2.0 * REST_SHADE));
+        }
         Stroke2::Dotted => {
             for k in 0..3 {
-                p.circle_filled(c + vec2(-4.0 + 4.5 * k as f32, 0.0), 1.4, color);
+                let at = c + vec2(-4.0 + 4.5 * k as f32, 0.0);
+                if retro::on() {
+                    p.rect_filled(Rect::from_center_size(at, vec2(2.0, 2.0)), 0.0, color);
+                } else {
+                    p.circle_filled(at, 1.4, color);
+                }
             }
         }
+    }
+    if of_vrchat {
+        diamond(p, c + vec2(0.5, 0.0), 3.6, stroke);
     }
 }
 
@@ -179,42 +138,23 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
     }
 }
 
-/// What the legend says, in order: each line with its mark and its value now, a figure that is no line (no mark), the guide.
-fn legend_items(graph: &Graph) -> Vec<(Option<(Color32, Stroke2)>, String)> {
-    graph
-        .lines
-        .iter()
-        .map(|l| (Some((l.color, l.stroke)), format!("{}  {}", l.label, value(l.values.last().copied().flatten().filter(|_| graph.fresh), graph.unit))))
-        .chain(graph.extra_legend.clone().map(|label| (None, label)))
-        .chain(graph.guide.as_ref().map(|(_, label)| (Some((theme::fg_3(), Stroke2::Dashed)), label.clone())))
-        .collect()
-}
-
 /// The graph itself, `height` tall, with the values under the pointer. `empty` is said in its middle while it has no point.
 /// Its rectangle: whether it is on the screen (scrolled to) is what keeps the readings coming.
 pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rect {
     let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter().clone();
     let label = |t: String| Txt::new(t, 11.0).color(theme::fg_3()).mono();
-    let highest = graph.lines.iter().flat_map(|l| l.values.iter().flatten().copied()).chain(graph.guide.as_ref().map(|g| g.0)).fold(0.0f32, f32::max);
-    let (top, step) = if graph.unit == "%" && highest <= 100.0 {
-        let (t, s) = scale(highest, graph.floor);
-        if t > 100.0 { (100.0, 25.0) } else { (t, s) }
-    } else {
-        scale(highest, graph.floor)
-    };
+    let scale = Scale::of(graph);
     // Room for the scale's numbers on the left, the times under it.
-    let left_room = [top, top / 2.0].iter().map(|v| p.layout_job(label(tick(*v, step)).job(f32::INFINITY)).size().x).fold(0.0f32, f32::max) + 10.0;
+    let left_room = scale.ticks.iter().map(|v| p.layout_job(label(tick(*v, scale.step)).job(f32::INFINITY)).size().x).fold(0.0f32, f32::max) + 10.0;
     let plot = Rect::from_min_max(pos2(outer.left() + left_room, outer.top() + 16.0), pos2(outer.right() - 4.0, outer.bottom() - 20.0));
     let grid = theme::alpha(theme::fg(), 0.07);
     widgets::text(&p, pos2(outer.left(), outer.top() + 4.0), Align2::LEFT_CENTER, &label(graph.unit.to_string()));
-    let y_of = |v: f32| plot.bottom() - (v / top).clamp(0.0, 1.0) * plot.height();
-    let mut v = 0.0;
-    while v <= top + step * 0.01 {
-        let y = y_of(v);
+    let y_of = |v: f32| plot.bottom() - scale.at(v) * plot.height();
+    for v in &scale.ticks {
+        let y = y_of(*v);
         p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, grid));
-        widgets::text(&p, pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, &label(tick(v, step)));
-        v += step;
+        widgets::text(&p, pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, &label(tick(*v, scale.step)));
     }
     let now = graph.now_ms;
     let span = graph.span_ms.max(1) as f32;
@@ -242,8 +182,16 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
         let h = g.size().y;
         p.galley(pos2(left, plot.bottom() + 11.0 - h / 2.0), g, theme::fg_3());
     }
+    // The moments with no frame, under everything: shaded over their own time.
+    for (from, to) in rests(graph) {
+        let (from, to) = (x_of(from).max(plot.left()), x_of(to));
+        if to > plot.left() {
+            p.rect_filled(Rect::from_min_max(pos2(from, plot.top()), pos2(to, plot.bottom())), 0.0, theme::alpha(theme::fg(), REST_SHADE));
+        }
+    }
     if let Some((level, _)) = &graph.guide {
         let y = y_of(*level);
+        widgets::text(&p, pos2(plot.left() + 6.0, y - 8.0), Align2::LEFT_CENTER, &Txt::new(guide_words(*level), 11.0).color(theme::fg_2()).mono());
         p.add(Shape::dashed_line(&[pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.2, theme::alpha(theme::fg_3(), 0.9)), 5.0, 4.0));
     }
     if graph.times.is_empty() {
@@ -253,22 +201,29 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let shown = |i: usize| now.saturating_sub(graph.times[i]) <= graph.span_ms;
     let clip = p.with_clip_rect(plot.expand2(vec2(0.0, 3.0)));
     for line in &graph.lines {
+        let (color, of_vrchat) = (ink(line.color), retro::on() && line.color == VRCHAT);
         for run in runs(&graph.joins, &line.values) {
             let points: Vec<egui::Pos2> = run.filter(|i| shown(*i)).filter_map(|i| line.values[i].map(|v| pos2(x_of(graph.times[i]), y_of(v)))).collect();
+            let along = if of_vrchat { beads(&points, plot.left()) } else { Vec::new() };
             match (points.len(), line.stroke) {
+                (1, _) if of_vrchat => {}
                 (0, _) => {}
                 (1, _) => {
-                    clip.circle_filled(points[0], 1.6, line.color);
+                    clip.circle_filled(points[0], 1.6, color);
                 }
                 (_, Stroke2::Dashed) => {
-                    clip.add(Shape::dashed_line(&points, Stroke::new(1.6, line.color), 4.0, 3.0));
+                    clip.add(Shape::dashed_line(&points, Stroke::new(1.6, color), 4.0, 3.0));
                 }
+                (_, Stroke2::Shade) => {}
                 (_, Stroke2::Dotted) => {
-                    clip.add(Shape::dashed_line(&points, Stroke::new(1.3, line.color), 1.6, 2.4));
+                    clip.add(Shape::dashed_line(&points, Stroke::new(1.3, color), 1.6, 2.4));
                 }
                 (_, Stroke2::Solid) => {
-                    clip.add(Shape::line(points, Stroke::new(2.0, line.color)));
+                    clip.add(Shape::line(points, Stroke::new(if of_vrchat { 1.4 } else { 2.0 }, color)));
                 }
+            }
+            for at in along {
+                diamond(&clip, at, 3.6, line.stroke);
             }
         }
     }
@@ -279,13 +234,21 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, theme::alpha(theme::fg(), 0.25)));
     for line in &graph.lines {
         if let Some(v) = line.values[i] {
-            p.circle(pos2(x, y_of(v)), 4.0, line.color, Stroke::new(2.0, theme::surface_strong()));
+            let at = pos2(x, y_of(v));
+            if retro::on() && line.color == VRCHAT {
+                diamond(&p, at, 5.5, line.stroke);
+            } else if retro::on() {
+                p.rect_filled(Rect::from_center_size(at, vec2(11.0, 11.0)), 0.0, theme::surface_strong());
+                p.rect_filled(Rect::from_center_size(at, vec2(7.0, 7.0)), 0.0, ink(line.color));
+            } else {
+                p.circle(at, 4.0, line.color, Stroke::new(2.0, theme::surface_strong()));
+            }
         }
     }
     let ago = now.saturating_sub(graph.times[i]) / 1000;
     let title = if ago == 0 { tr("now").to_string() } else { orbiters_i18n::tr!("{seconds} s ago", seconds = ago) };
     let mut rows: Vec<(Option<(Color32, Stroke2)>, String, String)> = vec![(None, title, String::new())];
-    rows.extend(graph.lines.iter().map(|l| (Some((l.color, l.stroke)), l.label.to_string(), value(l.values[i], graph.unit))));
+    rows.extend(graph.lines.iter().enumerate().map(|(k, l)| (Some((l.color, l.stroke)), l.label.to_string(), said_at(graph, k, i))));
     if let Some((label, vals)) = &graph.extra_tip {
         if let Some(Some(v)) = vals.get(i) {
             rows.push((None, (*label).to_string(), v.clone()));
@@ -295,18 +258,9 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     outer
 }
 
-/// A number of the scale: as round as its step.
-fn tick(v: f32, step: f32) -> String {
-    if step < 1.0 && v.fract().abs() > 1e-3 {
-        format!("{v:.1}")
-    } else {
-        format!("{v:.0}")
-    }
-}
-
 /// The values under the pointer, in a raised box beside it (over the card's edge if it must, never off the window).
 fn tooltip(ui: &Ui, id: Id, pointer: egui::Pos2, plot: Rect, rows: &[(Option<(Color32, Stroke2)>, String, String)]) {
-    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("live-tip")));
+    let p = orbiters_ui::front::painter(ui.ctx(), egui::LayerId::new(egui::Order::Tooltip, id.with("live-tip")));
     let names: Vec<_> = rows.iter().map(|(c, t, _)| p.layout_job(Txt::new(t, 12.0).color(if c.is_some() { theme::fg_2() } else { theme::fg() }).weight(if c.is_some() { weight::REGULAR } else { weight::SEMIBOLD }).job(f32::INFINITY))).collect();
     let values: Vec<_> = rows.iter().map(|(_, _, v)| p.layout_job(Txt::new(v, 12.0).color(theme::fg()).mono().job(f32::INFINITY))).collect();
     let name_w = names.iter().map(|g| g.size().x).fold(0.0f32, f32::max);
@@ -351,6 +305,19 @@ mod tests {
             let steps = top / step;
             assert!(top >= highest * 1.1 - 1e-3 && (steps - steps.round()).abs() < 1e-3 && (3.0..=8.0).contains(&steps.round()), "{highest}: {top} {step}");
         }
+    }
+
+    /// Retro's diamonds stand still across the graph as its line moves under them, are on the line, and a line too short for one has
+    /// one all the same: it would be taken for N4N0's.
+    #[test]
+    fn every_line_of_vrchat_carries_its_mark() {
+        let line = |from: f32, n: usize| (0..n).map(|k| pos2(from + 10.0 * k as f32, 100.0 + from + 10.0 * k as f32)).collect::<Vec<_>>();
+        let seen = beads(&line(3.0, 30), 0.0);
+        assert_eq!(seen.iter().map(|p| p.x.round()).collect::<Vec<_>>(), vec![56.0, 112.0, 168.0, 224.0, 280.0]);
+        assert!(seen.iter().all(|p| (p.y - p.x - 100.0).abs() < 1e-2), "{seen:?}");
+        assert_eq!(beads(&line(60.0, 3), 0.0), vec![pos2(80.0, 180.0)]);
+        assert_eq!(beads(&line(60.0, 1), 0.0).len(), 1);
+        assert!(beads(&[], 0.0).is_empty());
     }
 
     fn joins_of(points: &[(u64, u64)]) -> Vec<bool> {
@@ -409,6 +376,8 @@ mod tests {
             fresh: true,
             extra_legend: Some("VRChat FPS  90 FPS".into()),
             extra_tip: None,
+            hint: None,
+            resting: Vec::new(),
         };
         let items = legend_items(&graph);
         assert_eq!(items.len(), 3);

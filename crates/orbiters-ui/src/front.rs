@@ -71,6 +71,13 @@ pub fn layer(ctx: &Context, layer: LayerId, holds: bool) -> LayerId {
     layer
 }
 
+/// A painter on a layer drawn without an area, which takes neither a press nor a key (a tooltip, a band drawn round pictures): the only
+/// way one is made. egui does not name such a layer when it is asked for its layers, so the theme is told of it.
+pub fn painter(ctx: &Context, layer: LayerId) -> egui::Painter {
+    crate::retro::told(layer);
+    ctx.layer_painter(layer)
+}
+
 /// A sheet of the page's own layer holds the foreground (no layer of its own: a page's side panel as a sheet, an edit in
 /// place).
 pub fn hold(ctx: &Context, id: Id) {

@@ -195,6 +195,8 @@ pub enum Action {
     /// The status sheet's Open on your computer, and its Retry.
     StatusPage,
     StatusRetry,
+    /// The footprint sheet's tabs: its programs' rows (none), or a graph of the last five minutes.
+    FootprintView(Option<crate::live_graph::LiveView>),
     /// The footprint sheet's Turn off beside a row's reason line ([`footprint_sheet`], batch 1213).
     FootprintOff(crate::footprint_view::TurnOff),
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).

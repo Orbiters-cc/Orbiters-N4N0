@@ -795,3 +795,65 @@ fn a_retiring_link_cannot_discard_the_next_download_and_a_lost_partial_retries()
     assert!(interrupted.elapsed() >= Duration::from_secs(2));
     assert_eq!(orbiters_pictures::fsx::hash_file(&tiles(&a)[0].here.clone().unwrap()).unwrap(), id);
 }
+
+/// A 3D capture stopped while one of its files comes, then stopped once every file is here and before it has its place:
+/// neither leaves a byte in the link's folder nor a copy, and asked again it comes whole. (2026-12-27: only the file under
+/// way went; those already whole stayed for a day.)
+#[test]
+fn a_capture_stopped_at_any_moment_leaves_nothing_and_comes_whole_when_asked_again() {
+    use orbiters_core::contracts::manifest as m;
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "stopped");
+    let dir = Scratch::new();
+    let capture = dir.path().join("2026-12-16_02-10-00");
+    let result = orbiters_core::reconstruction::result_dir(&capture);
+    std::fs::create_dir_all(&result).unwrap();
+    let manifest = serde_json::json!({ "format": m::MANIFEST_FORMAT, "version": 1, "stats": { "frames": 0, "keyframes": 0, "depth_frames": 0 } });
+    std::fs::write(capture.join(m::MANIFEST_FILE), manifest.to_string()).unwrap();
+    std::fs::write(result.join(orbiters_core::reconstruction::REPORT_FILE), serde_json::to_vec(&orbiters_core::reconstruction::Report::default()).unwrap()).unwrap();
+    big(&capture, "a-first.bin", 2);
+    let last = orbiters_pictures::fsx::hash_file(&big(&capture, "z-last.bin", 160)).unwrap();
+    scans(&a, &b, None, dir.path().to_path_buf());
+    let one = (Arc::new(move || vec![Found { path: capture.clone(), kind: Kind::Capture, taken: 1_790_000_000, world_id: String::new(), world_name: String::new(), instance: None, people: vec![], dims: None }])) as crate::device_pictures::Scan;
+    crate::device_link::TEST_SCANS.locked().insert(b.actor.engine.id().to_string(), one);
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let id = tiles(&a)[0].entry.id;
+    let blobs = orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
+    let left = |what: &str| {
+        let files = |d: &std::path::Path| std::fs::read_dir(d).map_or(Vec::new(), |r| r.flatten().filter(|e| e.path().is_file()).map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(files(&blobs).is_empty() && files(&blobs.join("partial")).is_empty(), "{what}: {:?} {:?}", files(&blobs), files(&blobs.join("partial")));
+        assert!(empty(&copies_of(&name)), "{what}: a copy");
+    };
+    let ended = |a: &Dev| !a.actor.direct.as_ref().unwrap().pictures().unwrap().transferring(&id) && view(a).is_some_and(|v| v.fetching.is_empty());
+
+    let part = orbiters_pictures::client::partial_of(&blobs, &last);
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "its last file under way", 30, |_, _| part.metadata().is_ok_and(|m| m.len() > 0));
+    act(&mut a, PictureAction::Cancel(hex(&id)));
+    until(&mut a, &mut b, "stopped midway", 30, |a, _| ended(a));
+    left("midway");
+
+    let (held, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, g) = (held.clone(), go.clone());
+    before_place(&a, move || {
+        h.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        while !g.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "all of it here, not placed", 60, |_, _| held.load(Ordering::SeqCst));
+    act(&mut a, PictureAction::Cancel(hex(&id)));
+    go.store(true, Ordering::SeqCst);
+    until(&mut a, &mut b, "stopped in its last moment", 30, |a, _| ended(a));
+    left("the last moment");
+    assert!(tiles(&a)[0].here.is_none());
+
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "asked again, here", 60, |a, _| tiles(a)[0].here.is_some());
+    assert!(crate::device_pictures::valid_capture(&tiles(&a)[0].here.clone().unwrap()));
+}

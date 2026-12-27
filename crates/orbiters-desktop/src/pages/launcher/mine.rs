@@ -371,7 +371,7 @@ fn sign_in(ui: &mut Ui, rect: Rect, ask: SignIn) -> Option<SignIn> {
     let button = button.map(|b| b.size(widgets::Size::Sm).id_salt(("mine-sign-in", ask as u8)));
     let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
     let room = rect.right() - PAD - bw - 16.0 - x;
-    widgets::text_truncated(&p, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Your VRChat profile"), 15.0).weight(weight::SEMIBOLD), room);
+    widgets::text_truncated(&p, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Your VRChat profile")), 15.0).weight(weight::SEMIBOLD), room);
     widgets::text_truncated(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), room);
     let pressed = button.is_some_and(|b| b.show_at(ui, Rect::from_min_size(pos2(rect.right() - PAD - bw, rect.center().y - 16.0), vec2(bw, 32.0))).clicked());
     pressed.then_some(ask)
@@ -473,7 +473,7 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     // A veil at its foot, so the picture and the name read over any banner (in the banner's shape: its top corners are the
     // card's, and pointed at, the veil darkens them too).
     paint::fill_convex(&p, &paint::squircle_points_corners(banner, radii), |at| theme::black(0.32 * ((at.y - banner.top()) / banner.height()).powi(2) + 0.12 * banner_hover));
-    let change = Txt::new(not_here.unwrap_or_else(|| tr("Change banner")), 12.0).weight(weight::MEDIUM).color(theme::fg());
+    let change = Txt::new(not_here.map_or_else(|| orbiters_ui::retro::caps(tr("Change banner")), Into::into), 12.0).weight(weight::MEDIUM).color(theme::fg());
     let cw = (widgets::text_size(ui, &change).x + 36.0).min(banner.width() - 24.0);
     let change_rect = Rect::from_min_size(pos2(banner.right() - 12.0 - cw, banner.top() + 12.0), vec2(cw, 26.0));
     p.rect_filled(change_rect, theme::radius(13.0), theme::black(0.45 + 0.2 * banner_hover));
@@ -538,7 +538,9 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
     let sh = anim::toggle(&ctx, status_id.with("hover"), not_here.is_none() && status_resp.hovered() || popup::is_open(&ctx, status_list_id()), Spring::SNAPPY);
     let mut sp = p.clone();
     sp.multiply_opacity(faded);
-    sp.rect_filled(status_rect, theme::radius(14.0), theme::mix(theme::alpha(status_color(status), 0.14), theme::alpha(status_color(status), 0.26), sh));
+    // (Busy is a status like the others, no warning: its dot says which.)
+    let tint = orbiters_ui::retro::kind(status_color(status));
+    sp.rect_filled(status_rect, theme::radius(14.0), theme::mix(theme::alpha(tint, 0.14), theme::alpha(tint, 0.26), sh));
     sp.circle_filled(pos2(status_rect.left() + 15.0, status_rect.center().y), 4.5, status_color(status));
     widgets::text(&sp, pos2(status_rect.left() + 26.0, status_rect.center().y), Align2::LEFT_CENTER, &st);
     widgets::icon(&sp, pos2(status_rect.right() - 13.0, status_rect.center().y), icons::CARET_DOWN, 11.0, theme::fg_2());
@@ -934,7 +936,7 @@ pub(super) fn status_popover(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let resp = over.interact(r, rid, if can { Sense::click() } else { Sense::hover() });
         let hover = anim::toggle(&ctx, rid.with("hover"), can && resp.hovered(), Spring::SNAPPY);
         let chosen = *s == status;
-        let fill = if chosen { theme::alpha(status_color(*s), 0.16) } else { theme::white(0.06 * hover) };
+        let fill = if chosen { orbiters_ui::retro::chosen(theme::alpha(status_color(*s), 0.16), 1.0) } else { theme::white(0.06 * hover) };
         p.rect_filled(r, theme::radius(10.0), fill);
         p.circle_filled(pos2(r.left() + 18.0, r.center().y), 5.5, status_color(*s));
         let name_color = if can { theme::fg() } else { theme::fg_3() };
@@ -1210,6 +1212,8 @@ fn picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 let resp = over.interact(sw, sid, Sense::click());
                 let hv = anim::toggle(&ctx, sid.with("h"), resp.hovered(), Spring::SNAPPY);
                 let current = mine.banner == BannerChoice::Colour && mine.banner_colour == Some([*r, *g, *b]);
+                // (A colour to choose stays that colour in any look.)
+                orbiters_ui::retro::keep(&p, sw);
                 p.rect_filled(sw.shrink(2.0 * (1.0 - hv)), theme::radius(10.0), Color32::from_rgb(*r, *g, *b));
                 if current {
                     p.rect_stroke(sw.expand(2.0), theme::radius(12.0), egui::Stroke::new(2.0, theme::fg()), egui::StrokeKind::Outside);

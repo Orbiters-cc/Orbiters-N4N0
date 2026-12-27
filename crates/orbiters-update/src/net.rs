@@ -261,6 +261,11 @@ fn wait_retry(delay: Duration, stop: &AtomicBool) -> bool {
     !stop.load(Ordering::Relaxed)
 }
 
+/// Where what came of a download to `to` waits until it is whole: who gives it up for good removes it.
+pub fn part_of(to: &Path) -> std::path::PathBuf {
+    to.with_file_name(format!("{}.part", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
+
 fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
     download_with_policy(client, artifact, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF, DOWNLOAD_SLICE)
 }
@@ -285,7 +290,7 @@ fn download_with_policy(
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let part = to.with_file_name(format!("{}.part", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    let part = part_of(to);
     let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if have > artifact.size {
         *step = Step("removing a part too large"); // i18n: not shown (the log)

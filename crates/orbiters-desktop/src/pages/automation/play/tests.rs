@@ -57,6 +57,65 @@ fn press(w: &mut Window, key: Code, modifiers: Modifiers) {
     w.settle();
 }
 
+/// Every block of the palette as it is drawn, in every language, in Retro (whose letters are all as wide as each other): no word runs
+/// under the value after it, nor out of its block.
+#[test]
+fn in_retro_no_word_runs_under_the_value_after_it() {
+    use orbiters_n4n0_core::flows::Who;
+    use orbiters_ui::looks::{self, Looks, Theme};
+    let looks = Looks { theme: Theme::Retro { color: egui::Color32::from_rgb(0x2b, 0xe3, 0x6a), pictures: true }, ..Looks::default() };
+    let seen = |language: orbiters_i18n::Language| {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut launcher = crate::pages::launcher::State::default();
+        let mut stills = Vec::new();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1e6))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            stills.clear();
+            for (_, thing) in palette::blocks(&Who::Anyone, true).0 {
+                let flow = match thing {
+                    palette::Thing::Start(start) => Flow::new(start, Vec::new()),
+                    palette::Thing::Step(step) => Flow::new(Start::Press, vec![step]),
+                };
+                for zoom in [1.0, 0.65, ZOOMS[0]] {
+                    let still = still::Still::of(ui, &flow, layout::W);
+                    let at = pos2(0.0, stills.len() as f32 * 400.0);
+                    still.paint(ui.painter(), &mut launcher, at, zoom);
+                    stills.push((still, at, zoom));
+                }
+            }
+        });
+        out.textures_delta.clear();
+        let mut drawn: Vec<(String, Rect)> = Vec::new();
+        fn gather(s: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| gather(s, into)),
+                egui::Shape::Text(t) => into.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|s| gather(&s.shape, &mut drawn));
+        let mut words = 0;
+        for (still, at, zoom) in &stills {
+            for line in &still.laid.lines {
+                let on = |r: Rect| Rect::from_min_size(*at + (line.rect.min.to_vec2() + r.min.to_vec2()) * *zoom, r.size() * *zoom);
+                for (i, piece) in line.pieces.iter().enumerate().filter(|(_, p)| p.field.is_none()) {
+                    let here = on(piece.rect);
+                    let (_, word) = drawn.iter().find(|(t, r)| *t == piece.text && (r.left() - here.left()).abs() < 1.0 && here.y_range().contains(r.center().y)).unwrap_or_else(|| panic!("{language:?}: {:?} is drawn", piece.text));
+                    let next = line.pieces.get(i + 1).filter(|n| n.rect.top() == piece.rect.top());
+                    let end = next.map_or(at.x + line.rect.right() * *zoom, |n| on(n.rect).left());
+                    assert!(word.right() <= end, "{language:?} at {zoom}: {:?} ends at {}, what follows begins at {end}", piece.text, word.right());
+                    words += 1;
+                }
+            }
+        }
+        assert!(words > 100, "{language:?}: {words}");
+    };
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_ui::faces::in_face(orbiters_ui::faces::RETRO, || looks::with(looks, || orbiters_i18n::in_language(language, || seen(language))));
+    }
+}
+
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 
 /// The left end of a block, where none of its values is.
@@ -308,6 +367,8 @@ fn the_board_comes_back_as_it_was_left() {
     drag(&mut w, from, from + vec2(220.0, 60.0), Modifiers::NONE);
     let from = w.at(PING).center();
     drag(&mut w, from, pos2(700.0, 600.0), Modifiers::NONE);
+    w.click(w.at("Show everything").center());
+    w.settle();
     let said = w.said();
     let board = w.state.play.board.clone();
     assert!(said.iter().any(|s| s.starts_with("Board")));
@@ -422,4 +483,28 @@ fn a_flow_from_a_file_comes_off_and_asks_once_for_each_thing() {
     let said = w.said();
     let kept = saves(&said);
     assert!(kept.last().is_some_and(|s| s.contains("on: false") && !s.contains("blank:")), "{said:?}");
+}
+
+/// It opens at 100 %, on the first flow, however many there are; shown whole by the person, it opens so the next time.
+#[test]
+fn it_opens_at_full_size_until_the_person_changes_that() {
+    let many = |me: &str| (1..=12).map(|n| flow(n, me)).collect::<Vec<_>>();
+    let mut w = window(many);
+    let view = w.state.play.view.expect("open");
+    assert_eq!(view.zoom, 1.0);
+    let first = w.state.play.doc.stacks.iter().map(|s| s.at).min_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1]))).unwrap();
+    let at = w.state.play.origin + (vec2(first[0], first[1]) - view.at);
+    assert!(at.x > w.state.play.origin.x && at.y - w.state.play.origin.y < 120.0, "the first is in sight: {at:?}");
+    assert!(!w.state.play.written().contains("seen"), "that is not a view of the person's");
+    // Nor is one kept before this: chosen or not cannot be told.
+    let mut snap = w.snap.clone();
+    snap.automations.board = Some(w.state.play.written().replacen('{', "{\"view\":[0.0,0.0,0.4],", 1));
+    assert_eq!(Window::on(snap, Tab::Play).state.play.view.unwrap().zoom, 1.0);
+    w.click(w.at("Show everything").center());
+    w.settle();
+    let whole = w.state.play.view.unwrap();
+    assert!(whole.zoom < 1.0);
+    let mut snap = w.snap.clone();
+    snap.automations.board = Some(w.state.play.written());
+    assert_eq!(Window::on(snap, Tab::Play).state.play.view, Some(whole));
 }

@@ -1,0 +1,1 @@
+# Batch 2026-12-27: a stop for the app's own update. The files are another area's; only this text is here.

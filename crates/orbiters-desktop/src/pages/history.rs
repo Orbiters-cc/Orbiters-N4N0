@@ -943,7 +943,7 @@ fn items(ui: &mut Ui, cx: &mut Cx, state: &mut State, t: &Timeline, now: u64, ac
 fn day_heading(ui: &Ui, r: Rect, name: &str, sub: &str) {
     let p = ui.painter();
     let y = r.bottom() - 18.0;
-    let at = widgets::text(p, pos2(r.left() + 4.0, y), Align2::LEFT_CENTER, &Txt::new(name, 17.0).weight(weight::SEMIBOLD));
+    let at = widgets::text(p, pos2(r.left() + 4.0, y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(name), 17.0).weight(weight::SEMIBOLD));
     if !sub.is_empty() {
         widgets::text_truncated(p, pos2(at.right() + 12.0, y + 1.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), r.right() - at.right() - 16.0);
     }

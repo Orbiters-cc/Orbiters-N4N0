@@ -346,11 +346,13 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                 }
                 let hover = anim::toggle(ctx, id.with(("row-hover", i)), live && (resp.hovered() || resp.has_focus()), Spring::SNAPPY);
                 let p = ui.painter();
-                if hover > 0.01 {
+                let chosen = selected == Some(i);
+                if chosen && crate::retro::on() {
+                    p.rect_filled(r, theme::radius(9.0), theme::mix(theme::accent(), theme::accent_hover(), hover));
+                } else if hover > 0.01 {
                     let fill = if item.danger { theme::alpha(theme::DANGER, 0.12 * hover) } else { theme::white(0.07 * hover) };
                     p.rect_filled(r, theme::radius(9.0), fill);
                 }
-                let chosen = selected == Some(i);
                 let fg = if item.disabled {
                     theme::fg_4()
                 } else if item.danger {

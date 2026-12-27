@@ -1049,6 +1049,14 @@ fn a_new_answer_lights_the_bar_in_a_full_conversation() {
 /// over repeated cycles. On the offscreen GPU (skipped without one).
 #[test]
 fn the_blur_gives_its_gpu_objects_back_when_the_chat_has_closed() {
+    use orbiters_ui::looks::{self, Fill, Looks};
+    for frames in [Fill::Transparent, Fill::Glass] {
+        // (On this thread alone: the tests beside it draw in the app's own.)
+        looks::with(Looks { frames, ..Looks::ORBITERS }, || the_blur_is_given_back(frames));
+    }
+}
+
+fn the_blur_is_given_back(frames: orbiters_ui::looks::Fill) {
     let Ok(gpu) = orbiters_ui::offscreen::Offscreen::new() else {
         eprintln!("no GPU adapter: skipped");
         return;
@@ -1056,14 +1064,17 @@ fn the_blur_gives_its_gpu_objects_back_when_the_chat_has_closed() {
     let textures = gpu.textures().clone();
     let mut snap = ready();
     snap.n4n0.lines = vec![line(N4n0Who::N4n0, "Hi.", 1)].into();
+    snap.settings.appearance.background = orbiters_core::appearance::Background::None;
     let mut w = Window::painted(snap, 1280.0, Some(gpu));
     for _ in 0..3 {
         w.key(Key::J, Modifiers::COMMAND);
+        w.frame(Vec::new());
+        assert_eq!(orbiters_ui::backdrop::count(&textures), 1, "there as the chat leaves the bar, {frames:?}");
         w.settle();
-        assert_eq!(orbiters_ui::backdrop::count(&textures), 1, "the page blurred behind the open chat");
+        assert_eq!(orbiters_ui::backdrop::count(&textures), 1, "the page blurred behind the open chat, {frames:?}");
         w.key(Key::Escape, Modifiers::NONE);
         w.settle();
-        assert_eq!(orbiters_ui::backdrop::count(&textures), 0, "nothing held once closed");
+        assert_eq!(orbiters_ui::backdrop::count(&textures), 0, "nothing held once closed, {frames:?}");
     }
 }
 

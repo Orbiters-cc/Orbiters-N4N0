@@ -972,7 +972,7 @@ impl Window {
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
-            viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
+            let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
             if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) && !self.covered {
                 close = true;
             }
@@ -981,7 +981,7 @@ impl Window {
             }
             // No light of the cover's colours round it (batch 1202 round 2: a pale cover made a grey halo): the dimmed page alone.
             let p = ui.painter().clone();
-            viewer::paint_surface(&p, &f);
+            let _words = theme::wear(&viewer::paint_surface(&p, behind, &f).tokens());
             ui.multiply_opacity(f.shape);
             let p = ui.painter().clone();
             let r = f.radius;
@@ -1058,6 +1058,7 @@ impl Window {
             if measured > 0.0 && (measured - self.body_h).abs() > 0.5 {
                 self.body_h = measured;
             }
+            orbiters_ui::retro::over_window(ui.painter(), f.rect, r);
         });
         for a in acts {
             self.act(&ctx, cx, a);
@@ -1381,7 +1382,7 @@ impl Window {
             ui.painter(),
             pos2(r.left(), r.center().y),
             Align2::LEFT_CENTER,
-            &Txt::new(if single { tr("Where we meet") } else { tr("Program") }, 17.0).weight(weight::SEMIBOLD),
+            &Txt::new(orbiters_ui::retro::caps(if single { tr("Where we meet") } else { tr("Program") }), 17.0).weight(weight::SEMIBOLD),
         );
         ui.add_space(10.0);
         for (i, s) in o.steps.iter().enumerate() {
@@ -1398,7 +1399,7 @@ impl Window {
             ui.add_space(26.0);
             let (r, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
             let p = ui.painter().clone();
-            widgets::text(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Pictures from this event"), 17.0).weight(weight::SEMIBOLD));
+            widgets::text(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Pictures from this event")), 17.0).weight(weight::SEMIBOLD));
             widgets::text(&p, pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr("Also in Photos & captures"), 12.0).color(theme::fg_3()));
             ui.add_space(10.0);
             let n = self.pictures.len().min(if width < 600.0 { 3 } else { 4 });
@@ -1543,7 +1544,7 @@ impl Window {
             widgets::icon(&p, pos2(tx + 6.0, r.top() + 70.0), icons::FILM_STRIP, 12.0, theme::fg_3());
             widgets::text_truncated(&p, pos2(tx + 18.0, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(&m.title, 12.0).color(theme::fg_2()), text_w - 18.0);
         } else if !line.is_empty() {
-            widgets::text_truncated(&p, pos2(tx, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_4()), text_w);
+            widgets::text_truncated(&p, pos2(tx, r.top() + 70.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), text_w);
         }
         // Its actions.
         let mut act = None;
@@ -2306,7 +2307,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     let (r, a) = super::entering(ui, cx, index.min(8), r);
                     let mut p = ui.painter().clone();
                     p.multiply_opacity(a);
-                    widgets::text(&p, pos2(r.left(), r.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(label, 18.0).weight(weight::SEMIBOLD).tracking(-0.01));
+                    widgets::text(&p, pos2(r.left(), r.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), 18.0).weight(weight::SEMIBOLD).tracking(-0.01));
                     let count = tr_n("{count} event", "{count} events", group.len() as u64);
                     widgets::text(&p, pos2(r.left(), r.top() + 35.0), Align2::LEFT_CENTER, &Txt::new(count, 12.0).color(theme::fg_3()));
                     ui.add_space(14.0);

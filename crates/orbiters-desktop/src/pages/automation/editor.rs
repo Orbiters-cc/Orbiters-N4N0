@@ -1121,7 +1121,7 @@ impl Editor {
     /// A flow made here that only tells the person turns itself on once whole; it, and one that did, keeps each change at once
     /// (a text once it is written).
     fn keep(&mut self, ctx: &egui::Context, cx: &Cx) {
-        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.by_press() && signed_in(cx) {
+        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.by_press() {
             self.live = true;
             self.flow.on = true;
         }
@@ -1351,7 +1351,7 @@ impl Editor {
         // (One ground open or closed: the fields in it are of the next grey, and would sink into theirs.)
         let fill = if empty { theme::mix(theme::white(0.02), theme::ink_800(), k) } else { theme::ink_800() };
         let p = ui.painter();
-        p.set(ground, Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(radius), fill, 1.0 / ctx.pixels_per_point())));
+        orbiters_ui::widgets::frame_at(&p, ground, r, radius, fill);
         if empty && k < 0.99 {
             p.set(shadow, Shape::rect_stroke(r, theme::radius(radius), egui::Stroke::new(1.0, theme::white(0.09 * (1.0 - k))), egui::StrokeKind::Inside));
         }
@@ -2644,7 +2644,7 @@ impl Editor {
         }
         ui.add_space(22.0);
         let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-        widgets::text(ui.painter(), pos2(left + labels, r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("What it did"), 14.0).weight(weight::SEMIBOLD));
+        widgets::text(ui.painter(), pos2(left + labels, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("What it did")), 14.0).weight(weight::SEMIBOLD));
         for (well, says, at) in lines {
             let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
             if !ui.is_rect_visible(r) {
@@ -2658,11 +2658,15 @@ impl Editor {
         }
     }
 
+    /// It as it is kept: the account's whose automations these are.
+    fn theirs(&self, cx: &Cx) -> Flow {
+        Flow { account: super::book(cx.snap).to_string(), ..self.flow.clone() }
+    }
+
     /// Try it now on the left; on the right what keeps it, and what is still missing. Whether it is done with.
     fn footer(&mut self, ui: &mut Ui, cx: &mut Cx, whole: Result<(), &'static str>) -> bool {
         let area = ui.max_rect();
-        let signed_in = signed_in(cx);
-        let ready = whole.is_ok() && signed_in;
+        let ready = whole.is_ok();
         let mut done = false;
         let label = if self.tried.is_some() { tr("Try it again") } else { tr("Try it now") };
         let b = Button::new(label).icon(icons::PLAY).variant(Variant::Secondary).enabled(ready).id_salt("flow-try");
@@ -2695,10 +2699,10 @@ impl Editor {
             r.left()
         };
         let (says, ink) = match whole {
-            _ if !signed_in => (tr("Sign in to VRChat in Settings first").to_string(), theme::WARN),
             // What to choose next is on the block itself.
             Err(_) if !self.started || self.flow.steps.is_empty() => return done,
             Err(why) => (why.to_string(), theme::WARN),
+            Ok(()) if super::needs_sign_in(cx.snap, &self.theirs(cx)) => (tr("It needs VRChat: it runs once you are signed in.").to_string(), theme::WARN),
             Ok(()) if self.live && !self.flow.by_press() && press => (tr("Saved. Press Run on the list to start it.").to_string(), theme::fg_3()),
             Ok(()) if self.flow.start.asked() && !cx.snap.automations.chatgpt.on => (tr("ChatGPT may press it once you let it, in the ChatGPT tab.").to_string(), theme::fg_3()),
             Ok(()) if self.flow.start.listens() => (self.flow.start.feel().map(|f| feel_fields::opens_says(cx.snap, &f)).unwrap_or_default(), theme::fg_3()),
@@ -2756,7 +2760,7 @@ pub(super) fn choices(ui: &mut Ui, choices: &[&Choice], columns: usize, current:
         let r = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.03 * press));
         let p = ui.painter();
         let ground = theme::mix(theme::ink_700(), theme::ink_600(), hover);
-        widgets::frame(p, r, 14.0, if on { theme::mix(ground, theme::accent(), 0.14) } else { ground });
+        widgets::frame(p, r, 14.0, orbiters_ui::retro::chosen(if on { theme::mix(ground, theme::accent(), 0.14) } else { ground }, f32::from(on)));
         let tile = Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), vec2(32.0, 32.0));
         draw::tile(p, tile, c.glyph, if on { Tint::Accent } else { Tint::Plain });
         let x = tile.right() + 12.0;
@@ -2799,10 +2803,6 @@ const HISTORY: usize = 8;
 
 fn self_id(serial: u64) -> Id {
     Id::unique(("flow-editor", serial))
-}
-
-fn signed_in(cx: &Cx) -> bool {
-    crate::controller::automations::signed_in(cx.snap).is_some()
 }
 
 /// The account's friends, by name.

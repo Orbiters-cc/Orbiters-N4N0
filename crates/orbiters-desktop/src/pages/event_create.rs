@@ -1471,12 +1471,14 @@ impl Creator {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             let b = Button::new(tr("Search")).variant(Variant::Secondary).enabled(community && query.trim().chars().count() >= 2 && !searching);
             let bw = b.desired_width(ui);
-            let field = widgets::search_field(ui, ("event-world-search", key), &mut query, tr("Search VRChat worlds"), (ui.available_width() - bw - 10.0).max(120.0));
-            ui.add_space(2.0);
+            let (from, wide) = (ui.cursor().left(), (ui.available_width() - bw - 10.0).max(120.0));
+            let field = widgets::search_field(ui, ("event-world-search", key), &mut query, tr("Search VRChat worlds"), wide);
+            // (After the field itself: what is typed in it ends before its edge, and the row goes on from there.)
+            let at = Rect::from_center_size(pos2(from + wide + 10.0 + bw * 0.5, field.rect.center().y), vec2(bw, 40.0));
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 search = true;
             }
-            if b.id_salt(("event-world-go", key)).show(ui).clicked() {
+            if b.id_salt(("event-world-go", key)).show_at(ui, at).clicked() {
                 search = true;
             }
         });
@@ -1502,7 +1504,7 @@ impl Creator {
                     let chosen = world.id == current;
                     let thumb = Rect::from_min_size(r.min, vec2(tile_w, tile_w * 9.0 / 16.0));
                     if resp.hovered() || chosen {
-                        ui.painter().rect_filled(r.expand(4.0), theme::radius(14.0), if chosen { theme::alpha(theme::accent(), 0.16) } else { theme::ink_700() });
+                        ui.painter().rect_filled(r.expand(4.0), theme::radius(14.0), orbiters_ui::retro::chosen(if chosen { theme::alpha(theme::accent(), 0.16) } else { theme::ink_700() }, f32::from(chosen)));
                     }
                     self.paint_world(ui, thumb, world);
                     if chosen {
@@ -2146,7 +2148,7 @@ fn section_head(ui: &mut Ui, id: Id, glyph: &str, title: &str, summary: &str, op
     p.rect_filled(tile, theme::radius(10.0), theme::alpha(theme::accent(), 0.12));
     widgets::icon(p, tile.center(), glyph, 16.0, theme::accent());
     let right = if switch.is_some() { 120.0 } else { 44.0 };
-    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD), w - 90.0 - right);
+    widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(title), 14.0).weight(weight::SEMIBOLD), w - 90.0 - right);
     widgets::text_truncated(p, pos2(tile.right() + 12.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(summary, 12.0).color(if invalid { theme::DANGER } else { theme::fg_3() }), w - 90.0 - right);
     let caret = pos2(r.right() - 22.0, r.center().y);
     widgets::icon(p, caret, if open { icons::CARET_UP } else { icons::CARET_DOWN }, 14.0, theme::fg_3());

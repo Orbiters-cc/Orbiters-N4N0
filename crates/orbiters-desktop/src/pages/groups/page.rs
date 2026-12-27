@@ -1145,7 +1145,7 @@ pub(super) fn card(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut
     ui.allocate_exact_size(rect.size(), Sense::hover());
 }
 fn card_ground(ui: &Ui, ground: egui::layers::ShapeIdx, rect: Rect) {
-    ui.painter().set(ground, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
+    orbiters_ui::widgets::frame_at(ui.painter(), ground, rect, theme::CARD_RADIUS, theme::surface());
 }
 /// What a card holds, and the place of its ground, painted once its height is known (its neighbour's, when that is higher).
 fn card_words(ui: &mut Ui, glyph: &str, title: &str, body: impl FnOnce(&mut Ui)) -> (egui::layers::ShapeIdx, Rect) {
@@ -1563,7 +1563,7 @@ impl Chooser {
             // "give" into "take back", or make it someone's new membership, makes it another control, which that press is not
             // on (Major 3, verify4 F1).
             let resp = ui.interact(cr, Id::unique(("assign", o.id.as_str(), m.user_id.as_str(), &membership, r.id.as_str(), has)), if may && !busy { Sense::click() } else { Sense::hover() });
-            let fill = if has { theme::alpha(theme::accent(), 0.2) } else { theme::ink_700() };
+            let fill = orbiters_ui::retro::chosen(if has { theme::alpha(theme::accent(), 0.2) } else { theme::ink_700() }, f32::from(has));
             p.rect_filled(cr, theme::radius(15.0), if resp.hovered() && may { theme::mix(fill, theme::fg(), 0.08) } else { fill });
             let color = if may { if has { theme::accent() } else { theme::fg() } } else { theme::fg_4() };
             widgets::text(&p, cr.center(), Align2::CENTER_CENTER, &Txt::new(label, 13.0).weight(weight::MEDIUM).color(color));

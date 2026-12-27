@@ -13,7 +13,7 @@ use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::{paint, widgets};
+use orbiters_ui::{glass, paint, widgets};
 
 /// The panel at its largest in a window of an ordinary height ([`size`]).
 const SIZE: egui::Vec2 = vec2(1160.0, 840.0);
@@ -84,6 +84,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     let ctx = ui.ctx().clone();
     let Some(modal) = state.modal.as_ref() else {
         ctx.data_mut(|d| d.insert_temp(Id::unique("launcher-profile-up"), false));
+        // (What the window is drawn with is there before the first one opens.)
+        if let Some(gpu) = cx.gpu {
+            glass::ahead(&gpu.textures);
+        }
         return;
     };
     let (id, from, opened, closing) = (modal.id.clone(), modal.from, modal.opened, modal.closing);
@@ -118,11 +122,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
     let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer()));
     over.set_clip_rect(screen);
     let scrim = over.interact(screen, Id::unique("launcher-profile-scrim"), Sense::click());
-    over.painter().rect_filled(screen, 0.0, theme::black(0.55 * t.clamp(0.0, 1.0)));
     let panel_resp = over.interact(rect, Id::unique("launcher-profile-panel"), Sense::click());
-    paint::shadow(over.painter(), rect, 24.0, vec2(0.0, 24.0), 60.0, -10.0, theme::black(0.55 * t.clamp(0.0, 1.0)));
-    widgets::frame(over.painter(), rect, 24.0, theme::surface_strong());
-    paint::stroke_squircle(over.painter(), rect, theme::squircle(24.0), theme::hairline());
+    let pane = glass::panel(over.painter(), Id::unique("launcher-profile-glass"), screen, rect, RADIUS, t);
+    if let Some(modal) = state.modal.as_mut() {
+        modal.pane = pane.clone();
+    }
 
     let mut close = false;
     if closing.is_none() {
@@ -144,10 +148,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         let mut inner = over.new_child(UiBuilder::new().max_rect(f).id_salt(("launcher-profile", &id)));
         inner.set_clip_rect(rect.shrink(1.0));
         inner.multiply_opacity(content);
-        if body(&mut inner, cx, state, f, &profile, opened, clock) {
+        // (The words' colours are those that pass on what the window is made of.)
+        if theme::in_tokens(&pane.tokens(), || body(&mut inner, cx, state, f, &profile, &pane, opened, clock)) {
             close = true;
         }
-        paint::stroke_squircle(over.painter(), rect, theme::squircle(RADIUS), theme::hairline());
+        pane.outline(over.painter(), rect, theme::squircle(RADIUS));
     }
     super::person_groups::dialogs(&ctx, cx, state, clock);
     // (Closed already by what was pressed in it: Message, Select, a world's page.)
@@ -213,7 +218,7 @@ impl Entrance {
 
 /// The modal's content in `f`; returns whether × was pressed.
 #[allow(clippy::too_many_arguments)]
-fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile, opened: f64, clock: f64) -> bool {
+fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile, pane: &glass::Pane, opened: f64, clock: f64) -> bool {
     let friend = &profile.friend;
     let who = if own(state, friend) {
         Who::Own
@@ -250,7 +255,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
         }),
         // Little is known of them: what there is starts beside the ×.
         Who::Met | Who::Known => entrance.at(ui, doing, &mut |ui, r| {
-            widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 15.0).weight(weight::SEMIBOLD), r.width());
+            widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Instances together")), 15.0).weight(weight::SEMIBOLD), r.width());
         }),
     }
     let mut top = head.bottom() + if who.stranger() { 0.0 } else { 10.0 };
@@ -281,20 +286,15 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
 
     // What scrolls fades out at both ends instead of being cut: under what stays above it, and at the panel's foot in the
     // panel's own shape (owner, 2026-12-04: "the corners are still glitched": a rectangle here put square corners over the
-    // panel's rounded ones). The band is cut from the panel's outline (b1216/shell [8]).
+    // panel's rounded ones). The band is cut from the panel's outline (b1216/shell [8]), and made of what the panel is.
     let p = ui.painter();
-    let ink = theme::surface_strong();
     let up = Rect::from_min_size(body.min, vec2(body.width() - 14.0, 12.0));
     let shown = (scrolled.state.clamped_offset().y / 12.0).clamp(0.0, 1.0);
-    if shown > 0.0 {
-        paint::fill_convex(p, &[up.left_top(), up.right_top(), up.right_bottom(), up.left_bottom()], |at| theme::alpha(ink, shown * (1.0 - (at.y - up.top()) / up.height()).clamp(0.0, 1.0)));
-    }
+    pane.fade(p, up, up.bottom(), up.top(), shown, &[up.left_top(), up.right_top(), up.right_bottom(), up.left_bottom()]);
     let left = if two { 0.0 } else { RADIUS };
     let outline = Rect::from_min_max(pos2(side.left(), f.top()), f.max);
     let fade = Rect::from_min_max(pos2(side.left(), body.bottom() - 28.0), f.max);
-    paint::fill_convex(p, &paint::squircle_band_points(outline, [0.0, RADIUS, RADIUS, left].map(theme::squircle), fade.top(), fade.bottom()), |at| {
-        theme::alpha(ink, ((at.y - fade.top()) / 27.0).clamp(0.0, 1.0))
-    });
+    pane.fade(p, fade, fade.top(), fade.top() + 27.0, 1.0, &paint::squircle_band_points(outline, [0.0, RADIUS, RADIUS, left].map(theme::squircle), fade.top(), fade.bottom()));
     closed
 }
 
@@ -460,7 +460,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     // An instance that takes the account without asking: Select (into Where) in Request invite's place (REQUEST23).
     let select = matches!(reach, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let label = if select.is_some() { tr_ctx("choose an instance", "Select") } else { tr("Request invite") };
-    let wide = |l: &str| widgets::text_size(ui, &Txt::new(l, 12.5).weight(weight::SEMIBOLD)).x + 46.0;
+    let wide = |l: &str| super::row::pill_width(ui, l);
     let pill_w = match reach {
         // As wide as what it says: Select leaves the world's name its room beside Join.
         Reach::Ready | Reach::Waiting | Reach::SignIn => wide(label),
@@ -492,7 +492,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         _ => None,
     };
     let join_label = tr("Join");
-    let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(join_label, 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
+    let join_w = if join.is_some() { wide(join_label) } else { 0.0 };
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
     widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     let title = Txt::new(title, 16.0).weight(weight::SEMIBOLD);
@@ -623,10 +623,10 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         _ => tr("Boop").to_string(),
     };
     let color = if reach == Reach::Sent { theme::OK } else { theme::fg() };
-    let wr = widgets::text(&p, pos2(c.x + 32.0, c.y), Align2::LEFT_CENTER, &Txt::new(word, 14.0).weight(weight::SEMIBOLD).color(color));
+    let wr = widgets::text(&p, pos2(c.x + 32.0, c.y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(&word), 14.0).weight(weight::SEMIBOLD).color(color));
     // The emojis: one press, the same boop with it.
     if reach.pressable() && !state.data.boop_emojis.is_empty() {
-        let with = widgets::text(&p, pos2(wr.right() + 18.0, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_4()));
+        let with = widgets::text(&p, pos2(wr.right() + 18.0, c.y), Align2::LEFT_CENTER, &Txt::new(tr("or with"), 12.0).color(theme::fg_3()));
         let mut x = with.right() + 10.0;
         let emojis = state.data.boop_emojis.clone();
         for e in emojis {
@@ -671,7 +671,7 @@ fn own_row(ui: &mut Ui, state: &mut State, r: Rect, clock: f64) {
 
 fn emoji_tint(id: &str) -> Color32 {
     let palette = [theme::WARN, theme::REC, theme::CYAN, theme::VIOLET, theme::accent()];
-    palette[id.bytes().map(usize::from).sum::<usize>() % palette.len()]
+    orbiters_ui::retro::kind(palette[id.bytes().map(usize::from).sum::<usize>() % palette.len()])
 }
 
 fn shimmer(ui: &mut Ui, r: Rect) {
@@ -777,9 +777,9 @@ fn fact_grid(ui: &mut Ui, r: Rect, facts: &[(&'static str, &'static str, String)
     let w = (r.width() - gap * (columns - 1) as f32) / columns as f32;
     for (i, (glyph, label, value)) in facts.iter().enumerate() {
         let cell = Rect::from_min_size(r.min + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * 50.0), vec2(w, 44.0));
-        widgets::frame(&p, cell, 12.0, theme::white(0.035));
+        widgets::frame(&p, cell, 12.0, theme::white(glass::CELL));
         widgets::icon(&p, pos2(cell.left() + 18.0, cell.center().y), glyph, 15.0, theme::fg_3());
-        widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(*label, 11.0).color(theme::fg_4()), w - 44.0);
+        widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(*label, 11.0).color(theme::fg_3()), w - 44.0);
         let said = Txt::new(value, 13.0).weight(weight::MEDIUM);
         let at = widgets::text_truncated(&p, pos2(cell.left() + 36.0, cell.top() + 30.0), Align2::LEFT_CENTER, &said, w - 44.0);
         if widgets::text_size(ui, &said).x > w - 44.0 {

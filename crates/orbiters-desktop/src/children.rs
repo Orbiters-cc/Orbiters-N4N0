@@ -11,6 +11,7 @@
 //!
 //! What a program of ours starts in turn (a browser, Unity, VRChat itself) is not ours to end: it is never in this list.
 
+use crate::quit_times::Left;
 use crate::state::BlockedPart;
 use orbiters_core::app_log::Word;
 use orbiters_core::locks::*;
@@ -118,7 +119,50 @@ pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
     APP.end_all(grace)
 }
 
+/// Follows each program of the app that runs now until Quit's end: when it ended and when it was gone, for the log
+/// ([`crate::quit_times`]). A thread of its own, only while the app quits.
+pub fn follow() -> Following {
+    APP.follow()
+}
+
+/// [`follow`]'s thread.
+pub struct Following(std::sync::Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<Vec<Left>>>);
+
+impl Following {
+    /// What it saw until now.
+    pub fn seen(self) -> Vec<Left> {
+        self.0.store(true, Ordering::Release);
+        self.1.and_then(|thread| thread.join().ok()).unwrap_or_default()
+    }
+}
+
 impl Family {
+    pub fn follow(&self) -> Following {
+        let begun = Instant::now();
+        let known: Vec<Known> = self.0.locked().known.iter().filter_map(Known::again).collect();
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = over.clone();
+        let thread = std::thread::Builder::new().name("quit-follows".into()).spawn(move || {
+            let mut left: Vec<Left> = known.iter().map(|k| Left { what: k.what, ended: None, gone: None }).collect();
+            loop {
+                let last = told.load(Ordering::Acquire);
+                for (k, l) in known.iter().zip(&mut left).filter(|(_, l)| l.gone.is_none()) {
+                    if l.ended.is_none() && k.ending() {
+                        l.ended = Some(begun.elapsed());
+                    }
+                    if !k.still_there() {
+                        l.gone = Some(begun.elapsed());
+                    }
+                }
+                if last || left.iter().all(|l| l.gone.is_some()) {
+                    return left;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Following(over, thread.ok())
+    }
+
     pub const fn new() -> Self {
         Self(Mutex::new(Members { quitting: false, known: Vec::new(), blocked: Vec::new() }), AtomicU64::new(0))
     }
@@ -280,6 +324,21 @@ impl Known {
         Ok(Self { pid: child.id(), what, handle: child.as_handle().try_clone_to_owned()? })
     }
 
+    /// The same program, by a handle of its own.
+    fn again(&self) -> Option<Self> {
+        Some(Self { pid: self.pid, what: self.what, handle: self.handle.try_clone().ok()? })
+    }
+
+    /// Its exit code is set: none of its own code runs any more, though Windows may still be busy letting go of it.
+    fn ending(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, STILL_ACTIVE};
+        use windows::Win32::System::Threading::GetExitCodeProcess;
+        let mut code = 0;
+        // SAFETY: a handle this list owns, and a number of this frame.
+        unsafe { GetExitCodeProcess(HANDLE(self.handle.as_raw_handle()), &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32
+    }
+
     fn alive(&self) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
@@ -303,6 +362,15 @@ impl Known {
 impl Known {
     fn of(child: &Child, what: &'static str) -> std::io::Result<Self> {
         Ok(Self { pid: child.id(), what })
+    }
+
+    fn again(&self) -> Option<Self> {
+        Some(Self { pid: self.pid, what: self.what })
+    }
+
+    /// Only Windows tells a program's end from the time it is gone.
+    fn ending(&self) -> bool {
+        false
     }
 
     fn ours(&self) -> Option<sysinfo::System> {
@@ -446,6 +514,24 @@ mod tests {
         assert_eq!(ended, vec![(pid, "a test's sleeper")]);
         assert!(matches!(hung.try_wait(), Ok(Some(_))), "it is gone when end_all returns");
         assert!(family.running().is_empty());
+    }
+
+    /// 10WH: Quit's log says when each program was gone, those that left before Quit came to wait for them too.
+    #[test]
+    fn quit_sees_when_each_program_is_gone() {
+        let family = Family::new();
+        let mut first = family.start(&mut sleeper(), "the first", Tie::Own).unwrap();
+        let mut stays = family.start(&mut sleeper(), "stays", Tie::Own).unwrap();
+        let following = family.follow();
+        first.kill().unwrap();
+        first.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let seen = following.seen();
+        assert_eq!(seen.iter().map(|l| (l.what, l.gone.is_some())).collect::<Vec<_>>(), [("the first", true), ("stays", false)], "{seen:?}");
+        #[cfg(windows)]
+        assert!(seen[0].ended.is_some() && seen[1].ended.is_none(), "{seen:?}");
+        stays.kill().unwrap();
+        stays.wait().unwrap();
     }
 
     #[cfg(windows)]

@@ -69,6 +69,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
         }
     }
     let own = orbiters_ui::blur::next_shape(ui);
+    // (Its cards are frames.)
+    let _words = theme::wear(&orbiters_ui::surface::words(&ctx));
     let out = scroll.show(&mut pu, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { right: GUTTER as i8, ..Default::default() }).show(ui, |ui| {
             ui.multiply_opacity(k.clamp(0.0, 1.0));
@@ -313,7 +315,7 @@ fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, sheet: b
     let h = hero_height(w);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter().clone();
-    widgets::frame(&p, r, theme::CARD_RADIUS, theme::surface());
+    super::ui::frame(&p, None, r);
     let cover = Rect::from_min_size(r.min, vec2(w, cover_h));
     art::cover(&p, state, project, cover, [theme::CARD_RADIUS, theme::CARD_RADIUS, 0.0, 0.0], 1.0);
     super::preview::cover(ui, cx, state, project, cover, [theme::CARD_RADIUS, theme::CARD_RADIUS, 0.0, 0.0], sheet);
@@ -755,7 +757,7 @@ fn info_button(ui: &mut Ui, id: Id, r: Rect, open: bool) -> bool {
     let c = r.center();
     let radius = 16.0 * (1.0 - 0.06 * press);
     let bg = theme::mix(theme::mix(theme::control(), theme::ink_750(), hover), theme::alpha(theme::accent(), 0.16), o.clamp(0.0, 1.0));
-    p.circle_filled(c, radius, bg);
+    p.circle_filled(c, radius, orbiters_ui::retro::chosen(bg, o));
     // The two glyphs cross: the "i" shrinks and fades as the close mark grows in, both turning a quarter.
     let a = o.clamp(0.0, 1.0);
     let fg = theme::mix(theme::mix(theme::fg_2(), theme::fg(), hover), theme::accent(), a);

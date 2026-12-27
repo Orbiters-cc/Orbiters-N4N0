@@ -269,35 +269,35 @@ impl Controller {
     // ---- Waiting until something holds ------------------------------------------------------------------------------------------------
 
     /// [`around`], what was last heard where `flow` checks OSC, and whether what it feels is so.
-    pub(super) fn flows_around(&self, s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> flows::Around {
+    pub(super) fn flows_around(&self, s: &Snapshot, flow: &Flow, people: &[Person]) -> flows::Around {
         // One after the other: the senses are never asked while the flows are held.
         let osc = self.flows.locked().engine.last_heard(flow);
         let felt = feels::feels_of(flow).filter(Feel::lasts).filter_map(|f| self.senses_now(&f).map(|is| (f, is))).collect();
-        flows::Around { osc, felt, ..around(s, account, flow, people) }
+        flows::Around { osc, felt, ..around(s, super::flows::plays(s), flow, people) }
     }
 
     /// What is known now, for the checks of `flow` about `people`.
-    fn flows_moment(&self, account: &str, flow: &Flow, people: &[Person]) -> Moment {
+    fn flows_moment(&self, flow: &Flow, people: &[Person]) -> Moment {
         let (s, now) = (self.view(), now_s());
-        let here: Here = super::automations::here(&s, account, now);
-        Moment::new(here, s.vrchat.running, self.flows_around(&s, account, flow, people), &offset)
+        let here: Here = super::automations::here(&s, super::flows::plays(&s), now);
+        Moment::new(here, s.vrchat.running, self.flows_around(&s, flow, people), &offset)
     }
 
     /// Whether what a run waits for holds now, and for whom of its people.
-    pub(super) fn flows_come(&self, account: &str, flow: &Flow, check: &Check, people: &[Person]) -> Result<Vec<Person>, Why> {
-        Flow::come(check, people, &self.flows_moment(account, flow, people))
+    pub(super) fn flows_come(&self, flow: &Flow, check: &Check, people: &[Person]) -> Result<Vec<Person>, Why> {
+        Flow::come(check, people, &self.flows_moment(flow, people))
     }
 
     /// Whether `checks` of a step of `flow` hold now, and for whom.
-    pub(super) fn flows_hold(&self, account: &str, flow: &Flow, checks: &[Check], people: &[Person]) -> Result<Vec<Person>, Why> {
-        Flow::holds(checks, people, &self.flows_moment(account, flow, people))
+    pub(super) fn flows_hold(&self, flow: &Flow, checks: &[Check], people: &[Person]) -> Result<Vec<Person>, Why> {
+        Flow::holds(checks, people, &self.flows_moment(flow, people))
     }
 
     /// `later` waits for its step to hold: it goes on, waits on, or its time is over.
     pub(super) fn flows_until(self: &Shared, account: &str, flow: &Flow, mut later: Later, over: i64) {
         let Some(Step::Until { check, minutes }) = later.walk.step(&later.steps) else { return };
         let now = now_s();
-        match self.flows_come(account, flow, check, &later.run.people) {
+        match self.flows_come(flow, check, &later.run.people) {
             Ok(people) => {
                 later.run.people = people;
                 later.walk.done();
@@ -514,8 +514,8 @@ impl Controller {
     }
 
     /// Whether `all` start by a pad or a knob of a device not heard yet, or none does any more though one is.
-    pub(super) fn flows_devices_differ(&self, all: &[Flow]) -> bool {
-        let any = all.iter().any(|f| f.on && matches!(f.start, Start::Midi { .. }));
+    pub(super) fn flows_devices_differ(&self, all: &[Flow], signed: &str) -> bool {
+        let any = all.iter().any(|f| f.on && f.runs_for(signed) && matches!(f.start, Start::Midi { .. }));
         any == self.flows.locked().devices.is_empty()
     }
 }

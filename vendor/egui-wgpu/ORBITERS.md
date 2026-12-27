@@ -41,6 +41,13 @@ A seventh change, in `src/renderer.rs` (`buffer_init`, `Renderer::new`) and `src
   mapped_at_creation"): the window closed whenever something was first drawn between the driver's reset and the window's own
   start again (production 57358, 57376). `buffer_init` gives a buffer with nothing in it then; the app's drawing uses it too.
 
+An eighth change, in `src/renderer.rs` (`pipeline`, `Renderer::new`, `Renderer::update_buffers`, `Renderer::render`) with `src/mono.rs` and
+`src/mono.wgsl` (ours), also marked "Orbiters - N4N0" (batch 1247):
+
+- Pictures can be drawn in one colour (the window's retro theme): every textured mesh but the letters' atlas and the textures named
+  goes through a second pipeline, made when that is first asked for and dropped when it no longer is. `egui.wgsl` and what is drawn
+  without it are as upstream has them.
+
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.
 
 A sixth change, in `src/renderer.rs` (`Texture::native`, `native_options`), also marked "Orbiters - N4N0" (batch 1234):

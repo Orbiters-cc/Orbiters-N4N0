@@ -55,6 +55,15 @@ pub(in crate::controller) fn kit_of(me: String, replies: Vec<(u16, serde_json::V
     kit
 }
 
+/// Nobody signed in yet, with the stores in the folder `social`.
+pub(in crate::controller) fn kit_in(social: &std::path::Path, me: String, replies: Vec<(u16, serde_json::Value)>) -> Kit {
+    let ctl = Controller::new(Settings::default());
+    ctl.friend_watch_loaded_for_tests();
+    ctl.automations.locked().social = Some(social.to_path_buf());
+    let (_, calls) = ctl.test_vrchat_as(&me, replies);
+    Kit { ctl, me, calls }
+}
+
 pub(in crate::controller) fn person(id: &str) -> Person {
     Person::new(id, match id { KIRA => "Kira", MOSS => "Moss", _ => "Pip" })
 }
@@ -76,7 +85,7 @@ fn online(who: Who) -> Start {
 }
 
 impl Kit {
-    fn sign_in(&self, me: &str) {
+    pub(in crate::controller) fn sign_in(&self, me: &str) {
         self.ctl.update(|s| {
             s.launcher.source = Source::SignedIn { user_id: me.into(), name: "Me".into() };
             s.launcher.me = Some(Friend { id: me.into(), name: "Me".into(), status: Dot::Active, presence: Presence::InGame, ..Default::default() });
@@ -342,7 +351,7 @@ fn two_accounts_never_run_or_change_each_others_flows() {
     k.ctl.update(|s| (s.launcher.source, s.launcher.me) = (Source::Nothing, None));
     k.friends(&[(KIRA, Presence::Offline), (MOSS, Presence::InGame)]);
     assert_eq!(k.turn(), None);
-    assert!(k.ctl.view().automations.flows.is_empty() && k.ctl.flows.locked().engine.at_rest());
+    assert!(k.went().is_empty() && k.band().is_none() && k.ctl.flows.locked().engine.at_rest());
     // Back: its own again.
     k.sign_in(&k.me);
     assert_eq!((k.flow(mine).name.as_str(), k.flow(mine).ran), ("Mine", 0));

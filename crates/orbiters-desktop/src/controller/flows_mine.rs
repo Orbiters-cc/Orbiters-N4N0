@@ -12,7 +12,7 @@ use orbiters_n4n0_core::flows::mine::{self, Mine, MINE_MOST};
 use orbiters_n4n0_core::flows::{Flow, Went};
 use serde_json::Value;
 
-const MINE: &str = "flow_mine"; // i18n: not shown (a store's key)
+pub(super) const MINE: &str = "flow_mine"; // i18n: not shown (a store's key)
 
 fn rows(conn: &Connection) -> Vec<Value> {
     meta(conn, MINE).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()

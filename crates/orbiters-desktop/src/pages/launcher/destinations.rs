@@ -1147,7 +1147,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         // The heading: Where, and what is chosen.
         let p = ui.painter().clone();
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
-        let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(tr_ctx("launch", "Where"), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let title = widgets::text(&p, pos2(head.left(), head.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Where")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
         // A new instance says its kind with the name (the card's line no longer has room for it).
         let chosen_card = state.places.desk.selection().destination().key().and_then(|k| shown_cards.iter().find(|s| s.key == k));
         let chosen_name = match chosen_card {
@@ -1229,7 +1229,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         }
         // The Play heading, under the row, over the buttons.
         let py = rect.bottom() - PLAY_HEAD_H * 0.5 - 2.0;
-        let play_r = widgets::text(&p, pos2(rect.left(), py), Align2::LEFT_CENTER, &Txt::new(tr_ctx("launch", "Play"), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let play_r = widgets::text(&p, pos2(rect.left(), py), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr_ctx("launch", "Play")), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
         // VRChat's launch options, beside it, where VRChat is started through Steam (batch 1129 E1; a Mac's engine takes
         // none of them).
         if orbiters_core::vrchat_launch::VR_HERE {

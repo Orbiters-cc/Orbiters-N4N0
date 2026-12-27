@@ -644,13 +644,16 @@ impl Controller {
                     let (file, unity_version) = {
                         // The windows are told at most four times a second.
                         let told = std::cell::Cell::new(None::<std::time::Instant>);
+                        let name = super::downloads::avatar(&id);
+                        let stop = super::downloads::begin(&name);
                         let got = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir(), &mut |read, total| {
                             if total == Some(read) || told.get().is_none_or(|t| t.elapsed().as_secs_f64() >= orbiters_core::transfer::EVERY) {
                                 told.set(Some(std::time::Instant::now()));
                                 self.update_if(|s| s.avatar_build.replace((id.clone(), read, total.unwrap_or(0))).as_ref() != s.avatar_build.as_ref());
                             }
-                            true
+                            !stop.load(std::sync::atomic::Ordering::Relaxed)
                         });
+                        super::downloads::ended(&name);
                         self.update_if(|s| s.avatar_build.take_if(|b| b.0 == id).is_some());
                         got?
                     };

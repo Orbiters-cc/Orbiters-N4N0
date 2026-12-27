@@ -227,8 +227,9 @@ pub trait Backend: Send + Sync {
     fn request_maps(&self);
     fn maps(&self) -> Option<MapsMine>;
     fn capture_share(&self, _request: controller::shares::Request) {}
-    /// Stops a download asked for with [`Backend::capture_share`].
-    fn stop_capture_share(&self, _id: &str) {}
+    /// Stops a download the service runs: one asked for with [`Backend::capture_share`] by its id, else one of
+    /// [`controller::downloads`].
+    fn stop_download(&self, _id: &str) {}
     /// Share to … opened on a 3D capture not uploaded yet: the tray makes its upload files while friends are chosen.
     fn prepare_share(&self, _session: PathBuf) {}
     /// N4N0: a question, the Talk button, the panel, saved videos.
@@ -258,6 +259,8 @@ pub trait Backend: Send + Sync {
     fn watch_translation(&self) {}
     /// The N4N0 page's Live view shows: a point a second while this keeps coming (controller/n4n0.rs, `perf::live`).
     fn watch_live(&self) {}
+    /// A page that shows the graphs misses points of the last five minutes (it just opened): the next state carries them all.
+    fn live_whole(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// A surface shows Quick clean's sizes: they are measured again while this keeps coming (controller/quick_clean.rs).
@@ -592,8 +595,8 @@ impl Backend for Remote {
         self.0.send(&ToService::CaptureShare { request: Box::new(request), epoch: self.shown_epoch() });
     }
 
-    fn stop_capture_share(&self, id: &str) {
-        self.0.send(&ToService::StopCaptureShare { id: id.into() });
+    fn stop_download(&self, id: &str) {
+        self.0.send(&ToService::StopDownload { id: id.into() });
     }
 
     fn prepare_share(&self, session: PathBuf) {
@@ -708,6 +711,9 @@ impl Backend for Remote {
     }
     fn watch_live(&self) {
         self.0.send(&ToService::WatchLive);
+    }
+    fn live_whole(&self) {
+        self.0.send(&ToService::LiveWhole);
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
@@ -1007,7 +1013,7 @@ impl Backend for Local {
         self.ctl.capture_share(request, self.shown_epoch());
     }
 
-    fn stop_capture_share(&self, id: &str) {
+    fn stop_download(&self, id: &str) {
         controller::shares::stop(id);
     }
 
@@ -1079,6 +1085,9 @@ impl Backend for Local {
     }
     fn watch_live(&self) {
         self.ctl.watch_live();
+    }
+    fn live_whole(&self) {
+        self.ctl.live_whole();
     }
     fn watch_translation(&self) {
         self.ctl.watch_translation();

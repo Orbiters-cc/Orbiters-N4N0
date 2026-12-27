@@ -1,0 +1,14 @@
+{
+  "It needs VRChat: it runs once you are signed in.": "VRChat이 필요해요. 로그인하면 실행돼요.",
+  "Waits until VRChat is connected": "VRChat에 연결될 때까지 대기 중",
+  "Waits until you sign in to VRChat": "VRChat에 로그인할 때까지 대기 중",
+  "Waits: VRChat is used through {device}": "대기 중: VRChat은 {device}을(를) 통해 사용 중",
+  "You are not signed in to VRChat": "VRChat에 로그인되어 있지 않아요",
+  "{count} automation needs VRChat, which you use through {device}. It waits until you sign in here too.": "자동화 {count}개에 {device}을(를) 통해 사용 중인 VRChat이 필요해요. 여기에서도 로그인할 때까지 기다려요.",
+  "{count} automation needs VRChat. It waits until you sign in.": "자동화 {count}개에 VRChat이 필요해요. 로그인할 때까지 기다려요.",
+  "{count} automation of another VRChat account is kept here. It runs when you sign in to that account.": "다른 VRChat 계정의 자동화 {count}개가 여기에 보관되어 있어요. 그 계정으로 로그인하면 실행돼요.",
+  "{count} automations need VRChat, which you use through {device}. They wait until you sign in here too.": "자동화 {count}개에 {device}을(를) 통해 사용 중인 VRChat이 필요해요. 여기에서도 로그인할 때까지 기다려요.",
+  "{count} automations need VRChat. They wait until you sign in.": "자동화 {count}개에 VRChat이 필요해요. 로그인할 때까지 기다려요.",
+  "{count} automations of another VRChat account are kept here. They run when you sign in to that account.": "다른 VRChat 계정의 자동화 {count}개가 여기에 보관되어 있어요. 그 계정으로 로그인하면 실행돼요.",
+  "{what} Needs VRChat.": "{what} VRChat이 필요해요."
+}

@@ -110,7 +110,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut add = |name: &'static str, page: Page| {
         let mut s = snapshot.clone();
         if let Some(a) = look_of(name) {
-            s.settings.appearance = a;
+            // (The run's own theme, corners and surfaces stay: `--looks`, `--appearance retro`.)
+            let run = &s.settings.appearance;
+            s.settings.appearance = AppearanceSettings { theme: run.theme, retro_color: run.retro_color, retro_pictures: run.retro_pictures, corners: run.corners, elements: run.elements, frames: run.frames, ..a };
         }
         scenarios.push(Scenario { name, page, snapshot: s, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     };

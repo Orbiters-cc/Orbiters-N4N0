@@ -38,7 +38,7 @@ fn frames_are_asked_for_while_a_flow_wants_them_and_a_freeze_is_told() {
         let mut s = (*ctl.view()).clone();
         s.settings = { let mut set = Settings::default(); set.orbit.camera_tiles = false; set.translate.enabled = false; set.into() };
         s
-    }) || !orbiters_core::here::HERE.desktop_panels, "the process that counts them runs, whatever the other settings say");
+    }) || !(orbiters_core::here::HERE.desktop_panels && crate::senses_view::FRAMES_HERE), "the process that counts them runs, whatever the other settings say");
     // The world had just begun when the flow came on.
     ctl.senses.locked().senses.want([]);
     ctl.senses.locked().senses = Senses::default();

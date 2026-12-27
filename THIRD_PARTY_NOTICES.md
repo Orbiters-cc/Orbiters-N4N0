@@ -148,6 +148,12 @@ Use `scripts/player_tools.py --mac` to check the Mac pins.
 | Ink bleed and Pencil (the `inkBleed` and `pencilShading` filters of React Bits' SVG Filter Pack, David Haz), their maths ported from SVG filter primitives to Rust and WGSL in `crates/orbiters-ui/src/photo/sketch.rs` and `gpu.wgsl` as this application's photo looks | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
 | Window Light | Orbiters' own |
 
+## Glass panels
+
+| Component | License |
+|---|---|
+| rust-glass (MasterKPG/rust-glass, commit `a78cf8ddbeeaf3081851a874dc2c3fa1b2b5f2d9`): the optics of its glass (the outline's distance, the bevel that bends what is behind, the parting of the colours, the mapping of brightness, the light on the rim), ported in `crates/orbiters-ui/src/glass.wgsl` | MIT OR Apache-2.0, taken under MIT (Copyright (c) 2026 Mohammad Amara), see `crates/orbiters-ui/assets/licenses/rust-glass.txt` |
+
 ## Sounds
 
 A call's two ring sounds, cut to one period, levelled and converted for the app (`crates/orbiters-sound/assets`). The interface's

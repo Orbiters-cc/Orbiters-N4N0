@@ -139,7 +139,12 @@ pub fn file(account: &str) -> PathBuf {
 }
 
 pub fn file_in(dir: &Path, account: &str) -> PathBuf {
-    dir.join("social").join(format!("history-{}.sqlite3", vrchat_accounts::friend_hash(account)))
+    store_in(&dir.join("social"), account)
+}
+
+/// The same in the folder of the stores itself.
+pub fn store_in(social: &Path, account: &str) -> PathBuf {
+    social.join(format!("history-{}.sqlite3", vrchat_accounts::friend_hash(account)))
 }
 
 /// One opening at a time creates the file, so two threads never race the page size and the first WAL switch.

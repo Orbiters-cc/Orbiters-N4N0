@@ -615,6 +615,7 @@ fn paint_picture(ed: &mut Editor, ui: &mut Ui, frame: Rect, clip: Rect, c: Crop)
         live.slot = Some(super::Slot { layer: p.layer_id(), clip: p.clip_rect(), shape: p.add(Shape::Noop), frame, stage: Stage::Uncropped });
         return;
     }
+    orbiters_ui::retro::keep(&p, frame);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let shown = ed.shown.as_ref().map(|a| a.stage);
     match (&ed.texture, shown) {
@@ -640,7 +641,7 @@ fn tool(ui: &mut Ui, id: Id, r: Rect, label: &str, on: bool, enabled: bool, draw
     let p = ui.painter();
     let c = r.center();
     let rad = r.width() * 0.5 * (1.0 - 0.08 * press);
-    p.circle_filled(c, rad, if on { theme::alpha(theme::accent(), 0.16 + 0.06 * hover) } else { theme::white(0.04 + 0.06 * hover) });
+    p.circle_filled(c, rad, orbiters_ui::retro::chosen(if on { theme::alpha(theme::accent(), 0.16 + 0.06 * hover) } else { theme::white(0.04 + 0.06 * hover) }, f32::from(on)));
     let color = if !enabled {
         theme::fg_4()
     } else if on {

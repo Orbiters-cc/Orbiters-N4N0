@@ -27,14 +27,14 @@ use crate::backend::Ctl;
 pub use cards::Handoff;
 use crate::ipc::N4n0Command;
 use crate::state::{AccountState, N4n0Who, Snapshot};
-use egui::{pos2, vec2, Align2, CursorIcon, Event, Id, Key, KeyboardShortcut, LayerId, Modifiers, Order, Rect, Sense, Ui};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Event, Id, Key, KeyboardShortcut, LayerId, Modifiers, Order, Rect, Sense, Ui};
 use layout::{Bar, Strip};
 use morph::Morph;
 use orbiters_i18n::tr;
 use orbiters_n4n0::status::SignedAs;
 use orbiters_n4n0::{Stamp, Surface};
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::{anim, icons, widgets};
+use orbiters_ui::{anim, glass, icons, looks, widgets};
 
 /// Ctrl+J (⌘J on a Mac): to the bar from anywhere in the window. Nothing else of the window uses it (Ctrl+K is the
 /// Settings page's search, REQUEST21 2).
@@ -54,6 +54,12 @@ fn behind_id() -> Id {
 fn backdrop_layer() -> LayerId {
     LayerId::new(Order::Middle, Id::unique("orbiters-chat-backdrop"))
 }
+
+/// How far the shape has grown when it is all glass.
+const GLASS_AT: f32 = 0.08;
+
+/// How much of the composer's own colour lies on a chat of glass.
+const WELL_ON_GLASS: f32 = 0.6;
 
 /// The page behind the open chat: blurred (gaussian sigma, points) next to the chat, 40 % of that far from it, and
 /// darker.
@@ -480,9 +486,10 @@ impl ChatBar {
         }
         let panel = layout::panel(strip.window);
         let bar = strip.bar.rect();
+        let mut behind = None;
         if self.morph.openness() > 0.0 {
             let (focus, radius) = if self.morph.reduced() { (panel, layout::PANEL_RADIUS) } else { layout::shape(bar, panel, self.morph.shape()) };
-            self.backdrop(&ctx, strip, focus, radius, gpu);
+            behind = self.backdrop(&ctx, strip, focus, radius, gpu);
         } else if let Some(textures) = self.blurred.take() {
             // Closed and settled: the blur's targets and its hold on the page's textures go now, not at a next opening
             // (verify-r21 major 9).
@@ -525,15 +532,15 @@ impl ChatBar {
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(bar_drawn_id(), pass));
             // No morph: the bar stays, the chat fades in over it.
-            self.draw(&ctx, ctl, snap, strip, 0.0, 1.0, !self.morph.is_open(), Id::unique("orbiters-chat-bar"));
+            self.draw(&ctx, ctl, snap, strip, (0.0, 1.0, None), !self.morph.is_open(), Id::unique("orbiters-chat-bar"));
             // Over the bar (only the chat is raised: egui raises what asks in no set order).
             if self.morph.alpha() > 0.0 {
-                self.draw(&ctx, ctl, snap, strip, 1.0, self.morph.alpha(), self.morph.is_open(), Id::unique("orbiters-chat"));
+                self.draw(&ctx, ctl, snap, strip, (1.0, self.morph.alpha(), behind), self.morph.is_open(), Id::unique("orbiters-chat"));
             }
         } else {
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(bar_drawn_id(), pass));
-            self.draw(&ctx, ctl, snap, strip, self.morph.shape(), 1.0, true, Id::unique("orbiters-chat"));
+            self.draw(&ctx, ctl, snap, strip, (self.morph.shape(), 1.0, behind), true, Id::unique("orbiters-chat"));
         }
         self.had_focus = [self.had_focus[1], ctx.memory(|m| m.has_focus(field_id()))];
         if self.focus {
@@ -604,13 +611,24 @@ impl ChatBar {
         });
     }
 
-    /// The page behind the chat, blurred and darkened as far as it has opened; a press on it closes the chat.
-    fn backdrop(&mut self, ctx: &egui::Context, strip: Strip, focus: Rect, radius: f32, gpu: Option<&crate::gpu::Handles>) {
+    /// The page behind the chat, blurred and darkened as far as it has opened; a press on it closes the chat. Where frames are of
+    /// glass, or translucent, it is what the chat's surface is made of, from the first frame the chat leaves the bar.
+    fn backdrop(&mut self, ctx: &egui::Context, strip: Strip, focus: Rect, radius: f32, gpu: Option<&crate::gpu::Handles>) -> Option<glass::Page> {
         let body = Rect::from_min_max(pos2(strip.window.left(), strip.window.top() + strip.title_h), strip.window.max);
         let strength = self.morph.openness();
         let mut close = false;
+        let mut page = None;
         orbiters_ui::front::area(ctx, backdrop_layer().id, Order::Middle, false).fixed_pos(body.min).interactable(true).constrain(false).show(ctx, |ui| {
             let resp = ui.allocate_rect(body, Sense::click());
+            close = resp.clicked() && self.morph.is_open();
+            if matches!(looks::now().frames, looks::Fill::Glass | looks::Fill::Translucent) {
+                // (The whole window: the chat grows out of its title bar, which is not darkened.)
+                let of = glass::page(&ui.painter().with_clip_rect(body), Id::unique("orbiters-chat-glass"), strip.window, Color32::TRANSPARENT, strength);
+                page = Some(of).filter(glass::Page::is_glass);
+                if page.is_some() {
+                    return;
+                }
+            }
             let look = orbiters_ui::backdrop::Look { strength, focus, radius, ..behind() };
             let blurred = gpu.is_some_and(|gpu| {
                 orbiters_ui::backdrop::behind(ui.painter(), behind_id(), &gpu.textures, LayerId::background(), egui::layers::ShapeIdx(0), body, look)
@@ -623,17 +641,17 @@ impl ChatBar {
             if !blurred {
                 ui.painter().rect_filled(body, 0.0, theme::black(behind().dim * strength));
             }
-            close = resp.clicked() && self.morph.is_open();
         });
         if close {
             self.close(ctx);
         }
+        page
     }
 
-    /// The bar and the chat as one shape at `t` (0 the bar, 1 the chat), seen at `alpha`; the text field in it when
-    /// `field`.
+    /// The bar and the chat as one shape at `t` (0 the bar, 1 the chat), seen at `alpha`, on the page `behind` it where it is
+    /// of glass; the text field in it when `field`.
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, strip: Strip, t: f32, alpha: f32, field: bool, id: Id) {
+    fn draw(&mut self, ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, strip: Strip, (t, alpha, behind): (f32, f32, Option<glass::Page>), field: bool, id: Id) {
         let panel = layout::panel(strip.window);
         let bar = strip.bar.rect();
         let (rect, radius) = layout::shape(bar, panel, t);
@@ -643,7 +661,7 @@ impl ChatBar {
             ui.multiply_opacity(alpha);
             let shape = ui.allocate_rect(rect, if self.modal { Sense::hover() } else { Sense::click() });
             let open_k = t.clamp(0.0, 1.0);
-            paint_surface(ui, rect, radius, open_k, ctx.memory(|m| m.has_focus(field_id())), shape.hovered() && open_k < 0.05);
+            let pane = paint_surface(ui, rect, radius, open_k, ctx.memory(|m| m.has_focus(field_id())), shape.hovered() && open_k < 0.05, behind);
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             inner.set_clip_rect(rect);
             // What the bar shows fades out as soon as the shape grows; the chat's comes in once it is mostly there.
@@ -652,12 +670,13 @@ impl ChatBar {
             if bar_alpha > 0.0 {
                 self.bar_contents(&mut inner, ctl, snap, strip.bar, bar_alpha, &shape);
             }
+            let _words = theme::wear(&pane.tokens());
             // The composer is the bar's well travelling down to the chat's foot (the text in it all the way).
             let composer_end = panel::composer_rect(&inner, rect, &self.draft, snap);
             let k = smoothstep(0.0, 1.0, open_k);
             let composer = Rect::from_min_max(bar.min + (composer_end.min - bar.min) * k, bar.max + (composer_end.max - bar.max) * k);
             if open_k > 0.0 && !matches!(strip.bar, Bar::Icon(_)) || open_k > 0.3 {
-                let well = theme::alpha(theme::ink_750(), smoothstep(0.0, 0.25, open_k));
+                let well = theme::alpha(theme::ink_750(), smoothstep(0.0, 0.25, open_k) * if pane.is_glass() { WELL_ON_GLASS } else { 1.0 });
                 inner.painter().rect_filled(composer, theme::radius(egui::lerp(layout::BAR_RADIUS..=20.0, k)), well);
             }
             if chat_alpha > 0.0 {
@@ -700,6 +719,9 @@ impl ChatBar {
         if let Bar::Icon(_) = bar {
             panel::n4n0_face(&p, rect.center(), 9.0);
             if unread {
+                if orbiters_ui::retro::on() {
+                    p.circle_filled(rect.center() + vec2(8.0, -7.0), 5.0, theme::ink_900());
+                }
                 p.circle_filled(rect.center() + vec2(8.0, -7.0), 3.5, theme::accent());
                 p.circle_stroke(rect.center() + vec2(8.0, -7.0), 3.5, egui::Stroke::new(1.5, theme::ink_900()));
             }
@@ -710,7 +732,12 @@ impl ChatBar {
             panel::n4n0_face(&p, pos2(rect.left() + 15.0, rect.center().y), 8.0);
         }
         if unread {
-            p.circle_filled(pos2(rect.left() + 21.0, rect.center().y - 6.5), 3.0, theme::accent());
+            let at = pos2(rect.left() + 21.0, rect.center().y - 6.5);
+            if orbiters_ui::retro::on() {
+                // (The face is as bright as the dot: it is cut out of it.)
+                p.circle_filled(at, 4.5, theme::ink_900());
+            }
+            p.circle_filled(at, 3.0, theme::accent());
         }
         let mut right = rect.right() - 6.0;
         if gate(snap) == Gate::Ready && snap.n4n0.voice.installed {
@@ -724,7 +751,7 @@ impl ChatBar {
             right = mic.left() - 4.0;
         }
         if rect.width() >= layout::BAR_MIN + 50.0 {
-            let key = Txt::new(shortcut_text(), 10.5).weight(weight::MEDIUM).color(theme::fg_4());
+            let key = Txt::new(shortcut_text(), 10.5).weight(weight::MEDIUM).color(theme::fg_3());
             let size = widgets::text_size(ui, &key);
             let cap = Rect::from_min_size(pos2(right - size.x - 12.0, rect.center().y - 9.0), vec2(size.x + 12.0, 18.0));
             p.rect_filled(cap, theme::radius(6.0), theme::white(0.05));
@@ -859,7 +886,7 @@ impl ChatBar {
                 Gate::SigningIn => signing_in(snap),
                 Gate::Off => tr("N4N0's assistant is off"),
             };
-            let hint = Txt::new(hint, 14.0).color(theme::fg_4());
+            let hint = Txt::new(hint, 14.0).color(theme::fg_3());
             let mut p = ui.painter().clone();
             p.multiply_opacity(chat_alpha);
             widgets::text_truncated(&p, pos2(at.left(), at.top() + 9.5), Align2::LEFT_CENTER, &hint, at.width());
@@ -940,7 +967,7 @@ fn bar_field(bar: Bar, snap: &Snapshot) -> Rect {
 
 /// The bar's surface (a soft well in the strip, ringed while it has the keyboard) growing into the chat's glass (a
 /// shade lighter, nearly opaque, with a deep shadow): one fill, its colour and shadow following the shape.
-fn paint_surface(ui: &Ui, rect: Rect, radius: f32, k: f32, focused: bool, hovered: bool) {
+fn paint_surface(ui: &Ui, rect: Rect, radius: f32, k: f32, focused: bool, hovered: bool, behind: Option<glass::Page>) -> glass::Pane {
     let ctx = ui.ctx();
     let p = ui.painter();
     let hover = anim::toggle(ctx, Id::unique("orbiters-chat-hover"), hovered, anim::Spring::SNAPPY);
@@ -950,15 +977,31 @@ fn paint_surface(ui: &Ui, rect: Rect, radius: f32, k: f32, focused: bool, hovere
         p.add(shadow.as_shape(rect, theme::radius(radius)));
     }
     let rest = theme::mix(theme::white(0.055), theme::white(0.085), hover.max(ring));
-    let open = theme::alpha(theme::ink_850(), 0.94);
-    p.rect_filled(rect, theme::radius(radius), theme::mix(rest, open, smoothstep(0.0, 0.5, k)));
-    // A hairline of light along the glass's top edge.
-    if k > 0.0 {
+    let open = if looks::now().frames == looks::Fill::Transparent { theme::alpha(theme::ink_850(), 0.94) } else { theme::ink_850() };
+    let pane = match behind {
+        Some(page) => {
+            // The bar's own surface gives way to the glass as the shape leaves the bar: there all the way in its first few frames.
+            let here = smoothstep(0.0, GLASS_AT, k);
+            p.rect_filled(rect, theme::radius(radius), rest.gamma_multiply(1.0 - here));
+            let mut p = p.clone();
+            p.multiply_opacity(here);
+            let pane = page.panel(&p, rect, radius, open, 1.0);
+            pane.outline(&p, rect, theme::squircle(radius));
+            pane
+        }
+        None => {
+            p.rect_filled(rect, theme::radius(radius), theme::mix(rest, open, smoothstep(0.0, 0.5, k)));
+            glass::Pane::Plain { fill: open, lined: true }
+        }
+    };
+    // A hairline of light along its edge.
+    if k > 0.0 && !pane.is_glass() {
         p.rect_stroke(rect, theme::radius(radius), egui::Stroke::new(1.0, theme::white(0.06 * k)), egui::StrokeKind::Inside);
     }
     if ring > 0.01 {
         p.rect_stroke(rect, theme::radius(radius), egui::Stroke::new(1.5, theme::alpha(theme::accent(), 0.75 * ring)), egui::StrokeKind::Outside);
     }
+    pane
 }
 
 /// The shortcut as the keyboard shows it.

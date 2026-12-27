@@ -290,18 +290,7 @@ pub(super) fn signed_out() -> anyhow::Error {
     anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first."))
 }
 
-/// The downloads under way, by their request's id, each with what stops it.
-static STOPS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
-
-/// Stops the download asked for as `id`: it ends as [`Outcome::Stopped`]. Anything else goes on.
-pub fn stop(id: &str) {
-    // It may still wait for its turn: it finds itself stopped then.
-    stop_of(id).store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn stop_of(id: &str) -> Arc<AtomicBool> {
-    STOPS.locked().entry(id.to_string()).or_default().clone()
-}
+pub(crate) use super::downloads::{stop, stop_of};
 
 fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Result<Outcome> {
     match request.operation {
@@ -416,7 +405,7 @@ impl super::Controller {
             let items = 1 + request.extra.len();
             let started = std::time::Instant::now();
             let result = work(request, &report);
-            STOPS.locked().remove(&id);
+            super::downloads::ended(&id);
             let stopped = result.as_ref().is_err_and(|e| matches!(e.downcast_ref(), Some(Ended::Stopped)));
             let ended = match &result {
                 Ok(_) => "done", // i18n: not shown (a diagnostics event)
@@ -1103,10 +1092,16 @@ pub struct SessionState {
 /// What the session `dir` says now, read from its own files alone (a capture's window asks when the library changed,
 /// without listing every picture again); none when it is gone.
 pub fn session_state(dir: &Path, server: Server) -> Option<SessionState> {
-    let manifest = orbiters_core::bundle::read_manifest(dir).ok()?;
-    let report = orbiters_core::reconstruction::read_report(dir);
+    let state = session_files(dir)?;
     let records = records_path(server).ok().map(|p| read_records(&p)).unwrap_or_default();
     let record = records.iter().find(|r| r.path == dir);
+    Some(SessionState { uploaded_edits: record.map(|r| r.edits.clone().unwrap_or_else(|| orbiters_reconstruct::edit::UNEDITED.into())), ..state })
+}
+
+/// [`session_state`] without what was uploaded of it.
+pub fn session_files(dir: &Path) -> Option<SessionState> {
+    let manifest = orbiters_core::bundle::read_manifest(dir).ok()?;
+    let report = orbiters_core::reconstruction::read_report(dir);
     Some(SessionState {
         ready: report.is_some(),
         no_keyframes: manifest.stats.frames > 0 && manifest.stats.keyframes == 0,
@@ -1116,7 +1111,7 @@ pub fn session_state(dir: &Path, server: Server) -> Option<SessionState> {
         edits: report.as_ref().map(|_| orbiters_reconstruct::edit::generation(&orbiters_core::reconstruction::result_dir(dir)).map_err(|e| e.to_string())),
         improved: report.as_ref().is_some_and(|r| r.improved.is_some()),
         result: report.map(|r| r.created_utc),
-        uploaded_edits: record.map(|r| r.edits.clone().unwrap_or_else(|| orbiters_reconstruct::edit::UNEDITED.into())),
+        uploaded_edits: None,
     })
 }
 
@@ -1772,7 +1767,14 @@ fn unshare(whose: &Whose, entry: Entry, request: shares::Unshare) -> anyhow::Res
     Ok(item)
 }
 fn download(whose: &Whose, item: Item, stop: &AtomicBool, report: Report) -> anyhow::Result<PathBuf> {
-    download_into(&orbiters_core::paths::documents_root().join("Shared captures"), &whose.api, &whose.token, &item, stop, report)
+    download_into(&fetched_dir(whose.server), &whose.api, &whose.token, &item, stop, report)
+}
+
+/// Where what is opened or saved from Orbiters goes: `<kind>-<number>-<its own word>`. The numbers of the development
+/// server are its own, and so is its folder.
+pub(crate) fn fetched_dir(server: Server) -> PathBuf {
+    let name = if server == Server::Development { "Shared captures (development)" } else { "Shared captures" }; // i18n: not shown (a folder's name)
+    orbiters_core::paths::documents_root().join(name)
 }
 
 /// What downloads whose line was lost left, for their Try again: by the file's address, where it is and what it holds.

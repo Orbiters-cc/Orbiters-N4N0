@@ -651,7 +651,7 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Path, 
     state.anchors.insert(format!("opening-{salt}"), rect);
     let p = ui.painter();
     let fill = theme::mix(theme::ink_900(), says.tint, 0.12);
-    p.set(bg, egui::Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(14.0), fill, 1.0 / ctx.pixels_per_point())));
+    orbiters_ui::widgets::frame_at(&p, bg, rect, 14.0, fill);
     let icon_at = pos2(rect.left() + 24.0, rect.top() + 21.5);
     if says.bar.is_some() {
         feedback::spinner(p, icon_at, 7.0, 2.0, theme::accent());

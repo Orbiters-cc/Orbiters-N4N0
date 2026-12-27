@@ -64,6 +64,10 @@ impl Runtime {
 
 /// VRCNext's file; none: no VRCNext here. A folder of the test's own in tests, never the person's.
 fn found(account: &str) -> Option<file::File> {
+    // This computer's own, before anyone signed in: a move is kept with an account.
+    if account.is_empty() {
+        return None;
+    }
     if cfg!(test) {
         let dir = super::automations::test_folder(account);
         return file::File::find(&dir.join("VRCNext"), &dir.join("copies"));
@@ -352,7 +356,7 @@ impl Controller {
     /// One turn of the task: the presses, then every move as far as it goes, then what the page asked to see. How long until it is to
     /// be looked at again (none: until woken).
     pub(super) fn moves_turn(self: &Shared) -> Option<Duration> {
-        let account = super::automations::signed_in(&self.view()).map(str::to_string)?;
+        let account = self.automations.locked().account.clone()?;
         let (presses, look) = {
             let mut rt = self.automations.locked();
             if rt.account.as_deref() != Some(account.as_str()) {

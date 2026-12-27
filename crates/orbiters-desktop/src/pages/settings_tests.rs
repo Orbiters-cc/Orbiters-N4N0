@@ -608,6 +608,7 @@ fn each_view_has_one_scrolling_region() {
         ("mic", include_str!("mic.rs")),
         ("form", include_str!("form.rs")),
         ("appearance", include_str!("appearance.rs")),
+        ("appearance_looks", include_str!("appearance_looks.rs")),
     ] {
         assert_eq!(count(source), 0, "{name} has a scroll area inside Settings' own");
     }
@@ -923,7 +924,20 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 34] = [
+const DEPENDENT: [&str; 47] = [
+    "appearance.palette",
+    "appearance.accent",
+    "appearance.own-accent",
+    "appearance.surfaces",
+    "appearance.menus",
+    "appearance.font",
+    "appearance.own-font",
+    "appearance.background",
+    "appearance.corners",
+    "appearance.frames",
+    "appearance.elements",
+    "appearance.retro-color",
+    "appearance.retro-pictures",
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -977,6 +991,23 @@ fn signed_in(h: &mut Harness) {
     h.snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
 }
 
+/// The states of what one of the window's two themes has.
+fn of_theme(retro: bool) -> Vec<DepState> {
+    use orbiters_core::appearance::WindowTheme;
+    let set: [fn(&mut Harness); 2] = [|h| h.snap.settings.appearance.theme = Some(WindowTheme::Normal), |h| h.snap.settings.appearance.theme = Some(WindowTheme::Retro)];
+    let said = |shows: bool| (!shows).then_some(if retro { "Shown with the Retro theme" } else { "Shown with the Normal theme" });
+    vec![("Normal", set[0], said(!retro)), ("Retro", set[1], said(retro))]
+}
+
+/// The states of the colours, the font and the background: in Retro too where panels show beside VRChat's menus, which are drawn in them.
+fn of_look() -> Vec<DepState> {
+    let mut states = of_theme(false);
+    if orbiters_core::here::HERE.around() {
+        states[1].2 = None;
+    }
+    states
+}
+
 /// The states of what shows under Calls.
 fn under_calls() -> Vec<DepState> {
     vec![
@@ -994,6 +1025,19 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::Background;
     vec![
+        ("appearance.palette", of_look()),
+        ("appearance.accent", of_look()),
+        ("appearance.own-accent", of_look()),
+        ("appearance.surfaces", of_look()),
+        ("appearance.menus", of_look()),
+        ("appearance.font", of_look()),
+        ("appearance.own-font", of_look()),
+        ("appearance.background", of_look()),
+        ("appearance.corners", of_theme(false)),
+        ("appearance.frames", of_theme(false)),
+        ("appearance.elements", of_theme(false)),
+        ("appearance.retro-color", of_theme(true)),
+        ("appearance.retro-pictures", of_theme(true)),
         ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
         (
             "appearance.motion",
@@ -1210,6 +1254,23 @@ fn every_dependency_in_each_of_its_states() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A result for each choice of a theme brings it into view and lights it; with the other theme, the themes' own row.
+#[test]
+fn a_themes_choices_are_lit_or_the_way_to_them_is() {
+    for (retro, theme) in [(false, 0), (true, 1)] {
+        for id in ["appearance.theme", "appearance.corners", "appearance.frames", "appearance.elements", "appearance.retro-color", "appearance.retro-pictures"] {
+            let mut h = Harness::new();
+            (of_theme(retro)[theme].1)(&mut h);
+            h.open(id);
+            h.settle_a_little();
+            let shows = id == "appearance.theme" || id.contains("retro") == retro;
+            let jump = h.state.jump.expect("something is lit");
+            assert_eq!(jump.id, if shows { id } else { "appearance.theme" }, "retro {retro}: {id}");
+            assert!(jump.lit.is_some(), "retro {retro}: {id} is found and brought into view");
+        }
+    }
+}
+
 /// Controls that keep a choice are settings, found by the search, never "actions that change no setting": Don't tell
 /// me again (a hint muted for good) and I agree (the agreement for translation by Orbiters).
 #[test]
@@ -1314,6 +1375,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("network.rs"),
         include_str!("perf_card.rs"),
         include_str!("appearance.rs"),
+        include_str!("appearance_looks.rs"),
         // About's Uninstall row (batch 1203 A).
         include_str!("uninstall_offer.rs"),
         // Database backup (batch 1215).

@@ -16,7 +16,7 @@ use orbiters_projects::photoshoot::{
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Variant};
-use orbiters_ui::{icons, paint};
+use orbiters_ui::{icons, paint, retro};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -911,6 +911,8 @@ fn draw_ink_colors(ui: &mut Ui, w: f32, salt: &'static str, chosen: &mut i32, en
         let (ink, paper) = c.colors();
         let rgb = |c: [u8; 3]| if enabled { rgb(c) } else { theme::alpha(rgb(c), 0.35) };
         let p = ui.painter();
+        // (Colours to choose stay those colours in any look: here, and in the pickers below.)
+        retro::keep(p, cell);
         p.rect_filled(cell, theme::radius(6.0), rgb(paper));
         p.rect_stroke(cell, theme::radius(6.0), Stroke::new(1.0, theme::white(0.14 + 0.1 * hover)), StrokeKind::Inside);
         let y = cell.center().y;
@@ -1096,7 +1098,7 @@ fn draw_text_tab(
             } else {
                 Stroke::NONE
             };
-            ui.painter().rect_filled(r, theme::radius(14.0), fill);
+            ui.painter().rect_filled(r, theme::radius(14.0), orbiters_ui::retro::chosen(fill, f32::from(selected)));
             if border.width > 0.0 {
                 ui.painter().rect_stroke(r, theme::radius(14.0), border, StrokeKind::Inside);
             }
@@ -1174,6 +1176,7 @@ fn draw_text_tab(
         }
 
         // Visual "Aa" preview rendered with the actual chosen color and look treatment!
+        retro::keep(ui.painter(), Rect::from_center_size(pos2(r.center().x, r.top() + 24.0), vec2(r.width() - 8.0, 40.0)));
         draw_look_specimen(ui.painter(), pos2(r.center().x, r.top() + 26.0), key, text_c);
         widgets::text_truncated(
             ui.painter(),
@@ -1236,7 +1239,7 @@ fn draw_text_section_label(ui: &mut Ui, w: f32, title: &str) {
         ui.painter(),
         pos2(r.left() + 2.0, r.center().y),
         Align2::LEFT_CENTER,
-        &Txt::new(title, 11.0).weight(weight::SEMIBOLD).color(theme::fg_3()),
+        &Txt::new(retro::caps(title), 11.0).weight(weight::SEMIBOLD).color(theme::fg_3()),
     );
 }
 
@@ -1361,6 +1364,10 @@ fn draw_swatch_tile(
 
     let inner = rect.shrink(2.0);
     let tint = if disabled { Color32::WHITE.gamma_multiply(0.40) } else { Color32::WHITE };
+    if tex.is_some() || solid_fill.is_some() {
+        // (A light and a background are chosen by their colours.)
+        retro::keep(&p, inner);
+    }
 
     if let Some(t) = tex {
         match fit {
@@ -1515,6 +1522,7 @@ fn draw_color_swatch_row(
         }
         let c = Color32::from_rgb((rgb[0] * 255.0).round() as u8, (rgb[1] * 255.0).round() as u8, (rgb[2] * 255.0).round() as u8);
         let active = (rgba[0] - rgb[0]).abs() < 0.03 && (rgba[1] - rgb[1]).abs() < 0.03 && (rgba[2] - rgb[2]).abs() < 0.03;
+        retro::keep(ui.painter(), Rect::from_center_size(r.center(), vec2(d - 3.0, d - 3.0)));
         ui.painter().circle_filled(r.center(), d * 0.5 - 1.5, c);
         ui.painter().circle_stroke(
             r.center(),
@@ -1573,6 +1581,7 @@ fn draw_inline_color_picker(
 
             // 1. SV gradient square
             let (sv_rect, _) = ui.allocate_exact_size(vec2(iw, sv_h), Sense::hover());
+            retro::keep(ui.painter(), sv_rect.expand(8.0));
             paint_sv_square(ui.painter(), sv_rect, h);
             let sv_resp = ui.interact(sv_rect, Id::unique((salt, "sv")), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Crosshair);
             if let (true, Some(ptr)) = (sv_resp.is_pointer_button_down_on() || sv_resp.dragged(), sv_resp.interact_pointer_pos()) {
@@ -1596,6 +1605,7 @@ fn draw_inline_color_picker(
 
             // 2. Hue rainbow bar
             let (hue_rect, _) = ui.allocate_exact_size(vec2(iw, 12.0), Sense::hover());
+            retro::keep(ui.painter(), hue_rect.expand(8.0));
             paint_hue_bar(ui.painter(), hue_rect);
             let hue_resp = ui.interact(hue_rect, Id::unique((salt, "hue")), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
             if let (true, Some(ptr)) = (hue_resp.is_pointer_button_down_on() || hue_resp.dragged(), hue_resp.interact_pointer_pos()) {
@@ -1621,7 +1631,7 @@ fn draw_inline_color_picker(
 
             // 3. Footer row: curated dots (left) + Hex input + Reset link (right)
             let (foot, _) = ui.allocate_exact_size(vec2(iw, 28.0), Sense::hover());
-            let reset_txt = Txt::new(tr("Reset"), 11.0).weight(weight::MEDIUM);
+            let reset_txt = Txt::new(retro::caps(tr("Reset")), 11.0).weight(weight::MEDIUM);
             let reset_w = widgets::text_size(ui, &reset_txt).x + 16.0;
             let hex_w = 80.0;
 
@@ -1663,6 +1673,7 @@ fn draw_inline_color_picker(
                     let dr_resp = ui.interact(dr, Id::unique((salt, "dot", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let c = Color32::from_rgb((rgb[0] * 255.0).round() as u8, (rgb[1] * 255.0).round() as u8, (rgb[2] * 255.0).round() as u8);
                     let active = (rgba[0] - rgb[0]).abs() < 0.03 && (rgba[1] - rgb[1]).abs() < 0.03 && (rgba[2] - rgb[2]).abs() < 0.03;
+                    retro::keep(ui.painter(), Rect::from_center_size(dr.center(), vec2(d - 2.0, d - 2.0)));
                     ui.painter().circle_filled(dr.center(), d * 0.5 - 1.0, c);
                     ui.painter().circle_stroke(
                         dr.center(),

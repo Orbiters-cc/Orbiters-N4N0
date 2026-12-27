@@ -380,7 +380,7 @@ fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<
     page.anchors.insert(format!("elsewhere-{salt}"), rect);
     let fill = if said.tone == Tone::Calm { theme::surface() } else { theme::mix(theme::ink_900(), said.tone.color(), 0.12) };
     let p = ui.painter();
-    p.set(ground, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(14.0), fill, 1.0 / ctx.pixels_per_point())));
+    orbiters_ui::widgets::frame_at(&p, ground, rect, 14.0, fill);
     let icon_at = pos2(rect.left() + 24.0, rect.top() + 25.0);
     if said.tone == Tone::Working {
         feedback::spinner(p, icon_at, 7.0, 2.0, theme::accent());
@@ -537,7 +537,7 @@ fn contents(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, remote: &Remote, she
     let h = picture.height() + 14.0 + cu.min_rect().height() + 16.0;
     let rect = Rect::from_min_size(top_left, vec2(w, h));
     let p = ui.painter().clone();
-    p.set(ground, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ctx.pixels_per_point())));
+    super::super::ui::frame(&p, Some(ground), rect);
     cover(&p, page, remote, picture, corners, 1.0);
     let shade = Rect::from_min_max(pos2(picture.left(), picture.top() + picture.height() * 0.35), picture.max);
     paint::fill_gradient(&p, &paint::rounded_rect_points_corners(shade, [0.0; 4]), &Gradient::vertical(shade, &[(0.0, Color32::TRANSPARENT), (1.0, theme::alpha(theme::ink_950(), 0.82))]));

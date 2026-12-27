@@ -1,0 +1,11 @@
+{
+  "Smooth in your headset at {rate} Hz: at most {ms} ms": "헤드셋 {rate} Hz에서 부드럽게: 최대 {ms} ms",
+  "Smooth on this screen at {rate} Hz: at most {ms} ms": "이 화면 {rate} Hz에서 부드럽게: 최대 {ms} ms",
+  "Lower is better": "낮을수록 좋아요",
+  "At rest: no frame to draw": "쉬는 중: 그릴 프레임 없음",
+  "no frame": "프레임 없음",
+  "Above the dashed line, a frame takes longer than this screen waits for one.": "점선 위에서는 한 프레임이 이 화면이 기다리는 시간보다 오래 걸려요.",
+  "Programs": "프로그램",
+  "How long each frame of N4N0 takes to make, over the last five minutes. Lower is better.": "최근 5분 동안 N4N0이 각 프레임을 만드는 데 걸린 시간이에요. 낮을수록 좋아요.",
+  "N4N0 beside VRChat and the whole computer, over the last five minutes.": "최근 5분 동안의 N4N0과 VRChat, 컴퓨터 전체예요."
+}

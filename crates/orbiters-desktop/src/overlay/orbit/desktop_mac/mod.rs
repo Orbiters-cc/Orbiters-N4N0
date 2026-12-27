@@ -1241,6 +1241,7 @@ impl Desk {
         if self.translations.needs_display_rate() {
             wait = wait.min(panel::frame_interval(self.mtm, &game));
         }
+        self.meter.screen(Some(1.0 / panel::frame_interval(self.mtm, &game).as_secs_f32()));
         self.end(now, wait)
     }
 

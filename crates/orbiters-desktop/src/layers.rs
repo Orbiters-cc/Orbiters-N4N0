@@ -39,6 +39,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "cleared_memory",
         // The pictures' index as this process last read it (std and the core), for the service, the window and the menus.
         "shot_index",
+        // Batch 1241: what a slow quit waited for, step by step (std and the core), told by the controller and `children`.
+        "quit_times",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -58,7 +60,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("surface", &[
         // Batch 1239: how far a download or an upload is, its words and its strip, for the pages and the menus.
         "transfer_view",
-        "translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
+        "translate_words", "appearance", "footprint_view", "live_graph", "screen_rate", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
         "dev_input",
         // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`; egui and std only), read by the window.

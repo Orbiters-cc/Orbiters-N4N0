@@ -1,0 +1,11 @@
+{
+  "Smooth in your headset at {rate} Hz: at most {ms} ms": "Плавно в шлеме при {rate} Гц: не больше {ms} мс",
+  "Smooth on this screen at {rate} Hz: at most {ms} ms": "Плавно на этом экране при {rate} Гц: не больше {ms} мс",
+  "Lower is better": "Чем ниже, тем лучше",
+  "At rest: no frame to draw": "В покое: нет кадров для отрисовки",
+  "no frame": "нет кадра",
+  "Above the dashed line, a frame takes longer than this screen waits for one.": "Выше пунктирной линии кадр занимает больше времени, чем этот экран его ждёт.",
+  "Programs": "Программы",
+  "How long each frame of N4N0 takes to make, over the last five minutes. Lower is better.": "Сколько N4N0 делает каждый кадр, за последние пять минут. Чем ниже, тем лучше.",
+  "N4N0 beside VRChat and the whole computer, over the last five minutes.": "N4N0 рядом с VRChat и всем компьютером, за последние пять минут."
+}

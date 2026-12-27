@@ -4,7 +4,7 @@
 use crate::anim::{self, Spring};
 use crate::paint;
 use crate::theme::{self, weight, Txt};
-use crate::{fonts, icons};
+use crate::{fonts, icons, retro};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Id, IdSalt, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,6 +178,7 @@ pub fn note_control(ctx: &egui::Context, label: &str, rect: Rect, enabled: bool)
 /// Paints a Phosphor glyph centred on `center` (or N4N0's face, [`icons::N4N0`], its mark, [`icons::N4N0_MARK`], or
 /// Blender's logo, [`icons::BLENDER`]).
 pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32) {
+    let color = drawn_in(glyph, color);
     if glyph == icons::N4N0 {
         return crate::n4n0_face::icon(painter, center, size, color);
     }
@@ -195,6 +196,7 @@ pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
 
 /// Paints the filled variant of a Phosphor glyph (N4N0's face and mark are filled already).
 pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32) {
+    let color = drawn_in(glyph, color);
     if glyph == icons::N4N0 {
         return crate::n4n0_face::icon(painter, center, size, color);
     }
@@ -208,6 +210,14 @@ pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color:
         return crate::discord_logo::glyph(painter, center, size, color);
     }
     paint_icon_cached(painter, center, glyph, size, true, color);
+}
+
+/// The colour a glyph that is a picture of its own (a logo, made once for each colour) is drawn in: the theme's.
+fn drawn_in(glyph: &str, color: Color32) -> Color32 {
+    if retro::on() && [icons::N4N0, icons::N4N0_MARK, icons::BLENDER].contains(&glyph) {
+        return retro::mapped(color);
+    }
+    color
 }
 
 /// Identity hasher for already-hashed 64-bit FNV-1a keys in [`FastGalleyCache`] (avoids SipHash per text/icon lookup).
@@ -681,6 +691,16 @@ pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
     paint::fill_squircle(painter, rect, theme::squircle(radius), fill);
 }
 
+/// [`frame`] in the place kept for it before what lies on it was drawn (`painter.add(Shape::Noop)`), once its size is known.
+pub fn frame_at(painter: &Painter, at: egui::layers::ShapeIdx, rect: Rect, radius: f32, fill: Color32) {
+    if retro::on() {
+        painter.set(at, egui::Shape::rect_filled(rect, theme::radius(radius), fill));
+        return;
+    }
+    painter.set(at, egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), fill, 1.0 / painter.ctx().pixels_per_point())));
+    crate::surface::filled(painter, at, rect, radius, fill);
+}
+
 /// A flat card behind `rect`.
 pub fn card(painter: &Painter, rect: Rect, radius: f32) {
     frame(painter, rect, radius, theme::surface());
@@ -756,8 +776,16 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
     if !painter.clip_rect().intersects(rect.expand(44.0)) {
         return;
     }
+    if retro::on() {
+        retro::window(painter, rect, radius, theme::surface_strong());
+        return;
+    }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
     frame(painter, rect, radius, theme::surface_strong());
+    if crate::looks::corners() != crate::looks::Corners::Squircle {
+        paint::stroke_squircle(painter, rect, theme::squircle(radius), theme::hairline());
+        return;
+    }
     let feather = 1.0 / painter.ctx().pixels_per_point();
     painter.add(egui::Shape::mesh(squircle_stroke_mesh_fast(rect, theme::squircle(radius), theme::hairline(), feather)));
 }
@@ -882,7 +910,7 @@ impl<'a> Button<'a> {
 
     pub fn desired_width(&self, ui: &Ui) -> f32 {
         let (_, pad, size, gap, icon_size) = self.metrics();
-        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &Txt::new(self.label, size).weight(weight::MEDIUM)).x };
+        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &Txt::new(retro::caps(self.label), size).weight(weight::MEDIUM)).x };
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
         self.width.unwrap_or(text_w + icon_w + pad * 2.0)
     }
@@ -942,6 +970,8 @@ impl<'a> Button<'a> {
         }
         let r = bg.height() * 0.5;
         let fg = match self.variant {
+            // (What is a danger or a warning is given its form where the pass ends; its words are words.)
+            _ if retro::on() => retro::button(&painter, bg, self.variant, hover, press),
             Variant::Primary => {
                 painter.rect_filled(bg, theme::radius(r), theme::mix(theme::accent(), theme::accent_hover(), hover));
                 theme::on_accent()
@@ -976,7 +1006,7 @@ impl<'a> Button<'a> {
         let label_galley = if self.label.is_empty() {
             None
         } else {
-            let txt = Txt::new(self.label, size).weight(weight::MEDIUM).color(fg);
+            let txt = Txt::new(retro::caps(self.label), size).weight(weight::MEDIUM).color(fg);
             Some(layout_placeholder(&painter, &txt, f32::INFINITY, false))
         };
         let text_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);
@@ -1096,6 +1126,9 @@ impl<'a> IconButton<'a> {
         };
         if hover > 0.001 {
             p.circle_filled(r.center(), r.width() * 0.5, bg);
+            if retro::on() {
+                p.circle_stroke(r.center(), r.width() * 0.5, Stroke::new(1.0, theme::alpha(theme::accent(), hover)));
+            }
         }
         icon(p, r.center(), self.glyph, self.icon_size, fg);
     }
@@ -1134,13 +1167,13 @@ impl<'a, T> SegOption<'a, T> {
 }
 
 /// The width of each option of a [`segmented`] control, as it lays them out.
-fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> Vec<f32> {
-    let (pad_x, size) = if small { (12.0, 12.0) } else { (14.0, 13.0) };
+fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool, size: f32) -> Vec<f32> {
+    let pad_x = if small { 12.0 } else { 14.0 };
     let badge_txt = |b: &str| Txt::new(b.to_uppercase(), 9.5).weight(weight::SEMIBOLD).tracking(0.04).color(theme::fg_2());
     options
         .iter()
         .map(|o| {
-            let t = text_size(ui, &Txt::new(o.label, size).weight(weight::MEDIUM)).x;
+            let t = text_size(ui, &Txt::new(retro::caps(o.label), size).weight(weight::MEDIUM)).x;
             let b = o.badge.map(|b| text_size(ui, &badge_txt(b)).x + 12.0 + 6.0).unwrap_or(0.0);
             t + b + pad_x * 2.0
         })
@@ -1150,7 +1183,7 @@ fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> Vec<
 /// The whole width a [`segmented`] control takes with these options (its track), in this language: for a row to know
 /// whether it fits before it is drawn.
 pub fn segmented_width<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> f32 {
-    segment_widths(ui, options, small).iter().sum::<f32>() + 8.0
+    segment_widths(ui, options, small, if small { 12.0 } else { 13.0 }).iter().sum::<f32>() + 8.0
 }
 
 /// The options' widths fitted to `avail` (Night PG2-9: a control wider than its column pushed the column out, and
@@ -1183,12 +1216,25 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
     let id = ui.scope_id().with(id_salt);
     let (item_h, size) = if small { (28.0, 12.0) } else { (32.0, 13.0) };
     let badge_txt = |b: &str| Txt::new(b.to_uppercase(), 9.5).weight(weight::SEMIBOLD).tracking(0.04).color(theme::fg_2());
-    let widths = fit_segments(segment_widths(ui, options, small), if small { 12.0 } else { 14.0 }, ui.available_width());
+    let pad_x = if small { 12.0 } else { 14.0 };
+    let mut widths = segment_widths(ui, options, small, size);
+    // (What is beside the words: the track's own edge, and 6 points a side of each.)
+    let beside = 8.0 + options.len() as f32 * 12.0;
+    let wide = widths.iter().sum::<f32>() - options.len() as f32 * pad_x * 2.0;
+    let fitted = retro::fit(size, wide, ui.available_width() - beside);
+    if fitted != size {
+        widths = segment_widths(ui, options, small, fitted);
+    }
+    let size = fitted;
+    let widths = fit_segments(widths, pad_x, ui.available_width());
     let track_w = widths.iter().sum::<f32>() + 8.0;
     let (track, _) = ui.allocate_exact_size(vec2(track_w, item_h + 8.0), Sense::hover());
     mark_control(&key, "segments", track);
     let painter = ui.painter();
     painter.rect_filled(track, theme::radius(track.height() * 0.5), theme::surface_soft());
+    if retro::on() {
+        painter.rect_stroke(track, theme::radius(track.height() * 0.5), Stroke::new(1.0, retro::dim()), StrokeKind::Inside);
+    }
 
     let mut rects = Vec::with_capacity(options.len());
     let mut x = track.left() + 4.0;
@@ -1219,7 +1265,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
         let w = w.clamp(0.0, (track.width() - 8.0).max(0.0));
         let l = l.clamp(4.0, (track.width() - 4.0 - w).max(4.0));
         let pill = Rect::from_min_size(pos2(track.left() + l, r.top()), vec2(w, r.height()));
-        painter.rect_filled(pill, theme::radius(pill.height() * 0.5), theme::ink_600());
+        painter.rect_filled(pill, theme::radius(pill.height() * 0.5), if retro::on() { theme::accent() } else { theme::ink_600() });
     }
 
     for (i, o) in options.iter().enumerate() {
@@ -1237,7 +1283,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
         if o.disabled {
             p.multiply_opacity(0.45);
         }
-        let label = Txt::new(o.label, size).weight(weight::MEDIUM).color(color);
+        let label = Txt::new(retro::caps(o.label), size).weight(weight::MEDIUM).color(color);
         let label_galley = layout_placeholder(&p, &label, f32::INFINITY, false);
         let lw = label_galley.size().x;
         let badge_galley = o.badge.map(|b| {
@@ -1313,7 +1359,13 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
     let press = anim::toggle(ctx, id.with("p"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
     let track = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.08 * press));
     let p = ui.painter();
-    p.rect_filled(track, theme::radius(track.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), fill));
+    if retro::on() {
+        retro::switch(p, track, k.clamp(0.0, 1.0), fill, resp.hovered());
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+        return changed;
+    }
+    // (A switch is one whatever the corners and the cards: a mesh, which neither takes.)
+    paint::fill_convex(p, &paint::circular_points_corners(track, [track.height() * 0.5; 4]), |_| theme::mix(theme::ink_600(), theme::accent(), fill));
     let knob_r = 10.0 * (1.0 - 0.08 * press);
     let x = track.left() + 4.0 + knob_r + k * (track.width() - 8.0 - knob_r * 2.0);
     let c = pos2(x, track.center().y);
@@ -1362,14 +1414,20 @@ pub fn slider(
     let hover = anim::toggle(ctx, id.with("hover"), resp.hovered() || resp.dragged(), Spring::SNAPPY);
     let p = ui.painter();
     let bar = Rect::from_center_size(track_rect.center(), vec2(track_rect.width(), 6.0));
-    p.rect_filled(bar, theme::radius(3.0), theme::white(0.09));
-    if fill_t > 0.0 {
-        let fill = Rect::from_min_size(bar.min, vec2((bar.width() * fill_t).max(6.0), bar.height()));
-        p.rect_filled(fill, theme::radius(3.0), theme::accent());
+    if retro::on() {
+        retro::level(p, bar.expand2(vec2(0.0, 2.0)), fill_t, theme::accent());
+        let knob = Rect::from_center_size(pos2(bar.left() + bar.width() * knob_t, bar.center().y), vec2(8.0 + 2.0 * hover, 22.0));
+        retro::cut_box(p, knob, 0.0, retro::hot(), Stroke::new(2.0, theme::ink_950()));
+    } else {
+        p.rect_filled(bar, theme::radius(3.0), theme::white(0.09));
+        if fill_t > 0.0 {
+            let fill = Rect::from_min_size(bar.min, vec2((bar.width() * fill_t).max(6.0), bar.height()));
+            p.rect_filled(fill, theme::radius(3.0), theme::accent());
+        }
+        let c = pos2(bar.left() + bar.width() * knob_t, bar.center().y);
+        let r = 9.0 + 1.0 * hover;
+        p.circle_filled(c, r, Color32::WHITE);
     }
-    let c = pos2(bar.left() + bar.width() * knob_t, bar.center().y);
-    let r = 9.0 + 1.0 * hover;
-    p.circle_filled(c, r, Color32::WHITE);
     let label = Txt::new(format(*value), 12.5).color(theme::fg_2());
     text(p, pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, &label);
     resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -1418,7 +1476,9 @@ fn field_frame(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, 
     let p = ui.painter().clone();
     // The website's input: a flat zinc field, a green ring while focused.
     p.rect_filled(rect, theme::radius(radius), theme::ink_750());
-    if ring > 0.01 {
+    if retro::on() {
+        retro::field(&p, rect, radius, ring);
+    } else if ring > 0.01 {
         p.rect_stroke(rect, theme::radius(radius), Stroke::new(2.0, theme::alpha(theme::accent(), 0.8 * ring)), StrokeKind::Outside);
     }
     let mut inner = rect.shrink2(vec2(12.0, 0.0));
@@ -1433,7 +1493,7 @@ fn field_frame(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, hint: &str, 
     let edit = egui::TextEdit::singleline(value)
         .id(id)
         .frame(egui::Frame::NONE)
-        .hint_text(egui::RichText::new(hint.to_string()).color(theme::fg_4()).font(font.clone()))
+        .hint_text(egui::RichText::new(hint.to_string()).color(theme::fg_3()).font(font.clone()))
         .font(font)
         .text_color(theme::fg())
         .desired_width(inner.width())
@@ -1608,11 +1668,11 @@ pub fn section_header(ui: &mut Ui, glyph: &str, title: &str, subtitle: Option<&s
     let x = tile.right() + 12.0;
     match subtitle {
         Some(sub) => {
-            text_truncated(p, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), rect.right() - x);
+            text_truncated(p, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(retro::caps(title), 15.5).weight(weight::SEMIBOLD), rect.right() - x);
             text_truncated(p, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.0).color(theme::fg_3()), rect.right() - x);
         }
         None => {
-            text_truncated(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), rect.right() - x);
+            text_truncated(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &Txt::new(retro::caps(title), 15.5).weight(weight::SEMIBOLD), rect.right() - x);
         }
     }
 }
@@ -1674,8 +1734,12 @@ pub fn separator(ui: &mut Ui) {
 pub fn progress(ui: &mut Ui, id: Id, fraction: f32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, theme::radius(height * 0.5), theme::white(0.07));
     let f = anim::spring_from(ui.ctx(), id, [0.0], [fraction.clamp(0.0, 1.0)], Spring::SOFT)[0].clamp(0.0, 1.0);
+    if retro::on() {
+        retro::level(p, rect, f, if fraction > 0.9 { theme::DANGER } else { theme::accent() });
+        return;
+    }
+    p.rect_filled(rect, theme::radius(height * 0.5), theme::white(0.07));
     if f > 0.001 {
         let fill = Rect::from_min_size(rect.min, vec2((rect.width() * f).max(height), height));
         if fraction > 0.9 {
@@ -1757,6 +1821,7 @@ pub struct Chip<'a> {
     person: Option<Option<&'a egui::TextureHandle>>,
     selected: bool,
     removable: bool,
+    control: bool,
     enabled: bool,
     id_salt: Option<IdSalt>,
 }
@@ -1772,7 +1837,13 @@ pub struct ChipResponse {
 
 impl<'a> Chip<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, glyph: None, tone: None, person: None, selected: false, removable: false, enabled: true, id_salt: None }
+        Self { label, glyph: None, tone: None, person: None, selected: false, removable: false, control: false, enabled: true, id_salt: None }
+    }
+
+    /// It does something of its own, as a button beside it does, rather than naming one of several: written as those are.
+    pub fn control(mut self) -> Self {
+        self.control = true;
+        self
     }
 
     pub fn icon(mut self, glyph: &'a str) -> Self {
@@ -1816,7 +1887,7 @@ impl<'a> Chip<'a> {
     }
 
     fn label_txt(&self) -> Txt {
-        Txt::new(self.label, 12.5).weight(weight::MEDIUM)
+        Txt::new(if self.control { retro::caps(self.label) } else { self.label.into() }, 12.5).weight(weight::MEDIUM)
     }
 
     fn lead(&self) -> f32 {

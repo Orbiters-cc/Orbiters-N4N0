@@ -491,9 +491,6 @@ fn resources_watched() -> bool {
 /// The name of the loop that reads the processes' figures (its wake-ups are counted under it).
 const RESOURCES: &str = "n4n0-resources";
 
-/// The loops' last seconds (the overlay's, the desktop panels'), while the Live view shows.
-static LIVE_LOOPS: std::sync::Mutex<crate::perf::live::Loops> = std::sync::Mutex::new(crate::perf::live::Loops::new());
-
 /// The whole computer now: its processor since `times` (the last look's, kept for the next), memory, graphics card.
 fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::GpuNow>, gpu_missing: bool) -> crate::parts::footprint::Machine {
     let now = crate::perf::system_times();
@@ -548,9 +545,68 @@ impl Controller {
         self.resources_asked(was);
     }
 
-    /// A loop's last second came (the overlay's, the desktop panels'), for the Live view's next point.
+    /// A page that shows the graphs misses points: they are handed out at once, not at the next one.
+    pub fn live_whole(&self) {
+        self.recorder.locked().ask_whole();
+        self.rests.wake(RESOURCES);
+    }
+
+    /// A loop's last second came (the overlay's, the desktop panels', the window's), for the recording's next point.
     pub fn live_turns(&self, turns: crate::perf::live::LiveTurns) {
-        LIVE_LOOPS.locked().note(Instant::now(), turns);
+        self.recorder.locked().note(Instant::now(), turns);
+    }
+
+    /// The points recorded since the start, and what one took on average (`--idle-service`).
+    pub fn recording_cost(&self) -> (u32, Duration) {
+        self.recorder.locked().cost_in_all()
+    }
+
+    /// The watchers looked at the processes, and no page shows the figures (their own loop records then): a point of the recording
+    /// rides on that look when one is due (`crate::perf::recorder`).
+    pub(super) fn record_unwatched(&self) {
+        if !resources_watched() {
+            self.record(self.unwatched_every());
+        }
+    }
+
+    /// How often a point is recorded while nobody looks at the figures.
+    pub(super) fn unwatched_every(&self) -> Duration {
+        use crate::perf::recorder::{AT_REST, BESIDE};
+        let beside = {
+            let snap = self.view();
+            snap.vrchat.running || snap.steamvr.running
+        } || self.shown();
+        if beside { BESIDE } else { AT_REST }
+    }
+
+    /// A point of the recording when one is due at a cadence of `every`: the processes, the whole computer, the graphics card and the
+    /// loops' frame times. What was read, for a page that shows it; none when none was due, or when this look is only the one to count
+    /// the next from.
+    fn record(&self, every: Duration) -> Option<(Footprint, crate::parts::footprint::Machine)> {
+        let mut recorder = self.recorder.locked();
+        let now = Instant::now();
+        if !recorder.due(now, every) {
+            return None;
+        }
+        let first = recorder.stale(now, every);
+        let gpu = recorder.graphics(now);
+        let missing = recorder.gpu_missing();
+        let mut machine = machine_now(&mut recorder.times, gpu.as_ref(), missing);
+        let read = self.read_processes(&mut recorder, first, gpu.as_ref())?;
+        // The whole card is the one shown beside VRChat, named (two cards are never added together).
+        if let Some(card) = &read.card {
+            machine.gpu_percent = Some(card.whole);
+            machine.vram_used_mb = card.vram_mb.or(machine.vram_used_mb);
+            machine.gpu_card = card.name.clone();
+            machine.gpu_card_of_vrchat = card.of_vrchat;
+        }
+        machine.vrchats = read.vrchats as u16;
+        machine.live_every_ms = every.as_millis() as u32;
+        let turns = recorder.turns(now, || crate::perf::keeper().locked().loop_now(now));
+        let point = crate::perf::live::point(recorder.next_seq(), unix_ms(), &read.rows, &machine, crate::perf::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
+        recorder.push(now, every, point);
+        recorder.cost(now.elapsed());
+        Some((read, machine))
     }
 }
 
@@ -639,18 +695,12 @@ impl Controller {
         crate::audio_devices::keep_listed();
     }
 
-    /// The footprint of Orbiters' processes and VRChat's, read only while a panel shows it, and the world performance summaries.
+    /// The footprint of Orbiters' processes and VRChat's while a panel shows it (nobody looking, the watchers record it:
+    /// [`Controller::record_unwatched`]), and the world performance summaries.
     pub(super) fn start_resources(self: &Shared) {
         use super::scheduler::{Lane, Step};
-        let mut system = sysinfo::System::new();
-        let mut before: Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)> = None;
-        // Round 5: the graphics card's counters, open only while a footprint panel shows ([`footprint_watched`]).
-        let mut gpu: Option<crate::perf::gpu::Gpu> = None;
-        let mut gpu_missing = false;
-        let mut times: Option<(u64, u64)> = None;
-        let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
-        // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
-        let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
+        // Whether the figures stand in the state, and when the world performance summaries were last tried.
+        let (mut published, mut sent): (bool, Option<Instant>) = (false, None);
         self.schedule(
             Lane::Local,
             RESOURCES,
@@ -665,69 +715,36 @@ impl Controller {
                 let live = live_watched();
                 let fast = translation_watched() || live;
                 let watched = footprint_watched() || fast;
-                // Read only while a panel that shows the figures holds its lease (batch 1215); a window or an overlay linked is
-                // not enough: on another page it showed none of them and still had them read and published every 3 s.
-                let shown = watched;
-                if !shown && read.take().is_some() {
-                    // Nobody looks any more: no figure is left to stand for later (the next panel waits a moment for fresh ones).
-                    before = None;
+                // Published only while a panel that shows the figures holds its lease (batch 1215); a window or an overlay linked is
+                // not enough: on another page it showed none of them and still had them published every 3 s.
+                if !watched && std::mem::take(&mut published) {
+                    // Nobody looks any more: no figure is left to stand for later.
                     ctl.n4n0.set_resources(Vec::new());
-                }
-                if !live {
-                    tail.clear();
-                }
-                if !watched && (gpu.is_some() || gpu_missing) {
-                    gpu = None;
-                    gpu_missing = false;
-                    times = None;
                     ctl.update(|s| s.footprint = Default::default());
                 }
-                // Read while something shows it. Keep the slower cadence beside a game on a Mac.
-                // A footprint panel: every two seconds, the graphics card with it.
-                let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else if fast { 1 } else if watched { 2 } else { 3 });
-                if shown && read.is_none_or(|at| at.elapsed() + Duration::from_millis(if fast { 150 } else { 500 }) >= every) {
-                    if watched && gpu.is_none() && !gpu_missing {
-                        gpu = crate::perf::gpu::Gpu::open();
-                        gpu_missing = gpu.is_none();
-                    }
-                    let gpu_now = gpu.as_mut().and_then(|g| g.sample());
-                    let machine = watched.then(|| machine_now(&mut times, gpu_now.as_ref(), gpu_missing));
-
-                    // What a processor did needs two looks: the second follows the first at the next turn.
-                    let first = cfg!(any(windows, target_os = "macos")) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
-                    let read_now = if cfg!(any(windows, target_os = "macos")) {
-                        if first {
-                            before = None;
-                        }
-                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref())
-                    } else {
-                        Some(ctl.n4n0_resources(&mut system))
-                    };
-                    read = if first { None } else { Some(Instant::now()) };
-                    if let Some(mut machine) = machine {
-                        if let Some(read) = read_now.as_ref() {
-                            // The whole card is the one shown beside VRChat, named (two cards are never added together).
-                            if let Some(card) = &read.card {
-                                machine.gpu_percent = Some(card.whole);
-                                machine.vram_used_mb = card.vram_mb.or(machine.vram_used_mb);
-                                machine.gpu_card = card.name.clone();
-                                machine.gpu_card_of_vrchat = card.of_vrchat;
-                            }
-                            machine.vrchats = read.vrchats as u16;
-                        }
-                        // The Live view: this reading is its next point, with the loop's last second.
-                        if let (true, Some(read)) = (live, read_now.as_ref()) {
-                            seq += 1;
-                            let turns = LIVE_LOOPS.locked().now(Instant::now());
-                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::perf::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
-                            crate::perf::live::push_tail(&mut tail, point);
-                        }
-                        // How often a point comes (every second, or every 15 s beside a game on a Mac): the graph's gaps go by it.
-                        machine.live_every_ms = every.as_millis() as u32;
-                        machine.live = live;
-                        machine.tail = tail.clone();
+                // A footprint panel: every two seconds. Beside a game on a Mac, as when nobody looks: a point takes 0.3 ms there (2026-12-27), publishing it more.
+                let every = if ctl.game_on_this_mac() { crate::perf::recorder::BESIDE } else { Duration::from_secs(if fast { 1 } else { 2 }) };
+                let mut primed = false;
+                if watched {
+                    if let Some((read, mut machine)) = ctl.record(every) {
+                        published = true;
+                        ctl.n4n0.set_resources(read.rows);
+                        machine.live = true;
+                        machine.tail = ctl.recorder.locked().handed();
                         ctl.update(|s| s.footprint = machine);
+                    } else if ctl.recorder.locked().whole_asked() {
+                        // A page just opened between two points: what was recorded, at once.
+                        published = true;
+                        let tail = ctl.recorder.locked().handed();
+                        if !tail.is_empty() {
+                            ctl.update(|s| {
+                                s.footprint.live = true;
+                                s.footprint.live_every_ms = every.as_millis() as u32;
+                                s.footprint.tail = tail;
+                            });
+                        }
                     }
+                    primed = !ctl.recorder.locked().made();
                 }
                 // Where the 3D captures N4N0's menu shows stand (their recording, 3D view and shares).
                 let captures = ctl.menu_captures_tick();
@@ -740,7 +757,6 @@ impl Controller {
                     ctl.performance_send_if_due(false);
                 }
                 // A first look only takes the scan to compare with: the second follows soon, so a panel that just opened fills at once.
-                let primed = shown && read.is_none();
                 Step::Wait(if fast || primed { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) })
             },
         );
@@ -773,36 +789,33 @@ impl Controller {
         self.n4n0.say_quick(text);
     }
 
-    /// [`Controller::n4n0_resources`] from one `NtQuerySystemInformation` call (`perf::scan`) instead of sysinfo's refresh,
-    /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
-    /// page shows or not (N-friend-lag, measured).
-    /// What it published (none at a first look, which only takes the scan to compare with).
-    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
+    /// The processes since the last look, from one `NtQuerySystemInformation` call (`perf::scan_cached`, shared with the watchers and
+    /// the self-check) instead of sysinfo's refresh, which opened every process: 8 ms a look instead of 61 ms with 494 processes on
+    /// Enzo's PC (N-friend-lag, measured). None at a `first` look, which only takes the
+    /// scan to compare with.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn read_processes(&self, recorder: &mut crate::perf::recorder::Recorder, first: bool, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
+        use crate::perf::recorder::Look;
         let now = Instant::now();
         // The second sample comes after 250 ms. Reusing an 800 ms old scan would show zero CPU.
         #[cfg(target_os = "macos")]
         let scan = crate::perf::scan_fresh();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let scan = crate::perf::scan_cached(Duration::from_millis(800));
-        let (then, old) = before.replace((now, std::sync::Arc::clone(&scan)))?;
-        let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
-        let started = crate::children::running();
-        let read = footprint(used.iter().map(Seen::from), std::process::id(), &started, gpu);
-        self.n4n0.set_resources(read.rows.clone());
-        Some(read)
+        let before = recorder.before.replace(Look { at: now, scan: std::sync::Arc::clone(&scan) }).filter(|_| !first)?;
+        let used = crate::perf::uses(&before.scan, &scan, now.duration_since(before.at).as_secs_f32());
+        Some(footprint(used.iter().map(Seen::from), std::process::id(), &crate::children::running(), gpu))
     }
 
-    /// CPU and memory of Orbiters' processes and VRChat's (the N4N0 page's footprint).
-    fn n4n0_resources(&self, system: &mut sysinfo::System) -> Footprint {
+    /// CPU and memory of Orbiters' processes and VRChat's. sysinfo's memory is the resident set here.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn read_processes(&self, recorder: &mut crate::perf::recorder::Recorder, _first: bool, _gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        let system = recorder.system.get_or_insert_with(sysinfo::System::new);
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
-        // sysinfo's memory is the resident set on the remaining platforms.
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
-        let started = crate::children::running();
-        let read = footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m, ..Default::default() }), std::process::id(), &started, None);
-        self.n4n0.set_resources(read.rows.clone());
-        read
+        Some(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m, ..Default::default() }), std::process::id(), &crate::children::running(), None))
     }
 }
 
@@ -1039,5 +1052,18 @@ mod footprint_tests {
         assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
         let rows = super::footprint(used.iter().map(Seen::from), std::process::id(), &[], None).rows;
         assert_eq!(rows[0].memory_mb, mine.private_working_mb);
+    }
+    /// Every three seconds while VRChat runs or the window is open, also with nobody on the graphs; rarely only when neither is there.
+    #[test]
+    fn the_recording_is_slow_only_with_the_window_closed_and_no_vrchat() {
+        use crate::perf::recorder::{AT_REST, BESIDE};
+        let c = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        assert_eq!(c.unwatched_every(), AT_REST);
+        c.update(|s| s.vrchat.running = true);
+        assert_eq!(c.unwatched_every(), BESIDE);
+        c.update(|s| s.vrchat.running = false);
+        let window = crate::mailbox::Mailbox::new(true);
+        c.subscribe(window.clone());
+        assert_eq!(c.unwatched_every(), BESIDE);
     }
 }

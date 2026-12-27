@@ -25,9 +25,12 @@ pub use crate::automations_view::{Command, Status};
 
 #[derive(Default)]
 pub(super) struct Runtime {
-    /// The account whose rules are loaded, and its store.
+    /// The account whose rules are loaded, and its store (`automations_book.rs`): the one signed in, else the last one that was; empty: none
+    /// ever was, and they are this computer's own.
     pub(super) account: Option<String>,
     pub(super) conn: Option<Connection>,
+    /// The folder of the stores, or a test's own (`automations_book.rs`): only with it is anything open while nobody is signed in.
+    pub(super) social: Option<std::path::PathBuf>,
     /// Requests dealt with in this run (also in the store).
     done: HashSet<String>,
     /// Requests whose rule could not check its conditions yet, since when (Unix seconds).
@@ -84,7 +87,7 @@ pub(super) fn test_folder(account: &str) -> std::path::PathBuf {
 }
 
 /// The store the account's rules are kept in (a folder of its own in tests: never the person's).
-fn open_store(account: &str) -> Result<Connection, StoreError> {
+pub(super) fn open_store(account: &str) -> Result<Connection, StoreError> {
     if cfg!(test) {
         return orbiters_core::history_store::open(&test_folder(account).join("history.sqlite3"));
     }
@@ -103,11 +106,9 @@ impl Controller {
     /// Home's list or the account's place was published changed: the account's rules are loaded when it changed, and fresh
     /// invite requests are judged.
     pub(super) fn automations_observe(&self, s: &Snapshot) {
+        self.automations_open(s, false);
         let account = signed_in(s).map(str::to_string);
-        if self.automations.locked().account != account {
-            self.automations_load(account.as_deref());
-        }
-        let Some(account) = account else { return };
+        let Some(account) = account.filter(|a| self.automations.locked().account.as_ref() == Some(a)) else { return };
         let rules = self.view().automations.rules.clone();
         if !rules.iter().any(|r| r.account == account) {
             return;
@@ -256,7 +257,7 @@ impl Controller {
     pub(super) fn automations_load(&self, account: Option<&str>) {
         let (conn, rules, history, problem) = match account {
             None => (None, Vec::new(), Vec::new(), None),
-            Some(a) => match open_store(a).and_then(|c| read_rules(&c).map(|r| (c, r))) {
+            Some(a) => match self.automations_store(a).and_then(|c| read_rules(&c).map(|r| (c, r))) {
                 Ok((conn, rules)) => {
                     let history = read_history(&conn);
                     (Some(conn), rules, history, None)
@@ -276,12 +277,13 @@ impl Controller {
             rt.gone = None;
             rt.moves = Default::default();
         }
+        let others = account.map_or(0, |a| self.automations_others(a));
         let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
         let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
         let super::flows::Read { flows, newer, ran, switches, hooks, board, came, mine } = self.flows_read();
         let chatgpt = self.chatgpt_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, came, mine, parameters: None, deaf: Vec::new(), vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.update(|s| s.automations = Status { account, others, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), running: Vec::new(), board, came, mine, parameters: None, deaf: Vec::new(), vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
         self.flows_were_running();
         self.messages_look_again();
         self.moves_ask(asks);
@@ -359,14 +361,19 @@ impl Controller {
     /// Carries out `command` for the account signed in, made by `by` (a new rule only). The rule kept, or why not.
     pub(super) fn automations_do(&self, command: Command, by: SetBy) -> Result<Option<Rule>, String> {
         let s = self.view();
-        let account = signed_in(&s).ok_or_else(|| tr("Sign in to VRChat in Settings first").to_string())?.to_string();
-        if self.automations.locked().account.as_deref() != Some(account.as_str()) {
-            self.automations_load(Some(&account));
-        }
+        self.automations_open(&s, true);
+        let signed = signed_in(&s).map(str::to_string);
+        // Whose they are; what is kept of flows needs nobody signed in.
+        let account = self.automations.locked().account.clone().filter(|a| signed.as_ref().is_none_or(|s| s == a));
+        let account = account.ok_or_else(|| tr("Sign in to VRChat in Settings first").to_string())?;
         let now = now_s();
         let mut rules = self.view().automations.rules.clone();
         let kept = match command {
             Command::Save { mut rule } => {
+                // It answers with the account's own invites: a new one is made with it there.
+                if signed.is_none() && !rules.iter().any(|r| r.id == rule.id) {
+                    return Err(tr("Sign in to VRChat in Settings first").into());
+                }
                 rule.account = account.clone();
                 match rules.iter().find(|r| r.id == rule.id && rule.id != 0) {
                     Some(old) => {

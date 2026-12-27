@@ -68,6 +68,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let n = n.saturating_sub(turns_before.get(name).copied().unwrap_or(0));
         (n > 0).then_some((name, n))
     }).collect();
+    let (points, each) = ctl.recording_cost();
+    println!("{points} points of the recording since the start, {:.2} ms each", each.as_secs_f64() * 1e3);
     println!("{:.1} controller loop turns a minute: {turns:?}", a_minute(turns.iter().map(|(_, n)| n).sum()));
     ctl.shutdown();
     crate::children::require_idle_host()

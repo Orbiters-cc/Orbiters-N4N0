@@ -603,7 +603,11 @@ struct FixChip {
     tone: Option<Color32>,
     enabled: bool,
     fraction: Option<f32>,
+    /// A cross at its end stops it.
+    stops: bool,
 }
+
+const STOP_W: f32 = 18.0;
 
 fn fix_chip(cx: &Cx) -> Option<FixChip> {
     use crate::parts::video_cacher::Status;
@@ -619,7 +623,7 @@ fn fix_chip(cx: &Cx) -> Option<FixChip> {
         Status::Failed(_) => (icons::WARNING_CIRCLE, Some(theme::WARN), true),
         _ => (icons::FILM_STRIP, Some(theme::accent()), true),
     };
-    Some(FixChip { label: status.short_label(), icon, tone, enabled, fraction: status.fraction() })
+    Some(FixChip { label: status.short_label(), icon, tone, enabled, fraction: status.fraction(), stops: status.can_stop() })
 }
 
 fn fix_width(ui: &Ui, cx: &Cx) -> f32 {
@@ -632,7 +636,7 @@ fn fix_width(ui: &Ui, cx: &Cx) -> f32 {
             chip.width(ui)
         } else {
             let text = Txt::new(&c.label, 12.0).weight(weight::MEDIUM);
-            (widgets::text_size(ui, &text).x + 38.0).ceil()
+            (widgets::text_size(ui, &text).x + 38.0 + if c.stops { STOP_W } else { 0.0 }).ceil()
         };
         w + GAP
     })
@@ -871,7 +875,7 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
             let tone = c.tone.unwrap_or_else(theme::accent);
             let ready = cx.snap.video_cacher == crate::parts::video_cacher::Status::Ready;
             let text = Txt::new(&c.label, 12.0).weight(weight::MEDIUM).color(theme::fg());
-            let w = (widgets::text_size(ui, &text).x + 38.0).ceil();
+            let w = (widgets::text_size(ui, &text).x + 38.0 + if c.stops { STOP_W } else { 0.0 }).ceil();
             let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
             let r = theme::radius(DOT * 0.5);
             let p = ui.painter();
@@ -883,7 +887,17 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
             p.rect_stroke(at.shrink(0.5), r, egui::Stroke::new(1.0, theme::alpha(tone, if ready { 0.65 } else { 0.45 })), egui::StrokeKind::Inside);
             widgets::icon(p, pos2(at.left() + 14.0, at.center().y), c.icon, 13.5, tone);
             widgets::text(p, pos2(at.left() + 26.0, at.center().y), Align2::LEFT_CENTER, &text);
-            let _ = ui.interact(at, Id::unique("vr-start-fix-video-status"), Sense::hover()).on_hover_text(hint);
+            if c.stops {
+                widgets::icon(p, pos2(at.right() - 15.0, at.center().y), icons::X, 13.0, theme::fg());
+                let stop = ui.interact(at, Id::unique("vr-start-fix-video-stop"), Sense::click());
+                widgets::note_control(ui.ctx(), tr("Stop"), at, true);
+                if widgets::activated(&stop) {
+                    cx.ctl.stop_download(crate::controller::downloads::VIDEO_CACHER);
+                }
+                stop.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{hint}", tr("Stop")));
+            } else {
+                let _ = ui.interact(at, Id::unique("vr-start-fix-video-status"), Sense::hover()).on_hover_text(hint);
+            }
             x += w + GAP;
         }
     }

@@ -303,9 +303,14 @@ impl Panels {
                 return out;
             }
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::INSTALL_HIT) => {
-                if panels::history_sheet::on_search(&self.stage.host.menu) && snap.video_cacher.can_install() {
-                    self.backend.install_video_cacher();
-                    out.clicked = true;
+                if panels::history_sheet::on_search(&self.stage.host.menu) {
+                    if snap.video_cacher.can_install() {
+                        self.backend.install_video_cacher();
+                        out.clicked = true;
+                    } else if snap.video_cacher.can_stop() {
+                        self.backend.stop_download(crate::controller::downloads::VIDEO_CACHER);
+                        out.clicked = true;
+                    }
                 }
                 return out;
             }
@@ -1008,6 +1013,12 @@ impl Panels {
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
+            Action::FootprintView(view) => {
+                if self.footprint_view != view {
+                    self.footprint_view = view;
+                    self.dirty_takeover();
+                }
+            }
             // One press, the feature its row's reason names off (batch 1213): the same settings as its own switch.
             Action::FootprintOff(off) => {
                 if let Some(patch) = off.patch() {

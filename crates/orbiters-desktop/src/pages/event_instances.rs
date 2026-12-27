@@ -330,7 +330,7 @@ pub fn section(ui: &mut Ui, id: Id, cx: &Cx, pictures: &mut Pictures, presses: &
     // The heading: "Live instances", how many.
     let (r, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let p = ui.painter().clone();
-    let title = Txt::new(tr("Live instances"), 16.0).weight(weight::SEMIBOLD).tracking(-0.01);
+    let title = Txt::new(orbiters_ui::retro::caps(tr("Live instances")), 16.0).weight(weight::SEMIBOLD).tracking(-0.01);
     let tw = widgets::text_size(ui, &title).x;
     widgets::text(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &title);
     if !list.is_empty() {

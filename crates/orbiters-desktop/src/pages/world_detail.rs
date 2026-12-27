@@ -682,7 +682,7 @@ impl State {
             }
 
             // Create a new instance bar.
-            let create_title = Txt::new(tr("New instance"), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
+            let create_title = Txt::new(orbiters_ui::retro::caps(tr("New instance")), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
             let g = ui.painter().layout_job(create_title.job(ui.available_width()));
             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, theme::fg());
@@ -733,7 +733,7 @@ impl State {
             ui.add_space(10.0);
 
             // Live instances list (part of the single page scroll — no nested ScrollArea).
-            let open_title = Txt::new(tr("Open instances"), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
+            let open_title = Txt::new(orbiters_ui::retro::caps(tr("Open instances")), 13.0).weight(weight::SEMIBOLD).color(theme::fg());
             let g = ui.painter().layout_job(open_title.job(ui.available_width()));
             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, theme::fg());
@@ -934,7 +934,7 @@ impl State {
                         })
                         .response
                         .rect;
-                    ui.painter().set(back, squircle(ui, row, 12.0, theme::white(0.03)));
+                    widgets::frame_at(ui.painter(), back, row, 12.0, theme::white(0.03));
                 }
             }
         });
@@ -1029,7 +1029,7 @@ fn card(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
         })
         .response
         .rect;
-    ui.painter().set(back, squircle(ui, rect, theme::CARD_RADIUS, theme::surface()));
+    widgets::frame_at(ui.painter(), back, rect, theme::CARD_RADIUS, theme::surface());
 }
 
 fn banner_card(ui: &mut Ui, ok: bool, body: impl FnOnce(&mut Ui)) {
@@ -1043,13 +1043,8 @@ fn banner_card(ui: &mut Ui, ok: bool, body: impl FnOnce(&mut Ui)) {
         })
         .response
         .rect;
-    ui.painter().set(back, squircle(ui, rect, 14.0, theme::alpha(accent, 0.12)));
+    widgets::frame_at(ui.painter(), back, rect, 14.0, theme::alpha(accent, 0.12));
     paint::stroke_squircle(ui.painter(), rect.shrink(0.5), theme::squircle(14.0), Stroke::new(1.0, theme::alpha(accent, 0.45)));
-}
-
-/// The filled squircle the app's cards are, for behind a card whose size is known once its body is drawn.
-fn squircle(ui: &Ui, rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
-    egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), fill, 1.0 / ui.ctx().pixels_per_point()))
 }
 
 fn section_heading(ui: &mut Ui, glyph: &str, title: &str) {
@@ -1057,7 +1052,7 @@ fn section_heading(ui: &mut Ui, glyph: &str, title: &str) {
         let (icon_r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
         widgets::icon(ui.painter(), icon_r.center(), glyph, 16.0, theme::accent());
         ui.add_space(6.0);
-        let g = ui.painter().layout_job(Txt::new(title, 15.0).weight(weight::SEMIBOLD).color(theme::fg()).job(ui.available_width()));
+        let g = ui.painter().layout_job(Txt::new(orbiters_ui::retro::caps(title), 15.0).weight(weight::SEMIBOLD).color(theme::fg()).job(ui.available_width()));
         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
         ui.painter().galley(r.min, g, theme::fg());
     });

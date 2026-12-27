@@ -311,6 +311,58 @@ impl Gpu {
     }
 }
 
+/// The graphics card over several readings: each engine's mean over their time, the memory as last read. What one reading over the
+/// whole of it would have said, for the statistics' samples (`crate::usage::perf`), from the readings the recorder makes anyway.
+#[derive(Default)]
+pub struct Mean {
+    engines: HashMap<(u32, String), f32>,
+    seconds: f32,
+    last: Option<GpuNow>,
+}
+
+impl Mean {
+    /// A reading over the last `seconds`.
+    pub fn add(&mut self, now: &GpuNow, seconds: f32) {
+        for (pid, engine, percent) in now.engines.iter().filter(|(_, _, percent)| *percent > 0.0) {
+            *self.engines.entry((*pid, engine.clone())).or_default() += percent * seconds;
+        }
+        self.seconds += seconds;
+        self.last = Some(now.clone());
+    }
+
+    pub fn now(self) -> Option<GpuNow> {
+        let (mut now, seconds) = (self.last?, self.seconds.max(1e-3));
+        now.engines = self.engines.into_iter().map(|((pid, engine), sum)| (pid, engine, sum / seconds)).collect();
+        for (pid, uses) in now.by_pid.iter_mut() {
+            uses.0 = busiest(now.engines.iter().filter(|(p, _, _)| p == pid), None);
+        }
+        now.system = now.shown_card(&[], &[]).map_or(0.0, |(card, _)| now.card(&card));
+        Some(now)
+    }
+}
+
+#[cfg(test)]
+mod mean_tests {
+    use super::*;
+
+    /// The statistics' figure stays the mean over their own sample when the recorder reads oftener: a second at full use in ten is
+    /// 10 %, not the last reading's nothing.
+    #[test]
+    fn a_sample_is_the_mean_of_the_readings_in_it() {
+        let card = "luid_a_phys_0";
+        let read = |percent: f64| {
+            let r = |n: &str, v: f64| (n.to_string(), v);
+            now_of(engines(&[r(&format!("pid_1_{card}_eng_0_engtype_3D"), percent)]).unwrap(), &[], &[], &[r(card, 1048576.0)], &[])
+        };
+        let mut mean = Mean::default();
+        mean.add(&read(100.0), 1.0);
+        mean.add(&read(0.0), 9.0);
+        let now = mean.now().unwrap();
+        assert_eq!((now.of(&[1]).0, now.system, now.vram_used_mb), (10.0, 10.0, 1.0));
+        assert!(Mean::default().now().is_none());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

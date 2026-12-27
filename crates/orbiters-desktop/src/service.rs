@@ -590,7 +590,9 @@ impl Service {
             #[cfg(windows)]
             post_to_tray(self.main_thread, TRAY_GOES);
             leave_anyway_after(limit);
+            crate::quit_times::begin();
         }
+        let programs = the_app.then(crate::children::follow);
         // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
         // runs: a slow disk under the run's mark never holds a quit).
         log_info!("service quit requested, closing diagnostics and client links");
@@ -598,6 +600,7 @@ impl Service {
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
+        crate::quit_times::step("the run's mark"); // i18n: not shown (the log)
         // A file operation under way (an export, a Trash) ends before the teardown, for a while at most; no other
         // starts (the work threads see `quitting`).
         log_info!("service quit waiting for file operations");
@@ -612,9 +615,11 @@ impl Service {
             running = self.file_work_done.wait_timeout_locked(running, left).0;
         }
         drop(running);
+        crate::quit_times::step("file operations"); // i18n: not shown (the log)
         if crate::children::sandboxed_service().is_none() {
             self.ctl.booster_quit();
         }
+        crate::quit_times::step("the booster"); // i18n: not shown (the log)
         log_info!("service quit stopping controller and workers");
         self.ctl.shutdown();
         if the_app {
@@ -624,6 +629,8 @@ impl Service {
             for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
+            crate::quit_times::step("the programs"); // i18n: not shown (the log)
+            crate::quit_times::done(programs.map(crate::children::Following::seen).unwrap_or_default());
             // Nothing of the app runs any more but this.
             #[cfg(any(windows, target_os = "macos"))]
             if install {
@@ -919,7 +926,7 @@ impl Service {
             ToService::UploadPictures { world_id, world_name, paths, epoch } => report(ctl.upload_pictures(world_id, world_name, paths, epoch)),
             ToService::UploadPreview { world_id, world_name, session, epoch } => report(ctl.upload_preview(world_id, world_name, session, epoch)),
             ToService::CaptureShare { request, epoch } => ctl.capture_share(*request, epoch),
-            ToService::StopCaptureShare { id } => controller::shares::stop(&id),
+            ToService::StopDownload { id } => controller::downloads::stop(&id),
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
             ToService::Frames { chunk } => ctl.frames(chunk),
@@ -978,6 +985,7 @@ impl Service {
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::WatchTranslation => ctl.watch_translation(),
             ToService::WatchLive => ctl.watch_live(),
+            ToService::LiveWhole => ctl.live_whole(),
             ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),
@@ -1270,6 +1278,7 @@ fn leave_anyway_after(limit: Duration) {
         .spawn(move || {
             std::thread::sleep(limit);
             log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
+            crate::quit_times::given_up();
             for (pid, what) in crate::children::end_all(Duration::ZERO) {
                 log_warn!("quitting: {what} (process {pid}) ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }

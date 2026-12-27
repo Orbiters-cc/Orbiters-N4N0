@@ -9,7 +9,7 @@ use orbiters_core::history_store::{meta, set_meta};
 use orbiters_core::locks::*;
 use orbiters_n4n0_core::flows::{Flow, FLOWS_MOST};
 
-const CAME: &str = "flow_came"; // i18n: not shown (a store's key)
+pub(super) const CAME: &str = "flow_came"; // i18n: not shown (a store's key)
 /// The most that is kept of it: every flow, rule and alert an account can have.
 const CAME_MOST: usize = 3 * FLOWS_MOST;
 

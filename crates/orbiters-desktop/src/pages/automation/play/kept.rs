@@ -10,8 +10,10 @@ use serde_json::Value;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Board {
+    /// The view the person left. (One from before batch 1246 is under `view`, chosen or not, and was often too small to read: it is not
+    /// taken over.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    view: Option<[f32; 3]>,
+    seen: Option<[f32; 3]>,
     #[serde(default)]
     folded: bool,
     /// The list was used last.
@@ -45,7 +47,8 @@ impl Play {
     pub(super) fn read(&mut self, board: &str) {
         let Ok(all) = serde_json::from_str::<Board>(board) else { return };
         let fine = |v: &[f32]| v.iter().all(|x| x.is_finite() && x.abs() < 1e6);
-        self.view = all.view.filter(|v| fine(v)).map(|[x, y, zoom]| View { at: vec2(x, y), zoom: zoom.clamp(super::ZOOMS[0], super::ZOOMS[1]) });
+        self.view = all.seen.filter(|v| fine(v)).map(|[x, y, zoom]| View { at: vec2(x, y), zoom: zoom.clamp(super::ZOOMS[0], super::ZOOMS[1]) });
+        self.viewed = self.view.is_some();
         (self.folded, self.list, self.passed) = (all.folded, all.list, all.passed);
         for stack in all.stacks {
             match serde_json::from_value::<Lies>(stack.clone()) {
@@ -75,7 +78,7 @@ impl Play {
         let mut stacks: Vec<Value> = self.strange.clone();
         let here = self.doc.stacks.iter().map(|s| Lies { of: s.of, at: s.at, drawn: (!self.drawn_as_kept(s)).then(|| s.drawn()), came: self.came.get(&s.key).filter(|_| s.of.is_none()).cloned(), mine: s.mine.clone() });
         stacks.extend(here.filter_map(|l| serde_json::to_value(l).ok()));
-        let board = Board { view: self.view.map(|v| [v.at.x, v.at.y, v.zoom]), folded: self.folded, list: self.list, passed: self.passed, stacks };
+        let board = Board { seen: self.view.filter(|_| self.viewed).map(|v| [v.at.x, v.at.y, v.zoom]), folded: self.folded, list: self.list, passed: self.passed, stacks };
         serde_json::to_string(&board).unwrap_or_default()
     }
 }

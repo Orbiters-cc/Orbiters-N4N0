@@ -1097,7 +1097,7 @@ impl Dialog {
         orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(catcher.min).fade_in(false).show(&ctx, |ui| {
             ui.set_min_size(catcher.size());
             let backdrop = ui.interact(catcher, wid.with("backdrop"), Sense::click());
-            viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
+            let behind = viewer::paint_backdrop(&ui.painter().with_clip_rect(window), window, &f);
             // Also while a share runs: the tray carries it on, the card shows it going.
             if widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
                 close = true;
@@ -1116,7 +1116,7 @@ impl Dialog {
                 reopen = true;
             }
             let p = ui.painter().clone();
-            viewer::paint_surface(&p, &f);
+            let _words = theme::wear(&viewer::paint_surface(&p, behind, &f).tokens());
             ui.multiply_opacity(f.shape);
             let p = ui.painter().clone();
 
@@ -1289,6 +1289,7 @@ impl Dialog {
                 let h = du.min_rect().height() - dy;
                 self.measured.insert(layout.details.width().round() as u32, h.ceil());
             }
+            orbiters_ui::retro::over_window(ui.painter(), f.rect, f.radius);
         });
 
         if toggle_full {
@@ -2389,7 +2390,7 @@ impl Dialog {
             }
             Act::Stop => {
                 if let (Some(id), Some(backend)) = (&self.operation_id, &self.backend) {
-                    backend.stop_capture_share(id);
+                    backend.stop_download(id);
                 }
             }
             Act::Retry => {

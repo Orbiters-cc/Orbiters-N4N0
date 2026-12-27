@@ -4,7 +4,7 @@ use super::super::draw::{self, Tint};
 use super::super::editor::{step_note, Field, UNNAMED};
 use super::super::feel_fields;
 use super::super::share::To;
-use super::super::{failed, meta, waiting, Do, Row};
+use super::super::{failed, meta, needs_sign_in, waiting, Do, Row};
 use super::layout::{TOP, W};
 use super::surface::{letters, Act};
 use super::*;
@@ -46,13 +46,14 @@ impl Play {
         let ask = matches!(s.of, Some(Own::Flow(f)) if cx.snap.automations.asks.iter().any(|a| a.flow == f && a.until > now_s));
         let waits = self.waits_for_update(s);
         let on = row.is_some_and(|r| r.flow.on);
+        let out = row.is_some_and(|r| needs_sign_in(cx.snap, &r.flow));
 
         let mut x1 = right;
         if s.start.is_some() && !locked && press {
             let label = tr_ctx("flow", "Run");
             let w = pill_width(ui, label, true, h);
             let r = Rect::from_min_size(pos2(x1 - w, first - 12.0 * h), vec2(w, 24.0 * h));
-            if pill(ui, id.with("run"), r, label, Some(icons::PLAY), Pill::Quiet, s.of.is_some() && whole.is_ok() && run.is_none(), h) {
+            if pill(ui, id.with("run"), r, label, Some(icons::PLAY), Pill::Quiet, s.of.is_some() && whole.is_ok() && run.is_none() && !out, h) {
                 acts.push(Act::Run(key));
             }
             x1 = r.left() - 8.0;
@@ -128,10 +129,12 @@ impl Play {
         }
         resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, feel_fields::of_row(cx.snap, &row.flow), now_s, false);
+        let of_row = |row: &Row| meta(&ctx, row, cx.snap, now_s, false);
         let (says, ink) = match (row, whole) {
             _ if ask => (tr("Waits for your yes").to_string(), theme::accent()),
             (Some(row), _) if locked => (of_row(row), theme::WARN),
+            // What is drawn and not kept yet has its Update beside this.
+            (Some(row), Ok(())) if out && on && !row.flow.stopped => (of_row(row), theme::WARN),
             _ if run.is_some() => (run.map(|r| runs(&ctx, r, now_s)).unwrap_or_default(), theme::accent()),
             (Some(_), Err(why)) if waits => (why.to_string(), theme::WARN),
             (Some(_), Ok(())) if waits => (tr("Still runs as it was").to_string(), theme::fg_2()),
@@ -211,7 +214,7 @@ impl Play {
         let r = Rect::from_min_size(pos2(area.right() - 14.0 - w, area.bottom() - 14.0 - BAR), vec2(w, BAR));
         ui.interact(r, Id::unique("play-bar"), Sense::click_and_drag());
         let p = ui.painter().clone();
-        widgets::frame(&p, r, BAR * 0.5, theme::ink_800());
+        orbiters_ui::surface::cover(&p, r, BAR * 0.5, theme::ink_800());
         p.rect_stroke(r, theme::radius(BAR * 0.5), theme::hairline(), egui::StrokeKind::Inside);
         let rule = |x: f32| {
             p.vline(x + 6.5, (r.center().y - 9.0)..=(r.center().y + 9.0), Stroke::new(1.0, theme::white(0.1)));
@@ -436,6 +439,8 @@ pub(super) fn pill(ui: &mut Ui, id: Id, r: Rect, label: &str, glyph: Option<&str
     let (ground, lit, ink) = match kind {
         Pill::Quiet => (theme::ink_700(), theme::ink_600(), theme::fg()),
         Pill::Go => (theme::accent(), theme::accent_hover(), theme::on_accent()),
+        // (There a danger is told by its box, which has to be seen to be of its colour.)
+        Pill::Stop if orbiters_ui::retro::on() => (theme::alpha(theme::DANGER, 0.15), theme::alpha(theme::DANGER, 0.25), theme::DANGER),
         Pill::Stop => (theme::mix(theme::ink_900(), theme::DANGER, 0.22), theme::mix(theme::ink_900(), theme::DANGER, 0.36), theme::DANGER),
     };
     let mut p = ui.painter().clone();
@@ -465,9 +470,13 @@ fn switch(ui: &mut Ui, id: Id, r: Rect, on: bool, able: bool) -> bool {
     if !able {
         p.multiply_opacity(0.4);
     }
-    p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), k.clamp(0.0, 1.0)));
-    let x = r.left() + r.height() * 0.5 + k * (r.width() - r.height());
-    p.circle_filled(pos2(x, r.center().y), r.height() * 0.36, Color32::WHITE);
+    if orbiters_ui::retro::on() {
+        orbiters_ui::retro::switch(&p, r, k.clamp(0.0, 1.0), k.clamp(0.0, 1.0), resp.hovered());
+    } else {
+        p.rect_filled(r, theme::radius(r.height() * 0.5), theme::mix(theme::ink_600(), theme::accent(), k.clamp(0.0, 1.0)));
+        let x = r.left() + r.height() * 0.5 + k * (r.width() - r.height());
+        p.circle_filled(pos2(x, r.center().y), r.height() * 0.36, Color32::WHITE);
+    }
     if resp.has_focus() {
         p.rect_stroke(r.expand(2.5), theme::radius(r.height()), Stroke::new(1.5, theme::white(0.6)), egui::StrokeKind::Inside);
     }
@@ -525,8 +534,7 @@ pub(super) fn asks(ui: &mut Ui, launcher: &mut launcher::State, cx: &Cx, sight: 
     au.add_space(12.0);
     let r = at.with_max_y(au.min_rect().bottom());
     ui.ctx().data_mut(|d| d.insert_temp(id, r.height()));
-    let ppp = ui.ctx().pixels_per_point();
-    ui.painter().set(ground, egui::Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(20.0), theme::surface_strong(), 1.0 / ppp)));
+    orbiters_ui::surface::cover_at(ui.painter(), ground, r, 20.0, theme::surface_strong());
 }
 
 /// "Pixel Fox shared “Karaoke night” with you": looked at now, or left on the list.

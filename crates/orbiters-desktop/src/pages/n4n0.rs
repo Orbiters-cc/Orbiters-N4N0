@@ -29,15 +29,10 @@ pub struct Live {
     pub view: LiveView,
 }
 
-/// What the Live graph compares.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LiveView {
-    #[default]
-    FrameTime,
-    Processor,
-    GraphicsCard,
-    Memory,
-}
+pub use crate::live_graph::LiveView;
+use crate::live_graph::live_facts;
+#[cfg(test)]
+use crate::live_graph::{live_joins, LiveFacts};
 
 impl State {
     /// The avatar gun's card and picker (the screenshot review stages them).
@@ -477,19 +472,15 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
 
 /// The Live card (batch 1208, Enzo: "see the frame time of N4N0, VRChat, and the comparison of the CPU / GPU live usage of the
 /// two in live in a graph"): one graph at a time, as the website's graph of a run (`super::live_chart`). While it shows, it
-/// asks the service for a point a second (`crate::perf::live`); the five minutes are kept here.
+/// asks the service for a point a second; the five minutes come from its recorder (`crate::perf::recorder`), whole at first sight.
 fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
-    use super::live_chart::{self as chart, Graph, Line, Stroke2};
-    use crate::perf::live::SPAN_S;
+    use super::live_chart as chart;
     let snap = cx.snap;
-    if snap.footprint.live {
-        live.series.merge(&snap.footprint.tail);
-    }
+    live.series.merge(&snap.footprint.tail);
     let points = live.series.points();
-    let times: Vec<u64> = points.iter().map(|p| p.at_ms).collect();
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let facts = live_facts(points, now_ms, snap.footprint.live_every_ms);
-    // The cadence said (a point every 15 s beside a game on a Mac, where the reading is kept cheap).
+    // The cadence said (a point every 3 s beside a game on a Mac, where the reading is kept cheap).
     let subtitle = if facts.every_ms <= 1_500 {
         tr("N4N0 beside VRChat, every second, over the last five minutes").to_string()
     } else {
@@ -505,49 +496,19 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
         ];
         widgets::segmented(ui, "n4n0-live-view", &mut live.view, &options, true);
         ui.add_space(12.0);
-        let of = |f: &dyn Fn(&crate::perf::live::LivePoint) -> Option<f32>| points.iter().map(f).collect::<Vec<_>>();
-        let span_ms = SPAN_S * 1000;
-        let whole = chart::whole(ui);
-        let graph_of = |lines, unit, guide, floor, joins, extra_legend, extra_tip| Graph {
-            unit,
-            times: times.clone(),
-            lines,
-            guide,
-            floor,
-            span_ms,
-            now_ms,
-            joins,
-            fresh: facts.fresh.is_some(),
-            extra_legend,
-            extra_tip,
-        };
+        let screen_ms = crate::screen_rate::now(ui.ctx()).map(|hz| 1000.0 / hz);
+        let graph = crate::live_graph::graph(live.view, points, now_ms, &facts, chart::whole(ui), screen_ms);
         // Several VRChats: their figures together, said.
         let several = (snap.footprint.vrchats > 1).then(|| orbiters_i18n::tr!("{count} VRChats run: their figures are added together.", count = snap.footprint.vrchats));
-        let (graph, mut about) = match live.view {
+        let mut about = match live.view {
             LiveView::FrameTime => {
-                let mut lines = vec![Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: of(&|p| p.n4n0_ms) }];
-                // VRChat's lines while some of the five minutes has them; what is said of them, from the newest point only.
-                let has_vrchat = points.iter().any(|p| p.vrchat.is_some());
-                if has_vrchat {
-                    lines.push(Line { label: tr("VRChat · graphics card"), color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.vrchat.map(|v| v.gpu_ms)) });
-                    lines.push(Line { label: tr("VRChat · processor"), color: chart::VRCHAT, stroke: Stroke2::Dashed, values: of(&|p| p.vrchat.map(|v| v.cpu_ms)) });
-                }
-                let guide = facts.headset_ms.map(|budget| (budget, orbiters_i18n::tr!("One refresh of the headset: {ms} ms", ms = format!("{budget:.1}"))));
-                let extra_legend = has_vrchat.then(|| {
-                    let fps = facts.fresh.and_then(|p| p.vrchat).map(|v| format!("{:.0} FPS", v.fps)).unwrap_or_else(|| crate::footprint_view::NONE.to_string());
-                    format!("{}  {fps}", tr("VRChat FPS"))
-                });
-                let extra_tip = has_vrchat.then(|| {
-                    let vals = points.iter().map(|p| p.vrchat.map(|v| format!("{:.0} FPS", v.fps))).collect();
-                    (tr("VRChat FPS"), vals)
-                });
                 // What frame time is here (verification L8), then where it comes from now.
-                let mut about = tr("Frame time here is work, not the time from one frame to the next: N4N0's is what each turn of its loop takes, its wait left out; VRChat's two lines are the processor and graphics card time SteamVR measures for each of its frames.").to_string();
+                let about = tr("Frame time here is work, not the time from one frame to the next: N4N0's is what each turn of its loop takes, its wait left out; VRChat's two lines are the processor and graphics card time SteamVR measures for each of its frames.").to_string();
                 let now = if facts.fresh.is_none() {
                     // Kept from before the card closed: nothing is known yet of what runs now.
                     tr("These readings are from before: the next comes within a second or two.")
                 } else if facts.vr {
-                    if guide.is_some() {
+                    if graph.guide.is_some() {
                         tr("Above the dashed line, a frame takes longer than one refresh of the headset.")
                     } else {
                         tr("SteamVR did not say the headset's refresh rate: no line is drawn for it.")
@@ -559,27 +520,19 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                 } else {
                     tr("Neither N4N0's SteamVR overlay nor its panels beside VRChat's menus run now.")
                 };
-                about = format!("{about} {now}");
-                (graph_of(lines, "ms", guide, 5.0, live_joins(points, false), extra_legend, extra_tip), about)
+                match (&graph.guide, facts.vr) {
+                    (Some(_), false) => format!("{about} {now} {}", tr("Above the dashed line, a frame takes longer than this screen waits for one.")),
+                    _ => format!("{about} {now}"),
+                }
             }
             LiveView::Processor => {
-                let lines = vec![
-                    Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: of(&|p| p.cpu[0]) },
-                    Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.cpu[1]) },
-                    Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.cpu[2]) },
-                ];
-                (graph_of(lines, "%", None, 10.0, live_joins(points, false), None, None), if cfg!(target_os = "macos") {
+                if cfg!(target_os = "macos") {
                     tr("Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.")
                 } else {
                     tr("Shares of the whole processor, all its cores together, as Task Manager counts them.")
-                }.to_string())
+                }.to_string()
             }
             LiveView::GraphicsCard => {
-                let lines = vec![
-                    Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: of(&|p| p.gpu[0]) },
-                    Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.gpu[1]) },
-                    Line { label: tr("Whole card"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.gpu[2]) },
-                ];
                 // The card shown, by name: a computer may have two, never added together. Called VRChat's only once VRChat
                 // renders on it (re-check of batch 1208).
                 let mut about = match &snap.footprint.gpu_card {
@@ -596,20 +549,14 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                         about = format!("{about} {why}");
                     }
                 }
-                (graph_of(lines, "%", None, 10.0, live_joins(points, true), None, None), about)
+                about
             }
             LiveView::Memory => {
-                let to_gb = |i: usize| points.iter().map(|p| p.mem_mb[i].map(|mb| mb / 1024.0)).collect::<Vec<_>>();
-                let lines = vec![
-                    Line { label: "N4N0", color: chart::N4N0, stroke: Stroke2::Solid, values: to_gb(0) },
-                    Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: to_gb(1) },
-                    Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: to_gb(2) },
-                ];
-                (graph_of(lines, "GB", None, 1.0, live_joins(points, false), None, None), if cfg!(target_os = "macos") {
+                if cfg!(target_os = "macos") {
                     tr("Memory as Activity Monitor counts it for each program, alongside total memory in use.")
                 } else {
                     tr("Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.")
-                }.to_string())
+                }.to_string()
             }
         };
         if let Some(several) = several.filter(|_| live.view != LiveView::FrameTime) {
@@ -620,7 +567,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
         let plot = chart::show(ui, egui::Id::unique("n4n0-live-graph"), &graph, 200.0, tr("Measuring every second…"));
         // Readings every second only while the graph itself is on the screen: not scrolled past, not minimized (verification L2).
         if live_on_screen(ui, plot) {
-            watch_live(ui.ctx(), cx.ctl);
+            watch_live(ui.ctx(), cx.ctl, live.series.lacks());
         }
         ui.add_space(10.0);
         // Before its first second nothing is known of what runs: the graph says it is measuring, and that is all.
@@ -631,58 +578,6 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
     });
 }
 
-/// What the Live card says of its points at `now_ms` (batch 1208, verification L4): kept from before it closed, they are drawn
-/// at their real ages, and only the newest, when fresh, says what runs now (VR or the desktop, the headset's rate).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct LiveFacts {
-    /// How often points come now, ms: as the service says (a second when it says nothing).
-    every_ms: u64,
-    /// The newest point, when within a gap of now.
-    fresh: Option<crate::perf::live::LivePoint>,
-    /// From it: VRChat's frames from SteamVR (VR), N4N0's loop running, window loop fallback, one refresh of the headset.
-    vr: bool,
-    ours: bool,
-    window: bool,
-    headset_ms: Option<f32>,
-}
-
-/// Freshness goes by the service's cadence now, or the newest point's own if slower (re-check of batch 1208, L4/L6: the
-/// median of the last twenty intervals blanked the readings for ten points after the cadence changed).
-fn live_facts(points: &std::collections::VecDeque<crate::perf::live::LivePoint>, now_ms: u64, every_said_ms: u32) -> LiveFacts {
-    use super::live_chart as chart;
-    let every_ms = u64::from(every_said_ms).max(1_000);
-    let fresh = points.back().copied().filter(|p| now_ms.saturating_sub(p.at_ms) <= chart::gap_ms(every_ms.max(point_every(p))));
-    let vrchat = fresh.and_then(|p| p.vrchat);
-    LiveFacts {
-        every_ms,
-        fresh,
-        vr: vrchat.is_some(),
-        ours: fresh.is_some_and(|p| p.n4n0_ms.is_some()),
-        window: fresh.is_some_and(|p| p.n4n0_window),
-        headset_ms: vrchat.and_then(|v| v.budget_ms),
-    }
-}
-
-/// How often points came when this one was made, ms (a second for a point that does not say).
-fn point_every(p: &crate::perf::live::LivePoint) -> u64 {
-    u64::from(p.every_ms).max(1_000)
-}
-
-/// Whether each point is joined to the one before: within a gap of their own cadences, and, for the graphics card
-/// (`by_card`), on the same card (re-check of batch 1208: the window's Intel card shown before VRChat started on the RTX
-/// would otherwise run on into it, under its name).
-fn live_joins(points: &std::collections::VecDeque<crate::perf::live::LivePoint>, by_card: bool) -> Vec<bool> {
-    use super::live_chart as chart;
-    (0..points.len())
-        .map(|i| {
-            i > 0 && {
-                let (a, b) = (&points[i - 1], &points[i]);
-                chart::joined((a.at_ms, point_every(a)), (b.at_ms, point_every(b))) && (!by_card || a.card == b.card)
-            }
-        })
-        .collect()
-}
-
 /// The graph is on the screen: its own rectangle inside what the page shows (the card's section is laid out 100,000 points
 /// tall, so its rectangle always was), the window not minimized.
 fn live_on_screen(ui: &Ui, plot: egui::Rect) -> bool {
@@ -691,13 +586,17 @@ fn live_on_screen(ui: &Ui, plot: egui::Rect) -> bool {
 }
 
 /// The Live card shows: a point a second from the service, asked every second while it does.
-fn watch_live(ctx: &egui::Context, ctl: &crate::backend::Ctl) {
+/// `lacks`: its five minutes miss points (the page just opened, or was left for a while): the recorder hands them out whole.
+fn watch_live(ctx: &egui::Context, ctl: &crate::backend::Ctl, lacks: bool) {
     let id = egui::Id::unique("live-watch-asked");
     let now = ctx.input(|i| i.time);
     let last = ctx.data(|d| d.get_temp::<f64>(id));
     if last.is_none_or(|t| now - t >= 1.0 || now < t) {
         ctx.data_mut(|d| d.insert_temp(id, now));
         ctl.watch_live();
+        if lacks {
+            ctl.live_whole();
+        }
     }
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
 }

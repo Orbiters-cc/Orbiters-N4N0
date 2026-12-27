@@ -334,7 +334,7 @@ fn frame(ui: &mut Ui, salt: &str, icon: &str, tint: egui::Color32, inside: impl 
     let h = cu.min_rect().height() + 12.0 + 14.0;
     let rect = Rect::from_min_size(top_left, vec2(w, h));
     let p = ui.painter();
-    p.set(bg, Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(14.0), theme::alpha(tint, 0.1), 1.0 / ui.ctx().pixels_per_point())));
+    orbiters_ui::widgets::frame_at(&p, bg, rect, 14.0, theme::alpha(tint, 0.1));
     widgets::icon(p, pos2(rect.left() + 24.0, rect.top() + 21.5), icon, 16.0, tint);
     ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.add_space(2.0);

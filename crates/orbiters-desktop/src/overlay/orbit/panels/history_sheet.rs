@@ -335,6 +335,9 @@ fn install_words(cacher: VideoCacher) -> String {
     }
 }
 
+/// The room of the cross that stops its download, at the button's end.
+const STOP_W: f32 = 26.0;
+
 fn install_font(hide_keyboard: bool) -> FontId {
     look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::BOLD)
 }
@@ -348,7 +351,8 @@ pub fn install_rect(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, 
     }
     let font = install_font(hide_keyboard);
     let words = install_words(cacher);
-    let wide = (measure(&words, &font) + if hide_keyboard { 62.0 } else { 52.0 }).ceil();
+    let stop = if cacher.can_stop() { STOP_W } else { 0.0 };
+    let wide = (measure(&words, &font) + if hide_keyboard { 62.0 } else { 52.0 } + stop).ceil();
     let (top, high) = if hide_keyboard { (92.0, 40.0) } else { (86.0, 32.0) };
     Some(r(992.0 - wide, top, wide, high))
 }
@@ -392,6 +396,9 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: boo
     let font = install_font(hide_keyboard);
     let words = install_words(cacher);
     p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+    if cacher.can_stop() {
+        widgets::icon(p, pos2(rect.right() - rect.height() / 2.0, rect.center().y), icons::X, icon_size, if hovered || pressed { look::accent() } else { ink });
+    }
     let side_note = match cacher {
         VideoCacher::Failed(f) => Some((f.says().to_string(), theme::WARN)),
         VideoCacher::InSteam => Some((cacher.detail_label(), look::muted())),

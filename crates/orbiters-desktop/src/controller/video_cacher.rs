@@ -207,13 +207,13 @@ where
     Ok(())
 }
 
-fn download(path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), Failure> {
+fn download(path: &Path, stop: &std::sync::atomic::AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(), Failure> {
     let mut step = orbiters_update::net::Step("");
     orbiters_update::net::download_noting(
         &orbiters_update::Artifact { url: URL.into(), sha256: SHA.into(), size: SIZE },
         path,
         |done, total| progress(done, total),
-        &std::sync::atomic::AtomicBool::new(false),
+        stop,
         &mut step,
     ).map_err(|error| {
         orbiters_core::log_info!("VRCVideoCacher {}: {error}", step.0, error = error); // i18n: not shown (log)
@@ -285,11 +285,13 @@ impl Controller {
             }
             let mut last_pct: Option<u8> = None;
             let mut last_emit = Instant::now();
+            use super::downloads;
+            let stop = downloads::begin(downloads::VIDEO_CACHER);
             let result = install_with(
                 &path,
                 SIZE,
                 SHA,
-                download,
+                |path, progress| download(path, &stop, progress),
                 |exe| {
                     // A portable third-party app would reach the real user's settings in a sandboxed test app.
                     if orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
@@ -315,7 +317,13 @@ impl Controller {
                     ctl.update(|s| s.video_cacher = status);
                 },
             );
+            downloads::ended(downloads::VIDEO_CACHER);
             match result {
+                // The person's own Stop: as before the press.
+                Err(_) if stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                    let _ = std::fs::remove_file(orbiters_update::net::part_of(&path));
+                    ctl.update(|s| s.video_cacher = Status::Missing);
+                }
                 Ok(()) => {
                     std::thread::sleep(READY_HOLD);
                     ctl.update_if(|s| {

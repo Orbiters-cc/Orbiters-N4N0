@@ -1256,10 +1256,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             close = true;
         }
         // Gone by the time the card shows under the detail.
-        ui.painter().with_clip_rect(window).rect_filled(window, 0.0, theme::alpha(theme::ink_950(), 0.7 * morph::smoothstep(0.1, 0.6, k)));
+        let dimmed = morph::smoothstep(0.1, 0.6, k);
+        let behind = orbiters_ui::glass::page(&ui.painter().with_clip_rect(window), id.with("glass"), window, theme::alpha(theme::ink_950(), 0.7 * dimmed), dimmed);
         ui.multiply_opacity(detail_opacity(t));
         let p = ui.painter();
-        widgets::panel(p, rect, radius);
+        let _words = theme::wear(&behind.window(p, rect, radius).tokens());
         let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, head);
         let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
         let r8 = radius.round().clamp(0.0, 255.0) as u8;

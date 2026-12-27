@@ -282,6 +282,8 @@ pub struct Editor {
     loading: Option<Job<Result<Loaded, String>>>,
     /// How far the picture's download is; closing the editor stops it.
     arriving: Arriving,
+    /// Its download was stopped by the person: said where a failure is, not as one.
+    stopped: bool,
     loaded: Option<Loaded>,
     error: Option<String>,
     preview: Option<Preview>,
@@ -344,7 +346,7 @@ impl Editor {
     fn load(&mut self, ctx: &egui::Context) {
         let (files, fetch, c) = (self.source.files(), self.source.clone(), ctx.clone());
         self.arriving = Arriving::default();
-        self.error = None;
+        (self.error, self.stopped) = (None, false);
         let counter = self.arriving.0.clone();
         let mut progress = crate::transfer_view::counting(ctx, counter.clone());
         self.loading = Some(Job::spawn(ctx, move || {
@@ -353,6 +355,13 @@ impl Editor {
             files::fetch(&fetch, &counter, &mut progress).map_err(|e| tr!("The picture could not be downloaded: {error}", error = format!("{e:#}")))?;
             load(&files).inspect(|_| c.request_repaint())
         }));
+    }
+
+    /// Cancel on its download: nothing of it stays, and Try again starts it anew.
+    fn stop_loading(&mut self) {
+        self.arriving.0.stop();
+        self.loading = None;
+        (self.error, self.stopped) = (Some(tr("Stopped").into()), true);
     }
 
     fn with(source: Source, title: String, doc: Edit, target: Option<PathBuf>, loading: Option<Job<Result<Loaded, String>>>) -> Self {
@@ -371,6 +380,7 @@ impl Editor {
             adding: false,
             loading,
             arriving: Arriving::default(),
+            stopped: false,
             loaded: None,
             error: None,
             preview: None,
@@ -918,11 +928,11 @@ fn save(source: &Source, edit: &Edit, target: &std::path::Path, view: Option<&fi
 fn tint(kind: orbiters_ui::photo::Kind) -> Color32 {
     use orbiters_ui::photo::Kind;
     match kind {
-        Kind::Light => theme::WARN,
+        Kind::Light => orbiters_ui::retro::kind(theme::WARN),
         Kind::Color => theme::VIOLET,
         Kind::Curves => theme::CYAN,
         Kind::Vignette => theme::fg_2(),
-        Kind::Aberration => theme::DANGER,
+        Kind::Aberration => orbiters_ui::retro::kind(theme::DANGER),
         Kind::Comic => theme::BLUE,
         Kind::InkBleed => theme::PURPLE,
         Kind::Pencil => theme::fg(),

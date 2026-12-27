@@ -87,6 +87,16 @@ pub fn keep_flows(conn: &Connection, put: &[(u64, String)], gone: &[u64], meta: 
     kept
 }
 
+/// Every flow, what they did and what is kept with them under `keys` taken away, all of it or nothing: it is in another store now.
+pub fn forget_flows(conn: &Connection, keys: &[&str]) -> rusqlite::Result<()> {
+    let all = conn.unchecked_transaction()?;
+    all.execute_batch("DELETE FROM flows; DELETE FROM flow_log;")?; // i18n: not shown (SQL)
+    for key in keys {
+        all.execute("DELETE FROM meta WHERE key = ?1", [key])?; // i18n: not shown (SQL)
+    }
+    all.commit()
+}
+
 /// Writes how a run of flow `flow` went, once a `key`; the oldest rows past [`LOG_KEPT`] go. Whether it is new.
 pub fn log_flow(conn: &Connection, key: &str, at: i64, flow: u64, entry: &str) -> rusqlite::Result<bool> {
     let added = conn.execute("INSERT OR IGNORE INTO flow_log (key, at, flow, entry) VALUES (?1, ?2, ?3, ?4)", params![key, at, flow as i64, entry])? > 0; // i18n: not shown (SQL)

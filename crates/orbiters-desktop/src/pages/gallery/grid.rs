@@ -283,7 +283,7 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     } else {
         ("3D", theme::accent())
     };
-    if e.is_video() {
+    if e.is_video() && !look.elsewhere.as_ref().is_some_and(|c| c.stops) {
         // Centered play badge over video cards so they stand out from still photos at a glance.
         let play_r = if tile { 18.0 } else { 22.0 };
         paint_play_badge(&p, thumb, play_r, hover);

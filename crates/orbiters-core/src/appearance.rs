@@ -95,6 +95,58 @@ pub enum BackgroundColors {
     Daydream,
 }
 
+/// How the window is drawn altogether (batch 1247).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowTheme {
+    #[default]
+    Normal,
+    /// N4N0's one-colour terminal, as the panels around VRChat's menus have it ([`crate::settings::MenuLook::Retro`]).
+    Retro,
+}
+
+/// The corners of what the window draws, by the website's ids (`CornerStylePicker.jsx`). The window's own have been the
+/// website's squircles all along, so that is what they are unless others are chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corners {
+    Rounded,
+    #[default]
+    Squircle,
+    Bevel,
+    Rabbet,
+    Sharp,
+}
+
+impl Corners {
+    /// In the website's order.
+    pub const ALL: [Corners; 5] = [Corners::Rounded, Corners::Squircle, Corners::Bevel, Corners::Rabbet, Corners::Sharp];
+}
+
+/// What a card, a button or a whole frame is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fill {
+    /// As the window has always drawn it: a dark wash.
+    #[default]
+    Transparent,
+    /// Nothing shines through.
+    Plain,
+    /// What is behind shines through, blurred.
+    Translucent,
+    /// A body of glass: what is behind is bent at its edge too, and its rim catches the light.
+    Glass,
+}
+
+impl Fill {
+    pub const ALL: [Fill; 4] = [Fill::Transparent, Fill::Plain, Fill::Translucent, Fill::Glass];
+    /// What frames are of unless chosen otherwise.
+    pub const FRAMES: Fill = Fill::Glass;
+}
+
+/// The retro theme's colour unless another is chosen (the one of the panels around VRChat's menus).
+pub const RETRO_COLOR: [u8; 3] = [0x2b, 0xe3, 0x6a];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
@@ -116,6 +168,17 @@ pub struct AppearanceSettings {
     pub picture: String,
     /// The filter and the blur laid over it (batch 1232).
     pub custom: CustomLook,
+    // Batch 1247. Each is `None` until the person chooses: what an update makes the usual one then reaches who never chose, and
+    // nobody else. Read them by the functions of the same names.
+    pub theme: Option<WindowTheme>,
+    pub retro_color: Option<[u8; 3]>,
+    /// The retro theme leaves pictures in their colours.
+    pub retro_pictures: Option<bool>,
+    pub corners: Option<Corners>,
+    /// Of what lies on a page or in a frame: cards, rows, buttons, fields, chips.
+    pub elements: Option<Fill>,
+    /// Of the windows over a page, the friends at the right, the automation elements at the left, a project's side.
+    pub frames: Option<Fill>,
 }
 
 /// A blur over the person's own picture or video.
@@ -233,20 +296,61 @@ impl Default for AppearanceSettings {
             animate_while_playing: false,
             picture: String::new(),
             custom: CustomLook::default(),
+            theme: None,
+            retro_color: None,
+            retro_pictures: None,
+            corners: None,
+            elements: None,
+            frames: None,
         }
     }
 }
 
 impl AppearanceSettings {
+    pub fn theme(&self) -> WindowTheme {
+        self.theme.unwrap_or_default()
+    }
+
+    pub fn retro_color(&self) -> [u8; 3] {
+        self.retro_color.unwrap_or(RETRO_COLOR)
+    }
+
+    pub fn retro_pictures(&self) -> bool {
+        self.retro_pictures.unwrap_or(false)
+    }
+
+    pub fn corners(&self) -> Corners {
+        self.corners.unwrap_or_default()
+    }
+
+    pub fn elements(&self) -> Fill {
+        self.elements.unwrap_or_default()
+    }
+
+    pub fn frames(&self) -> Fill {
+        self.frames.unwrap_or(Fill::FRAMES)
+    }
+
     /// Orbiters' own look, whatever the switches about motion say.
     pub fn is_orbiters(&self) -> bool {
         let d = Self::default();
-        self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
+        let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames());
+        drawn(self) == drawn(&d)
+            && self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
     }
 
-    /// Back to Orbiters' look; the switches about motion stay, and so do the picture kept and its filter (chosen again in one press).
+    /// Back to Orbiters' look; the switches about motion stay, and so do the picture kept and its filter, and the retro theme's
+    /// colour (chosen again in one press).
     pub fn reset(&mut self) {
-        *self = Self { animate: self.animate, animate_while_playing: self.animate_while_playing, picture: std::mem::take(&mut self.picture), custom: self.custom, ..Self::default() };
+        *self = Self {
+            animate: self.animate,
+            animate_while_playing: self.animate_while_playing,
+            picture: std::mem::take(&mut self.picture),
+            custom: self.custom,
+            retro_color: self.retro_color,
+            retro_pictures: self.retro_pictures,
+            ..Self::default()
+        };
     }
 
     /// The picture or video to show behind the pages: its name, while it is the background chosen and a name this app gives.
@@ -338,6 +442,29 @@ mod tests {
         assert_eq!(a.shown_picture(), None);
         a.reset();
         assert_eq!((a.background, a.picture.as_str()), (DEFAULT_BACKGROUND, "0123456789abcdef.jpg"));
+    }
+
+    /// Batch 1247: who never chose gets glass frames and everything else as it was, and is told apart from who chose the same;
+    /// a choice an update brings is kept as chosen, one a newer version wrote is dropped alone.
+    #[test]
+    fn who_never_chose_how_frames_are_drawn_gets_the_usual_ones_and_a_choice_stays() {
+        let read = |json: &str| crate::json_lenient::<crate::settings::Settings>(json);
+        let (old, dropped) = read(r##"{ "appearance": { "version": 2, "tint": "plum", "accent": [183, 138, 255] } }"##);
+        let a = old.appearance;
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!((a.theme(), a.corners(), a.elements(), a.frames()), (WindowTheme::Normal, Corners::Squircle, Fill::Transparent, Fill::Glass));
+        assert_eq!((a.theme, a.corners, a.elements, a.frames, a.tint), (None, None, None, None, Tint::Plum));
+        let (mine, dropped) = read(r##"{ "appearance": { "frames": "transparent", "elements": "aerogel", "corners": "rabbet", "theme": "retro", "retro_color": [1, 2, 3] } }"##);
+        let mut a = mine.appearance;
+        assert_eq!(dropped.len(), 1, "only the elements it does not know: {dropped:?}");
+        assert_eq!((a.frames, a.elements, a.corners, a.theme, a.retro_color()), (Some(Fill::Transparent), None, Some(Corners::Rabbet), Some(WindowTheme::Retro), [1, 2, 3]));
+        assert!(!a.is_orbiters());
+        assert_eq!(serde_json::from_str::<AppearanceSettings>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+        a.reset();
+        assert!(a.is_orbiters() && a.frames() == Fill::Glass && a.retro_color() == [1, 2, 3]);
+        // Glass chosen by hand is Orbiters' look all the same.
+        assert!(AppearanceSettings { frames: Some(Fill::Glass), ..Default::default() }.is_orbiters());
+        assert!(!AppearanceSettings { frames: Some(Fill::Plain), ..Default::default() }.is_orbiters());
     }
 
     #[test]

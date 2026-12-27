@@ -583,6 +583,7 @@ impl Controller {
                 OscEvent::AvatarChanged { id } => {
                     // Public Avatars' "You wore": N4N0's own record of the avatars worn (batch 1201 E).
                     public_avatars::remember_worn(&id);
+                    self.wears_in_game(&id);
                     // The account's history too, with how long it was worn: bound to the log VRChat writes now (batch 1214
                     // step 3, Astra W2).
                     social::worn_now(&id, orbiters_core::visited::now() as i64, self.view().vrchat.world.log_file.as_deref());

@@ -210,7 +210,7 @@ pub(crate) fn finish(ctx: &Context) {
     let layer = LayerId::background();
     let page = Look { strength: 0.0, blur: 0.0, dim: 0.0, focus: Rect::NOTHING, radius: 0.0, reach: 1.0, far: 0.0, base: theme::ink_950() };
     let content = Under { layers: &[(layer, 0..at.0)], area, low, size, base: page.base, waits: true, stand_ins: &[] }.gather_anyway(ctx, &textures, ground_id());
-    let inner = BackdropCallback { id: ground_id(), content, area, size, composite: Composite::of(&page, area, ppp, [1.0, 1.0]), pass, now: ctx.input(|i| i.time), ground: true, around: false };
+    let inner = BackdropCallback { id: ground_id(), content, area, size, composite: Composite::of(&page, area, ppp, [1.0, 1.0]), pass, now: ctx.input(|i| i.time), ground: true, every: glass::ground_every(), around: false };
     let material = glass::studied().material.unwrap_or(Material::PANEL);
     let callback = GroundCallback { inner, blurs: [material.blur, CLEAR].map(|b| b * low), material, ctx: ctx.clone() };
     ctx.graphics_mut(|g| g.entry(layer).set(at, area, egui_wgpu::Callback::new_paint_callback(area, callback).into()));

@@ -35,6 +35,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "made_on",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
         "away",
+        // Batch 1252: whether the computer runs on its battery or saves it (std and the system).
+        "power",
         // The driver's cleared block given back after a new device (std, Windows and `threads`).
         "cleared_memory",
         // The pictures' index as this process last read it (std and the core), for the service, the window and the menus.
@@ -82,6 +84,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "computer_screen",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
+        // Batch 1252: the avatar worn, standing on Home: which one, its reading, and its picture in the window.
+        "home_character",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
         "update_pending"]),
     ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),

@@ -229,6 +229,8 @@ pub struct Settings {
     pub devices: DevicesSettings,
     /// The Events tab: the sources switched off (batch 1202).
     pub events: EventsSettings,
+    /// Home: the avatar worn standing on it, and the avatars pinned in Wearing (batch 1252).
+    pub home: HomeSettings,
     /// Quick video recording and camera framing guides (batch 1210).
     #[serde(default)]
     pub video: crate::video::VideoSettings,
@@ -375,6 +377,72 @@ impl UsageSettings {
     /// Every version of the notice was shown and closed: the card is not drawn any more.
     pub fn told_all(&self) -> bool {
         self.told && self.told_perf && self.told_account
+    }
+}
+
+/// Home's own choices (batch 1252).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeSettings {
+    /// The avatar worn stands on Home when one of this computer's Unity projects has it.
+    pub character: bool,
+    /// Its animation (`orbiters_character::ANIMATIONS`' id): the last one chosen.
+    pub animation: String,
+    /// Another animation each time the app opens.
+    pub different_each_time: bool,
+    /// The avatars pinned in Wearing, by VRChat account.
+    pub pins: Vec<AccountPins>,
+}
+
+impl Default for HomeSettings {
+    fn default() -> Self {
+        Self { character: true, animation: "headphones-on".into(), different_each_time: false, pins: Vec::new() }
+    }
+}
+
+/// The avatars one VRChat account pinned, in the order pinned.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountPins {
+    /// `usr_…`; empty for the avatars pinned while no account was known.
+    pub account: String,
+    pub avatars: Vec<PinnedAvatar>,
+}
+
+/// A pinned avatar, with what its card shows before anything is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedAvatar {
+    pub id: String,
+    pub name: String,
+    pub picture: String,
+}
+
+/// The most avatars one account pins.
+pub const PINS_MOST: usize = 24;
+
+impl HomeSettings {
+    /// What `account` pinned, in the order pinned.
+    pub fn pinned(&self, account: &str) -> &[PinnedAvatar] {
+        self.pins.iter().find(|p| p.account == account).map_or(&[], |p| &p.avatars)
+    }
+
+    /// The pins once `avatar` is pinned (after the others) or no longer is, for `account` alone.
+    pub fn with_pin(&self, account: &str, avatar: PinnedAvatar, on: bool) -> Vec<AccountPins> {
+        let mut all = self.pins.clone();
+        if !all.iter().any(|p| p.account == account) {
+            all.push(AccountPins { account: account.into(), avatars: Vec::new() });
+        }
+        for of in all.iter_mut().filter(|p| p.account == account) {
+            let there = of.avatars.iter().any(|a| a.id == avatar.id);
+            match on {
+                true if !there && of.avatars.len() < PINS_MOST => of.avatars.push(avatar.clone()),
+                true => {}
+                false => of.avatars.retain(|a| a.id != avatar.id),
+            }
+        }
+        all.retain(|p| !p.avatars.is_empty());
+        all
     }
 }
 
@@ -1608,6 +1676,7 @@ impl Default for Settings {
             avatar_gun: AvatarGunSettings::default(),
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
+            home: HomeSettings::default(),
             video: crate::video::VideoSettings::default(),
             flight_recorder: false,
             calibration_check: false,

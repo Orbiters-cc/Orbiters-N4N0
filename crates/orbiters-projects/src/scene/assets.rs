@@ -32,6 +32,9 @@ pub struct Assets {
     pub metas_read: AtomicUsize,
     /// The GUIDs came from Unity's database.
     pub from_library: bool,
+    /// When Unity has indexed the project, a dangling reference should not
+    /// start a full disk scan on Home. Moved files still get the usual search.
+    pub(crate) prefer_imported: bool,
 }
 
 #[derive(Default)]
@@ -43,6 +46,7 @@ struct State {
     names: Option<HashMap<String, Vec<PathBuf>>>,
     exists: HashMap<PathBuf, bool>,
     inserted: HashMap<String, PathBuf>,
+    unindexed: bool,
 }
 
 impl Assets {
@@ -56,6 +60,7 @@ impl Assets {
             limits: Limits::default(),
             metas_read: AtomicUsize::new(0),
             from_library: false,
+            prefer_imported: false,
         }
     }
 
@@ -70,6 +75,9 @@ impl Assets {
             if ok {
                 return Some(p.clone());
             }
+        } else if self.prefer_imported && self.from_library && !s.scanned.contains_key(guid) {
+            s.unindexed = true;
+            return None;
         }
         loop {
             if let Some(p) = s.scanned.get(guid) {
@@ -83,6 +91,10 @@ impl Assets {
             s.scanned.extend(found);
             s.phase = phase;
         }
+    }
+
+    pub(crate) fn missing_imports(&self) -> bool {
+        self.state.locked().unindexed
     }
 
     pub fn len(&self) -> usize {
@@ -203,6 +215,7 @@ pub fn index(project: &Path, cache: Option<&Path>, limits: &Limits) -> anyhow::R
         limits: limits.clone(),
         metas_read: AtomicUsize::new(0),
         from_library,
+        prefer_imported: false,
     })
 }
 

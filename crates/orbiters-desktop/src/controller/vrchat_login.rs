@@ -1612,6 +1612,7 @@ impl Controller {
                 status.picture = None;
             }
         });
+        self.wears_said();
     }
     /// The VRChat client granted to the Orbiters member signed in now, and whom that is for.
     pub(super) fn vrchat_granted(&self) -> Option<(Arc<ClientLock>, Stamp)> {

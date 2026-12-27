@@ -405,6 +405,14 @@ impl Bench {
         }
     }
 
+    /// VRChat `pid` runs on the default profile and writes `log`: what the roster has of it. It started once, so the list of what
+    /// runs and the roster say the same time (the clock asked for each, a second may pass between them: another process).
+    pub(super) fn runs_as_main(&self, pid: u32, log: PathBuf) -> VrchatRun {
+        let run = VrchatRun { log: Some(log), ..run(pid, 0, 9000, Driver::Person) };
+        self.eyes.running.lock().unwrap().push((pid, run.started_ns.seconds()));
+        run
+    }
+
     /// A side VRChat of `session`'s, up.
     pub(super) fn game(&self, session: &Session, profile: u32, pid: u32, query: u16) -> GameHandle {
         let handle = session.start_game(None, &beside(profile)).unwrap();
@@ -926,15 +934,16 @@ fn the_main_game_is_the_one_whose_log_lists_the_app_s_own_link() {
     let args = b.machine.started.lock().unwrap().last().unwrap().clone();
     let person = b.log("person", &["--no-vr".into(), "vrchat://launch?ref=vrchat.com&id=wrld_x:1".into()], &[]);
     let mine = b.log("mine", &args, &[]);
-    b.eyes.running.lock().unwrap().extend([(6, now()), (7, now())]);
-    b.ctl.sides.set_roster(vec![VrchatRun { log: Some(person), ..run(6, 0, 9000, Driver::Person) }]);
+    let (person, mine) = (b.runs_as_main(6, person), b.runs_as_main(7, mine));
+    b.ctl.sides.set_roster(vec![person]);
     b.core.inner.lock().unwrap().games[0].look_again();
     assert_eq!((a.game(&game).unwrap().pid, b.ctl.sides.main_pid()), (None, None), "the person's own, on the same profile");
-    b.ctl.sides.set_roster(vec![VrchatRun { log: Some(mine), ..run(7, 0, 9000, Driver::Person) }]);
+    b.ctl.sides.set_roster(vec![mine]);
     b.core.inner.lock().unwrap().games[0].look_again();
     let seen = a.game(&game).unwrap();
     assert_eq!((seen.pid, b.ctl.sides.main_pid()), (Some(7), Some(7)));
-    assert!(seen.started_into.is_some() && seen.account.is_none(), "whose account it is is the person's to know");
+    assert!(seen.started_into.is_some(), "the link it was started with");
+    assert!(seen.account.is_none(), "whose account it is is the person's to know");
     a.release_game(&game).unwrap();
     assert_eq!(b.ctl.sides.main_pid(), None);
 }
@@ -1266,8 +1275,7 @@ fn verify4_stop_gives_the_main_game_back_to_the_person() {
         let game = a.start_game(None, &start).unwrap();
         let args = b.machine.started.lock().unwrap().last().unwrap().clone();
         let mine = b.log("mine", &args, &[]);
-        b.eyes.running.lock().unwrap().push((7, now()));
-        b.ctl.sides.set_roster(vec![VrchatRun { log: Some(mine), ..run(7, 0, 9000, Driver::Person) }]);
+        b.ctl.sides.set_roster(vec![b.runs_as_main(7, mine)]);
         b.core.inner.lock().unwrap().games.iter_mut().for_each(Game::look_again);
         assert_eq!(a.game(&game).unwrap().pid, Some(7));
         assert_eq!((b.ctl.sides.main_pid(), b.core.driven()), (Some(7), vec![7, PID]));

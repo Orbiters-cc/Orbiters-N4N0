@@ -427,7 +427,7 @@ impl MenuOverlay {
         let state = (self.host.menu.open, self.host.menu.takes_speech() && !worlds, if worlds { self.worlds.typing() } else { self.host.menu.shows_keyboard() });
         if self.reported != Some(state) {
             self.reported = Some(state);
-            backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2 });
+            backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2, called: state.0 });
         }
         if !self.host.menu.open {
             return clicked;

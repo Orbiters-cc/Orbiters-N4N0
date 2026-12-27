@@ -579,11 +579,17 @@ impl Previews {
         if !self.has_unseen_cache() {
             return false;
         }
-        self.stills.clear();
-        self.stills.shrink_to_fit();
+        self.let_go_of_stills();
         self.current = None;
         self.previous = None;
         true
+    }
+
+    /// The cards' stills go, and each is asked for again when its card is next drawn.
+    fn let_go_of_stills(&mut self) {
+        for (project, _) in std::mem::take(&mut self.stills) {
+            self.builds.forget_still(&project);
+        }
     }
 
     /// The window is not seen: the stills go, and the scenes rest ([`Current::rest`]), the one in its own window too: it is there as it was
@@ -593,8 +599,7 @@ impl Previews {
             return false;
         }
         let mut shed = !self.stills.is_empty();
-        self.stills.clear();
-        self.stills.shrink_to_fit();
+        self.let_go_of_stills();
         for c in [self.current.as_mut(), self.previous.as_mut()].into_iter().flatten() {
             shed |= c.rest();
         }
@@ -657,7 +662,7 @@ impl Previews {
         self.receive(ctx);
     }
 
-    /// Asks for `project`'s card still (once a session; the worker draws it after the builds). Screenshots draw it on
+    /// Asks for `project`'s card still (once while it is held; the worker draws it after the builds). Screenshots draw it on
     /// the frame.
     pub(super) fn want_still(&mut self, ctx: &egui::Context, gpu: Option<&Handles>, project: &Path) {
         if self.no_still.contains(project) || self.stills.contains_key(project) {
@@ -1945,6 +1950,24 @@ fn cuboid(s: f32) -> Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card stayed without its picture for the rest of the run once the window was minimized or the page left (2026-12-27).
+    #[test]
+    fn a_cards_still_let_go_of_is_asked_for_again() {
+        let ctx = egui::Context::default();
+        let card = Path::new("Card");
+        for leave in [Previews::rest_unseen, Previews::release_unseen] {
+            let mut p = Previews::default();
+            p.want_still(&ctx, None, card);
+            p.want_still(&ctx, None, card);
+            assert_eq!(p.builds.stills_waiting(), [card], "asked for once");
+            let still = ctx.load_texture("still", egui::ColorImage::filled([1, 1], Color32::WHITE), Default::default());
+            p.stills.insert(card.to_path_buf(), (still, 0.0));
+            assert!(leave(&mut p) && p.stills.is_empty());
+            p.want_still(&ctx, None, card);
+            assert_eq!(p.builds.stills_waiting(), [card, card], "its card is drawn again");
+        }
+    }
 
     #[test]
     fn the_light_chosen_is_remembered_and_the_scenes_is_the_default() {

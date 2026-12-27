@@ -433,9 +433,11 @@ mod b1213_media_tests {
     }
 
     /// A VRChat picture saved in a month folder while the page shows: at its top about a second later, by itself. It waited for something else to
-    /// make the page look again (nothing watched VRChat's folders, and a list read again waited five seconds).
+    /// make the page look again (nothing watched VRChat's folders, and a list read again waited five seconds). What is
+    /// promised is asked of the page itself: that it looks three quarters of a second after it was first told, at the latest, and lists at once
+    /// ([`news_of_the_library_is_listed_again_within_a_second`]). How long a busy computer then takes is not (1.51 s in all, once in 33).
     #[test]
-    fn a_picture_saved_while_the_page_shows_is_at_its_top_within_a_second_and_a_half() {
+    fn a_picture_saved_while_the_page_shows_is_at_its_top_by_itself() {
         let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, false);
         // A picture folder of its own (an added one, as the settings name them): the test's shared Pictures\VRChat is other tests' (the devices'
@@ -466,15 +468,26 @@ mod b1213_media_tests {
         let path = month.join("VRChat_2099-01-01_12-00-00.000_96x64.png");
         let saved = Instant::now();
         image::RgbaImage::from_fn(96, 64, |x, y| image::Rgba([7, x as u8, y as u8, 255])).save(&path).unwrap();
+        let (mut told, mut looked, mut longest_turn, mut turn) = (None, None, Duration::ZERO, Instant::now());
         loop {
+            longest_turn = longest_turn.max(turn.elapsed());
+            turn = Instant::now();
             panels.follow(&snap, 0);
+            match (told, panels.media_news.first) {
+                (None, Some(at)) => told = Some(at),
+                (Some(at), None) => looked = looked.or(Some(at.elapsed())),
+                _ => {}
+            }
             if panels.facts.recent.first().is_some_and(|r| r.dir == path) {
                 break;
             }
-            assert!(saved.elapsed() < Duration::from_millis(1500), "not at the top after {:?}: {:?}", saved.elapsed(), panels.facts.recent.iter().take(3).map(|r| &r.dir).collect::<Vec<_>>());
+            assert!(saved.elapsed() < Duration::from_secs(20), "not at the top after {:?}: {:?}", saved.elapsed(), panels.facts.recent.iter().take(3).map(|r| &r.dir).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(10));
         }
-        eprintln!("at the top after {:?}", saved.elapsed());
+        eprintln!("at the top after {:?}, looked {looked:?} after it was told, longest turn {longest_turn:?}", saved.elapsed());
+        // (A Mac may give no notice: it looks by itself every second.)
+        assert!(told.is_some() || !cfg!(windows), "the folder told of nothing");
+        assert!(told.is_none() || looked.is_some_and(|after| after <= super::recents::MEDIA_AT_LAST + longest_turn * 2), "looked {looked:?} after it was told, longest turn {longest_turn:?}");
         let _ = std::fs::remove_file(&path);
         // Nothing of it left running for the tests after it (some count the process's handles).
         let began = Instant::now();

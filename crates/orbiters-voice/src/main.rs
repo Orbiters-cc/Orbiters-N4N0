@@ -2266,12 +2266,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A port of this computer's where nothing listens, and which the system hands to nobody: one just let go of was given to the server of another
+    /// test meanwhile.
+    const NOBODY: u16 = 1;
+
     #[test]
     fn no_server_reached_says_so() {
         let dir = temp("unreachable");
         let part = dir.join("model.part");
-        // Nothing listens there (a port just let go of).
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = NOBODY;
         let model = model_of(&format!("http://127.0.0.1:{port}/model"), b"pinned");
         let e = fetch(&model, &format!("http://127.0.0.1:{port}/mirror"), &part, &Progress::new()).unwrap_err();
         let causes = causes_of(&e);
@@ -2454,7 +2457,7 @@ mod tests {
         assert!(!unpack.exists(), "no half-unpacked folder");
         assert_eq!(std::fs::read(&archive).unwrap(), bytes, "the checked archive stays");
         // The retry: nothing listens at the address, and nothing needs to.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = NOBODY;
         let url = format!("http://127.0.0.1:{port}/archive");
         download(&download_agent(&url, SILENT), &url, Source::Mirror, &archive, expected, &Progress::new(), SILENT).unwrap();
         unpack_or_keep(&archive, &unpack, &sizes, &Progress::new()).unwrap();

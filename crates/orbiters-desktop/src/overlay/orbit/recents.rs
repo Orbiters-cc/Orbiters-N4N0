@@ -64,8 +64,8 @@ pub(super) struct Recents {
     pub(super) took_rx: Option<std::sync::Arc<std::sync::Mutex<Option<Duration>>>>,
     /// Those whose picture was asked for.
     pub(super) asked: Vec<usize>,
-    /// What reads pictures: what to read, newest last, and what it read.
-    pub(super) reader: Option<(PicturesAsked, mpsc::Receiver<(crate::worlds::Picture, Option<ColorImage>)>)>,
+    /// What reads pictures: what to read, newest last, what it read, and what keeps the readers here ([`read_pictures`]).
+    pub(super) reader: Option<(PicturesAsked, mpsc::Receiver<PictureRead>, std::sync::Arc<()>)>,
     /// The picture shown large, as it is asked for, and it when it came.
     pub(super) big: Option<(crate::worlds::Picture, Option<std::sync::Arc<ColorImage>>)>,
     /// What lists them instead of [`list_pictures`]: the headless bench's own pictures ([`paint_bench`]), so that what it measures and compares is not this computer's library.
@@ -74,6 +74,33 @@ pub(super) struct Recents {
 
 /// The pictures asked for and not begun, what tells the readers of a new one, and how many are begun and not taken in yet ([`Recents::pictures_came`]).
 pub(super) type PicturesAsked = std::sync::Arc<(std::sync::Mutex<Vec<crate::worlds::Picture>>, std::sync::Condvar, std::sync::atomic::AtomicUsize)>;
+
+/// A picture as a reader hands it over: none when it could not be read.
+pub(super) type PictureRead = (crate::worlds::Picture, Option<ColorImage>);
+
+/// What one reader does: the pictures asked for, one after the other, for as long as `here` is held by who asks. It counted the holders of `asked`
+/// before (batch 1248): readers start one by one, so the first could run before the second had its hold, took the gallery for gone and left, and the
+/// second left after it. From then on no picture was read, and its tile stayed empty until the menus were made anew.
+fn read_pictures(asked: &PicturesAsked, give: &mpsc::SyncSender<PictureRead>, here: &std::sync::Weak<()>) {
+    loop {
+        let picture = {
+            let mut queue = asked.0.locked();
+            loop {
+                if let Some(picture) = begin_next(&mut queue, &asked.2) {
+                    break picture;
+                }
+                if here.strong_count() == 0 {
+                    return;
+                }
+                queue = asked.1.wait_timeout_locked(queue, Duration::from_secs(1)).0;
+            }
+        };
+        let image = crate::worlds::decode_local(&picture).map(|image| if matches!(picture, crate::worlds::Picture::Session(_)) { lifted(image) } else { image });
+        if give.send((picture, image)).is_err() {
+            return;
+        }
+    }
+}
 
 /// The next picture to read, begun from here on. Counted under the queue's lock: it is never in neither count.
 pub(super) fn begin_next(queue: &mut Vec<crate::worlds::Picture>, begun: &std::sync::atomic::AtomicUsize) -> Option<crate::worlds::Picture> {
@@ -471,7 +498,7 @@ impl Recents {
 
     /// The pictures that came. Says whether any did.
     pub(super) fn pictures_came(&mut self) -> bool {
-        let Some((asked, got)) = &self.reader else { return false };
+        let Some((asked, got, _)) = &self.reader else { return false };
         let mut any = false;
         for (picture, image) in got.try_iter().take(2) {
             asked.2.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -493,7 +520,7 @@ impl Recents {
     /// How many pictures were asked for and are not taken in yet: waiting, being read, or read and waiting for a turn.
     #[cfg(test)]
     pub(super) fn pictures_awaited(&self) -> usize {
-        let Some((asked, _)) = &self.reader else { return 0 };
+        let Some((asked, ..)) = &self.reader else { return 0 };
         let queue = asked.0.locked();
         queue.len() + asked.2.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -505,29 +532,12 @@ impl Recents {
             .get_or_insert_with(|| {
                 let asked: PicturesAsked = Default::default();
                 let (give, got) = mpsc::sync_channel(4);
+                let here = std::sync::Arc::new(());
                 for _ in 0..PICTURE_READERS {
-                    let (asked, give) = (asked.clone(), give.clone());
-                    std::thread::Builder::new().name("orbit-pictures".into()).spawn(move || loop {
-                        let picture = {
-                            let mut queue = asked.0.locked();
-                            loop {
-                                if let Some(picture) = begin_next(&mut queue, &asked.2) {
-                                    break picture;
-                                }
-                                // Those here and the readers alone are left: this is over.
-                                if std::sync::Arc::strong_count(&asked) <= PICTURE_READERS {
-                                    return;
-                                }
-                                queue = asked.1.wait_timeout_locked(queue, Duration::from_secs(1)).0;
-                            }
-                        };
-                        let image = crate::worlds::decode_local(&picture).map(|image| if matches!(picture, crate::worlds::Picture::Session(_)) { lifted(image) } else { image });
-                        if give.send((picture, image)).is_err() {
-                            return;
-                        }
-                    }).or_log("a thread could not be started");
+                    let (asked, give, here) = (asked.clone(), give.clone(), std::sync::Arc::downgrade(&here));
+                    std::thread::Builder::new().name("orbit-pictures".into()).spawn(move || read_pictures(&asked, &give, &here)).or_log("a thread could not be started");
                 }
-                (asked, got)
+                (asked, got, here)
             })
             .0
     }
@@ -634,7 +644,7 @@ impl Recents {
         });
         if self.asked.len() != before {
             let wanted: std::collections::HashSet<&crate::worlds::Picture> = self.asked.iter().filter_map(|i| self.loaded.get(*i)).map(|r| &r.source).chain(self.big.iter().map(|b| &b.0)).collect();
-            if let Some((asked, _)) = &self.reader {
+            if let Some((asked, ..)) = &self.reader {
                 asked.0.locked().retain(|p| wanted.contains(p));
             }
         }
@@ -720,5 +730,30 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
         (true, true) => tr!("{when} · 3D picture", when = when),
         (true, false) => tr!("{when} · from a recording", when = when),
         (false, _) => tr!("{when} · no 3D yet", when = when),
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    /// A reader that runs before the others are started stays: what is asked for later is read. It ends with who asks.
+    #[test]
+    fn a_picture_reader_that_starts_first_stays_until_the_gallery_goes() {
+        let asked: PicturesAsked = Default::default();
+        let (give, got) = mpsc::sync_channel(4);
+        let here = std::sync::Arc::new(());
+        let (its_asked, its_here) = (asked.clone(), std::sync::Arc::downgrade(&here));
+        let reader = std::thread::spawn(move || read_pictures(&its_asked, &give, &its_here));
+        // Long enough for it to have looked at the empty queue, alone.
+        std::thread::sleep(Duration::from_millis(100));
+        let missing = crate::worlds::Picture::Session(std::env::temp_dir().join(format!("orbiters-no-session-{}", uuid::Uuid::new_v4())));
+        asked.0.locked().push(missing.clone());
+        asked.1.notify_all();
+        let (read, image) = got.recv_timeout(Duration::from_secs(30)).expect("the reader is still there");
+        assert!(read == missing && image.is_none());
+        drop(here);
+        asked.1.notify_all();
+        reader.join().unwrap();
     }
 }

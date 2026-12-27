@@ -146,6 +146,10 @@ impl Cover {
             let Some(rect) = bounds(hwnd) else { continue };
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            // (What else is on the screen of the one who runs the tests, or is shown by a test program beside this one, is no part of them.)
+            if cfg!(test) && pid != std::process::id() {
+                continue;
+            }
             // Ours: a topmost window of Orbiters - N4N0 (its panels and badges). Its main window is not topmost and is never
             // copied in, even when keeping it out of captures did not take.
             let topmost = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
@@ -225,6 +229,10 @@ fn image(pid: u32) -> Option<String> {
 /// Tests' windows are all in the test program: these say which stand for another program's.
 #[cfg(test)]
 pub(crate) static TEST_FOREIGN: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// How many pictures had something of the screen laid over the game.
+#[cfg(test)]
+pub(crate) static TEST_LAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[cfg(test)]
 fn test_foreign(hwnd: HWND) -> bool {

@@ -34,9 +34,9 @@ impl StandIn {
         Arc::new(move |stop, packet, opened| {
             if me.refuses.load(Ordering::SeqCst) > 0 {
                 me.refuses.fetch_sub(1, Ordering::SeqCst);
-                anyhow::bail!("no microphone here");
+                anyhow::bail!("no microphone here"); // i18n: not shown
             }
-            anyhow::ensure!(!me.unplugged.load(Ordering::SeqCst), "no microphone here");
+            anyhow::ensure!(!me.unplugged.load(Ordering::SeqCst), "no microphone here"); // i18n: not shown
             let mut next = me.given.load(Ordering::SeqCst).max(me.clock.load(Ordering::SeqCst));
             me.given.store(next, Ordering::SeqCst);
             opened();
@@ -64,11 +64,11 @@ impl StandIn {
     pub(crate) fn at(&self, at: u64) {
         let now = at / PACKET_NS;
         self.clock.store(now, Ordering::SeqCst);
-        until("the stand-in never spoke", || self.open.load(Ordering::SeqCst) == 0 || self.given.load(Ordering::SeqCst) >= now);
+        until("the stand-in never spoke", || self.open.load(Ordering::SeqCst) == 0 || self.given.load(Ordering::SeqCst) >= now); // i18n: not shown
     }
 
     pub(crate) fn opens(&self, times: usize) {
-        until("the stand-in never opened or never let go", || self.open.load(Ordering::SeqCst) == times);
+        until("the stand-in never opened or never let go", || self.open.load(Ordering::SeqCst) == times); // i18n: not shown
     }
 }
 
@@ -106,7 +106,7 @@ fn a_microphone_that_cannot_be_heard_is_said_and_tried_again() {
     let (stand_in, control) = (StandIn::default(), Arc::new(RecordingControl::default()));
     stand_in.refuses.store(1, Ordering::SeqCst);
     let mut mic = Mic::new(0, control.clone(), stand_in.listen());
-    until("never said", || control.mic_missing().is_some_and(|why| why.contains("no microphone here")));
+    until("never said", || control.mic_missing().is_some_and(|why| why.contains("no microphone here"))); // i18n: not shown
     assert!(!loud(&mic.chunks(400_000_000, 0), 0, 400), "silence meanwhile");
     stand_in.at(400_000_000);
     stand_in.opens(1);

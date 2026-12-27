@@ -43,7 +43,7 @@ fn real() -> std::sync::Arc<orbiters_character::format::Character> {
         let bytes = std::fs::read(file).expect("ORBITERS_SHOW_CHARACTER's file"); // i18n: not shown (developers')
         orbiters_character::format::Character::read(&bytes).expect("a character") // i18n: not shown (developers')
     });
-    std::sync::Arc::new(read.unwrap_or_else(|| orbiters_character::made_up::character(Default::default())))
+    std::sync::Arc::new(read.unwrap_or_else(|| orbiters_character::made_up::character(orbiters_character::made_up::Build { fine: 3, ..orbiters_character::made_up::Build::DIGITIGRADE })))
 }
 
 /// Before frame `f` of a scene with the renderer: its worker is waited for.

@@ -25,13 +25,13 @@ pub struct TrackEdits {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TopBox {
-    kind: [u8; 4],
-    offset: u64,
-    size: u64,
+pub(crate) struct TopBox {
+    pub(crate) kind: [u8; 4],
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
 }
 
-fn read_top_boxes(file: &mut File, len: u64) -> io::Result<Vec<TopBox>> {
+pub(crate) fn read_top_boxes(file: &mut File, len: u64) -> io::Result<Vec<TopBox>> {
     let mut boxes = Vec::new();
     let mut at = 0u64;
     while at + 8 <= len {
@@ -59,7 +59,7 @@ fn read_top_boxes(file: &mut File, len: u64) -> io::Result<Vec<TopBox>> {
 }
 
 /// Parses child boxes inside `buf[start..end]`, returning `(kind, box_start, box_size, header_size)`.
-fn child_boxes(buf: &[u8], start: usize, end: usize) -> io::Result<Vec<([u8; 4], usize, usize, usize)>> {
+pub(crate) fn child_boxes(buf: &[u8], start: usize, end: usize) -> io::Result<Vec<([u8; 4], usize, usize, usize)>> {
     let mut out = Vec::new();
     let mut at = start;
     while at + 8 <= end {
@@ -84,7 +84,7 @@ fn child_boxes(buf: &[u8], start: usize, end: usize) -> io::Result<Vec<([u8; 4],
     Ok(out)
 }
 
-fn read_box_bytes(file: &mut File, b: TopBox) -> io::Result<Vec<u8>> {
+pub(crate) fn read_box_bytes(file: &mut File, b: TopBox) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; b.size as usize];
     file.seek(SeekFrom::Start(b.offset))?;
     file.read_exact(&mut buf)?;
@@ -97,7 +97,7 @@ fn scale_100ns(val_100ns: i64, timescale: u32) -> u64 {
     ((v * ts + 5_000_000) / 10_000_000) as u64
 }
 
-fn make_edts_box(segment_duration: u64, media_time: u64) -> Vec<u8> {
+pub(crate) fn make_edts_box(segment_duration: u64, media_time: u64) -> Vec<u8> {
     let mut elst = Vec::with_capacity(36);
     if segment_duration <= u32::MAX as u64 && media_time <= i32::MAX as u64 {
         // Version 0 (32-bit fields): maximum compatibility across Windows, QuickTime, Discord, browsers, editors.
@@ -127,7 +127,7 @@ fn make_edts_box(segment_duration: u64, media_time: u64) -> Vec<u8> {
     edts
 }
 
-fn read_mvhd_timescale(mvhd: &[u8]) -> io::Result<u32> {
+pub(crate) fn read_mvhd_timescale(mvhd: &[u8]) -> io::Result<u32> {
     if mvhd.len() < 28 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "short mvhd")); // i18n: not shown
     }
@@ -172,7 +172,7 @@ fn patch_tkhd_duration(tkhd: &mut [u8], duration: u64) -> io::Result<()> {
 }
 
 /// Reads `(handler_type, media_timescale)` from a `trak` box's `mdia`.
-fn inspect_trak_mdia(trak: &[u8], hdr: usize) -> io::Result<(Option<[u8; 4]>, Option<u32>)> {
+pub(crate) fn inspect_trak_mdia(trak: &[u8], hdr: usize) -> io::Result<(Option<[u8; 4]>, Option<u32>)> {
     let mut handler = None;
     let mut timescale = None;
     for (k, off, sz, h) in child_boxes(trak, hdr, trak.len())? {
@@ -277,7 +277,7 @@ fn rebuild_moov(moov: &[u8], edits: &TrackEdits) -> io::Result<Vec<u8>> {
 }
 
 /// Recursively shifts every `stco` (32-bit) and `co64` (64-bit) chunk offset inside `moov` by `delta`.
-fn shift_chunk_offsets(buf: &mut [u8], start: usize, end: usize, delta: i64) -> io::Result<()> {
+pub(crate) fn shift_chunk_offsets(buf: &mut [u8], start: usize, end: usize, delta: i64) -> io::Result<()> {
     if delta == 0 {
         return Ok(());
     }

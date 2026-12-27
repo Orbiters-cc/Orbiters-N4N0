@@ -100,6 +100,7 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
         let url = HSTRING::from(path.as_os_str());
         let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?; // i18n: not shown
+        crate::encoder::first_sound_only(&reader);
 
         let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;

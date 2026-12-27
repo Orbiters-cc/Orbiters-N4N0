@@ -215,8 +215,9 @@ pub struct VideoSettings {
     pub resolution: VideoResolution,
     pub fps: VideoFps,
     pub quality: VideoQuality,
-    /// Record the microphone alongside VRChat's sound (off by default).
-    pub record_mic: bool,
+    /// The microphone is recorded too, as a second sound track (on by default, batch 1246). Called `record_mic` before, when it was off by
+    /// default: a settings file is written whole, so nearly every one says an off nobody chose, and that name is not read any more.
+    pub microphone: bool,
     /// Active framing guide drawn over VRChat's camera viewfinder.
     pub framing: FramingGuide,
     /// Crop recorded videos to the active framing guide (off by default: guide is preview-only).
@@ -234,7 +235,7 @@ impl Default for VideoSettings {
             resolution: VideoResolution::default(),
             fps: VideoFps::default(),
             quality: VideoQuality::default(),
-            record_mic: false,
+            microphone: true,
             framing: FramingGuide::None,
             crop_to_guide: false,
             first_person_menus: false,
@@ -369,7 +370,9 @@ mod tests {
     #[test]
     fn video_settings_round_trip_and_bitrate_scales() {
         let s = VideoSettings::default();
-        assert!(!s.record_mic);
+        // On once for everybody, whatever an older version wrote; an off said since then stays.
+        assert!(serde_json::from_str::<VideoSettings>(r#"{"record_mic":false}"#).unwrap().microphone);
+        assert!(!serde_json::from_str::<VideoSettings>(r#"{"record_mic":true,"microphone":false}"#).unwrap().microphone);
         assert!(!s.crop_to_guide);
         assert_eq!(s.framing, FramingGuide::None);
         assert_eq!(s.resolution, VideoResolution::P1080);

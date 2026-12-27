@@ -251,6 +251,7 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: imp
         });
         check()?;
         if let Ok(result) = result {
+            crate::voice::carry(source, &result.path, start, end);
             return publish(result, dir, &base, check, progress);
         }
         // A non-MP4 codec, unsupported container or inaccurate time range
@@ -314,6 +315,7 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: imp
     check()?;
     writer.finish(Time::at(end), check)?;
     drop(writer);
+    crate::voice::carry(source, &partial, actual.seconds(), end);
     let result = VideoEditResult {
         path: partial,
         stream_copied: false,

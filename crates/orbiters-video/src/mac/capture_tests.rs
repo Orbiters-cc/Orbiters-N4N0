@@ -47,7 +47,7 @@ impl Temp {
 }
 
 fn settings(dir: &Path, fps: VideoFps) -> VideoSettings {
-    VideoSettings { dir: dir.into(), fps, resolution: VideoResolution::Source, framing: FramingGuide::Ratio1x1, crop_to_guide: true, ..Default::default() }
+    VideoSettings { dir: dir.into(), fps, resolution: VideoResolution::Source, framing: FramingGuide::Ratio1x1, crop_to_guide: true, microphone: false, ..Default::default() }
 }
 
 fn synthetic(path: &Path, count: u64) -> Result<Recording> {
@@ -289,7 +289,7 @@ fn fixed_rate_movies_keep_motion_and_timestamps() -> Result<()> {
             let panels = options.panels.clone();
             let config = RecordConfig {
                 world_name: String::new(),
-                settings: VideoSettings { crop_to_guide: false, record_mic: false, ..settings(dir.0.path(), fps) },
+                settings: VideoSettings { crop_to_guide: false, ..settings(dir.0.path(), fps) },
                 target: target.clone(),
                 spout_sender: "VRCSender1".into(),
                 vrchat_pid: owner,

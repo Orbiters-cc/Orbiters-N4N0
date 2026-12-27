@@ -389,6 +389,29 @@ impl orbiters_core::app_log::Plain for IndexFailure {
 /// Renames `from` over `to`, retrying transient Windows sharing/access violations (`os 32`, `os 5`)
 /// with bounded backoff (~500 ms across 6 attempts).
 #[allow(dead_code)]
+/// The interrupted recording at `path` is made whole when its microphone waits beside it, and is given it (batch 1246). It stays as it is where
+/// that fails.
+#[cfg(windows)]
+pub(crate) fn index_with_voice(path: &Path) {
+    if !crate::encoder::VoiceFile::beside(path).is_file() {
+        return;
+    }
+    let Ok(info) = crate::probe_mp4(path) else { return };
+    let stats = crate::encoding::EncodeStats {
+        path: path.into(),
+        video_frames: info.video_frames,
+        audio_samples: 0,
+        out_width: info.width,
+        out_height: info.height,
+        hardware_encoder: false,
+        fragmented: true,
+        seek_degraded: false,
+    };
+    if imp::index_recording(&stats).is_ok() {
+        crate::mic_file::join(path);
+    }
+}
+
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::Error, u8)> {
     const DELAYS_MS: [u64; 5] = [25, 50, 75, 125, 225];
     let mut attempts = 0u8;
@@ -738,6 +761,7 @@ mod imp {
                     if hooks.fail_publish {
                         anyhow::bail!("simulated publish failure"); // i18n: not shown
                     }
+                    crate::voice::carry(source, guard.path(), end_s - duration_s, end_s);
                     let path = publish_video(guard.path(), &base)?;
                     let _ = guard.disarm();
                     on_progress(1.0);
@@ -800,6 +824,7 @@ mod imp {
         )?;
         check_cancelled(cancel)?;
         rewrite_faststart_with_edits(raw_reencode.path(), guard.path(), TrackEdits::default()).context("faststart re-encode")?; // i18n: not shown
+        crate::voice::carry(source, guard.path(), end_s - duration_s, end_s);
         drop(raw_reencode);
         if let Some(c) = &hooks.cancel_before_publish {
             c.store(true, Ordering::Release);
@@ -925,6 +950,7 @@ mod imp {
         let src_url = HSTRING::from(source.as_os_str());
         let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open reader for keyframe scan")?; // i18n: not shown
         let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        crate::encoder::first_sound_only(&reader);
         let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
 
         if start_100ns > 0 {
@@ -1415,10 +1441,12 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let src_v_reader = MFCreateSourceReaderFromURL(&src_url, None).context("open video reader for smart copy")?; // i18n: not shown
+            crate::encoder::first_sound_only(&src_v_reader);
             let _ = src_v_reader.SetStreamSelection(a_stream, false);
 
             let src_a_reader = if has_audio {
                 let r = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for smart copy")?; // i18n: not shown
+                crate::encoder::first_sound_only(&r);
                 let _ = r.SetStreamSelection(v_stream, false);
                 if !passthrough_audio {
                     let dec_a = MFCreateMediaType()?;
@@ -1787,6 +1815,7 @@ mod imp {
 
             let src_url = HSTRING::from(source.as_os_str());
             let reader = MFCreateSourceReaderFromURL(&src_url, Some(&attrs)).context("open reader for re-encode")?; // i18n: not shown
+            crate::encoder::first_sound_only(&reader);
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 

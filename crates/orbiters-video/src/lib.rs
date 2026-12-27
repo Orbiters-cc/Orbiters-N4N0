@@ -15,8 +15,12 @@
 pub mod edit;
 pub mod fmp4;
 pub mod mixer;
+#[cfg(any(windows, target_os = "macos", test))]
+mod mic;
 pub mod mp4_edit;
 pub mod player;
+#[cfg(any(windows, target_os = "macos", test))]
+pub mod voice;
 /// The hand player's engine: network streams through Media Foundation's media engine.
 pub mod stream;
 
@@ -35,6 +39,8 @@ pub mod encoder;
 pub mod capture;
 #[cfg(windows)]
 mod cover;
+#[cfg(windows)]
+mod mic_file;
 #[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
@@ -419,7 +425,9 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
             }
         }
         let base = rest.strip_suffix(".mp4").or_else(|| rest.strip_suffix(".MP4")).unwrap_or(rest);
+        edit::index_with_voice(&path);
         if let Ok(published) = publish_video(&path, base) {
+            mic_file::keep(&path, &published);
             out.push(published);
         }
     }
@@ -432,6 +440,10 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
 pub struct RecordingControl {
     stop: AtomicBool,
     shown_ns: AtomicU64,
+    /// The person turned the microphone off since it started.
+    mic_off: AtomicBool,
+    /// Why nothing is heard of the microphone, while that is so.
+    mic_missing: std::sync::Mutex<Option<String>>,
 }
 
 impl RecordingControl {
@@ -441,6 +453,21 @@ impl RecordingControl {
     pub fn visible(&self, now: u64) -> bool {
         let shown = self.shown_ns.load(Ordering::Acquire);
         !self.stopped() && shown != 0 && now.saturating_sub(shown) < 1_500_000_000
+    }
+    /// Records the microphone from now on, or not: its track goes on in silence.
+    pub fn mic(&self, on: bool) {
+        self.mic_off.store(!on, Ordering::Release);
+        if !on {
+            self.set_mic_missing(None);
+        }
+    }
+    pub fn mic_on(&self) -> bool { !self.mic_off.load(Ordering::Acquire) }
+    pub fn mic_missing(&self) -> Option<String> {
+        self.mic_missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(crate) fn set_mic_missing(&self, why: Option<String>) {
+        *self.mic_missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = why;
     }
 }
 

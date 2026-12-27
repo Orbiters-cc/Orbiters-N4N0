@@ -596,7 +596,7 @@ fn dock(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, composer: Re
     } else {
         tr("Enter to send · Shift+Enter for a new line").to_string()
     };
-    widgets::text(&p, pos2(composer.center().x, composer.bottom() + HINT_H / 2.0 + 1.0), Align2::CENTER_CENTER, &Txt::new(hint, 11.0).color(theme::fg_4()));
+    widgets::text(&p, pos2(composer.center().x, composer.bottom() + HINT_H / 2.0 + 1.0), Align2::CENTER_CENTER, &Txt::new(hint, 11.0).color(theme::fg_3()));
 }
 
 /// N4N0's little face (drawn the same way by the overlay's panels: below both, `layers`).

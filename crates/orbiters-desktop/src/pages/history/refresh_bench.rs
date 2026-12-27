@@ -1,7 +1,7 @@
 //! 10WH: what the History page does in ten minutes of friends coming and going, on a made-up history. The same file measures the program of
 //! before (it uses nothing the change brought). The history is made by `cargo run -p orbiters-core --example history_refresh -- make <file> <size>`:
 //!
-//! `HISTORY_DB=<file> cargo test -p orbiters-desktop --lib history::refresh_bench -- --ignored --nocapture`
+//! `HISTORY_DB=<file> cargo test -p orbiters-desktop --bin orbiters-desktop history::refresh_bench -- --ignored --nocapture`
 
 use super::*;
 use std::time::Instant;

@@ -15,7 +15,7 @@ use orbiters_core::settings::{AccountPins, PinnedAvatar};
 const NAMES: [&str; 14] = ["Copper Owl", "Sunset Kitsune", "Rubber Duck", "Moss Fox (winter coat)", "Walking Toaster", "Paper Crane", "Tiny Dragon", "Glass Cat", "Retro Astronaut", "Moon Rabbit", "Cloud Whale", "Pixel Knight", "Velvet Moth", "Cactus Pal"]; // i18n: not shown (made-up avatars)
 const ME: &str = "usr_00000000-0000-4000-8000-000000000009";
 
-const SCENES: [&str; 13] = [
+const SCENES: [&str; 14] = [
     "b1252-wearing",
     "b1252-wearing-few",
     "b1252-wearing-pinned",
@@ -29,6 +29,7 @@ const SCENES: [&str; 13] = [
     "b1252-lane",
     "b1252-lane-gallery",
     "b1252-lane-scrolled",
+    "b1252-lane-alone",
 ];
 
 fn id(n: usize) -> String {
@@ -59,6 +60,10 @@ fn figure(p: &egui::Painter, lane: Lane) {
 }
 
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
+    // The friends and Where, as for somebody signed in; without them (signed out, "alone"), the content has their room.
+    if !matches!(name, "b1252-wearing-signed-out" | "b1252-wearing-nothing" | "b1252-lane-alone") {
+        super::launcher::stand_in(ctx, app, super::launcher::data("launcher-list"));
+    }
     let home = app.home_mut();
     let list = match name {
         "b1252-wearing-few" => avatars(2),
@@ -103,7 +108,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 s.vrchat.running = true;
                 s.n4n0.avatar_id = Some(id(2));
             }
-            "b1252-wearing-hover" => pointer = Some(pos2(440.0, 180.0)),
+            "b1252-wearing-hover" => pointer = Some(pos2(420.0, 190.0)),
             _ => {}
         }
         scenarios.push(Scenario {

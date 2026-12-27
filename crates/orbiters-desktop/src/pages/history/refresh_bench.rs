@@ -39,7 +39,7 @@ fn ten_minutes_of_friends_coming_and_going() {
     let mut state = State::default();
     let now = visited::now();
     // One refresh: the file changed, the page looks, reads and is laid out. (all of it, the window's thread) in ms.
-    let mut one = |state: &mut State, look: u64| {
+    let one = |state: &mut State, look: u64| {
         let t = Instant::now();
         let mut held = reading(state, &ctx, look, account);
         let l = Instant::now();

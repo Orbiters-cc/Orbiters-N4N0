@@ -3,7 +3,7 @@
 //!   in the sidebar count (item 16: the count never over "Photos & captures");
 //! - `capture-fpv-menus`: the same with N4N0 menus on;
 //! - `capture-fpv-recording`: a first-person video at 0:42, its card a Stop;
-//! - `b1246-mic-off`, `b1246-mic-missing`: that video with its microphone turned off, and with none to hear;
+//! - `b1246-mic-off`, `b1246-mic-missing`: that video with its microphone turned off, and with none to hear; `b1246-mic-settings`: its row in Settings;
 //! - `settings-fpv`: Settings' Video recording card with its two new switches.
 
 use super::{Page, Scenario};
@@ -16,6 +16,10 @@ fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Sc
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut base = scenarios[0].snapshot.clone();
     base.storage.sessions = 105;
+    if cfg!(target_os = "macos") {
+        // A Mac records the game of Home, and shows its card only then.
+        (base.launcher.desktop_game, base.launcher.camera) = (Some(std::process::id()), true);
+    }
     scenarios.push(scene("capture-fpv-idle", Page::Sessions, base.clone()));
     let mut menus = base.clone();
     menus.settings.video.first_person_menus = true;
@@ -42,5 +46,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1246-mic-missing", Page::Sessions, missing));
     let mut settings = base;
     settings.settings.video.overlay_record_button = true;
-    scenarios.push(scene("settings-fpv", Page::Settings, settings));
+    scenarios.push(scene("settings-fpv", Page::Settings, settings.clone()));
+    scenarios.push(scene("b1246-mic-settings", Page::Settings, settings));
 }

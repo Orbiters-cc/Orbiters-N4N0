@@ -398,7 +398,7 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraVideo => {
             let mut out = one(if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video)?;
             if let Some(mic) = facts.camera.mic {
-                out.push(Item { action: Action::VideoMic, rect: Rect::from_center_size(pos2(w - 17.0, 15.0), vec2(30.0, 30.0)), look: Look::CameraOrb(Orb::Mic(mic)) });
+                out.push(Item { action: Action::VideoMic, rect: Rect::from_center_size(pos2(w - 17.0, 16.5), vec2(30.0, 30.0)), look: Look::CameraOrb(Orb::Mic(mic)) });
             }
             Some(out)
         }
@@ -527,7 +527,7 @@ fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
     }
     let (c, r) = orb_circle(rect);
     // As wide as its part: a little smaller, so that its ring is whole.
-    if orb == Orb::FirstPerson { (c, r - 1.5) } else { (c, r) }
+    if matches!(orb, Orb::FirstPerson | Orb::Video) { (c, r - 1.5) } else { (c, r) }
 }
 
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's

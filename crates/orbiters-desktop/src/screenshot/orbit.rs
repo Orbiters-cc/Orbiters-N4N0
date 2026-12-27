@@ -5269,7 +5269,10 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 n4n0: true,
                 desktop,
                 vr_close: !desktop,
-                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, mic: Some(crate::state::VideoMic::On), ..Default::default() },
+                // (A Mac shows the video's buttons where the engine gives the game's picture.)
+                mac: cfg!(target_os = "macos"),
+                mac_camera: cfg!(target_os = "macos"),
+                camera: CameraNow { kit: Some(true), engine_video: cfg!(target_os = "macos"), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, mic: Some(crate::state::VideoMic::On), ..Default::default() },
                 ..Default::default()
             };
             let video = |first_person: bool| CameraNow { video_state: VideoRecState::Recording, video_first_person: first_person, video_seconds: 78, ..rest.camera.clone() };

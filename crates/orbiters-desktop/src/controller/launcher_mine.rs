@@ -103,7 +103,7 @@ impl Controller {
         let by = &session.by;
         let Ok(v) = send_as(&session.client, &by.user, |c| c.own_profile()) else { return };
         self.publish_launcher(by, |l| {
-            if matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == by.user) {
+            if !anothers(&l.source, &by.user) {
                 l.mine = Some(my_profile(&v, l.mine.as_ref()));
             }
         });
@@ -114,7 +114,7 @@ impl Controller {
     pub(super) fn launcher_mine_publish(&self, by: &By, f: impl FnOnce(&mut MyProfile)) -> bool {
         let mut landed = false;
         let written = self.publish_launcher(by, |l| {
-            if matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == by.user) {
+            if !anothers(&l.source, &by.user) {
                 f(l.mine.get_or_insert_with(MyProfile::default));
                 landed = true;
             }
@@ -206,7 +206,7 @@ impl Controller {
         };
         match sent {
             Ok(v) => drop(self.publish_launcher(&by, |l| {
-                if !matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == account) {
+                if anothers(&l.source, &account) {
                     return;
                 }
                 // A status change answers with the whole account: its recent texts with it.

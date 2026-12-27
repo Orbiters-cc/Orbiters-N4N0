@@ -10,6 +10,8 @@ const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
 
 #[path = "launcher_person_tests.rs"]
 mod person;
+#[path = "launcher_pages_tests.rs"]
+mod pages_tests;
 
 #[derive(Default)]
 struct Pretend {
@@ -139,10 +141,10 @@ fn one_read_gives_sections_groups_invites_and_boops() {
         gate,
         vec![
             (200, json!([{"id": A, "displayName": "Nova", "status": "join me", "location": format!("{W}:1~region(eu)"), "platform": "standalonewindows", "tags": [], "userIcon": "https://api.vrchat.cloud/a", "nameplateEffect": "invt_1"}])),
-            (200, json!([{"id": B, "displayName": "Kite", "status": "offline", "location": "offline", "platform": "", "tags": []}])),
-            (200, json!({"id": "usr_00000000-0000-4000-8000-0000000000ff", "displayName": "Me", "status": "ask me", "statusDescription": "hi", "tags": []})),
             (200, json!([{"name": "group_0", "displayName": "best", "type": "friend"}])),
             (200, json!([{"type": "friend", "favoriteId": B, "tags": ["group_0"]}])),
+            (200, json!([{"id": B, "displayName": "Kite", "status": "offline", "location": "offline", "platform": "", "tags": []}])),
+            (200, json!({"id": "usr_00000000-0000-4000-8000-0000000000ff", "displayName": "Me", "status": "ask me", "statusDescription": "hi", "tags": []})),
             (200, json!([{"id": "not_1", "type": "invite", "senderUserId": A, "senderUsername": "Nova", "created_at": "2026-11-18T09:00:00Z", "details": {"worldId": format!("{W}:1~region(eu)"), "worldName": "Lounge"}}])),
             (200, json!([{"id": "not_2", "type": "boop", "senderUserId": A, "createdAt": "2026-11-18T09:01:00Z", "details": {"emojiId": "default_heart"}, "data": {"boopingUserDisplayName": "Nova"}}])),
         ],
@@ -158,7 +160,8 @@ fn one_read_gives_sections_groups_invites_and_boops() {
     assert_eq!(worn[A].nameplate.as_deref(), Some("invt_1"));
     let paths: Vec<String> = calls.lock().unwrap().iter().map(|(m, u)| format!("{m} {}", u.trim_start_matches("https://api.vrchat.cloud/api/1"))).collect();
     assert_eq!(paths[0], "GET /auth/user/friends?offline=false&n=100&offset=0");
-    assert_eq!(paths[1], "GET /auth/user/friends?offline=true&n=100&offset=0");
+    // (Who is online and who is a favourite before those who are offline: what is looked at first.)
+    assert_eq!(paths[3], "GET /auth/user/friends?offline=true&n=100&offset=0");
     assert_eq!(paths.len(), 7, "{paths:?}");
 }
 
@@ -363,7 +366,7 @@ fn only_an_ended_session_stops_the_pipeline() {
 #[test]
 fn a_first_read_that_fails_is_not_asked_again_at_every_look() {
     let c = controller(Arc::new(Pretend::default()));
-    // Both friend lists answer, then the account itself fails: one round of requests, then a wait.
+    // The online friends and the favourite groups answer, then who is in them fails: one round of requests, then a wait.
     let (_, calls) = c.test_vrchat(vec![(200, json!([])), (200, json!([])), (503, json!({}))]);
     for _ in 0..4 {
         c.launcher_tick();
@@ -3867,9 +3870,9 @@ fn full_read(in_game: &[&str], website: &[&str]) -> Vec<(u16, serde_json::Value)
             {"id": B, "displayName": "Kite", "status": "ask me", "location": "private", "platform": "standalonewindows", "tags": []},
         ])),
         (200, json!([])),
+        (200, json!([])),
+        (200, json!([])),
         (200, json!({"id": ME, "displayName": "Me", "status": "active", "tags": [], "onlineFriends": in_game, "activeFriends": website, "offlineFriends": []})),
-        (200, json!([])),
-        (200, json!([])),
         (200, json!([])),
         (200, json!([])),
     ]
@@ -3924,8 +3927,9 @@ fn a_list_waiting_for_orbiters_says_so_and_follows_vrchat_once_it_answers() {
     assert_eq!((presence_of(&c, A), presence_of(&c, B)), (Some(Presence::Website), Some(Presence::InGame)), "as VRChat says now");
 }
 
-/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read at once
-/// when the pipeline is up again (not ten minutes later), with what changed meanwhile.
+/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read once VRChat's
+/// own "out of service" had its time, with what changed meanwhile. (With no answer at all it is read as soon as the pipeline is up
+/// again: `pages_tests::a_connection_brings_forward_only_a_try_the_network_put_off`.)
 #[test]
 fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_network_returns() {
     let c = controller(Arc::new(Pretend::default()));
@@ -3960,10 +3964,13 @@ fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_
     assert!(matches!(c.view().launcher.behind.clone().map(|b| b.why), Some(BehindWhy::Vrchat(_))));
     let wait = c.launcher.lock().unwrap().retry_at.unwrap().saturating_duration_since(Instant::now());
     assert!(wait > Duration::from_secs(20), "the next try waits: {wait:?}");
-    // The network is back: the pipeline is up again, and the list is read at once.
+    // The pipeline is up again: that says nothing against what VRChat answered, so the next try keeps its time.
     c.launcher_pipeline_says(&pipeline, true);
     c.launcher_tick();
-    assert_eq!(calls.lock().unwrap().len(), 15, "read again at once");
+    assert_eq!(calls.lock().unwrap().len(), 8, "not sooner");
+    c.launcher.lock().unwrap().retry_at = Some(Instant::now());
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 15, "read again");
     assert_eq!(c.view().launcher.behind, None);
     assert_eq!(presence_of(&c, A), Some(Presence::InGame), "what changed while it was down");
 }

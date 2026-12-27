@@ -83,7 +83,7 @@ The assistant reads all four stored sources for the current VRChat account, incl
 | sessions, members, unknown, observed, places | Online intervals, friendship and observation periods, gaps, friend locations and time together | Existing compound keys, using VRChat IDs for people. SQL deletions become tombstones even offline. |
 | visited-worlds.json | World names, visit times and latest known instance at a visit | World and second. Local log offsets, run files and the current room remain local. |
 | video-history.json | HTTP(S) link, title, channel, first and last play, play count, last world | Canonical URL. Summaries take the earliest first play, latest last play and greater count. This avoids counting replayed snapshots twice but can undercount independent offline plays. |
-| Account social JSON | Names, places, videos seen together, boops and alerts | Person plus location/time, canonical link/time or notification ID. Local caps and duplicate checks apply. |
+| Account social JSON with its `.journal` | Names, places, videos seen together, boops and alerts | Person plus location/time, canonical link/time or notification ID. Local caps and duplicate checks apply. |
 
 The original MP4 is copied without its local editing notes, favorites or player sidecars. It is identified as a video before its playback duration is known.
 
@@ -100,6 +100,8 @@ Before adding its first triggers to a live account database, the app checks for 
 3. **Copy** `history-<hash>.before-device-sync` to `history-<hash>.sqlite3`. Keep the backup intact. Open N4N0 offline and check the account and history before turning sync back on. Reconnecting merges the other computers' records again, including later deletions. This restores one computer's SQLite file only.
 
 The watermark stores the last published sequence, generation and a random checkpoint outside the database. A mismatched checkpoint or a requester ahead of the highest local sequence restarts the stream with a fresh generation. Startup compares the definitions of the 39 history triggers and the social cache tracking trigger and reconciles the affected tables if any are missing or altered. This catches inserts, updates and deletions missed during the gap. A device row under Settings → Accounts shows the latest successful history pull in UTC or the current problem. Diagnostics use error categories and omit record contents.
+
+A session of N4N0's own that is still open is sent as it was at most five minutes ago, and with its true end once it has ended. Which sessions are open on a computer (`open_now`) stays on it.
 
 The local VRCX and VRCNext mirrors can correct their own rows, even after an unchanged copy comes back from a peer. They cannot delete or shorten peer intervals in `sessions`, `members`, `unknown` or `observed`. For databases first synced by an older build without source tracking, existing intervals are protected conservatively. A deliberate SQL deletion still propagates. The other imports upsert history. Local JSON limits do not emit deletions.
 

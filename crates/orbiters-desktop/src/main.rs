@@ -102,12 +102,14 @@ mod qr;
 mod camera_links;
 mod reconstruct;
 mod roster;
+mod quit_times;
 mod relaunch;
 mod release_notes;
 mod remove_data;
 mod restart_ask;
 mod screenshot;
 mod service;
+mod shot_index;
 mod single;
 mod splat_export;
 mod start_shots;
@@ -354,6 +356,12 @@ fn main() -> anyhow::Result<()> {
         Some("--show") => {
             single::signal(single::Request::Show);
             Ok(())
+        }
+        // An option this program was built without (a developer build's, another system's): never a start of the app.
+        Some(other) if !harness::starts_the_app(other) => {
+            #[cfg(windows)]
+            harness::join_the_console();
+            Err(anyhow::anyhow!("{other}: {}", harness::UNKNOWN)) // i18n: not shown (a developer's command line)
         }
         _ => {
             let start = relaunch::Relaunch::parse(&args);

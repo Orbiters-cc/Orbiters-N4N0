@@ -530,8 +530,7 @@ impl Controller {
             }
             // Photos & captures' pictures (2D): the library's index as the window last read it (`screenshots.json`).
             Intent::Photos => {
-                let index = orbiters_core::visited::ShotIndex::load(&orbiters_core::visited::shot_index_file());
-                let shots = index.shots();
+                let shots = crate::shot_index::look(&orbiters_core::visited::shot_index_file()).shots();
                 let in_library = shots.len();
                 Ok(json!({ "photos": photo_items(shots), "pictures_in_library": in_library }))
             }

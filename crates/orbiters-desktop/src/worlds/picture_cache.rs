@@ -6,13 +6,20 @@ use super::*;
 const LIMIT: u64 = 512 << 20;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub(super) struct Stamp { size: u64, modified: u128 }
-fn indexed() -> &'static Mutex<HashMap<PathBuf, Stamp>> {
-    static INDEX: std::sync::OnceLock<Mutex<HashMap<PathBuf, Stamp>>> = std::sync::OnceLock::new();
-    INDEX.get_or_init(Mutex::default)
+/// The index last listed, shared with the pages (it was copied into a map of its own at each listing, 9 MB for 40,000 pictures).
+static INDEXED: Mutex<Option<Arc<visited::ShotIndex>>> = Mutex::new(None);
+pub(super) fn set_index(index: &Arc<visited::ShotIndex>) {
+    *INDEXED.locked() = Some(index.clone());
 }
-pub(super) fn set_index(index: &visited::ShotIndex) {
-    *indexed().locked() = index.fingerprints()
-        .map(|(p, size, modified)| (p.to_path_buf(), Stamp { size, modified: u128::from(modified) })).collect();
+/// `now` is held where `was` was ([`super::hold_instead`]).
+pub(super) fn hold_instead(was: &Arc<visited::ShotIndex>, now: &Arc<visited::ShotIndex>) {
+    if let Some(held) = INDEXED.locked().as_mut().filter(|held| Arc::ptr_eq(held, was)) {
+        *held = now.clone();
+    }
+}
+fn indexed(path: &Path) -> Option<Stamp> {
+    let index = INDEXED.locked().clone()?;
+    index.fingerprint(path).map(|(size, modified)| Stamp { size, modified: u128::from(modified) })
 }
 
 pub(super) fn stamp(path: &Path) -> Option<Stamp> {
@@ -32,8 +39,7 @@ pub(super) fn read(p: &Picture, path: &Path, width: u32) -> Option<(qoi::QoiHead
 fn read_cached(file: &Path, meta: &Path, path: &Path) -> Option<(qoi::QoiHeader, Vec<u8>)> {
     let saved: Stamp = serde_json::from_slice(&std::fs::read(meta).ok()?).ok()?;
     // An unplugged drive keeps its last good preview; an online changed file is decoded again.
-    let known = indexed().locked().get(path).cloned();
-    let stale = match known {
+    let stale = match indexed(path) {
         Some(now) => now != saved,
         None => stamp(path).is_some_and(|now| now != saved),
     };

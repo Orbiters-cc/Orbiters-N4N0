@@ -2250,6 +2250,7 @@ impl eframe::App for App {
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
+        crate::ipc::LEAVING.store(true, std::sync::atomic::Ordering::Release);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

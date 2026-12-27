@@ -127,13 +127,15 @@ fn create_with(stores: &[PathBuf], root: &Path, now: time::OffsetDateTime, free_
     Ok(Backup { dir, at: now.unix_timestamp(), bytes, files: stores.len() })
 }
 
-/// One store into `to`: SQLite's own copy of it at one moment, then checked.
+/// One store into `to`: SQLite's own copy of it at one moment, then checked. Who was online at that moment ends there in the
+/// copy, so that an earlier version, or any other reader of its tables, finds in it all that this one knows.
 pub fn copy_one(store: &Path, to: &Path) -> rusqlite::Result<()> {
     let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?; // i18n: not shown (SQL)
     drop(conn);
-    let copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    crate::history_store::end_open(&copy)?;
     let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?; // i18n: not shown (SQL)
     if check != "ok" {
         return Err(rusqlite::Error::InvalidQuery);

@@ -377,6 +377,25 @@ mod engine {
         }
     }
 
+    /// A player let go ([`super::VideoPlayer::let_go`]): its thread gives back the file and the pictures in its own time.
+    pub struct LetGo(Arc<Shared>);
+
+    impl LetGo {
+        /// Waits up to `timeout` until the file is free. Not on a window's thread: Windows' reader can take a second to end.
+        pub fn wait(&self, timeout: Duration) -> bool {
+            let done = self.0.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (done, _) = self.0.done_cv.wait_timeout_while(done, timeout, |done| !*done).unwrap_or_else(std::sync::PoisonError::into_inner);
+            *done
+        }
+    }
+
+    impl PlayerCore {
+        pub(crate) fn let_go(mut self) -> LetGo {
+            self.close_timeout = Duration::ZERO;
+            LetGo(self.shared.clone())
+        }
+    }
+
     impl Drop for PlayerCore {
         fn drop(&mut self) {
             self.close_with_timeout(self.close_timeout);
@@ -1393,6 +1412,7 @@ mod engine {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
+    pub use super::engine::LetGo;
     use super::engine::PlayerCore;
     use super::{AudioSink, DecodedFrame, PlayerState};
     #[cfg(windows)]
@@ -1488,6 +1508,12 @@ mod imp {
         /// Waits up to `timeout` for initial open + first frame (or error). Use in tests; UI polls asynchronously.
         pub fn wait_ready(&self, timeout: Duration) -> PlayerState {
             self.core.wait_ready(timeout)
+        }
+
+        /// Stops without waiting: the sound ends now. What needs the file free (a new name, the bin) waits with the result, on a
+        /// thread of its own.
+        pub fn let_go(self) -> LetGo {
+            self.core.let_go()
         }
 
         /// Signals stop and waits up to `timeout` for the decoder thread to release OS file handles.
@@ -2105,8 +2131,18 @@ mod imp {
     use std::time::Duration;
 
     pub struct VideoPlayer;
+    pub struct LetGo;
+
+    impl LetGo {
+        pub fn wait(&self, _timeout: Duration) -> bool {
+            true
+        }
+    }
 
     impl VideoPlayer {
+        pub fn let_go(self) -> LetGo {
+            LetGo
+        }
         pub fn open(
             _path: PathBuf,
             _autoplay: bool,
@@ -2145,7 +2181,7 @@ mod imp {
     }
 }
 
-pub use imp::VideoPlayer;
+pub use imp::{LetGo, VideoPlayer};
 
 #[cfg(test)]
 mod tests {
@@ -2498,6 +2534,25 @@ mod tests {
         assert_eq!(sink.total_pushed.load(Ordering::Acquire), 0, "obsolete open must push zero audio");
         assert_eq!(callbacks.load(Ordering::Acquire), 0, "obsolete open must emit zero callbacks");
         assert!(player.current_frame().is_none(), "obsolete open must publish zero frames");
+    }
+
+    /// Let go while its reader stands still: back at once, and who waits for the file learns when it is free.
+    #[test]
+    fn a_player_let_go_is_not_waited_for() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let held = gate.clone();
+        let player = PlayerCore::spawn(false, None, Arc::new(|| {}), move |_| {
+            let open = held.0.lock().unwrap();
+            drop(held.1.wait_while(open, |open| !*open).unwrap());
+            anyhow::bail!("nothing to play")
+        })
+        .unwrap();
+        // The reader stays so until this test lets it go on: a wait for it would never end.
+        let freed = player.let_go();
+        assert!(!freed.wait(Duration::from_millis(50)), "its reader still has the file");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert!(freed.wait(Duration::from_secs(20)), "the file is free");
     }
 
     #[test]

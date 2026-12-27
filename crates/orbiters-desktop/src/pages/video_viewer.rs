@@ -24,7 +24,7 @@ use orbiters_ui::{
     widgets::{self, Button, Chip, IconButton, Size, Variant},
 };
 use orbiters_video::edit::{compute_edit_crop, export_edited_video, is_edit_cancelled, VideoEditOptions, VideoEditResult};
-use orbiters_video::player::{AudioSink, DecodedFrame, PlayerState, VideoPlayer};
+use orbiters_video::player::{AudioSink, DecodedFrame, LetGo, PlayerState, VideoPlayer};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -104,6 +104,10 @@ pub struct VideoViewer {
     people_job: Job<Vec<(Option<String>, String)>>,
     /// Off-thread PNG save job for the displayed frame.
     save_frame_job: Job<Result<(), String>>,
+    /// A new name or the bin, off-thread: it waits until the player let go of the file first.
+    file_job: Job<FileDone>,
+    /// The person left while that went on: the viewer closes once it is done.
+    leave_after_file: bool,
     /// Delete two-step confirmation.
     confirm_delete: bool,
     /// Trim & crop panel state.
@@ -125,6 +129,21 @@ pub struct VideoViewer {
     reveal_note: bool,
     /// Plays without sound (the screenshot harness and tests on a computer someone uses): the real player, no output device.
     silent: bool,
+}
+
+/// What became of the video's file ([`VideoViewer::file_job`]).
+enum FileDone {
+    Renamed { to: Result<PathBuf, String>, position_s: f64, playing: bool },
+    Deleted(Result<(), String>),
+}
+
+/// How long a new name or the bin waits for the player to let go of the file. Tried after that all the same: Windows says what is wrong.
+const FILE_FREE_WAIT: Duration = Duration::from_secs(20);
+
+impl Drop for VideoViewer {
+    fn drop(&mut self) {
+        self.let_go_of_player();
+    }
 }
 
 impl VideoViewer {
@@ -217,6 +236,8 @@ impl VideoViewer {
             people,
             people_job,
             save_frame_job: Job::default(),
+            file_job: Job::default(),
+            leave_after_file: false,
             confirm_delete: false,
             edit_open: edit_open && playback_ok,
             trim_start_s: 0.0,
@@ -321,6 +342,8 @@ impl VideoViewer {
             notes_discard_armed: None,
             people_job: Job::default(),
             save_frame_job: Job::default(),
+            file_job: Job::default(),
+            leave_after_file: false,
             confirm_delete: false,
             edit_open,
             trim_start_s: 2.5,
@@ -352,17 +375,66 @@ impl VideoViewer {
         self.texture = None;
     }
 
-    fn release_player_handle(&mut self) {
-        if let Some(mut p) = self.player.take() {
-            let _ = p.close_with_timeout(Duration::from_secs(2));
+    /// The player ends on its own thread. The window's never waits for it: it stood still for up to two seconds.
+    fn let_go_of_player(&mut self) -> Option<LetGo> {
+        self.player.take().map(VideoPlayer::let_go)
+    }
+
+    /// Does `work` with the file once the player let go of it.
+    fn with_the_file(&mut self, ctx: &egui::Context, work: impl FnOnce() -> FileDone + Send + 'static) {
+        let freed = self.let_go_of_player();
+        self.file_job = Job::spawn(ctx, move || {
+            if let Some(freed) = freed {
+                freed.wait(FILE_FREE_WAIT);
+            }
+            work()
+        });
+    }
+
+    fn file_done(&mut self, ctx: &egui::Context, done: Option<FileDone>, outcome: &mut ViewerOutcome) {
+        match done {
+            Some(FileDone::Renamed { to, position_s, playing }) => {
+                match to {
+                    Ok(new_path) => {
+                        self.path = new_path.clone();
+                        self.entry.key = new_path.to_string_lossy().into();
+                        if let Some(Local::Video { path, .. }) = self.entry.local.as_mut() {
+                            *path = new_path;
+                        }
+                        self.status_note = Some((false, tr("Video renamed.").into()));
+                        outcome.changed = true;
+                    }
+                    Err(e) => self.status_note = Some((true, e)),
+                }
+                self.name_draft = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                if orbiters_video::can_play() && !self.leave_after_file {
+                    self.start_player(ctx, playing);
+                    if let Some(p) = self.player.as_ref().filter(|_| position_s > 0.05) {
+                        p.seek(position_s);
+                    }
+                }
+            }
+            Some(FileDone::Deleted(Ok(()))) => {
+                outcome.changed = true;
+                outcome.closed = true;
+            }
+            Some(FileDone::Deleted(Err(e))) => {
+                self.status_note = Some((true, tr!("Could not delete video: {error}", error = e)));
+                // Said, not left behind: the person may think it is gone.
+                self.leave_after_file = false;
+                self.start_player(ctx, false);
+            }
+            // The job died: the video as it was.
+            None => self.start_player(ctx, false),
         }
+        outcome.closed |= std::mem::take(&mut self.leave_after_file);
     }
 
     fn start_player(&mut self, ctx: &egui::Context, autoplay: bool) {
         if self.fixture {
             return;
         }
-        self.release_player_handle();
+        self.let_go_of_player();
         self.player_error = None;
         // Reset frame mailbox and serial for each player generation so reopening after rename never ignores frame 1.
         self.reset_frame_mailbox();
@@ -411,6 +483,11 @@ impl VideoViewer {
                     }
                 }
             }
+        }
+        if let Some(done) = self.file_job.take() {
+            self.file_done(ctx, Some(done), outcome);
+        } else if self.file_job.died() {
+            self.file_done(ctx, None, outcome);
         }
         if let Some(res) = self.save_frame_job.take() {
             match res {
@@ -484,7 +561,8 @@ impl VideoViewer {
     /// Saves a changed note draft through `write`; false when it could not be saved (the draft is kept and the error
     /// shown, so the user can retry without losing their note).
     fn save_notes_with(&mut self, outcome: &mut ViewerOutcome, write: &mut dyn FnMut(&Path, &str) -> anyhow::Result<()>) -> bool {
-        if self.notes_draft == self.notes_saved {
+        // (While its file gets a new name they stay a draft: saved on leaving, or when they are next left.)
+        if self.notes_draft == self.notes_saved || self.file_job.running() {
             return true;
         }
         let next_notes = self.notes_draft.clone();
@@ -515,6 +593,12 @@ impl VideoViewer {
     }
 
     fn settle_notes_with(&mut self, outcome: &mut ViewerOutcome, write: &mut dyn FnMut(&Path, &str) -> anyhow::Result<()>) {
+        if self.file_job.running() && (outcome.closed || outcome.step.is_some()) {
+            // Its file is being renamed or thrown away: what came of it is told, and the notes go to its new name.
+            self.leave_after_file |= outcome.closed;
+            (outcome.closed, outcome.step) = (false, None);
+            return;
+        }
         if !outcome.closed && outcome.step.is_none() {
             return;
         }
@@ -534,6 +618,9 @@ impl VideoViewer {
     }
 
     fn toggle_favorite(&mut self, outcome: &mut ViewerOutcome) {
+        if self.file_job.running() {
+            return;
+        }
         let next_fav = !self.favorite;
         if !self.fixture {
             if let Err(e) = video_rec::update_video_meta(&self.path, |m| m.favorite = next_fav) {
@@ -548,44 +635,19 @@ impl VideoViewer {
         outcome.changed = true;
     }
 
-    fn commit_rename(&mut self, ctx: &egui::Context, outcome: &mut ViewerOutcome) {
+    fn commit_rename(&mut self, ctx: &egui::Context) {
         self.renaming = false;
         let desired = self.name_draft.trim().to_string();
-        if desired.is_empty() || self.fixture {
+        if desired.is_empty() || self.fixture || self.file_job.running() {
             return;
         }
         let cur_stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
         if desired == cur_stem {
             return;
         }
-        // Release the file handle on Windows before renaming, then reopen at the same position.
-        let resume_pos = self.state.position_s;
-        let was_playing = self.state.playing;
-        self.release_player_handle();
-        match video_rec::rename_video(&self.path, &desired) {
-            Ok(new_path) => {
-                self.path = new_path.clone();
-                self.entry.key = new_path.to_string_lossy().into();
-                if let Some(Local::Video { path, .. }) = self.entry.local.as_mut() {
-                    *path = new_path;
-                }
-                self.name_draft = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                self.status_note = Some((false, tr("Video renamed.").into()));
-                outcome.changed = true;
-            }
-            Err(e) => {
-                self.name_draft = cur_stem.to_string();
-                self.status_note = Some((true, format!("{e:#}")));
-            }
-        }
-        if orbiters_video::can_play() {
-            self.start_player(ctx, was_playing);
-            if let Some(p) = &self.player {
-                if resume_pos > 0.05 {
-                    p.seek(resume_pos);
-                }
-            }
-        }
+        // Windows renames no file that is open: renamed once the player let go, then opened again at the same position.
+        let (path, position_s, playing) = (self.path.clone(), self.state.position_s, self.state.playing);
+        self.with_the_file(ctx, move || FileDone::Renamed { to: video_rec::rename_video(&path, &desired).map_err(|e| format!("{e:#}")), position_s, playing });
     }
 
     fn save_current_frame(&mut self, ctx: &egui::Context) {
@@ -1192,9 +1254,9 @@ impl VideoViewer {
                 }
                 if self.renaming {
                     if IconButton::new(icons::CHECK, mark("Save name")).size(34.0, 16.0).backdrop(theme::alpha(theme::accent(), 0.22)).show(ui).clicked() {
-                        self.commit_rename(&ctx, outcome);
+                        self.commit_rename(&ctx);
                     }
-                } else if !self.entry.key.starts_with("device:") && IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(34.0, 16.0).show(ui).clicked() {
+                } else if !self.entry.key.starts_with("device:") && IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(34.0, 16.0).show(ui).clicked() && !self.file_job.running() {
                     self.renaming = true;
                 }
             });
@@ -1222,7 +1284,7 @@ impl VideoViewer {
                 if self.renaming {
                     let resp = widgets::text_field(ui, "video-rename-input", &mut self.name_draft, tr("Video name"), w, false);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        self.commit_rename(&ctx, outcome);
+                        self.commit_rename(&ctx);
                     }
                 } else {
                     let job = Txt::new(&self.name_draft, 15.5).weight(weight::SEMIBOLD).color(theme::fg()).line_height(21.0).job(w);
@@ -1331,7 +1393,7 @@ impl VideoViewer {
                         }
                     }
                     let del_resp = IconButton::new(icons::TRASH, mark("Delete video")).size(34.0, 16.0).danger().show(ui);
-                    if widgets::pressed_fresh(&del_resp) {
+                    if widgets::pressed_fresh(&del_resp) && !self.file_job.running() {
                         self.confirm_delete = !self.confirm_delete;
                     }
                 });
@@ -1357,17 +1419,8 @@ impl VideoViewer {
                                 if Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).confirm(ui) {
                                     self.confirm_delete = false;
                                     if !self.fixture {
-                                        self.release_player_handle();
-                                        match video_rec::delete_video(&self.path) {
-                                            Ok(()) => {
-                                                outcome.changed = true;
-                                                outcome.closed = true;
-                                            }
-                                            Err(e) => {
-                                                self.status_note = Some((true, tr!("Could not delete video: {error}", error = format!("{e:#}"))));
-                                                self.start_player(&ctx, false);
-                                            }
-                                        }
+                                        let path = self.path.clone();
+                                        self.with_the_file(&ctx, move || FileDone::Deleted(video_rec::delete_video(&path).map_err(|e| format!("{e:#}"))));
                                     } else {
                                         outcome.closed = true;
                                     }
@@ -1739,6 +1792,51 @@ mod tests {
         wait_for(&mut opened, &ctx, "the copy's first frame", |v| v.last_frame.is_some() && !v.state.loading);
         assert_eq!(opened.state.width, opened.state.height);
         drop((viewer, opened));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new name is given off the window's thread, once the player let go of the file; it plays on from where it was. Leaving meanwhile
+    /// waits for it, so what came of it is not lost.
+    #[test]
+    fn a_new_name_is_given_off_the_windows_thread_and_leaving_waits_for_it() {
+        if !orbiters_video::can_play() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-viewer-rename-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("Dusk Hills.mp4");
+        std::fs::copy(crate::controller::video_rec::listing_tests::fixture(), &video).unwrap();
+        let mut entry = sample_entry();
+        entry.key = video.to_string_lossy().into();
+        entry.local = Some(Local::Video { path: video.clone(), duration_s: 0.0, notes: String::new(), favorite: false });
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut viewer = VideoViewer::open_silent(&ctx, entry, true);
+        wait_for(&mut viewer, &ctx, "the first frame", |v| v.last_frame.is_some() && !v.state.loading);
+        viewer.player.as_ref().unwrap().seek(1.0);
+        wait_for(&mut viewer, &ctx, "the seek", |v| (v.state.position_s - 1.0).abs() < 0.02);
+
+        viewer.name_draft = "Dawn Hills".into();
+        viewer.commit_rename(&ctx);
+        assert!(viewer.file_job.running() && viewer.player.is_none() && viewer.path == video, "the window goes on meanwhile");
+        wait_for(&mut viewer, &ctx, "the new name", |v| !v.file_job.running());
+        let renamed = dir.join("Dawn Hills.mp4");
+        assert!(viewer.path == renamed && renamed.is_file() && !video.exists(), "{:?}", viewer.status_note);
+        wait_for(&mut viewer, &ctx, "the same place", |v| v.player.is_some() && (v.state.position_s - 1.0).abs() < 0.02);
+
+        viewer.name_draft = "Night Hills".into();
+        viewer.commit_rename(&ctx);
+        let mut outcome = ViewerOutcome { closed: true, ..Default::default() };
+        viewer.settle_notes_before_leaving(&mut outcome);
+        assert!(!outcome.closed, "left only once its file has its name");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !outcome.closed {
+            assert!(std::time::Instant::now() < until, "never left: {:?}", viewer.status_note);
+            viewer.poll(&ctx, &mut outcome);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(outcome.changed && dir.join("Night Hills.mp4").is_file(), "{:?}", viewer.status_note);
+        drop(viewer);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

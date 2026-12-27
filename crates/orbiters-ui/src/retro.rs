@@ -154,6 +154,16 @@ pub fn chosen(usual: Color32, amount: f32) -> Color32 {
     }
 }
 
+/// The size for words of `size` that are `wide` where there is `room`: in Retro, whose letters are wider than the look's own, a
+/// little smaller rather than cut.
+pub fn fit(size: f32, wide: f32, room: f32) -> f32 {
+    if on() && wide > room {
+        ((size * room / wide * 2.0).floor() * 0.5).clamp(size.min(10.0), size)
+    } else {
+        size
+    }
+}
+
 /// A colour that says what something is (a brand, a paid badge, a note), not how it is: beside a warning's or a danger's own it
 /// would be drawn as one.
 pub fn kind(c: Color32) -> Color32 {
@@ -614,7 +624,7 @@ pub(crate) fn finish(ctx: &Context) {
         layers.push(LayerId::background());
     }
     let masks = seen_by(color, |all| {
-        let mut pass = Pass { ppp, under: Vec::new(), kept: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
+        let mut pass = Pass { ppp, under: Vec::new(), kept: Vec::new(), said: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
         ctx.graphics_mut(|g| {
             for layer in layers {
                 let Some(list) = g.get_mut(layer) else { continue };
@@ -656,6 +666,8 @@ struct Pass<'a> {
     /// What is bright and large enough to carry words, in the order drawn; what lies on such a thing is noted too.
     under: Vec<Under>,
     kept: Vec<Rect>,
+    /// Small boxes that say themselves that something is wrong or a warning.
+    said: Vec<Rect>,
     /// What the shape in hand is cut to.
     clip: Rect,
     /// Pictures that are a shape in a colour (a logo, a drawn icon), whose colour is ours already; and those that keep theirs.
@@ -790,6 +802,10 @@ impl Pass<'_> {
     fn note(&mut self, area: Rect, corners: [(f32, f32); 4]) {
         // (What is not bright matters only on what is.)
         let bright = corners.iter().any(|(step, opacity)| *step > 0.6 && *opacity > 0.45);
+        // (No word fits on the filled part of a slider, and its handle is no mark on it.)
+        if bright && area.width().min(area.height()) < 12.0 {
+            return;
+        }
         if self.under.len() < 512 && area.intersects(self.clip) && (bright || self.under.iter().any(|u| u.bright && u.area.intersects(area))) {
             self.under.push(Under { area, corners, bright });
         }
@@ -807,6 +823,11 @@ impl Pass<'_> {
                 return;
             }
             self.masks.insert(m.texture_id);
+            let at = m.calc_bounds().center();
+            for v in &mut Arc::make_mut(m).vertices {
+                v.color = self.on(v.color, at);
+            }
+            return;
         }
         if m.vertices.iter().any(|v| self.all.see(v.color).to != v.color) {
             for v in &mut Arc::make_mut(m).vertices {
@@ -858,7 +879,8 @@ impl Pass<'_> {
         if let Some(under) = Some(t.underline).filter(|u| u.width > 0.0) {
             t.underline.color = self.on(under.color, at);
         }
-        if !same || t.angle != 0.0 || !matches!(seen.sign, Sign::Danger | Sign::Warn) || first.a() < 40 || t.galley.job.text.chars().count() < 3 {
+        // (The line of a small box round them says it, and there is no room for another between it and them.)
+        if !same || t.angle != 0.0 || !matches!(seen.sign, Sign::Danger | Sign::Warn) || first.a() < 40 || t.galley.job.text.chars().count() < 3 || self.said.iter().any(|b| b.contains(at)) {
             return None;
         }
         self.under(t, seen.sign, f32::from(first.a()) / 255.0, at)
@@ -929,7 +951,7 @@ impl Pass<'_> {
             let plain = r.fill == Color32::WHITE || i32::from(r.fill.a()) - i32::from(r.fill.r().min(r.fill.g()).min(r.fill.b())) <= 2;
             if !plain && brush.fill_texture_id != TextureId::default() {
                 self.masks.insert(brush.fill_texture_id);
-                r.fill = self.to(r.fill);
+                r.fill = self.on(r.fill, r.rect.center());
             } else if plain && !self.under.is_empty() {
                 self.note(r.rect, [(PICTURE, f32::from(r.fill.a()) / 255.0); 4]);
             }
@@ -959,8 +981,15 @@ impl Pass<'_> {
         let stroked = r.stroke.width > 0.0 && r.stroke.color.a() > 0;
         let edge = if stroked { self.all.see(r.stroke.color).sign } else { Sign::None };
         let mut stroke = Stroke::new(r.stroke.width, if stroked { self.line(r.stroke.color, at) } else { Color32::TRANSPARENT });
-        self.lies(r.rect, fill);
         let boxed = round && side >= 14.0;
+        // A veil under a few words over a picture: pictures are of the words' colour here, so it lets less of them through.
+        if boxed && side <= 44.0 && seen.step < 0.25 && opacity > 0.3 && opacity < 0.9 {
+            fill = self.at(seen.step, (opacity + (opacity - 0.3) * 2.9).min(0.9));
+        }
+        self.lies(r.rect, fill);
+        if boxed && side <= 32.0 && ((warns && !solid) || matches!(edge, Sign::Warn | Sign::Danger)) {
+            self.said.push(r.rect);
+        }
         if warns && !solid && boxed {
             fill = self.at(PANEL, opacity * 7.0);
         }
@@ -1161,6 +1190,36 @@ mod tests {
         });
         let words: Vec<f32> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t.override_text_color.unwrap_or(t.fallback_color)) } else { None }).map(crate::look::luminance).collect();
         assert!(words.len() == 2 && words[0] > 0.5 && words[1] < 0.02, "{words:?}");
+    }
+
+    #[test]
+    fn a_handle_a_tinted_picture_and_a_warning_are_drawn_for_what_lies_under_them() {
+        let light = |c: Color32| crate::look::luminance(c);
+        let shapes = drawn(retro(COLORS[0]), |p| {
+            // A slider full to its handle.
+            p.rect_filled(Rect::from_min_size(pos2(0.0, 7.0), vec2(200.0, 6.0)), 3.0, theme::accent());
+            p.circle_filled(pos2(190.0, 10.0), 9.0, Color32::WHITE);
+            // Words made into a picture, on a lit row.
+            let row = Rect::from_min_size(pos2(0.0, 40.0), vec2(200.0, 40.0));
+            p.rect_filled(row, 10.0, theme::accent());
+            p.image(TextureId::User(7), row.shrink(8.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), theme::fg());
+            // Two small words in a box that says it is a warning.
+            let chip = Rect::from_min_size(pos2(0.0, 100.0), vec2(80.0, 18.0));
+            p.rect_filled(chip, 9.0, theme::alpha(theme::WARN, 0.14));
+            crate::widgets::text(p, chip.center(), egui::Align2::CENTER_CENTER, &theme::Txt::new("dev mode", 10.5).color(theme::WARN));
+        });
+        fn handle(s: &Shape) -> Option<Color32> {
+            match s {
+                Shape::Vec(all) => all.iter().find_map(handle),
+                Shape::Path(p) => Some(p.fill),
+                Shape::Rect(r) => Some(r.fill),
+                Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                _ => None,
+            }
+        }
+        assert!(light(handle(&shapes[1]).expect("a handle")) > 0.5, "{:?}", shapes[1]);
+        assert!(light(handle(&shapes[3]).expect("a picture")) < 0.02, "{:?}", shapes[3]);
+        assert!(matches!(shapes.last(), Some(Shape::Text(_))), "no line of its own under it: {:?}", shapes.last());
     }
 
     #[test]

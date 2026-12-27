@@ -39,6 +39,8 @@ pub(super) fn line(ui: &Ui, of: &layout::Of<'_>, w: f32) -> Head<Piece> {
     let from = 8.0 + TILE + 11.0;
     let room = (w - from - right).max(60.0);
     let words = |t: &str| widgets::text_size(ui, &Txt::new(t, WORDS).weight(weight::MEDIUM)).x;
+    // Words side by side are drawn as one text: between them is the font's own space, near twice as wide where every letter is.
+    let space = (words("a a") - words("aa")).max(4.0);
     // (text, how wide, what it changes, the space before it)
     let mut all: Vec<(String, f32, Option<Field>, f32)> = Vec::new();
     for bit in bits {
@@ -53,7 +55,7 @@ pub(super) fn line(ui: &Ui, of: &layout::Of<'_>, w: f32) -> Head<Piece> {
                 let text = if all.last().is_some_and(|a| a.2.is_some()) { text.trim_start_matches([',', '，', '、', ' ']) } else { text.as_str() };
                 for (i, word) in text.split_whitespace().enumerate() {
                     let before = if i > 0 {
-                        4.0
+                        space
                     } else if word.starts_with([',', '，', '、', '.', '。', '-']) {
                         1.0
                     } else {
@@ -107,9 +109,12 @@ pub(super) fn line(ui: &Ui, of: &layout::Of<'_>, w: f32) -> Head<Piece> {
     Head { h: HEAD.max(22.0 + row as f32 * high + PILL), pieces }
 }
 
-/// A size of letters at this zoom: in halves, so that zooming makes few of them.
+/// A size of letters at this zoom: in halves, so that zooming makes few of them. In Retro the half below: its letters are wide
+/// already, and a line larger than it was measured would run under what follows it.
 pub(super) fn letters(size: f32, zoom: f32) -> f32 {
-    ((size * zoom * 2.0).round() * 0.5).max(3.0)
+    let halves = size * zoom * 2.0;
+    let halves = if orbiters_ui::retro::on() { (halves + 0.01).floor() } else { halves.round() };
+    (halves * 0.5).max(3.0)
 }
 
 /// How a stack is drawn.

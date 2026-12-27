@@ -1471,12 +1471,14 @@ impl Creator {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             let b = Button::new(tr("Search")).variant(Variant::Secondary).enabled(community && query.trim().chars().count() >= 2 && !searching);
             let bw = b.desired_width(ui);
-            let field = widgets::search_field(ui, ("event-world-search", key), &mut query, tr("Search VRChat worlds"), (ui.available_width() - bw - 10.0).max(120.0));
-            ui.add_space(2.0);
+            let (from, wide) = (ui.cursor().left(), (ui.available_width() - bw - 10.0).max(120.0));
+            let field = widgets::search_field(ui, ("event-world-search", key), &mut query, tr("Search VRChat worlds"), wide);
+            // (After the field itself: what is typed in it ends before its edge, and the row goes on from there.)
+            let at = Rect::from_center_size(pos2(from + wide + 10.0 + bw * 0.5, field.rect.center().y), vec2(bw, 40.0));
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 search = true;
             }
-            if b.id_salt(("event-world-go", key)).show(ui).clicked() {
+            if b.id_salt(("event-world-go", key)).show_at(ui, at).clicked() {
                 search = true;
             }
         });

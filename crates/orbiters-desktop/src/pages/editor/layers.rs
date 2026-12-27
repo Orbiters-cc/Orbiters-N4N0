@@ -133,7 +133,9 @@ fn add_grid(ed: &mut Editor, ui: &mut Ui, open: f32, title: &str) {
         p.rect_filled(tile, theme::radius(9.0), theme::alpha(tint(*kind), 0.16));
         widgets::icon(p, tile.center(), glyph(*kind), 15.0, tint(*kind));
         let name = if *kind == Kind::Aberration { tr("Aberration") } else { kind.name() };
-        widgets::text_truncated(p, pos2(tile.right() + 8.0, c.center().y), Align2::LEFT_CENTER, &Txt::new(name, 12.5).weight(weight::MEDIUM), c.right() - tile.right() - 12.0);
+        let room = c.right() - tile.right() - 12.0;
+        let size = orbiters_ui::retro::fit(12.5, widgets::text_size(&gu, &Txt::new(name, 12.5).weight(weight::MEDIUM)).x, room);
+        widgets::text_truncated(p, pos2(tile.right() + 8.0, c.center().y), Align2::LEFT_CENTER, &Txt::new(name, size).weight(weight::MEDIUM), room);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(kind.about());
         if widgets::pressed(&resp) {
             add(ed, *kind, title);

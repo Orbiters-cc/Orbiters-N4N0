@@ -1198,7 +1198,10 @@ impl App {
         let title_w = n4n0_r.width();
         let mut name_wide = title_w.max(orb_r.width());
         // The development environment (batch 1215): a chip beside the name, as the Unity tools have one beside the account.
-        if snap.settings.development {
+        // In Retro's wider letters it has no room beside an update's button, which says more.
+        let offered = !matches!(snap.update.state, UpdateState::Idle | UpdateState::Checking) || !snap.update.blocked_parts.is_empty();
+        let cramped = orbiters_ui::retro::on() && offered && inner.right() - (logo_rect.right() + 20.0 + title_w + widgets::text_size(ui, &dev_words()).x + 14.0) < 76.0;
+        if snap.settings.development && !cramped {
             let chip = dev_chip(ui, pos2(logo_rect.right() + 12.0 + title_w + 8.0, logo_rect.center().y - 8.0), id.with("dev"));
             name_wide = name_wide.max(chip.right() - logo_rect.right() - 12.0);
         }
@@ -1840,16 +1843,21 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
 /// Discord's own colour, for its mark.
 const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2);
 
-/// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
-/// it, and what it means under the pointer. Its rect.
 /// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
 fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
     let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
     tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
 }
 
+/// What that chip says.
+fn dev_words() -> Txt {
+    Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN)
+}
+
+/// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
+/// it, and what it means under the pointer. Its rect.
 fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
-    let txt = Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN);
+    let txt = dev_words();
     let w = widgets::text_size(ui, &txt).x + 14.0;
     let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(w, 18.0));
     let p = ui.painter();

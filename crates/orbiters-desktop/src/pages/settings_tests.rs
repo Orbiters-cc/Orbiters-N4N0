@@ -950,7 +950,15 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 39] = [
+const DEPENDENT: [&str; 47] = [
+    "appearance.palette",
+    "appearance.accent",
+    "appearance.own-accent",
+    "appearance.surfaces",
+    "appearance.menus",
+    "appearance.font",
+    "appearance.own-font",
+    "appearance.background",
     "appearance.corners",
     "appearance.frames",
     "appearance.elements",
@@ -1017,6 +1025,15 @@ fn of_theme(retro: bool) -> Vec<DepState> {
     vec![("Normal", set[0], said(!retro)), ("Retro", set[1], said(retro))]
 }
 
+/// The states of the colours, the font and the background: in Retro too where panels show beside VRChat's menus, which are drawn in them.
+fn of_look() -> Vec<DepState> {
+    let mut states = of_theme(false);
+    if orbiters_core::here::HERE.around() {
+        states[1].2 = None;
+    }
+    states
+}
+
 /// The states of what shows under Calls.
 fn under_calls() -> Vec<DepState> {
     vec![
@@ -1034,6 +1051,14 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::Background;
     vec![
+        ("appearance.palette", of_look()),
+        ("appearance.accent", of_look()),
+        ("appearance.own-accent", of_look()),
+        ("appearance.surfaces", of_look()),
+        ("appearance.menus", of_look()),
+        ("appearance.font", of_look()),
+        ("appearance.own-font", of_look()),
+        ("appearance.background", of_look()),
         ("appearance.corners", of_theme(false)),
         ("appearance.frames", of_theme(false)),
         ("appearance.elements", of_theme(false)),

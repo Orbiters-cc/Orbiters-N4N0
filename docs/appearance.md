@@ -170,6 +170,10 @@ fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: t
   A new state told apart by its colour alone needs a form, a glyph or a word of its own.
 - **Pictures** are put in the one colour by the painter (`mono`, in `vendor/egui-wgpu`), unless they keep theirs. Whatever must
   keep its colours always (a colour being chosen, a QR code) says `retro::keep(painter, rect)`.
+- **Normal's colors, font and background stay in Settings** while the window is in Retro, wherever panels show beside VRChat's menus
+  (`looks::needs_look`): those panels, and the headset's tab, are still drawn in them. Only the corners, the frames and the elements,
+  which the window alone has, wait for Normal. A color to choose is shown in its own color (`retro::keep`), here and in the editor.
+- **Wider letters**: `retro::fit` makes words a little smaller rather than cut. A space between measured words is measured too.
 - **Capitals** (`retro::caps`) for controls, tabs, badges and headings, by one rule: the headings of a page, of a section and of
   a card are in capitals on every page; a window or a menu over the page, a row and a tile say theirs as it is written, and so
   does what is empty or went wrong. Never for names, messages or sentences. What is measured to make room for a word is the word

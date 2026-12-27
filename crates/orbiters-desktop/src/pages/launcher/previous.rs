@@ -590,7 +590,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 
     // The head: its name, what it is, and close.
     let p = panel.painter().clone();
-    widgets::text(&p, pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Previous instances")), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
+    widgets::text(&p, pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(tr("Previous instances"), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
     let rows = state.places.previous.history.locked().rows.clone();
     let sub = match &rows {
         Some(rows) if !rows.is_empty() => tr_n("{count} instance you were in, newest first", "{count} instances you were in, newest first", rows.len() as u64),

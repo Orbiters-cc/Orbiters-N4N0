@@ -102,12 +102,14 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let orbit = &mut draft.orbit;
     let a = &mut draft.appearance;
     card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
-    // Retro has its colours, letters and ground of its own: what is chosen for Normal is kept, and shown again with it.
+    // Retro has its colours, letters and ground of its own. The panels beside VRChat's menus keep these ([`looks::needs_look`]), and the
+    // window has them back with Normal.
     let normal = a.theme() == orbiters_core::appearance::WindowTheme::Normal;
-    if normal {
-        card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
-        card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
-        card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
+    if normal || orbiters_core::here::HERE.around() {
+        let about = |usual: &'static str| if normal { usual } else { tr(looks::MENUS_ABOUT) };
+        card(ui, 2, COLOURS, icons::PALETTE, about(tr("Text stays readable whatever you pick, and green, amber and red keep their meaning")), &mut |ui| changed |= colours(ui, state, a, orbit));
+        card(ui, 3, FONT, icons::TEXT_T, about(tr("Letters a font does not have, Japanese for one, come from the default")), &mut |ui| changed |= font(ui, state, a));
+        card(ui, 4, BACKGROUND, icons::IMAGE, about(tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own")), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     } else {
         card(ui, 3, FONT, icons::TEXT_T, tr(looks::SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
     }
@@ -196,6 +198,8 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
         let art = Rect::from_min_size(r.min, vec2(r.width(), 74.0));
         let (_, pressed) = choice(ui, "appearance-palette", i, art, 14.0, chosen, tr(palette.name));
         orbiters_ui::surface::drawing(ui.painter(), art.expand(1.0));
+        // (Each choice here is shown in its own colours, in Retro too.)
+        orbiters_ui::retro::keep(ui.painter(), art.expand(1.0));
         theme::in_tokens(&palette_tokens()[i], || palette_art(ui.painter(), art));
         named(ui.painter(), r, art, tr(palette.name), chosen);
         if pressed {
@@ -220,6 +224,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
             let name = look::hex(color);
             let (resp, pressed) = choice(ui, "appearance-accent", i, dot, 13.0, a.accent == c, &name);
             resp.on_hover_text(name);
+            orbiters_ui::retro::keep(ui.painter(), dot.expand(1.0));
             ui.painter().circle_filled(dot.center(), 13.0, color);
             if a.accent == c {
                 widgets::icon(ui.painter(), dot.center(), icons::CHECK, 13.0, ink_on(color));
@@ -246,6 +251,7 @@ fn colours(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, orbit: &m
             let tokens = &tint_tokens()[i];
             let p = ui.painter();
             orbiters_ui::surface::drawing(p, tile.expand(1.0));
+            orbiters_ui::retro::keep(p, tile.expand(1.0));
             p.rect_filled(tile, theme::radius(10.0), tokens.ink_950);
             p.rect_filled(tile.shrink(6.0), theme::radius(6.0), tokens.ink_800);
             p.rect_filled(tile.shrink(12.0), theme::radius(3.0), tokens.fg_3);
@@ -363,6 +369,7 @@ fn own_accent(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> boo
         // What it gives, beside the code (the field's own text ends inside its frame: the frame's room is added).
         ui.add_space(12.0);
         let (chip, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+        orbiters_ui::retro::keep(ui.painter(), Rect::from_center_size(chip.center(), vec2(28.0, 28.0)));
         ui.painter().circle_filled(chip.center(), 13.0, used);
         if !preset {
             ui.painter().circle_stroke(chip.center(), 16.0, Stroke::new(2.0, theme::accent()));
@@ -703,7 +710,10 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             orbiters_ui::surface::drawing(p, art.expand(1.0));
             p.rect_filled(art, theme::radius(14.0), theme::ink_850());
             match &thumb {
-                Some(t) => paint::squircle_texture(p, art, [14.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE),
+                Some(t) => {
+                    orbiters_ui::retro::keep(p, art.expand(1.0));
+                    paint::squircle_texture(p, art, [14.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE);
+                }
                 None if keeping => orbiters_ui::feedback::spinner(p, art.center(), 10.0, 2.2, theme::fg_3()),
                 None => {
                     p.rect_stroke(art.shrink(1.0), theme::radius(13.0), Stroke::new(1.5, theme::white(0.14)), StrokeKind::Inside);
@@ -739,6 +749,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         let (_, pressed) = choice(ui, "appearance-background", i, art, 14.0, chosen, name);
         let p = ui.painter();
         orbiters_ui::surface::drawing(p, art.expand(1.0));
+        orbiters_ui::retro::keep(p, art.expand(1.0));
         p.rect_filled(art, theme::radius(14.0), theme::ink_950());
         if b == Background::None {
             glow(p, art);
@@ -971,6 +982,7 @@ fn custom_look(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
             resp.on_hover_text(name);
             let fill = c.map_or_else(theme::ink_950, |[r, g, b]| Color32::from_rgb(r, g, b));
             let p = ui.painter();
+            orbiters_ui::retro::keep(p, tile.expand(1.0));
             p.rect_filled(tile, theme::radius(10.0), fill);
             p.rect_stroke(tile, theme::radius(10.0), Stroke::new(1.0, theme::white(0.16)), StrokeKind::Inside);
             if pressed {
@@ -1055,6 +1067,7 @@ fn colors_name(c: BackgroundColors) -> &'static str {
 
 /// Three colours in one tile: the darkest wide, the others on it.
 fn swatches(p: &Painter, r: Rect, b: &Backdrop) {
+    orbiters_ui::retro::keep(p, r.expand(1.0));
     p.rect_filled(r, theme::radius(10.0), b.colors[0]);
     p.rect_stroke(r, theme::radius(10.0), Stroke::new(1.0, theme::white(0.14)), StrokeKind::Inside);
     p.circle_filled(r.center() - vec2(8.0, 0.0), 8.0, b.colors[1]);
@@ -1063,29 +1076,29 @@ fn swatches(p: &Painter, r: Rect, b: &Backdrop) {
 
 /// What the settings' search says of the picture's row while no picture of one's own is the background.
 pub fn needs_picture(s: &crate::state::Snapshot) -> Option<&'static str> {
-    s.settings.appearance.shown_picture().is_none().then_some(mark("Shown with a picture of your own as the background"))
+    looks::needs_look(s).or_else(|| s.settings.appearance.shown_picture().is_none().then_some(mark("Shown with a picture of your own as the background")))
 }
 
 /// What the settings' search says of the video's speed while no video of one's own is the background.
 pub fn needs_video(s: &crate::state::Snapshot) -> Option<&'static str> {
-    (!s.settings.appearance.shown_picture().is_some_and(orbiters_core::appearance::is_video_name)).then_some(mark("Shown with a video of your own as the background"))
+    looks::needs_look(s).or_else(|| (!s.settings.appearance.shown_picture().is_some_and(orbiters_core::appearance::is_video_name)).then_some(mark("Shown with a video of your own as the background")))
 }
 
 /// What the settings' search says of those that need something else.
 pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
-    match s.settings.appearance.background {
+    looks::needs_look(s).or(match s.settings.appearance.background {
         Background::None => Some(mark("Shown with a background")),
         // A picture stands still and keeps its own colours.
         Background::Picture => Some(mark("Shown with an animated background")),
         _ => None,
-    }
+    })
 }
 
 /// What the settings' search says of motion: a background that moves, a scene or a video of one's own.
 pub fn needs_motion(s: &crate::state::Snapshot) -> Option<&'static str> {
     let a = &s.settings.appearance;
     if a.background == Background::Picture && a.shown_picture().is_some_and(orbiters_core::appearance::is_video_name) {
-        return None;
+        return looks::needs_look(s);
     }
     needs_background(s)
 }

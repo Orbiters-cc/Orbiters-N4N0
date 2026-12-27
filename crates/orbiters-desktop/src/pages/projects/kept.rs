@@ -105,7 +105,7 @@ impl State {
 pub(super) fn all_chip(ui: &mut Ui, state: &mut State, row: Rect, right: f32, room: f32) -> f32 {
     let on = state.kept.choices.all;
     let words = tr(KEEP);
-    let make = |label: &'static str| widgets::Chip::new(label).icon(icons::ARROW_CLOCKWISE).selected(on).id_salt("projects-keep-all");
+    let make = |label: &'static str| widgets::Chip::new(label).control().icon(icons::ARROW_CLOCKWISE).selected(on).id_salt("projects-keep-all");
     let full = make(words).width(ui);
     let chip = if full <= room { make(words) } else { make("") };
     let w = chip.width(ui);

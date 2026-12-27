@@ -1171,6 +1171,8 @@ pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::Text
     }
     let r = (rect.width() * 0.15).clamp(4.0, 9.0);
     let c = rect.right_bottom() - vec2(r * 0.95, r * 0.95);
+    // In Retro the mark itself says the status, cut out of the picture: on a ring of its own colour it could not be seen.
+    let (r, ring) = if orbiters_ui::retro::on() && ring == status_color(friend.status) { (r.min(7.5), theme::ink_900()) } else { (r, ring) };
     p.circle_filled(c, r + 2.5, ring);
     presence_dot(p, c, r, friend);
 }

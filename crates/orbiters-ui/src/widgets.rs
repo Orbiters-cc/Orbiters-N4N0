@@ -1167,8 +1167,8 @@ impl<'a, T> SegOption<'a, T> {
 }
 
 /// The width of each option of a [`segmented`] control, as it lays them out.
-fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> Vec<f32> {
-    let (pad_x, size) = if small { (12.0, 12.0) } else { (14.0, 13.0) };
+fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool, size: f32) -> Vec<f32> {
+    let pad_x = if small { 12.0 } else { 14.0 };
     let badge_txt = |b: &str| Txt::new(b.to_uppercase(), 9.5).weight(weight::SEMIBOLD).tracking(0.04).color(theme::fg_2());
     options
         .iter()
@@ -1183,7 +1183,7 @@ fn segment_widths<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> Vec<
 /// The whole width a [`segmented`] control takes with these options (its track), in this language: for a row to know
 /// whether it fits before it is drawn.
 pub fn segmented_width<T>(ui: &Ui, options: &[SegOption<'_, T>], small: bool) -> f32 {
-    segment_widths(ui, options, small).iter().sum::<f32>() + 8.0
+    segment_widths(ui, options, small, if small { 12.0 } else { 13.0 }).iter().sum::<f32>() + 8.0
 }
 
 /// The options' widths fitted to `avail` (Night PG2-9: a control wider than its column pushed the column out, and
@@ -1216,7 +1216,17 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
     let id = ui.scope_id().with(id_salt);
     let (item_h, size) = if small { (28.0, 12.0) } else { (32.0, 13.0) };
     let badge_txt = |b: &str| Txt::new(b.to_uppercase(), 9.5).weight(weight::SEMIBOLD).tracking(0.04).color(theme::fg_2());
-    let widths = fit_segments(segment_widths(ui, options, small), if small { 12.0 } else { 14.0 }, ui.available_width());
+    let pad_x = if small { 12.0 } else { 14.0 };
+    let mut widths = segment_widths(ui, options, small, size);
+    // (What is beside the words: the track's own edge, and 6 points a side of each.)
+    let beside = 8.0 + options.len() as f32 * 12.0;
+    let wide = widths.iter().sum::<f32>() - options.len() as f32 * pad_x * 2.0;
+    let fitted = retro::fit(size, wide, ui.available_width() - beside);
+    if fitted != size {
+        widths = segment_widths(ui, options, small, fitted);
+    }
+    let size = fitted;
+    let widths = fit_segments(widths, pad_x, ui.available_width());
     let track_w = widths.iter().sum::<f32>() + 8.0;
     let (track, _) = ui.allocate_exact_size(vec2(track_w, item_h + 8.0), Sense::hover());
     mark_control(&key, "segments", track);
@@ -1811,6 +1821,7 @@ pub struct Chip<'a> {
     person: Option<Option<&'a egui::TextureHandle>>,
     selected: bool,
     removable: bool,
+    control: bool,
     enabled: bool,
     id_salt: Option<IdSalt>,
 }
@@ -1826,7 +1837,13 @@ pub struct ChipResponse {
 
 impl<'a> Chip<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, glyph: None, tone: None, person: None, selected: false, removable: false, enabled: true, id_salt: None }
+        Self { label, glyph: None, tone: None, person: None, selected: false, removable: false, control: false, enabled: true, id_salt: None }
+    }
+
+    /// It does something of its own, as a button beside it does, rather than naming one of several: written as those are.
+    pub fn control(mut self) -> Self {
+        self.control = true;
+        self
     }
 
     pub fn icon(mut self, glyph: &'a str) -> Self {
@@ -1870,7 +1887,7 @@ impl<'a> Chip<'a> {
     }
 
     fn label_txt(&self) -> Txt {
-        Txt::new(self.label, 12.5).weight(weight::MEDIUM)
+        Txt::new(if self.control { retro::caps(self.label) } else { self.label.into() }, 12.5).weight(weight::MEDIUM)
     }
 
     fn lead(&self) -> f32 {

@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::flows::mine::Mine;
 use orbiters_n4n0_core::flows::walk::{How, MINUTES};
-use orbiters_n4n0_core::flows::{Start, Step};
+use orbiters_n4n0_core::flows::{Start, Step, Who};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::popup;
@@ -71,16 +71,23 @@ pub(super) fn step_asks(step: &Step) -> Option<Field> {
 }
 
 fn pieces(cx: &Cx, mine: &[Mine]) -> (Vec<Offer>, usize) {
-    let chatgpt = cx.snap.automations.chatgpt.allowed;
-    let mut all: Vec<(Choice, Thing)> = start_choices(&super::super::default_who(cx.snap), chatgpt).into_iter().map(|(c, s)| (c, Thing::Start(s))).collect();
-    let starts = all.len();
+    let (all, starts) = blocks(&super::super::default_who(cx.snap), cx.snap.automations.chatgpt.allowed);
     let own_blocks = mine.iter().map(|m| {
         let step = m.step();
         Offer { group: tr("My blocks"), glyph: draw::step_glyph(&step), label: m.name.clone(), thing: Thing::Step(step), mine: Some(m.id.clone()) }
     });
+    let mut all: Vec<Offer> = all.into_iter().map(Offer::of).collect();
+    all.splice(starts..starts, own_blocks);
+    (all, starts)
+}
+
+/// Every block there is but the person's own, and how many of them start a flow (those come first).
+pub(super) fn blocks(who: &Who, chatgpt: bool) -> (Vec<(Choice, Thing)>, usize) {
+    let mut all: Vec<(Choice, Thing)> = start_choices(who, chatgpt).into_iter().map(|(c, s)| (c, Thing::Start(s))).collect();
+    let starts = all.len();
     let (repeat, decide) = (tr("Repeat"), tr("Conditions and waits"));
     let own = |group: &'static str, label: &'static str, step: Step| (Choice { group, glyph: draw::step_glyph(&step), label }, Thing::Step(step));
-    let (until, wait): (Vec<_>, Vec<_>) = step_choices(&Start::InviteRequest { who: orbiters_n4n0_core::flows::Who::Anyone }, chatgpt).into_iter().partition(|(_, s)| !matches!(s, Step::Wait { .. } | Step::Until { .. }));
+    let (until, wait): (Vec<_>, Vec<_>) = step_choices(&Start::InviteRequest { who: Who::Anyone }, chatgpt).into_iter().partition(|(_, s)| !matches!(s, Step::Wait { .. } | Step::Until { .. }));
     all.extend([
         own(repeat, tr("Repeat a number of times"), Step::Loop { how: How::Times { times: 3 }, steps: Vec::new() }),
         own(repeat, tr("Repeat until…"), Step::Loop { how: How::Until { checks: Vec::new(), minutes: MINUTES }, steps: Vec::new() }),
@@ -90,8 +97,6 @@ fn pieces(cx: &Cx, mine: &[Mine]) -> (Vec<Offer>, usize) {
     ]);
     all.extend(wait.into_iter().map(|(c, s)| (Choice { group: decide, ..c }, Thing::Step(s))));
     all.extend(until.into_iter().map(|(c, s)| (c, Thing::Step(s))));
-    let mut all: Vec<Offer> = all.into_iter().map(Offer::of).collect();
-    all.splice(starts..starts, own_blocks);
     (all, starts)
 }
 

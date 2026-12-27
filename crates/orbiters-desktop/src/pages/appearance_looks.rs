@@ -20,6 +20,7 @@ pub const RETRO: &str = mark("Retro's color");
 pub const ANY_COLOR: &str = mark("Any color");
 pub const SIZE_ABOUT: &str = mark("Retro has its own letters. How large everything is stays your choice.");
 pub const PICTURES: &str = mark("Pictures in Retro");
+pub const MENUS_ABOUT: &str = mark("The window is in Retro: this is the look of Orbiters' panels beside VRChat's menus.");
 
 pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.");
 pub const CORNERS_ABOUT: &str = mark("Of everything with corners: windows, cards, buttons, pictures.");
@@ -335,6 +336,12 @@ fn retro_rows(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> boo
 /// What the settings' search says of the usual theme's choices while Retro is on.
 pub fn needs_normal(s: &crate::state::Snapshot) -> Option<&'static str> {
     (s.settings.appearance.theme() != WindowTheme::Normal).then_some(mark("Shown with the Normal theme"))
+}
+
+/// Of the colours, the font and the background while Retro is on: the window has its own then, but the panels beside VRChat's menus are
+/// still drawn in these, so they go only where there are no such panels.
+pub fn needs_look(s: &crate::state::Snapshot) -> Option<&'static str> {
+    if orbiters_core::here::HERE.around() { None } else { needs_normal(s) }
 }
 
 /// And of Retro's while it is not.

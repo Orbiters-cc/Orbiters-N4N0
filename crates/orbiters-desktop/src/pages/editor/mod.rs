@@ -932,7 +932,7 @@ fn tint(kind: orbiters_ui::photo::Kind) -> Color32 {
         Kind::Color => theme::VIOLET,
         Kind::Curves => theme::CYAN,
         Kind::Vignette => theme::fg_2(),
-        Kind::Aberration => theme::DANGER,
+        Kind::Aberration => orbiters_ui::retro::kind(theme::DANGER),
         Kind::Comic => theme::BLUE,
         Kind::InkBleed => theme::PURPLE,
         Kind::Pencil => theme::fg(),

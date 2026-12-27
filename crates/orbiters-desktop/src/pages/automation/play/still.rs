@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 pub struct Still {
     stack: Stack,
-    laid: Laid<Piece>,
+    pub(super) laid: Laid<Piece>,
     /// What is left to choose in it, as it is called.
     blanks: Vec<String>,
     /// Not all of it is there.

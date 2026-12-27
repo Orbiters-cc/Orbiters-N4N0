@@ -57,6 +57,65 @@ fn press(w: &mut Window, key: Code, modifiers: Modifiers) {
     w.settle();
 }
 
+/// Every block of the palette as it is drawn, in every language, in Retro (whose letters are all as wide as each other): no word runs
+/// under the value after it, nor out of its block.
+#[test]
+fn in_retro_no_word_runs_under_the_value_after_it() {
+    use orbiters_n4n0_core::flows::Who;
+    use orbiters_ui::looks::{self, Looks, Theme};
+    let looks = Looks { theme: Theme::Retro { color: egui::Color32::from_rgb(0x2b, 0xe3, 0x6a), pictures: true }, ..Looks::default() };
+    let seen = |language: orbiters_i18n::Language| {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut launcher = crate::pages::launcher::State::default();
+        let mut stills = Vec::new();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1e6))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            stills.clear();
+            for (_, thing) in palette::blocks(&Who::Anyone, true).0 {
+                let flow = match thing {
+                    palette::Thing::Start(start) => Flow::new(start, Vec::new()),
+                    palette::Thing::Step(step) => Flow::new(Start::Press, vec![step]),
+                };
+                for zoom in [1.0, 0.65, ZOOMS[0]] {
+                    let still = still::Still::of(ui, &flow, layout::W);
+                    let at = pos2(0.0, stills.len() as f32 * 400.0);
+                    still.paint(ui.painter(), &mut launcher, at, zoom);
+                    stills.push((still, at, zoom));
+                }
+            }
+        });
+        out.textures_delta.clear();
+        let mut drawn: Vec<(String, Rect)> = Vec::new();
+        fn gather(s: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| gather(s, into)),
+                egui::Shape::Text(t) => into.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|s| gather(&s.shape, &mut drawn));
+        let mut words = 0;
+        for (still, at, zoom) in &stills {
+            for line in &still.laid.lines {
+                let on = |r: Rect| Rect::from_min_size(*at + (line.rect.min.to_vec2() + r.min.to_vec2()) * *zoom, r.size() * *zoom);
+                for (i, piece) in line.pieces.iter().enumerate().filter(|(_, p)| p.field.is_none()) {
+                    let here = on(piece.rect);
+                    let (_, word) = drawn.iter().find(|(t, r)| *t == piece.text && (r.left() - here.left()).abs() < 1.0 && here.y_range().contains(r.center().y)).unwrap_or_else(|| panic!("{language:?}: {:?} is drawn", piece.text));
+                    let next = line.pieces.get(i + 1).filter(|n| n.rect.top() == piece.rect.top());
+                    let end = next.map_or(at.x + line.rect.right() * *zoom, |n| on(n.rect).left());
+                    assert!(word.right() <= end, "{language:?} at {zoom}: {:?} ends at {}, what follows begins at {end}", piece.text, word.right());
+                    words += 1;
+                }
+            }
+        }
+        assert!(words > 100, "{language:?}: {words}");
+    };
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_ui::faces::in_face(orbiters_ui::faces::RETRO, || looks::with(looks, || orbiters_i18n::in_language(language, || seen(language))));
+    }
+}
+
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
 
 /// The left end of a block, where none of its values is.

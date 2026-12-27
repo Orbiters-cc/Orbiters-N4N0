@@ -2446,8 +2446,10 @@ fn a_group_is_changed_through_the_other_computer_and_no_picture_uploaded() {
     until(&mut a, &mut b, "b uses VRChat through a", |_, b| through(b) == Some(true));
     let scope = crate::controller::vrchat_data::Scope::of(&b.ctl.view());
     let ask = |r: Request| {
-        // (VRChat's pace, a second between two of a kind, is not what is looked at.)
+        // (VRChat's pace, a second between two of a kind, is not what is looked at. Nor is the age of a's list of devices: nobody
+        // turns the devices' actors meanwhile, which read it again in the app, see [`read_everything`].)
         a.ctl.groups_forget_waits_for_tests();
+        a.ctl.devices_share().unwrap().read_ago_for_tests(Duration::ZERO);
         b.ctl.groups(LOCAL_LINK, scope.clone(), r)
     };
     for kind in Kind::ALL {
@@ -2583,7 +2585,7 @@ fn files_marked(dir: &std::path::Path) -> Vec<String> {
             let path = e.path();
             if path.is_dir() {
                 folders.push(path);
-            } else if path.to_string_lossy().contains(MARKED) || std::fs::read(&path).is_ok_and(|b| b.windows(MARKED.len()).any(|w| w == MARKED.as_bytes())) {
+            } else if path.to_string_lossy().contains(MARKED) || std::fs::read(&path).is_ok_and(|b| memchr::memmem::find(&b, MARKED.as_bytes()).is_some()) {
                 found.push(path.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
             }
         }

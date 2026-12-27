@@ -240,6 +240,76 @@ fn a_card_under_a_band_is_of_what_it_is_beside_it() {
     }
 }
 
+/// The controls on a page's fixed head stay as they are while cards and pictures scroll under it; one that lies on a card
+/// below the head, and one on a card opened over it, are drawn as on any card.
+#[test]
+fn what_scrolls_under_a_head_changes_nothing_on_it() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let textures = gpu.textures().clone();
+    let picture = ctx.load_texture("test-picture", ColorImage::filled([4, 4], Color32::from_rgb(30, 90, 60)), egui::TextureOptions::LINEAR);
+    let band = Rect::from_min_max(Pos2::ZERO, pos2(SIZE.x, 180.0));
+    // A search field, a slider's ground, a switch of two (one of our own drawing, two of egui's).
+    let field = Rect::from_min_size(pos2(120.0, 60.0), vec2(220.0, 40.0));
+    let slider = Rect::from_min_size(pos2(400.0, 60.0), vec2(120.0, 40.0));
+    let switch = Rect::from_min_size(pos2(560.0, 60.0), vec2(90.0, 40.0));
+    let opened = Rect::from_min_size(pos2(680.0, 40.0), vec2(200.0, 80.0));
+    let on_opened = Rect::from_min_size(pos2(700.0, 60.0), vec2(160.0, 40.0));
+    let controls = |p: &Painter| {
+        crate::widgets::frame(p, field, 12.0, theme::surface());
+        p.rect_filled(slider, theme::radius(12.0), theme::white(0.05));
+        p.rect_filled(switch, theme::radius(12.0), theme::ink_800());
+        crate::widgets::frame(p, opened, 18.0, theme::surface());
+        crate::widgets::frame(p, on_opened, 12.0, theme::surface());
+    };
+    // The page's cards: two that hold every control in turn, a picture between them; each card with a button on it.
+    let button = |card: Rect| Rect::from_min_size(card.min + vec2(20.0, 200.0), vec2(160.0, 40.0));
+    let cards = |scrolled: f32| [200.0, 760.0].map(|y| Rect::from_min_size(pos2(60.0, y - scrolled), vec2(830.0, 260.0)));
+    let mut shot = |elements: Fill, scrolled: f32, head: bool| {
+        let mut ui = |ui: &mut egui::Ui| {
+            colour(Color32::from_rgb(120, 60, 90))(ui.painter());
+            ground(ui.painter(), ui.max_rect());
+            let from = crate::blur::next_shape(ui);
+            let p = ui.painter();
+            for card in cards(scrolled) {
+                crate::widgets::frame(p, card, 18.0, theme::surface());
+                p.rect_filled(button(card), theme::radius(12.0), theme::white(0.05));
+            }
+            let image = Rect::from_min_size(pos2(60.0, 480.0 - scrolled), vec2(830.0, 260.0));
+            p.image(picture.id(), image, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+            if head {
+                crate::blur::under(ui, Id::unique("test-band"), &textures, from, band);
+                controls(ui.painter());
+            }
+        };
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), ..Default::default() };
+        looks::with(of(elements, Fill::Glass), || {
+            gpu.frame(&ctx, input(), &mut ui, false).expect("a frame");
+            gpu.frame(&ctx, input(), &mut ui, true).expect("a frame").expect("its picture")
+        })
+    };
+    let apart = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+    for elements in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        let rest = shot(elements, 0.0, true);
+        // A card under the controls, the picture, the second card, half a card (its lower edge at y 80).
+        for scrolled in [160.0, 200.0, 440.0, 720.0, 380.0] {
+            let now = shot(elements, scrolled, true);
+            for (name, control) in [("field", field), ("slider", slider), ("switch", switch), ("on a card over the head", on_opened)] {
+                // (Its middle, and its outline's upper and lower edge.)
+                for y in [control.top() + 1.0, control.center().y, control.bottom() - 2.0] {
+                    let p = pos2(control.center().x, y);
+                    let off = apart(at(&now, p), at(&rest, p));
+                    assert!(off <= 2, "{elements:?}, {scrolled} down: the {name} at {p:?} is {:?}, at rest {:?}", at(&now, p), at(&rest, p));
+                }
+            }
+            // What lies on the page's cards, below the head, is as it is without one.
+            let bare = shot(elements, scrolled, false);
+            for button in cards(scrolled).map(button).into_iter().filter(|b| b.top() > band.bottom() && b.bottom() < SIZE.y) {
+                assert_eq!(at(&now, button.center()), at(&bare, button.center()), "{elements:?}, {scrolled} down: on a card at {button:?}");
+            }
+        }
+    }
+}
+
 /// The panel of glass is cut by its shader, a page's surface by its triangles: both along the same outline, for every corner.
 #[test]
 fn the_shader_and_the_triangles_cut_the_same_corners() {

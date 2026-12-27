@@ -134,6 +134,8 @@ ring = "0.17"
 orbiters-sync = { workspace = true, features = ["fake"] }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }
+# Searches every file a test left, some hundred megabytes of them, for what must not be there: unoptimised it took a minute.
+memchr = "2"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

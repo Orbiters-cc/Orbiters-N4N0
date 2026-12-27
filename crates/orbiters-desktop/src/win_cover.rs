@@ -243,6 +243,8 @@ pub struct Gate {
     pending: AtomicBool,
     /// Whether the background uncover-watcher thread is currently running.
     watching: AtomicBool,
+    /// Whether the thread that looks for the window being covered or minimized is running.
+    cover_watching: AtomicBool,
     ctx: Mutex<Option<egui::Context>>,
     #[cfg(test)]
     test_visibility: Mutex<Option<Visibility>>,
@@ -325,6 +327,53 @@ impl Gate {
         self.ensure_uncover_watch();
     }
 
+    /// A window that shows without being the one in use is told nothing when it is minimized or another window comes to lie over
+    /// it, and at rest it draws no frame that would find out: it kept its pictures and previews for hours. Looked at now and
+    /// then until it is hidden, which brings one pass, or in use again (losing that brings a pass of its own).
+    #[cfg(windows)]
+    pub fn watch_for_cover(self: &Arc<Self>) {
+        if !self.in_use() {
+            self.watch_for_cover_every(COVER_LOOK);
+        }
+    }
+
+    #[cfg(windows)]
+    fn watch_for_cover_every(self: &Arc<Self>, every: std::time::Duration) {
+        if self.cover_watching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let gate = Arc::clone(self);
+        let watch = move || {
+            loop {
+                std::thread::sleep(every);
+                let hidden = gate.visibility() != Visibility::Visible;
+                if hidden || gate.in_use() {
+                    gate.cover_watching.store(false, Ordering::Release);
+                    let ctx = gate.ctx.locked().clone().filter(|_| hidden);
+                    if let Some(ctx) = ctx {
+                        orbiters_ui::anim::wake(&ctx);
+                    }
+                    return;
+                }
+            }
+        };
+        if std::thread::Builder::new().name("win-cover".into()).spawn(watch).is_err() {
+            self.cover_watching.store(false, Ordering::Release);
+        }
+    }
+
+    /// The window is the one in use, or there is none (any more) to look at.
+    #[cfg(windows)]
+    fn in_use(&self) -> bool {
+        #[cfg(test)]
+        if self.test_visibility.locked().is_some() {
+            return false;
+        }
+        let raw = self.hwnd.load(Ordering::Acquire);
+        // SAFETY: plain read-only query.
+        raw == 0 || !hwnd_alive(raw) || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize == raw
+    }
+
     #[cfg(windows)]
     fn ensure_uncover_watch(self: &Arc<Self>) {
         if self.hwnd.load(Ordering::Acquire) == 0 {
@@ -359,6 +408,10 @@ impl Gate {
         }
     }
 }
+
+/// How often a window that shows without being in use is looked at for being covered or minimized.
+#[cfg(windows)]
+const COVER_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(windows)]
 fn hwnd_alive(raw: isize) -> bool {
@@ -512,6 +565,28 @@ mod tests {
         assert!(!covered_by(half_off, &screen, &[Rect::new(0, 0, 500, 1440)]), "right edge still exposed");
         // Entirely off-screen window is occluded.
         assert!(covered_by(Rect::new(-2000, 0, -100, 800), &screen, &[]));
+    }
+
+    /// A window at rest behind the one in use got no pass when it was minimized or covered, so nothing it held was let go of.
+    #[cfg(windows)]
+    #[test]
+    fn a_window_at_rest_is_told_that_it_is_hidden() {
+        use std::time::Duration;
+        for hidden in [Visibility::Minimized, Visibility::Occluded] {
+            let (told, asked) = std::sync::mpsc::channel();
+            let ctx = egui::Context::default();
+            ctx.set_request_repaint_callback(move |_| drop(told.send(())));
+            let gate = Gate::new();
+            gate.attach(0, &ctx);
+            gate.set_test_visibility(Some(Visibility::Visible));
+            gate.watch_for_cover_every(Duration::from_millis(5));
+            gate.watch_for_cover_every(Duration::from_millis(5));
+            assert!(asked.recv_timeout(Duration::from_millis(100)).is_err(), "in view: no pass is asked for");
+            gate.set_test_visibility(Some(hidden));
+            asked.recv_timeout(Duration::from_secs(60)).expect("hidden: one pass");
+            assert!(asked.recv_timeout(Duration::from_millis(50)).is_err(), "and one alone: a single look ran");
+            assert!(!gate.cover_watching.load(Ordering::Acquire), "nothing is looked at while it is hidden");
+        }
     }
 
     #[test]

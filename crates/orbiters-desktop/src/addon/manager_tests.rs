@@ -624,6 +624,7 @@ fn nothing_that_is_not_signed_and_allowed_is_offered() {
     b.until("not known", |s| s.part == Part::Unknown);
     // Not for this account: the feature is not asked about at all.
     b.word(|w| w.allowed = false);
+    b.until("nothing asked any more", |_| !b.manager.lock().asking);
     let before = b.serving.manifests();
     b.looks();
     assert_eq!(b.serving.manifests(), before);

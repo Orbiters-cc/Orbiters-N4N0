@@ -472,6 +472,9 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
     out
 }
 
+/// How long a recording that has no picture yet waits for its mark to be on the screen (again).
+pub const MARK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// A recording may run only while its originating overlay shows the recording control.
 /// The deadline is on the same monotonic clock in the service and its overlay process.
 #[derive(Default)]
@@ -491,6 +494,20 @@ impl RecordingControl {
     pub fn visible(&self, now: u64) -> bool {
         let shown = self.shown_ns.load(Ordering::Acquire);
         !self.stopped() && shown != 0 && now.saturating_sub(shown) < 1_500_000_000
+    }
+    /// Before the first picture: waits until the mark is on the screen, at most `most`, and records nothing meanwhile. A busy
+    /// computer can draw it late, and that is no wish to stop: the recording was gone without a word. Stopped meanwhile: cancelled;
+    /// never there: an error that says so.
+    pub fn wait_shown(&self, most: std::time::Duration) -> anyhow::Result<()> {
+        let since = std::time::Instant::now();
+        while !self.visible(orbiters_core::clock::now_ns()) {
+            anyhow::ensure!(!self.stopped(), RecordingCancelledError);
+            if since.elapsed() >= most {
+                return Err(StartConditionError(tr("Video recording did not start in time.").into()).into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
     }
     /// Records the microphone from now on, or not: its track goes on in silence.
     pub fn mic(&self, on: bool) {
@@ -566,6 +583,30 @@ mod tests {
         control.stop();
         control.shown(2_000_000_000);
         assert!(!control.visible(2_000_000_000));
+    }
+
+    /// The mark is late, not refused: waited for. Stop ends the wait as a cancellation, no mark at all as an error that is said.
+    #[test]
+    fn a_late_mark_is_waited_for_before_the_first_picture() {
+        use std::time::Duration;
+        let shows = |c: &RecordingControl| c.shown(orbiters_core::clock::now_ns());
+        for (then, most) in [("shown", 60), ("stopped", 60), ("never", 0)] {
+            let control = RecordingControl::default();
+            let waited = std::thread::scope(|s| {
+                let waits = s.spawn(|| control.wait_shown(Duration::from_secs(most)));
+                match then {
+                    "shown" => shows(&control),
+                    "stopped" => control.stop(),
+                    _ => {}
+                }
+                waits.join().unwrap()
+            });
+            match then {
+                "shown" => waited.unwrap(),
+                "stopped" => assert!(is_cancelled_error(&waited.unwrap_err())),
+                _ => assert!(is_start_condition_error(&waited.unwrap_err())),
+            }
+        }
     }
 
     #[test]

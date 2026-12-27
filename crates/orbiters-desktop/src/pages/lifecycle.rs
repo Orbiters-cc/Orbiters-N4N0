@@ -8,8 +8,8 @@
 //!    make re-entering the page fast.
 //! 2. **Hidden / In-VR background shedding ([`HIDDEN_SHED_FOR`] / [`BACKGROUND_SHED_FOR`])**: when
 //!    the window is minimized, occluded (`!window_shown`), or unfocused while VRChat/SteamVR is
-//!    running (and no modal/editor/studio/video is held), release *all* decoded page textures
-//!    (including the active page), global `worlds::at_once` textures,
+//!    running (and, in a window still on screen, no modal/editor/studio/video is held), release *all* decoded page
+//!    textures (including the active page), global `worlds::at_once` textures,
 //!    and `orbiters_ui` blur/background offscreen render targets — then destroy freed `wgpu`
 //!    textures immediately and compact the process heap on Windows.
 
@@ -53,8 +53,9 @@ pub struct WindowContext {
     pub window_shown: bool,
     pub focused: bool,
     pub vr_active: bool,
-    /// True when the window should not shed active-page textures (e.g. a modal dialog, video/3D viewer,
-    /// or photoshoot studio is open).
+    /// True when a window that is still on screen should not shed active-page textures (e.g. a modal dialog, video/3D
+    /// viewer, or photoshoot studio is open). A hidden one sheds all the same: what is open keeps its own (each page's
+    /// `holds`), and a project's panel over a narrow window, a friend's card or a dialog left open kept every page's, for hours.
     pub foreground_held: bool,
 }
 
@@ -104,6 +105,8 @@ pub struct CacheTracker {
     /// Pass number on which a newly entered page/sub-page paints: on the next frame (`pass > prune_pass`),
     /// prune any offscreen blur/background targets whose `seen < prune_pass`.
     stale_ui_prune_pass: Option<u64>,
+    /// When the nearest of these timers ends.
+    wake_at: Option<Instant>,
 }
 
 fn page_slot(page: Page) -> usize {
@@ -123,6 +126,15 @@ impl CacheTracker {
     /// True when a page/sub-page switch queued a deferred offscreen blur/background prune for the next pass.
     pub fn has_pending_prune(&self) -> bool {
         self.stale_ui_prune_pass.is_some()
+    }
+
+    /// Asks again for the pass the nearest timer needs, on a pass that did not look at the timers. egui forgets a wait once a
+    /// pass begins, and does not take one while a sooner pass is owed: that sooner pass was then the last, and a window
+    /// minimized in the middle of a movement kept everything.
+    pub fn keep_waiting(&self, ctx: &egui::Context, now: Instant) {
+        if let Some(at) = self.wake_at {
+            ctx.request_repaint_after(at.saturating_duration_since(now).max(Duration::from_millis(50)));
+        }
     }
 
     /// Evaluates dwell and background shedding timers at `now`, drops eligible caches, frees dropped GPU
@@ -197,7 +209,7 @@ impl CacheTracker {
         };
 
         if let Some(limit) = background_limit {
-            if !self.background_shed_done && !win.foreground_held {
+            if !self.background_shed_done && (hidden || !win.foreground_held) {
                 let away = now.saturating_duration_since(*self.background_since.get_or_insert(now));
                 if away >= limit {
                     snapshot_before(&mut before_tex);
@@ -386,6 +398,7 @@ impl CacheTracker {
             out.gpu_targets_freed = targets_freed;
         }
 
+        self.wake_at = wake.map(|wait| now + wait);
         if let Some(wait) = wake {
             ctx.request_repaint_after(wait);
         }
@@ -410,7 +423,7 @@ fn shed_all_pages(ctx: &egui::Context, pages: &mut Pages<'_>) -> usize {
     if pages.home.let_go_of_unseen_cache(true) {
         shed += 1;
     }
-    if pages.projects.let_go_of_unseen_textures() {
+    if pages.projects.rest_unseen() {
         shed += 1;
     }
     if pages.sessions.let_go_of_unseen_cache() {
@@ -460,9 +473,8 @@ pub fn reclaim_gpu_and_heap(
                 gpu.shed_all_ui_targets()
             }
         };
-        if tex_count > 0 || targets_freed > 0 {
-            let _ = gpu.device.poll(eframe::wgpu::PollType::Poll);
-        }
+        // Whatever went: a 3D preview's pictures are none of egui's, and a hidden window draws no frame that would give them back.
+        let _ = gpu.device.poll(eframe::wgpu::PollType::Poll);
     }
 
     if tex_count > 0 || targets_freed > 0 {

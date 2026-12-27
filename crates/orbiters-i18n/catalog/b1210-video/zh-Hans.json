@@ -43,7 +43,6 @@
   "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).": "可用磁盘空间不足，无法录制视频（剩余 {have} MB，至少需要 {need} MB）。",
   "Video recording did not start in time.": "视频录制未能及时开始。",
   "Video recording stopped unexpectedly.": "视频录制意外停止。",
-  "Video recording already stopped.": "视频录制已经停止。",
   "Video probing is only available on Windows for now.": "视频探测目前仅支持 Windows。",
   "Video thumbnails are only available on Windows for now.": "视频缩略图目前仅支持 Windows。",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "VRChat 窗口没有输出画面。请确认它没有最小化。",

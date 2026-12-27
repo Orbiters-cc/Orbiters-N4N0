@@ -43,7 +43,6 @@
   "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).": "Мало места для записи видео (свободно {have} МБ, нужно не меньше {need} МБ).",
   "Video recording did not start in time.": "Запись видео не успела начаться.",
   "Video recording stopped unexpectedly.": "Запись видео неожиданно остановилась.",
-  "Video recording already stopped.": "Запись видео уже остановлена.",
   "Video probing is only available on Windows for now.": "Проверка видео пока есть только в Windows.",
   "Video thumbnails are only available on Windows for now.": "Миниатюры видео пока есть только в Windows.",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "Окно VRChat не дало кадра. Проверь, что оно не свёрнуто.",

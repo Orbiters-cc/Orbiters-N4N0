@@ -43,7 +43,6 @@
   "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).": "動画を録画するためのディスク空き容量が不足しています（空き {have} MB、最低 {need} MB 必要）。",
   "Video recording did not start in time.": "動画の録画が時間内に開始されませんでした。",
   "Video recording stopped unexpectedly.": "動画の録画が予期せず停止しました。",
-  "Video recording already stopped.": "動画の録画はすでに停止しています。",
   "Video probing is only available on Windows for now.": "動画の解析は現在Windowsでのみ利用できます。",
   "Video thumbnails are only available on Windows for now.": "動画のサムネイル生成は現在Windowsでのみ利用できます。",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "VRChatのウィンドウからフレームを取得できませんでした。最小化されていないか確認してください。",

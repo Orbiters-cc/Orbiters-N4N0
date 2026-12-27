@@ -1724,19 +1724,19 @@ mod tests {
         // test's folder is compared (the index is the process's, other tests' pictures may be in it).
         let listed = |f: Vec<Found>| f.into_iter().filter(|f| f.path.starts_with(&pics)).map(|f| (f.path, f.taken, f.world_id, f.instance)).collect::<Vec<_>>();
         let started = Instant::now();
-        let got = loop {
+        // (A test beside this one that lists its own folders takes these out of the index for a moment: both are read again then.)
+        let (pictures, all) = loop {
             crate::worlds::rescan_pictures(folders);
-            let got = listed(found_of(shares::picture_entries(&sessions, server, folders)));
-            if got.len() == 3 || started.elapsed() > Duration::from_secs(30) {
-                break got;
+            let pictures = shares::picture_entries(&sessions, server, folders);
+            let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+            if [&pictures, &all].iter().all(|l| listed(found_of((*l).clone())).len() == 3) || started.elapsed() > Duration::from_secs(30) {
+                break (pictures, all);
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        assert_eq!(got.len(), 3, "{got:?}");
-        let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert_eq!(listed(found_of(pictures.clone())).len(), 3);
         assert!(found_of(all.clone()).iter().any(|e| e.path.starts_with(&videos)), "the device index includes the video");
         assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
-        let pictures = shares::picture_entries(&sessions, server, folders);
         assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the pictures-only helper still excludes videos");
         assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
         let _ = std::fs::remove_dir_all(&dir);

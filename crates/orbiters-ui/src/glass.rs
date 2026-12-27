@@ -131,6 +131,9 @@ pub const SLOW: f32 = 7.0;
 
 /// How often what moves by itself behind the glass (a moving background, a video) is taken up at most.
 const GROUND_EVERY: Duration = Duration::from_millis(33);
+/// The same of a page whose own shapes change (a little sooner, so that a page and a background that both move are taken up
+/// together instead of in turns).
+pub(crate) const PAGE_EVERY: Duration = Duration::from_millis(30);
 
 /// Parts of one panel drawn in a pass (its body, what fades what scrolls at its ends, a face's ring).
 const PARTS: usize = 16;
@@ -490,11 +493,11 @@ fn finish(ctx: &Context) {
     for w in wanted {
         let (size, low) = backdrop::copied(w.area, ppp);
         let layers = below(ctx, w.layer);
-        let content = Under { layers: &layers, area: w.area, low, size, base: w.page.base }.gather_anyway(ctx, &w.textures, w.id);
+        let content = Under { layers: &layers, area: w.area, low, size, base: w.page.base, waits: true }.gather_anyway(ctx, &w.textures, w.id);
         let full = [(w.area.width() * ppp).round(), (w.area.height() * ppp).round()];
         let hole = if w.hole.is_positive() { [w.hole.min.x, w.hole.min.y, w.hole.max.x, w.hole.max.y] } else { [0.0; 4] };
         let composite = Composite::of(&w.page, w.area, ppp, full).around(hole);
-        let callback = BackdropCallback { id: w.id, content, area: w.area, size, composite, pass, ground: true, around: true };
+        let callback = BackdropCallback { id: w.id, content, area: w.area, size, composite, pass, now: ctx.input(|i| i.time), ground: true, around: true };
         ctx.graphics_mut(|g| g.entry(w.layer).set(w.placeholder, w.clip, egui_wgpu::Callback::new_paint_callback(w.area, callback).into()));
     }
 }

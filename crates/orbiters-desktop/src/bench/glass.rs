@@ -4,7 +4,7 @@
 //! machine does meanwhile meets each alike. Everyone in it is made up.
 //!
 //! Off screen, frames one after the other with nothing between, on a clock of its own of 60 Hz: the window closed, open and
-//! still, with a frame, a nameplate and an effect that move, while it opens and closes, over a moving background, and while
+//! still (only the dots of the side bar pulse, as they do for half a minute after the last input), at rest after that, with a frame, a nameplate and an effect that move, while it opens and closes, over a moving background, and while
 //! the window is resized. A line of numbers for each: medians and the worst hundredth of the window's thread and of the GPU by
 //! its own clock (what is drawn before the window's own pass, that pass, and of the first the page's copy and its blurs).
 
@@ -162,6 +162,12 @@ pub(super) fn run(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
                 b.frame(Vec::new())?;
             }
             b.look("still", &how, round, n, |_, _| Vec::new())?; // i18n: not shown (the bench)
+            // Nothing done for longer than the dots of the side bar go on for: nothing at all moves.
+            b.frame += (orbiters_ui::anim::REST_AFTER * 60.0) as u32 + 60;
+            for _ in 0..4 {
+                b.frame(Vec::new())?;
+            }
+            b.look("at-rest", &how, round, n, |_, _| Vec::new())?; // i18n: not shown (the bench)
             let whole = b.size;
             b.look("resized", &how, round, n, |b, n| { // i18n: not shown (the bench)
                 let k = ((n % 60) as f32 - 30.0).abs() * 4.0;

@@ -105,10 +105,26 @@ fn a_still_page_is_not_drawn_again_and_a_closed_panel_holds_nothing() {
     let after = frame(&mut gpu, &ctx, SIZE, open, true, &blue);
     assert_eq!(super::made(&textures), made + 1);
     assert!(seen(&after).b() > seen(&after).r() + 20, "the page's new colour is seen through it: {:?}", seen(&after));
-    // A resize while it is open: one copy, of the new size.
+    // Something in the page that changes in every frame is taken up in every other one, the last change too; a frame is asked for it.
+    let made = super::made(&textures);
+    asked.store(0, Ordering::Relaxed);
+    for k in 0..10u8 {
+        frame(&mut gpu, &ctx, SIZE, open, true, &page(Color32::from_rgb(k, 200, 0)));
+    }
+    let taken = super::made(&textures) - made;
+    assert!((4..=5).contains(&taken), "{taken} of 10");
+    assert!(asked.load(Ordering::Relaxed) > 0);
+    let last = page(Color32::from_rgb(9, 200, 0));
+    frame(&mut gpu, &ctx, SIZE, open, true, &last);
+    let settled = super::made(&textures);
+    assert!(settled - made > 4);
+    frame(&mut gpu, &ctx, SIZE, open, true, &last);
+    frame(&mut gpu, &ctx, SIZE, open, true, &last);
+    assert_eq!(super::made(&textures), settled, "and then it is still again");
+    // A resize while it is open: at once, one copy, of the new size.
     let small = vec2(700.0, 500.0);
     frame(&mut gpu, &ctx, small, Some((middle(small), 1.0)), true, &blue);
-    assert_eq!(backdrop::count(&textures), 1);
+    assert_eq!((backdrop::count(&textures), super::made(&textures)), (1, settled + 1));
     frame(&mut gpu, &ctx, SIZE, None, true, &blue);
     assert_eq!(backdrop::count(&textures), 0, "closed: given back in the first frame without it");
     let again = frame(&mut gpu, &ctx, SIZE, open, true, &blue);
@@ -202,9 +218,11 @@ fn a_moving_background_moves_behind_the_glass() {
     let Some((mut gpu, ctx)) = started() else { return };
     let textures = gpu.textures().clone();
     let mut at = |moved: f64| {
-        std::thread::sleep(GROUND_EVERY + Duration::from_millis(5));
         let scene = background::Backdrop::of(Scene::GradientWaves);
         let page = move |p: &Painter| background::paint(p, Id::unique("glass-test-scene"), p.clip_rect(), &scene, Time::moved(moved), Laid { fade: 1.0, veil: 0.0, picture: false, size: None, radius: 0.0 });
+        // (Taken up every other frame at most.)
+        frame(&mut gpu, &ctx, SIZE, Some((middle(SIZE), 1.0)), false, &page);
+        frame(&mut gpu, &ctx, SIZE, Some((middle(SIZE), 1.0)), false, &page);
         let picture = frame(&mut gpu, &ctx, SIZE, Some((middle(SIZE), 1.0)), false, &page);
         (made(&textures), picture.pixels[450 + 320 * 900])
     };

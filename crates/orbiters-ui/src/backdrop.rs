@@ -25,6 +25,7 @@ use egui::{pos2, Id, LayerId, Painter, Rect, Shape};
 use egui_wgpu::wgpu;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 /// How the page behind looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,10 +76,10 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
     let (size, low) = copied(area, ppp);
     let full = [(area.width() * ppp).round(), (area.height() * ppp).round()];
     let composite = Composite::of(&look, area, ppp, full);
-    let under = Under { layers: &[(source, from)], area, low, size, base: look.base };
+    let under = Under { layers: &[(source, from)], area, low, size, base: look.base, waits: false };
     let Some(content) = under.gather(ctx, textures, id) else { return false };
     let pass = ctx.cumulative_pass_nr();
-    painter.add(egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, ground: false, around: false }));
+    painter.add(egui_wgpu::Callback::new_paint_callback(area, BackdropCallback { id, content, area, size, composite, pass, now: 0.0, ground: false, around: false }));
     true
 }
 
@@ -96,6 +97,9 @@ pub(crate) struct Under<'a> {
     pub low: f32,
     pub size: [u32; 2],
     pub base: egui::Color32,
+    /// A page that changes is taken up at most every [`crate::glass::PAGE_EVERY`] (a dot that pulses in it is no reason to draw
+    /// it all again in each frame of what moves over it).
+    pub waits: bool,
 }
 
 impl Under<'_> {
@@ -138,6 +142,13 @@ impl Under<'_> {
         textures.read().callback_resources.get::<BackdropResources>().and_then(|r| r.backdrops.get(&id)).is_some_and(|b| b.targets.is_some())
     }
 
+    /// Seconds until a page that changed is due, where a copy of this size is held.
+    fn wait(&self, ctx: &egui::Context, textures: &Textures, id: Id) -> Option<f64> {
+        let renderer = textures.read();
+        let b = renderer.callback_resources.get::<BackdropResources>()?.backdrops.get(&id)?;
+        (b.shows.is_some() && b.size == self.size && b.targets.is_some()).then(|| b.left(ctx.input(|i| i.time), crate::glass::PAGE_EVERY)).flatten()
+    }
+
     fn now(&self, ctx: &egui::Context, textures: &Textures, id: Id, words: bool) -> Content {
         let mut h = Fingerprint::default();
         (self.size, self.low.to_bits(), self.base.to_array()).hash(&mut h);
@@ -166,6 +177,10 @@ impl Under<'_> {
             if held.is_some_and(same) {
                 return Content::Same;
             }
+        }
+        if let Some(left) = self.waits.then(|| self.wait(ctx, textures, id)).flatten() {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+            return Content::Last;
         }
         let to_area = TSTransform::from_translation(-self.area.min.to_vec2());
         let mut copies = Vec::new();
@@ -285,7 +300,7 @@ impl Composite {
 
 /// The page's copy for this frame.
 pub(crate) enum Content {
-    /// Last frame's is painted (the font atlas is being replaced).
+    /// Last frame's is painted (the font atlas is being replaced, or a change waits its turn).
     Last,
     /// The shapes are last frame's.
     Same,
@@ -309,6 +324,8 @@ pub(crate) struct BackdropCallback {
     pub size: [u32; 2],
     pub composite: Composite,
     pub pass: u64,
+    /// The interface's time, where `ground` asks for it.
+    pub now: f64,
     /// What lies behind the window's pages is drawn in the copy too, from its own picture ([`crate::background::again`]).
     pub ground: bool,
     /// Painted around [`Composite::around`]'s hole.
@@ -523,9 +540,9 @@ pub(crate) struct Backdrop {
     kept: Vec<ClippedPrimitive>,
     kept_ppp: f32,
     base: egui::Color32,
-    /// The background's picture in the copy ([`crate::background::Again`]), and when it was drawn.
+    /// The background's picture in the copy ([`crate::background::Again`]), and when the copy was drawn (the interface's time).
     ground: u64,
-    ground_at: Option<std::time::Instant>,
+    drawn_at: Option<f64>,
     /// The glass painted from it.
     pub(crate) glass: Option<crate::glass::Drawn>,
 }
@@ -534,6 +551,12 @@ impl Backdrop {
     /// What the composite reads (and the glass).
     pub(crate) fn reads(&self) -> Option<&wgpu::BindGroup> {
         self.targets.as_ref().map(|t| &t.composite)
+    }
+
+    /// Seconds until `every` has passed since the copy was drawn (`None`: it has; so it is when time was set back).
+    fn left(&self, now: f64, every: Duration) -> Option<f64> {
+        let since = now - self.drawn_at?;
+        (0.0..every.as_secs_f64()).contains(&since).then(|| every.as_secs_f64() - since)
     }
 }
 
@@ -683,7 +706,7 @@ impl Backdrop {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { renderer, mirrored: HashMap::new(), size: [0, 0], targets: None, composite_uniforms, shows: None, pass: 0, kept: Vec::new(), kept_ppp: 1.0, base: egui::Color32::BLACK, ground: 0, ground_at: None, glass: None }
+        Self { renderer, mirrored: HashMap::new(), size: [0, 0], targets: None, composite_uniforms, shows: None, pass: 0, kept: Vec::new(), kept_ppp: 1.0, base: egui::Color32::BLACK, ground: 0, drawn_at: None, glass: None }
     }
 
     /// Knows exactly this frame's textures; true when that changed anything.
@@ -716,7 +739,7 @@ impl Backdrop {
         self.shows = None;
         self.size = [0, 0];
         self.kept = Vec::new();
-        (self.ground, self.ground_at, self.glass) = (0, None, None);
+        (self.ground, self.drawn_at, self.glass) = (0, None, None);
     }
 
     fn resize(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, res: &BackdropResources, size: [u32; 2]) {
@@ -906,7 +929,7 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
             backdrop.resize(device, queue, res, size);
             let redrawn = content.textures.iter().any(|(_, t, _)| matches!(t, Source::Native(_)));
             // (Pictures the app draws itself are told by nothing to have changed: seen through glass, they move as often as it does.)
-            let due = !self.ground || backdrop.ground_at.is_none_or(|at| at.elapsed() >= crate::glass::ground_every());
+            let due = !self.ground || backdrop.left(self.now, crate::glass::ground_every()).is_none();
             if textures_changed || (redrawn && due) || backdrop.shows != Some(content.fingerprint) {
                 let mirrored = &backdrop.mirrored;
                 backdrop.kept = content
@@ -929,13 +952,13 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
             }
         }
         if !redraw && self.ground && stamp != backdrop.ground && backdrop.shows.is_some() {
-            redraw = backdrop.ground_at.is_none_or(|at| at.elapsed() >= crate::glass::ground_every());
+            redraw = backdrop.left(self.now, crate::glass::ground_every()).is_none();
         }
         if redraw {
             let ground = if self.ground { crate::glass::ground(device, queue, resources, self.area, self.pass) } else { Vec::new() };
             let Some(res) = resources.get_mut::<BackdropResources>() else { return commands };
             res.copies += 1;
-            (backdrop.ground, backdrop.ground_at) = (stamp, Some(std::time::Instant::now()));
+            (backdrop.ground, backdrop.drawn_at) = (stamp, Some(self.now));
             backdrop.redraw(encoder, &res.steps, &mut res.meter, &ground);
         }
         if let Some(res) = resources.get_mut::<BackdropResources>() {

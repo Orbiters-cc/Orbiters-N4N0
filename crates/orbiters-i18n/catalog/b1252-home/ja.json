@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "ホームがカードの横に表示するもの",
   "Show my avatar on Home": "ホームに自分のアバターを表示",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "このコンピューターの Unity プロジェクトに着用中のアバターがあれば、ホームのカードの横に立ちます。",
-  "character model figure standing animation 3D wearing Unity": "キャラクター モデル 立ち姿 アニメーション 3D 着用 Unity"
+  "character model figure standing animation 3D wearing Unity": "キャラクター モデル 立ち姿 アニメーション 3D 着用 Unity",
+  "This avatar has no hips to stand on.": "このアバターには立つための腰がありません。",
+  "This avatar has no head.": "このアバターには頭がありません。",
+  "This avatar is missing an arm.": "このアバターには腕が足りません。",
+  "This avatar is missing a leg.": "このアバターには脚が足りません。",
+  "This avatar doesn't stand on its feet.": "このアバターは自分の足で立っていません。",
+  "There is nothing to see of this avatar.": "このアバターには表示できるものがありません。"
 }

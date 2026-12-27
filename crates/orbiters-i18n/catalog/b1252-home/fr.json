@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "Ce que l'accueil montre à côté de ses cartes",
   "Show my avatar on Home": "Afficher mon avatar sur l'accueil",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "L'avatar que tu portes se tient à côté des cartes de l'accueil, quand un projet Unity de cet ordinateur le contient.",
-  "character model figure standing animation 3D wearing Unity": "personnage modèle silhouette debout animation 3D porté Unity"
+  "character model figure standing animation 3D wearing Unity": "personnage modèle silhouette debout animation 3D porté Unity",
+  "This avatar has no hips to stand on.": "Cet avatar n'a pas de hanches pour tenir debout.",
+  "This avatar has no head.": "Cet avatar n'a pas de tête.",
+  "This avatar is missing an arm.": "Il manque un bras à cet avatar.",
+  "This avatar is missing a leg.": "Il manque une jambe à cet avatar.",
+  "This avatar doesn't stand on its feet.": "Cet avatar ne tient pas debout.",
+  "There is nothing to see of this avatar.": "Il n'y a rien à voir de cet avatar."
 }

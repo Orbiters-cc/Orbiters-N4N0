@@ -4,3 +4,4 @@ crates/orbiters-desktop/src/pages/home/wearing.rs
 crates/orbiters-desktop/src/pages/home/figure.rs
 crates/orbiters-desktop/src/controller/wearing.rs
 crates/orbiters-desktop/src/home_character/mod.rs
+crates/orbiters-desktop/src/home_character/view.rs

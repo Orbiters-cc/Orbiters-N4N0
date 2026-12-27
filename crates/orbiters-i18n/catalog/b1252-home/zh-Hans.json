@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "主页在卡片旁显示的内容",
   "Show my avatar on Home": "在主页显示我的虚拟形象",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "当这台电脑上的某个 Unity 项目包含你穿戴的虚拟形象时，它会站在主页卡片旁边。",
-  "character model figure standing animation 3D wearing Unity": "角色 模型 站立 动画 3D 穿戴 Unity"
+  "character model figure standing animation 3D wearing Unity": "角色 模型 站立 动画 3D 穿戴 Unity",
+  "This avatar has no hips to stand on.": "此虚拟形象没有可以站立的髋部。",
+  "This avatar has no head.": "此虚拟形象没有头部。",
+  "This avatar is missing an arm.": "此虚拟形象缺少一只手臂。",
+  "This avatar is missing a leg.": "此虚拟形象缺少一条腿。",
+  "This avatar doesn't stand on its feet.": "此虚拟形象没有用脚站立。",
+  "There is nothing to see of this avatar.": "此虚拟形象没有可显示的内容。"
 }

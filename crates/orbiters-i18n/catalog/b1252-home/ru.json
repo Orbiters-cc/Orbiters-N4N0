@@ -35,5 +35,11 @@
   "What Home shows beside its cards": "Что главная показывает рядом с карточками",
   "Show my avatar on Home": "Показывать мой аватар на главной",
   "The avatar you wear stands beside Home's cards, when a Unity project on this computer has it.": "Аватар, который на тебе, стоит рядом с карточками главной, если он есть в проекте Unity на этом компьютере.",
-  "character model figure standing animation 3D wearing Unity": "персонаж модель фигура стоит анимация 3D надет Unity"
+  "character model figure standing animation 3D wearing Unity": "персонаж модель фигура стоит анимация 3D надет Unity",
+  "This avatar has no hips to stand on.": "У этого аватара нет бёдер, чтобы стоять.",
+  "This avatar has no head.": "У этого аватара нет головы.",
+  "This avatar is missing an arm.": "У этого аватара не хватает руки.",
+  "This avatar is missing a leg.": "У этого аватара не хватает ноги.",
+  "This avatar doesn't stand on its feet.": "Этот аватар не стоит на ногах.",
+  "There is nothing to see of this avatar.": "У этого аватара нечего показать."
 }

@@ -1190,6 +1190,7 @@ impl PictureWindow {
                     });
                 });
             self.measured.insert(layout.details.width().round() as u32, natural.ceil());
+            orbiters_ui::retro::over_window(ui.painter(), f.rect, f.radius);
         });
         if let Some(url) = open_url {
             let r = crate::controller::open_url(&url);

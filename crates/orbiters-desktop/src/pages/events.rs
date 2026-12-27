@@ -1058,6 +1058,7 @@ impl Window {
             if measured > 0.0 && (measured - self.body_h).abs() > 0.5 {
                 self.body_h = measured;
             }
+            orbiters_ui::retro::over_window(ui.painter(), f.rect, r);
         });
         for a in acts {
             self.act(&ctx, cx, a);

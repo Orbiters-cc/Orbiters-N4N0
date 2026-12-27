@@ -417,7 +417,17 @@ pub fn mapped(c: Color32) -> Color32 {
 
 /// A window over the page: its double line, as N4N0's own screen has round it (a small one has one).
 pub fn window(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
-    let opacity = f32::from(fill.a()) / 255.0;
+    window_line(painter, rect, radius, fill, f32::from(fill.a()) / 255.0);
+}
+
+/// The line of a window again, over a picture that goes up to its edge. Nothing in the usual looks.
+pub fn over_window(painter: &Painter, rect: Rect, radius: f32) {
+    if on() {
+        window_line(painter, rect, radius, Color32::TRANSPARENT, 1.0);
+    }
+}
+
+fn window_line(painter: &Painter, rect: Rect, radius: f32, fill: Color32, opacity: f32) {
     let c = cut(radius, rect.width().min(rect.height()));
     let line = theme::alpha(theme::accent(), 0.85 * opacity);
     cut_box(painter, rect, c, fill, Stroke::new(1.0, line));

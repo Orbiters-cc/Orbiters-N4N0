@@ -1289,6 +1289,7 @@ impl Dialog {
                 let h = du.min_rect().height() - dy;
                 self.measured.insert(layout.details.width().round() as u32, h.ceil());
             }
+            orbiters_ui::retro::over_window(ui.painter(), f.rect, f.radius);
         });
 
         if toggle_full {

@@ -1042,6 +1042,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.5));
             }
         }
+        orbiters_ui::retro::over_window(ui.painter(), f.rect, f.radius);
     });
     if !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !orbiters_ui::popup::any_open(&ctx) {
         close = true;

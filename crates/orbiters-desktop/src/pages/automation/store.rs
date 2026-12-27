@@ -112,7 +112,7 @@ pub struct Tab {
     total: u64,
     job: Job<ForAccount<(Asked, u64, anyhow::Result<Cards>)>>,
     failed: Option<String>,
-    drawn: HashMap<u64, (u32, Option<Still>)>,
+    drawn: HashMap<u64, ((u32, u32), Option<Still>)>,
     pictures: Option<Pictures>,
     detail: Option<Detail>,
     serial: u64,
@@ -345,14 +345,17 @@ impl Tab {
         }
         widgets::frame(&p, c, 20.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.7));
         let top = c.with_max_y(c.top() + HIGH);
-        feedback::fill_corners(&p, top, [20.0, 20.0, 0.0, 0.0], theme::ink_950());
+        // (Inside the line that is round the card in Retro.)
+        let ground = if orbiters_ui::retro::on() { Rect::from_min_max(top.min + vec2(1.0, 1.0), top.max - vec2(1.0, 0.0)) } else { top };
+        feedback::fill_corners(&p, ground, [20.0, 20.0, 0.0, 0.0], theme::ink_950());
         let pad = 12.0;
         let theirs = card.theirs() || card.access.state == "creator";
         let wide = (c.width() - 2.0 * pad) / ZOOM;
-        let key = (wide.to_bits(), card.id);
-        if self.drawn.get(&card.id).is_none_or(|d| d.0 != key.0) {
+        // (Laid out again in another font: its words are measured.)
+        let key = (wide.to_bits(), orbiters_ui::faces::generation());
+        if self.drawn.get(&card.id).is_none_or(|d| d.0 != key) {
             let flow = card.opening.as_ref().filter(|_| theirs).and_then(|o| Document::opening(&o.start, &o.steps));
-            self.drawn.insert(card.id, (key.0, flow.map(|f| Still::within(ui, &f, wide, (HIGH - 2.0 * pad) / ZOOM))));
+            self.drawn.insert(card.id, (key, flow.map(|f| Still::within(ui, &f, wide, (HIGH - 2.0 * pad) / ZOOM))));
         }
         if let Some((_, Some(still))) = self.drawn.get(&card.id) {
             still.paint(&p.with_clip_rect(top.intersect(p.clip_rect())), launcher, top.min + vec2(pad, pad), ZOOM);

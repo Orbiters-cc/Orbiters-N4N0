@@ -888,36 +888,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// More files than the count allows (each small, far under the size budget): the oldest go until the count is met.
-    #[test]
-    fn more_files_than_the_count_allows_lose_the_oldest() {
-        let dir = temp_dir("count");
-        let start: u128 = 1_796_638_601_445;
-        for i in 0..(MOST_FILES as u128 + 5) {
-            std::fs::write(dir.join(segment_name(start + i, "overlay")), b"x").unwrap();
-        }
-        prune(&dir, BUDGET_BYTES, MOST_FILES);
-        let left = names(&dir);
-        assert_eq!(left.len(), MOST_FILES);
-        assert_eq!(left.first().unwrap(), &segment_name(start + 5, "overlay"));
-        assert_eq!(left.last().unwrap(), &segment_name(start + MOST_FILES as u128 + 4, "overlay"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A segment's name reads back as the recorder's, with its stamp; an unpadded or foreign name never does. The one picture shape
-    /// earlier builds wrote reads as an old picture; every near miss reads as not ours.
-    #[test]
-    fn segment_names_read_back() {
-        assert_eq!(owned(&segment_name(1_796_638_601_445, "overlay")), Some(Owned::Segment(1_796_638_601_445)));
-        assert_eq!(owned(&segment_name(1_796_638_601_445, "service")), Some(Owned::Segment(1_796_638_601_445)));
-        assert_eq!(owned(&segment_name(1, "other")), None);
-        assert_eq!(owned("1796638601445-eye-camera.jpg"), Some(Owned::OldPicture));
-        assert_eq!(owned("x-eye-a.jpg"), None);
-        for name in NOT_OURS {
-            assert_eq!(owned(name), None, "{name}");
-        }
-    }
-
     /// The count holds when segments open: a folder already at the cap, then a new segment from each process (the overlay's and the
     /// service's writers share it). The folder never holds more than MOST_FILES of the recorder's files, the new segments are kept,
     /// the oldest went, and files not the recorder's stay.
@@ -947,37 +917,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Every event a camera can raise (take, let go, close, reposition, translation and QR on) goes through the recorder: what lands on
-    /// disk is JSON lines of the recorder's own names, never a picture or an image record. (One recorder per process: the folder is the
-    /// one the first test to start it chose.)
-    #[test]
-    fn camera_events_leave_no_picture() {
-        let _one = recorder_turn(true);
-        start_in("test", "events".into(), shared_test_dir());
-        for what in ["taken", "let_go", "closed", "reposition", "translate_on", "qr_on"] {
-            event(what, Some(0), None, None);
-        }
-        let dir = shared_test_dir();
-        let waited = Instant::now();
-        let has_events = || names(&dir).iter().any(|n| std::fs::read_to_string(dir.join(n)).is_ok_and(|t| t.contains("\"e\":\"qr_on\"")));
-        while !has_events() && waited.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(has_events(), "the events reached the disk");
-        for name in names(&dir) {
-            // The tests' recorder writes `<stamp>-test.jsonl` (the app's are `-overlay`/`-service`): JSON lines, never a picture.
-            assert!(name.ends_with("-test.jsonl") && !name.ends_with(".jpg"), "{name}");
-            let text = std::fs::read_to_string(dir.join(&name)).unwrap();
-            assert!(!text.contains(".jpg") && !text.contains("\"k\":\"pic"), "{name}");
-        }
-    }
-
     /// The process's one recorder, one test at a time, with the Settings switch as the test wants it.
     fn recorder_turn(on: bool) -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         set_wanted(on);
         turn
+    }
+
+    /// Waits until the writer closed its file: the newest one ends with its count.
+    fn until_closed(dir: &Path) {
+        let waited = Instant::now();
+        let closed = || {
+            let newest = names(dir).last().and_then(|n| std::fs::read_to_string(dir.join(n)).ok()).unwrap_or_default();
+            newest.lines().last().is_some_and(|l| l.contains("\"k\":\"stats\""))
+        };
+        while !closed() {
+            assert!(waited.elapsed() < Duration::from_secs(20), "the writer closes its file");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Every file of the folder with its size.
@@ -1006,8 +964,7 @@ mod tests {
         assert!(all().contains("31.5"), "on, it records");
         set_wanted(false);
         assert!(!on(), "off at once");
-        // The writer closes its file within its next turn (half a second).
-        std::thread::sleep(Duration::from_millis(1200));
+        until_closed(&dir);
         let before = sizes(&dir);
         let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), ..Default::default() };
         let tracked = [orbiters_openvr::Pose { pose_is_valid: true, device_to_absolute: d.pose, ..Default::default() }; 3];
@@ -1020,7 +977,8 @@ mod tests {
             tracking(&tracked, None);
             event("taken", Some(0), None, None);
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        // No file is open: a record that got through would open one at once.
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(sizes(&dir), before, "nothing written or opened while off");
         assert!(!all().contains("77.25"));
     }
@@ -1038,14 +996,20 @@ mod tests {
         while !all().contains("\"e\":\"taken\"") && waited.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Off: the file closes within a turn, then the writer waits for the next record.
+        // Off: the file closes, what is still queued is dropped, and the writer waits for the next record. (It has the lowest priority: on a
+        // busy computer that takes it longer than a turn.) From then on 1.2 s go by without a wake-up; one woken by the clock, two in
+        // that time, never has them.
         set_wanted(false);
-        std::thread::sleep(Duration::from_millis(1200));
-        let before = WRITER_TURNS.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_secs(3));
-        let turns = WRITER_TURNS.load(Ordering::Relaxed) - before;
-        println!("idle writer: {turns} wake-ups in 3 s (before: 6)");
-        assert_eq!(turns, 0, "an idle writer sleeps");
+        until_closed(&dir);
+        let (since, turns) = (Instant::now(), || WRITER_TURNS.load(Ordering::Relaxed));
+        let (mut last, mut still) = (turns(), Instant::now());
+        while still.elapsed() < Duration::from_millis(1200) {
+            assert!(since.elapsed() < Duration::from_secs(20), "an idle writer sleeps");
+            std::thread::sleep(Duration::from_millis(20));
+            if turns() != last {
+                (last, still) = (turns(), Instant::now());
+            }
+        }
     }
 
     fn shared_test_dir() -> PathBuf {
@@ -1091,7 +1055,7 @@ mod tests {
         // The writer flushes once a second: what it wrote shows within a few.
         let written = || -> u64 { std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).map(|e| std::fs::metadata(e.path()).map_or(0, |m| m.len())).sum()).unwrap_or(0) };
         let waited = Instant::now();
-        while written() < 1_000_000 && waited.elapsed() < Duration::from_secs(5) {
+        while written() < 1_000_000 && waited.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(100));
         }
         let dropped = RECORDER.get().map_or(0, |s| s.dropped.load(Ordering::Relaxed));

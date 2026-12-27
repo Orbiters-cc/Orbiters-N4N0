@@ -1399,37 +1399,13 @@ PrefabInstance:
         h.meshes[d.mesh as usize].submeshes.iter().zip(&d.materials).map(|(s, &m)| (s.count / 3, h.materials[m as usize].name.clone())).collect()
     }
 
-    /// What Enzo saw on Ultirex 4.1 before opening it: the scene gives slot 0 the misc material and slot 1 the body's, as
-    /// saved against Unity's order of the submeshes, and the body drew the misc material.
-    #[test]
-    fn a_scenes_materials_land_on_the_submeshes_unity_gave_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let overrides = format!(
-            "    - target: {{fileID: RENDERER, guid: {BODY_MODEL}, type: 3}}
-      propertyPath: m_Materials.Array.data[0]
-      value:
-      objectReference: {{fileID: 2100000, guid: {MISC_MAT}, type: 2}}
-    - target: {{fileID: RENDERER, guid: {BODY_MODEL}, type: 3}}
-      propertyPath: m_Materials.Array.data[1]
-      value:
-      objectReference: {{fileID: 2100000, guid: {BODY_MAT}, type: 2}}
-"
-        );
-        let built = body_scene(dir.path(), "  materials:\n    materialImportMode: 2\n", &overrides);
-        assert_eq!(parts_of(&built), [(1, "misc".to_string()), (2, "body".to_string())]);
-    }
-
-    /// A model changed after its last import: its artifact is passed over and the file is read, which must come out as
-    /// the import of that file will, or the preview changes again once Unity has imported it.
+    /// Ultirex 4.1 before Unity ever opened it: the scene gives slot 0 the misc material and slot 1 the body's, as saved
+    /// against Unity's order of the submeshes, and the body drew the misc material. The same for a model changed after its
+    /// last import: its artifact is passed over and the file is read, which must come out as the import of that file will,
+    /// or the preview changes again once Unity has imported it.
     #[test]
     fn a_stale_import_is_passed_over_and_the_scenes_materials_still_land_right() {
         use crate::scene::artifact::tests::{install, model_artifact};
-        let dir = tempfile::tempdir().unwrap();
-        // One submesh, unlike the model: drawn from this, the test could not see two.
-        install(dir.path(), BODY_MODEL, &model_artifact());
-        let artifact = dir.path().join("Library/Artifacts/1b").join("1b".repeat(16));
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options().write(true).open(&artifact).unwrap().set_modified(old).unwrap();
         let overrides = format!(
             "    - target: {{fileID: RENDERER, guid: {BODY_MODEL}, type: 3}}
       propertyPath: m_Materials.Array.data[0]
@@ -1441,8 +1417,18 @@ PrefabInstance:
       objectReference: {{fileID: 2100000, guid: {BODY_MAT}, type: 2}}
 "
         );
-        let built = body_scene(dir.path(), "  materials:\n    materialImportMode: 2\n", &overrides);
-        assert_eq!(parts_of(&built), [(1, "misc".to_string()), (2, "body".to_string())]);
+        for imported_before in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            if imported_before {
+                // One submesh, unlike the model: drawn from this, the test could not see two.
+                install(dir.path(), BODY_MODEL, &model_artifact());
+                let artifact = dir.path().join("Library/Artifacts/1b").join("1b".repeat(16));
+                let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+                std::fs::File::options().write(true).open(&artifact).unwrap().set_modified(old).unwrap();
+            }
+            let built = body_scene(dir.path(), "  materials:\n    materialImportMode: 2\n", &overrides);
+            assert_eq!(parts_of(&built), [(1, "misc".to_string()), (2, "body".to_string())], "imported before: {imported_before}");
+        }
     }
 
     #[test]
@@ -1474,17 +1460,21 @@ PrefabInstance:
     /// materials settings at all).
     #[test]
     fn a_meta_older_than_material_location_finds_its_materials_by_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("Assets/Materials");
-        std::fs::create_dir_all(&folder).unwrap();
-        let text = "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: external body\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n";
-        std::fs::write(folder.join("BodyMatt.mat"), text).unwrap();
-        let built = body_scene(dir.path(), "  materials:\n    importMaterials: 1\n    materialName: 1\n    materialSearch: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "external body".to_string())]);
-        let built = body_scene(dir.path(), "  materials:\n    materialImportMode: 2\n    materialLocation: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "kept in the model");
-        let built = body_scene(dir.path(), "  meshes:\n    globalScale: 1\n", "");
-        assert_eq!(parts_of(&built), [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "no materials settings at all");
+        // A project of its own for each: another program may still be reading a file just written, which then cannot be written over.
+        let built = |meta: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("Assets/Materials");
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: external body\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n";
+            std::fs::write(folder.join("BodyMatt.mat"), text).unwrap();
+            parts_of(&body_scene(dir.path(), meta, ""))
+        };
+        let by_name = built("  materials:\n    importMaterials: 1\n    materialName: 1\n    materialSearch: 1\n");
+        assert_eq!(by_name, [(1, "MiscMatt".to_string()), (2, "external body".to_string())]);
+        let kept = built("  materials:\n    materialImportMode: 2\n    materialLocation: 1\n");
+        assert_eq!(kept, [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "kept in the model");
+        let none = built("  meshes:\n    globalScale: 1\n");
+        assert_eq!(none, [(1, "MiscMatt".to_string()), (2, "BodyMatt".to_string())], "no materials settings at all");
     }
 
     /// As Hoodie.fbx's import in Enzo's orbit v4 did: told to make no materials, Unity draws its default one.

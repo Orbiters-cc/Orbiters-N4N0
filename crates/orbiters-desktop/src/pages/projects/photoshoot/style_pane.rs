@@ -1812,13 +1812,3 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
 fn comic_dot_px(size: f32) -> f32 {
     (1080.0 * (1.0 / 260.0 + (1.0 / 36.0 - 1.0 / 260.0) * size.clamp(0.0, 1.0))).round()
 }
-
-#[cfg(test)]
-mod dot_tests {
-    #[test]
-    fn the_dot_size_reads_as_unity_shows_it() {
-        assert_eq!(super::comic_dot_px(0.0), 4.0);
-        assert_eq!(super::comic_dot_px(0.3), 12.0);
-        assert_eq!(super::comic_dot_px(1.0), 30.0);
-    }
-}

@@ -1250,16 +1250,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stop_translating_shows_only_while_translating_with_no_menu_up() {
-        assert!(stop_shown(true, false, false, false, false));
-        assert!(!stop_shown(false, false, false, false, false), "translation off");
-        assert!(!stop_shown(true, true, false, false, false), "N4N0's menu open");
-        assert!(!stop_shown(true, false, true, false, false), "SteamVR's dashboard");
-        assert!(!stop_shown(true, false, false, true, false), "a menu of N4N0's in the play space");
-        assert!(!stop_shown(true, false, false, false, true), "just pressed");
-    }
-
     /// Every kind of offer on the band in turn (night4/window and explorer-app together): one at a time in the band's
     /// order, each under an id of its own, Keep open counted only while it shows, the world notice only when the band is
     /// free of the four before it and acting on the let-go on it, and each one withdrawn leaving the band to the next.

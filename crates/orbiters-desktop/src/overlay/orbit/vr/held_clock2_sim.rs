@@ -311,20 +311,6 @@ fn simulated_sandbox_driver() {
     println!("{}", lines.join("\n"));
 }
 
-/// SteamVR predicting for the vsync a frame really goes up on (the horizon assumed is then wrong for slow frames): what it costs.
-#[test]
-fn simulated_wrong_horizon() {
-    let mut lines = vec!["wrong horizon: fps motion | main p50 p90 | clock2 p50 p90".to_string()];
-    for (fps, hz) in [(20.0, 72.0), (35.0, 72.0)] {
-        for (motion, name) in MOTIONS {
-            let r = run(motion, Driver::Headset, fps, hz, true, None);
-            let (m50, m90, c50, c90) = (pct(&r.main, 0.5), pct(&r.main, 0.9), pct(&r.clock2, 0.5), pct(&r.clock2, 0.9));
-            lines.push(format!("{fps:>3} {name:<20} | {m50:6.1} {m90:6.1} | {c50:6.1} {c90:6.1}"));
-        }
-    }
-    println!("{}", lines.join("\n"));
-}
-
 /// The clock lost for a second and found again. What clock2 adds to today's placing (its tools less main's, on every vsync) changes
 /// from one vsync to the next by no more than it does with the clock never lost (it follows VRChat's frames, which step) plus the
 /// eased way over ([`super::held_twin::EASE_S`], at most 1.5 times the even pace): never a jump. While lost it is today's placing,

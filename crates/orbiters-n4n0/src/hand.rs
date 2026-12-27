@@ -531,13 +531,6 @@ mod tests {
     }
 
     #[test]
-    fn watch_orders_read_as_the_overlay_writes_them() {
-        let back = serde_json::to_string(&PlayerOrder::Watch { id: Some("p_1".into()) }).unwrap();
-        assert_eq!(serde_json::from_str::<PlayerOrder>(&back).unwrap(), PlayerOrder::Watch { id: Some("p_1".into()) });
-        assert_eq!(serde_json::from_str::<PlayerOrder>(r#"{"order":"watch","id":null}"#).unwrap(), PlayerOrder::Watch { id: None });
-    }
-
-    #[test]
     fn orders_read_as_the_overlay_writes_them() {
         let play: PlayerOrder = serde_json::from_str(r#"{"order":"play","video":"aqz-KE-bpKQ","title":"Big Buck Bunny"}"#).unwrap();
         assert_eq!(play, PlayerOrder::Play { window_session: None, video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into() });

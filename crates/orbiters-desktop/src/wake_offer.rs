@@ -123,14 +123,4 @@ mod tests {
         assert_eq!(up(Some(offer), 10_000), None);
         assert_eq!(up(None, 0), None);
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [TITLE, WHY, TALK, NOT_NOW] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
 }

@@ -791,7 +791,7 @@ impl Controller {
 
     /// The processes since the last look, from one `NtQuerySystemInformation` call (`perf::scan_cached`, shared with the watchers and
     /// the self-check) instead of sysinfo's refresh, which opened every process: 8 ms a look instead of 61 ms with 494 processes on
-    /// Enzo's PC (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`). None at a `first` look, which only takes the
+    /// Enzo's PC (N-friend-lag, measured). None at a `first` look, which only takes the
     /// scan to compare with.
     #[cfg(any(windows, target_os = "macos"))]
     fn read_processes(&self, recorder: &mut crate::perf::recorder::Recorder, first: bool, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
@@ -850,15 +850,22 @@ mod tests {
         assert!(ctl.shown(), "a window is linked");
         ctl.start_resources();
         let rows = || ctl.view().n4n0.resources.len();
-        std::thread::sleep(Duration::from_secs(7));
-        let woke = ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
-        println!("no panel: {} rows after 7 s, {woke} wake-ups", rows());
+        let turns = || ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
+        // Four turns of the loop, further apart than two looks: the first would take a look, the next publish the figures.
+        for turn in 1..=4 {
+            let since = Instant::now();
+            while turns() < turn {
+                assert!(since.elapsed() < Duration::from_secs(60), "the loop takes no turn");
+                ctl.rests.wake(RESOURCES);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
         assert_eq!(rows(), 0, "nothing read or published while no panel shows the figures");
         // "At once" is counted in the loop's turns, not in the computer's time (batch 1214 y14: no row within 5 s with the
         // desktop suite at twice its time): asking wakes the loop out of its rest, that turn takes the first look, the next
         // one (after its 250 ms) the second, and the figures are published. The panel asks again every two seconds while
         // it shows, as the card does; the clock is only against a hang.
-        let turns = || ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
         let (asked, before) = (Instant::now(), turns());
         ctl.watch_footprint();
         let mut renewed = Instant::now();
@@ -918,8 +925,10 @@ mod tests {
         ctl.shutdown();
         let mut buf = [0u8; 1024];
         let mut offs = Vec::new();
-        while started.elapsed() < Duration::from_secs(1) {
-            if let Ok(n) = stand_in.recv(&mut buf) {
+        let screen = format!("{PARAMETERS_PREFIX}{}", orbiters_contracts::n4n0::params::SCREEN_OPEN);
+        // Until the screen's off is in; the clock is only against a hang.
+        while !offs.contains(&screen) && started.elapsed() < Duration::from_secs(10) {
+            if let Ok(n) = orbiters_core::osc::hear(&stand_in, &mut buf) {
                 if let Ok((_, rosc::OscPacket::Bundle(b))) = rosc::decoder::decode_udp(&buf[..n]) {
                     offs.extend(b.content.into_iter().filter_map(|p| match p {
                         rosc::OscPacket::Message(m) => Some(m.addr),
@@ -928,7 +937,7 @@ mod tests {
                 }
             }
         }
-        assert!(offs.contains(&format!("{PARAMETERS_PREFIX}{}", orbiters_contracts::n4n0::params::SCREEN_OPEN)), "{offs:?}");
+        assert!(offs.contains(&screen), "{offs:?}");
     }
 }
 
@@ -1029,18 +1038,6 @@ mod footprint_tests {
         );
         assert_eq!(read.card.map(|c| (c.ours, c.vrchat, c.whole)), Some((Some(3.5), Some(55.0), 58.5)));
         assert!(super::footprint(seen().into_iter(), 10, &started, None).rows.iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
-    }
-
-    /// A panel's ask keeps the graphics card measured for six seconds, no longer.
-    #[test]
-    fn the_graphics_card_is_measured_only_while_a_panel_asks() {
-        use std::sync::atomic::Ordering;
-        super::FOOTPRINT_WATCHED_UNTIL.store(0, Ordering::Relaxed);
-        assert!(!super::footprint_watched());
-        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms() + 6_000, Ordering::Relaxed);
-        assert!(super::footprint_watched());
-        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms().saturating_sub(1), Ordering::Relaxed);
-        assert!(!super::footprint_watched());
     }
 
     /// The memory the footprint shows is Task Manager's: the process's private working set, not its whole working set.

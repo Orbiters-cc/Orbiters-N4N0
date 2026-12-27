@@ -67,15 +67,17 @@ mod tests {
         assert_eq!(all[2], Entry { at: 100, kind: "error".into(), text: "VRChat could not be started: \"no\"\nsecond line".into() }, "whatever the text holds, one line each");
         assert_eq!(newest(&logs, 2).len(), 2);
         // Past its largest size, the older half goes and what is left is whole lines.
-        let long = "x".repeat(4096);
-        for i in 0..700 {
-            append(&logs, "info", &long, 1000 + i);
+        let line = |at| serde_json::to_string(&Entry { at, kind: "info".into(), text: "x".repeat(4096) }).unwrap() + "\n";
+        std::fs::write(file(&logs), (1000..1520).map(line).collect::<String>()).unwrap();
+        assert!(std::fs::metadata(file(&logs)).unwrap().len() > LARGEST);
+        for at in 1520..1523 {
+            append(&logs, "info", "Ready", at);
         }
         let size = std::fs::metadata(file(&logs)).unwrap().len();
-        assert!(size <= LARGEST + 8192, "{size}");
+        assert!(size < LARGEST * 3 / 5, "the older half went once: {size}");
         let kept = newest(&logs, usize::MAX);
-        assert_eq!(kept[0].at, 1699, "the newest is always there");
-        assert!(kept.len() > 200 && kept.len() < 700);
+        assert_eq!(kept[0].at, 1522, "the newest is always there");
+        assert!(kept.len() > 200 && kept.len() < 520);
         assert!(kept.windows(2).all(|w| w[0].at == w[1].at + 1), "no line was cut in two");
         let _ = std::fs::remove_dir_all(&logs);
     }

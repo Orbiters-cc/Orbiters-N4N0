@@ -778,14 +778,18 @@ mod tests {
             assert!(reader.read.locked().is_empty(), "nothing is asked for");
             reader.devices.store(1 << 1, Ordering::Relaxed);
             reading.thread().unpark();
-            for i in 1..=60u64 {
+            for i in 1..=20u64 {
                 b.saw(1, Some(&Rigid { t: [i as f64, 0.0, 0.0], ..Rigid::IDENTITY }), i * 10_000);
-                std::thread::sleep(Duration::from_millis(10));
+                let since = std::time::Instant::now();
+                while reader.read.locked().len() < i as usize {
+                    assert!(since.elapsed() < Duration::from_secs(20), "reading {i} never came");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
         });
         let read = reader.read.locked();
-        // Other tests have the processor too: most of them, each once.
-        assert!(read.len() > 30 && read.windows(2).all(|w| w[1].1.at > w[0].1.at), "{}", read.len());
+        // Each once.
+        assert!(read.len() == 20 && read.windows(2).all(|w| w[1].1.at > w[0].1.at), "{}", read.len());
     }
 
     /// Shaken in the hand, a tracker is lined up; the headset's space jumps, and tracker and controller still agree; undone, they do not.

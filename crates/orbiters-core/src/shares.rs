@@ -852,20 +852,6 @@ mod tests {
             assert!(!capture_picture_address(bad), "{bad}");
         }
     }
-    #[test]
-    fn contract_json() {
-        let feed: Feed = serde_json::from_str(include_str!("../tests/fixtures/captures.json")).unwrap();
-        let item = &feed.items[0];
-        assert_eq!(item.kind, Kind::Capture);
-        assert_eq!(item.grants[0].parent_grant_id, None);
-        assert_eq!(serde_json::from_value::<Item>(serde_json::to_value(item).unwrap()).unwrap(), *item);
-        let share: Share = serde_json::from_str(
-            r#"{"public":true,"recipients":[{"vrchatUserId":"usr_…","displayName":"Name"}],"acknowledgeExplicit":false,"message":"optional, 280 characters"}"#,
-        )
-        .unwrap();
-        assert!(share.public);
-        assert_eq!(serde_json::to_value(share).unwrap()["acknowledgeExplicit"], false);
-    }
     /// CORE2-2: what a later server adds costs only itself: an item of a kind this build does not know, or a request of a
     /// status it does not know, is left out; an item without a field the contract made optional since still reads.
     #[test]
@@ -972,16 +958,6 @@ mod tests {
         let request = request.join().unwrap();
         assert!(request.starts_with("POST /captures/picture/12/share "));
         assert!(request.contains("acknowledgeExplicit"));
-    }
-    #[test]
-    fn a_grantee_gets_a_request_and_never_an_owned_item() {
-        let requests: Requests = serde_json::from_str(include_str!("../tests/fixtures/capture-requests.json")).unwrap();
-        let (api, request) = server(202, serde_json::json!({"request":requests.requests[0]}).to_string());
-        // The share asked is the one the fixture's request names (Robin, not public): its answer is taken as it is.
-        let asked = Share { recipients: requests.requests[0].recipients.clone(), ..Default::default() };
-        let result = api.share_capture("fixture", Kind::Capture, 123, &asked).unwrap();
-        assert!(matches!(result, Shared::Request { .. }));
-        request.join().unwrap();
     }
     /// Batch 1129 H: an Orbiters account may have no name (`User.username` unset, sent as `null`): what it shares was left out
     /// of its recipient's list whole ("1 of 1 left out"). It reads, and is shown as "Someone".

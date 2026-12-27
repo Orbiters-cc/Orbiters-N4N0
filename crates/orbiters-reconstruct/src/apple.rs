@@ -13,16 +13,3 @@ pub fn physical_memory() -> Option<u64> {
 pub fn available_memory() -> Option<u64> {
     orbiters_core::mac_memory::available_memory()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_system_says_how_much_memory_it_has() {
-        let total = physical_memory().expect("hw.memsize");
-        let available = available_memory().expect("host_statistics64");
-        assert!(total >= 4 << 30 && total < 1 << 44, "{total}");
-        assert!(available < total, "{available} of {total}");
-    }
-}

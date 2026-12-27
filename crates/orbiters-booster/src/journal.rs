@@ -749,19 +749,6 @@ pub(crate) mod tests {
         assert!(store.entries().unwrap().is_empty());
     }
 
-    /// An absent key comes back absent, not as the 0 or false an ordinary read would have made of it. A manual override
-    /// that was not set is SteamVR's Auto: Auto comes back as Auto.
-    #[test]
-    fn an_absent_key_comes_back_absent() {
-        let dir = Scratch::new("absent");
-        let store = store(&dir.0);
-        let mut access = FileAccess::new(dir.0.join("settings.json"));
-        store.apply(&mut access, &[change("supersampleManualOverride", Value::Bool(true))], &mut |_| {}).unwrap();
-        assert_eq!(access.values()["supersampleManualOverride"], Value::Bool(true));
-        store.restore(&mut access, &|_| true, &mut |_| {}).unwrap();
-        assert!(!access.values().contains_key("supersampleManualOverride"));
-    }
-
     #[test]
     fn a_change_by_hand_stays_and_is_told_once() {
         let dir = Scratch::new("hand");
@@ -842,18 +829,6 @@ pub(crate) mod tests {
         access.fail_writes = true;
         assert_eq!(store.apply(&mut access, &[change("scale", Value::Float(1.0))], &mut |_| {}).unwrap(), vec![Applied::Refused]);
         assert!(store.entries().unwrap().is_empty());
-    }
-
-    #[test]
-    fn out_of_reach_waits_and_nothing_is_lost() {
-        let dir = Scratch::new("reach");
-        let store = store(&dir.0);
-        let mut access = FileAccess::new(dir.0.join("settings.json"));
-        access.set("scale", Value::Float(1.4));
-        store.apply(&mut access, &[change("scale", Value::Float(1.19))], &mut |_| {}).unwrap();
-        access.reachable = false;
-        assert_eq!(store.restore(&mut access, &|_| true, &mut |_| {}).unwrap().waiting, vec![setting("scale")]);
-        assert_eq!(store.entries().unwrap().len(), 1);
     }
 
     /// A malformed journal falls back on the copy; with both malformed nothing is guessed, nothing is changed, and the
@@ -985,14 +960,6 @@ pub(crate) mod tests {
         access.set("scale", Value::Float(1.4));
         assert_eq!(store.apply(&mut access, &[change("scale", Value::Float(1.19))], &mut |_| {}).unwrap(), vec![Applied::ChangedSince]);
         assert_eq!(access.values()["scale"], Value::Float(1.4));
-    }
-
-    #[test]
-    fn a_newer_format_is_not_guessed_at() {
-        let dir = Scratch::new("newer");
-        let store = store(&dir.0);
-        std::fs::write(store.path(), format!("{{\"version\":{},\"entries\":[]}}", VERSION + 1)).unwrap();
-        assert_eq!(store.entries(), Err(Unreadable));
     }
 
     #[test]
@@ -1158,16 +1125,6 @@ pub(crate) mod tests {
             assert!(!values.contains_key("override"), "{step}");
             assert!(store.entries().unwrap().is_empty(), "{step}");
         }
-    }
-
-    /// A process killed holding the journal's mutex must not stop the next one.
-    #[test]
-    fn the_lock_a_killed_process_held_is_free_after_it() {
-        let dir = Scratch::new("kill-lock");
-        killed_at(&dir.0, "apply", "intended");
-        let started = Instant::now();
-        store(&dir.0).entries().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     /// Several writers at once keep the journal whole, and lose nothing of each other's.

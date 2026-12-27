@@ -459,6 +459,7 @@ pub fn art(media: &Media, bytes: &[u8]) -> Option<Arc<Art>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     #[test]
     fn names_apps_as_people_know_them() {
@@ -612,20 +613,23 @@ mod tests {
         assert_eq!(asked.lock().unwrap().as_slice(), &[MediaCommand::Pause]);
     }
 
-    /// A backend as slow as a real one: each command and each reading take a while.
-    struct Slow(Arc<Mutex<Vec<MediaCommand>>>);
+    /// A backend the test holds: it says each command it begins to run, and each reading (`None`), then waits to be let go.
+    struct Held {
+        began: Sender<Option<MediaCommand>>,
+        go: Receiver<()>,
+    }
 
-    impl MediaBackend for Slow {
+    impl MediaBackend for Held {
         fn run(&mut self, command: MediaCommand) -> Result<(), String> {
-            // Slower than a frame, as a set that lists every device's sessions can be: levels come faster than they go.
-            std::thread::sleep(Duration::from_millis(30));
-            self.0.lock().unwrap().push(command);
+            let _ = self.began.send(Some(command));
+            let _ = self.go.recv();
             Ok(())
         }
 
         fn read(&mut self, _previous: &Reading) -> Reading {
-            std::thread::sleep(Duration::from_millis(80));
-            Reading { media: Some(Media { title: "Slow".into(), sound: AppSound::Level(Volume { percent: 50, muted: false }), ..Default::default() }), volume: None, art: None }
+            let _ = self.began.send(None);
+            let _ = self.go.recv();
+            Reading::default()
         }
     }
 
@@ -634,38 +638,27 @@ mod tests {
     /// reading runs while the levels keep coming, so the app follows the slider within a command's time.
     #[test]
     fn a_dragged_slider_sets_the_newest_level_at_once() {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let kept = asked.clone();
-        let watcher = Watcher::with_links(move || Box::new(Slow(kept)), Links::new(Arc::new(|_, _| Ok(Vec::new()))));
-        let _ = watcher.fresh(Duration::from_secs(5));
-        let began = Instant::now();
-        let mut late = Duration::ZERO;
-        for percent in 0..=60u8 {
+        let (told, began) = channel();
+        let (go, held) = channel();
+        let watcher = Watcher::with_links(move || Box::new(Held { began: told, go: held }), Links::new(Arc::new(|_, _| Ok(Vec::new()))));
+        let next = || began.recv_timeout(Duration::from_secs(20)).expect("the backend goes on");
+        // While the first level is being set, the slider goes on.
+        watcher.command(MediaCommand::AppVolume(0));
+        assert_eq!(next(), Some(MediaCommand::AppVolume(0)));
+        for percent in 1..=60 {
             watcher.command(MediaCommand::AppVolume(percent));
-            std::thread::sleep(Duration::from_millis(16));
-            // The newest level set, at most a command and a frame ago.
-            let set = asked.lock().unwrap().iter().rev().find_map(|c| if let MediaCommand::AppVolume(p) = c { Some(*p) } else { None });
-            if let Some(set) = set {
-                late = late.max(Duration::from_millis(16 * (percent.saturating_sub(set)) as u64));
-            }
         }
-        let dragged = began.elapsed();
-        std::thread::sleep(Duration::from_millis(100));
-        let set: Vec<u8> = asked.lock().unwrap().iter().filter_map(|c| if let MediaCommand::AppVolume(p) = c { Some(*p) } else { None }).collect();
-        assert_eq!(set.last(), Some(&60), "the last level is set: {set:?}");
-        assert!(set.len() < 61, "levels waiting are replaced by newer ones: {} set", set.len());
-        // Before: every level queued, each followed by a reading, the app ever further behind (seconds by the end).
-        assert!(late <= Duration::from_millis(96), "the app's volume stays within a few frames of the slider: {late:?} in {dragged:?}");
-        // A mute between two levels keeps its place.
-        asked.lock().unwrap().clear();
-        {
-            let mut state = watcher.state.0.lock().unwrap();
-            state.commands.push_back(MediaCommand::AppVolume(10));
-            state.commands.push_back(MediaCommand::AppMute(true));
+        go.send(()).unwrap();
+        assert_eq!(next(), Some(MediaCommand::AppVolume(60)), "the newest level at once: neither those before it nor a reading");
+        // A mute between two levels keeps its place, and the reading comes once nothing waits.
+        let asked = [MediaCommand::AppVolume(10), MediaCommand::AppMute(true), MediaCommand::AppVolume(20)];
+        for command in asked {
+            watcher.command(command);
         }
-        watcher.command(MediaCommand::AppVolume(20));
-        let _ = watcher.fresh(Duration::from_secs(5));
-        assert_eq!(asked.lock().unwrap().as_slice(), &[MediaCommand::AppVolume(10), MediaCommand::AppMute(true), MediaCommand::AppVolume(20)]);
+        for expected in asked.map(Some).into_iter().chain([None]) {
+            go.send(()).unwrap();
+            assert_eq!(next(), expected);
+        }
     }
 
     /// A mixer the test changes from outside while the watcher reads it.

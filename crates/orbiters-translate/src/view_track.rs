@@ -977,7 +977,8 @@ mod tests {
         tracker.set_fov_deg(60.20);
         let path = |t: f32| Pose { yaw: 0.7 * (t * 2.5).sin(), pitch: 0.2 * (t * 1.7).sin() };
         // Feed turns rendered at 80 deg while pinned at 60.20 deg: optical learning must NOT override it.
-        for i in 0..180 {
+        // (A second of them: some six samples of the field, of which the first would already override it.)
+        for i in 0..60 {
             let t = i as f32 / 60.0;
             let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
             tracker.step(&g, t as f64);
@@ -985,10 +986,16 @@ mod tests {
         assert_eq!(tracker.fov_deg, 60.20, "pinned FOV must not be overwritten by optical learning");
         // Once the registry preference disappears, optical learning resumes and converges toward 80 deg.
         tracker.learn_fov_from_view();
-        for i in 180..420 {
+        // It has learnt it once it holds it for half a second.
+        let mut held = 0;
+        for i in 60..300 {
             let t = i as f32 / 60.0;
             let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
             tracker.step(&g, t as f64);
+            held = if (tracker.fov_deg - 80.0).abs() <= 5.0 { held + 1 } else { 0 };
+            if held == 30 {
+                break;
+            }
         }
         assert!((tracker.fov_deg - 80.0).abs() <= 5.0, "expected unpinned tracker to learn ~80 deg, got {}", tracker.fov_deg);
     }

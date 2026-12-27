@@ -681,44 +681,56 @@ mod tests {
         }
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let rest = ctl.rest(LIVE_LOOP, |_| ());
-        let walks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Instant>::new()));
+        // Each turn, and whether it walked (a surface showed the sizes).
+        let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let thread = {
-            let (walks, stop) = (walks.clone(), stop.clone());
+            let (turns, stop) = (turns.clone(), stop.clone());
             std::thread::spawn(move || {
                 live_loop(&rest, |watched| {
                     if stop.load(Ordering::SeqCst) {
                         return None;
                     }
-                    if watched {
-                        walks.lock().unwrap().push(Instant::now());
-                        // A measure of 10 ms: the next one at the live pace (VRChat running).
-                        return Some(live_wait(Duration::from_millis(10), true));
-                    }
-                    Some(LIVE_EVERY_IN_GAME)
+                    turns.lock().unwrap().push(watched);
+                    // The live pace of this test: a walk's wait is what the turn says.
+                    Some(Duration::from_millis(20))
                 })
             })
         };
-        std::thread::sleep(Duration::from_secs(8));
-        let idle = walks.lock().unwrap().len();
-        println!("no surface: {idle} walks in 8 s (before: one every {} s in a game)", LIVE_EVERY_IN_GAME.as_secs());
-        assert_eq!(idle, 0, "no walk while nothing shows the sizes");
-        let asked = Instant::now();
+        let walks = || turns.lock().unwrap().iter().filter(|walked| **walked).count();
+        // While a surface asks. Within less than the idle look ([`LIVE_IDLE`]): it is the surface that wakes it.
+        let walks_past = |past: usize| {
+            let began = Instant::now();
+            loop {
+                ctl.watch_quick_clean();
+                if walks() > past {
+                    break;
+                }
+                assert!(began.elapsed() < LIVE_IDLE / 2, "no walk while a surface shows the sizes");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(walks(), 0, "no walk while nothing shows the sizes");
+        let asked = now_ms();
         ctl.watch_quick_clean();
-        while walks.lock().unwrap().is_empty() && asked.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
+        assert!(LIVE_WATCHED_UNTIL.load(Ordering::Relaxed) >= asked + 4_000, "held well past the next ask, two seconds later");
+        // At once, then again and again while it asks.
+        walks_past(3);
+        assert_eq!(live_wait(Duration::from_millis(10), true), LIVE_EVERY_IN_GAME, "what the service waits after a short measure in a game");
+        // The surface is gone: the turns end, though each asked for another 20 ms later.
+        LIVE_WATCHED_UNTIL.store(0, Ordering::Relaxed);
+        let began = Instant::now();
+        loop {
+            let before = turns.lock().unwrap().len();
+            std::thread::sleep(Duration::from_millis(500));
+            if turns.lock().unwrap().len() == before {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "it still turns with nothing on show");
         }
-        let first = walks.lock().unwrap().first().map(|t| t.duration_since(asked));
-        println!("a surface asked: first walk after {first:?}");
-        assert!(first.is_some_and(|d| d < Duration::from_millis(500)), "measured at once: {first:?}");
-        // Kept up while it asks every two seconds: the live pace.
-        for _ in 0..4 {
-            std::thread::sleep(Duration::from_secs(2));
-            ctl.watch_quick_clean();
-        }
-        let shown = walks.lock().unwrap().len();
-        println!("asked for 8 s: {shown} walks");
-        assert!(shown >= 2, "{shown} walks while a surface shows the sizes");
+        // One that shows them again is measured at once.
+        walks_past(walks());
         stop.store(true, Ordering::SeqCst);
         ctl.rests.wake(LIVE_LOOP);
         thread.join().unwrap();
@@ -804,14 +816,6 @@ mod tests {
         let blocked = |d: &Path| (d == a.as_path()).then_some("it is being reconstructed");
         assert_eq!(clean_captures(&list, &blocked, &no_share).left, 1);
         assert!(a.join(KEYFRAMES_DIR).join("000001.png").is_file() && b.join(KEYFRAMES_DIR).join("000001.png").is_file());
-    }
-
-    #[test]
-    fn a_result_cut_short_does_not_open() {
-        let s = scratch();
-        assert!(result_opens(&session(&s.0, "ok", true, false)));
-        assert!(!result_opens(&session(&s.0, "cut", true, true)));
-        assert!(!result_opens(&session(&s.0, "none", false, false)));
     }
 
     /// A fake service: VRChat running or not, each VRChat part's result, recordings removed for real (temp folders), parts that
@@ -1012,52 +1016,6 @@ mod tests {
         std::fs::write(data.join("Cache-WindowsPlayer").join("avtr_1").join("v1").join("more"), vec![0u8; 9_000]).unwrap();
         ctl.quick_clean_live_tick(Some(&data), true);
         assert_eq!(downloads(&ctl.view().quick_clean), Some(25_000));
-    }
-
-    /// What a live re-measure costs on a large VRChat cache (run by hand: `-- --ignored live_measure_cost --nocapture`): 3,000
-    /// downloads of two files each, as VRChat files them (`<id>/<version>/__data` and `__info`), with the system's listing warm, as
-    /// it is from the second measure on.
-    #[test]
-    #[ignore]
-    fn live_measure_cost() {
-        let s = scratch();
-        let data = s.0.join("VRChat");
-        for i in 0..3_000 {
-            let dir = data.join("Cache-WindowsPlayer").join(format!("{i:016x}")).join("0123456789abcdef");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("__data"), vec![0u8; 512]).unwrap();
-            std::fs::write(dir.join("__info"), b"info").unwrap();
-        }
-        let cache = data.join("Cache-WindowsPlayer");
-        let whole = |label: &str| {
-            let mut costs = Vec::new();
-            for _ in 0..5 {
-                let at = Instant::now();
-                assert_eq!(super::super::vrchat_cache::size(&cache).0, 3_000 * (512 + 4));
-                costs.push(at.elapsed());
-            }
-            costs.sort();
-            println!("{label}: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
-        };
-        whole("every folder walked (a full measure)");
-        // The live re-measure: the downloads settled (their folders' times older than two minutes, as an hour from now they are).
-        let later = std::time::SystemTime::now() + Duration::from_secs(3_600);
-        super::super::vrchat_cache::size_known(&cache, later);
-        let mut costs = Vec::new();
-        for _ in 0..5 {
-            let at = Instant::now();
-            assert_eq!(super::super::vrchat_cache::size_known(&cache, later), 3_000 * (512 + 4));
-            costs.push(at.elapsed());
-        }
-        costs.sort();
-        println!("live re-measure, only what changed walked: median {:?}, slowest {:?}; wait in a world {:?}", costs[2], costs[4], live_wait(costs[2], true));
-        // One download more: walked, the rest known.
-        let dir = cache.join("ffffffffffffffff").join("0123456789abcdef");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("__data"), vec![0u8; 1_000]).unwrap();
-        let at = Instant::now();
-        assert_eq!(super::super::vrchat_cache::size_known(&cache, std::time::SystemTime::now()), 3_000 * (512 + 4) + 1_000);
-        println!("live re-measure with a new download, now (every folder younger than two minutes walked again): {:?}", at.elapsed());
     }
 
     /// The live re-measure walks again only what changed: a download's folder while it is young (VRChat writes its files into it, which

@@ -251,63 +251,17 @@ fn a_sheet_opened_by_a_press_this_turn_is_not_indexed_past_the_snapshot() {
     assert_eq!(small_place_in(&now, &quads, &placing, hole).unwrap().0.m[1][3], 2.0, "where the page is placed");
 }
 
-/// LIGHT-VR-5: a part's width and alpha are told to SteamVR when they change, and only then; an overlay made anew
-/// (even under a handle SteamVR used before) and a call SteamVR refused are told again.
+/// LIGHT-VR-5: a part's width and alpha are told to SteamVR at their smallest change, compared bit for bit, each on its own
+/// (told once, an overlay made anew, a refused call: `resting_parts_tell_steamvr_nothing`).
 #[test]
 fn unchanged_overlay_properties_are_not_told_again() {
     use super::{Sent, Zone};
     let mut sent = Sent::default();
-    let mut calls = Vec::new();
-    let turn = |sent: &mut Sent, zone: Zone, handle: u64, width: f32, alpha: f32, calls: &mut Vec<&'static str>| {
-        let told = sent.to(zone, handle);
-        told.width.send(width, |_| {
-            calls.push("width");
-            Ok::<(), i32>(())
-        });
-        told.alpha.send(alpha, |_| {
-            calls.push("alpha");
-            Ok::<(), i32>(())
-        });
+    let mut told = |alpha: f32| {
+        let part = sent.to(Zone::WingWorlds, 7);
+        (part.width.send(0.2, |_| Ok::<(), i32>(())), part.alpha.send(alpha, |_| Ok::<(), i32>(())))
     };
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"], "a new overlay is told everything");
-    calls.clear();
-    for _ in 0..10 {
-        turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.0, &mut calls);
-    }
-    assert!(calls.is_empty(), "nothing changed, nothing told: {calls:?}");
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 1.000_001, &mut calls);
-    assert_eq!(calls, ["alpha"], "the smallest change is told");
-    calls.clear();
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, -0.0, &mut calls);
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["alpha", "alpha"], "compared bit for bit");
-    calls.clear();
-    // Given back and made again under the same handle value: told everything again.
-    sent.forget(7);
-    turn(&mut sent, Zone::WingWorlds, 7, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    calls.clear();
-    // Another handle for the part: told everything.
-    turn(&mut sent, Zone::WingWorlds, 8, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    calls.clear();
-    // Another part keeps its own.
-    turn(&mut sent, Zone::SheetBack, 9, 0.2, 0.0, &mut calls);
-    assert_eq!(calls, ["width", "alpha"]);
-    // A refused call is told again next turn.
-    let mut tries = 0;
-    let told = sent.to(Zone::SheetBack, 9);
-    assert!(told.alpha.send(0.5, |_| {
-        tries += 1;
-        Err(1)
-    }));
-    assert!(told.alpha.send(0.5, |_| {
-        tries += 1;
-        Ok::<(), i32>(())
-    }));
-    assert!(!told.alpha.send(0.5, |_| Ok::<(), i32>(())));
-    assert_eq!(tries, 2);
+    assert_eq!([1.0, 1.0, 1.000_001, -0.0, 0.0, 0.0].map(&mut told), [(true, true), (false, false), (false, true), (false, true), (false, true), (false, false)]);
 }
 
 /// DOV-27: at rest SteamVR is told nothing of the parts: not whether they show (it was asked back for every part and every
@@ -2205,45 +2159,6 @@ fn the_cluster_never_sinks_onto_the_panel() {
     }
 }
 
-/// Batch 1207 sandbox: a hand at the hip points up at the cluster, 67 degrees off its facing, and one part rides its spring 1.5 cm toward
-/// the eyes.
-/// - The shared-plane comparison disagrees with the painted face by 1.8 cm.
-/// - A laser aimed through where the part is drawn reads its middle on its own face, at any angle.
-#[test]
-fn a_laser_from_below_reads_each_part_where_it_is_drawn() {
-    let at = |p: V3| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
-    let still = Quad { transform: at([0.0, 1.7, -0.4]), width: 0.05, height: 0.05 };
-    let forward = Quad { transform: at([0.1, 1.7, -0.385]), width: 0.05, height: 0.05 };
-    let flat = cluster_flat([still.transform, forward.transform].into_iter());
-    let (facing, depth) = flat.expect("a plane");
-    assert!((depth + 0.3925).abs() < 1e-6 && (facing[2] - 1.0).abs() < 1e-6);
-    let hip = [0.1, 1.29, -0.22];
-    let toward = space::unit(space::sub([0.1, 1.7, depth], hip)).unwrap();
-    assert!(space::dot(toward, facing).abs() < 0.4, "a grazing laser");
-    let own = forward.plane_hit(hip, toward).unwrap();
-    assert!((own.uv[1] - 0.5).abs() * forward.height > 0.015, "on its own plane the hit slides: {:?}", own.uv);
-    let read = flat_hit(&forward, flat, hip, toward).unwrap();
-    assert!((read.uv[0] - 0.5).abs() < 1e-4 && (read.uv[1] - 0.5).abs() < 1e-4, "on the one plane it is the middle: {:?}", read.uv);
-    assert!((read.point[2] + 0.385).abs() < 1e-5, "the beam ends on the part's face: {:?}", read.point);
-    // A part turned away from the others is read on its own plane.
-    let turned = Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 0.6, -0.8], [0.0, 0.8, 0.6], [0.0, 1.7, -0.4]), width: 0.05, height: 0.05 };
-    assert_eq!(flat_hit(&turned, flat, hip, toward), turned.plane_hit(hip, toward));
-    // Astra's review: the eye sees the part where it is drawn. A ray aimed from below through the drawn middle of the part sprung 1.5 cm
-    // forward, 75 to 85 degrees off its facing, reads that middle on the part's own face, which is what the pick takes first. On the
-    // one plane it lands more than a chip's radius (13.3 mm) away, so that reading only keeps the part already lit.
-    for degrees in [75.0_f32, 80.0, 85.0] {
-        let centre = space::position(&forward.transform);
-        let (s, c) = degrees.to_radians().sin_cos();
-        let from = space::sub(centre, space::scale([0.0, s, -c], 0.3));
-        let aim = space::unit(space::sub(centre, from)).unwrap();
-        assert!((space::dot(aim, facing).abs().acos().to_degrees() - degrees).abs() < 0.01);
-        let own = forward.plane_hit(from, aim).unwrap();
-        assert!((own.uv[0] - 0.5).abs() < 1e-3 && (own.uv[1] - 0.5).abs() < 1e-3, "{degrees}: its own face reads its middle: {:?}", own.uv);
-        let on_flat = flat_hit(&forward, flat, from, aim).unwrap();
-        assert!((on_flat.uv[1] - 0.5).abs() * forward.height > 0.0133, "{degrees}: the one plane is off by more than a chip: {:?}", on_flat.uv);
-    }
-}
-
 /// Batch 1235, the sandbox: a hand no higher than the camera points VRChat's laser flat over it. A button rises 8 mm to meet the laser: read where it
 /// had risen to, a small one lost the laser again at once, and a large one before it, once lit, kept a laser that had gone on to the small one. Read
 /// where it lies unraised, a button is hit where it was aimed at, whichever way the laser came.
@@ -2842,41 +2757,6 @@ fn a_hand_ring_off_hides_only_our_ring_and_vrchat_s_menus_are_still_followed() {
     }
 }
 
-/// Turning the rings off and on a hundred times leaves no SteamVR overlay behind: one per part at most while they show, every one given
-/// back once both are off.
-#[test]
-fn hand_rings_toggled_a_hundred_times_leak_no_steamvr_overlay() {
-    use crate::overlay::slots::fake::{Process, World, ALL};
-    use crate::overlay::slots::Slots as _;
-    use orbiters_core::settings::OrbitSettings;
-    let world = std::cell::RefCell::new(World::default());
-    let us = Process { world: &world, id: 2 };
-    let (mut handles, mut refused) = (HashMap::new(), HashMap::new());
-    let t0 = Instant::now();
-    let key = "cc.orbiters.desktop.orbit";
-    let ring: Vec<Zone> = Zone::around(Around::Wheel).iter().copied().chain([Zone::WheelHide]).collect();
-    for k in 0..100u64 {
-        let settings = OrbitSettings { wheel_left: k % 2 == 0, wheel_right: k % 3 == 0, ..Default::default() };
-        let now = t0 + Duration::from_millis(k * 20);
-        // A ring shows when it may (its parts made or kept), then closes.
-        if menu_to_show(Open::Wheel(0), false, &settings, false).is_some() || menu_to_show(Open::Wheel(1), false, &settings, false).is_some() {
-            for &zone in &ring {
-                assert!(part_made(&mut handles, &mut refused, &us, key, zone, now).is_ok());
-            }
-        }
-        for zone in parts_to_give_back(&handles, &[], !settings.around_wheel_in_vr()) {
-            us.destroy(handles.remove(&zone).unwrap()).unwrap();
-        }
-        assert!(ALL - world.borrow().free() <= ring.len(), "turn {k}: one overlay per part at most");
-        assert_eq!(ALL - world.borrow().free(), handles.len());
-    }
-    let off = OrbitSettings { wheel_left: false, wheel_right: false, ..Default::default() };
-    for zone in parts_to_give_back(&handles, &[], !off.around_wheel_in_vr()) {
-        us.destroy(handles.remove(&zone).unwrap()).unwrap();
-    }
-    assert_eq!(world.borrow().free(), ALL, "both off: every overlay given back");
-}
-
 /// Batch 1228, the users' complaints about the menu button with default settings: what the wheel's look at the eye's picture says, against
 /// what the button says. `looks` are (asked at, answer) in ms: a wheel there, none, unreadable.
 fn looked(b: &mut MenuButtons, w: &mut super::super::qm_buttons::WheelCheck, hand: usize, t0: Instant, looks: &[(u64, Option<bool>)]) {
@@ -3194,11 +3074,10 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     game.set(Some(1.0 / 89.0));
     turn(&mut orbit);
     all_on(Some(2));
-    let since = Instant::now();
-    while since.elapsed() < Duration::from_millis(2600) {
-        turn(&mut orbit);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // It asked for the room 2.6 seconds ago.
+    *orbit.menu_way.other_since.as_mut().expect("the other way is asked for") -= Duration::from_millis(2600);
+    turn(&mut orbit);
+    turn(&mut orbit);
     all_on(None);
     game.set(Some(1.0 / 36.0));
     orbit.panels.close_sheet();

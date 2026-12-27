@@ -89,12 +89,6 @@ impl<'a> Shot<'a> {
         self.frame(vec![Event::Text(text.into())], false)?;
         Ok(())
     }
-
-    fn set(&mut self, f: impl FnOnce(&mut Snapshot)) {
-        let mut s = (*self.ctl.view()).clone();
-        f(&mut s);
-        self.ctl.set_snapshot(s);
-    }
 }
 
 fn key(key: Key, modifiers: Modifiers) -> Event {

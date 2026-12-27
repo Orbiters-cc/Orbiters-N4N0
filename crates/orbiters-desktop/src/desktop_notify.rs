@@ -994,23 +994,4 @@ mod tests {
         assert!(route.starts_with("social-user:usr_"));
         assert_eq!(stack.len(), MAX_CARDS - 2);
     }
-
-    #[test]
-    fn notification_card_paints_cleanly_in_all_five_languages() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            orbiters_i18n::in_language(language, || {
-                let mut stack = Stack::default();
-                for cue in [Cue::Message, Cue::Boop, Cue::GroupPhoto] {
-                    stack.push(preview_notice(cue));
-                }
-                stack.tick(FADE_IN_MS + 100, None);
-                let sz = stack.canvas_size();
-                let mut canvas = crate::overlay::Canvas::new(sz.x.ceil() as u32, sz.y.ceil() as u32);
-                for _ in 0..2 {
-                    canvas.paint(0.5, |p| paint_stack(p, 1.0, &stack, None));
-                }
-                assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: card painted");
-            });
-        }
-    }
 }

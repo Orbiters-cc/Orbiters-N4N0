@@ -1850,14 +1850,14 @@ pub(crate) mod tests {
         assert!(matches!(parsed, crate::ipc::ToService::CaptureShare { .. }));
         let (tx, rx) = std::sync::mpsc::channel();
         ctl.capture_share_with(request, move |_, _| {
-            rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
             Ok(Outcome::Shared(shares::Shared::Request { request: shares::ShareRequest { id: 5, ..Default::default() } }))
         });
         let window = ctl.view();
         assert_eq!(window.busy_with(), Some("the upload"));
         drop(window);
         tx.send(()).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while ctl.view().capture_shares[0].outcome.is_none() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2475,7 +2475,7 @@ pub(crate) mod tests {
             report(Stage::Replacing);
             Ok(Outcome::Updated { item: Item { id: 3, ..Default::default() }, edits: "aa-bb".into() })
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while ctl.view().capture_shares[0].outcome.is_none() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));

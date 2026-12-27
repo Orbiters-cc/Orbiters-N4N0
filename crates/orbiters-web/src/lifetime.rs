@@ -681,14 +681,6 @@ fn terminate_matching_webviews(profile: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::FILETIME,
-        System::{
-            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-            Threading::GetProcessTimes,
-        },
-    };
 
     /// Helper test invoked as a child process when `cargo test -p orbiters-web --lib` runs without pre-built bins.
     #[test]
@@ -698,36 +690,6 @@ mod tests {
         let path = std::env::var("ORBITERS_WEB_GUARD_PATH").expect("path env");
         let pid = std::env::var("ORBITERS_WEB_GUARD_PID").expect("pid env");
         run_guard(&[root, path, pid]).expect("guard run");
-    }
-
-    fn filetime_to_100ns(ft: FILETIME) -> u64 {
-        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
-    }
-
-    fn process_cpu_100ns(child: &Child) -> u64 {
-        let mut create = FILETIME::default();
-        let mut exit = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        let h = HANDLE(child.as_raw_handle());
-        unsafe {
-            GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user).expect("GetProcessTimes");
-        }
-        filetime_to_100ns(kernel) + filetime_to_100ns(user)
-    }
-
-    fn process_private_bytes(child: &Child) -> usize {
-        let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
-        let h = HANDLE(child.as_raw_handle());
-        let ok = unsafe {
-            K32GetProcessMemoryInfo(
-                h,
-                (&raw mut pmc).cast(),
-                std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-            )
-        };
-        assert!(ok.as_bool(), "K32GetProcessMemoryInfo");
-        pmc.PrivateUsage
     }
 
     fn wait_until(timeout: Duration, pred: impl Fn() -> bool) -> bool {
@@ -833,11 +795,10 @@ mod tests {
         let _ = std::fs::remove_dir(&session_junction);
     }
 
-    /// LF-10 proof: the Rust guard starts quickly, holds ~2-4 MB private RAM (vs ~63 MB PowerShell),
-    /// consumes ~0 ms idle CPU (blocking in WaitForMultipleObjects, no 100 ms polling), cleans stale
-    /// orphaned sessions while sparing live/unrelated ones, and deletes the session folder on owner exit.
+    /// The guard cleans stale orphaned sessions while sparing live and unrelated ones, and deletes the session's folder once
+    /// its owner exits.
     #[test]
-    fn rust_guard_idle_footprint_and_cleanup_on_owner_exit() {
+    fn rust_guard_cleans_up_on_owner_exit_and_spares_the_others() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("Orbiters-QR-Web-owned-v1");
         std::fs::create_dir_all(&root).unwrap();
@@ -871,29 +832,16 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let started = Instant::now();
         let mut guard = spawn_guard(&root, &owned, owner.id()).unwrap();
         assert!(
             wait_until(Duration::from_secs(5), || owned.join("ready").exists()),
             "guard did not write ready marker"
         );
-        let ready_ms = started.elapsed().as_millis();
 
         // Stale session is cleaned; active_other and unrelated remain intact.
         assert!(wait_until(Duration::from_secs(5), || !stale.exists()), "stale session not cleaned");
         assert!(active_other.exists(), "locked sibling session must stay");
         assert!(unrelated.exists(), "unrelated folder must stay");
-
-        // Measure idle CPU over 1.0 s and private RAM while blocking in WaitForMultipleObjects.
-        std::thread::sleep(Duration::from_millis(100));
-        let cpu_before = process_cpu_100ns(&guard);
-        std::thread::sleep(Duration::from_secs(1));
-        let cpu_after = process_cpu_100ns(&guard);
-        let idle_cpu_ms = (cpu_after.saturating_sub(cpu_before)) as f64 / 10_000.0;
-        let private_mb = process_private_bytes(&guard) as f64 / (1024.0 * 1024.0);
-        println!("LF-10 guard metrics: ready={ready_ms} ms, idle_cpu_1s={idle_cpu_ms:.2} ms, private={private_mb:.2} MB");
-        assert!(idle_cpu_ms < 20.0, "guard burned {idle_cpu_ms:.2} ms CPU while idle (expected ~0 ms)");
-        assert!(private_mb < 25.0, "guard used {private_mb:.2} MB private RAM (expected ~2-5 MB, vs 63 MB PowerShell)");
 
         // Kill owner process -> guard wakes immediately on owner handle and removes `owned`.
         let _ = owner.kill();

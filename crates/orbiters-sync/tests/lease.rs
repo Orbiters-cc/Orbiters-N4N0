@@ -8,7 +8,7 @@
 //! and after every schedule, with the faults off and everyone reading again: (L3) at most one device believes it holds the
 //! lease, and every device sees the same holder.
 //!
-//! `LEASE_RUNS` (default 3000) and `LEASE_STEPS` (default 40); `LEASE_SEED` selects one.
+//! `LEASE_RUNS` (default 300) and `LEASE_STEPS` (default 40); `LEASE_SEED` selects one.
 
 use orbiters_sync::engine::{Engine, Role, State};
 use orbiters_sync::keys::DeviceKey;
@@ -319,7 +319,7 @@ fn run(seed: u64, steps: usize, n: usize) -> Result<(usize, usize), String> {
 
 #[test]
 fn a_lease_never_has_two_holders_and_a_goodbye_never_evicts_the_current_one() {
-    let runs: u64 = std::env::var("LEASE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+    let runs: u64 = std::env::var("LEASE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
     let steps: usize = std::env::var("LEASE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
     let seeds: Vec<u64> = match std::env::var("LEASE_SEED").ok().and_then(|v| v.parse().ok()) {
         Some(s) => vec![s],

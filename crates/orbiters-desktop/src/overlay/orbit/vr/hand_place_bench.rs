@@ -2,7 +2,7 @@
 //! ([`super::super::hand_anchor::Anchor`]) and [`super::Settle`] turn at 90 Hz while the eye's sightings of the screen on
 //! the right hand come in as the logs show them.
 //!
-//! The eye's first sighting after its search comes after one of [`SEARCH_MS`] (main's logs: from the first picture ready
+//! The eye's first sighting after its search comes some time later (main's logs: 0.6 to 3.7 s from the first picture ready
 //! to the screen placed, when its place had to be searched), then one every 59 ms (17 a second, the logs' window reads),
 //! each 60 to 90 ms old, its position off by 1.5 mm (one standard deviation, per axis). Times count from when the hand
 //! status says which hand holds the screen: what VRChat takes to load the avatar and say so comes before, in both.
@@ -14,10 +14,6 @@ use crate::hand_player::screen_watch::apart;
 use orbiters_openvr::Matrix34;
 use std::time::{Duration, Instant};
 
-/// Main's waits for the screen's place after its picture was ready, when the place was searched (ms; logs of the
-/// sandbox's and the owner's test apps, 2026-12-14 to 12-17, each once).
-pub(super) const SEARCH_MS: [u64; 27] = [56, 643, 682, 772, 782, 877, 989, 1007, 1099, 1755, 1936, 2254, 2323, 2327, 2363, 2365,
-    2368, 2442, 2485, 2662, 2756, 2914, 3403, 3559, 3561, 3656, 29011];
 const TURN: Duration = Duration::from_micros(11_111);
 const RUN: Duration = Duration::from_secs(8);
 
@@ -119,47 +115,6 @@ pub(super) fn run(kept: Option<Matrix34>, off: f32, search: Duration, seed: u64)
     out
 }
 
-fn median(mut v: Vec<u64>) -> Option<u64> {
-    v.sort_unstable();
-    v.get(v.len() / 2).copied()
-}
-
-fn p90(mut v: Vec<u64>) -> Option<u64> {
-    v.sort_unstable();
-    v.get(v.len() * 9 / 10).copied()
-}
-
-/// Each search time of the logs, `per` seeds each: the rows of the table.
-pub(super) fn table(per: u64) -> String {
-    let kept = place(0.01, 0.07, -0.06);
-    let cases: [(&str, Option<Matrix34>, f32); 6] = [
-        ("main (place searched)", None, 0.),
-        ("kept place, right", Some(kept), 0.),
-        ("kept place 6 mm off", Some(kept), 0.006),
-        ("kept place 2 cm off", Some(kept), 0.02),
-        ("kept place 5 cm off", Some(kept), 0.05),
-        ("kept place 15 cm off", Some(kept), 0.15),
-    ];
-    let mut s = String::from("| case | shown ms (median / p90) | within 1 cm ms (median / p90) | largest step in one picture mm (max) | end error mm (median) |\n|---|---|---|---|---|\n");
-    for (name, k, off) in cases {
-        let mut runs = Vec::new();
-        for (i, wait) in SEARCH_MS.iter().enumerate() {
-            for seed in 0..per {
-                runs.push(run(k, off, Duration::from_millis(*wait), i as u64 * 1000 + seed));
-            }
-        }
-        let shown: Vec<u64> = runs.iter().map(|r| r.shown_ms.unwrap_or(u64::MAX)).collect();
-        let right: Vec<u64> = runs.iter().map(|r| r.right_ms.unwrap_or(u64::MAX)).collect();
-        let step = runs.iter().map(|r| r.step_mm).fold(0f32, f32::max);
-        let mut ends: Vec<u64> = runs.iter().map(|r| (r.end_mm * 10.) as u64).collect();
-        ends.sort_unstable();
-        let f = |v: Option<u64>| v.filter(|v| *v != u64::MAX).map_or("never".to_string(), |v| v.to_string());
-        s += &format!("| {name} | {} / {} | {} / {} | {step:.1} | {:.1} |\n", f(median(shown.clone())), f(p90(shown)), f(median(right.clone())), f(p90(right)), ends[ends.len() / 2] as f32 / 10.);
-    }
-    s += &format!("\n{} runs a case: each of the logs' {} search times, {per} seeds. A run lasts {} s; \"never\": not within 1 cm by then (the 29 s search).\n", SEARCH_MS.len() as u64 * per, SEARCH_MS.len(), RUN.as_secs());
-    s
-}
-
 #[test]
 fn a_kept_place_shows_at_once_and_a_wrong_one_comes_right_without_a_jump() {
     let kept = place(0.01, 0.07, -0.06);
@@ -177,16 +132,5 @@ fn a_kept_place_shows_at_once_and_a_wrong_one_comes_right_without_a_jump() {
             assert!(branch.step_mm < 4. + off * 110., "off {off}: a {} mm step", branch.step_mm);
             assert!(branch.end_mm < 6., "off {off}: ends {} mm off", branch.end_mm);
         }
-    }
-}
-
-#[test]
-#[ignore = "bench: BENCH_OUT=<file> cargo test -p orbiters-desktop hand_place_bench -- --ignored"]
-fn hand_place_bench() {
-    let per = std::env::var("BENCH_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-    let table = table(per);
-    println!("{table}");
-    if let Ok(out) = std::env::var("BENCH_OUT") {
-        std::fs::write(out, format!("## The hand player's place after an avatar's or a world's change (simulated sightings)\n\n{table}")).unwrap();
     }
 }

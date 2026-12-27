@@ -16,7 +16,7 @@ number is promised.
 A program started by a Below Normal one starts Below Normal too: Windows hands the priority class on. A lowered browser's new tabs,
 and anything started from a lowered editor's terminal, would be changed without being recorded, and could never all be put back.
 A browser link or the VRChat SDK's Build & Test can start VRChat itself, which the booster may never touch. Efficiency mode is not
-handed on (`crates/orbiters-booster/tests/inheritance.rs` shows both on a real Windows), so the booster changes exactly the
+handed on (both were seen on a real Windows; a test starts a child from a slowed program), so the booster changes exactly the
 processes it records. On a processor with efficiency cores Windows runs these programs there; without them, the effect is probably
 smaller. Either way it is measured before it is kept.
 

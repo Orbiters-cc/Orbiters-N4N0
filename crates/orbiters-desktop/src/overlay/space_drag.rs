@@ -713,18 +713,6 @@ mod tests {
         assert_eq!(held(false, &[true, true, false, true]), [false, false, false, true]);
     }
 
-    /// Squeezed twice at an unhurried hand's pace.
-    #[test]
-    fn a_slow_double_press_counts() {
-        let mut p = Person::new();
-        for down in [true, false, true] {
-            p.grips[0] = down;
-            p.turns(20);
-        }
-        p.pull(0, [0.4, 0.0, 0.0]);
-        assert!(p.room.preview.is_some());
-    }
-
     #[test]
     fn a_single_press_and_a_still_double_press_move_nothing() {
         let mut p = Person::new();

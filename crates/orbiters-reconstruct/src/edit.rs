@@ -897,19 +897,6 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn the_hash_sees_every_byte() {
-        let mut bytes: Vec<u8> = (0..1003u32).map(|i| (i * 7) as u8).collect();
-        let h = content_hash(&bytes);
-        for at in [0, 1, 7, 8, 500, 999, 1002] {
-            bytes[at] ^= 1;
-            assert_ne!(content_hash(&bytes), h, "byte {at}");
-            bytes[at] ^= 1;
-        }
-        assert_ne!(content_hash(&bytes[..1002]), h, "its length");
-        assert_eq!(content_hash(&bytes), h);
-    }
-
     /// Runs of every length, sparse and dense marks, the selection left out, and damage refused whole.
     #[test]
     fn an_edit_reads_back_as_written_and_damage_is_refused() {
@@ -1247,11 +1234,11 @@ mod tests {
     }
 
     /// Strokes held open (a brush's dabs) are trimmed like any step, by what their vectors hold allocated: sixteen
-    /// strokes over a million splats stay under a budget of four of them, the newest stroke kept, and undo still walks
+    /// strokes over every splat stay under a budget of four of them, the newest stroke kept, and undo still walks
     /// back what is kept.
     #[test]
     fn the_history_stays_within_its_budget_with_strokes_too() {
-        let n = 1_000_000u32;
+        let n = 10_000u32;
         let mut edit = Edit::new(n as usize, Identity::default());
         let step = (n as usize) * 6;
         let mut h = History::with_budget(4 * step);

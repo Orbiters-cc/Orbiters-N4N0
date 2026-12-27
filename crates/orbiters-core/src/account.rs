@@ -1397,60 +1397,6 @@ pub(crate) mod tests {
         let fragment = Link { link_url: String::new(), connected_url: "https://orbiters.cc/done#top".into(), exchange_token: String::new() };
         assert_eq!(fragment.failed_url(), "https://orbiters.cc/done?failed=1#top");
     }
-
-    /// The browser pairing as Orbiters - N4N0 runs it, against a disposable server: ORBITERS_TEST_API (its address) and
-    /// ORBITERS_TEST_JWT (a website token of a member there, who clicks Connect in place of the browser). Run by hand:
-    /// cargo test -p orbiters-core account::tests::signs_in_through_the_browser_pairing -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn signs_in_through_the_browser_pairing() {
-        let base = std::env::var("ORBITERS_TEST_API").expect("ORBITERS_TEST_API");
-        let jwt = std::env::var("ORBITERS_TEST_JWT").expect("ORBITERS_TEST_JWT");
-        let api = Api::at(&base);
-        let callback = Callback::bind().unwrap();
-        let (port, path) = (callback.port(), callback.path().to_string());
-        let link = api.begin_link(port, &path).unwrap();
-        assert!(link.link_url.contains("app=desktop") && link.connected_url.contains("client=desktop"), "{link:?}");
-        // Before Connect, the secret alone trades nothing.
-        assert!(matches!(api.exchange_link(&link.exchange_token, "nothing-yet"), Exchange::Retry(_)));
-        let token = link.link_url.split("token=").nth(1).unwrap().split('&').next().unwrap().to_string();
-        // Connect as the website clicks it: the browser is sent to this tool's listener with the code.
-        let confirmed = api
-            .agent()
-            .post(&api.url(&format!("editor-links/{token}/confirm")))
-            .header("Authorization", &format!("Bearer {jwt}"))
-            .send_json(serde_json::json!({ "app": "desktop" }))
-            .unwrap();
-        assert_eq!(confirmed.status().as_u16(), 200);
-        let redirect: serde_json::Value = serde_json::from_str(&confirmed.into_body().read_to_string().unwrap()).unwrap();
-        let redirect = redirect["redirectTo"].as_str().unwrap().to_string();
-        assert!(redirect.starts_with(&format!("http://127.0.0.1:{port}/{path}?code=")), "{redirect}");
-        let server = serving(&api, &link, callback, Arc::default(), Duration::from_secs(60));
-        assert_eq!(browse(&redirect, "GET", None), (302, Some(link.connected_url.clone())));
-        let (served, account) = server.join().unwrap();
-        assert_eq!(served, Served::Done);
-        let account = account.expect("signed in");
-        assert!(account.token.starts_with("orbit-"));
-        eprintln!("signed in as {:?}", account.username);
-        // The credential works, and only once is it handed out.
-        assert!(matches!(api.check(&account.token).unwrap(), Check::Valid(_)));
-        assert!(matches!(api.exchange_link(&link.exchange_token, redirect.split("code=").nth(1).unwrap()), Exchange::Ended(_)));
-        assert!(matches!(api.check("orbit-00000000-00000000-00000000-01-01-2026").unwrap(), Check::Refused));
-    }
-
-    /// Reads the account the Unity tools saved on this machine (run by hand; prints the name only):
-    /// cargo test -p orbiters-core account::tests::reads_the_unity_tools_account -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn reads_the_unity_tools_account() {
-        let server = Server::current();
-        let account = read(server).expect("no account saved by the Unity tools");
-        eprintln!("{server:?}: signed in as {:?} (user {:?})", account.username, account.user);
-        match Api::new(server).check(&account.token).unwrap() {
-            Check::Valid(a) => eprintln!("the server accepts it: {:?}", a.username),
-            Check::Refused => eprintln!("the server refuses it"),
-        }
-    }
 }
 
 /// Whether `error` is the connection's, not the answer's: the peer closed it (a kept-alive connection it had just let go,

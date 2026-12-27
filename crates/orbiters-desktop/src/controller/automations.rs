@@ -80,9 +80,10 @@ pub(super) fn open_store_for_tests(account: &str) -> Connection {
     open_store(account).unwrap()
 }
 
-/// The folder a test has for `account`.
+/// The folder a test has for `account`: in the test program's own, which the next one removes.
 pub(super) fn test_folder(account: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account)))
+    let own = orbiters_core::paths::roots().and_then(|r| r.local_data.parent()).map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+    own.join("automations").join(orbiters_core::vrchat_accounts::friend_hash(account))
 }
 
 /// The store the account's rules are kept in (a folder of its own in tests: never the person's).
@@ -585,7 +586,8 @@ mod tests {
         assert!(ctl.view().automations.rules.is_empty());
         ctl.automations_load(Some(ME));
         assert!(ctl.view().automations.rules.is_empty(), "removed from the store too");
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(ME))));
+        ctl.automations_load(None);
+        let _ = std::fs::remove_dir_all(test_folder(ME));
     }
 
     /// A request a rule's conditions do not hold for is written down with why, once, and nobody is invited; an old request is
@@ -609,7 +611,8 @@ mod tests {
         assert_eq!(history[0].outcome, Outcome::NotInvited { why: Why::Status { is: Dot::JoinMe } });
         ctl.automations_observe(&ctl.view());
         assert_eq!(ctl.view().automations.history.len(), 1, "once");
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(ME2))));
+        ctl.automations_load(None);
+        let _ = std::fs::remove_dir_all(test_folder(ME2));
     }
 
     /// The assistant's auto_accept keeps the tab's own kind of rule, said set by it, with the friend found by name; its list
@@ -635,6 +638,7 @@ mod tests {
         assert!(ctl.view().automations.rules.is_empty());
         assert!(ctl.automations_assistant_add(&ask(serde_json::json!({ "intent": "auto_accept", "friends": ["Nobody at all"] }))).is_err());
         assert!(ctl.view().automations.rules.is_empty(), "nothing kept");
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(ME3))));
+        ctl.automations_load(None);
+        let _ = std::fs::remove_dir_all(test_folder(ME3));
     }
 }

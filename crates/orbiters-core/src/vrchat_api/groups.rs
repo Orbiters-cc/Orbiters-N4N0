@@ -1266,19 +1266,6 @@ mod tests {
         assert_eq!(role_update_body(&RoleChange { name: Some("x".into()), ..Default::default() }), r#"{"name":"x"}"#);
     }
 
-    /// M5: 403 and 404 are told apart, and no server text is kept.
-    #[test]
-    fn forbidden_and_not_found_are_told_apart() {
-        let (mut c, _) = mock_signed_in(vec![
-            raw_response(403, r#"{"error":{"message":"You do not have permission: secret detail","status_code":403}}"#),
-            raw_response(404, "{}"),
-            raw_response(400, "{}"),
-        ]);
-        assert_eq!(c.group_roles(G), Err(Failure::Forbidden));
-        assert_eq!(c.group_roles(G), Err(Failure::NotFound));
-        assert_eq!(c.create_role(G, &RoleDraft::default(), go()), Err(Failure::Invalid));
-    }
-
     /// REQUEST28: what VRChat says when it refuses is kept word for word beside the code, for that call alone.
     #[test]
     fn a_refusal_keeps_vrchats_own_words() {

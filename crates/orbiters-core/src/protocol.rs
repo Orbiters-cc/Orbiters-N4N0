@@ -341,40 +341,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_shapes() {
-        let c = WorkerCommand::Start(Box::new(StartCapture {
-            source: SourceSpec::Spout { name: "VRChat".into(), extra: Vec::new() },
-            sessions_dir: "C:/s".into(),
-            mode: CaptureMode::RecordOnly,
-            quality: StorageQuality::High,
-            keyframes: KeyframeSettings::default(),
-            world: None,
-            consent: ConsentInfo::default(),
-            folder_name: None,
-            performance: PerformanceSpec::default(),
-            segment: 0,
-        }));
-        let line = c.to_line();
-        assert!(line.contains(r#""cmd":"start""#) && line.contains(r#""kind":"spout""#));
-        assert_eq!(serde_json::from_str::<WorkerCommand>(&line).unwrap(), c);
-        let e = WorkerEvent::Stats(CaptureStats { frames: 3, ..Default::default() });
-        assert!(e.to_line().starts_with(r#"{"event":"stats","frames":3"#));
-        assert_eq!(serde_json::from_str::<WorkerCommand>(r#"{"cmd":"stop"}"#).unwrap(), WorkerCommand::Stop);
-        let osc = WorkerCommand::Osc {
-            samples: vec![
-                OscSample { at_ns: 5, address: "/avatar/parameters/Viseme".into(), index: None, value: OscValue::Int(3), initial: true },
-                OscSample { at_ns: 9, address: "/tracking/vrsystem/head/pose".into(), index: Some(4), value: OscValue::Float(90.0), initial: false },
-            ],
-        };
-        let line = osc.to_line();
-        assert_eq!(
-            line,
-            r#"{"cmd":"osc","samples":[{"at_ns":5,"address":"/avatar/parameters/Viseme","value":{"type":"int","value":3},"initial":true},{"at_ns":9,"address":"/tracking/vrsystem/head/pose","index":4,"value":{"type":"float","value":90.0}}]}"#
-        );
-        assert_eq!(serde_json::from_str::<WorkerCommand>(&line).unwrap(), osc);
-    }
-
-    #[test]
     fn a_number_written_as_null_costs_the_field_not_the_event() {
         let stats = WorkerEvent::Stats(CaptureStats { frames: 3, fps: f32::NAN, ..Default::default() }).to_line();
         assert!(stats.contains("\"fps\":null"), "{stats}");

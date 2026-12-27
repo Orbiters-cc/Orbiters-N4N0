@@ -92,6 +92,8 @@ pub(super) struct Bench {
 impl Drop for Bench {
     fn drop(&mut self) {
         HOOK.with_borrow_mut(|h| *h = None);
+        // Windows keeps a folder while a file in it is open: what is held open is closed first.
+        self.store = Connection::open_in_memory().unwrap();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -118,6 +120,10 @@ pub(super) fn make(tool: Tool, path: &Path) {
 thread_local! {
     /// How often a database was read through on this thread.
     pub static CHECKS: Cell<u32> = const { Cell::new(0) };
+    /// How often the tool is looked for on this thread while something takes long.
+    pub static LOOKS: Cell<Duration> = const { Cell::new(Duration::from_millis(40)) };
+    /// Whether the last watched work was ended in its middle, not at its own end.
+    pub static CUT_SHORT: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Bench {

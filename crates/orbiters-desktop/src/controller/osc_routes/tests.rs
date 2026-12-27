@@ -40,7 +40,7 @@ impl Program {
     fn hears(&self, ms: u64) -> Vec<OscMessage> {
         self.socket.set_read_timeout(Some(Duration::from_millis(ms))).unwrap();
         let mut buf = [0u8; 65_536];
-        self.socket.recv_from(&mut buf).map(|(n, _)| messages_in(&buf[..n])).unwrap_or_default()
+        orbiters_core::osc::hear(&self.socket, &mut buf).map(|n| messages_in(&buf[..n])).unwrap_or_default()
     }
 }
 
@@ -275,7 +275,7 @@ fn a_circle_through_another_program_stops_and_is_said() {
         let mut buf = [0u8; 2_048];
         socket.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         while !ended.load(Ordering::Relaxed) {
-            if let Ok((len, _)) = socket.recv_from(&mut buf) {
+            if let Ok(len) = orbiters_core::osc::hear(&socket, &mut buf) {
                 n.fetch_add(1, Ordering::Relaxed);
                 let _ = socket.send_to(&buf[..len], (Ipv4Addr::LOCALHOST, listens));
             }
@@ -284,7 +284,9 @@ fn a_circle_through_another_program_stops_and_is_said() {
     let id = k.save(made(port(listens), "", to(echo.port), ""));
     let began = Instant::now();
     program().says(listens, "/knob", 0.5);
-    let stopped = within(15_000, || k.state(id) == State::Off);
+    // Under three seconds. But an echo that comes back more than a tenth of a second late, on a busy PC, is taken for a message with a cause
+    // of its own, and by the rule the next try is ten seconds later, then twenty.
+    let stopped = within(60_000, || k.state(id) == State::Off);
     let took = began.elapsed();
     ends.store(true, Ordering::Relaxed);
     echoes.join().unwrap();
@@ -604,120 +606,4 @@ fn values_are_handed_out_only_while_on_show() {
     }
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(k.ctl.publishes(), published, "nothing is handed out for messages nobody looks at");
-}
-
-/// Developer: what routes cost at a face tracker's pace, the page closed, then on show (`-- --ignored --nocapture osc_routes_cost`):
-/// the processor's cycles, each thread's own, as Windows counts its time in steps of 15 ms.
-#[cfg(windows)]
-#[test]
-#[ignore]
-fn osc_routes_cost() {
-    use crate::overlay::stand_in_bench::{thread_cycles, tsc_per_ms};
-    let k = kit("cost");
-    let (a, b, listens) = (program(), program(), unheld());
-    let hears = b.socket.try_clone().unwrap();
-    let got = Arc::new(AtomicU64::new(0));
-    let n = got.clone();
-    let (tells, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        tells.send(crate::threads::this_thread()).unwrap();
-        let mut buf = [0u8; 2_048];
-        loop {
-            if hears.recv_from(&mut buf).is_ok() {
-                n.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    });
-    let (me, other) = (crate::threads::this_thread(), told.recv().unwrap());
-    let a_ms = tsc_per_ms();
-    let names: Vec<String> = (0..40).map(|n| format!("/avatar/parameters/v2/Face{n}")).collect();
-    let mut seed = 1u32;
-    // 40 values 20 times a second: 800 messages a second, each a datagram of its own as VRCFaceTracking sends them.
-    let mut run = |what: &str, to: u16, avatar: bool| {
-        std::thread::sleep(Duration::from_millis(300));
-        got.store(0, Ordering::Relaxed);
-        let cycles = || thread_cycles(crate::threads::threads().keys().copied());
-        let (before, began) = (cycles(), Instant::now());
-        for turn in 0..200 {
-            for name in &names {
-                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let v = (seed >> 8) as f32 / 16_777_216.0;
-                if avatar {
-                    k.ctl.on_osc_events(&mut vec![OscEvent::Parameter { name: name[19..].into(), value: OscValue::Float(v) }], orbiters_core::clock::now_ns(), RECORD_PARAMETER);
-                } else {
-                    a.says(to, name, v);
-                }
-            }
-            std::thread::sleep((began + Duration::from_millis((turn + 1) * 50)).saturating_duration_since(Instant::now()));
-        }
-        let (after, ms) = (cycles(), began.elapsed().as_secs_f64() * 1_000.0);
-        std::thread::sleep(Duration::from_millis(300));
-        let spent = |id: &u32| (after.get(id).unwrap_or(&0) - before.get(id).unwrap_or(&0)) as f64 / a_ms / ms * 100.0;
-        let ours: f64 = after.keys().filter(|id| **id != me && **id != other).map(spent).sum();
-        println!("{what}: the routes {ours:.2} % of a core, who sends {:.2} %, who hears {:.2} %; {} of 8000 arrived", spent(&me), spent(&other), got.load(Ordering::Relaxed));
-    };
-    run("a program alone", unheld(), false);
-    run("the avatar alone", 0, true);
-    let id = k.save(made(port(listens), "/avatar/parameters/*", to(b.port), "/face/*"));
-    run("a port's route, the page closed", listens, false);
-    k.ctl.osc_routes_command(Command::Watch);
-    k.ctl.osc_routes.watched_until.store(super::super::unix_ms() + 12_000, Ordering::Release);
-    run("the same on show", listens, false);
-    k.ctl.osc_routes_command(Command::Remove(id));
-    k.save(made(From::Avatar, "v2/*", to(b.port), "/face/*"));
-    run("the avatar's route", 0, true);
-}
-
-/// Developer: the same on a Mac, at 1,000 messages a second from one port to another (`-- --ignored --nocapture osc_routes_cost_on_a_mac`):
-/// the processor time of this process without the two programs that send and hear, whose threads count their own.
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore]
-fn osc_routes_cost_on_a_mac() {
-    fn spent(of: libc::clockid_t) -> f64 {
-        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: a clock of this process read into a variable of ours.
-        unsafe { libc::clock_gettime(of, &mut t) };
-        t.tv_sec as f64 * 1_000.0 + t.tv_nsec as f64 / 1_000_000.0
-    }
-    let k = kit("cost");
-    let (a, b, listens) = (program(), program(), unheld());
-    let (got, theirs) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let (hears, n, t) = (b.socket.try_clone().unwrap(), got.clone(), theirs.clone());
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 2_048];
-        loop {
-            if hears.recv_from(&mut buf).is_ok() {
-                n.fetch_add(1, Ordering::Relaxed);
-                t.store((spent(libc::CLOCK_THREAD_CPUTIME_ID) * 1_000.0) as u64, Ordering::Relaxed);
-            }
-        }
-    });
-    let run = |what: &str, to: Option<u16>| {
-        std::thread::sleep(Duration::from_millis(500));
-        got.store(0, Ordering::Relaxed);
-        let all = || (spent(libc::CLOCK_PROCESS_CPUTIME_ID), spent(libc::CLOCK_THREAD_CPUTIME_ID), theirs.load(Ordering::Relaxed) as f64 / 1_000.0);
-        let (before, began) = (all(), Instant::now());
-        for turn in 0..500u64 {
-            for n in 0..20 {
-                if let Some(to) = to {
-                    a.says(to, &format!("/avatar/parameters/v2/Face{n}"), (turn * 20 + n) as f32 / 10_000.0);
-                }
-            }
-            std::thread::sleep((began + Duration::from_millis((turn + 1) * 20)).saturating_duration_since(Instant::now()));
-        }
-        let ms = began.elapsed().as_secs_f64() * 1_000.0;
-        std::thread::sleep(Duration::from_millis(200));
-        let after = all();
-        let ours = (after.0 - before.0) - (after.1 - before.1) - (after.2 - before.2);
-        println!("{what}: {:.2} % of a core; {} of 10000 arrived in {ms:.0} ms", ours / ms * 100.0, got.load(Ordering::Relaxed));
-    };
-    run("nothing sent", None);
-    run("a program alone", Some(b.port));
-    let id = k.save(made(port(listens), "/avatar/parameters/*", to(b.port), "/face/*"));
-    assert!(k.state(id).runs());
-    run("a route, the page closed", Some(listens));
-    k.ctl.osc_routes_command(Command::Watch);
-    k.ctl.osc_routes.watched_until.store(super::super::unix_ms() + 12_000, Ordering::Release);
-    run("the same on show", Some(listens));
 }

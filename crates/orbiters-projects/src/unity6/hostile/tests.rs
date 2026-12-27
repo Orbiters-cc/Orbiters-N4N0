@@ -2,7 +2,8 @@
 //! every way a step can fail, be cut short or be interfered with. After each run the original, everything it links to (its
 //! Library on another disk, linked folders), its local package and what that links to, and another project are compared whole
 //! (what each entry is: its identity, its bytes, its times and its permissions) with what they were, and where the trial or the
-//! copy stands with what is expected. `ORBITERS_MATRIX_OUT` names a file that gets the table.
+//! copy stands with what is expected. Where nothing may be made, only the troubles that need no step of the copy are tried, and a
+//! crash at its first step, which would show that one was reached: the others could not come.
 
 use super::journal;
 use super::standing::tests::{project, U2022};
@@ -491,74 +492,33 @@ fn all_places(w: &World) -> (Vec<Place>, Vec<Box<dyn std::any::Any>>) {
 fn every_place_and_every_trouble_leaves_the_original_as_it_was() {
     let w = world();
     let (all, drives) = all_places(&w);
-    let troubles = troubles();
-    let mut rows: Vec<String> = vec![];
-    let (mut runs, mut hostile) = (0, 0);
+    let first = |at: Option<Step>, act: Act, step: Step| at.is_none() || at == Some(step) && act == Act::Crash;
     quietly(|| {
         for place in &all {
-            let mut answers: Vec<String> = vec![];
-            for trouble in &troubles {
+            for trouble in troubles().iter().filter(|t| place.good || first(t.at, t.act, Step::Recorded)) {
                 let (went, status) = one(&w, place, trouble);
-                runs += 1;
                 let name = format!("{} × {} at {:?}", place.form, trouble.what, trouble.at);
-                if place.good {
-                    match trouble.then {
-                        None => assert!(!went && status.is_none(), "{name}: {status:?}"),
-                        Some(is) => assert!(status.as_ref().is_some_and(is), "{name}: {status:?}"),
-                    }
-                    answers.push(status.map_or("no job".into(), |s| s.name().to_string()));
-                } else {
-                    hostile += 1;
-                    assert!(!went, "{name}: made");
-                    assert!(status.is_none(), "{name}: recorded {status:?}");
+                match trouble.then.filter(|_| place.good) {
+                    Some(is) => assert!(status.as_ref().is_some_and(is), "{name}: {status:?}"),
+                    None => assert!(!went && status.is_none(), "{name}: {status:?}"),
                 }
             }
-            rows.push(match place.good {
-                true => format!("| {} | made | {} |", place.form, answers.join(", ")),
-                false => format!("| {} | refused, no job, nothing written | in all {} runs |", place.form, troubles.len()),
-            });
         }
     });
     drop(drives);
     // Duplicate, as the page's and the bridge's call it: of a whole project, and of one whose packages are not all there, each in a
-    // world of its own with every place of it. Counted where it is called.
-    let mut copies: Vec<String> = vec![];
-    let mut calls = Calls::default();
+    // world of its own with every place of it.
     quietly(|| {
         for lacking in [false, true] {
             let w = if lacking { incomplete_world() } else { world() };
             let (all, _drives) = all_places(&w);
             for place in &all {
-                let mut answers: Vec<&str> = vec![];
-                for trouble in duplicate_troubles().iter().filter(|t| t.incomplete == lacking) {
-                    answers.push(one_duplicate(&w, place, trouble, &mut calls));
+                for trouble in duplicate_troubles().iter().filter(|t| t.incomplete == lacking && (place.duplicate || first(t.at, t.act, Step::Made))) {
+                    one_duplicate(&w, place, trouble);
                 }
-                let of = if lacking { "packages missing" } else { "whole" };
-                copies.push(match place.duplicate {
-                    true => format!("| {} | {of} | made | {} |", place.form, answers.join("; ")),
-                    false => format!("| {} | {of} | refused, nothing made, listed or written | in all {} calls |", place.form, answers.len()),
-                });
             }
         }
     });
-    assert_eq!(calls.made + calls.refused, calls.all);
-    if let Some(out) = std::env::var_os("ORBITERS_MATRIX_OUT") {
-        let mut text = format!(
-            "{} places × {} troubles = {runs} runs of a trial ({hostile} at hostile places); Duplicate was called {} times ({} at hostile places, all refused; {} at good ones), counted at the call: {} troubles of a whole project and {} of one with packages missing, each at every place of a world of its own. After every run the original, what it links to, its Library elsewhere, its local package, what that links to and another project were what they were: identity, bytes, times (of change and creation), permissions of every entry, a link's own times and where it leads, an entry that cannot be looked at being an error.\n\n## Trial\n\nTroubles, in the order of the answers: {}\n\n| Place | Result | Job state for each trouble |\n|---|---|---|\n",
-            all.len(),
-            troubles.len(),
-            calls.all,
-            calls.refused,
-            calls.made,
-            duplicate_troubles().iter().filter(|t| !t.incomplete).count(),
-            duplicate_troubles().iter().filter(|t| t.incomplete).count(),
-            troubles.iter().map(|t| t.at.map_or(t.what.to_string(), |s| format!("{} ({s:?})", t.what))).collect::<Vec<_>>().join("; ")
-        );
-        text.push_str(&rows.join("\n"));
-        let names = |lacking: bool| duplicate_troubles().iter().filter(|t| t.incomplete == lacking).map(|t| t.at.map_or(t.what.to_string(), |s| format!("{} ({s:?})", t.what))).collect::<Vec<_>>().join("; ");
-        text.push_str(&format!("\n\n## Duplicate\n\nTroubles of a whole project, in the order of the answers: {}\n\nOf one with packages missing: {}\n\n| Place | Project | Result | What is there after each trouble |\n|---|---|---|---|\n{}\n", names(false), names(true), copies.join("\n")));
-        std::fs::write(out, text).unwrap();
-    }
 }
 
 /// How a duplicate is interfered with, and what is there after at a good place.
@@ -578,14 +538,6 @@ const CUT: &str = "listed, the run cut after that";
 const WHOLE: &str = "whole, not listed, said";
 const GONE: &str = "nothing";
 const OTHERS: &str = "only what is not the copy's";
-
-/// The calls of Duplicate, counted where it is called.
-#[derive(Default)]
-struct Calls {
-    all: usize,
-    refused: usize,
-    made: usize,
-}
 
 fn duplicate_troubles() -> Vec<DuplicateTrouble> {
     use Act::*;
@@ -618,8 +570,8 @@ fn duplicate_troubles() -> Vec<DuplicateTrouble> {
     out
 }
 
-/// One Duplicate, as the page's and the bridge's is made: what is there after.
-fn one_duplicate(w: &World, place: &Place, trouble: &DuplicateTrouble, calls: &mut Calls) -> &'static str {
+/// One Duplicate, as the page's and the bridge's is made, and what is there after.
+fn one_duplicate(w: &World, place: &Place, trouble: &DuplicateTrouble) {
     let name = format!("Duplicate at {} × {} at {:?}", place.form, trouble.what, trouble.at);
     let source = &w.e.source;
     let copy = match place.duplicate {
@@ -655,12 +607,6 @@ fn one_duplicate(w: &World, place: &Place, trouble: &DuplicateTrouble, calls: &m
     crate::templates::OFFLINE.with(|o| o.set(!restores));
     crate::templates::RESTORES.with(|r| *r.borrow_mut() = restores.then(|| ("gone.package".to_string(), "1.0.0".to_string())));
     let rt = crate::runtime().unwrap();
-    calls.all += 1;
-    if place.duplicate {
-        calls.made += 1;
-    } else {
-        calls.refused += 1;
-    }
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rt.block_on(crate::templates::duplicate(vcc, source, &place.parent, &place.name, Default::default(), &cancel, &Default::default()))
     }));
@@ -728,7 +674,6 @@ fn one_duplicate(w: &World, place: &Place, trouble: &DuplicateTrouble, calls: &m
     }
     let _ = std::fs::remove_dir_all(&w.e.vcc);
     let _ = std::fs::remove_dir_all(crate::own::dir(&w.e.vcc));
-    found
 }
 
 /// The later steps of a trial, each with its ways to fail: the original and all it can see stay as they were, and so does

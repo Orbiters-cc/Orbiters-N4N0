@@ -1,4 +1,4 @@
-use super::fixtures::{row, rows, DEVICES, SCENES};
+use super::fixtures::{row, rows, DEVICES};
 use super::words::{self, Act, Around, Said, Tone};
 use super::*;
 use crate::state::Snapshot as AppState;
@@ -435,16 +435,6 @@ fn nothing_shows_without_another_computer() {
     gone(&|s| s.devices.devices.clear());
     gone(&|s| s.devices.projects = None);
     gone(&|s| s.settings.devices.share_projects = false);
-}
-
-/// Every scene draws, wide and at the window's smallest size.
-#[test]
-fn every_scene_draws() {
-    for name in SCENES {
-        let mut h = Harness::new(name);
-        h.size = vec2(1040.0, 700.0);
-        h.frames(30);
-    }
 }
 
 /// "Not now" only puts the question off: nothing is sent, following stays on, and it can still be answered.

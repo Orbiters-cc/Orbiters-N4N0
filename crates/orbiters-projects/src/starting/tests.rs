@@ -179,14 +179,15 @@ fn a_change_waits_while_unity_opens_then_runs() {
         let fake = Arc::new(Fake::with(10, &project(), face));
         let waiting = {
             let (o, fake) = (o.clone(), fake.clone());
-            std::thread::spawn(move || block(o.clear_of_opening(&*fake, &project(), &Request::new())))
+            std::thread::spawn(move || block(o.clear_of_opening_every(&*fake, &project(), &Request::new(), Duration::from_millis(10))))
         };
         let began = Instant::now();
         while o.waiting(&project()) != Some(Waiting::ForUnity) {
             assert!(began.elapsed() < Duration::from_secs(10), "the wait is shown");
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(1500));
+        // Long enough for many looks.
+        std::thread::sleep(Duration::from_millis(200));
         assert!(!waiting.is_finished(), "{face:?}: still waiting");
         fake.set(10, |l| l.face = Some(Face::Open));
         waiting.join().unwrap().unwrap();
@@ -194,8 +195,9 @@ fn a_change_waits_while_unity_opens_then_runs() {
     }
     for fake in [Fake::with(10, &project(), Face::Open), Fake::default(), Fake::with(10, &project(), Face::Unknown)] {
         let began = Instant::now();
-        block(o.clear_of_opening(&fake, &project(), &Request::new())).unwrap();
-        assert!(began.elapsed() < Duration::from_millis(500));
+        // Looked at once: the next look would be a minute later.
+        block(o.clear_of_opening_every(&fake, &project(), &Request::new(), Duration::from_secs(60))).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 }
 

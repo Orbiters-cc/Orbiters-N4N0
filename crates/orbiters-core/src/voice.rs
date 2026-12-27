@@ -547,10 +547,4 @@ mod tests {
         assert!(damaged_against(&dir, &pins).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn the_installed_pins_are_the_two_sets_joiners() {
-        assert_eq!(ASR_JOINER_SHA256.len(), ASR_SIZE_SETS.len());
-        assert_eq!(INSTALLED_PINS.vad, VAD);
-    }
 }

@@ -43,17 +43,26 @@ pub fn roots() -> Option<&'static Roots> {
 }
 
 /// Test builds: this process's own folders under the system's temporary folder (`orbiters-tests-<pid>`), made at the
-/// first ask. Folders of earlier test processes older than a day are removed then.
+/// first ask. Those of test processes that ended are removed then: each holds a lock on a file in its folder while it
+/// lives. (A folder with no such file goes once it is older than an hour.)
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_roots() -> &'static Roots {
     static TEST: OnceLock<Roots> = OnceLock::new();
+    static LIVES: OnceLock<std::fs::File> = OnceLock::new();
+    const LIVES_FILE: &str = "lives.lock";
     TEST.get_or_init(|| {
         let temp = std::env::temp_dir();
         if let Ok(entries) = std::fs::read_dir(&temp) {
-            let day = std::time::Duration::from_secs(24 * 3600);
+            let hour = std::time::Duration::from_secs(3600);
             for e in entries.flatten() {
-                let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
-                if old && e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
+                if !e.file_name().to_string_lossy().starts_with("orbiters-tests-") {
+                    continue;
+                }
+                let ended = match std::fs::File::open(e.path().join(LIVES_FILE)) {
+                    Ok(f) => f.try_lock().is_ok(),
+                    Err(_) => e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > hour),
+                };
+                if ended {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }
@@ -62,6 +71,11 @@ pub fn test_roots() -> &'static Roots {
         let roots = Roots { config: root.join("config"), local_data: root.join("local"), cache: root.join("cache"), documents: root.join("documents") };
         for dir in [&roots.config, &roots.local_data, &roots.cache, &roots.documents] {
             let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(f) = std::fs::File::create(root.join(LIVES_FILE)) {
+            if f.try_lock().is_ok() {
+                let _ = LIVES.set(f);
+            }
         }
         roots
     })
@@ -222,19 +236,6 @@ pub fn write_cache_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-#[test]
-fn cache_file_stops_at_an_invalid_parent_and_rechecks_after_relocation() {
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("blocked"), b"keep").unwrap();
-    assert!(write_cache_file(&root.join("blocked/status"), b"one").is_err());
-    assert_eq!(std::fs::read(root.join("blocked")).unwrap(), b"keep");
-    let file = root.join("new/status");
-    write_cache_file(&file, b"two").unwrap();
-    assert_eq!(std::fs::read(file).unwrap(), b"two");
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 fn cache_dir_in(roots: Option<&Roots>) -> PathBuf {
     match roots {
         Some(r) => r.cache.clone(),
@@ -385,24 +386,6 @@ mod tests {
         }
         #[cfg(windows)]
         assert!(local_low().is_some_and(|low| low.ends_with("LocalLow")));
-    }
-
-    #[test]
-    fn an_app_s_own_folders_replace_the_platform_s() {
-        // A phone app's: its files folder (as Java gives it) for the settings and data, its cache folder for the cache.
-        let files = Path::new("/data/user/0/cc.orbiters.n4n0/files");
-        let given = Roots { config: files.join("config"), local_data: files.join("data"), cache: files.join("cache"), documents: files.join("documents") };
-        assert_eq!(config_dir_in(Some(&given)), files.join("config"));
-        assert_eq!(local_data_root_in(Some(&given)), files.join("data"));
-        assert_eq!(cache_dir_in(Some(&given)), files.join("cache"));
-        assert_eq!(documents_root_in(Some(&given)), files.join("documents"));
-        // None given (the desktop): the platform's, as before (computed, never touched here).
-        if cfg!(target_os = "linux") {
-            assert!(cache_dir_in(None).is_absolute() && cache_dir_in(None).ends_with("orbiters"));
-        } else {
-            assert_eq!(cache_dir_in(None), local_data_root_in(None).join("Desktop").join("cache"));
-        }
-        assert!(config_dir_in(None).is_absolute());
     }
 
     /// Night6: in a test build every per-user folder is the test process's own: settings, logs, caches, captures,

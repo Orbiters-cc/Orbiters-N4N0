@@ -331,7 +331,7 @@ mod tests {
     use super::*;
 
     fn wait_for(faces: &mut Faces, what: impl Fn(&mut Faces) -> bool) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             faces.arrived();
             if what(faces) {

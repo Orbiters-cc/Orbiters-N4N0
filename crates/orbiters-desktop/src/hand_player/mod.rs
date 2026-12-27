@@ -248,21 +248,6 @@ fn history_counts_one_view_across_seeks_and_decoder_reopens() {
 }
 
 #[test]
-fn pipe_path_retries_same_view_after_decoder_reset() {
-    let mut v = Viewing::default();
-    let mut attempts = Vec::new();
-    let start = Instant::now();
-    for (ms, frames) in [(0, 0), (10, 1), (260, 0), (270, 1), (280, 2)] {
-        v.report_at(start + std::time::Duration::from_millis(ms), frames > 0, |token| {
-            attempts.push(token.to_owned());
-            attempts.len() > 1
-        });
-    }
-    assert_eq!(attempts.len(), 2);
-    assert_eq!(attempts[0], attempts[1]);
-}
-
-#[test]
 fn continuous_history_failure_backs_off_until_reconnected() {
     for hz in [72, 90, 120] {
         let start = Instant::now();

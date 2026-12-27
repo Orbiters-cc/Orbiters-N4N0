@@ -283,7 +283,8 @@ impl Starts for Arc<StandIn> {
         let (from_addon, to_app) = std::io::pipe()?;
         let ended: Arc<AtomicBool> = Arc::default();
         self.ended.lock().unwrap().push(ended.clone());
-        *self.speaks.lock().unwrap() = Some(to_app.try_clone()?);
+        // A second way in keeps the line open: what ends at once has none, or the app would wait for its first word.
+        *self.speaks.lock().unwrap() = if wrong == Some("ends at once") { None } else { Some(to_app.try_clone()?) };
         let (orders, over) = (self.orders.clone(), ended.clone());
         std::thread::spawn(move || {
             let mut from_app = from_app;

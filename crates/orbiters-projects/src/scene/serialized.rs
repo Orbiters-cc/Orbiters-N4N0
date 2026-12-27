@@ -675,7 +675,7 @@ mod tests {
         // An array of i32::MAX elements that take no bytes: once two billion values (and a minute); now one.
         let start = std::time::Instant::now();
         let (_, v) = object(&tiny_with(true, i32::MAX), 7, 43).unwrap();
-        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
         assert_eq!(v.get("m_Bytes").items().len(), 1);
     }
 

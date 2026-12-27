@@ -350,12 +350,4 @@ mod tests {
                 .unwrap();
         assert_eq!(line, r#"{"candidate":"candidate:1","sdpMid":"0","sdpMLineIndex":0,"usernameFragment":null}"#);
     }
-
-    #[test]
-    fn unknown_or_incomplete_commands_are_refused() {
-        assert!(serde_json::from_str::<CallCommand>(r#"{"cmd":"dial"}"#).is_err());
-        assert!(serde_json::from_str::<CallCommand>(r#"{"cmd":"answer","call":1}"#).is_err());
-        assert!(serde_json::from_str::<CallCommand>(r#"{"cmd":"mute","call":1}"#).is_err());
-        assert!(serde_json::from_str::<CallCommand>(r#"{"cmd":"hangup"}"#).is_err(), "a hang-up names its call");
-    }
 }

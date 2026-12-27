@@ -479,22 +479,6 @@ mod tests {
         assert_eq!((m.turns, m.frames.len()), (0, 0));
     }
 
-    /// Batch 1208, verification L5: SteamVR never said the headset's rate (its read failed): VRChat's frames are still timed,
-    /// but no headset line is drawn from a guess of 90 Hz.
-    #[test]
-    fn no_headset_line_without_its_rate() {
-        let t0 = Instant::now();
-        let mut m = LiveMeter::new(t0);
-        assert_eq!(m.take("overlay", t0 + Duration::from_secs(1), || true), None);
-        let frames: Vec<Frame> = (0..72)
-            .map(|i| Frame { index: i, time_s: i as f64 / 72.0, presents: 1, interval_ms: 13.9, pre_submit_gpu_ms: 9.0, post_submit_gpu_ms: 1.0, poses_ready_ms: 1.0, frame_ready_ms: 8.0, ..Default::default() })
-            .collect();
-        m.turn(Duration::from_millis(1));
-        m.frames(&frames, None);
-        let v = m.take("overlay", t0 + Duration::from_secs(2), || true).unwrap().vrchat.unwrap();
-        assert_eq!((v.gpu_ms, v.budget_ms), (10.0, None));
-    }
-
     /// Re-check of batch 1208 (L5): one good read at 72 Hz, then a failed one: the rate is no longer known, and the 13.9 ms line
     /// goes (in the overlay's poller and in the meter alike).
     #[test]

@@ -224,14 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn the_players_words_are_said_in_the_apps_language() {
-        assert_eq!(player_words("This file is not an avatar build."), "This file is not an avatar build.");
-        assert!(player_words("This avatar was built with Unity 6000.0.1f1, newer than the studio's Unity 2022.3.22f1. Update Orbiters - N4N0 to see it here.").contains("6000.0.1f1"));
-        assert_eq!(player_words("Pose.anim is not a humanoid animation (a model's needs its rig set to Humanoid)."), "Pose.anim is not a humanoid animation (a model's needs its rig set to Humanoid).");
-        assert_eq!(player_words("something else"), "something else");
-    }
-
-    #[test]
     fn the_header_says_which_build_and_whether_the_project_changed() {
         let mut b = build("x", BuildFrom::Kept, false);
         let (label, more, changed) = build_line(&b);

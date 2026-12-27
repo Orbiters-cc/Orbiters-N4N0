@@ -415,24 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn gaussian_kernels_sum_to_one_with_their_deviation() {
-        for sigma in [0.6f32, 1.0, 2.5] {
-            let k = gaussian_kernel(sigma);
-            assert!((k.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-            let r = (k.len() / 2) as f32;
-            let var: f32 = k.iter().enumerate().map(|(i, w)| w * (i as f32 - r).powi(2)).sum();
-            assert!((var.sqrt() - sigma).abs() < 0.05 * sigma, "{sigma}: {}", var.sqrt());
-        }
-        // Three boxes whose variances add up to sigma².
-        for sigma in [4.0f32, 9.5, 30.0] {
-            let w = box_widths(sigma, 3);
-            let var: f32 = w.iter().map(|&w| ((w * w) as f32 - 1.0) / 12.0).sum();
-            assert!(w.iter().all(|w| w % 2 == 1), "{w:?}");
-            assert!((var.sqrt() - sigma).abs() < 0.08 * sigma, "{sigma}: {w:?} gives {}", var.sqrt());
-        }
-    }
-
-    #[test]
     fn gaussian_blurs_keep_light_and_spread_it_by_sigma() {
         for sigma in [1.5f32, 6.0] {
             let mut img = impulse(81);

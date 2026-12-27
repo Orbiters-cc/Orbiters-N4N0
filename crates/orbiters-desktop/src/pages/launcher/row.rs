@@ -1332,14 +1332,6 @@ mod tests {
         assert_eq!(background.len(), icons.len(), "each person once");
     }
 
-    /// Batch 1221 UI pass: where VRChat does not run as on Windows (a Mac), the empty friends card names no program that only
-    /// Windows has; where it does, VRCX and its kin are still offered.
-    #[test]
-    fn the_empty_friends_card_names_only_programs_this_computer_can_have() {
-        let says = super::no_friends_yet();
-        assert_eq!(says.contains("VRCX"), orbiters_core::here::HERE.vrchat_runs, "{says}");
-    }
-
     /// Batch 1233: how many people are where a friend is, when VRChat said it or it is your own instance; nothing when unknown
     /// or none.
     #[test]

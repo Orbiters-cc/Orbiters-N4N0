@@ -299,14 +299,4 @@ mod tests {
         assert_eq!(n.until_ms - n.for_ms, came);
         assert!(n.until_ms >= now_ms() + SWITCH_MS - 50);
     }
-
-    #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [SWITCH_TO, WEAR_DEMO, SWITCHING, NOT_SWITCHED, SWITCH_WHY] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
 }

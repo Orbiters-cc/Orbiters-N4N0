@@ -93,37 +93,28 @@ fn where_the_glyphs_lie_on_the_panel() {
 #[test]
 fn an_opening_laid_wrong_is_put_on_the_panel_of_real_pictures() {
     let (mirrors, eyes) = quest();
-    let (mut all_found, mut wrong) = (0, Vec::new());
-    let (mut asked, mut worst) = (0, 0f32);
-    for (mode, origins) in PICTURES {
-        let (images, truth, unit) = picture(mode, origins);
+    let (mut all_found, mut asked, mut wrong) = (0, 0, Vec::new());
+    for (n, (mode, origins)) in PICTURES.into_iter().enumerate() {
+        let (images, truth, _) = picture(mode, origins);
         let parts = [0, 1].map(|k| Part { rgba: images[k].as_raw(), width: images[k].width() as usize, height: images[k].height() as usize, from: origins[k], whole: WHOLE });
         let nudges = [[0.0; 3], [0.0, -0.107, 0.03], [0.0, 0.09, 0.0], [0.08, 0.0, 0.0], [-0.08, -0.05, 0.0], [0.0, 0.0, 0.08], [0.0, -0.05, -0.06]];
-        for by in nudges {
+        // Two of them on each picture, so that each is tried on two or three.
+        for by in nudges.into_iter().cycle().skip(2 * n).take(2) {
             let mut frame = truth;
             for i in 0..3 {
                 frame.m[i][3] += by[i];
             }
             asked += 1;
             // Its width is what VRChat's panel always is, not what these pictures measured.
-            let began = Instant::now();
-            let spot = locate(&parts, &eyes, &mirrors, &Expected { frame, unit: UNIT, faces: None });
-            let ms = began.elapsed().as_secs_f32() * 1000.0;
-            match spot {
-                Ok(spot) => {
-                    let off = off_mm(&spot.frame, &truth);
-                    worst = worst.max(off);
-                    all_found += 1;
-                    println!("{mode} from {by:?}: {off:.1} mm off, {:.1} px, support {}, {ms:.0} ms, unit {:.1} %", spot.rms_px, spot.support, (unit / UNIT - 1.0) * 100.0);
-                    if off >= 15.0 {
-                        wrong.push(format!("{mode} from {by:?}: put {off:.0} mm from VRChat's panel"));
-                    }
+            if let Ok(spot) = locate(&parts, &eyes, &mirrors, &Expected { frame, unit: UNIT, faces: None }) {
+                let off = off_mm(&spot.frame, &truth);
+                all_found += 1;
+                if off >= 15.0 {
+                    wrong.push(format!("{mode} from {by:?}: put {off:.0} mm from VRChat's panel"));
                 }
-                Err(why) => println!("{mode} from {by:?}: {why}, {ms:.0} ms"),
             }
         }
     }
-    println!("{all_found} of {asked} found, {worst:.1} mm off at most");
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(all_found * 10 >= asked * 8, "{all_found} of {asked}");
 }

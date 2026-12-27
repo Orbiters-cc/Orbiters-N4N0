@@ -539,42 +539,4 @@ mod tests {
         assert_eq!(d.release(), [Op::Dark(0.0), Op::Card(None)]);
         assert!(!d.showing() && d.release().is_empty());
     }
-
-    /// The card as it looks in the headset, over a world darkened 85 %, for a person to check:
-    /// `ORBITERS_QUIT_SHOTS=<folder> cargo test -p orbiters-desktop --bin orbiters-desktop paints_the_card -- --ignored`.
-    #[test]
-    #[ignore]
-    fn paints_the_card() {
-        use egui::{pos2, vec2, Color32, Rect};
-        let dir = std::env::var("ORBITERS_QUIT_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("orbiters-quit-shots"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (w, h) = (1280u32, 720u32);
-        let cases = [
-            ("starting", busy(State::Starting)),
-            ("closing-vrchat", busy(State::ClosingVrchat)),
-            ("closing-steamvr", busy(State::ClosingSteamVr)),
-            ("vrchat-stayed", result(&over(Ended::VrchatStayed)).unwrap()),
-            ("cancelled", result(&over(Ended::CancelledSteamVrStays)).unwrap()),
-            ("too-long", Card { title: tr(TOO_LONG).to_string(), line: Some(tr(VIEW_BACK).to_string()), hint: None, busy: false, warn: true }),
-        ];
-        for (name, card) in cases {
-            let dark = if card.busy { DARK } else { 0.0 };
-            let mut canvas = crate::overlay::Canvas::new(w, h);
-            for k in 0..10 {
-                canvas.paint_ui(k as f64 * 0.1, |ui| {
-                    let p = ui.painter();
-                    // A made-up world: sky, ground, a lit doorway.
-                    p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32 * 0.55)), 0.0, Color32::from_rgb(92, 130, 190));
-                    p.rect_filled(Rect::from_min_size(pos2(0.0, h as f32 * 0.55), vec2(w as f32, h as f32 * 0.45)), 0.0, Color32::from_rgb(70, 96, 60));
-                    p.rect_filled(Rect::from_min_size(pos2(860.0, 220.0), vec2(160.0, 260.0)), 8.0, Color32::from_rgb(240, 200, 120));
-                    p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)), 0.0, Color32::from_black_alpha((dark * 255.0) as u8));
-                    // The card in the middle, at its own pixels (in the headset it takes about a third of the view's width).
-                    paint_card(ui, Rect::from_min_size(pos2(190.0, 190.0), vec2(900.0, 340.0)), &card);
-                });
-            }
-            let path = dir.join(format!("quit-{name}.png"));
-            crate::overlay::menu_pages::write_png(&path, w, h, canvas.pixels()).unwrap();
-            println!("{}", path.display());
-        }
-    }
 }

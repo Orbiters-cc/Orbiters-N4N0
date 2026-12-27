@@ -503,12 +503,20 @@ mod tests {
         assert_eq!(s.last, 3.0);
     }
 
-    /// Round 5: the summary and the four graphs are asked at once, each shown as it comes: five answers of 300 ms take about
-    /// 300 ms, not 1.5 s; one failing graph says so and the others still come.
+    /// Round 5: the summary and the four graphs are asked at once, each shown as it comes: no answer comes before all five are
+    /// asked for; one failing graph says so and the others still come.
     #[test]
     fn the_summary_and_the_graphs_are_read_at_once() {
+        let (asked, all_asked) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
         let fake = |url: &str| -> anyhow::Result<String> {
-            std::thread::sleep(Duration::from_millis(300));
+            let mut n = asked.lock().unwrap();
+            *n += 1;
+            all_asked.notify_all();
+            let (n, late) = all_asked.wait_timeout_while(n, Duration::from_secs(20), |n| *n < 5).unwrap();
+            drop(n);
+            if late.timed_out() {
+                anyhow::bail!("asked one after another") // i18n: not shown (tests only)
+            }
             if url == SUMMARY {
                 Ok(ALL_WELL.to_string())
             } else if url.ends_with("apierrors.json") {
@@ -520,9 +528,8 @@ mod tests {
         let status = std::sync::Mutex::new(Status::default());
         reading(&mut status.lock().unwrap(), true);
         assert!(status.lock().unwrap().details.metrics.iter().all(|m| m.loading && m.points.is_empty()));
-        let started = Instant::now();
         read_all(&fake, true, 1_796_164_900, &|piece| apply(&mut status.lock().unwrap(), piece, 1_000));
-        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        assert_eq!(*asked.lock().unwrap(), 5);
         let status = status.into_inner().unwrap();
         assert_eq!(status.health, Health::Operational);
         assert_eq!(status.details.read_at, 1_000);

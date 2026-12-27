@@ -125,6 +125,14 @@ impl World {
             let d = &mut v[0];
             d.sv.round(&d.ex, &mut d.b, true).unwrap();
         }
+        // A way found may be lost again on a busy computer, and without one a round lists nothing.
+        let until = Instant::now() + Duration::from_secs(60);
+        while v[0].b.local.is_empty() {
+            assert!(Instant::now() < until, "a round with a direct way lists the project");
+            (1..n).for_each(|j| connect(&v[0].bg, &v[j].bg));
+            let d = &mut v[0];
+            d.sv.round(&d.ex, &mut d.b, true).unwrap();
+        }
         let id = v[0].b.local.keys().next().unwrap().clone();
         let mut w = World { _d: d, d: v, id, link: vec![vec![true; n]; n], log: vec![] };
         let k = Key { device: peer(w.d[0].bg.id()), id: w.id.clone() };

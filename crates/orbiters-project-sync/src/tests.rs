@@ -18,19 +18,6 @@ pub(crate) fn fixture(root: &Path) {
         fs::write(root.join(name), data).unwrap();
     }
 }
-#[test]
-fn portable_payload_preserves_installed_and_declared_packages() {
-    let dir = tempdir().unwrap();
-    let root = dir.path().join("Sample");
-    fixture(&root);
-    fs::create_dir(dir.path().join("outside")).unwrap();
-    fs::write(dir.path().join("outside/package.json"), r#"{"name":"extra","version":"2.0.0"}"#).unwrap();
-    fs::write(root.join("Packages/manifest.json"), r#"{"dependencies":{"extra":"file:../../outside"}}"#).unwrap();
-    let set = scan::read(&root, None, &|| false).unwrap();
-    let has = |p: &str| set.iter().any(|e| e.entry.file.rel == p);
-    assert!(has("Packages/embedded/data") && has("Packages/extra/package.json"));
-    assert!(!has("Library/cache"));
-}
 
 #[test]
 #[ignore = "creates 100,000 disposable files"]
@@ -347,6 +334,7 @@ fn lock_in_another_process_blocks_publication() {
 }
 #[test]
 fn interrupted_journal_recovers_after_each_rename() {
+    let _real = orbiters_test_disk::really();
     if let Some(path) = std::env::var_os("ORBITERS_PROJECT_JOURNAL_FIXTURE") {
         let step = std::env::var("ORBITERS_PROJECT_EXIT_STEP").unwrap().parse::<usize>().unwrap();
         let host = host(path.into(), Default::default(), Default::default());

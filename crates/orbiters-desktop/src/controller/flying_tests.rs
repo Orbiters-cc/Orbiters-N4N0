@@ -55,21 +55,40 @@ fn received(socket: &UdpSocket, wait: Duration) -> Vec<(String, Vec<rosc::OscTyp
     received_at(socket, wait).into_iter().map(|(_, message)| message).collect()
 }
 
-/// [`received`], with when each came.
-fn received_at(socket: &UdpSocket, wait: Duration) -> Vec<(Instant, (String, Vec<rosc::OscType>))> {
-    fn take(packet: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
-        match packet {
-            rosc::OscPacket::Message(m) if m.addr == POSE || m.addr == FLYING => out.push((m.addr, m.args)),
-            rosc::OscPacket::Message(_) => {}
-            rosc::OscPacket::Bundle(b) => b.content.into_iter().for_each(|p| take(p, out)),
+/// The poses and Flying values VRChat received up to now, for what was sent on this thread: a word of the test's own goes
+/// last, and once it is in, so is everything before it.
+fn received_so_far(ctl: &Shared, socket: &UdpSocket) -> Vec<(String, Vec<rosc::OscType>)> {
+    const LAST_WORD: &str = "/test/heard";
+    ctl.with_osc(|o| o.send(LAST_WORD, vec![rosc::OscType::Bool(true)])).expect("OSC runs").unwrap();
+    let (mut out, since, mut buf) = (Vec::new(), Instant::now(), [0u8; 4096]);
+    while !out.iter().any(|(address, _)| address == LAST_WORD) {
+        assert!(since.elapsed() < Duration::from_secs(30), "the test's own word never came");
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
+            if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
+                take(packet, &mut out);
+            }
         }
     }
+    out.retain(|(address, _)| address == POSE || address == FLYING);
+    out
+}
+
+fn take(packet: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
+    match packet {
+        rosc::OscPacket::Message(m) => out.push((m.addr, m.args)),
+        rosc::OscPacket::Bundle(b) => b.content.into_iter().for_each(|p| take(p, out)),
+    }
+}
+
+/// [`received`], with when each came.
+fn received_at(socket: &UdpSocket, wait: Duration) -> Vec<(Instant, (String, Vec<rosc::OscType>))> {
     let (mut out, until, mut buf) = (Vec::new(), Instant::now() + wait, [0u8; 4096]);
     while Instant::now() < until {
-        if let Ok(n) = socket.recv(&mut buf) {
+        if let Ok(n) = orbiters_core::osc::hear(socket, &mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
                 let mut came = Vec::new();
                 take(packet, &mut came);
+                came.retain(|(address, _)| address == POSE || address == FLYING);
                 out.extend(came.into_iter().map(|message| (Instant::now(), message)));
             }
         }
@@ -94,13 +113,13 @@ fn flying_is_what_it_was_before_the_flight() {
         let flown = ctl.flight_begins(3);
         // VRChat says what our poses did to it.
         said(&ctl, FLYING, vec![OscValue::Bool(true)]);
-        received(&socket, SHORT);
+        received_so_far(&ctl, &socket);
         drop(flown);
-        assert_eq!(received(&socket, SHORT), expected, "tree {tree:?}, sent {sent:?}");
+        assert_eq!(received_so_far(&ctl, &socket), expected, "tree {tree:?}, sent {sent:?}");
         assert_eq!(*ctl.flight.lock().unwrap(), None);
         // Over: nothing of it is put back later, over what the person chose since.
         ctl.put_vrchat_back();
-        assert!(received(&socket, SHORT).is_empty());
+        assert!(received_so_far(&ctl, &socket).is_empty());
         ctl.shutdown();
     }
 }
@@ -112,14 +131,14 @@ fn a_flight_after_another_keeps_what_was_before_both() {
     let first = ctl.flight_begins(3);
     said(&ctl, FLYING, vec![OscValue::Bool(true)]);
     let second = ctl.flight_begins(4);
-    received(&socket, SHORT);
+    received_so_far(&ctl, &socket);
     drop(first);
-    assert!(received(&socket, SHORT).is_empty(), "the second one flies");
+    assert!(received_so_far(&ctl, &socket).is_empty(), "the second one flies");
     drop(second);
-    assert_eq!(received(&socket, SHORT), off());
+    assert_eq!(received_so_far(&ctl, &socket), off());
     // And one begun after it was put back knows it is off, before VRChat repeats it.
     drop(ctl.flight_begins(5));
-    assert_eq!(received(&socket, SHORT), off());
+    assert_eq!(received_so_far(&ctl, &socket), off());
     ctl.shutdown();
 }
 
@@ -175,10 +194,11 @@ fn a_camera_closed_under_a_flight_gets_flying_back_when_it_opens() {
     ctl.shutdown();
 }
 
-/// The picture itself, finished and stopped on the way: the camera is back where it was, then Flying is off.
+/// The picture itself, finished and stopped on the way: the camera is back where it was, then Flying is off; Flying on before
+/// (shown on the shorter one, stopped) is left alone, as [`flying_is_what_it_was_before_the_flight`] has it for any flight.
 #[test]
 fn a_3d_picture_leaves_the_camera_as_it_found_it() {
-    for (stopped, before) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (stopped, before) in [(false, false), (true, false), (true, true)] {
         let (ctl, socket) = vrchat(Some(before));
         ctl.update(|s| {
             s.vrchat.running = true;

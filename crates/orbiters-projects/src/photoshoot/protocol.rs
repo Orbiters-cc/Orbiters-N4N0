@@ -921,7 +921,6 @@ pub struct ErrorPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
     /// A Toolkit without Ink bleed and Pencil sends effects without them: N4N0 reads none (and shows none); one with
     /// them sends them, and N4N0 sends them back as it got them.
@@ -956,17 +955,6 @@ mod tests {
         assert_eq!(newer.active_count(), 1);
         let back: EffectsDto = serde_json::from_str(&serde_json::to_string(&newer).unwrap()).unwrap();
         assert_eq!(back, newer);
-    }
-
-    #[test]
-    fn frame_encode_and_decode_round_trip() {
-        let payload = serde_json::to_vec(&HelloPayload { client: "N4N0".into(), protocol: VERSION }).unwrap();
-        let bytes = encode_frame(FrameType::Hello as u8, "secret-tok", &payload).unwrap();
-        let mut cursor = Cursor::new(bytes);
-        let decoded = read_frame(&mut cursor).unwrap();
-        assert_eq!(decoded.frame_type, FrameType::Hello as u8);
-        assert_eq!(decoded.token, "secret-tok");
-        assert_eq!(decoded.payload, payload);
     }
 
     #[test]

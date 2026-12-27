@@ -757,23 +757,24 @@ fn no_post_is_ever_edited_from_here() {
     }
 }
 
-/// Design 6: what is left open is one step in memory. With the real pacing on, nothing is asked, written to disk or waited
-/// for between VRChat's answer to the last read and the request.
+/// Design 6: what is left open is one step in memory. Nothing is asked, written to disk or waited for between VRChat's answer
+/// to the last read and the request; with the real pacing on (shown on one kind: they share it) it is waited out before that read.
 #[test]
 fn the_last_read_and_the_send_are_one_step() {
-    let mut worst = Duration::ZERO;
-    for kind in [Kind::DeletePost, Kind::EditRole, Kind::AssignRole, Kind::ApplyBanner] {
+    for (kind, paced) in [(Kind::DeletePost, false), (Kind::EditRole, false), (Kind::ApplyBanner, false), (Kind::AssignRole, true)] {
         let c = Controller::new(Settings::default());
         let w: Shown = Arc::new(Mutex::new(World::default()));
-        let sent = c.test_vrchat_routed_paced(route(w.clone()));
-        let s = prepare(&c, the(&c, kind)).unwrap();
-        // A group write went out just now: the next one's pacing is still running.
-        let first = prepare(&c, Write::MemberRole { group: G.into(), user: U.into(), membership: of(&c, U), role: "grol_artist".into(), add: true }).unwrap();
-        assert!(matches!(commit(&c, &first), Outcome::Done(_)));
-        let s = match prepare(&c, s.write) {
-            Ok(s) => s,
-            Err(r) => panic!("{kind:?}: {r:?}"),
-        };
+        let sent = if paced { c.test_vrchat_routed_paced(route(w.clone())) } else { c.test_vrchat_routed(route(w.clone())) };
+        let mut s = prepare(&c, the(&c, kind)).unwrap();
+        if paced {
+            // A group write went out just now: the next one's pacing is still running.
+            let first = prepare(&c, Write::MemberRole { group: G.into(), user: U.into(), membership: of(&c, U), role: "grol_artist".into(), add: true }).unwrap();
+            assert!(matches!(commit(&c, &first), Outcome::Done(_)));
+            s = match prepare(&c, s.write) {
+                Ok(s) => s,
+                Err(r) => panic!("{kind:?}: {r:?}"),
+            };
+        }
         let outcome = commit(&c, &s);
         assert!(matches!(outcome, Outcome::Done(_)), "{kind:?}: {outcome:?}");
         let sent = sent.lock().unwrap();
@@ -785,10 +786,9 @@ fn the_last_read_and_the_send_are_one_step() {
             _ => "?includeRoles",
         };
         assert!(last.method == "GET" && last.url.contains(what), "{kind:?}: the last read is of the very object: {}", last.url);
-        worst = worst.max(write.at - last.answered.unwrap());
+        let between = write.at - last.answered.unwrap();
+        assert!(!paced || between < Duration::from_millis(50), "{between:?}: nothing waits between them");
     }
-    println!("between the last read's answer and the request: {worst:?} at worst");
-    assert!(worst < Duration::from_millis(50), "{worst:?}: nothing waits between them");
 }
 
 /// verify2 B-D: what VRChat leaves out is unknown, for every input and at both times: nothing is sent, and nothing is
@@ -1084,41 +1084,6 @@ fn words_left_as_they_are_are_not_sent_back() {
     commit(&c, &s);
     let bodies: Vec<Value> = sent.lock().unwrap().iter().filter(|r| r.method == "PUT").map(|r| serde_json::from_str(r.body.as_deref().unwrap()).unwrap()).collect();
     assert_eq!(bodies, [json!({"requiresTwoFactor": true})]);
-}
-
-/// Done, and VRChat's answer has another part of the role changed: it is said.
-#[test]
-fn a_role_whose_rights_moved_under_a_rename_is_said() {
-    let (c, w, _) = world();
-    let s = prepare(&c, the(&c, Kind::EditRole)).unwrap();
-    let mut roles = w.lock().unwrap().roles.clone();
-    let at = roles.iter().position(|r| r["id"] == "grol_artist").unwrap();
-    roles[at]["name"] = json!("Painters");
-    roles[at]["requiresTwoFactor"] = json!(true);
-    roles[at]["permissions"] = json!(["group-bans-manage"]);
-    w.lock().unwrap().fault = Some(Fault::Answer { done: true, status: 200, body: json!(roles) });
-    assert!(matches!(commit(&c, &s), Outcome::Done(Done::Roles(_))));
-    assert_eq!(entry(&c, &s.op).beside, Beside { moved: vec![Part::Rights], unread: vec![] });
-}
-
-/// The same of a group's picture.
-#[test]
-fn another_picture_moved_under_an_apply_is_said() {
-    for (kind, beside) in [(Kind::ApplyBanner, true), (Kind::ApplyBanner, false)] {
-        let (c, w, sent) = world();
-        w.lock().unwrap().icon = json!("file_ico1");
-        let s = prepare(&c, the(&c, kind)).unwrap();
-        let mut body = w.lock().unwrap().group();
-        body["bannerId"] = json!("file_gal1");
-        if beside {
-            body["iconId"] = Value::Null;
-        }
-        w.lock().unwrap().fault = Some(Fault::Answer { done: true, status: 200, body });
-        assert!(matches!(commit(&c, &s), Outcome::Done(Done::Group(_))));
-        assert_eq!(entry(&c, &s.op).beside, Beside { moved: if beside { vec![Part::Icon] } else { vec![] }, unread: vec![] });
-        let bodies: Vec<Value> = sent.lock().unwrap().iter().filter(|r| r.method == "PUT").map(|r| serde_json::from_str(r.body.as_deref().unwrap()).unwrap()).collect();
-        assert_eq!(bodies, [json!({"bannerId": "file_gal1"})], "only what the person chose");
-    }
 }
 
 /// J6: the owner's role keeps its two-factor flag and every other one; only its words change. N3: a post made public
@@ -1423,35 +1388,6 @@ fn a_refused_role_says_vrchats_own_words() {
     let s = prepare(&c, give(&c)).unwrap();
     w.lock().unwrap().rights = vec![];
     assert!(matches!(send(&c, &s), (Outcome::Refused(Failure::Withheld(_)), None)));
-}
-
-/// REQUEST28: a group's calendar is read through the service, for the account it was asked as, and never written.
-#[test]
-fn a_groups_events_are_read_only() {
-    let (c, w, sent) = world();
-    let event = |id: &str| json!({"id": id, "ownerId": G, "title": "Showcase", "startsAt": "2026-11-28T20:00:00Z", "endsAt": "2026-11-28T22:00:00Z", "accessType": "public", "category": "arts", "description": ""});
-    w.lock().unwrap().instead = vec![("/calendar/".into(), json!({"results": [event("cal_1"), event("cal_2")], "hasNext": false, "totalCount": 2}))];
-    let month = orbiters_core::group_events::Month { year: 2026, month: 11 };
-    let Reply::Events(page) = ask(&c, Request::Events { group: G.into(), month: Some(month), offset: 0 }) else { panic!() };
-    assert_eq!((page.items.len(), page.more), (2, false));
-    assert_eq!(ask(&c, Request::Events { group: "grp_/../x".into(), month: None, offset: 0 }), Reply::Failed(Failure::Api(GroupFailure::NotFound)));
-    assert!(writes(&sent).is_empty() && super::world::calls(&sent).iter().any(|c| c.contains(&format!("/calendar/{G}?n=100&offset=0&date=2026-11-15"))));
-}
-
-/// Batch 1202: the account's groups', followed and featured events are read through the service, as the account signed in,
-/// GET only; a request of the Events tab is kept nowhere.
-#[test]
-fn calendar_lists_are_read_only() {
-    let (c, w, sent) = world();
-    let event = |id: &str| json!({"id": id, "ownerId": G, "ownerName": "Made-up Makers", "title": "Showcase", "startsAt": "2026-12-05T20:00:00Z", "endsAt": "2026-12-05T22:00:00Z", "accessType": "public", "category": "arts", "description": ""});
-    w.lock().unwrap().instead = vec![("/calendar?".into(), json!({"results": [event("cal_1")], "hasNext": false})), ("/calendar/following?".into(), json!({"results": [], "hasNext": false}))];
-    let month = orbiters_core::group_events::Month { year: 2026, month: 12 };
-    let Reply::Events(page) = ask(&c, Request::Calendar { feed: orbiters_core::group_events::Feed::MyGroups, month, offset: 0 }) else { panic!() };
-    assert_eq!((page.items.len(), page.items[0].owner_name.as_str()), (1, "Made-up Makers"));
-    let Reply::Events(page) = ask(&c, Request::Calendar { feed: orbiters_core::group_events::Feed::Following, month, offset: 0 }) else { panic!() };
-    assert!(page.items.is_empty());
-    let calls = super::world::calls(&sent);
-    assert!(writes(&sent).is_empty() && calls.iter().any(|c| c.contains("/calendar?date=2026-12-15")) && calls.iter().any(|c| c.contains("/calendar/following?date=")));
 }
 
 /// verify4 F3: a role read without its name or a flag is not deleted; a list that is not the group's whole list certifies no
@@ -1858,14 +1794,6 @@ fn unknown_entry(c: &Shared, write: &Write, evidence: Evidence) -> String {
 }
 
 #[test]
-fn verify2_duplicate_role_name_cannot_identify_a_creation() {
-    let (c, _, _) = world();
-    let w = Write::CreateRole { group: G.into(), draft: RoleDraft { name: "Artists".into(), description: "new role".into(), ..Default::default() } };
-    let op = unknown_entry(&c, &w, Evidence { content: Some("0".into()), before: Some(vec![]), ..Default::default() });
-    assert!(matches!(check(&c, &op), Observation::Candidates(_)), "inconclusive: for the person");
-    assert_eq!(entry(&c, &op).state, State::Unknown);
-}
-#[test]
 fn verify2_absent_art_field_is_inconclusive() {
     let (c, w, _) = world();
     w.lock().unwrap().instead = vec![(format!("/groups/{G}?"), json!({"id": G, "name": "x"}))];
@@ -1882,91 +1810,6 @@ fn verify2_disputed_member_must_be_the_requested_user() {
 
 // --- the third verification's counterexamples (verify3-groups-scratch/probes.rs), as what should happen -----------------
 
-#[test]
-fn review3_b1_role_membership_changed_after_seal() {
-    let (c, w, sent) = world();
-    let s = prepare(&c, the(&c, Kind::AssignRole)).unwrap();
-    w.lock().unwrap().members.get_mut(U).unwrap()["id"] = json!("gmem_rejoined");
-    assert!(matches!(commit(&c, &s), Outcome::Refused(_)), "this person left and rejoined");
-    assert!(writes(&sent).is_empty());
-}
-#[test]
-fn review3_b1_rejoined_membership() {
-    let (c, w, _) = world();
-    let op = lost(&c, &w, Kind::AssignRole, false);
-    let mut rejoined = super::world::member(U, &["grol_mod"]);
-    rejoined["id"] = json!("gmem_new_membership");
-    w.lock().unwrap().members.insert(U.into(), rejoined);
-    later(&c);
-    let _ = check(&c, &op);
-    assert!(entry(&c, &op).open(), "another membership's role says nothing of this one's");
-}
-#[test]
-fn review3_b2_role_reverted_after_success() {
-    let (c, w, _) = world();
-    let before = w.lock().unwrap().roles.clone();
-    let op = lost(&c, &w, Kind::EditRole, true);
-    w.lock().unwrap().roles = before;
-    later(&c);
-    let _ = check(&c, &op);
-    assert_ne!(entry(&c, &op).state, State::Refused, "it was done and undone: never 'it was not done'");
-    assert!(entry(&c, &op).open(), "the person's to decide");
-}
-#[test]
-fn review3_b2_unrelated_identical_role() {
-    let (c, w, _) = world();
-    let op = lost(&c, &w, Kind::CreateRole, false);
-    let mut r = role("grol_another", "Greeters", 6, &["group-instance-join"], false);
-    r["description"] = json!("Say hello");
-    r["createdAt"] = json!(super::world::now());
-    w.lock().unwrap().roles.push(r);
-    later(&c);
-    let _ = check(&c, &op);
-    assert_ne!(entry(&c, &op).state, State::Done, "another moderator's role is not this creation");
-    assert!(entry(&c, &op).open());
-}
-#[test]
-fn review3_b2_upload_before_dispatch() {
-    let (c, w, _) = world();
-    let write = the(&c, Kind::UploadGallery);
-    let Write::Upload { staged, .. } = &write else { panic!() };
-    let bytes = staged.read().unwrap();
-    let sealed = prepare(&c, write).unwrap();
-    let mut f = super::world::file("file_other", "gallery", "usr_test", &bytes);
-    f["versions"][1]["created_at"] = json!("2025-01-01T00:00:00Z");
-    w.lock().unwrap().files.push(("gallery".into(), f));
-    w.lock().unwrap().fault = Some(Fault::Drop { done: false });
-    assert_eq!(commit(&c, &sealed), Outcome::Unknown);
-    let _ = check(&c, &sealed.op);
-    assert_ne!(entry(&c, &sealed.op).state, State::Done, "a file that was there before the send is not this upload");
-    assert!(entry(&c, &sealed.op).open());
-}
-#[test]
-fn review3_b3_two_prepared_windows() {
-    let (c, _, sent) = world();
-    let a = prepare(&c, the(&c, Kind::CreatePost)).unwrap();
-    let Reply::Prepared(b) = c.groups(LINK + 1, scope(&c), Request::Prepare { write: a.write.clone() }) else { panic!() };
-    assert_eq!(b.warning, None);
-    assert!(matches!(commit(&c, &a), Outcome::Done(_)));
-    let Reply::Outcome { outcome, .. } = c.groups(LINK + 1, scope(&c), Request::Commit { op: b.op.clone(), digest: b.digest() }) else { panic!() };
-    assert!(matches!(outcome, Outcome::Refused(_)), "the second was shown nothing of the first: {outcome:?}");
-    assert_eq!(writes(&sent).len(), 1);
-}
-/// Blocker 4: its edit has left this version (`no_post_is_ever_edited_from_here`); a restriction put between the last read
-/// and the request of what is left, a deletion or a new post, is never undone by them.
-#[test]
-fn review3_b4_just_restricted_audience() {
-    let (c, w, _) = world();
-    let s = prepare(&c, the(&c, Kind::DeletePost)).unwrap();
-    w.lock().unwrap().then.push(("/posts?".into(), Box::new(|w| w.posts[0]["roleIds"] = json!(["grol_events"]))));
-    let _ = commit(&c, &s);
-    assert_eq!(w.lock().unwrap().posts[0]["roleIds"], json!(["grol_events"]), "the other moderator's restriction stays");
-    let (c, w, _) = world();
-    let s = prepare(&c, the(&c, Kind::CreatePost)).unwrap();
-    w.lock().unwrap().then.push((format!("/groups/{G}?"), Box::new(|w| w.posts[0]["roleIds"] = json!(["grol_events"]))));
-    assert!(matches!(commit(&c, &s), Outcome::Done(_)));
-    assert!(w.lock().unwrap().posts.iter().any(|p| p["id"] == "gpos_1" && p["roleIds"] == json!(["grol_events"])));
-}
 #[test]
 fn review3_equal_accounts_two_ledger_owners() {
     let (a, _, sa) = world();

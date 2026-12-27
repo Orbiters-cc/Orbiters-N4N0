@@ -28,11 +28,6 @@ impl WidgetCtx {
     pub(crate) fn evict(&mut self) {
         self.0 = None;
     }
-
-    #[cfg(test)]
-    pub(crate) fn is_loaded(&self) -> bool {
-        self.0.is_some()
-    }
 }
 
 // --------------------------------------------------------------------------------------------- the menu mismatch corner

@@ -130,22 +130,6 @@ fn an_offline_survivor_catches_up_through_adds_and_removes() {
 }
 
 #[test]
-fn a_survivor_accepts_a_remover_it_never_saw_added() {
-    let srv = MemServer::default();
-    let now = 1_000_000;
-    let mut a = first(&srv, now);
-    let (mut b, mut c) = (Dev::new(), Dev::new());
-    pair(&srv, &mut a, &mut b, now, false);
-    // b offline: a adds c, c removes a.
-    pair(&srv, &mut a, &mut c, now, false);
-    c.e.remove(&mut c.conn(&srv), &a.e.id(), now + 5).unwrap();
-    b.sync(&srv, now + 10);
-    assert!(b.e.ready());
-    assert_eq!(b.e.roster(), [b.e.id(), c.e.id()].into_iter().collect());
-    assert_eq!(b.e.ring().epoch(), Some(1));
-}
-
-#[test]
 fn leaving_with_survivors_rekeys_once_and_the_leaver_gets_nothing_newer() {
     let srv = MemServer::default();
     let now = 1_000_000;

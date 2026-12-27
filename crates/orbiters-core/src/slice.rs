@@ -425,14 +425,23 @@ mod tests {
         second.lines.push("three".into());
         second.lines.pop();
         second.settings.0 = 7;
+        second.world.people[0] = "Ada".into();
         second.open = true;
         assert!(!second.same(&first), "written to");
+        assert_eq!(changes(&second, &first).1, 0, "equal parts do not travel, same or not");
         second.settle(&first);
         assert!(second.same(&first));
-        // What cannot be compared has changed once it was written to.
+        // What cannot be compared has changed, and travels, once it was written to.
         second.job.0 = 1;
+        assert_eq!(changes(&second, &first), (r#"{"job":1}"#.into(), 1));
         second.settle(&first);
         assert!(!second.same(&first));
+        // `set` leaves a part set to what it was alone.
+        let mut third = second.clone();
+        assert!(!third.settings.set((7, "seven".into())));
+        assert!(Slice::same(&third.settings, &second.settings));
+        assert!(third.settings.set((9, "nine".into())));
+        assert_eq!((third.settings.0, second.settings.0), (9, 7));
     }
 
     #[test]
@@ -461,36 +470,6 @@ mod tests {
         let mut fresh = State::default();
         apply_changes(&mut fresh, &json).unwrap();
         assert_eq!(fresh, second);
-    }
-
-    #[test]
-    fn a_part_touched_and_left_as_it_was_is_the_same_part_again() {
-        let first = busy();
-        let mut second = first.clone();
-        // Written to, with what it held already: its own allocation now, equal to the one handed out.
-        second.lines.retain(|_| true);
-        second.world.people[0] = "Ada".into();
-        assert!(!Slice::same(&second.lines, &first.lines) && second.lines == first.lines);
-        assert_eq!(changes(&second, &first).1, 0, "equal parts do not travel, same or not");
-        second.settle(&first);
-        assert!(Slice::same(&second.lines, &first.lines) && Slice::same(&second.world.people, &first.world.people));
-        // A part that is not compared travels as soon as it was written to, and stays its own.
-        second.job.0 = 1;
-        assert_eq!(changes(&second, &first), (r#"{"job":1}"#.into(), 1));
-        second.settle(&first);
-        assert!(!Slice::same(&second.job, &first.job));
-        let mut second = first.clone();
-        // One that did change keeps its own.
-        second.lines.push("three".into());
-        second.settle(&first);
-        assert!(!Slice::same(&second.lines, &first.lines));
-        // `set` leaves a part set to what it was alone.
-        let mut third = second.clone();
-        assert!(!third.settings.set((7, "seven".into())));
-        assert!(Slice::same(&third.settings, &second.settings));
-        assert!(third.settings.set((9, "nine".into())));
-        assert_eq!(third.settings.0, 9);
-        assert_eq!(second.settings.0, 7);
     }
 
     #[test]

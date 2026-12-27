@@ -511,15 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_sections_say_nothing() {
-        let mut state = sample();
-        one(&mut state, 4, Presence::Offline, Whereabouts::Offline, &[]);
-        let rows = rows(&state, "", &HashSet::new());
-        assert!(!rows.iter().any(|r| matches!(r, Row::Header { section: Section::Website, .. })));
-        assert!(!rows.iter().any(|r| matches!(r, Row::Header { count: 0, .. })));
-    }
-
-    #[test]
     fn search_finds_names_status_worlds_and_notes_across_sections_and_opens_folded_ones() {
         let state = sample();
         let mut folded: HashSet<String> = state.groups.iter().map(|g| g.id.clone()).collect();

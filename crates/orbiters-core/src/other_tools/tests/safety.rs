@@ -151,9 +151,10 @@ fn a_database_another_program_holds_is_left_at_once() {
         busy_day(&mut b);
         let holder = b.db();
         holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let began = std::time::Instant::now();
         assert_eq!(b.pass().standing, Standing::Cannot(Why::Locked));
-        assert!(began.elapsed() < Duration::from_secs(2));
+        // How long a write waits for the other program's: a quarter of a second, not SQLite's or the library's own five.
+        let waits: i64 = open_theirs(&b.found.path).unwrap().query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert!(waits <= 250, "{waits} ms");
         holder.execute_batch("ROLLBACK").unwrap();
         assert!(b.wrote() > 0);
     }
@@ -423,13 +424,14 @@ fn with_nothing_new_the_database_is_not_even_opened() {
 /// This very test, run again as a child, dies with everything written and nothing committed.
 #[test]
 fn killed_in_the_middle_the_file_is_as_it_was() {
+    let _real = orbiters_test_disk::really();
     const VAR: &str = "ORBITERS_TEST_KILLED_IN_WRITE";
     if let Ok(path) = std::env::var(VAR) {
         let mut b = Bench::new(Tool::Vrcnext);
         b.found.path = PathBuf::from(path);
         busy_day(&mut b);
-        // More than SQLite keeps in memory, so that pages are in the log when it dies.
-        let many: Vec<Event> = (0..1900).map(|i| Event { b: "x".repeat(200_000), ..moved((i % 200) as u8, T + 2 * MIN + i * 10, A, &format!("wrld_{i}:7"), 1) }).collect();
+        // More than SQLite keeps in memory (8 MB), so that pages are in the log when it dies.
+        let many: Vec<Event> = (0..150).map(|i| Event { b: "x".repeat(200_000), ..moved(i as u8, T + 2 * MIN + i * 10, A, &format!("wrld_{i}:7"), 1) }).collect();
         b.journal(&many);
         at_commit(|| std::process::abort());
         b.pass();
@@ -453,61 +455,4 @@ fn killed_in_the_middle_the_file_is_as_it_was() {
     assert_eq!(b.count("friend_events"), 0);
     assert!(sound_now(&b.db()));
     assert_eq!(b.rows("SELECT name FROM sqlite_schema"), schema);
-}
-
-/// `cargo test -p orbiters-core --release -- --ignored --nocapture a_million_rows`.
-#[test]
-#[ignore = "a timing, for a person to read"]
-fn a_million_rows() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        let fill = if tool == Tool::Vrcnext {
-            format!("INSERT INTO friend_events (id, type, timestamp, friend_id, friend_name, location, world_id) SELECT 'e' || i, 'friend_gps', strftime('%Y-%m-%dT%H:%M:%S.0000000Z', {} + i * 20, 'unixepoch'), 'usr_' || (i % 500), 'Someone', 'wrld_' || i || ':1~region(eu)', 'wrld_' || i FROM n", T / 1000 - 20_000_000)
-        } else {
-            format!("INSERT INTO {U}_feed_gps (created_at, user_id, display_name, location, world_name, previous_location, time, group_name) SELECT strftime('%Y-%m-%dT%H:%M:%S.000Z', {} + i * 20, 'unixepoch'), 'usr_' || (i % 500), 'Someone', 'wrld_' || i || ':1~region(eu)', 'World', 'wrld_x:1', 1000, '' FROM n", T / 1000 - 20_000_000)
-        };
-        b.db().execute_batch(&format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000) {fill}")).unwrap();
-        busy_day(&mut b);
-        let first = b.pass();
-        b.journal(&[online(2, b.now + MIN, A), moved(1, b.now + MIN, B, A, 60)]);
-        b.now += HOUR;
-        let second = b.pass();
-        println!("{tool:?}: {} MB; first pass (check and copy) {} ms, lock {} ms, log {} ms; next {} ms, lock {} ms, log {} ms", std::fs::metadata(&b.found.path).unwrap().len() >> 20, first.took_ms, first.held_ms, first.log_ms, second.took_ms, second.held_ms, second.log_ms);
-        assert!(first.wrote > 0 && second.wrote > 0 && first.held_ms < 1000 && second.held_ms < 1000);
-        // A backlog: 200 friends, 2,000 moves.
-        let from = b.now;
-        let moves: Vec<Event> = (0..2000).map(|i| moved((i % 200) as u8, from + MIN + i * 1000, &format!("wrld_{}:7", i - 200), &format!("wrld_{i}:7"), 1)).collect();
-        b.journal(&moves);
-        b.now += HOUR;
-        let many = b.pass();
-        println!("{tool:?}: 2,000 moves: {} written in {} ms, lock {} ms at most, log {} ms", many.wrote, many.took_ms, many.held_ms, many.log_ms);
-        assert!(many.wrote >= 1990 && many.held_ms < 250, "{many:?}");
-        // The tool was ended by force and left a long log; it starts, and writes, while that is taken in.
-        b.leave_a_log(300);
-        let path = b.found.path.clone();
-        b.journal(&[online(3, b.now + MIN, A)]);
-        b.now += HOUR;
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (after, longest) = std::thread::scope(|s| {
-            let other = s.spawn(|| {
-                let db = Connection::open(&path).unwrap();
-                db.busy_timeout(Duration::from_secs(20)).unwrap();
-                db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-                let mut longest = Duration::ZERO;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let at = std::time::Instant::now();
-                    db.execute("UPDATE filler SET x = x WHERE rowid = 0", []).unwrap();
-                    longest = longest.max(at.elapsed());
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
-                longest
-            });
-            let after = b.pass();
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            (after, other.join().unwrap())
-        });
-        println!("{tool:?}: a log of 300 MB: {} written, log taken in in {} ms; another writer waited {} ms at most", after.wrote, after.log_ms, longest.as_millis());
-        assert!(longest < Duration::from_secs(1));
-    }
 }

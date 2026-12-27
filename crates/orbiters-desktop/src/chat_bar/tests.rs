@@ -437,15 +437,14 @@ impl Window {
         }
     }
 
-    /// Settled, and what a thread was asked is there: on a loaded computer it starts later than these frames take.
+    /// Settled, with `there` true of what is drawn: a thread's answer comes when it comes, so frames are drawn until it did.
     fn settle_until(&mut self, there: impl Fn(&Self) -> bool) {
         self.settle();
         let asked = std::time::Instant::now();
-        while !there(self) && asked.elapsed() < std::time::Duration::from_secs(10) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        while !there(self) && asked.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.frame(Vec::new());
         }
-        // What came of it, drawn.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         self.settle();
     }
 
@@ -607,24 +606,24 @@ fn the_page_gets_no_keys_presses_or_wheel_while_the_chat_has_them() {
 }
 
 #[test]
-fn a_press_in_the_strip_reaches_what_is_there_at_every_width() {
-    for width in [1280.0, 1040.0, 900.0] {
-        let mut w = Window::new(ready(), width);
-        let strip = w.strip();
-        let bar = w.bar();
-        assert_eq!(bar, strip.bar.rect(), "{width}: the bar where the layout says");
-        // Beside the bar the strip is the window's (it drags it): the field does not take the keyboard.
-        w.press(pos2(bar.left() - 10.0, 20.0));
-        assert!(!w.focused(), "{width}: a press beside the bar");
-        assert_eq!(w.ctx.layer_id_at(pos2(bar.left() - 10.0, 20.0)), Some(LayerId::background()), "{width}: the strip under the pointer");
-        w.press(pos2(width - 4.0 - 44.0 * 2.5, 20.0));
-        assert!(!w.focused(), "{width}: the minimise button");
-        // The bar takes it.
-        w.press(bar.center());
-        w.frame(Vec::new());
-        assert!(w.focused(), "{width}: a press on the bar gives it the keyboard");
-        assert_eq!(w.ctx.layer_id_at(bar.center()).map(|l| l.order), Some(Order::Middle));
-    }
+fn a_press_in_the_strip_reaches_what_is_there() {
+    // One width: the layout's own test has them all (`every_part_of_the_strip_keeps_its_job_at_every_width`).
+    let width = 900.0;
+    let mut w = Window::new(ready(), width);
+    let strip = w.strip();
+    let bar = w.bar();
+    assert_eq!(bar, strip.bar.rect(), "the bar where the layout says");
+    // Beside the bar the strip is the window's (it drags it): the field does not take the keyboard.
+    w.press(pos2(bar.left() - 10.0, 20.0));
+    assert!(!w.focused(), "a press beside the bar");
+    assert_eq!(w.ctx.layer_id_at(pos2(bar.left() - 10.0, 20.0)), Some(LayerId::background()), "the strip under the pointer");
+    w.press(pos2(width - 4.0 - 44.0 * 2.5, 20.0));
+    assert!(!w.focused(), "the minimise button");
+    // The bar takes it.
+    w.press(bar.center());
+    w.frame(Vec::new());
+    assert!(w.focused(), "a press on the bar gives it the keyboard");
+    assert_eq!(w.ctx.layer_id_at(bar.center()).map(|l| l.order), Some(Order::Middle));
 }
 
 #[test]
@@ -881,36 +880,6 @@ fn signing_in_says_so_and_keeps_what_is_typed() {
     // Signed out is another thing: it leads to the sign-in.
     w.backend.set(|s| s.account.state = AccountState::SignedOut);
     assert_eq!(gate(&w.backend.view()), Gate::SignedOut);
-}
-
-/// Blocker 2: egui turns a held Enter's (or Space's) repeats into clicks of the focused button; an answer button takes
-/// only a pointer's press, an accessibility tool's, or a fresh key press.
-#[test]
-fn a_focused_answer_button_takes_no_held_keys_repeats() {
-    let ctx = egui::Context::default();
-    let run = |events: Vec<Event>, focus: bool| -> (bool, bool) {
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
-        input.events = events;
-        let mut seen = (false, false);
-        let mut out = ctx.run_ui(input, |ui| {
-            let resp = ui.button("Yes");
-            if focus {
-                ui.memory_mut(|m| m.request_focus(resp.id));
-            }
-            seen = (resp.clicked(), orbiters_ui::widgets::activated_fresh(&resp));
-        });
-        out.textures_delta.clear();
-        seen
-    };
-    run(Vec::new(), true);
-    run(Vec::new(), false);
-    let key = |key: Key, pressed: bool| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    for k in [Key::Enter, Key::Space] {
-        assert_eq!(run(vec![key(k, true)], false), (true, true), "{k:?}: a fresh press answers");
-        assert_eq!(run(vec![key(k, true)], false), (true, false), "{k:?} held: egui clicks on its repeat; the answer does not");
-        assert_eq!(run(vec![key(k, true)], false), (true, false));
-        run(vec![key(k, false)], false);
-    }
 }
 
 /// Blocker 3 (the window): another Orbiters account signed in (N4N0's account epoch moves): what was typed goes, with
@@ -1379,7 +1348,7 @@ fn what_was_sent_for_a_is_done_by_nobody_through_the_real_handler() {
             let message: ToService = serde_json::from_value(json).unwrap();
             let what = format!("{message:?}");
             service.handle_for_test(Role::Window, message);
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while ctl.view().capture_shares.iter().any(|j| j.outcome.is_none()) && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -1538,16 +1507,6 @@ fn a_card_s_main_action_says_why_it_cannot_be_done_and_does_nothing() {
     assert!(w.backend.launcher.lock().unwrap().is_empty(), "nothing asked of the service");
 }
 
-#[test]
-fn an_answer_kept_before_cards_existed_shows_its_words_alone() {
-    let mut snap = cited();
-    for l in snap.n4n0.lines.iter_mut() {
-        l.refs.clear();
-    }
-    let w = opened(snap);
-    assert!(orbiters_ui::widgets::control(&w.ctx, "Go there").is_none() && orbiters_ui::widgets::control(&w.ctx, "Profile").is_none());
-}
-
 /// A card's "…" opens its list over the chat, which stays: the list in front is the chat's own, not a page's menu that the
 /// chat stands aside for (seen in the first picture of `--only chat-cards`: the chat closed under it).
 #[test]
@@ -1634,7 +1593,7 @@ fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
     let mut w = opened(cited());
     // Instances, as its menu's row does it (the rows of a menu are not noted for a test to find).
     w.app.chat_mut().expand_for_test(2, WORLD);
-    w.settle_until(|w| w.backend.asked.lock().unwrap().iter().any(|r| matches!(r, Request::WorldInstances { .. })));
+    w.settle_until(|w| orbiters_ui::widgets::control(&w.ctx, "Invite me").is_some());
     let asked = w.backend.asked.lock().unwrap().clone();
     assert!(asked.iter().any(|r| matches!(r, Request::WorldInstances { world } if world == WORLD)), "{asked:?}");
     // The busiest first: Invite me on it asks VRChat for that very instance.

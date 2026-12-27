@@ -5,9 +5,17 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The app is a library, its program a few lines (src/program.rs): cargo starts a library as soon as what it uses is type-checked, a program only
+# once all of it is compiled, and this crate is the last and longest of a release's build. Its tests are the library's: `cargo test --lib`.
+[lib]
+path = "src/main.rs"
+doctest = false
+
 [[bin]]
 name = "orbiters-desktop"
-path = "src/main.rs"
+path = "src/program.rs"
+test = false
+harness = false
 
 [features]
 default = []
@@ -117,6 +125,7 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] 
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter", "UNNotificationSound", "UNError"] }
 
 [dev-dependencies]
+orbiters-test-disk = { workspace = true }
 orbiters-core = { workspace = true, features = ["test-support"] }
 orbiters-world-map = { workspace = true, features = ["test-support"] }
 orbiters-addon = { workspace = true, features = ["package", "fake"] }

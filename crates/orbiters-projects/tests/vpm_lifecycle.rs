@@ -1,4 +1,5 @@
 //! Exercise the real resolver/installer against a loopback repository and disposable projects.
+use orbiters_test_disk as _;
 use orbiters_projects::{gallery, templates, vpm};
 use serde_json::json;
 use std::collections::BTreeMap;

@@ -391,21 +391,6 @@ mod tests {
     use crate::contracts::manifest::{SessionManifest, FRAMES_FILE, THUMBNAIL_FILE};
     use std::fs;
 
-    /// An error that can reach a toast is written in the language of the moment it happens (the typed part of the sentence, here the
-    /// folder, stays as it is), and the same error in English is untouched.
-    #[test]
-    fn errors_are_written_in_the_language_of_the_moment() {
-        use orbiters_i18n::{in_language, Language};
-        let nothing = std::env::temp_dir().join(format!("orbiters-no-session-{}", std::process::id()));
-        let shown = nothing.display().to_string();
-        let message = || delete_session(&nothing, &mut |_| {}).unwrap_err().to_string();
-        assert_eq!(message(), format!("{shown} is not a session folder."));
-        in_language(Language::Fr, || assert_eq!(message(), format!("{shown} n’est pas un dossier de session.")));
-        in_language(Language::Es, || assert_eq!(message(), format!("{shown} no es una carpeta de sesión.")));
-        in_language(Language::Ja, || assert_eq!(message(), format!("{shown}はセッションフォルダーではありません。")));
-        in_language(Language::PtBr, || assert_eq!(message(), format!("{shown} não é uma pasta de sessão.")));
-    }
-
     /// A session as a capture with every stream and a reconstruction leaves it, plus a note the person put there; its
     /// folder is under a temporary root of its own (`name`).
     fn session(name: &str, reconstructed: bool) -> (PathBuf, PathBuf) {

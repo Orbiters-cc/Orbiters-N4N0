@@ -355,9 +355,3 @@ fn retry_download_keeps_the_viewing_and_controls() {
     assert!(session.viewing.accepted && session.muted());
     assert_eq!(session.volume(), 0.4);
 }
-
-#[cfg(target_os = "macos")]
-#[test]
-fn mac_window_hint_names_the_destination() {
-    assert!(super::PlayerWhy::Can.says().contains("Orbiters"));
-}

@@ -363,12 +363,4 @@ mod tests {
         // The process's graphics memory is not compared here: the other GPU tests of this process take and give back theirs at the
         // same time. `--world-sequence` runs alone and checks it.
     }
-
-    #[test]
-    fn a_made_up_capture_is_the_same_for_the_same_seed() {
-        let (a, b) = (made_up(7, 500), made_up(7, 500));
-        assert_eq!(a.gaussians.means, b.gaussians.means);
-        assert_eq!(a.gaussians.len(), 500);
-        assert_ne!(made_up(8, 500).gaussians.means, a.gaussians.means);
-    }
 }

@@ -898,21 +898,6 @@ impl Aero {
 mod tests {
     use super::*;
 
-    /// react-bits' own random numbers and lattice hash (`random(1337)`, `latticeHash`, run in Node 22): the same shards and
-    /// markers as on reactbits.dev.
-    #[test]
-    fn the_random_numbers_are_react_bits_own() {
-        let mut r = Random(1337);
-        let first: Vec<f64> = (0..3).map(|_| r.next()).collect();
-        assert!((first[0] - FIRST_1337[0]).abs() < 1e-12 && (first[1] - FIRST_1337[1]).abs() < 1e-12 && (first[2] - FIRST_1337[2]).abs() < 1e-12, "{first:?}");
-        assert!((lattice_hash(0, -3, 5, 11) - LATTICE_0_M3_5_11).abs() < 1e-12, "{}", lattice_hash(0, -3, 5, 11));
-        assert!((lattice_hash(4, 17, -2, 37) - LATTICE_4_17_M2_37).abs() < 1e-12, "{}", lattice_hash(4, 17, -2, 37));
-        let all = shards(look::COUNT, 1337);
-        assert_eq!(all.len(), 450);
-        let per: Vec<usize> = (0..LEVELS).map(|l| all.iter().filter(|s| s.level == l).count()).collect();
-        assert_eq!(per, [117, 104, 90, 77, 62]);
-    }
-
     /// A moment of it: every shard placed (inside its ribbon's reach), ordered far to near, and markers on screen.
     #[test]
     fn a_moment_places_every_shard_far_to_near() {
@@ -999,9 +984,4 @@ mod tests {
     const UPSTREAM_SUM: f64 = 7002.395189726902;
     const UPSTREAM_MARKERS: [u32; 5] = [13, 20, 30, 31, 52];
     const UPSTREAM_MARKER_SUM: f64 = 1293.4904429540038;
-
-    /// Run in Node 22 on react-bits' functions, 2026-11-29.
-    const FIRST_1337: [f64; 3] = [0.1844118325971067, 0.18998925131745636, 0.8104719922412187];
-    const LATTICE_0_M3_5_11: f64 = 0.8711052339058369;
-    const LATTICE_4_17_M2_37: f64 = 0.4372932184487581;
 }

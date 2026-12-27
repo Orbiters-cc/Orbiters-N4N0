@@ -184,7 +184,7 @@ mod tests {
     }
 
     /// XCT-23: a minute in which nothing happens (no VRChat, no SteamVR, nobody signed in, no window) wakes the service less than
-    /// once a second in all, and publishes nothing. Most of what is left is the one look at the processes every three seconds: no
+    /// once a second in all, and publishes nothing: a third of one is looked at, at the same pace. Most of what is left is the one look at the processes every three seconds: no
     /// event says that a program starts. Beyond the loops started here: the OSC socket (four a minute), the bridge's keeper (none
     /// while nobody is signed in: `bridge::keeper`), the statistics' upload (one); `--idle-service` counts every thread.
     #[cfg(windows)]
@@ -202,7 +202,7 @@ mod tests {
             assert!(result.status.success(), "{} {}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
             return;
         }
-        const SECONDS: u64 = 60;
+        const SECONDS: u64 = 20;
         let mut settings = Settings::default();
         settings.osc.enabled = false;
         let ctl = Controller::new(settings);

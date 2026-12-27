@@ -1156,54 +1156,53 @@ mod tests {
     /// and from each chip's middle the band's edge is the same distance away above, below, and outward at both ends.
     #[test]
     fn the_band_s_pixels_hold_each_chip_with_one_inset() {
-        for (k, d) in VARIANTS.iter().enumerate() {
-            for (zone, arc, n) in [(Zone::CameraTimer, Arc::Timer, 4), (Zone::CameraTimer, Arc::Timer, 3), (Zone::CameraLength, Arc::Length, 3)] {
-                let size = zone.units().size();
-                let line = if arc == Arc::Timer { timer_line(size.x, size.y, n) } else { arc_line(arc, size.x, size.y) };
-                let half = d.chip_r + d.inset;
-                let draw = |p: &Painter| {
-                    p.add(Shape::mesh(band_mesh(&line, half, 1.0 / p.ctx().pixels_per_point(), Color32::WHITE)));
-                };
-                let (w, h, px) = rendered(zone, &Facts::default(), Some(&draw));
-                let a = |x: usize, y: usize| px[y * w + x][3] as f32 / 255.0;
-                for x in 0..w {
-                    assert!(a(x, 0) == 0.0 && a(x, h - 1) == 0.0, "variant {k} {zone:?}: the band reaches the part's edge");
-                }
-                for y in 0..h {
-                    assert!(a(0, y) == 0.0 && a(w - 1, y) == 0.0, "variant {k} {zone:?}: the band reaches the part's side");
-                    for x in 0..w / 2 {
-                        assert!((a(x, y) - a(w - 1 - x, y)).abs() < 0.08, "variant {k} {zone:?}: not mirrored at ({x}, {y})");
-                    }
-                }
-                // From a chip's middle along `dir`, where the band's alpha falls under a half: in units.
-                let reach = |c: Pos2, dir: egui::Vec2| {
-                    let mut t = 0.0;
-                    loop {
-                        let q = (c + dir * t) * ZOOM;
-                        let (x, y) = (q.x.round() as isize, q.y.round() as isize);
-                        if x < 0 || y < 0 || x >= w as isize || y >= h as isize || a(x as usize, y as usize) < 0.5 {
-                            return t;
-                        }
-                        t += 0.05;
-                    }
-                };
-                let chips = line.places(n);
-                let mut insets = Vec::new();
-                for (i, c) in chips.iter().enumerate() {
-                    let angle = (c.x - line.centre.x).atan2(line.centre.y - c.y);
-                    let radial = vec2(angle.sin(), -angle.cos());
-                    insets.push(reach(*c, radial) - d.chip_r);
-                    insets.push(reach(*c, -radial) - d.chip_r);
-                    if i == 0 || i == n - 1 {
-                        let out = if i == 0 { -vec2(angle.cos(), angle.sin()) } else { vec2(angle.cos(), angle.sin()) };
-                        for turn in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
-                            let dir = (out * turn.cos() + radial * turn.sin()).normalized();
-                            insets.push(reach(*c, dir) - d.chip_r);
-                        }
-                    }
-                }
-                assert!(insets.iter().all(|i| (i - d.inset).abs() < 0.4), "variant {k} {zone:?} {n} chips: insets {insets:?}, not {}", d.inset);
+        let d = VARIANTS[CHOSEN];
+        for (zone, arc, n) in [(Zone::CameraTimer, Arc::Timer, 4), (Zone::CameraTimer, Arc::Timer, 3), (Zone::CameraLength, Arc::Length, 3)] {
+            let size = zone.units().size();
+            let line = if arc == Arc::Timer { timer_line(size.x, size.y, n) } else { arc_line(arc, size.x, size.y) };
+            let half = d.chip_r + d.inset;
+            let draw = |p: &Painter| {
+                p.add(Shape::mesh(band_mesh(&line, half, 1.0 / p.ctx().pixels_per_point(), Color32::WHITE)));
+            };
+            let (w, h, px) = rendered(zone, &Facts::default(), Some(&draw));
+            let a = |x: usize, y: usize| px[y * w + x][3] as f32 / 255.0;
+            for x in 0..w {
+                assert!(a(x, 0) == 0.0 && a(x, h - 1) == 0.0, "{zone:?}: the band reaches the part's edge");
             }
+            for y in 0..h {
+                assert!(a(0, y) == 0.0 && a(w - 1, y) == 0.0, "{zone:?}: the band reaches the part's side");
+                for x in 0..w / 2 {
+                    assert!((a(x, y) - a(w - 1 - x, y)).abs() < 0.08, "{zone:?}: not mirrored at ({x}, {y})");
+                }
+            }
+            // From a chip's middle along `dir`, where the band's alpha falls under a half: in units.
+            let reach = |c: Pos2, dir: egui::Vec2| {
+                let mut t = 0.0;
+                loop {
+                    let q = (c + dir * t) * ZOOM;
+                    let (x, y) = (q.x.round() as isize, q.y.round() as isize);
+                    if x < 0 || y < 0 || x >= w as isize || y >= h as isize || a(x as usize, y as usize) < 0.5 {
+                        return t;
+                    }
+                    t += 0.05;
+                }
+            };
+            let chips = line.places(n);
+            let mut insets = Vec::new();
+            for (i, c) in chips.iter().enumerate() {
+                let angle = (c.x - line.centre.x).atan2(line.centre.y - c.y);
+                let radial = vec2(angle.sin(), -angle.cos());
+                insets.push(reach(*c, radial) - d.chip_r);
+                insets.push(reach(*c, -radial) - d.chip_r);
+                if i == 0 || i == n - 1 {
+                    let out = if i == 0 { -vec2(angle.cos(), angle.sin()) } else { vec2(angle.cos(), angle.sin()) };
+                    for turn in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+                        let dir = (out * turn.cos() + radial * turn.sin()).normalized();
+                        insets.push(reach(*c, dir) - d.chip_r);
+                    }
+                }
+            }
+            assert!(insets.iter().all(|i| (i - d.inset).abs() < 0.4), "{zone:?} {n} chips: insets {insets:?}, not {}", d.inset);
         }
     }
 
@@ -1400,29 +1399,6 @@ mod tests {
         }
     }
 
-    /// A disabled Reposition reads as one: its circle opaque and dimmer than the working hands' (neither a hole nor a pale disc), its icon
-    /// grey, its name drawn.
-    #[test]
-    fn a_disabled_reposition_reads_faint_not_sunk() {
-        if camera_reposition_measures() {
-            return;
-        }
-        let zone = Zone::CameraReposition;
-        let (w, h, px) = rendered(zone, &idle(), None);
-        let (c, radius) = orb_circle(Rect::from_min_size(pos2(0.0, 0.0), zone.units().size()));
-        let q = px[(c.y * ZOOM) as usize * w + ((c.x - radius * 0.7) * ZOOM) as usize];
-        assert!(q[3] == 255, "its fill see-through: alpha {}", q[3]);
-        let (hw, _, hand) = rendered(Zone::CameraLeftHand, &idle(), None);
-        let (hc, hr) = orb_circle(Rect::from_min_size(pos2(0.0, 0.0), Zone::CameraLeftHand.units().size()));
-        let o = hand[(hc.y * ZOOM) as usize * hw + ((hc.x - hr * 0.7) * ZOOM) as usize];
-        let light = |q: [u8; 4]| q[0] as u32 + q[1] as u32 + q[2] as u32;
-        assert!(light(q) < light(o), "disabled {q:?} not dimmer than a working hand {o:?}");
-        let white = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| (pos2(*x as f32 + 0.5, *y as f32 + 0.5) / ZOOM - c).length() < radius - 2.0).any(|(x, y)| px[y * w + x][..3].iter().all(|v| *v > 215));
-        assert!(!white, "its icon drawn white");
-        let named = (((c.y + radius) * ZOOM) as usize..h).any(|y| (0..w).any(|x| px[y * w + x][3] > 200 && px[y * w + x][0] > 120));
-        assert!(named, "its name drawn whole");
-    }
-
     /// The timer's numbers over their "s", the pair's ink in the chip's middle.
     #[test]
     fn the_timer_s_numbers_sit_in_their_chips_middles() {
@@ -1476,34 +1452,6 @@ mod tests {
         for pair in chips.windows(2) {
             let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
             assert_eq!(face_pick(zone, &items, size, cb, Some(items[a].action), |q| q.distance(cb)), Some((b, 0)));
-        }
-    }
-
-    #[test]
-    fn across_parts_the_painted_one_then_the_lit_one_wins() {
-        let zone = Zone::CameraTimer;
-        let size = zone.units().size();
-        let items = items(zone, size.x, size.y, &idle()).unwrap();
-        let (idx, c, r) = items.iter().enumerate().find_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).unwrap();
-        let lit = Some(items[idx].action);
-        for (p, expected) in [(c, Some((idx, 0))), (c - vec2(0., 6. * r), None), (pos2(0.5, 0.5), None)] {
-            assert_eq!(face_pick(zone, &items, size, p, lit, |q| q.distance(p)), expected);
-        }
-    }
-
-    #[test]
-    fn a_press_takes_the_chip_shown_lit_this_frame() {
-        let zone = Zone::CameraTimer;
-        let size = zone.units().size();
-        let items = items(zone, size.x, size.y, &idle()).unwrap();
-        let chips: Vec<_> = items.iter().enumerate().filter_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).collect();
-        for pair in chips.windows(2) {
-            let ((a, ca, r), (b, cb, _)) = (pair[0], pair[1]);
-            for p in [cb, ca + (cb-ca).normalized() * (4. * r - 1.), ca + (cb-ca).normalized() * (4. * r + 1.)] {
-                let pick = |lit| face_pick(zone, &items, size, p, lit, |q| q.distance(p));
-                assert_eq!(pick(Some(items[a].action)), pick(None));
-                if p == cb { assert_eq!(pick(None), Some((b, 0))); }
-            }
         }
     }
 

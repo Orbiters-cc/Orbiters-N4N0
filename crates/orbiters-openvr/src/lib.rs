@@ -1494,22 +1494,4 @@ mod tests {
         assert_eq!(role_name(DeviceClass::Hmd, ControllerRole::Invalid, None), "head");
         assert_eq!(role_name(DeviceClass::GenericTracker, ControllerRole::Invalid, Some("vive_tracker_handed")), "");
     }
-
-    #[test]
-    #[ignore = "connects to SteamVR when it runs"]
-    fn background_client_never_starts_steamvr() {
-        // With SteamVR closed this fails with "not running" (121) instead of launching it; with SteamVR open it
-        // connects and lists the headset.
-        match Client::connect(AppType::Background) {
-            Ok(c) => {
-                let mut poses = [Pose::default(); MAX_DEVICES];
-                c.poses(Universe::Standing, &mut poses);
-                eprintln!("connected; device 0: {:?} {:?}", c.device_class(0), c.string_property(0, prop::MODEL_NUMBER));
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                assert!(matches!(e, Error::NotInstalled | Error::Init(_) | Error::Load(_)), "{e:?}");
-            }
-        }
-    }
 }

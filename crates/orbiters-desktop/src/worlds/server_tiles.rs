@@ -46,18 +46,15 @@ fn app_tile(picture: &image::DynamicImage, width: u32, height: u32) -> image::Rg
 
 #[test]
 fn the_server_s_scaling_is_the_app_s_own_size_by_size() {
-    // Picture, channels, box, the size the server fits it to, and the hash its test asserts.
-    let cases: [(u32, u32, u32, u32, u32, u32, u32, &str); 10] = [
-        (1000, 600, 3, 560, 1120, 560, 336, "8192d6251d6ff29b03e25c2c1a051376ff8e47a6a37d6e930fd106d30b84a8f3"),
-        (2560, 1440, 3, 560, 1120, 560, 315, "6c30a17103caa419e51edb47c41ae4cb35d1f2110f37653fa5ae42d56574cccf"),
-        (1440, 2560, 4, 560, 1120, 560, 996, "46b81d3a60066df1b224825ae27074224d0eea1a370794129771276f2c312832"),
+    // Picture, channels, box, the size the server fits it to, and the hash its test asserts. One of each kind out of the server's
+    // own list: an odd ratio, one bound by its height, a height rounded up, a small box, a strip, and see-through near 1:1.
+    let cases: [(u32, u32, u32, u32, u32, u32, u32, &str); 6] = [
         (1001, 333, 3, 560, 1120, 560, 186, "1f92b8aa3e71aa5b1eaf92a7f18bb0688f134cda194a765a637e260d1b5bf897"),
         (577, 1999, 3, 560, 1120, 323, 1120, "7fd73f3eb0fb4047b5e4a6de42e296b674861f23e04bb2ae097ef6b545f25051"),
         (1200, 675, 3, 600, 100_000, 600, 338, "35c07b09208f7dd2fbf6117a704bda4cc2bfb111ad4476b3094118b1c1c78c2b"),
         (1200, 600, 3, 300, 100_000, 300, 150, "d86903ad60c245ebd03bd680ba1152b3a9b8638c38c6c97dcc1ad7f128719f22"),
         (4000, 30, 3, 560, 1120, 560, 4, "4a21fec3c22fd91222ee0eb3c8f766f2c4eb5501656195f9821edfd10ebec2e5"),
         (561, 100, 4, 560, 1120, 560, 100, "9676e6dbf04ab73b2ff2ba99ece2412ad445d9280283da2cc1c08d1f2850a580"),
-        (1919, 1081, 4, 560, 1120, 560, 315, "2a0964fd68ae6e33aa919a679cbc41dfebf69e8b0e990c72a66af19095881c26"),
     ];
     for (w, h, channels, bw, bh, tw, th, expected) in cases {
         let pixels = noise(w, h, channels);

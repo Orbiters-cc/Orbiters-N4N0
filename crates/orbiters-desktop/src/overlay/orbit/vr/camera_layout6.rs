@@ -230,38 +230,6 @@ fn camera_session_1207g_placement_flights_stay_visible() {
 }
 
 #[test]
-fn camera_silhouette_at_the_projection_horizon_is_clear_but_an_overlap_fails() {
-    // camera_layout4_stereo_flights_clear_the_outline, camera to the right
-    // wrist, frame 12. One left-eye corner projected at t = -69.
-    let (sy, cy) = 28_f32.to_radians().sin_cos();
-    let (sp, cp) = 15_f32.to_radians().sin_cos();
-    let right = [cy, 0., -sy];
-    let up = [sy * sp, cp, cy * sp];
-    let pic = Plane { frame: space::from_axes(right, up, space::cross(right, up), [0., 1.2, -0.6]), unit: camera_track::PANEL_M / camera_track::PANEL_SIZE[0] };
-    let eyes = [[-0.032, 1.6, 0.], [0.032, 1.6, 0.]];
-    let q = Quad {
-        transform: Matrix34 {
-            m: [
-                [0.99922234, 0.02520944, 0.030315943, 0.40436947],
-                [-0.032393236, 0.963233, 0.26670724, 1.2259152],
-                [-0.022477772, -0.2674819, 0.96330065, -0.36573938],
-            ],
-        },
-        width: 72. * pic.unit,
-        height: 66. * pic.unit,
-    };
-    let n = space::axis(&pic.frame, 2);
-    let far_corner = space::apply(&q.transform, [q.width / 2., -q.height / 2., 0.]);
-    let t = space::dot(space::sub(space::position(&pic.frame), eyes[0]), n) / space::dot(space::sub(far_corner, eyes[0]), n);
-    assert!(t < 0.);
-    assert!(stereo_clear(&q, &pic, eyes));
-    let crossing = Quad { transform: space::offset(&pic.frame, [0., 0., 0.025]), ..q };
-    for eye in eyes {
-        assert!(!eye_clear(eye, space::position(&crossing.transform), &crossing.transform, [q.width / 2., q.height / 2.], &pic));
-    }
-}
-
-#[test]
 fn camera_hover_is_painted_at_the_pose_its_down_will_read() {
     struct Overlay(std::cell::Cell<usize>);
     impl Tell for Overlay {

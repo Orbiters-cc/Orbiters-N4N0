@@ -3006,9 +3006,12 @@ mod thumbnail_tests {
         state.thumb_preload_waited = true;
         let (_tx, rx) = mpsc::channel();
         state.thumb_preload = Some(rx);
+        // A hundred looks, each of which would wait [`PRELOAD_WAIT`] (25 s in all).
         let start = Instant::now();
-        state.poll_thumbs(&egui::Context::default());
-        assert!(start.elapsed() < Duration::from_secs(1));
+        for _ in 0..100 {
+            state.poll_thumbs(&egui::Context::default());
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
         assert!(state.thumb_preload.is_some());
     }
 

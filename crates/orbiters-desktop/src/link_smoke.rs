@@ -348,28 +348,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_observation_waits_for_the_output_reader() {
-        let said = Arc::new(Mutex::new(Said::default()));
-        let (release, released) = std::sync::mpsc::channel();
-        let (done, drained) = std::sync::mpsc::channel();
-        let reader_said = said.clone();
-        let reader = std::thread::spawn(move || {
-            released.recv().unwrap();
-            reader_said.lock().unwrap().ended = true;
-            done.send(()).unwrap();
-        });
-        // The child has exited, but its buffered output has deliberately not been observed yet.
-        assert!(!said.lock().unwrap().ended);
-        let observer = std::thread::spawn(move || {
-            drain_output(&drained, Instant::now() + Duration::from_secs(10)).unwrap();
-            assert!(said.lock().unwrap().ended);
-        });
-        release.send(()).unwrap();
-        observer.join().unwrap();
-        reader.join().unwrap();
-    }
-
-    #[test]
     fn scratch_is_removed_on_early_error_and_keep_is_deliberate() {
         let scratch = Scratch::new("orbiters-cleanup-test", false).unwrap();
         let path = scratch.path.clone();

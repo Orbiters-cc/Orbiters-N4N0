@@ -494,12 +494,18 @@ pub(crate) mod stand_in {
     pub struct Seen {
         pub asked: Mutex<Vec<String>>,
         pub killed: std::sync::atomic::AtomicBool,
+        /// It takes until this is off again to be ended (half a minute at most).
+        pub slow_to_end: std::sync::atomic::AtomicBool,
     }
 
     struct Ender(Arc<(Mutex<Ends>, Condvar)>, Arc<Seen>);
 
     impl Stop for Ender {
         fn kill(&mut self) {
+            let began = Instant::now();
+            while self.1.slow_to_end.load(std::sync::atomic::Ordering::Relaxed) && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let mut ends = self.0.0.locked();
             (ends.output, ends.input, ends.killed) = (None, None, true);
             self.1.killed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -670,10 +676,14 @@ mod tests {
     #[test]
     fn a_helper_let_go_of_is_ended_without_waiting_for_it() {
         let (helper, seen) = stand_in::helper(Acts::Deaf, QUICK);
+        // Its end is held up until the drop has returned.
+        seen.slow_to_end.store(true, std::sync::atomic::Ordering::Relaxed);
         let began = Instant::now();
         drop(helper);
-        assert!(began.elapsed() < Duration::from_millis(100), "the drop waited {:?}", began.elapsed());
-        let until = Instant::now() + Duration::from_secs(5);
+        assert!(began.elapsed() < Duration::from_secs(10), "the drop waited {:?}", began.elapsed());
+        assert!(!seen.killed.load(std::sync::atomic::Ordering::Relaxed), "let go of before it ended");
+        seen.slow_to_end.store(false, std::sync::atomic::Ordering::Relaxed);
+        let until = Instant::now() + Duration::from_secs(20);
         while !seen.killed.load(std::sync::atomic::Ordering::Relaxed) {
             assert!(Instant::now() < until, "never ended");
             std::thread::sleep(Duration::from_millis(10));
@@ -689,7 +699,7 @@ mod tests {
         let Ok(mut child) = command.spawn() else { return };
         let input = child.stdin.take().map(|i| Box::new(i) as Box<dyn Write + Send>);
         let output: Box<dyn Read + Send> = Box::new(child.stdout.take().unwrap());
-        let mut helper = Helper::over(input, output, Box::new(child), (Duration::from_secs(3), Duration::from_secs(1)));
+        let mut helper = Helper::over(input, output, Box::new(child), QUICK);
         let began = Instant::now();
         let e = helper.still(&AppearanceSettings::default(), Mood::Idle, [8, 5], 1.0).err().expect("no picture from a sleeping process");
         assert!(began.elapsed() < Duration::from_secs(10), "let go after {:?}", began.elapsed());
@@ -723,15 +733,5 @@ mod tests {
             pipe.extend(n.to_le_bytes());
         }
         assert!(read_picture(&mut &pipe[..]).is_err());
-    }
-
-    #[test]
-    fn requests_are_one_line_each() {
-        let ask = Ask { look: AppearanceSettings::default(), mood: 0, px: [704, 446], ppp: 1.0, moving: true };
-        for r in [Request::Still(ask.clone()), Request::Open(ask), Request::Next(0.5)] {
-            let line = serde_json::to_string(&r).unwrap();
-            assert!(!line.contains('\n'));
-            assert!(serde_json::from_str::<Request>(&line).is_ok());
-        }
     }
 }

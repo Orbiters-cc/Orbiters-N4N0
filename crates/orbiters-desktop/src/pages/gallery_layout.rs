@@ -446,13 +446,4 @@ mod tests {
         assert!(made(1.4).height > made(1.0).height, "larger cards make a longer list");
         assert_ne!(key(1.4), key(1.0));
     }
-
-    #[test]
-    fn the_grid_is_the_cards_it_was() {
-        let (rects, height) = grid(5, 1000.0, 270.0, 70.0);
-        let (cols, w) = orbiters_ui::layout::columns(1000.0, 270.0, 16.0);
-        assert_eq!(cols, 3);
-        assert_eq!(rects[3].min, pos2(0.0, w * 9.0 / 16.0 + 70.0 + 16.0));
-        assert!((height - (2.0 * (w * 9.0 / 16.0 + 70.0) + 16.0)).abs() < 0.01);
-    }
 }

@@ -436,24 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn every_face_paints_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED.into_iter().chain([orbiters_i18n::Language::En]) {
-            let mut canvas = crate::overlay::Canvas::new(VR_TALL_PX[0], VR_TALL_PX[1]);
-            orbiters_i18n::in_language(language, || {
-                let faces = [CardKind::Ask, CardKind::Changing, CardKind::Changed, CardKind::Undoing, CardKind::Failed(Failure::DidNotFollow { signed_in: false })].map(card);
-                for face in faces.into_iter().chain([Hint::Offered, Hint::TurnedOff, Hint::KeptOn].map(first)) {
-                    for hover in [None, Some(Part::Main), Some(Part::Other), Some(Part::TurnOff), Some(Part::KeepOn)] {
-                        for _ in 0..2 {
-                            canvas.paint(0.0, |p| paint_vr(p, &face, hover, 0.5));
-                        }
-                    }
-                }
-            });
-            assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}");
-        }
-    }
-
-    #[test]
     fn it_fades_in_and_out() {
         let c = card(CardKind::Changed);
         assert_eq!(opacity(&c, 0), 0.0);

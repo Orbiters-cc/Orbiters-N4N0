@@ -264,7 +264,7 @@ fn a_change_from_outside_reaches_the_list_on_the_page_without_a_visit() {
         std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
     let mut snap = (*ctl.view()).clone();
     snap.settings.sessions_dir = captures.clone();
-    let _pictures = crate::worlds::tests::pictures_lock();
+    let _alone = crate::worlds::news::alone();
     let pictures = crate::worlds::picture_revision();
     // With what the person did on the page: a search typed, the list scrolled.
     let mut state = State { sources: Some((history_file.clone(), Some(records_file.clone()))), query: "world".into(), scroll_offset: 240.0, ..Default::default() };
@@ -484,70 +484,6 @@ fn another_account_takes_the_old_ones_pictures_away_at_once_even_during_a_scan()
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// A capture of this computer shared publicly, then edited: its card says so where it says who sees it ("Edited since
-/// shared: update it"), and "Updating…" while the update runs; painted on the CPU into `ORBITERS_TEST_OUT`
-/// (`card-edited.png`, `card-updating.png`) when it is set.
-#[test]
-fn an_edited_shared_capture_says_so_on_its_card() {
-    use egui::RawInput;
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let ctl: crate::backend::Ctl =
-        std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-    let snap = ctl.view();
-    let mut e = controller::remote_entry(orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Capture, id: 3, mine: true, public: true, ..Default::default() });
-    e.world_name = "Far Planets".into();
-    e.taken = controller::unix("2026-11-02T13:30:00Z");
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
-    e.ready = true;
-    e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
-    e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
-    assert!(e.edited_since_upload());
-    let size = vec2(380.0, 320.0);
-    let mut painter = std::env::var_os("ORBITERS_TEST_OUT").map(|d| (std::path::PathBuf::from(d), orbiters_ui::software::Software::new(size.x as u32, size.y as u32)));
-    for (name, updating) in [("edited", false), ("updating", true)] {
-        let mut shapes = None;
-        for frame in 0..90 {
-            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(frame as f64 / 60.0 + 10.0), ..Default::default() };
-            let mut toasts = orbiters_ui::toast::Toasts::default();
-            let mut output = ctx.run_ui(input, |ui| {
-                let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-                let look = CardLook {
-                    tex: None,
-                    live: None,
-                    from: None,
-                    shown: 1.0,
-                    interactive: true,
-                    sharing: false,
-                    updating,
-                    riding: false,
-                    selected: false,
-                    selecting: false,
-                    carried: false,
-                    tile: false,
-                    about: None,
-                    elsewhere: None,
-                    highlight: 0.0,
-                };
-                card(ui, &cx, 0, &e, Rect::from_min_size(pos2(24.0, 24.0), vec2(332.0, 262.0)), &look);
-            });
-            if let Some((_, sw)) = painter.as_mut() {
-                sw.set_textures(&mut output.textures_delta);
-                sw.free_textures(&mut output.textures_delta);
-                shapes = Some((output.shapes, output.pixels_per_point));
-            }
-            output.textures_delta.clear();
-        }
-        if let (Some((dir, sw)), Some((shapes, ppp))) = (painter.as_mut(), shapes) {
-            let primitives = ctx.tessellate(shapes, ppp);
-            let pixels = sw.paint(&primitives, ppp, egui::Color32::from_rgb(9, 9, 11));
-            let image = egui::ColorImage::from_rgba_premultiplied([size.x as usize, size.y as usize], pixels);
-            std::fs::create_dir_all(&*dir).unwrap();
-            orbiters_ui::offscreen::save_png(&dir.join(format!("card-{name}.png")), &image).unwrap();
-        }
-    }
-}
-
 /// Copy public link on the card of a capture edited since it was shared never copies the link of the version shared
 /// before: its window opens, updates it and copies the link once that is done (as its own Copy public link does). An
 /// unedited capture's link is copied at once, without a window.
@@ -624,10 +560,10 @@ fn the_list_is_read_before_the_page_shows() {
     assert!(!state.local_job.running() && !state.local_dirty);
 }
 
-/// The page over `n` pictures of this computer, ten to an instance, at rest: what a frame allocates and takes (in
-/// microseconds), and how many times the list was laid out over those frames.
+/// The page over `n` pictures of this computer, ten to an instance, at rest: what a frame allocates, and how many times the
+/// list was laid out over those frames.
 #[cfg(test)]
-fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64) {
+fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, u64) {
     let temp = crate::link_smoke::Scratch::new("orbiters-gallery-frames", false).unwrap();
     let root = &temp.path;
     std::fs::create_dir_all(root.join("Sessions")).unwrap();
@@ -665,8 +601,8 @@ fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64)
     });
     let (mut capture, mut projects) = (super::super::capture::State::default(), super::super::projects::State::default());
     let mut time = 0.0;
-    let mut frame = |state: &mut State| {
-        time += 1.0 / 60.0;
+    let mut frame = |state: &mut State, step: f64| {
+        time += step;
         let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0))), ..Default::default() };
         let mut toasts = orbiters_ui::toast::Toasts::default();
         let mut output = ctx.run_ui(input, |ui| {
@@ -675,19 +611,18 @@ fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64)
         });
         output.textures_delta.clear();
     };
-    for _ in 0..240 {
-        frame(&mut state);
+    // Four seconds, for what comes in to have come in; then frames at rest.
+    for _ in 0..60 {
+        frame(&mut state, 1.0 / 15.0);
     }
     assert_eq!(state.shown.len(), n);
     let made = state.places_made;
-    let from = std::time::Instant::now();
-    let allocated = crate::test_alloc::count(|| (0..60).for_each(|_| frame(&mut state)));
-    let took = from.elapsed().as_secs_f64() * 1e6 / 60.0;
+    let allocated = crate::test_alloc::count(|| (0..30).for_each(|_| frame(&mut state, 1.0 / 60.0)));
     let made = state.places_made - made;
     // The same pictures drawn in both, so what a frame costs can be compared.
     assert!(state.cards.len() < 60, "{} cards drawn", state.cards.len());
     drop(hold);
-    (allocated / 60, took, made)
+    (allocated / 30, made)
 }
 
 /// DPG-3: a frame of the gallery costs what is in view, whatever the library. It laid every group out twice, made a
@@ -695,9 +630,8 @@ fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64)
 #[test]
 fn a_frame_costs_what_is_in_view_whatever_the_library() {
     for layout in [GalleryLayout::Rows, GalleryLayout::Masonry, GalleryLayout::Grid] {
-        let (small, small_us, _) = frames_over(200, layout, false);
-        let (large, large_us, made) = frames_over(5000, layout, false);
-        println!("{layout:?}: 200 pictures {small} allocations {small_us:.0} us a frame, 5000 pictures {large} allocations {large_us:.0} us a frame");
+        let (small, _) = frames_over(200, layout, false);
+        let (large, made) = frames_over(5000, layout, false);
         assert_eq!(made, 0, "{layout:?}: nothing changed, nothing laid out again");
         assert!(large <= small + small / 5 + 40, "{layout:?}: {large} allocations a frame over 5000 pictures, {small} over 200");
     }
@@ -705,8 +639,7 @@ fn a_frame_costs_what_is_in_view_whatever_the_library() {
 
 #[test]
 fn a_frame_of_remote_gallery_uses_published_settings() {
-    let (allocations, micros, layouts) = frames_over(200, GalleryLayout::Grid, true);
-    println!("Remote gallery: {allocations} allocations, {micros:.0} us per frame over 60 frames, {layouts} layouts");
+    let (allocations, layouts) = frames_over(200, GalleryLayout::Grid, true);
     assert!(allocations < 5_000, "{allocations} allocations a frame for eight visible Orbiters-only cards");
     assert_eq!(layouts, 0);
 }
@@ -800,13 +733,6 @@ fn scan_batches_do_not_retry_the_remote_feed_or_clear_its_error() {
 }
 
 #[test]
-fn join_requires_live_confirmation_or_the_current_instance() {
-    assert!(!join_available(false, None));
-    assert!(join_available(true, None));
-    assert!(join_available(false, Some(true)));
-    assert!(!join_available(true, Some(false)));
-}
-#[test]
 fn instance_groups_cross_midnight_but_never_worlds_or_unknown_days() {
     let entry = |world: &str, instance: Option<&str>, taken| {
         let mut e = controller::remote_entry(orbiters_core::shares::Item::default());
@@ -847,35 +773,10 @@ fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
     let calls = std::sync::Arc::new(AtomicUsize::new(0));
     let calls_c = calls.clone();
     let path = std::path::PathBuf::from("C:/temp/2026-12-09 Test Clip.mp4");
-    let entry = Entry {
-        key: path.to_string_lossy().into(),
-        world_id: "wrld_test".into(),
-        world_name: "Test World".into(),
-        taken: 1_700_000_000,
-        instance: None,
-        source_key: None,
-        people: Vec::new(),
-        local: Some(controller::Local::Video {
-            path: path.clone(),
-            duration_s: 12.0,
-            notes: String::new(),
-            favorite: false,
-        }),
-        remote: None,
-        content: Default::default(),
-        ready: true,
-        no_keyframes: false,
-        picture_mode: None,
-        no_depth: false,
-        trimmed: false,
-        result: None,
-        improved: false,
-        picture: None,
-        size: Some([1920, 1080]),
-        layers: Vec::new(),
-        edits: None,
-        uploaded_edits: None,
-    };
+    let mut entry = controller::remote_entry(orbiters_core::shares::Item::default());
+    entry.remote = None;
+    entry.key = path.to_string_lossy().into();
+    entry.local = Some(controller::Local::Video { path, duration_s: 12.0, notes: String::new(), favorite: false });
 
     let mut state = State::default();
     state.video_deleter = Some(std::sync::Arc::new(move |_| {
@@ -884,95 +785,54 @@ fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
     }));
 
     let mut time = 0.0;
-    let run_frame = |state: &mut State, events: Vec<Event>, t: &mut f64| {
-        *t += 1.0 / 60.0;
+    let mut run_frame = |state: &mut State, events: Vec<Event>| {
+        time += 1.0 / 60.0;
         let mut toasts = orbiters_ui::toast::Toasts::default();
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
-            time: Some(*t),
-            events,
-            ..Default::default()
-        };
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))), time: Some(time), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
             show_delete_video_confirm(ui.ctx(), &mut cx, state);
         });
         out.textures_delta.clear();
     };
+    let button = |at: egui::Pos2, pressed: bool| vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+    // Delete in the card's menu.
+    let choose_delete = |state: &mut State| {
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let (mut clicked, mut community, mut asset, mut instance) = (None, None, None, None);
+        let mut opened = Opened { clicked: &mut clicked, community: &mut community, asset: &mut asset, instance: &mut instance };
+        act_menu(&ctx, &mut cx, state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut opened);
+    };
 
     // 1. Triggering Delete from the card menu opens confirmation and does NOT call recycler.
-    let mut toasts = orbiters_ui::toast::Toasts::default();
-    let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-    let (mut clicked, mut community, mut asset, mut instance) = (None, None, None, None);
-    let mut opened = Opened { clicked: &mut clicked, community: &mut community, asset: &mut asset, instance: &mut instance };
-    act_menu(&ctx, &mut cx, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut opened);
+    choose_delete(&mut state);
     assert!(state.delete_video_confirm.is_some(), "Delete from card menu must open confirmation");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "must not call recycler before confirmation");
 
     // Render confirmation to lay out Cancel and Delete buttons.
-    run_frame(&mut state, vec![], &mut time);
+    run_frame(&mut state, vec![]);
     let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
     let cancel_pos = state.delete_video_confirm.as_ref().unwrap().cancel_rect.unwrap().center();
 
     // 2. Releasing an already-held pointer over Confirm (simulating the menu click release) must NOT confirm.
-    run_frame(
-        &mut state,
-        vec![
-            Event::PointerMoved(confirm_pos),
-            Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
+    run_frame(&mut state, button(confirm_pos, false));
     assert_eq!(calls.load(Ordering::SeqCst), 0, "stale release must not confirm deletion");
     assert!(state.delete_video_confirm.is_some());
 
     // 3. Pressing Cancel dismisses confirmation with 0 recycler calls.
-    run_frame(
-        &mut state,
-        vec![
-            Event::PointerMoved(cancel_pos),
-            Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
-    run_frame(
-        &mut state,
-        vec![
-            Event::PointerMoved(cancel_pos),
-            Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
+    run_frame(&mut state, button(cancel_pos, true));
+    run_frame(&mut state, button(cancel_pos, false));
     assert!(state.delete_video_confirm.is_none(), "Cancel must close confirmation");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "Cancel must never invoke recycler");
 
     // 4. Open Delete confirmation again, then confirm on a fresh separate press + release -> 1 recycler call.
-    {
-        let mut toasts2 = orbiters_ui::toast::Toasts::default();
-        let mut cx2 = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts2, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-        let (mut c1, mut c2, mut c3, mut c4) = (None, None, None, None);
-        let mut op2 = Opened { clicked: &mut c1, community: &mut c2, asset: &mut c3, instance: &mut c4 };
-        act_menu(&ctx, &mut cx2, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut op2);
-    }
-    run_frame(&mut state, vec![], &mut time);
+    choose_delete(&mut state);
+    run_frame(&mut state, vec![]);
     let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
-    run_frame(
-        &mut state,
-        vec![
-            Event::PointerMoved(confirm_pos),
-            Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
+    run_frame(&mut state, button(confirm_pos, true));
     assert_eq!(calls.load(Ordering::SeqCst), 0, "press down alone must not delete yet");
-    run_frame(
-        &mut state,
-        vec![
-            Event::PointerMoved(confirm_pos),
-            Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
+    run_frame(&mut state, button(confirm_pos, false));
     assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh press + release on Confirm must call recycler once");
     assert!(state.delete_video_confirm.is_none());
     assert!(state.local_dirty);
@@ -1256,58 +1116,22 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
         }],
         ..Default::default()
     });
-    let entry = Entry {
-        key: "shot.png".into(),
-        world_id: world_id.clone(),
-        world_name: "New Kyoto".into(),
-        taken: 1_765_000_000,
-        instance: Some("58066~hidden(usr_test)~region(eu)".into()),
-        source_key: None,
-        people: vec![],
-        local: None,
-        remote: None,
-        content: Default::default(),
-        ready: true,
-        no_keyframes: false,
-        picture_mode: None,
-        no_depth: false,
-        trimmed: false,
-        result: None,
-        improved: false,
-        picture: None,
-        size: None,
-        layers: Vec::new(),
-        edits: None,
-        uploaded_edits: None,
-    };
-    // Resolves signed-in self by display name (even without id).
-    assert_eq!(
-        resolve_person_picture(&snap, &entry, None, "junowave"),
-        Some(PersonPicture::Vrchat {
-            user: Some(me_id.clone()),
-            url: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(),
-        })
-    );
-    // Resolves friend by id or case-insensitive display name.
-    assert_eq!(
-        resolve_person_picture(&snap, &entry, Some(&friend_id), "EmberBeard"),
-        Some(PersonPicture::Vrchat {
-            user: Some(friend_id.clone()),
-            url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
-        })
-    );
-    assert_eq!(
-        resolve_person_picture(&snap, &entry, None, "emberbeard"),
-        Some(PersonPicture::Vrchat {
-            user: Some(friend_id),
-            url: "https://api.vrchat.cloud/api/1/file/file_friend/1/file".into(),
-        })
-    );
-    // Non-friend keeps their user_id for local kept_face fallback, without inventing a URL.
-    assert_eq!(
-        resolve_person_picture(&snap, &entry, Some(&stranger_id), "Stranger"),
-        Some(PersonPicture::UserOnly(stranger_id))
-    );
+    let mut entry = controller::remote_entry(orbiters_core::shares::Item::default());
+    entry.remote = None;
+    entry.world_id = world_id.clone();
+    entry.world_name = "New Kyoto".into();
+    entry.instance = Some("58066~hidden(usr_test)~region(eu)".into());
+    let face = |user: &str, file: &str| PersonPicture::Vrchat { user: Some(user.into()), url: format!("https://api.vrchat.cloud/api/1/file/{file}/1/file") };
+    for (id, name, shown) in [
+        // The signed-in person by display name (even without id); a friend by id, or by display name in any case.
+        (None, "junowave", face(&me_id, "file_me")),
+        (Some(&friend_id), "EmberBeard", face(&friend_id, "file_friend")),
+        (None, "emberbeard", face(&friend_id, "file_friend")),
+        // Non-friend keeps their user_id for local kept_face fallback, without inventing a URL.
+        (Some(&stranger_id), "Stranger", PersonPicture::UserOnly(stranger_id.clone())),
+    ] {
+        assert_eq!(resolve_person_picture(&snap, &entry, id.map(String::as_str), name), Some(shown), "{name}");
+    }
     // Shared capture author resolves to their Orbiters remote avatar when not in VRChat friends.
     let mut shared_entry = entry.clone();
     shared_entry.remote = Some(Box::new(orbiters_core::shares::Item {
@@ -1336,7 +1160,10 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
             url: "https://api.vrchat.cloud/api/1/file/file_world/1/file".into(),
         })
     );
-    // Merge roster deduplicates and keeps any known user_id.
+}
+
+#[test]
+fn a_merged_roster_names_each_person_once_and_keeps_any_known_id() {
     let merged = merge_instance_roster(
         vec![(None, "EmberBeard".into())],
         vec![(Some("usr_1".into()), "EmberBeard".into()), (Some("usr_2".into()), "Alex".into())],

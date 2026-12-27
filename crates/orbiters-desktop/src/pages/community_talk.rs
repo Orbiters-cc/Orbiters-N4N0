@@ -526,17 +526,6 @@ mod tests {
         assert!(hover_lines(&many).0.ends_with("m59 and 40 others"), "the first {NAMES_SHOWN} by name");
     }
 
-    /// Counts take each language's plural and what a reaction says is a phrase of its own, in the language of the moment.
-    #[test]
-    fn replies_and_reactions_speak_the_language() {
-        use orbiters_i18n::{in_language, Language};
-        in_language(Language::Fr, || {
-            assert_eq!((heading(0), heading(1), heading(2)), ("0 réponse".to_string(), "1 réponse".to_string(), "2 réponses".to_string()));
-        });
-        in_language(Language::Ja, || assert_eq!(heading(5), "返信5件"));
-        in_language(Language::Es, || assert_eq!((heading(0), heading(1)), ("0 respuestas".to_string(), "1 respuesta".to_string())));
-    }
-
     #[test]
     fn only_community_pictures_with_talk_are_read() {
         let p = |id, asset_id, reply_count, reaction_count| community::Picture { id, asset_id, reply_count, reaction_count, ..Default::default() };

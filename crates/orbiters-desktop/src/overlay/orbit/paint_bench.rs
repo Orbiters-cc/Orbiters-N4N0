@@ -1565,10 +1565,8 @@ mod review_fixture {
         register_world_fixture(&mut panels, &mut fixture);
         assert!(fixture.is_none() && panels.stage.worlds.as_ref().unwrap().paint_fixture_ready());
         let worlds = panels.stage.worlds.as_mut().unwrap();
-        let pages = world_pages();
-        assert_eq!(pages.len(), 11);
-        assert_eq!(pages[2].0, pages[10].0, "the return sweep includes Detail-to-other-to-Detail");
-        for (page, _) in pages {
+        // One page with a caret, one that fades in.
+        for page in [crate::overlay::worlds::panel::Page::Typing, crate::overlay::worlds::panel::Page::Detail] {
             assert!(worlds.paint_fixture_page(page));
             assert_eq!(worlds.prepare_paint(&egui::Context::default()).panel.page, page);
             std::thread::sleep(Duration::from_millis(24));

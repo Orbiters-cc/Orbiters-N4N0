@@ -786,7 +786,7 @@ const JOURNALED: [&str; 2] = ["NTFS", "ReFS"];
 /// against every file): 1 GiB of 4 MiB files 4.4 and 4.2 s against 6.2 and 6.0 s; 256 MiB of 16 KiB files (16,384 of
 /// them) 174 and 157 s against 198 and 231 s. About 3 ms a file, 30 % on the small files a Library is made of: five
 /// more minutes on a hundred thousand, on a move people watch. So it is paid only where the journal is not there to
-/// do it. Not timed on an exFAT disk: none was at hand (`a_measured_flush_of_every_file_or_the_last` takes a folder).
+/// do it. Not timed on an exFAT disk: none was at hand.
 fn flushes_every_file(file_system: Option<&str>) -> bool {
     !file_system.is_some_and(|name| JOURNALED.iter().any(|journaled| name.eq_ignore_ascii_case(journaled)))
 }
@@ -1395,15 +1395,6 @@ fn caches_in(roots: &[PathBuf]) -> Vec<PathBuf> {
     caches
 }
 
-/// What [`remove_orphans`] would do on this computer, changing nothing.
-pub fn orphans_preview() -> Vec<(PathBuf, String)> {
-    let known: Vec<PathBuf> = crate::discovery::cached().projects.into_iter().map(|p| p.path).collect();
-    caches_in(&cache_roots()).into_iter().map(|c| {
-        let verdict = judge(&c, &known);
-        (c, format!("{verdict:?}"))
-    }).collect()
-}
-
 /// Removes `Orbiters/UnityCache/<id>` folders and their records on every fixed disk when no Library points at them: what a
 /// repair leaves when the window is closed or the app killed mid-copy. Run on a worker, when the window opens and before a
 /// repair.
@@ -1572,13 +1563,6 @@ mod tests {
         assert!(disk_error_in_log(Some(log.clone()), &project));
         assert!(!disk_error_in_log(Some(log.clone()), &temp.path().join("Avatar copy")), "another project is another answer");
         assert!(!disk_error_in_log(None, &project));
-    }
-
-    #[test]
-    fn historical_error_does_not_relocate_a_disk_with_space() {
-        assert!(!Health { free: Some(IMPORT_RESERVE), disk_error: true, ..Health::default() }.needs_repair());
-        assert!(Health { free: Some(1024), ..Health::default() }.needs_repair());
-        assert!(!Health { free: None, disk_error: true, ..Health::default() }.needs_repair());
     }
 
     #[test]
@@ -1810,6 +1794,35 @@ mod tests {
         }
     }
 
+    /// The real disk, telling `on` how many files are copied each time one is about to be read back: a moment in the middle of
+    /// a move that does not depend on how fast the disk is.
+    #[cfg(any(windows, unix))]
+    struct Told<F: Fn(usize)> {
+        copies: std::cell::Cell<usize>,
+        on: F,
+    }
+
+    #[cfg(any(windows, unix))]
+    impl<F: Fn(usize)> Written for Told<F> {
+        fn past_cache(&self, path: &Path) -> Option<Box<dyn Read>> {
+            self.copies.set(self.copies.get() + 1);
+            (self.on)(self.copies.get());
+            ON_DISK.past_cache(path)
+        }
+
+        fn flushed(&self, path: &Path) -> std::io::Result<Box<dyn Read>> {
+            ON_DISK.flushed(path)
+        }
+
+        fn persist(&self, path: &Path) -> std::io::Result<()> {
+            ON_DISK.persist(path)
+        }
+
+        fn persists_every_file(&self) -> bool {
+            false
+        }
+    }
+
     /// The bytes [`project`] writes into its `i`-th file.
     fn bytes_of(i: usize, size: usize) -> Vec<u8> {
         (0..size).map(|b| (b.wrapping_mul(i + 7) >> 3) as u8).collect()
@@ -1938,6 +1951,7 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn the_copy_is_flushed_once_before_the_switch_and_a_failed_flush_keeps_the_library() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let project = project(temp.path(), "project", 3, 5000);
         let library = project.join("Library");
@@ -2002,6 +2016,7 @@ mod tests {
     #[cfg(any(windows, unix))]
     #[test]
     fn the_last_file_copied_is_flushed_whatever_is_listed_after_it() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let project = project(temp.path(), "project", 2, 5000);
         let library = project.join("Library");
@@ -2048,38 +2063,27 @@ mod tests {
         assert!(!target.exists());
     }
 
-    /// Runs a repair on a thread, cancelling it once some of the bytes were copied.
-    #[cfg(any(windows, unix))]
-    fn repair_cancelled_midway(project: &Path, cache: &Path) -> (RepairEnd, Progress) {
-        let progress = SharedProgress::default();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let run = {
-            let (project, cache, progress, cancel) = (project.to_path_buf(), cache.to_path_buf(), progress.clone(), cancel.clone());
-            std::thread::spawn(move || repair_with(&project, &progress, &cancel, |_, _| Ok(cache)))
-        };
-        let seen = loop {
-            let now = progress.lock().unwrap().clone();
-            if now.bytes_copied > 0 || run.is_finished() {
-                cancel.store(true, Ordering::Relaxed);
-                break now;
-            }
-            std::thread::yield_now();
-        };
-        (run.join().unwrap().unwrap(), seen)
-    }
-
     #[cfg(any(windows, unix))]
     #[test]
     fn cancel_leaves_the_library_intact_and_no_partial_copy() {
         let temp = tempfile::tempdir().unwrap();
         let cache = temp.path().join("cache");
-        let project = project(temp.path(), "project", 96, 1024 * 1024);
+        let project = project(temp.path(), "project", 6, 5000);
         let before: Vec<(PathBuf, Vec<u8>)> = files_of(&project).into_iter().map(|(p, _)| {
             let bytes = std::fs::read(&p).unwrap();
             (p, bytes)
         }).collect();
-        let (end, seen) = repair_cancelled_midway(&project, &cache);
+        let (progress, cancel) = (SharedProgress::default(), AtomicBool::new(false));
+        let on = |copies: usize| {
+            if copies == 2 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let disk = Told { copies: Default::default(), on };
+        let work = Work { progress: &progress, cancel: &cancel };
+        let end = relocate_on(&disk, &project, &cache.join("copy"), &files_of(&project), &work, |target, library| redirect(target, library)).unwrap();
         assert_eq!(end, RepairEnd::Cancelled { left: None });
+        let seen = progress.lock().unwrap().clone();
         assert!(seen.bytes_copied > 0 && seen.bytes_copied < seen.bytes_total, "cancelled in the middle: {seen:?}");
         assert!(!crate::discovery::is_link(&std::fs::symlink_metadata(project.join("Library")).unwrap()));
         for (path, bytes) in before {
@@ -2087,10 +2091,18 @@ mod tests {
         }
         assert!(folder_is_empty(&cache), "no partial copy or record left");
         assert_eq!(named_like_backups(&project), Vec::<PathBuf>::new());
-        // The lock went with it: Unity can open the project, a repair can run again.
+        // The whole repair cancelled as its copy starts: nothing left, and the lock went with it, so Unity can open the
+        // project and a repair can run again.
+        let cancel = AtomicBool::new(false);
+        let end = repair_with(&project, &SharedProgress::default(), &cancel, |_, _| {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(cache.clone())
+        });
+        assert_eq!(end.unwrap(), RepairEnd::Cancelled { left: None });
+        assert!(folder_is_empty(&cache), "no partial copy or record left");
         assert!(!crate::unity_open(&project));
         let RepairEnd::Moved(moved) = repair_with(&project, &SharedProgress::default(), &AtomicBool::new(false), |_, _| Ok(cache.clone())).unwrap() else { panic!("not moved") };
-        assert_eq!(moved.files, 96);
+        assert_eq!(moved.files, 6);
         remove_redirect(project.join("Library")).unwrap();
     }
 
@@ -2504,29 +2516,37 @@ mod tests {
         remove_redirect(project.join("Library")).unwrap();
     }
 
-    /// The repair the test below kills: run by that test, in a process of its own.
+    /// The repair the test below kills: run by that test, in a process of its own. It stops at its second file, with the
+    /// project's lock held as [`repair_with`] holds it, until it is killed.
     #[cfg(any(windows, unix))]
     #[test]
     #[ignore]
     fn repair_to_be_killed() {
         let (Some(project), Some(cache)) = (std::env::var_os("ORBITERS_TEST_KILL_PROJECT"), std::env::var_os("ORBITERS_TEST_KILL_CACHE")) else { return };
-        let cache = PathBuf::from(cache);
-        repair_with(Path::new(&project), &SharedProgress::default(), &AtomicBool::new(false), |_, _| Ok(cache)).unwrap();
+        let project = PathBuf::from(project).canonicalize().unwrap();
+        let _lock = project_lock(&project).unwrap();
+        let on = |copies: usize| {
+            if copies == 2 {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                panic!("not killed");
+            }
+        };
+        let disk = Told { copies: Default::default(), on };
+        let target = PathBuf::from(cache).join(uuid::Uuid::new_v4().simple().to_string());
+        let (progress, cancel) = (SharedProgress::default(), AtomicBool::new(false));
+        let work = Work { progress: &progress, cancel: &cancel };
+        relocate_on(&disk, &project, &target, &files_of(&project), &work, |target, library| redirect(target, library)).unwrap();
     }
 
     /// Enzo's case for real: the process killed in the middle of a copy, as closing the app does. Nothing runs to clean up.
     #[cfg(any(windows, unix))]
     #[test]
     fn a_repair_killed_midway_leaves_the_library_and_its_copy_goes_at_the_next_sweep() {
+        let _real = orbiters_test_disk::really();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("UnityCache");
-        let project = project(temp.path(), "project", 0, 0);
-        let artifacts = project.join("Library/Artifacts");
-        std::fs::create_dir_all(&artifacts).unwrap();
-        let chunk = vec![0x5au8; 1024 * 1024];
-        for i in 0..256 {
-            std::fs::write(artifacts.join(format!("{i}.bin")), &chunk).unwrap();
-        }
+        let project = project(temp.path(), "project", 8, 5000);
+        let artifacts = project.join("Library/Artifacts/ab");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "storage::tests::repair_to_be_killed", "--ignored"])
             .env("ORBITERS_TEST_KILL_PROJECT", &project)
@@ -2535,9 +2555,10 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        // Once it has started copying.
+        // Once it is at its second file.
         let start = std::time::Instant::now();
-        let copying = || walkdir::WalkDir::new(&root).into_iter().flatten().any(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "bin"));
+        let is_copy = |e: &walkdir::DirEntry| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "bin");
+        let copying = || walkdir::WalkDir::new(&root).into_iter().flatten().filter(is_copy).count() == 2;
         while !copying() {
             assert!(start.elapsed().as_secs() < 60, "the repair did not start");
             assert!(child.try_wait().unwrap().is_none(), "the repair ended before it could be killed");
@@ -2547,106 +2568,15 @@ mod tests {
         child.wait().unwrap();
         // What the kill left: the Library as it was, a copy no Library points at, its record.
         assert!(!crate::discovery::is_link(&std::fs::symlink_metadata(project.join("Library")).unwrap()));
-        assert_eq!(std::fs::read_dir(&artifacts).unwrap().count(), 256);
+        assert_eq!(std::fs::read_dir(&artifacts).unwrap().count(), 8);
         let left = caches_in(std::slice::from_ref(&root));
         assert_eq!(left.len(), 1);
         assert!(left[0].with_extension("json").is_file());
         let swept = run_sweep(&root, &[]);
         assert_eq!(swept.removed, left);
         assert!(folder_is_empty(&root));
-        assert_eq!(std::fs::read(artifacts.join("255.bin")).unwrap(), chunk);
-    }
-
-    /// Prints what the sweep would do on this computer, changing nothing: `cargo test -p orbiters-projects
-    /// orphans_on_this_computer -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn orphans_on_this_computer() {
-        for (cache, verdict) in orphans_preview() {
-            println!("{}: {verdict}", cache.display());
+        for i in 0..8 {
+            assert_eq!(std::fs::read(artifacts.join(format!("{i}.bin"))).unwrap(), bytes_of(i, 5000), "{i}.bin");
         }
-    }
-
-    /// A move at a size where progress can be read, on the temporary folder's disk:
-    /// `ORBITERS_REPAIR_MB=1024 cargo test -p orbiters-projects a_measured_repair -- --ignored --nocapture`.
-    /// Lab: what flushing every file of a moved Library all the way costs against flushing its last file alone, on
-    /// the two shapes a Library has: large files and many small ones. Each move is of a Library made anew in the
-    /// temporary folder, or in `ORBITERS_REPAIR_FOLDER` (a folder on the disk to time: an exFAT drive), the two ways in
-    /// turn, `ORBITERS_REPAIR_RUNS` times (2). Says the disk's file system and which way the app takes there.
-    /// `cargo test --release -p orbiters-projects --lib -- --ignored --nocapture a_measured_flush`.
-    #[cfg(any(windows, unix))]
-    #[test]
-    #[ignore]
-    fn a_measured_flush_of_every_file_or_the_last() {
-        let runs: usize = std::env::var("ORBITERS_REPAIR_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
-        let folder = std::env::var_os("ORBITERS_REPAIR_FOLDER").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        println!(
-            "{}: {:?}, where the app flushes {}",
-            folder.display(),
-            file_system_of(&folder),
-            if OnDisk::to(&folder).persists_every_file() { "every file" } else { "the last file" }
-        );
-        for (megabytes, kilobytes) in [(1024usize, 4096usize), (256, 16)] {
-            let (files, size) = (megabytes * 1024 / kilobytes, kilobytes * 1024);
-            for run in 0..runs {
-                for every_file in [false, true] {
-                    let temp = tempfile::tempdir_in(&folder).unwrap();
-                    let project = project(temp.path(), "project", files, size);
-                    let listed = files_of(&project);
-                    let progress = SharedProgress::default();
-                    let cancel = AtomicBool::new(false);
-                    let disk = Probe { every_file, ..Default::default() };
-                    let start = std::time::Instant::now();
-                    let end = relocate_on(&disk, &project, &temp.path().join("cache"), &listed, &Work { progress: &progress, cancel: &cancel }, |t, l| redirect(t, l)).unwrap();
-                    let seconds = start.elapsed().as_secs_f64();
-                    assert!(matches!(end, RepairEnd::Moved(_)));
-                    println!(
-                        "{megabytes} MiB of {kilobytes} KiB files ({files}), run {run}, {}: {seconds:.1} s, {} flushed all the way, {} read past the cache",
-                        if every_file { "every file flushed" } else { "the last file flushed" },
-                        disk.persisted.borrow().len(),
-                        disk.past_cache.get()
-                    );
-                    remove_redirect(project.join("Library")).unwrap();
-                }
-            }
-        }
-    }
-
-    #[cfg(any(windows, unix))]
-    #[test]
-    #[ignore]
-    fn a_measured_repair() {
-        let mb: usize = std::env::var("ORBITERS_REPAIR_MB").ok().and_then(|s| s.parse().ok()).unwrap_or(1024);
-        // The size of each file, KiB (4 MiB; Library's own are mostly a few KiB).
-        let kb: usize = std::env::var("ORBITERS_REPAIR_FILE_KB").ok().and_then(|s| s.parse().ok()).unwrap_or(4096);
-        let temp = tempfile::tempdir().unwrap();
-        let cache = temp.path().join("cache");
-        let project = project(temp.path(), "project", mb * 1024 / kb, kb * 1024);
-        let progress = SharedProgress::default();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let start = std::time::Instant::now();
-        let run = {
-            let (project, cache, progress, cancel) = (project.clone(), cache.clone(), progress.clone(), cancel.clone());
-            std::thread::spawn(move || repair_with(&project, &progress, &cancel, |_, _| Ok(cache)))
-        };
-        while !run.is_finished() {
-            let p = progress.lock().unwrap().clone();
-            println!(
-                "{:6.1} s {:?} {:5.1}% copied {} MiB checked {} MiB of {} MiB, {} of {} files, removed {}",
-                start.elapsed().as_secs_f32(),
-                p.phase,
-                p.fraction().unwrap_or(0.0) * 100.0,
-                p.bytes_copied >> 20,
-                p.bytes_checked >> 20,
-                p.bytes_total >> 20,
-                p.files_done,
-                p.files_total,
-                p.files_removed
-            );
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        let end = run.join().unwrap().unwrap();
-        println!("{:.1} s: {end:?}", start.elapsed().as_secs_f32());
-        remove_redirect(project.join("Library")).unwrap();
     }
 }

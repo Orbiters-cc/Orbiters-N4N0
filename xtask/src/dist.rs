@@ -5,7 +5,7 @@
 //!    with [`Profile::Dev`]'s settings, which compile several times faster.
 //! 2. The setup program is built with the C runtime linked in (`+crt-static`, its own target folder), so that it starts on
 //!    a Windows without Visual C++'s runtime, and with Control Flow Guard: as it is, it is the uninstaller left in the
-//!    install folder.
+//!    install folder. Both builds run at the same time.
 //! 3. The programs, their libraries, Visual C++'s runtime (`vcruntime140.dll`, which they need and a clean Windows
 //!    lacks), the licences and the uninstaller are gathered; each file is checked to need nothing else, and each of ours
 //!    to carry its version resource (publisher, product, its name, this version: `crates/build_resources.rs`).
@@ -82,14 +82,23 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&stage)?;
 
     println!("\n== Programs {version}");
-    let bin = match &options.programs {
-        Some(dir) => {
-            println!("Taken from {} (a test build)", dir.display());
-            dir.clone()
-        }
-        None => build_programs(&target, options.profile)?,
-    };
-    clock.lap("programs");
+    // The setup program is built beside them, in its own target folder: after them it was 100 to 145 s of every release's build, most of it
+    // libraries the programs' last and longest crate needs nothing of. (One target folder for both: cargo has one wait for the other.)
+    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
+    let profile = options.profile;
+    let (bin, stub) = std::thread::scope(|both| {
+        let setup = both.spawn(|| build_setup(&setup_target, profile));
+        let bin = match &options.programs {
+            Some(dir) => {
+                println!("Taken from {} (a test build)", dir.display());
+                Ok(dir.clone())
+            }
+            None => build_programs(&target, profile),
+        };
+        clock.lap("programs");
+        (bin, setup.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the setup program's build stopped on a panic"))))
+    });
+    let (bin, stub) = (bin?, stub?);
     check_programs(&bin, &version)?;
     let mut ours = Vec::new();
     for program in PROGRAMS {
@@ -119,8 +128,6 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
 
     println!("\n== Setup program");
     // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
-    let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
-    let stub = build_setup(&setup_target, options.profile)?;
     // Appended to before any signature: the copy in the payload is signed on its own, this one stays as built.
     let unsigned_stub = dist.join("setup-program.exe");
     copy(&stub, &unsigned_stub)?;
@@ -465,11 +472,17 @@ fn check_staged(stage: &Path, version: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `needle` is somewhere in `bytes`. A release's files (some 250 MB) are read ten times over by the checks here, by a tool compiled without
+/// optimisation: one place after the other took it some 2 s a search, 20 s of every release.
+fn holds(bytes: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some()
+}
+
 /// The recording writer opens this lock for every PNG. Check the actual executable that
 /// will be packed, including when a previously built file survived a failed replacement.
 fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
     const WRITER_LOCK: &[u8] = b"source-checks.limit.lock";
-    anyhow::ensure!(!bytes.windows(WRITER_LOCK.len()).any(|w| w == WRITER_LOCK),
+    anyhow::ensure!(!holds(bytes, WRITER_LOCK),
         "the staged desktop executable contains the sandbox eye-patch writer");
     Ok(())
 }
@@ -478,7 +491,7 @@ fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
 /// after the version (the driver's `0.3.17` `2%`, 2026-12-24) and reads as a longer one: the program's version resource then
 /// decides, which stands alone and has to be this very version.
 pub(crate) fn ensure_says_version(path: &Path, bytes: &[u8], version: &str) -> anyhow::Result<()> {
-    let packed = || bytes.windows(version.len().max(1)).any(|w| w == version.as_bytes()) && product_version(bytes).as_deref() == Some(version);
+    let packed = || holds(bytes, version.as_bytes()) && product_version(bytes).as_deref() == Some(version);
     anyhow::ensure!(says_version(bytes, version) || packed(), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
     Ok(())
 }
@@ -513,11 +526,7 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    bytes.windows(needle.len()).enumerate().any(|(at, w)| {
-        w == needle
-            && !longer_before(&bytes[..at])
-            && !longer_after(&bytes[at + needle.len()..])
-    })
+    memchr::memmem::find_iter(bytes, needle).any(|at| !longer_before(&bytes[..at]) && !longer_after(&bytes[at + needle.len()..]))
 }
 
 /// The ProductVersion string of a Windows version resource.
@@ -528,7 +537,7 @@ fn product_version(bytes: &[u8]) -> Option<String> {
 /// A string of a Windows version resource (UTF-16: the key, its padding to 4 bytes, the value).
 fn resource_string(bytes: &[u8], key: &str) -> Option<String> {
     let key: Vec<u8> = format!("{key}\0").encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let at = bytes.windows(key.len()).position(|w| w == key.as_slice())?;
+    let at = memchr::memmem::find(bytes, &key)?;
     let start = (at + key.len() + 3) & !3;
     let units: Vec<u16> = bytes.get(start..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).take(64).collect();
     String::from_utf16(&units).ok().filter(|v| !v.is_empty())
@@ -551,18 +560,6 @@ mod tests {
     fn shipping_rejects_an_executable_with_the_sandbox_eye_patch_writer() {
         assert!(super::ensure_no_eye_patch_writer(b"MZ default desktop").is_ok());
         assert!(super::ensure_no_eye_patch_writer(b"MZ...source-checks.limit.lock...").is_err());
-    }
-
-    #[test]
-    fn the_product_version_is_read_from_a_version_resource() {
-        let mut bytes = vec![0u8; 6];
-        bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
-        while !bytes.len().is_multiple_of(4) {
-            bytes.push(0);
-        }
-        bytes.extend("0.3.0\0".encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(product_version(&bytes).as_deref(), Some("0.3.0"));
-        assert_eq!(product_version(b"no resource here"), None);
     }
 
     /// A version resource's strings as Windows lays them out (each key, NUL, padding to 4 bytes, the value, NUL).

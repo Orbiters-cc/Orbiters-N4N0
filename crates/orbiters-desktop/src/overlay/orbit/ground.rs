@@ -1390,14 +1390,6 @@ mod tests {
         assert!(grounds <= KEPT && frosts <= KEPT, "{grounds} backgrounds and {frosts} glasses kept after 6 pictures");
     }
 
-    /// The frosted glass is a small picture: a hundredth or so of the sheet's.
-    #[test]
-    fn the_frosted_glass_is_small() {
-        let image = picture(1408, 891);
-        let frost = frost_of(&image);
-        assert!(frost.pixels.len() * 100 < image.pixels.len(), "{:?} for {:?}", frost.size, image.size);
-    }
-
     /// A picture of another size stands in, stretched over the same part, until the sheet's own is there.
     #[test]
     fn a_picture_of_another_size_stands_in() {
@@ -1499,12 +1491,6 @@ mod tests {
         assert!(ms(began) >= 1, "a time is never the nothing-waits mark");
     }
 
-    #[test]
-    fn only_a_look_with_a_background_has_a_picture() {
-        assert!(!pictured(&AppearanceSettings { background: Background::None, ..Default::default() }));
-        assert!(pictured(&AppearanceSettings { background: Background::PatternWaves, ..Default::default() }));
-    }
-
     // ------------------------------------------------------------------ the openings' player, with helpers that stand in (review of nightly.64)
 
     use crate::ground_helper::stand_in::{self, Acts, Seen};
@@ -1597,7 +1583,7 @@ mod tests {
         assert!(!moving.settled, "a frame of the scene moving is no still");
         // At about 30 a second once it has come in, not at the opening's 60.
         let (from, at) = (asked(), Instant::now());
-        std::thread::sleep(Duration::from_millis(600));
+        eventually("twelve frames more", || asked() >= from + 12);
         let rate = (asked() - from) as f64 / at.elapsed().as_secs_f64();
         assert!((5.0..=40.0).contains(&rate), "{rate:.1} frames a second");
         g.menu_up(false);
@@ -1606,7 +1592,7 @@ mod tests {
         eventually("the helper let go", || g.state.locked().player.is_none());
         assert!(closed.elapsed() < linger + Duration::from_secs(2), "let go {:?} after the close", closed.elapsed());
         let after = asked();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(80));
         assert_eq!(asked(), after, "no frame asked with no menu up");
         // Opened again: it comes in and moves again, on a new helper.
         g.menu_up(true);

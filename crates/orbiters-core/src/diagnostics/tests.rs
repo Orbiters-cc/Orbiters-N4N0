@@ -23,9 +23,9 @@ fn masked(text: &str) -> String {
     masker().redact(text, 4000)
 }
 
-/// The Unity tools' `SensitiveTextIsMasked`, case for case.
+/// The Unity tools' `SensitiveTextIsMasked`, case for case, then this app's own.
 #[test]
-fn what_the_unity_tools_mask_is_masked() {
+fn what_the_unity_tools_mask_and_what_this_app_handles_is_masked() {
     let cases: &[(&str, &str)] = &[
         ("Cookie: session=one; second=two", "two"),
         ("token=secret-value", "secret-value"),
@@ -57,17 +57,7 @@ fn what_the_unity_tools_mask_is_masked() {
         ("Jane Doe on JANE-PC", "Jane"),
         ("Jane Doe on JANE-PC", "JANE-PC"),
         ("{\"displayName\":\"Somebody Else\"}", "Somebody Else"),
-    ];
-    for (text, secret) in cases {
-        let out = masked(text);
-        assert!(!out.contains(secret), "{text:?} kept {secret:?}: {out:?}");
-    }
-}
-
-/// What this app's own lines and VRChat's answers hold: cookies, friends, worlds, instances, messages, the computer.
-#[test]
-fn what_this_app_handles_is_masked() {
-    let cases: &[(&str, &str)] = &[
+        // And what this app's own lines and VRChat's answers hold: cookies, friends, worlds, instances, messages, the computer.
         // VRChat's sign-in and its API.
         ("Cookie: auth=authcookie_0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0; twoFactorAuth=abcdefABCDEF0123456789", "0f1e2d3c"),
         ("Cookie: auth=authcookie_0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0; twoFactorAuth=abcdefABCDEF0123456789", "abcdefABCDEF"),
@@ -953,6 +943,9 @@ fn turned_off_or_quit_the_mark_is_gone_for_good() {
 /// A run cell no test arms (the consent alone).
 static NO_RUN: Mutex<Option<Run>> = Mutex::new(None);
 
+/// How long a choice waits here for the queue's lock (2 s in the app).
+const LOCK_WAIT: Duration = Duration::from_millis(50);
+
 /// Waits for `f`, 10 s at the most.
 fn eventually(what: &str, f: impl Fn() -> bool) {
     let until = Instant::now() + Duration::from_secs(10);
@@ -967,24 +960,23 @@ fn written_on(dir: &Path) -> Option<bool> {
     Some(state.on)
 }
 
-/// A: the queue's lock held past 2 s during a turn off, then let go of, then a new warning offered: off at once in this
-/// process and on disk, nothing queued, nothing sent, and what waited is deleted once the lock is free.
+/// A: the queue's lock held past a choice's wait for it during a turn off, then let go of, then a new warning offered: off at
+/// once in this process and on disk, nothing queued, nothing sent, and what waited is deleted once the lock is free.
 #[test]
 fn a_turn_off_is_immediate_while_the_queue_s_lock_is_held() {
     let dir = temp("off-held");
-    crate::diagnostics::choose(&dir, true, true, &NO_RUN);
+    crate::diagnostics::choose(&dir, true, true, &NO_RUN, LOCK_WAIT);
     queue(&dir, "waiting before off", Severity::Warn);
     let mut c = collector(&dir);
     let held = spool::hold(&dir, Duration::ZERO).expect("the lock");
     let asked = Instant::now();
-    crate::diagnostics::choose(&dir, false, true, &NO_RUN);
-    assert!(asked.elapsed() >= Duration::from_secs(2), "the shared state waited for the lock");
+    crate::diagnostics::choose(&dir, false, true, &NO_RUN, LOCK_WAIT);
+    assert!(asked.elapsed() >= LOCK_WAIT, "the shared state waited for the lock");
     assert!(!spool::state(&dir).on && spool::vetoed(&dir), "off at once, in this process and on disk");
     assert_eq!(written_on(&dir), Some(true), "the shared state is not written yet");
     assert!(!seen(&mut c).report(raw(Severity::Error, Kind::Log, "x".into(), "while the lock is held".into(), String::new()), 0).unwrap());
     let mut net = FakeNet::default();
     assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Off);
-    std::thread::sleep(Duration::from_millis(600));
     drop(held);
     eventually("the turn off is written once the lock is free", || written_on(&dir) == Some(false));
     assert!(!dir.join("reports.jsonl").exists(), "what waited is deleted");
@@ -1023,12 +1015,12 @@ fn a_sender_writes_nothing_back_after_a_turn_off() {
 #[test]
 fn a_turn_off_survives_a_kill_in_either_order() {
     let dir = temp("off-kill");
-    crate::diagnostics::choose(&dir, true, true, &NO_RUN);
+    crate::diagnostics::choose(&dir, true, true, &NO_RUN, LOCK_WAIT);
     let first = spool::state(&dir);
     assert!(first.on && enabled_in(&dir, true));
     // 1. Killed at once after the switch: the settings still say on, the shared state too (its lock was held).
     let held = spool::hold(&dir, Duration::ZERO).unwrap();
-    crate::diagnostics::choose(&dir, false, true, &NO_RUN);
+    crate::diagnostics::choose(&dir, false, true, &NO_RUN, LOCK_WAIT);
     spool::forget_revocation(&dir); // a new process
     assert_eq!(written_on(&dir), Some(true));
     assert!(!spool::state(&dir).on, "the kept turn off wins over the shared state");
@@ -1039,15 +1031,11 @@ fn a_turn_off_survives_a_kill_in_either_order() {
     spool::forget_revocation(&dir);
     assert!(!spool::state(&dir).on && !enabled_in(&dir, true) && !enabled_in(&dir, false));
     // The person turns it on while the lock is held: off until the new consent is written, then on with a new id.
-    let held = spool::hold(&dir, Duration::ZERO).unwrap();
-    let chooser = std::thread::spawn({
-        let dir = dir.clone();
-        move || crate::diagnostics::choose(&dir, true, true, &NO_RUN)
-    });
-    std::thread::sleep(Duration::from_millis(300));
+    // (The turn off written just now may still hold the lock for a moment.)
+    let held = spool::hold(&dir, Duration::from_secs(10)).unwrap();
+    crate::diagnostics::choose(&dir, true, true, &NO_RUN, LOCK_WAIT);
     assert!(!spool::state(&dir).on && spool::vetoed(&dir), "not on before it is written");
     drop(held);
-    chooser.join().unwrap();
     eventually("on once written", || spool::state(&dir).on);
     assert!(!spool::vetoed(&dir) && enabled_in(&dir, true));
     assert_ne!(spool::state(&dir).generation, first.generation);

@@ -404,12 +404,12 @@ struct Flight {
     done: Mutex<Option<Readying>>,
     ended: std::sync::Condvar,
 }
+static FLIGHTS: Mutex<Option<std::collections::HashMap<BundleKey, Arc<Flight>>>> = Mutex::new(None);
 
 /// Readies `bundle` with `ask` once (ST09): what was said before is used; a readying of the same build under way (the
 /// pointer rested on it, or the page showed it, a moment before the click) is waited for and shared instead of repeated.
 /// What the player said is kept in `readied`.
 fn prepare_shared(bundle: &Path, ask: impl FnOnce() -> Readying) -> Readying {
-    static FLIGHTS: Mutex<Option<std::collections::HashMap<BundleKey, Arc<Flight>>>> = Mutex::new(None);
     let key = bundle_key(bundle);
     if let Some(said) = readied(bundle) {
         return Ok(said);
@@ -529,18 +529,23 @@ mod tests {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (began, under_way) = std::sync::mpsc::channel();
         let background = std::thread::spawn({
-            let (bundle, asked) = (bundle.clone(), Arc::clone(&asked));
+            let (bundle, asked, key) = (bundle.clone(), Arc::clone(&asked), bundle_key(&bundle));
             move || {
                 prepare_shared(&bundle, || {
                     asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let _ = began.send(());
-                    std::thread::sleep(Duration::from_millis(400));
+                    // It ends once the click shares it: held by the list, by this thread and by the click.
+                    let holds = || FLIGHTS.locked().as_ref().and_then(|f| f.get(&key).map(Arc::strong_count));
+                    let since = Instant::now();
+                    while holds() != Some(3) {
+                        assert!(since.elapsed() < Duration::from_secs(30), "the click does not wait for this readying");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
                     Ok(Ok(vec!["prefab-id-v1_avtr_a".into()]))
                 })
             }
         });
-        // The click comes once the rest's readying is under way (batch 1214: 100 ms of the clock, and on a loaded computer the
-        // click came first and readied the build itself). Whether it then waits for it or finds what it said, it is said once.
+        // The click comes once the rest's readying is under way.
         under_way.recv().unwrap();
         let clicked = prepare_shared(&bundle, || {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

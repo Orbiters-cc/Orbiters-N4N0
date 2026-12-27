@@ -926,18 +926,17 @@ fn access(path: &Path, parent: bool) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    static LAST: std::cell::RefCell<Option<(PathBuf,Instant)>> = const {std::cell::RefCell::new(None)};
-    pub static GAPS: std::cell::RefCell<Vec<Duration>> = const {std::cell::RefCell::new(Vec::new())};
+    static LAST: std::cell::RefCell<Option<PathBuf>> = const {std::cell::RefCell::new(None)};
+    /// How many files were taken away and put back by the very next move.
+    pub static GAPS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
 }
 #[cfg(test)]
 fn record_gap(m: &Move, dest: &Path) {
     LAST.with_borrow_mut(|last| {
         if m.from.starts_with(dest) {
-            *last = Some((m.from.clone(), Instant::now()));
-        } else if let Some((path, time)) = last.take() {
-            if m.to == path {
-                GAPS.with_borrow_mut(|v| v.push(time.elapsed()));
-            }
+            *last = Some(m.from.clone());
+        } else if last.take().is_some_and(|path| m.to == path) {
+            GAPS.set(GAPS.get() + 1);
         }
     });
 }

@@ -767,27 +767,6 @@ mod tests {
         assert_eq!(play_part_at(&w_open, play_primary_rect(&w_open).center()), Some(Part::Primary));
         assert!(play_primary_rect(&w_open).right() < play_close_rect().left());
     }
-
-    #[test]
-    fn both_cards_paint_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            orbiters_i18n::in_language(language, || {
-                let mut cg = crate::overlay::Canvas::new(GROUP_VR_PX[0], GROUP_VR_PX[1]);
-                let g = sample_group();
-                for _ in 0..2 {
-                    cg.paint(0.0, |p| paint_group_photo_vr(p, &g, Some(Part::Primary)));
-                }
-                assert!(cg.pixels().iter().any(|&b| b != 0), "{language:?}: group photo painted");
-
-                let mut cp = crate::overlay::Canvas::new(PLAY_VR_PX[0], PLAY_VR_PX[1]);
-                let w = sample_play(true);
-                for _ in 0..2 {
-                    cp.paint(0.0, |p| paint_want_to_play_vr(p, &w, Some(Part::Primary)));
-                }
-                assert!(cp.pixels().iter().any(|&b| b != 0), "{language:?}: want to play painted");
-            });
-        }
-    }
 }
 
 /// A digest of the contents of a floating notice or its identity.

@@ -6,9 +6,9 @@ pub(crate) fn name(second: u32) -> String {
     format!("VRChat_2026-12-24_16-02-{second:02}.123_1920x1080.png")
 }
 
-/// A picture of a grey world with a poster of `text` in it (none: no code).
+/// A picture of a grey world with a poster of `text` in it (none: no code); smaller than VRChat's, whose size only its name says here.
 pub(crate) fn picture(text: Option<&str>) -> image::RgbaImage {
-    let mut out = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+    let mut out = image::RgbaImage::from_fn(960, 540, |x, y| {
         let v = (80 + (x * 7 + y * 3) % 40) as u8;
         image::Rgba([v, v, v + 10, 255])
     });
@@ -21,7 +21,7 @@ pub(crate) fn picture(text: Option<&str>) -> image::RgbaImage {
                 let (mx, my) = ((x / module).wrapping_sub(4), (y / module).wrapping_sub(4));
                 let dark = mx < n && my < n && colors[(my * n + mx) as usize] == qrcode::Color::Dark;
                 let v = if dark { 20 } else { 235 };
-                out.put_pixel(700 + x, 300 + y, image::Rgba([v, v, v, 255]));
+                out.put_pixel(350 + x, 150 + y, image::Rgba([v, v, v, 255]));
             }
         }
     }

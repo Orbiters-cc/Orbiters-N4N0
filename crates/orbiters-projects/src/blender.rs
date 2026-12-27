@@ -551,27 +551,6 @@ mod tests {
         assert_eq!(names(&world), ["World.blend"]);
     }
 
-    /// A real project's links and the Blender that opens them, printed (reads only):
-    /// `ORBITERS_TEST_PROJECT="H:\…\MCB Test" cargo test -p orbiters-projects real_links -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn real_links() {
-        let project = PathBuf::from(std::env::var("ORBITERS_TEST_PROJECT").expect("ORBITERS_TEST_PROJECT"));
-        let scan = crate::discovery::cached();
-        let known = scan.projects.iter().find(|p| discovery::key(&p.path) == discovery::key(&project));
-        let targets: Vec<Avatar> = known.map(|p| p.avatars.iter().chain(&p.worlds).cloned().collect()).unwrap_or_default();
-        let scenes: Vec<&str> = targets.iter().map(|a| a.scene.as_str()).collect();
-        let all = links(&project, &scenes);
-        for l in &all {
-            println!("{:?} {} scene={:?} root={:?}", l.tool, l.blend.display(), l.scene, l.root);
-        }
-        for a in &targets {
-            println!("{} ({}): {:?}", a.name, a.scene, linked(&all, a).iter().map(|l| l.blend.display().to_string()).collect::<Vec<_>>());
-        }
-        println!("Blenders: {:?}", installs());
-        println!("Opens with: {:?}", find());
-    }
-
     #[test]
     fn a_project_without_links_has_none() {
         let temp = tempfile::tempdir().unwrap();

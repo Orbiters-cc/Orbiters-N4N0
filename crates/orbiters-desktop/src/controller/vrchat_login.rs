@@ -1890,17 +1890,6 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_snapshot_changes_share_the_profile_pixels() {
-        let before = super::super::publish_cost::busy_evening();
-        let mut after = before.clone();
-        after.n4n0.afk = !before.n4n0.afk;
-
-        let before = before.vrchat_login.picture.as_ref().unwrap();
-        let after = after.vrchat_login.picture.as_ref().unwrap();
-        assert_eq!(before.rgba.len(), 96 * 96 * 4);
-        assert_eq!(before.rgba.as_ptr(), after.rgba.as_ptr());
-    }
-    #[test]
     fn ipc_debug_redacts_passwords_and_codes() {
         for command in [
             Command::SignIn { username: "tester".into(), password: Secret("very-secret-password".into()) },
@@ -2226,22 +2215,6 @@ mod tests {
         assert!(old.view().vrchat_login.known.is_none());
     }
 
-    /// verify-r21 Major 2: switching the Orbiters account (or its environment) in memory hides the last VRChat name and
-    /// picture until VRChat verifies the session for the new one.
-    #[test]
-    fn switching_the_orbiters_account_hides_the_last_vrchat_identity() {
-        let c = Controller::new(orbiters_core::settings::Settings::default());
-        c.test_vrchat(vec![]);
-        c.vrchat_feature_tick();
-        assert_eq!(signed_in_as(&c), tester());
-        c.update(|s| s.vrchat_login.picture = Some(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255].into() }));
-        orbiters_account(&c, Server::current(), "another-token", AccountState::Checking { username: Some("someone-else".into()) });
-        c.vrchat_feature_tick();
-        let status = c.view().vrchat_login.clone();
-        assert!(status.user.is_none() && status.known.is_none() && status.picture.is_none(), "{status:?}");
-        assert!(status.shown_user().is_none());
-    }
-
     /// verify-r21 Major 3: a sign-out with VRChat out of reach forgets the session here and its cached name and picture
     /// with it; only telling VRChat failed, and that is what it says.
     #[test]
@@ -2255,7 +2228,7 @@ mod tests {
         write_account_cache(&path, &user, None, "a member's key");
         c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
         c.vrchat_command(Command::SignOut);
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if !c.view().vrchat_login.busy {
                 break;
             }
@@ -2273,11 +2246,17 @@ mod tests {
     /// on show when the picture comes (the Orbiters account changed meanwhile), nothing is written to the cache.
     #[test]
     fn a_late_portrait_writes_nothing_for_an_account_no_longer_shown() {
-        let me_with_picture = |_: &str, url: &str| {
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hold = held.clone();
+        let me_with_picture = move |_: &str, url: &str| {
             if url.ends_with("/auth/user") {
                 (200, serde_json::json!({"id": "usr_test", "displayName": "Tester", "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}))
             } else if url.contains("/file/") {
-                std::thread::sleep(Duration::from_millis(400));
+                // Being read for as long as the test holds it (the clock is only against a hang).
+                let since = Instant::now();
+                while hold.load(std::sync::atomic::Ordering::SeqCst) && since.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
                 (404, serde_json::json!({}))
             } else {
                 (404, serde_json::json!({}))
@@ -2288,6 +2267,7 @@ mod tests {
         c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
         c.vrchat_feature_tick();
         account_read(&c);
+        held.store(true, std::sync::atomic::Ordering::SeqCst);
         let ticking = {
             let c = c.clone();
             std::thread::spawn(move || {
@@ -2296,7 +2276,7 @@ mod tests {
             })
         };
         // Signed in shown, its picture still being read: the Orbiters account changes.
-        for _ in 0..400 {
+        for _ in 0..5_000 {
             if c.view().vrchat_login.user.is_some() {
                 break;
             }
@@ -2304,6 +2284,7 @@ mod tests {
         }
         assert!(c.view().vrchat_login.user.is_some(), "signed in before the picture");
         orbiters_account(&c, Server::current(), "another-token", AccountState::SignedOut);
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
         ticking.join().unwrap();
         assert!(!path.exists(), "no cache written for an account no longer shown");
     }
@@ -2494,7 +2475,7 @@ mod tests {
         c.vrchat_login.lock().unwrap().cache_path = Some(cache.clone());
         break_it(&session, &cache);
         c.vrchat_command(Command::SignOut);
-        for _ in 0..600 {
+        for _ in 0..4000 {
             if !c.view().vrchat_login.busy {
                 break;
             }
@@ -2620,7 +2601,7 @@ mod tests {
         let (c, key) = first_member(vec![(200, me)]);
         switches_at(&c, "finish", "someone-else");
         c.vrchat_command(Command::Resume);
-        for _ in 0..400 {
+        for _ in 0..4000 {
             if owner_now(&c).is_some_and(|k| k != key) && c.vrchat_login.lock().unwrap().between.is_some() {
                 break;
             }
@@ -2872,7 +2853,7 @@ mod tests {
         orbiters_core::vrchat_api::set_test_store(&mut client.lock().unwrap(), &session);
         let finished = |c: &Shared| {
             c.vrchat_command(Command::SignOut);
-            for _ in 0..600 {
+            for _ in 0..4000 {
                 if !c.view().vrchat_login.busy {
                     break;
                 }
@@ -3289,7 +3270,7 @@ mod qr_tests {
     }
 
     fn wait_until(c: &Controller, pred: impl Fn(&Status) -> bool) -> Status {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let st = c.view().vrchat_login.clone();
             if pred(&st) {

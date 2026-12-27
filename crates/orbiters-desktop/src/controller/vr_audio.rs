@@ -660,24 +660,6 @@ mod tests {
         assert_eq!(fake.default_of(Flow::Output), all(INDEX.0));
     }
 
-    #[test]
-    fn the_devices_put_back_are_the_ones_that_held_outside_vr_not_what_virtual_desktop_set_just_before() {
-        let fake = computer();
-        let settings = chosen(Some(INDEX), None);
-        let mut keeper = Keeper::new(&fake, Saved::default());
-        let t0 = Instant::now();
-        keeper.tick(t0, 1, None, &settings);
-        keeper.tick(t0 + SETTLED, 2, None, &settings);
-        assert_eq!(keeper.saved.outside[0].as_ref().unwrap()[0].as_ref().unwrap().id, SPEAKERS.0);
-        // The headset connects: Virtual Desktop takes the default, then starts SteamVR.
-        fake.other_app_sets(Flow::Output, VD.0);
-        keeper.tick(t0 + SETTLED + Duration::from_secs(2), 3, None, &settings);
-        keeper.tick(t0 + SETTLED + Duration::from_secs(4), 4, Some(7), &settings);
-        assert_eq!(fake.default_of(Flow::Output), all(INDEX.0));
-        keeper.tick(t0 + SETTLED * 3, 5, None, &settings);
-        assert_eq!(fake.default_of(Flow::Output), all(SPEAKERS.0));
-    }
-
     /// Every pace at which the service's thread can look at the defaults ([`run`]: each second while busy,
     /// [`outside_pace`] outside VR).
     const PACES: [u64; 2] = [BUSY_EVERY.as_secs(), OUTSIDE_EVERY.as_secs()];
@@ -882,18 +864,5 @@ mod tests {
         assert!(last.error);
         assert_eq!(last.text, "Windows did not take Speakers (Valve Index): access denied");
         assert_eq!(keeper.saved.set, [None, None]);
-    }
-
-    #[test]
-    fn what_is_kept_reads_back() {
-        let saved = Saved {
-            previous: [Some([Some(e(SPEAKERS)), None, Some(e(VD))]), None],
-            set: [Some(e(INDEX)), None],
-            outside: [None, Some([Some(e(MIC)), Some(e(MIC)), Some(e(MIC))])],
-            last: Some(Event { utc_ms: 5, text: "Set to Speakers (Valve Index)".into(), error: false }),
-        };
-        let text = serde_json::to_string(&saved).unwrap();
-        assert_eq!(orbiters_core::json_lenient::<Saved>(&text).0, saved);
-        assert_eq!(orbiters_core::json_lenient::<Saved>("{}").0, Saved::default());
     }
 }

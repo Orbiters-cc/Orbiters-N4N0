@@ -77,13 +77,14 @@ fn send_pose(device: u32, pose: DriverPose) -> DriverPose {
     LAST_POSE.lock().unwrap().unwrap().1
 }
 
-/// The driver looks at the walk's writer every half second.
-const WRITER_CHECK: Duration = Duration::from_millis(600);
+/// Longer than a step goes on by itself once the overlay stops writing.
+const PAST_THE_COAST: Duration = Duration::from_millis(80);
 
 #[test]
 fn the_walk_reaches_every_device_through_the_hook() {
     let name = format!(r"Local\OrbitersSmoothWalkFfiTest-{}", std::process::id());
     driver_orbiters_smooth::use_control_name_for_tests(&name);
+    driver_orbiters_smooth::look_for_the_walk_writer_every_frame_for_tests();
     let control = Control::open_or_create_named(&name).expect("open control block");
     control.set_all(&[0.0; MAX_DEVICES]);
 
@@ -104,7 +105,6 @@ fn the_walk_reaches_every_device_through_the_hook() {
     // The overlay opens its side and asks, smoothing still off: hooked, live.
     let link = WalkLink::open_named(&name).expect("the overlay's side");
     link.set_wanted(true);
-    std::thread::sleep(WRITER_CHECK);
     frame();
     assert_ne!(host_pose_entry(), unhooked, "hooked for the walk alone");
     assert_eq!(control.driver_heartbeat().unwrap().hooks, 1);
@@ -127,7 +127,7 @@ fn the_walk_reaches_every_device_through_the_hook() {
     let on = moved.vec_world_from_driver_translation[0];
     assert!((10.0..10.0 + 4.0 * 0.051).contains(&on), "on from what was written, not past its coasting: {on}");
     // The overlay stalls: it goes on a moment, then holds, and stops predicting.
-    std::thread::sleep(Duration::from_millis(80));
+    std::thread::sleep(PAST_THE_COAST);
     let held = send_pose(3, pose);
     assert!((held.vec_world_from_driver_translation[0] - 10.2).abs() < 1e-5, "{:?}", held.vec_world_from_driver_translation);
     assert_eq!(held.vec_velocity, [0.0; 3]);
@@ -156,7 +156,7 @@ fn the_walk_reaches_every_device_through_the_hook() {
     // device continues to receive the same translation even after the writer check.
     link.send(&moving);
     control.block().walk_pid.store(u32::MAX - 3, Ordering::Release);
-    std::thread::sleep(WRITER_CHECK);
+    std::thread::sleep(PAST_THE_COAST);
     frame();
     let carried = send_pose(0, pose);
     assert!((carried.vec_world_from_driver_translation[0] - 10.2).abs() < 1e-5);

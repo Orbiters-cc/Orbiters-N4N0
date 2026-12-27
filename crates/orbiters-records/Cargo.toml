@@ -13,3 +13,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+orbiters-test-disk = { workspace = true }

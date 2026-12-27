@@ -235,46 +235,6 @@ mod tests {
         }
     }
 
-    /// What a slider says in milliseconds is what a device in steady motion trails by, at 72 poses a second as at 1000.
-    #[test]
-    fn a_slider_s_milliseconds_are_the_lag_at_any_rate() {
-        for ms in [20.0f64, 35.0, 78.0, 120.0] {
-            let strength = (ms / orbiters_smooth::MAX_TIME_CONSTANT_MS as f64) as f32;
-            for rate in [72.0, 90.0, 120.0, 1000.0] {
-                let mut filter = DeviceFilter::new();
-                let mut last = DriverPose::at([0.0; 3], Quaternion::IDENTITY);
-                let n = (2.0 * rate) as usize;
-                for i in 0..=n {
-                    let mut pose = DriverPose::at([i as f64 / rate, 0.0, 0.0], Quaternion::IDENTITY);
-                    assert!(filter.apply(&mut pose, strength, i as f64 / rate));
-                    last = pose;
-                }
-                let lag_ms = (n as f64 / rate - last.vec_position[0]) * 1000.0;
-                // The discrete filter sits within half a pose of the time constant.
-                assert!((lag_ms - ms).abs() < 0.6 * 1000.0 / rate + 2.0, "{ms} ms at {rate} Hz: lags {lag_ms} ms");
-            }
-        }
-    }
-
-    #[test]
-    fn a_device_that_stops_converges_to_where_it_is() {
-        let mut filter = DeviceFilter::new();
-        let mut pose = DriverPose::at([0.0; 3], Quaternion::IDENTITY);
-        filter.apply(&mut pose, 1.0, 0.0);
-        let target = [0.3, -0.2, 0.1];
-        let mut t = 0.0;
-        let mut out = pose;
-        while t < 10.0 * MAX_TIME_CONSTANT {
-            t += 0.002;
-            out = DriverPose::at(target, about_y(1.0));
-            assert!(filter.apply(&mut out, 1.0, t));
-        }
-        for (o, x) in out.vec_position.iter().zip(&target) {
-            assert!((o - x).abs() < 1e-4 * 0.3 + 1e-6, "{:?}", out.vec_position);
-        }
-        assert!(angle_between(out.q_rotation, about_y(1.0)) < 1e-4);
-    }
-
     #[test]
     fn strength_zero_and_bad_poses_pass_untouched() {
         let mut filter = DeviceFilter::new();

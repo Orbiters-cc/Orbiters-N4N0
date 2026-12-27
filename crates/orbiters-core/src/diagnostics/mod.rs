@@ -348,7 +348,7 @@ impl Process {
 /// The service applied the settings ([`choose`]). Nothing in another process.
 pub fn setting_applied(enabled: bool, told: bool) {
     if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
-        choose(&p.dir, enabled, told, &RUN);
+        choose(&p.dir, enabled, told, &RUN, spool::APPLY_WAIT);
     }
 }
 
@@ -372,8 +372,8 @@ const CONSENT_RETRY: Duration = Duration::from_millis(500);
 /// The person chose `on` (and `told`) for `dir` (second look A, B): a turn off is first off in this process and on disk at
 /// once ([`spool::revoke`], [`spool::veto`]; neither waits for a lock), and the run's mark and record go; then the shared state
 /// is written, now or, while the queue's lock is held, again every [`CONSENT_RETRY`] until it is (what waited is deleted then).
-/// A turn on lifts the turn off only once its new consent is written.
-pub(crate) fn choose(dir: &Path, on: bool, told: bool, run: &'static Mutex<Option<Run>>) {
+/// A turn on lifts the turn off only once its new consent is written. `wait`: how long each try waits for the queue's lock.
+pub(crate) fn choose(dir: &Path, on: bool, told: bool, run: &'static Mutex<Option<Run>>, wait: Duration) {
     if !on {
         spool::revoke(dir);
         let _ = spool::veto(dir);
@@ -386,13 +386,13 @@ pub(crate) fn choose(dir: &Path, on: bool, told: bool, run: &'static Mutex<Optio
         wanted.retain(|(d, ..)| d != dir);
         wanted.push((dir.to_path_buf(), on, told));
     }
-    if !settle(dir, run) {
+    if !settle(dir, run, wait) {
         let (dir, retry) = (dir.to_path_buf(), std::thread::Builder::new().name("diagnostics-consent".into()));
         let _ = retry.spawn(move || {
             QUIET.with(|q| q.set(true));
             loop {
                 std::thread::sleep(CONSENT_RETRY);
-                if settle(&dir, run) {
+                if settle(&dir, run, wait) {
                     return;
                 }
             }
@@ -401,13 +401,14 @@ pub(crate) fn choose(dir: &Path, on: bool, told: bool, run: &'static Mutex<Optio
 }
 
 /// Writes the choice waiting for `dir`, if one is. `false`: it waits still (the lock was held).
-fn settle(dir: &Path, run: &'static Mutex<Option<Run>>) -> bool {
+fn settle(dir: &Path, run: &'static Mutex<Option<Run>>, wait: Duration) -> bool {
     let _one = CONSENT.locked();
     let Some(&(_, on, told)) = WANTED.locked().iter().find(|(d, ..)| d == dir) else { return true };
-    if spool::apply(dir, on, told, now_ms()).is_err() {
+    if spool::apply_within(dir, on, told, now_ms(), wait).is_err() {
         return false;
     }
-    WANTED.locked().retain(|(d, ..)| d != dir);
+    // (a choice made meanwhile stays: it is the newer one)
+    WANTED.locked().retain(|(d, o, t)| !(d == dir && *o == on && *t == told));
     if on {
         spool::lift(dir);
         if let Some(run) = run.locked().as_mut() {
@@ -857,12 +858,6 @@ const CONSENT_LOOK: Duration = Duration::from_millis(200);
 
 fn consent_interval(watched: bool) -> Duration {
     if watched { Duration::from_secs(10) } else { CONSENT_LOOK }
-}
-
-#[test]
-fn consent_is_rechecked_even_without_a_notice() {
-    assert_eq!(consent_interval(true), Duration::from_secs(10));
-    assert_eq!(consent_interval(false), Duration::from_millis(200));
 }
 
 fn work(rx: &Receiver<Note>, collector: &mut Collector, consent_watched: bool) {

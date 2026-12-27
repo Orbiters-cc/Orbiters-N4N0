@@ -46,6 +46,10 @@ const REPORT_EVERY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60
 /// After a report that did not go through: this, doubling at each failure in a row up to [`REPORT_EVERY`] (review 1204 #8).
 const REPORT_RETRY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 const REPORT_RETRY_MOST: Duration = Duration::from_secs(if cfg!(test) { 24 } else { 600 });
+/// The pause before the next try, after `failures` reports in a row that did not go through.
+pub(super) fn report_pause(failures: u32) -> Duration {
+    REPORT_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(8)).min(REPORT_RETRY_MOST)
+}
 /// A message not taken by Orbiters within this is not sent, with why (review 1204 #7): never "Sending…" for ever.
 const SENDING_MOST: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 45 });
 /// The inbox is read this often while the stream is down, and at least this often anyway.
@@ -693,6 +697,22 @@ impl super::Controller {
         self.rests.wake(LOOP);
     }
 
+    /// Tests: everything the thread times is due now, but the gate; its next turn is at once.
+    #[cfg(test)]
+    pub(super) fn messages_due_now(&self) {
+        let mut rt = self.social_messages.locked();
+        (rt.report_due, rt.inbox_at, rt.stream_retry_at) = (None, None, None);
+        (rt.play_report_due, rt.play_sync_at, rt.play_stream_retry_at) = (None, None, None);
+        drop(rt);
+        self.rests.wake(LOOP);
+    }
+
+    /// Tests: the reports in a row that did not go through.
+    #[cfg(test)]
+    pub(super) fn messages_report_failures(&self) -> u32 {
+        self.social_messages.locked().report_failures
+    }
+
     /// Tests: this controller's messages go to `api` with `token`, its key in `keys`.
     #[cfg(test)]
     pub(super) fn messages_for_tests(&self, api: Api, token: &str, keys: std::path::PathBuf) {
@@ -901,7 +921,7 @@ impl super::Controller {
                 } else if rt.report_failures == 1 {
                     orbiters_core::log_info!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
                 }
-                rt.report_due = Some(Instant::now() + REPORT_RETRY.saturating_mul(1 << (rt.report_failures - 1).min(8)).min(REPORT_RETRY_MOST));
+                rt.report_due = Some(Instant::now() + report_pause(rt.report_failures));
             }
         }
     }

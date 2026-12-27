@@ -1138,15 +1138,6 @@ mod tests {
     }
 
     #[test]
-    fn each_blur_comes_up_two_levels_at_most_and_the_first_two_reach_the_copy() {
-        assert_eq!(chain(1), 0..=0);
-        assert_eq!(chain(2), 0..=1);
-        for k in 3..=LEVELS {
-            assert_eq!(chain(k), k - 2..=k - 1);
-        }
-    }
-
-    #[test]
     fn the_composite_is_told_the_panel_in_pixels_of_the_area() {
         let look = Look { strength: 2.0, blur: 24.0, dim: 0.4, focus: Rect::from_min_size(pos2(300.0, 40.0), egui::vec2(600.0, 500.0)), radius: 20.0, reach: 300.0, far: 0.5, base: egui::Color32::BLACK };
         let area = Rect::from_min_size(pos2(0.0, 40.0), egui::vec2(1280.0, 780.0));

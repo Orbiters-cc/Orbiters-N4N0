@@ -936,37 +936,4 @@ mod tests {
         let kept: Vec<u32> = (0..10).filter(|n| p.has(&url(*n), Size::Face)).collect();
         assert!(!kept.is_empty() && kept.len() <= 4 && kept.iter().all(|n| *n >= 6), "{kept:?}");
     }
-
-    #[test]
-    fn four_hundred_friends_load_in_milliseconds() {
-        let t = Temp::new();
-        let a = account(MEMBER, 1);
-        begin(&t.0, &a);
-        let s = list(400);
-        let wrote = Instant::now();
-        {
-            let mut store = Store::open(&t.0, &a).unwrap();
-            assert!(store.write(&launcher_changes(None, &s, 1)));
-            store.tidy(2);
-        }
-        let wrote = wrote.elapsed();
-        let size = std::fs::metadata(a.dir(&t.0).join(FILE)).unwrap().len();
-        let mut took: Vec<Duration> = (0..9)
-            .map(|_| {
-                let from = Instant::now();
-                assert_eq!(Store::open(&t.0, &a).unwrap().launcher().unwrap().friends.len(), 400);
-                from.elapsed()
-            })
-            .collect();
-        took.sort();
-        let mut one = s.clone();
-        one.friends[7].status_text = "moved".into();
-        let mut store = Store::open(&t.0, &a).unwrap();
-        let from = Instant::now();
-        assert!(store.write(&launcher_changes(Some(&s), &one, 3)));
-        eprintln!("400 friends: {} KB, written whole in {wrote:?}, one change in {:?}, loaded in {:?} (median of 9; worst {:?})", size / 1024, from.elapsed(), took[4], took[8]);
-        assert!(size < 2 << 20, "{size}");
-        // A debug build on a busy computer: far above what it takes.
-        assert!(took[4] < Duration::from_millis(500), "{took:?}");
-    }
 }

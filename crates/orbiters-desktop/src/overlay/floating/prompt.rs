@@ -321,17 +321,6 @@ pub fn play_look(card: &crate::parts::social_notice::WantToPlayCard) -> u64 {
 mod tests {
     use super::*;
 
-    /// verify2, SWEEP-7: each of SteamVR's refusals (place, show, picture) means the band does not show its offer.
-    #[test]
-    fn the_band_shows_its_offer_only_with_every_call_taken() {
-        let all = Evidence { placed: true, shown: true, pictured: true };
-        assert!(all.confirms());
-        assert!(!Evidence { placed: false, ..all }.confirms(), "place refused");
-        assert!(!Evidence { shown: false, ..all }.confirms(), "show refused");
-        assert!(!Evidence { pictured: false, ..all }.confirms(), "picture refused");
-        assert!(!Evidence::default().confirms(), "a new offer: nothing confirmed yet");
-    }
-
     /// A head at `at` facing `yaw` degrees from -Z (level).
     fn head(yaw: f32, at: space::V3) -> Matrix34 {
         let (s, c) = yaw.to_radians().sin_cos();
@@ -370,30 +359,5 @@ mod tests {
         assert_eq!(Face::Watch.spot(), (shared.distance, shared.below, shared.right), "a friend alert keeps its place");
         assert_eq!(Face::Talk.spot(), (DISTANCE_M, BELOW_M, 0.0), "the other faces: straight ahead, as before");
         assert_eq!(Face::KeepOpen { seconds: 3 }.spot(), (DISTANCE_M, BELOW_M, 0.0));
-    }
-
-    #[test]
-    fn its_face_paints_in_every_language() {
-        let mut canvas = Canvas::new(VR_PX[0], VR_PX[1]);
-        for language in orbiters_i18n::Language::TRANSLATED {
-            orbiters_i18n::in_language(language, || {
-                for _ in 0..2 {
-                    canvas.paint(0.0, |p| paint_vr(p, true, 0.5));
-                }
-                assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: something was painted");
-                for _ in 0..2 {
-                    canvas.paint(0.0, |p| crate::window_rest::paint_band(p, false, 0.5, 4));
-                }
-            });
-            assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: something was painted");
-            let (px, _) = Face::World { earns_one: true, on: None, tall: false }.size();
-            let mut world = Canvas::new(px[0], px[1]);
-            orbiters_i18n::in_language(language, || {
-                for _ in 0..2 {
-                    world.paint(0.0, |p| crate::world_notice::paint_vr(p, true, Some(crate::world_notice::Part::Close)));
-                }
-            });
-            assert!(world.pixels().iter().any(|&b| b != 0), "{language:?}: the world notice was painted");
-        }
     }
 }

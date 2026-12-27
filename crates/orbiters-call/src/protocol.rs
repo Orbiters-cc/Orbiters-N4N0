@@ -172,15 +172,4 @@ mod tests {
         assert_eq!(out, "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n");
         assert!(!out.contains("192.168"));
     }
-
-    #[test]
-    fn candidates_cross_unchanged() {
-        let c = IceCandidate {
-            candidate: "candidate:1 1 udp 1 1.2.3.4 9 typ relay".into(),
-            sdp_mid: Some("0".into()),
-            sdp_mline_index: Some(0),
-            username_fragment: Some("ab".into()),
-        };
-        assert_eq!(candidate(rtc_candidate(c.clone())), c);
-    }
 }

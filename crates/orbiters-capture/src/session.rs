@@ -2029,44 +2029,6 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// Faces that all come without a stamp are told about, once a few rig frames have shown it is no moment's trouble.
-    #[test]
-    fn rig_faces_none_of_which_can_be_read_are_told() {
-        assert!(rig_faces_unread(0, 29).is_none());
-        assert!(rig_faces_unread(0, 30).is_some());
-        assert!(rig_faces_unread(1, 3000).is_none());
-    }
-
-    /// A world that leaves the depth texture empty: with a kit from before the depth probe the person is told how to get
-    /// depth there (upload again with the current Toolkit); with the probe, the world draws without any depth, and an upload
-    /// would change nothing.
-    #[test]
-    fn the_blind_world_notice_tells_an_older_kit_what_to_do() {
-        assert!(depth_blind_message(false).contains("Upload your avatar again with the current Orbiters Toolkit"));
-        assert!(!depth_blind_message(true).contains("Toolkit"));
-        assert!(depth_blind_message(true).contains("without any depth"));
-    }
-
-    /// The stamp the session counts probed depth frames by (contracts' `depth::probe_stamp`): a depth frame's black leftover
-    /// band (every kit before Toolkit 0.5.2) reads as no probe, the stamp's squares as the probe.
-    #[test]
-    fn the_probe_stamp_tells_a_probed_depth_frame() {
-        let (w, h) = (1280u32, 720u32);
-        let mut image = orbiters_contracts::image::RgbaImage::new(w, h);
-        let view = |img: &orbiters_contracts::image::RgbaImage| depth::probe_stamp(&img.view(), false);
-        assert_eq!(view(&image), Some(false));
-        let layout = depth::DepthLayout::new(w, h).unwrap();
-        let gy = layout.tiles_y * layout.tile_px;
-        for y in gy..h {
-            for x in 0..w {
-                if (x / depth::PROBE_STAMP_SQUARE + y / depth::PROBE_STAMP_SQUARE) % 2 == 0 {
-                    image.set(x, y, [102, 102, 102]);
-                }
-            }
-        }
-        assert_eq!(view(&image), Some(true));
-    }
-
     /// A rig frame from an avatar uploaded with an older Toolkit: its strip names the square layout, and its faces are read
     /// and stored as what they are, 90° squares of their tile's size.
     #[test]

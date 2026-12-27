@@ -3793,7 +3793,7 @@ mod carousel_tests {
         assert!(!worlds.flip_stick(0.1));
         assert!(worlds.flip_stick(-0.9));
         assert_eq!(worlds.panel.selected, Some(3));
-        std::thread::sleep(FLIP_REPEAT_FIRST + Duration::from_millis(30));
+        worlds.flip_latch.as_mut().unwrap().1 -= FLIP_REPEAT_FIRST;
         assert!(worlds.flip_stick(-0.9), "held: on by itself");
         assert_eq!(worlds.panel.selected, Some(2));
         assert!(!worlds.flip_stick(-0.9));
@@ -3972,14 +3972,6 @@ mod carousel_tests {
         own.picked = Some(stranger.clone());
         assert!(own.showable(999, &entries).is_none());
         let _ = &mut sheet;
-    }
-
-    /// The process's listing is one: what one handle lists, another reads.
-    #[test]
-    fn the_process_has_one_listing() {
-        let (a, b) = (Catalog::of_process(), Catalog::of_process());
-        a.put_for_test(many(2));
-        assert!(b.entry(2).is_some(), "the same listing");
     }
 
     /// verify3-r15 blocker 1: Alice's private capture A shows around her; she asks for B, not downloaded yet; B's download fails; then the listing takes A

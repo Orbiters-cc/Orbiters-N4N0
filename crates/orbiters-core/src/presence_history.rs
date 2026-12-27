@@ -25,8 +25,6 @@ pub const HOURS: usize = 24;
 /// Total cells in a 7×24 heatmap (`day * 24 + hour`).
 pub const CELLS: usize = DAYS * HOURS;
 
-/// Maximum retention window in N4N0's own local presence database (400 days).
-pub const MAX_RETENTION_SECS: i64 = 400 * 86_400;
 /// Maximum rows kept in N4N0's own local presence database before oldest rows are pruned.
 pub const MAX_DB_ROWS: i64 = 200_000;
 /// Span kind: recorder was running and able to observe this user's in-game status.
@@ -276,128 +274,6 @@ pub struct SpanRecord {
     pub end_at: i64,
 }
 
-/// Live in-memory span tracker for one VRChat account: produces confirmed observation & in-game
-/// spans bounded strictly by recorder uptime and live evidence, with zero fabrication across
-/// restarts, OS sleeps, disconnects, friend removals, or sign-outs.
-#[derive(Default)]
-pub struct PresenceTracker {
-    account: Option<String>,
-    last_at: Option<i64>,
-    /// Currently open spans `(user_id, kind) -> (start_at, end_at)`.
-    active: HashMap<(String, i64), (i64, i64)>,
-}
-
-impl PresenceTracker {
-    pub fn account(&self) -> Option<&str> {
-        self.account.as_deref()
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.account.is_some() && !self.active.is_empty()
-    }
-
-    /// Terminates all open spans at their last confirmed timestamp (used on sign-out, disconnect,
-    /// stale/loading list, account switch, or shutdown). Never extends timestamps forward.
-    pub fn terminate(&mut self) {
-        self.account = None;
-        self.last_at = None;
-        self.active.clear();
-    }
-
-    /// Applies one live observation at `now_ts` for `account`.
-    ///
-    /// - `friends`: slice of `(friend_user_id, is_in_game)` for every non-service friend on the live roster.
-    ///   First offline observations and website-only friends get `SPAN_OBSERVED` (not `SPAN_ONLINE`).
-    ///   Friends removed from `friends` immediately have their open spans ended at their previous confirmed timestamp.
-    /// - `owner_observable`: true when the owner's VRChat status is provably observable.
-    /// - `owner_online`: true ONLY when confirmed evidence proves `account` itself is in VRChat.
-    ///
-    /// Returns the created/extended [`SpanRecord`]s to persist.
-    pub fn observe(
-        &mut self,
-        account: &str,
-        now_ts: i64,
-        friends: &[(String, bool)],
-        owner_observable: bool,
-        owner_online: bool,
-    ) -> Vec<SpanRecord> {
-        if self.account.as_deref() != Some(account) {
-            self.account = Some(account.to_string());
-            self.last_at = None;
-            self.active.clear();
-        }
-        // Any gap larger than MAX_HEARTBEAT_GAP_SECS (sleep, pause, clock jump) ends prior spans cleanly.
-        if let Some(prev) = self.last_at {
-            if now_ts < prev || now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
-                self.active.clear();
-            }
-        }
-
-        let mut want: std::collections::HashSet<(String, i64)> = std::collections::HashSet::with_capacity(friends.len() * 2 + 2);
-        for (fid, in_game) in friends {
-            if !vrchat_accounts::is_user_id(fid) || crate::service_accounts::is_service(fid) {
-                continue;
-            }
-            want.insert((fid.clone(), SPAN_OBSERVED));
-            if *in_game {
-                want.insert((fid.clone(), SPAN_ONLINE));
-            }
-        }
-        if owner_observable && vrchat_accounts::is_user_id(account) {
-            want.insert((account.to_string(), SPAN_OBSERVED));
-            if owner_online {
-                want.insert((account.to_string(), SPAN_ONLINE));
-            }
-        }
-
-        // Drop any span no longer supported by live evidence (went offline, removed from roster, or unproven).
-        self.active.retain(|k, _| want.contains(k));
-
-        let mut out = Vec::with_capacity(want.len());
-        for key in want {
-            let entry = self.active.entry(key.clone()).or_insert((now_ts, now_ts));
-            if now_ts > entry.1 {
-                entry.1 = now_ts;
-            }
-            out.push(SpanRecord {
-                user_id: key.0,
-                kind: key.1,
-                start_at: entry.0,
-                end_at: entry.1,
-            });
-        }
-        self.last_at = Some(now_ts);
-        out
-    }
-
-    /// Extends all currently active live spans to `now_ts` if within [`MAX_HEARTBEAT_GAP_SECS`].
-    /// If the gap exceeds [`MAX_HEARTBEAT_GAP_SECS`] (e.g. OS sleep), terminates active spans instead of bridging.
-    pub fn heartbeat(&mut self, now_ts: i64) -> Option<(String, Vec<SpanRecord>)> {
-        let acct = self.account.clone()?;
-        let prev = self.last_at?;
-        if self.active.is_empty() || now_ts <= prev {
-            return None;
-        }
-        if now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
-            self.active.clear();
-            self.last_at = None;
-            return None;
-        }
-        let mut out = Vec::with_capacity(self.active.len());
-        for ((uid, kind), (start_at, end_at)) in &mut self.active {
-            *end_at = now_ts;
-            out.push(SpanRecord {
-                user_id: uid.clone(),
-                kind: *kind,
-                start_at: *start_at,
-                end_at: *end_at,
-            });
-        }
-        self.last_at = Some(now_ts);
-        Some((acct, out))
-    }
-}
-
 /// Opens (or creates) N4N0's own local presence SQLite database for writing/reading.
 pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -560,16 +436,6 @@ fn enforce_row_cap_tx(conn: &Connection, max_rows: i64) -> rusqlite::Result<usiz
             params![drop_sp],
         )?;
     }
-    Ok(removed)
-}
-
-/// Prunes rows older than [`MAX_RETENTION_SECS`] and keeps total rows bounded by [`MAX_DB_ROWS`].
-pub fn prune_store(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
-    let cutoff = now.saturating_sub(MAX_RETENTION_SECS);
-    let mut removed = conn.execute("DELETE FROM presence_events WHERE at < ?1", params![cutoff])?; // i18n: not shown (SQL)
-    removed += conn.execute("DELETE FROM presence_spans WHERE end_at < ?1", params![cutoff])?; // i18n: not shown (SQL)
-    let _ = conn.execute("UPDATE presence_spans SET start_at = ?1 WHERE start_at < ?1 AND end_at >= ?1", params![cutoff]); // i18n: not shown (SQL)
-    removed += enforce_row_cap_tx(conn, MAX_DB_ROWS)?;
     Ok(removed)
 }
 
@@ -2192,29 +2058,7 @@ mod tests {
     }
 
     #[test]
-    fn timezone_offset_and_dst_transitions_are_exact() {
-        // Simulate Europe/Paris DST spring-forward on Sunday 2026-03-29 at 01:00 UTC:
-        // before 01:00 UTC -> +1h (CET, 01:00..02:00 local);
-        // at/after 01:00 UTC -> +2h (CEST, 03:00..04:00 local; 02:00 local does not exist).
-        let spring_switch = utc(2026, 3, 29, 1, 0);
-        let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
-
-        // Session from 00:30 UTC (01:30 CET) to 02:30 UTC (04:30 CEST) -> 2 real hours:
-        // 30m in local 01:00, 0m in skipped 02:00, 60m in local 03:00, 30m in local 04:00.
-        let now = utc(2026, 3, 30, 12, 0);
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 2, 30))],
-            owner_sessions: Vec::new(),
-            earliest_known: Some(now - 7 * 86_400),
-            sources: Sources { n4n0: true, ..Default::default() },
-            ..Default::default()
-        };
-        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &paris_spring);
-        assert_eq!(hm.friend.minutes_at(6, 1), 30);
-        assert_eq!(hm.friend.minutes_at(6, 2), 0, "DST spring-forward skips 02:00");
-        assert_eq!(hm.friend.minutes_at(6, 3), 60);
-        assert_eq!(hm.friend.minutes_at(6, 4), 30);
-
+    fn a_repeated_hour_and_a_half_hour_offset_are_exact() {
         // Simulate Europe/Paris DST fall-back on Sunday 2026-10-25 at 01:00 UTC:
         // 00:00..01:00 UTC is 02:00..03:00 CEST (+2h);
         // 01:00..02:00 UTC is 02:00..03:00 CET (+1h) (hour 2 happens twice!).
@@ -2278,34 +2122,6 @@ mod tests {
         assert_eq!(hm30.session_count, 1);
         assert_eq!(hm30.friend.minutes_at(1, 10), 0);
         assert_eq!(hm30.friend.minutes_at(3, 20), 60);
-    }
-
-    #[test]
-    fn short_observation_and_overlap_use_the_friends_own_history() {
-        let start = utc(2026, 12, 7, 10, 30);
-        let now = start + 1800;
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(start, now)],
-            owner_sessions: vec![Interval::new(start - 90 * 86_400, start - 89 * 86_400),
-                                 Interval::new(start, start + 360)],
-            earliest_known: Some(start),
-            ..Default::default()
-        };
-        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &|_| 0);
-        assert_eq!(hm.collecting_since, Some(start));
-        assert_eq!(hm.friend.share_at(0, 10), 100);
-        assert_eq!(hm.overlap_percent, 20);
-    }
-
-    #[test]
-    fn a_short_owner_session_does_not_make_a_whole_friend_session_shared() {
-        let start = utc(2026, 12, 7, 10, 0);
-        let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(start, start + 36000)],
-            owner_sessions: vec![Interval::new(start, start + 3600)],
-            ..Default::default()
-        };
-        assert_eq!(aggregate_with_tz(ALICE, &raw, Period::Days7, start + 36000, &|_| 0).overlap_percent, 10);
     }
 
     #[test]
@@ -2412,39 +2228,6 @@ mod tests {
         assert!((hm.overlap_hours - 1.5).abs() < 0.01);
         assert_eq!(hm.overlap.minutes_at(5, 22), 30, "Sat 22:30..23:00");
         assert_eq!(hm.overlap.minutes_at(6, 21), 60, "Sun 21:00..22:00");
-    }
-
-    #[test]
-    fn local_store_records_reloads_and_prunes_old_rows() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-test-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let now = utc(2026, 12, 9, 20, 0);
-        let old = now - MAX_RETENTION_SECS - 3600;
-        {
-            let mut conn = open_store(&path).unwrap();
-            let n = record_transitions(
-                &mut conn,
-                now - 86_400,
-                &[
-                    (ALICE.into(), old, true),
-                    (ALICE.into(), now - 7200, true),
-                    (ALICE.into(), now - 3600, false),
-                    ("invalid_id".into(), now - 1000, true),
-                ],
-            )
-            .unwrap();
-            assert_eq!(n, 3);
-            assert_eq!(collecting_since(&conn), Some(now - 86_400));
-            let latest = latest_states(&conn);
-            assert_eq!(latest.get(ALICE), Some(&(false, now - 3600)));
-            let removed = prune_store(&conn, now).unwrap();
-            assert_eq!(removed, 1, "expired row pruned");
-            let events = read_store_events(&conn, ALICE, Some(now - 10_000));
-            assert_eq!(events.len(), 2);
-            let ivs = events_to_intervals(&events, now, false);
-            assert_eq!(ivs, vec![Interval::new(now - 7200, now - 3600)]);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2672,56 +2455,6 @@ mod tests {
     }
 
     #[test]
-    fn presence_tracker_handles_restart_website_removal_reconnect_and_signout() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-tracker-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let t0 = utc(2026, 12, 1, 18, 0);
-        {
-            let mut conn = open_store(&path).unwrap();
-            let mut tr = PresenceTracker::default();
-            // First sight: Alice in-game, Bob offline (first offline MUST be recorded as observed!), owner offline.
-            let batch1 = tr.observe(ME, t0, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
-            record_spans(&mut conn, t0, &batch1).unwrap();
-            let batch2 = tr.observe(ME, t0 + 60, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
-            record_spans(&mut conn, t0 + 60, &batch2).unwrap();
-            // Bob removed from roster at t0 + 120: Bob's observed span ends at t0 + 60!
-            let batch3 = tr.observe(ME, t0 + 120, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t0 + 120, &batch3).unwrap();
-            // Disconnect (terminate) at t0 + 120, then reconnect 1 hour later with unchanged roster (Alice still in-game).
-            tr.terminate();
-            let t_re = t0 + 3600;
-            let batch4 = tr.observe(ME, t_re, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t_re, &batch4).unwrap();
-            let batch5 = tr.observe(ME, t_re + 60, &[(ALICE.into(), true)], true, false);
-            record_spans(&mut conn, t_re + 60, &batch5).unwrap();
-            // App stops for 2 offline days (no further writes).
-        }
-        {
-            // Restart 2 days later with fresh tracker: previous run's spans must NOT extend across the 2 offline days.
-            let mut conn = open_store(&path).unwrap();
-            let mut tr2 = PresenceTracker::default();
-            let t_later = t0 + 2 * 86_400;
-            let batch = tr2.observe(ME, t_later, &[(ALICE.into(), false)], true, false);
-            record_spans(&mut conn, t_later, &batch).unwrap();
-
-            let (alice_on, alice_obs, alice_first) = read_store_spans(&conn, ALICE);
-            assert_eq!(alice_first, Some(t0));
-            assert_eq!(
-                alice_on,
-                vec![Interval::new(t0, t0 + 120), Interval::new(t0 + 3600, t0 + 3660)],
-                "disconnect gap and 2 offline days must never be counted as online"
-            );
-            assert_eq!(alice_obs, alice_on);
-
-            let (bob_on, bob_obs, bob_first) = read_store_spans(&conn, BOB);
-            assert_eq!(bob_first, Some(t0), "first offline observation is recorded");
-            assert!(bob_on.is_empty());
-            assert_eq!(bob_obs, vec![Interval::new(t0, t0 + 60)], "removed friend's coverage ended when removed");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn vrcx_excludes_neutral_owner_zero_legacy_unscoped_and_visits_without_exit() {
         // 1. VRCX-0 with owner_id = 0 neutral row and two separate accounts ME (1) and BOB (2).
         let db = Connection::open_in_memory().unwrap();
@@ -2835,60 +2568,6 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_writers_preserve_transaction_order_and_row_cap_holds_between_prunes() {
-        let dir = crate::paths::test_roots().config.join(format!("presence-conc-{}", uuid::Uuid::new_v4().simple()));
-        let path = db_file_in(&dir, ME);
-        let t0 = utc(2026, 12, 1, 10, 0);
-
-        // Two separate connections (simulating two app instances / writers) writing concurrently.
-        std::thread::scope(|sc| {
-            for worker in 0..2i64 {
-                let p = path.clone();
-                sc.spawn(move || {
-                    let mut conn = open_store(&p).unwrap();
-                    for i in 0..30i64 {
-                        let s = t0 + (worker * 1000 + i) * 300;
-                        record_spans(
-                            &mut conn,
-                            s + 120,
-                            &[SpanRecord {
-                                user_id: ALICE.into(),
-                                kind: SPAN_ONLINE,
-                                start_at: s,
-                                end_at: s + 120,
-                            }],
-                        )
-                        .unwrap();
-                    }
-                });
-            }
-        });
-        {
-            let conn = open_store(&path).unwrap();
-            let (on, _, _) = read_store_spans(&conn, ALICE);
-            assert_eq!(on.len(), 60, "every span from both concurrent writers must survive");
-        }
-
-        // Exceeding the row cap in a burst between periodic prunes enforces the cap immediately.
-        let path_cap = db_file_in(&dir, BOB);
-        {
-            let mut conn = open_store(&path_cap).unwrap();
-            let batch: Vec<SpanRecord> = (0..120i64)
-                .map(|i| SpanRecord {
-                    user_id: ALICE.into(),
-                    kind: SPAN_OBSERVED,
-                    start_at: t0 + i * 300,
-                    end_at: t0 + i * 300 + 60,
-                })
-                .collect();
-            record_spans_capped(&mut conn, t0 + 120 * 300, &batch, 50).unwrap();
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_spans", [], |r| r.get(0)).unwrap();
-            assert!(count <= 50, "row cap must hold immediately without waiting for 6h prune, got {count}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn peak_day_and_peak_hours_describe_same_active_day_wrap_midnight_and_skip_tiny_samples() {
         let now = utc(2026, 12, 7, 12, 0);
         // 1. Mon..Fri each have 40m at 10:00..10:40 (200m summed across week at 10:00, 40m/day).
@@ -2963,20 +2642,6 @@ mod tests {
             let hm = aggregate_with_tz(ALICE, &long_raw, p, now, &|_| 0);
             assert_eq!(hm.weighted_recent, p == Period::Days90, "weighted_recent mismatch for {p:?}");
         }
-    }
-
-    #[test]
-    fn short_history_sample_is_derived_from_twelve_days_of_observations() {
-        let now = utc(2026, 12, 9, 20, 0);
-        let full = sample_heatmap(ALICE, Period::Days90, now);
-        let short = sample_short_heatmap(ALICE, Period::Days90, now);
-        assert!(short.session_count > 0 && short.session_count < full.session_count / 3);
-        assert!(short.partial_history);
-        assert!(!short.weighted_recent, "12-day fixture has no observation before 30d cutoff");
-        assert_eq!(short.collecting_since, Some(now - 12 * 86_400));
-        assert!(full.weighted_recent);
-        assert!(!full.friend.is_observed(0, 4), "early morning 04:00 is unobserved in sample fixture");
-        assert!(full.friend.is_observed(0, 10) && full.friend.share_at(0, 10) == 0, "mid-morning 10:00 is observed zero");
     }
 
     /// RFC 3339 text for a test row (VRCX writes milliseconds and `Z`).
@@ -3199,15 +2864,16 @@ mod tests {
         let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
         let (start, end) = (utc(2026, 3, 22, 23, 0), utc(2026, 3, 29, 22, 0));
         let raw = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 1, 30))],
+            // 01:30 to 04:30 on the clock, two real hours.
+            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 2, 30))],
             friend_observed: vec![Interval::new(start, end)],
             earliest_known: Some(start),
             ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, end, &paris_spring);
         assert!(!hm.friend.is_observed(6, 2), "02:00 does not exist that Sunday");
-        assert_eq!(hm.friend.share_at(6, 1), 50);
-        assert_eq!(hm.friend.share_at(6, 3), 50);
+        assert_eq!([1, 2, 3, 4].map(|h| hm.friend.minutes_at(6, h)), [30, 0, 60, 30], "nobody was online at 02:00");
+        assert_eq!([1, 3, 4].map(|h| hm.friend.share_at(6, h)), [50, 100, 50]);
         let total: u32 = hm.friend.observed_minutes.iter().sum();
         assert_eq!(total, 167 * 60, "a 23-hour Sunday");
     }

@@ -94,7 +94,8 @@ fn direct_round_trip() {
 fn wait_for(mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(15));
+        // Only the patience before giving up: a busy PC needed more than fifteen seconds for one whole hand-over.
+        assert!(start.elapsed() < Duration::from_secs(60));
         thread::sleep(Duration::from_millis(25))
     }
 }
@@ -626,10 +627,14 @@ mod review {
         let p = Pair::new(false);
         p.local.slow_publish.store(true, Ordering::Release);
         p.start(true);
-        wait_for(|| p.a.service().traffic.locked().1 > 0);
-        thread::sleep(Duration::from_millis(1300));
+        // From the installation's start until this test lets it end, the other computer goes on hearing from this one.
+        wait_for(|| p.local.publishing.load(Ordering::Acquire));
         let i = p.b.service().incoming.locked().clone().unwrap();
-        assert!(i.last.locked().elapsed() < Duration::from_millis(900));
+        for _ in 0..3 {
+            let heard = *i.last.locked();
+            wait_for(|| *i.last.locked() > heard);
+        }
+        p.local.slow_publish.store(false, Ordering::Release);
     }
     #[test]
     fn b3_held_here_is_not_an_immediate_choice() {
@@ -656,6 +661,7 @@ mod review {
     #[test]
     fn a_computer_free_since_the_game_started_is_offered() {
         let p = Pair::new(false);
+        p.a.service().times.locked().look = Duration::from_secs(1);
         p.remote.capacity.locked().playing = true;
         p.a.command(Command::Estimate(p.dir.clone()));
         let refusal = || p.a.snapshot().unwrap().computers.first().map(|c| c.refusal);
@@ -664,7 +670,7 @@ mod review {
         p.a.command(Command::Dismiss(p.dir.clone()));
         thread::sleep(Duration::from_millis(500));
         p.remote.capacity.locked().playing = false;
-        thread::sleep(Duration::from_millis(3500));
+        thread::sleep(Duration::from_millis(1500));
         assert_eq!(refusal(), Some(Some(Reason::Playing)), "not asked");
         p.a.command(Command::Estimate(p.dir.clone()));
         wait_for(|| refusal() == Some(None));
@@ -862,7 +868,9 @@ mod review {
         p.until(|j| j.first);
         p.local.current.store(false, Ordering::Release);
         p.a.stop();
-        thread::sleep(Duration::from_secs(1));
+        // (Its thread has a low priority: a busy PC lets it wait.)
+        wait_for(|| p.local.here.load(Ordering::Acquire) > 0);
+        thread::sleep(Duration::from_millis(100));
         assert_eq!(p.local.here.load(Ordering::Acquire), 1);
     }
     #[test]
@@ -874,7 +882,8 @@ mod review {
         p.a.stop();
         thread::sleep(Duration::from_millis(550));
         p.a.turn(&p.left, vec![], Some(Instant::now() + Duration::from_secs(60)), || p.local.host("v1"));
-        thread::sleep(Duration::from_secs(3));
+        p.a.service().times.locked().retry = Duration::from_millis(500);
+        thread::sleep(Duration::from_millis(1500));
         assert_eq!(p.local.here.load(Ordering::Acquire), 0);
         p.remote.hold.store(false, Ordering::Release);
         attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
@@ -911,9 +920,13 @@ mod review {
     #[test]
     fn b7_idle_link_has_no_three_second_poll() {
         let p = Pair::new(false);
+        // A new service, whose first look already follows this: a link in use is looked at every half second.
+        p.a.stop();
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
+        p.a.service().times.locked().look = Duration::from_millis(500);
         thread::sleep(Duration::from_millis(500));
         let bytes = p.a.service().traffic.locked().0;
-        thread::sleep(Duration::from_millis(3300));
+        thread::sleep(Duration::from_millis(1200));
         assert_eq!(p.a.service().traffic.locked().0, bytes);
     }
     #[test]
@@ -976,7 +989,10 @@ mod lines {
     #[test]
     fn a1_a_slow_line_is_slow_and_nothing_worse() {
         let p = Pair::new(false);
-        fixture(&p.dir, 800 << 10);
+        // One frame that the line brings in longer than an answer may take, though not a piece of it.
+        fixture(&p.dir, 400 << 10);
+        fs::write(p.dir.join("keyframes/000001.qoi"), [1; 2048]).unwrap();
+        p.b.service().times.locked().answer = Duration::from_millis(2500);
         *p.a.service().wire.locked() = Some(120_000);
         p.start(false);
         assert_eq!(ended(&p, 90).0, State::Finished);
@@ -986,6 +1002,9 @@ mod lines {
     #[test]
     fn a1_a_line_that_brings_nothing_ends_here() {
         let p = Pair::new(false);
+        for s in [p.a.service(), p.b.service()] {
+            *s.times.locked() = Times { answer: Duration::from_secs(1), retry: Duration::from_millis(500), ..Default::default() };
+        }
         *p.a.service().wire.locked() = Some(0);
         p.start(false);
         assert_eq!(ended(&p, 60).0, State::Local(Some(Reason::Offline)));
@@ -997,6 +1016,7 @@ mod lines {
         for wait in [false, true] {
             let p = Pair::new(false);
             p.remote.hold.store(true, Ordering::Release);
+            p.a.service().times.locked().retry = Duration::from_millis(500);
             let halt = Arc::new(AtomicBool::new(false));
             let (b, on) = (p.b.clone(), halt.clone());
             let cutter = thread::spawn(move || {
@@ -1010,7 +1030,8 @@ mod lines {
             p.start(wait);
             if wait {
                 p.until(|j| j.state == State::Waiting(Reason::Offline));
-                thread::sleep(Duration::from_secs(5));
+                // Three times what a job that does not wait is given.
+                thread::sleep(Duration::from_millis(1500));
                 assert_eq!(p.local.here.load(Ordering::Relaxed), 0);
                 assert!(!matches!(p.a.snapshot().unwrap().jobs[0].state, State::Failed(_) | State::Local(_)));
             } else {
@@ -1055,6 +1076,7 @@ mod lines {
     fn b1_a_cut_while_it_waits_is_no_stop() {
         let p = Pair::new(false);
         *p.a.service().wire.locked() = Some(2 << 20);
+        p.a.service().times.locked().retry = Duration::from_millis(500);
         p.start(false);
         p.until(|j| j.sent > 0);
         p.local.capacity.locked().capturing = true;
@@ -1062,7 +1084,8 @@ mod lines {
             p.a.service().cut.store(true, Ordering::Release);
             // Asked once the hold is over there, or at once by a transfer that starts anew.
             wait_for(|| !p.a.service().cut.load(Ordering::Acquire));
-            thread::sleep(Duration::from_millis(2500));
+            // Longer than a job that got no further would go on.
+            thread::sleep(Duration::from_millis(800));
         }
         p.local.capacity.locked().capturing = false;
         assert_eq!(ended(&p, 60).0, State::Finished);
@@ -1100,13 +1123,15 @@ mod lines {
     #[test]
     fn c2_a_silent_computer_does_not_hold_a_press() {
         let p = Pair::new(false);
-        p.b.service().slow.store(4000, Ordering::Release);
+        // It would take a minute to answer, and is waited for as long.
+        p.b.service().slow.store(60_000, Ordering::Release);
+        p.a.service().times.locked().answer = Duration::from_secs(60);
         p.a.command(Command::Estimate(p.dir.clone()));
         thread::sleep(Duration::from_millis(400));
         let pressed = Instant::now();
         p.start(false);
         wait_for(|| !p.a.snapshot().unwrap().jobs.is_empty());
-        assert!(pressed.elapsed() < Duration::from_secs(1), "{:?}", pressed.elapsed());
+        assert!(pressed.elapsed() < Duration::from_secs(10), "{:?}", pressed.elapsed());
         p.b.service().slow.store(0, Ordering::Release);
         assert_eq!(ended(&p, 60).0, State::Finished);
     }
@@ -1299,8 +1324,12 @@ mod lines {
         p.b.stop();
         assert_eq!(ended(&p, 30).0, State::Local(Some(Reason::Offline)));
         assert!(!offered(), "it was lost a moment ago");
-        thread::sleep(Duration::from_secs(4));
+        // Nor after the looks an open page has at it.
+        p.a.service().times.locked().look = Duration::from_millis(200);
+        p.a.command(Command::Estimate(p.dir.clone()));
+        thread::sleep(Duration::from_secs(1));
         assert!(!offered());
+        p.a.command(Command::Dismiss(p.dir.clone()));
         attach(&p.b, &p.right, p.left.id(), &p.remote, "v1");
         p.right.block_on(|link| async { link.disconnect(p.left.id()) });
         wait_for(|| p.a.snapshot().unwrap().computers.is_empty() || offered());

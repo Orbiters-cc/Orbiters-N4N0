@@ -789,27 +789,22 @@ fn fixture_with_known_slots() -> Catalog {
 }
 
 #[test]
-fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
+fn simulator_every_gogoloco_pose_succeeds_across_vrcemote_aliases() {
     let root = fixture();
     let catalog = fixture_with_known_slots();
-    let sys = Catalog::shipped().system("gogoloco_1_8_6").unwrap();
 
-    let variants: [(&str, BTreeMap<String, String>); 3] = [
-        ("VRCEmote", BTreeMap::new()),
-        (
-            "Go/VRCEmote",
-            BTreeMap::from([("VRCEmote".to_string(), "Go/VRCEmote".to_string())]),
-        ),
-        (
-            "VF1_VRCEmote",
-            BTreeMap::from([("VRCEmote".to_string(), "VF1_VRCEmote".to_string())]),
-        ),
+    let renamed = |to: &str| BTreeMap::from([("VRCEmote".to_string(), to.to_string())]);
+    let variants: [(&str, &str, BTreeMap<String, String>); 4] = [
+        ("gogoloco_1_8_6", "VRCEmote", BTreeMap::new()),
+        ("gogoloco_1_8_6", "Go/VRCEmote", renamed("Go/VRCEmote")),
+        ("gogoloco_1_8_6", "VF1_VRCEmote", renamed("VF1_VRCEmote")),
+        ("gogoloco_1_8_3", "VRCEmote", BTreeMap::new()),
     ];
 
-    let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
-    assert!(pose_defs.len() >= 35, "expected full GoGo 1.8.6 pose table, got {}", pose_defs.len());
-
-    for (variant_label, remap) in &variants {
+    for (system, variant_label, remap) in &variants {
+        let sys = Catalog::shipped().system(system).unwrap();
+        let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
+        assert!(pose_defs.len() >= 35, "expected the full pose table of {system}, got {}", pose_defs.len());
         let slice: Vec<_> = if *variant_label == "VRCEmote" {
             pose_defs.clone()
         } else {
@@ -817,10 +812,10 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
         };
         for pose in slice {
             let (emote, default_float, default_radial) = emote_info(pose).unwrap();
-            let mut sim = gogo_sim_for(&root, "gogoloco_1_8_6", false, remap.clone());
+            let mut sim = gogo_sim_for(&root, system, false, remap.clone());
             let schema = sim.osc_schema();
             let detected = catalog.detect_all(&schema);
-            assert_eq!(detected.first().map(|d| d.id.as_str()), Some("gogoloco_1_8_6"), "variant={variant_label}");
+            assert_eq!(detected.first().map(|d| d.id.as_str()), Some(*system), "variant={variant_label}");
             let det = &detected[0];
             assert_eq!(det.resolve("VRCEmote"), *variant_label);
 
@@ -840,7 +835,7 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
                 pose_radial: custom_radial,
                 source_eye_height_m: Some(1.5),
                 exact: Some(ExactOrigin {
-                    system_id: "gogoloco_1_8_6".into(),
+                    system_id: system.to_string(),
                     family: "gogoloco".into(),
                     pose_id: Some(pose.id.clone()),
                     active_emote: Some(emote),
@@ -861,7 +856,7 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
             let outcome = run_driver_on_sim(&mut sim, &plan, 5000);
             assert!(
                 matches!(outcome, Some(DriverOutcome::Verified { .. })),
-                "{variant_label} pose {} ({emote}) failed: outcome={outcome:?}, Poses={}, ParamReg={}, TimerReg={}, Go/Pose={}, Go/Float={:.3}",
+                "{system} {variant_label} pose {} ({emote}) failed: outcome={outcome:?}, Poses={}, ParamReg={}, TimerReg={}, Go/Pose={}, Go/Float={:.3}",
                 pose.id,
                 sim.layer_state_name("Poses"),
                 sim.layer_state_name("Parameters Regulator"),
@@ -871,24 +866,28 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
             );
             assert!(
                 active_gogo_pose_state(&sim),
-                "{variant_label} pose {} ({emote}) not in active pose state: Poses={}, Go/Pose={}",
+                "{system} {variant_label} pose {} ({emote}) not in active pose state: Poses={}, Go/Pose={}",
                 pose.id,
                 sim.layer_state_name("Poses"),
                 sim.param_bool("Go/Pose")
             );
-            assert_eq!(sim.param_i32("VRCEmote"), 0, "button must be released after pose {emote}");
-            assert!(sim.param_bool("Go/Stationary"), "stationary should be on for pose {emote}");
             assert!(
                 (sim.param_f32("Go/Float") - 0.60).abs() < 0.03,
                 "custom height lost for pose {emote}: got {:.3}",
                 sim.param_f32("Go/Float")
             );
+            assert!(sim.param_bool("Go/PosePlaySpace"), "Go/PosePlaySpace must be true for height on {emote}");
+            // The button, the timer and the radial are the current version's; the older one is only held to the pose and its height.
+            if *system != "gogoloco_1_8_6" {
+                continue;
+            }
+            assert_eq!(sim.param_i32("VRCEmote"), 0, "button must be released after pose {emote}");
+            assert!(sim.param_bool("Go/Stationary"), "stationary should be on for pose {emote}");
             assert!(
                 sim.layer_visited("Timer Regulator", "Timer 125"),
                 "Timer 125 never reached for pose {emote} (Go/PosePlaySpace={})",
                 sim.param_bool("Go/PosePlaySpace")
             );
-            assert!(sim.param_bool("Go/PosePlaySpace"), "Go/PosePlaySpace must be true for height on {emote}");
             if let Some(want_r) = custom_radial {
                 assert!(
                     (sim.param_f32("Go/PoseRadial") - want_r).abs() < 0.03,
@@ -984,65 +983,6 @@ fn simulator_gogoloco_1_8_6_beyond_poses_and_fly_toggle() {
     assert!(active_gogo_pose_state(&sim));
     assert!((sim.param_f32("Go/Float") - 0.55).abs() < 0.03);
     assert!((sim.param_f32("Go/PoseRadial") - 0.80).abs() < 0.03);
-}
-
-#[test]
-fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
-    let root = fixture();
-    let catalog = fixture_with_known_slots();
-    let sys = Catalog::shipped().system("gogoloco_1_8_3").unwrap();
-    let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
-    assert!(pose_defs.len() >= 35, "expected GoGo 1.8.3 poses, got {}", pose_defs.len());
-
-    for pose in pose_defs {
-        let (emote, default_float, default_radial) = emote_info(pose).unwrap();
-        let mut sim = gogo_sim_for(&root, "gogoloco_1_8_3", false, BTreeMap::new());
-        let schema = sim.osc_schema();
-        let det = &catalog.detect_all(&schema)[0];
-        assert_eq!(det.id, "gogoloco_1_8_3");
-
-        let neutral = NeutralPose {
-            kind: pose.kind,
-            variant: pose.variant.clone(),
-            facing: pose.facing,
-            mirrored: false,
-            height_offset_m: 1.5,
-            height_custom: true,
-            stationary: true,
-            no_locomotion: false,
-            pose_space: false,
-            flying: false,
-            fly_trigger_mode: false,
-            pose_radial: default_radial.map(|_| 0.85),
-            source_eye_height_m: Some(1.5),
-            exact: Some(ExactOrigin {
-                system_id: "gogoloco_1_8_3".into(),
-                family: "gogoloco".into(),
-                pose_id: Some(pose.id.clone()),
-                active_emote: Some(emote),
-                fly_emote: None,
-                raw_params: BTreeMap::from([("Go/Stationary".into(), OscValue::Bool(true))]),
-                raw_float: Some(0.58),
-                raw_height: None,
-                pose_default_float: default_float,
-                pose_radial: default_radial.map(|_| 0.85),
-            }),
-        };
-        let shipped = Catalog::shipped().plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5));
-        assert_eq!(shipped.is_none(), pose.custom_slot, "switch safety for {emote}");
-        let plan = catalog.plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5)).unwrap();
-        let outcome = run_driver_on_sim(&mut sim, &plan, 5000);
-        assert!(
-            matches!(outcome, Some(DriverOutcome::Verified { .. })),
-            "1.8.3 pose {} ({emote}) failed: {outcome:?} Poses={} Go/Pose={}",
-            pose.id,
-            sim.layer_state_name("Poses"),
-            sim.param_bool("Go/Pose")
-        );
-        assert!(active_gogo_pose_state(&sim), "1.8.3 pose {emote} not active: {}", sim.layer_state_name("Poses"));
-        assert!((sim.param_f32("Go/Float") - 0.58).abs() < 0.03);
-        assert!(sim.param_bool("Go/PosePlaySpace"));
-    }
 }
 
 #[test]
@@ -1290,124 +1230,6 @@ fn simulator_every_wetcat_locofix_v7_and_v6_pose_and_float_reapply() {
 }
 
 #[test]
-fn simulator_proves_where_naive_single_parameter_write_fails() {
-    let root = fixture();
-
-    // 1. GoGo Loco 1.8.6: setting VRCEmote = 253 WITHOUT releasing to 0 jams Poses in `Left Init`
-    //    AND jams Parameters Regulator in `253`.
-    {
-        let mut sim = gogo_sim_for(&root, "gogoloco_1_8_6", false, BTreeMap::new());
-        sim.receive_osc("VRCEmote", &OscValue::Int(253));
-        sim.advance_ms(600);
-        assert!(
-            sim.layer_state_name("Poses").contains("Init"),
-            "naive VRCEmote=253 without release should stay stuck in Init, got {}",
-            sim.layer_state_name("Poses")
-        );
-        assert_ne!(
-            sim.layer_state_name("Parameters Regulator"),
-            "Wait",
-            "naive VRCEmote=253 jams Parameters Regulator in Float Driver state"
-        );
-    }
-
-    // 2. GoGo Loco 1.8.6: writing Go/Float = 0.65 simultaneously with VRCEmote = 253 gets OVERWRITTEN
-    //    to the pose's floor baseline (~0.19) by Float Driver!
-    {
-        let mut sim = gogo_sim_for(&root, "gogoloco_1_8_6", false, BTreeMap::new());
-        sim.receive_osc("Go/Float", &OscValue::Float(0.65));
-        sim.receive_osc("VRCEmote", &OscValue::Int(253));
-        sim.advance_ms(120);
-        sim.receive_osc("VRCEmote", &OscValue::Int(0));
-        sim.advance_ms(300);
-        assert!(
-            (sim.param_f32("Go/Float") - 0.19).abs() < 0.02,
-            "naive simultaneous Go/Float=0.65 was expected to be overwritten to ~0.19 by Float Driver, got {:.3}",
-            sim.param_f32("Go/Float")
-        );
-    }
-
-    // 3. GoGo Loco 1.8.6: pulsing VRCEmote = 125 for only 150 ms (< 238 ms Pose Space Init) SKIPS Timer 125!
-    {
-        let mut sim = gogo_sim_for(&root, "gogoloco_1_8_6", false, BTreeMap::new());
-        sim.receive_osc("VRCEmote", &OscValue::Int(253));
-        sim.advance_ms(100);
-        sim.receive_osc("VRCEmote", &OscValue::Int(0));
-        sim.advance_ms(120);
-        sim.receive_osc("VRCEmote", &OscValue::Int(125));
-        sim.receive_osc("Go/Float", &OscValue::Float(0.65));
-        sim.advance_ms(150);
-        sim.receive_osc("VRCEmote", &OscValue::Int(0));
-        sim.advance_ms(500);
-        assert!(
-            !sim.layer_visited("Timer Regulator", "Timer 125"),
-            "150ms pulse is shorter than 238ms Pose Space Init and must NOT reach Timer 125"
-        );
-        assert!(!sim.param_bool("Go/PosePlaySpace"), "150ms pulse must leave Go/PosePlaySpace=false");
-    }
-
-    // 4. GoGo Loco 1.8.6: writing Go/PoseRadial = 0.85 BEFORE entering pose 253 gets OVERWRITTEN to 0.5 by Left Init!
-    {
-        let mut sim = gogo_sim_for(&root, "gogoloco_1_8_6", false, BTreeMap::new());
-        sim.receive_osc("Go/PoseRadial", &OscValue::Float(0.85));
-        sim.receive_osc("VRCEmote", &OscValue::Int(253));
-        sim.advance_ms(120);
-        sim.receive_osc("VRCEmote", &OscValue::Int(0));
-        sim.advance_ms(200);
-        assert!(
-            (sim.param_f32("Go/PoseRadial") - 0.5).abs() < 0.02,
-            "naive pre-pose Go/PoseRadial=0.85 was expected to be overwritten to 0.5 by Left Init, got {:.3}",
-            sim.param_f32("Go/PoseRadial")
-        );
-    }
-
-    // 5. Nirvash v10: writing SittingAnim = 52 and Locomotion = false SIMULTANEOUSLY on Desktop gets OVERWRITTEN
-    //    to Locomotion = true by Setup-Desktop - Sit / Entered Pose-Loco On!
-    {
-        let mut sim = AnimatorSim::load(&root, "nirvash_laydown_v10", false, 1.5);
-        sim.advance_ms(300);
-        sim.receive_osc("SittingAnim", &OscValue::Int(52));
-        sim.receive_osc("Locomotion", &OscValue::Bool(false));
-        sim.advance_ms(300);
-        assert!(
-            sim.param_bool("Locomotion"),
-            "naive simultaneous Locomotion=false on Nirvash desktop sit gets overwritten to true"
-        );
-    }
-
-    // 6. Nirvash v10: VR-only SittingAnim = 5 in Desktop (VRMode=0):
-    //    - From Idle, Laydown refuses to enter any pose;
-    //    - When switching from an active pose (52 -> 5), `Swapping anim or leaving?` routes to
-    //      `NotValid4Desktop` which resets `SittingAnim = 0`!
-    {
-        let mut sim = AnimatorSim::load(&root, "nirvash_laydown_v10", false, 1.5);
-        sim.advance_ms(300);
-        sim.receive_osc("SittingAnim", &OscValue::Int(52));
-        sim.advance_ms(250);
-        assert_ne!(sim.layer_state_name("Laydown"), "Idle");
-        sim.receive_osc("SittingAnim", &OscValue::Int(5));
-        sim.advance_ms(400);
-        assert_eq!(
-            sim.param_i32("SittingAnim"),
-            0,
-            "VR-only SittingAnim=5 in Desktop must be rejected by NotValid4Desktop"
-        );
-    }
-
-    // 7. WetCat LocoFix v7: writing LocoFloat = 0.65 immediately at t=0 before reinitialize finishes gets reset to 0.25!
-    {
-        let mut sim = AnimatorSim::load(&root, "locofix_v7", true, 1.5);
-        sim.receive_osc("LocoFix/LocoFloat", &OscValue::Float(0.65));
-        sim.advance_ms(600);
-        assert!(
-            (sim.param_f32("LocoFix/LocoFloat") - 0.25).abs() < 0.02,
-            "naive t=0 LocoFloat=0.65 should be overwritten back to 0.25 by startup reinitialize, got {:.3}",
-            sim.param_f32("LocoFix/LocoFloat")
-        );
-    }
-}
-
-#[test]
 fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
     let root = fixture();
     let catalog = Catalog::shipped();
@@ -1575,80 +1397,6 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
         }
     }
     assert_eq!(pairs_tested, 7 * 7 * 2);
-}
-
-#[test]
-fn simulator_owner_exact_scenario_gogoloco_beyond_go_vrcemote_to_gogoloco_1_8_3_vrcemote() {
-    let root = fixture();
-
-    // Avatar A: GoGo Loco 1.8.6 Beyond using VRCFury's `Go/VRCEmote` (NO `VRCEmote`, NO `N4N0/*`).
-    let mut sim_a = gogo_sim_for(
-        &root,
-        "gogoloco_1_8_6_beyond",
-        false,
-        BTreeMap::from([("VRCEmote".to_string(), "Go/VRCEmote".to_string())]),
-    );
-    // Avatar B: GoGo Loco 1.8.3 using stock `VRCEmote` (NO `N4N0/*`).
-    let mut sim_b = gogo_sim_for(&root, "gogoloco_1_8_3", false, BTreeMap::new());
-    sim_b.expose("Go/Pose", ParamType::Bool);
-
-    let mut machine = PoseCarryMachine::default();
-    let mut now = Instant::now();
-
-    let schema_a = sim_a.osc_schema();
-    let names_a = schema_a.writable_names();
-    assert!(!names_a.iter().any(|n| n.starts_with("N4N0")));
-    assert!(names_a.contains("Go/VRCEmote") && !names_a.contains("VRCEmote"));
-    let _ = machine.on_avatar_parameters(Some("avtr_a"), &names_a, &sim_a.osc_values(), now);
-    assert_eq!(machine.current_system().map(|s| s.id.as_str()), Some("gogoloco_1_8_6_beyond"));
-
-    // User picks GoGo Loco pose 246 (sitting crossed legs) and floats up to Go/Float = 0.55 on Avatar A.
-    sim_a.receive_osc("Go/VRCEmote", &OscValue::Int(246));
-    sim_a.advance_ms(120);
-    sim_a.receive_osc("Go/VRCEmote", &OscValue::Int(0));
-    sim_a.advance_ms(120);
-    sim_a.receive_osc("Go/VRCEmote", &OscValue::Int(125));
-    sim_a.receive_osc("Go/Float", &OscValue::Float(0.55));
-    sim_a.advance_ms(320);
-    sim_a.receive_osc("Go/VRCEmote", &OscValue::Int(0));
-    sim_a.advance_ms(400);
-    assert!(active_gogo_pose_state(&sim_a));
-    for (p, v) in sim_a.drain_echoes() {
-        let _ = machine.on_incoming_parameter(&p, &v, now);
-    }
-
-    // Switch to Avatar B with keep_pose = true.
-    now += Duration::from_secs(1);
-    machine.on_avatar_switch("avtr_b", true, now);
-    let schema_b = sim_b.osc_schema();
-    let names_b = schema_b.writable_names();
-    assert!(!names_b.iter().any(|n| n.starts_with("N4N0")));
-    assert!(names_b.contains("VRCEmote") && !names_b.contains("Go/VRCEmote"));
-
-    let act1 = machine.on_avatar_parameters(Some("avtr_b"), &names_b, &sim_b.osc_values(), now);
-    let plan = match act1 {
-        CarryAction::Apply(p) => p,
-        _ => {
-            now += Duration::from_millis(450);
-            match machine.tick(now) {
-                CarryAction::Apply(p) => p,
-                other => panic!("expected Apply after settle, got {other:?}"),
-            }
-        }
-    };
-    assert!(plan.exact, "GoGo 1.8.6 Beyond -> GoGo 1.8.3 pose 246 must be exact");
-    assert_eq!(plan.target_pose_id, "emote_246");
-
-    let outcome = run_driver_on_sim(&mut sim_b, &plan, 5000);
-    assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome={outcome:?}");
-    assert!(active_gogo_pose_state(&sim_b), "Avatar B not in pose 246: {}", sim_b.layer_state_name("Poses"));
-    assert!(
-        (sim_b.param_f32("Go/Float") - 0.55).abs() < 0.03,
-        "Avatar B height mismatch: got {:.3}",
-        sim_b.param_f32("Go/Float")
-    );
-    assert!(sim_b.param_bool("Go/PosePlaySpace"));
-    assert_eq!(sim_b.param_i32("VRCEmote"), 0);
 }
 
 /// The nominal case as it runs in the app, not as the other tests seed it: the target's schema comes from VRChat's

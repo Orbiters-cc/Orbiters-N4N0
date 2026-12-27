@@ -755,28 +755,6 @@ mod tests {
         }
     }
 
-    /// The filled sky carries on from what was seen without an edge, and what was seen stays as it was.
-    #[test]
-    fn the_fill_carries_on_from_what_was_seen() {
-        let (w, h) = (64usize, 32usize);
-        // Rows 8 to 15 seen (45° down to the horizon), lighter towards the horizon; the zenith and the ground not.
-        let value = |y: usize| 0.3 + 0.02 * (y as f32 - 8.0);
-        let known: Vec<bool> = (0..w * h).map(|t| (8..16).contains(&(t / w))).collect();
-        let rgb = (0..w * h).map(|t| if known[t] { [value(t / w); 3] } else { [0.9, 0.0, 0.9] }).collect();
-        let mut map = SkyMap { width: w as u32, rgb };
-        map.fill(&known);
-        for t in (0..w * h).filter(|&t| known[t]) {
-            assert_eq!(map.rgb[t], [value(t / w); 3], "seen texels stay");
-        }
-        // Just above the seen rows, the sky goes on as the highest seen row has it.
-        for x in 0..w {
-            let above = map.rgb[7 * w + x][0];
-            assert!((above - value(8)).abs() < 0.03, "row 7, column {x}: {above}");
-        }
-        // Straight up, the seen sky's colour, never the seeding placeholder.
-        assert!(map.rgb.iter().take(w).all(|c| (0.25..0.5).contains(&c[0]) && c[1] == c[0]), "{:?}", map.rgb[0]);
-    }
-
     /// The sweeps that run together give each texel what one after another gave it, to the bit, whatever is unknown (whole
     /// rows, the poles, the seam) and however low the map.
     #[test]

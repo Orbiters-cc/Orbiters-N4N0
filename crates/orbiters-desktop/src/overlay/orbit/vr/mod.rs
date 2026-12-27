@@ -817,11 +817,6 @@ impl OrbitVr {
         page && !camera && self.standalone_ask.is_none() && !self.standalone.is_open()
     }
 
-    /// The standalone menu is up.
-    pub fn standalone_open(&self) -> bool {
-        self.standalone.is_open()
-    }
-
     /// True while a sheet list, tab pill slide, or panel appear spring is actively animating.
     pub fn animating(&self) -> bool {
         // The held camera's tools are placed once each refresh just after its vsync (batch 1227 B): each turn's placing is for the very

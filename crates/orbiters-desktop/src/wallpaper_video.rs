@@ -51,6 +51,8 @@ struct Shared {
     at: AtomicU64,
     /// Whether a decoder is open.
     open: AtomicBool,
+    /// How long it stays paused before its decoder is given back, in milliseconds ([`CLOSED_AFTER`]).
+    closes_after: AtomicU64,
 }
 
 /// A video playing behind the pages, while it lives.
@@ -80,6 +82,7 @@ impl LiveVideo {
             speed: AtomicU32::new(look.speed.to_bits()),
             at: AtomicU64::new(at.to_bits()),
             open: AtomicBool::new(false),
+            closes_after: AtomicU64::new(CLOSED_AFTER.as_millis() as u64),
         });
         let (to, l) = (shared.clone(), look);
         let kept = name.to_string();
@@ -129,6 +132,12 @@ impl LiveVideo {
 
     pub fn peak(&self) -> Color32 {
         self.shared.peak.lock().map_or(Color32::WHITE, |p| *p)
+    }
+
+    /// Tests: another time than [`CLOSED_AFTER`].
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub fn close_after(&self, paused: Duration) {
+        self.shared.closes_after.store(paused.as_millis() as u64, Ordering::Relaxed);
     }
 }
 
@@ -234,7 +243,7 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
                 playing = false;
                 paused_at = Instant::now();
                 keep(&last, &mut unkept);
-            } else if paused_at.elapsed() >= CLOSED_AFTER {
+            } else if paused_at.elapsed().as_millis() as u64 >= shared.closes_after.load(Ordering::Relaxed) {
                 open.close_with_timeout(Duration::from_secs(2));
                 player = None;
                 last = None;
@@ -343,21 +352,20 @@ mod tests {
             c.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count.load(Ordering::Relaxed), 0, "nothing before the window moves");
-        let until = Instant::now() + Duration::from_millis(2500);
-        while Instant::now() < until {
-            live.beat(true);
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        let played = count.load(Ordering::Relaxed);
-        assert!(played >= 10, "it played: {played} pictures");
+        // Its rate from the first picture seen on: opening the video is the computer's time.
+        moving_until(&live, "it played", |_| count.load(Ordering::Relaxed) > 0);
+        let (first, since) = (count.load(Ordering::Relaxed), Instant::now());
+        moving_until(&live, "it goes on", |_| count.load(Ordering::Relaxed) >= first + 12);
+        let played = count.load(Ordering::Relaxed) - first;
+        let took = since.elapsed().as_secs_f64();
         assert!(live.take().is_some_and(|p| p.size == [320, 180]));
-        assert!(played <= (2.5 * MOST_FPS) as usize + 3, "at most {MOST_FPS} a second: {played}");
+        assert!(played <= (took * MOST_FPS) as usize + 3, "at most {MOST_FPS} a second: {played} in {took:.2} s");
         // Resting: paused within the heartbeat, then nothing more.
         std::thread::sleep(HEARTBEAT + Duration::from_millis(300));
         let rested = count.load(Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(count.load(Ordering::Relaxed), rested, "no picture while the window rests");
         drop(live);
     }
@@ -371,35 +379,38 @@ mod tests {
         }
     }
 
+    /// Runs it, the window drawing, until `done`.
+    fn moving_until(live: &LiveVideo, what: &str, done: impl Fn(&LiveVideo) -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done(live) {
+            assert!(Instant::now() < until, "{what}");
+            moving(live, 20);
+        }
+    }
+
     /// Batch 1235, row 8: whatever pauses it, the last picture shown is the one kept for the next window, and it goes on from there, its decoder
     /// given back meanwhile.
     #[test]
     fn a_paused_video_keeps_its_last_picture_gives_its_decoder_back_and_goes_on_from_there() {
         let name = own("wallpaper-paused");
         let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, || {}).unwrap();
-        // (A busy computer opens it late.)
-        let until = Instant::now() + Duration::from_secs(10);
-        while live.at() <= 0.3 && Instant::now() < until {
-            moving(&live, 100);
-        }
-        assert!(live.is_open() && live.at() > 0.3, "it plays: {}", live.at());
+        // Shorter than the app's, so that nobody waits for it here.
+        let closes_after = Duration::from_millis(500);
+        live.close_after(closes_after);
+        moving_until(&live, "it plays", |l| l.is_open() && l.at() > 0.3);
+        let paused = Instant::now();
         live.beat(false);
-        std::thread::sleep(Duration::from_millis(400));
+        let until = paused + Duration::from_secs(20);
+        while live.is_open() {
+            assert!(Instant::now() < until, "a paused video's decoder is given back");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(paused.elapsed() >= closes_after, "a short pause goes on at once");
         let at = live.at();
         let last = wallpaper_picture::last(&name).expect("its last picture is kept");
         assert!((last.at - at).abs() < 0.001, "{} for {at}", last.at);
-        std::thread::sleep(CLOSED_AFTER - Duration::from_secs(1));
-        assert!(live.is_open(), "a short pause goes on at once");
-        // Its thread closes the decoder: a busy computer takes its time.
-        let until = Instant::now() + Duration::from_secs(10);
-        while live.is_open() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!live.is_open(), "a paused video's decoder is given back");
-        assert_eq!(live.at(), at);
         let _ = live.take();
-        moving(&live, 900);
-        assert!(live.is_open() && live.take().is_some(), "it plays again");
+        moving_until(&live, "it plays again", |l| l.is_open() && l.take().is_some());
         wallpaper_picture::forget(&name, "");
         assert!(wallpaper_picture::last(&name).is_none(), "its stills go with it");
     }
@@ -418,16 +429,16 @@ mod tests {
             c.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();
-        moving(&live, 700);
-        let (from, before) = (live.at(), count.load(Ordering::Relaxed));
-        moving(&live, 2000);
-        let (shown, went) = (count.load(Ordering::Relaxed) - before, live.at() - from);
-        assert!((0.3..0.7).contains(&went), "a quarter of the video's time: {went}");
-        assert!(shown >= 30, "{shown} pictures in two seconds");
+        moving_until(&live, "it plays", |l| l.at() > 0.0);
+        let (since, from, before) = (Instant::now(), live.at(), count.load(Ordering::Relaxed));
+        moving(&live, 1000);
+        let (shown, went) = (count.load(Ordering::Relaxed) - before, (live.at() - from) / since.elapsed().as_secs_f64());
+        assert!((0.15..0.35).contains(&went), "a quarter of the time: {went}");
+        assert!(shown >= 15, "{shown} pictures in a second");
         live.set_speed(2.0);
-        moving(&live, 300);
+        moving(&live, 200);
         let from = live.at();
-        moving(&live, 300);
+        moving(&live, 200);
         assert!(live.at() != from, "changed as it plays");
     }
 }

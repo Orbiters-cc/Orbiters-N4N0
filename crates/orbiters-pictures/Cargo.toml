@@ -34,6 +34,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 libc = "0.2"
 
 [dev-dependencies]
+orbiters-test-disk = { workspace = true }
 orbiters-link = { workspace = true, features = ["test-utils"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tempfile = "3"

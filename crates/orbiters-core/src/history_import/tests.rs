@@ -38,6 +38,8 @@ fn vrcx_db(path: &Path, days: i64, extra_visits: i64) {
          INSERT INTO {p}_avatar_history VALUES ('{AV}', '2026-11-01T20:00:00Z', 3600000);"
     ))
     .unwrap();
+    // All rows at once: each on its own waited for the disk, minutes for the longer ones.
+    db.execute_batch("BEGIN").unwrap();
     let start = 1_780_000_000;
     let mut q = db.prepare(&format!("INSERT INTO {p}_feed_online_offline (created_at, user_id, display_name, type, time) VALUES (?1, ?2, 'x', ?3, ?4)")).unwrap();
     let mut g = db.prepare(&format!("INSERT INTO {p}_feed_gps (created_at, user_id, display_name, location, world_name) VALUES (?1, ?2, 'x', ?3, 'Moon Garden')")).unwrap();
@@ -62,6 +64,7 @@ fn vrcx_db(path: &Path, days: i64, extra_visits: i64) {
     // (the tools' rows are not in time order).
     l.execute(params![iso(start - 86_400), "traveling", "", "", 0]).unwrap();
     db.execute("INSERT INTO gamelog_video_play (created_at, video_url, video_name, location) VALUES (?1, 'https://youtu.be/abc', 'Lofi set', ?2)", params![iso(start + 100), format!("{W1}:0")]).unwrap();
+    db.execute_batch("COMMIT").unwrap();
 }
 
 struct Fixture {
@@ -175,6 +178,7 @@ fn vrcnext_db(path: &Path, days: i64, extra_visits: i64) {
          CREATE TABLE local_fav_items (id TEXT, group_name TEXT, kind TEXT, entity_id TEXT, name TEXT);",
     )
     .unwrap();
+    db.execute_batch("BEGIN").unwrap();
     let start = 1_780_000_000;
     let mut f = db.prepare("INSERT INTO friend_events (type, timestamp, friend_id, friend_name) VALUES (?1, ?2, ?3, 'x')").unwrap();
     for d in 0..days {
@@ -197,6 +201,7 @@ fn vrcnext_db(path: &Path, days: i64, extra_visits: i64) {
         e.execute(params![format!("again{k}"), iso(at), W1, format!("{W1}:0"), iso(at + 3)]).unwrap();
     }
     db.execute("INSERT INTO events (id, type, timestamp, world_name, message) VALUES ('v1', 'video_url', ?1, 'Midnight Rooftop', 'https://youtu.be/abc')", params![iso(start + 101)]).unwrap();
+    db.execute_batch("COMMIT").unwrap();
 }
 
 /// The owner's question (2026-12-12): importing VRCX, VRCX-0 and VRCNext, in any of the six orders, and each one again,
@@ -351,7 +356,8 @@ fn a_stopped_import_over_changed_rows_of_the_same_size_starts_again() {
 fn an_import_stopped_before_its_first_rows_is_still_under_way() {
     let fx = Fixture::new("stopped-early");
     let path = fx.dir.join("VRCX.sqlite3");
-    vrcx_db(&path, 10, 3_000);
+    // (Stopped at the first progress said, before any row: a few rows are as good as thousands.)
+    vrcx_db(&path, 10, 0);
     let mut conn = fx.store();
     let stop = AtomicBool::new(false);
     let got = import(&mut conn, ME, Source::Vrcx, &path, 1_790_000_000, &stop, &mut |_, _| stop.store(true, Ordering::Relaxed));

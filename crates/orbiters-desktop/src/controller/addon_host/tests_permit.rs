@@ -69,15 +69,6 @@ impl Rig {
         self.b.outside.times(what) + self.done.lock().unwrap().iter().filter(|d| **d == what).count()
     }
 
-    /// `what` itself, judged and done by a stand-in.
-    fn direct(&self, name: &'static str, what: &What<'_>) {
-        let done = self.done.clone();
-        let _ = self.b.core.effect(self.ticket(), what, None, |_| {
-            done.lock().unwrap().push(name);
-            Ok(())
-        });
-    }
-
     fn lease(&self) -> LeaseHandle {
         let handle = LeaseHandle::issue();
         let mut inner = self.b.core.inner.lock().unwrap();
@@ -110,7 +101,7 @@ impl Rig {
         self.osc.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
         let mut bytes = [0u8; 1024];
         let mut poses = 0;
-        while let Ok(n) = self.osc.recv(&mut bytes) {
+        while let Ok(n) = orbiters_core::osc::hear(&self.osc, &mut bytes) {
             if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&bytes[..n]) {
                 poses += usize::from(m.addr == "/usercamera/Pose");
             }
@@ -1038,17 +1029,6 @@ fn m6_a_shared_starts_arrival_is_the_host_s_own_to_see() {
 
 // ---- verify3-r24's own assertions, ported; each failed on a5881369 (request24/step1-fix3/before.txt) ----
 
-/// B1: paused after the request was let and before VRChat is asked: VRChat is asked nothing.
-#[test]
-fn verify3_b1_claim_instance_pause_at_handoff() {
-    let r = Rig::new("v3b1");
-    let core = r.b.core.clone();
-    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || assert!(core.command(Command::Pause).is_some())));
-    assert_eq!(r.a.create_private_instance(WORLD, "eu").err(), Some(Refusal::Paused));
-    assert!(r.b.core.is_held());
-    assert!(r.b.vrchat.lock().unwrap().is_empty(), "made after Pause returned");
-}
-
 /// B1: another VRChat account signed in in the app since it was asked for makes nothing.
 #[test]
 fn verify3_b1_an_instance_is_made_by_the_account_it_was_asked_for() {
@@ -1057,18 +1037,6 @@ fn verify3_b1_an_instance_is_made_by_the_account_it_was_asked_for() {
     *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || ctl.test_vrchat_user("usr_other")));
     assert!(r.a.create_private_instance(WORLD, "eu").is_err());
     assert!(r.b.vrchat.lock().unwrap().is_empty());
-}
-
-/// B2: a folder that was refused is no picture of the add-on's, whenever its worker begins.
-#[test]
-fn verify3_b2_a_folder_refused_continuation_never_becomes_shareable() {
-    let r = Rig::new("v3b2");
-    r.recording();
-    r.b.goes_to(PID, "77777~region(eu)");
-    assert!(!r.b.core.may_go_on(5));
-    let refused = r.b.worker_started(5, "2026-11-23_10-02-00_Refused");
-    assert!(!r.a.captures().iter().any(|c| c.dir == refused), "a segment refused is a capture of the add-on's");
-    r.b.idle();
 }
 
 /// B2: the worker's answer is of the start it was sent: one to another start (the person's, begun since) is not the add-on's

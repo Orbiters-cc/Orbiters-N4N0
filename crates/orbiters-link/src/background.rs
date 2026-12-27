@@ -13,6 +13,8 @@ pub struct Background {
     reaching: std::sync::Mutex<std::collections::HashMap<DeviceId, tokio::task::JoinHandle<()>>>,
     /// Changes when every waiting dial is to be tried now ([`Background::redial`]).
     again: watch::Sender<()>,
+    /// [`Config::redial_after`].
+    redial_after: Duration,
     /// Its worker is gone ([`Background::alive`] found it so): nothing runs on it any more, nothing is waited for.
     dead: watch::Sender<bool>,
 }
@@ -52,8 +54,9 @@ impl Background {
             .enable_all()
             .build()
             .map_err(|e| LinkError::Start(e.to_string()))?;
+        let redial_after = config.redial_after;
         let link = runtime.block_on(Link::start(config, peers, signalling, source, cost, handlers))?;
-        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default(), again: watch::channel(()).0, dead: watch::channel(false).0 })
+        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default(), again: watch::channel(()).0, redial_after, dead: watch::channel(false).0 })
     }
 
     /// `f`, which gives the runtime something to do, unless the worker is gone. With its event queue closed tokio panics on
@@ -162,6 +165,7 @@ impl Background {
     fn maintain(&self, peer: DeviceId) -> tokio::task::JoinHandle<()> {
         let inner = self.link().inner.clone();
         let mut again = self.again.subscribe();
+        let redial_after = self.redial_after;
         self.runtime.as_ref().expect("a running link").spawn(async move {
             let mut misses = 0u32;
             while inner.approved(&peer) {
@@ -181,9 +185,9 @@ impl Background {
                     Err(LinkError::NotApproved | LinkError::Stopped) => break,
                     Err(_) => {
                         inner.unreachable(peer);
-                        let delay = (2u64 << misses.min(8)).min(300);
+                        let delay = (redial_after * (1u32 << misses.min(8))).min(Duration::from_secs(300));
                         misses = misses.saturating_add(1);
-                        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(delay), again.changed()).await {
+                        if let Ok(Ok(())) = tokio::time::timeout(delay, again.changed()).await {
                             misses = 0;
                         }
                     }

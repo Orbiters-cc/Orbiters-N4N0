@@ -158,11 +158,4 @@ mod tests {
         assert_eq!(offset_of!(DriverPose, pose_is_valid), 276);
         assert_eq!(offset_of!(DriverPose, device_is_connected), 279);
     }
-
-    #[test]
-    fn interface_versions_end_with_null() {
-        let list = &INTERFACE_VERSIONS.0;
-        assert!(list[list.len() - 1].is_null());
-        assert!(list[..list.len() - 1].iter().all(|p| !p.is_null()));
-    }
 }

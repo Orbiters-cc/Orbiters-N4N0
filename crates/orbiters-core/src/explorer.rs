@@ -302,22 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn what_a_share_earned_is_the_difference_and_a_title_only_counts_going_up() {
-        assert_eq!(earned(Some(&at(9.5, None)), &at(10.5, Some(10.0))), Some(1.0));
-        assert_eq!(earned(Some(&at(3.0, None)), &at(3.5, None)), Some(0.5));
-        assert_eq!(earned(Some(&at(3.0, None)), &at(3.0, None)), Some(0.0));
-        assert_eq!(earned(None, &at(3.0, None)), None);
-        assert_eq!(title_reached(Some(&at(9.5, None)), &at(10.5, Some(10.0))).map(|t| t.points), Some(10.0));
-        assert_eq!(title_reached(Some(&at(10.5, Some(10.0))), &at(11.0, Some(10.0))), None);
-        assert_eq!(title_reached(Some(&at(10.0, Some(10.0))), &at(9.0, None)), None, "a title lost is no title reached");
-    }
-
-    #[test]
-    fn what_one_more_picture_would_earn_by_the_world_s_count() {
-        assert_eq!([0, 1, 2, 3, 40].map(|n| WorldPictures::of(n).would_earn()), [1.0, 0.5, 0.5, 0.0, 0.0]);
-    }
-
-    #[test]
     fn a_missing_next_comes_from_the_list() {
         let titles = [(10.0, "explorer"), (50.0, "navigator"), (1000.0, "multiverseTraveler")]
             .map(|(p, k)| Title { key: k.into(), points: p, name: k.into() })

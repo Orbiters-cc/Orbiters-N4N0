@@ -505,34 +505,4 @@ mod tests {
         assert_eq!(q.rank_any(["Someone", "neo/nik"]), Some(4));
         assert_eq!(q.rank_any(["Someone", "else"]), None);
     }
-
-    /// The cost on a list of 5,000 friends: the first keystroke folds every name, later ones read the cache.
-    /// Run with `--ignored --nocapture` to see the numbers; the bound is loose because tests run unoptimised.
-    #[test]
-    #[ignore]
-    fn five_thousand_friends_cost() {
-        let names: Vec<String> = (0..5000)
-            .map(|i| match i % 5 {
-                0 => format!("ｆｒｉｅｎｄ{i}"),
-                1 => format!("✧ 𝓕𝓻𝓲𝓮𝓷𝓭 {i} ✧"),
-                2 => format!("f r i e n d {i}"),
-                3 => format!("Друг{i}"),
-                _ => format!("フレンド{i}ちゃん"),
-            })
-            .collect();
-        let time = |typed: &str| {
-            let t = std::time::Instant::now();
-            let q = Query::new(typed);
-            let n = names.iter().filter(|n| q.matches(n)).count();
-            (t.elapsed(), n)
-        };
-        let (first, _) = time("f");
-        let mut later = Vec::new();
-        for typed in ["fr", "fri", "frie", "frien", "friend", "friend4", "friend49"] {
-            later.push(time(typed));
-        }
-        let worst = later.iter().map(|(d, _)| *d).max().unwrap();
-        println!("5,000 names: first keystroke (folds all) {first:?}, later keystrokes at most {worst:?}; found {:?}", later.iter().map(|l| l.1).collect::<Vec<_>>());
-        assert_eq!(later.last().unwrap().1, 66, "friend490..499 and friend4900..4999 of the three Latin kinds (i % 5 < 3)");
-    }
 }

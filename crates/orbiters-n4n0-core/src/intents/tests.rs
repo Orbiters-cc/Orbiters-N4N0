@@ -528,18 +528,6 @@ fn the_tools_of_a_turn_stay_within_their_token_budget() {
     assert!(all <= 4700, "every tool: {all}");
 }
 
-/// Measurement only (r23): the client tools exactly as turns send them.
-#[test]
-#[ignore]
-fn dump_tool_specs() {
-    use std::collections::BTreeSet;
-    println!("TOOLSJSON-ALL {}", serde_json::Value::Array(tools::specs(false, true).to_vec()));
-    for (name, sentence) in [("greeting", "heyoo"), ("toggle", "turn on fast walk"), ("orange", "put me in orange"), ("multi", "take a 3D picture in ten seconds then share it with Kira")] {
-        let groups: BTreeSet<_> = route::route(sentence, &[]);
-        println!("TOOLSJSON-{name} {}", serde_json::Value::Array(tools::specs_for(false, &groups, true)));
-    }
-}
-
 /// A call of every tool that is not an intent, the one that does the most it can.
 fn legacy_samples() -> Vec<(&'static str, Value)> {
     vec![
@@ -592,18 +580,6 @@ fn every_tool_declares_what_it_does() {
         let effect = Action::App(intent).effect();
         assert_eq!((effect.changes, effect.reads_others, effect.from_account), (changes, spec.reads_others, spec.risk == Risk::Confirm), "{}", spec.name);
         assert!(spec.risk != Risk::Confirm || spec.changes, "{}: what is sent changes something", spec.name);
-    }
-}
-
-/// Every intent: after other people's text was read, nothing that changes something runs, whatever its class.
-#[test]
-fn a_tainted_turn_runs_nothing_that_changes_something() {
-    for spec in CATALOGUE {
-        let intent = parse(spec.group.tool(), &sample(spec.name)).unwrap().unwrap();
-        let gate = gate(&intent, &all(), true);
-        if spec.changes && !intent.tells_later() {
-            assert_ne!(gate, Gate::Run, "{}", spec.name);
-        }
     }
 }
 

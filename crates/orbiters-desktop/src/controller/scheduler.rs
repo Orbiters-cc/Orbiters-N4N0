@@ -323,6 +323,16 @@ impl Scheduler {
     }
 }
 
+/// Its controller is gone: threads that wait for a change nobody makes any more look up, and end.
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        for lane in [&self.local, &self.io] {
+            let _inner = lane.inner.locked();
+            lane.cond.notify_all();
+        }
+    }
+}
+
 impl Controller {
     /// Registers a cooperative loop on `lane` watching `watched`, running its first turn immediately.
     pub(crate) fn schedule<K: PartialEq + Send + 'static>(
@@ -383,6 +393,28 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_that_goes_takes_its_threads_with_it() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let lanes = [Arc::downgrade(&ctl.scheduler.local), Arc::downgrade(&ctl.scheduler.io)];
+        let (tx, rx) = std::sync::mpsc::channel();
+        for lane in [Lane::Local, Lane::Io] {
+            let tx = tx.clone();
+            ctl.schedule(lane, "waits", |_| (), move |_| {
+                tx.send(()).unwrap();
+                Step::Wait(None)
+            });
+            rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        assert!(lanes.iter().all(|l| l.strong_count() > 1), "held by their threads");
+        drop(ctl);
+        let until = Instant::now() + Duration::from_secs(20);
+        while lanes.iter().any(|l| l.strong_count() > 0) {
+            assert!(Instant::now() < until, "threads left behind");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn a_loop_that_panics_leaves_the_others_their_thread() {

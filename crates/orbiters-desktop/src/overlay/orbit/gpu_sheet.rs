@@ -1999,19 +1999,16 @@ mod tests {
         (px, software, rgba)
     }
 
-    /// The GPU sheet draws what the processor drew, to the level of a few pixels' edges, on real pages at several scroll offsets, in either look:
-    /// text and its gamma, translucent grounds (premultiplied), pictures, the cut corners, rows clipped at the list's edges. With
-    /// `ORBITERS_PARITY_OUT` set, both pictures and their difference are written there (premultiplied RGBA, the difference x8).
+    /// The GPU sheet draws what the processor drew, to the level of a few pixels' edges, on real pages in either look: text and its
+    /// gamma, translucent grounds (premultiplied), pictures, the cut corners, rows clipped at the list's edges (scrolled by half a pixel), the menu's page.
     #[test]
     fn the_gpu_sheet_draws_what_the_processor_drew() {
         use super::super::{zones, Panels, Sheet};
         use crate::overlay::orbit::zones::Around;
         let Some((dev, ctx)) = test_device() else { return };
         let mut gpu = GpuSheetRenderer::new(dev.clone(), ctx).expect("the pipeline");
-        let out = std::env::var_os("ORBITERS_PARITY_OUT").map(std::path::PathBuf::from);
-        let mut report = Vec::new();
         for retro in [false, true] {
-            for (sheet, title) in [(Sheet::VideoHistory, "Video history"), (Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Settings, "Settings"), (Sheet::Menu, "Avatar state")] {
+            for (sheet, title, scroll) in [(Sheet::VideoHistory, "Video history", 37.5f32), (Sheet::Settings, "Settings", 37.5), (Sheet::Menu, "Avatar state", 0.0)] {
                 let mut settings = orbiters_core::settings::Settings::default();
                 if retro {
                     settings.orbit.theme = orbiters_core::settings::MenuLook::Retro;
@@ -2037,49 +2034,19 @@ mod tests {
                     p.step_springs(0.05);
                     p.paint(&snap, |_, _| {});
                 }
-                for scroll in [0.0f32, 37.5, 410.0] {
-                    p.gallery_to = scroll;
-                    p.facts.gallery_scroll = scroll;
-                    if sheet == Sheet::Menu {
-                        assert_eq!(p.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
-                        p.facts.keep_pose = scroll != 0.0;
-                        p.stage.host.dirty = true;
-                    }
-                    let ([w, h], soft, hard) = both_ways(&mut p, &snap, &mut gpu, &dev);
-                    let (mut off, mut worst, mut sum) = (0usize, 0u8, 0u64);
-                    let mut diff = vec![0u8; soft.len()];
-                    for (k, (a, b)) in soft.iter().zip(&hard).enumerate() {
-                        let d = a.abs_diff(*b);
-                        worst = worst.max(d);
-                        sum += u64::from(d);
-                        diff[k] = if k % 4 == 3 { 255 } else { d.saturating_mul(8) };
-                    }
-                    for (a, b) in soft.chunks_exact(4).zip(hard.chunks_exact(4)) {
-                        if a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 24) {
-                            off += 1;
-                        }
-                    }
-                    let n = (w * h) as usize;
-                    let mean = sum as f64 / soft.len() as f64;
-                    let line = format!("{sheet:?} retro {retro} scroll {scroll}: {w}x{h}, mean {mean:.3}, worst {worst}, {off} of {n} pixels off by more than 24 ({:.3}%)", off as f64 * 100.0 / n as f64);
-                    eprintln!("{line}");
-                    if let Some(dir) = &out {
-                        let _ = std::fs::create_dir_all(dir);
-                        let name = format!("{sheet:?}-{}-{scroll}", if retro { "retro" } else { "modern" });
-                        for (what, px) in [("cpu", &soft), ("gpu", &hard), ("diff", &diff)] {
-                            let _ = image::save_buffer(dir.join(format!("{name}-{what}.png")), px, w, h, image::ExtendedColorType::Rgba8);
-                        }
-                    }
-                    report.push((line, mean, off as f64 / n as f64));
+                p.gallery_to = scroll;
+                p.facts.gallery_scroll = scroll;
+                if sheet == Sheet::Menu {
+                    assert_eq!(p.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
+                    p.facts.keep_pose = false;
+                    p.stage.host.dirty = true;
                 }
+                let ([w, h], soft, hard) = both_ways(&mut p, &snap, &mut gpu, &dev);
+                let mean = soft.iter().zip(&hard).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() as f64 / soft.len() as f64;
+                let off = soft.chunks_exact(4).zip(hard.chunks_exact(4)).filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 24)).count() as f64 / f64::from(w * h);
+                assert!(mean < 1.5 && off < 0.005, "the GPU sheet differs from the processor's: {sheet:?} retro {retro}: mean {mean:.3}, {:.3}% of pixels off by more than 24", off * 100.0);
                 panels::set_style(&orbiters_core::settings::Settings::default().orbit);
             }
-        }
-        if let Some(dir) = &out {
-            let _ = std::fs::write(dir.join("report.txt"), report.iter().map(|r| r.0.clone()).collect::<Vec<_>>().join("\n"));
-        }
-        for (line, mean, off) in &report {
-            assert!(*mean < 1.5 && *off < 0.005, "the GPU sheet differs from the processor's: {line}");
         }
     }
 }

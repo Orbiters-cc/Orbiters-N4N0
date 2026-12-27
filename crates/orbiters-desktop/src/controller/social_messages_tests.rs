@@ -9,6 +9,7 @@
 //! when it starts again; a muted friend's message is dropped and leaves Orbiters; a stranger cannot send; and Orbiters
 //! never sees the text.
 
+use super::social_messages::report_pause;
 use super::social_messages::tests::{serve_fake, Fake};
 use super::*;
 use crate::controller::social::Command;
@@ -91,6 +92,27 @@ fn until(what: &str, secs: u64, done: impl Fn() -> bool) {
     }
 }
 
+/// `n` whole turns of the app's messages thread, begun after this call: `each` is done before each, and the thread woken.
+fn turns(ctl: &Shared, n: usize, each: impl Fn()) {
+    let made = || ctl.wake_ups().get("social-messages").copied().unwrap_or(0);
+    // (The first that ends may have been under way already.)
+    for _ in 0..=n {
+        let before = made();
+        each();
+        ctl.rests.wake("social-messages");
+        let start = Instant::now();
+        while made() == before {
+            assert!(start.elapsed() < Duration::from_secs(120), "the messages thread has no turn");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Turns with everything the thread times due: what it would ask of Orbiters by itself, it has asked.
+fn turns_with_all_due(ctl: &Shared) {
+    turns(ctl, 2, || ctl.messages_due_now());
+}
+
 fn texts(ctl: &Shared, with: &str) -> Vec<(orbiters_core::social::Way, String)> {
     ctl.view()
         .social
@@ -123,7 +145,8 @@ fn run(real: bool) {
     let c = app(&w, &w.tokens[2], &c_id, &[&b_id], &c_keys);
     // Until Finch's app reports, nobody can be written to (waited for, not slept on: a busy machine answers late).
     until("Orbiters carries them for this member", 30, || a.view().social.orbiters.open && c.view().social.orbiters.open);
-    std::thread::sleep(Duration::from_millis(500));
+    turns_with_all_due(&a);
+    turns_with_all_due(&c);
     assert!(a.view().social.orbiters.reachable.is_empty() && c.view().social.orbiters.reachable.is_empty());
     let b = app(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys);
     until("Wren and Finch find each other", 30, || a.view().social.orbiters.reachable.contains(&b_id) && b.view().social.orbiters.reachable.contains(&a_id));
@@ -152,10 +175,13 @@ fn run(real: bool) {
     until("muted", 5, || b2.view().social.orbiters.muted.contains(&a_id));
     write(&a, &b_id, "Did you see my message?");
     until("Orbiters took it", 30, || a.view().social.orbiters.pending.is_empty());
-    std::thread::sleep(Duration::from_secs(4));
+    // (An app keeps a message before Orbiters forgets it.)
+    match &w.fake {
+        Some(fake) => until("nothing waits on Orbiters", 30, || fake.lock().unwrap().mail.is_empty()),
+        None => std::thread::sleep(Duration::from_secs(4)),
+    }
     assert_eq!(texts(&b2, &a_id).len(), 3, "a muted friend's message is not kept");
     if let Some(fake) = &w.fake {
-        until("nothing waits on Orbiters", 10, || fake.lock().unwrap().mail.is_empty());
         assert!(!fake.lock().unwrap().seen.iter().any(|b| b.contains("Movie night") || b.contains("Saved you a seat") || b.contains("Count me in")), "Orbiters never sees the text");
     }
 
@@ -203,14 +229,14 @@ fn every_message_on_its_way_ends_sent_or_not_sent_with_why() {
 
     // Wren's app shows the list kept from the last run (VRChat not read yet).
     a.update(|s| s.launcher.kept = Some(1));
-    std::thread::sleep(Duration::from_millis(1500));
+    turns(&a, 1, || ());
     let (reports, reads) = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"));
     write(&b, &a_id, "Waiting for you");
     until("Orbiters took Finch's", 10, || b.view().social.orbiters.pending.is_empty());
     write(&a, &b_id, "Typed while the list loads");
     until("not sent, with why", 10, || pending_of(&a).first().is_some_and(|(_, why)| why.as_deref().is_some_and(|t| t.contains("friends list"))));
     assert!(a.view().social.orbiters.reachable.is_empty(), "nobody is reachable on a kept list");
-    std::thread::sleep(Duration::from_secs(3));
+    turns_with_all_due(&a);
     assert_eq!((asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox")), (reports, reads), "no report and no inbox read on a kept list");
     assert!(texts(&a, &b_id).is_empty() && !fake.lock().unwrap().mail.is_empty(), "Finch's message waits on Orbiters");
     // VRChat answers: the list is live, the message comes in, and Retry sends the one that was not sent.
@@ -229,7 +255,7 @@ fn every_message_on_its_way_ends_sent_or_not_sent_with_why() {
     // Written while it is shut: kept at once, not sent.
     write(&a, &b_id, "Written while shut");
     until("kept, not sent", 5, || pending_of(&a).len() == 2 && pending_of(&a).iter().all(|(_, why)| why.is_some()));
-    std::thread::sleep(Duration::from_secs(3));
+    turns_with_all_due(&a);
     let after = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"), asked(&w, wren, "GET /n4n0/messages/events"), asked(&w, wren, "POST /n4n0/messages"));
     assert_eq!(before, after, "no report, inbox, stream or send while Orbiters says it does not carry them");
     for op in a.view().social.orbiters.pending.iter().map(|p| p.op.clone()).collect::<Vec<_>>() {
@@ -264,6 +290,7 @@ fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
     let b = app(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys);
     let wren = w.tokens[0].as_str();
     until("they find each other", 30, || a.view().social.orbiters.reachable.contains(&b_id));
+    let (began, reports) = (Instant::now(), asked(&w, wren, "PUT /n4n0/messages/device"));
     fake.lock().unwrap().down = true;
     // Wren's app now plays another account.
     a.update(|s| {
@@ -272,24 +299,27 @@ fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
         social.account = Some(c_id.clone());
         s.social.set(social);
     });
-    let (reports, reads) = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"));
-    std::thread::sleep(Duration::from_secs(12));
+    turns(&a, 1, || ());
+    let reads = asked(&w, wren, "GET /n4n0/messages/inbox");
+    turns(&a, 10, || ());
     let tries = asked(&w, wren, "PUT /n4n0/messages/device") - reports;
-    // Pauses of 3, 6, 12 s in tests (60 s doubling to 10 min in the app): at most 3 tries in 12 s, against 12 at every turn
-    // (at least one: a starved machine may run fewer turns, never more).
-    assert!((1..=3).contains(&tries), "{tries} reports in 12 s");
+    // At most the tries whose pauses are over by now (one, unless the computer was busy for seconds) and one of the first account's
+    // that was due just then, against one at every turn.
+    let mut over = Duration::ZERO;
+    let allowed = 2 + (1..=20).take_while(|n| { over += report_pause(*n); over <= began.elapsed() }).count();
+    assert!((1..=allowed).contains(&tries), "{tries} reports in ten turns, {allowed} at most");
+    // Each failure in a row makes the pause twice as long: 3 s here, 60 s doubling to 10 min in the app.
+    let failed = a.messages_report_failures();
+    assert!(failed >= 1);
+    a.messages_due_now();
+    until("another that fails", 30, || a.messages_report_failures() > failed);
+    assert_eq!([1, 2, 3, 4, 5, 40].map(|n| report_pause(n).as_secs()), [3, 6, 12, 24, 24, 24]);
+    turns_with_all_due(&a);
     assert_eq!(asked(&w, wren, "GET /n4n0/messages/inbox"), reads, "the first account's inbox is not read meanwhile");
     for ctl in [&a, &b] {
         stop(ctl);
     }
     forget_logs(&w.ids);
-}
-
-/// The same against a real backend of the test's own (`ORBITERS_MESSAGES_E2E`): run by hand.
-#[test]
-#[ignore]
-fn two_apps_write_to_each_other_through_a_real_orbiters() {
-    run(true);
 }
 
 fn early_hashes(w: &World) -> Vec<String> {
@@ -337,7 +367,7 @@ fn want_to_play_alone_waits_for_the_link_reopens_after_it_and_leaves_at_sign_out
     let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
     let wren = w.tokens[0].as_str();
     until("the gate was asked", 30, || asked(&w, wren, "GET /n4n0/messages") >= 1);
-    std::thread::sleep(Duration::from_secs(3));
+    turns_with_all_due(&a);
     assert_eq!(asked(&w, wren, "PUT /n4n0/play-intents/device"), 0, "an unanswered gate is not \"off\"");
     // Orbiters says messages are off: "Want to play with you" alone, refused for this account.
     {

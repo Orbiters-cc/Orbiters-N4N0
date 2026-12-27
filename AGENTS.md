@@ -23,6 +23,7 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
    that starts, runs its window, overlay and panels in the sandboxed-app and VR-sandbox flows, and draws near the release
    frame rate. A release build is only for the release itself (the check above) and for measuring memory, GPU and frame
    times (`--gpu-bench`, `--overlay-soak`, the budgets of section 6).
+   The app's tests are its library's: `cargo test -p orbiters-desktop --lib` (its program is a few lines, `src/program.rs`).
    "When you release a nightly feature, it must be testable right away with all that's needed" (2026-12-05).
 3. **Quality bar** (2026-12-05): the nominal case is perfect before any edge case. No placeholders, no "next round". He is
    the only user of an unreleased product, so no rounds on rollback, migration or abuse corner cases (2026-12-03).

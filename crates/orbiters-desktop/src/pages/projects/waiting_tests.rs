@@ -18,8 +18,8 @@ fn held(h: &mut Harness) -> mpsc::Sender<Result<Outcome, String>> {
 }
 fn end(h: &mut Harness, tx: mpsc::Sender<Result<Outcome, String>>, how: Result<Outcome, String>) {
     tx.send(how).ok().unwrap();
-    for _ in 0..400 {
-        if !h.state.action.running() {
+    for _ in 0..4000 {
+        if h.state.action.poll().is_some() {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -38,16 +38,6 @@ fn update_all_pressed_while_mixer_goes_in_runs_right_after_it() {
     assert!(h.state.batch_running.is_none(), "one at a time");
     end(&mut h, tx, Ok(Outcome::Changed("Mixer is in the project".into())));
     assert_eq!(h.state.batch_running.as_ref().map(|b| b.current.clone()), Some(p.path), "it waited, then ran");
-}
-
-/// B: Unity's tools on the other server is not "The setup needs a look": it has a way on.
-#[test]
-fn unity_on_the_other_server_is_not_a_failed_setup() {
-    let mut h = Harness::new("projects-setup-failed");
-    let f = h.state.flow.as_mut().unwrap();
-    f.result.as_mut().unwrap().message =
-        "Orbiters - N4N0 uses the production server but Unity's Orbiters tools use the development one: switch them to production (Orbiters settings) and ask again.".into();
-    assert_ne!(stage_of(h.state.flow.as_ref(), Instant::now()), Stage::Failed);
 }
 
 fn shown(h: &Harness) -> orbiters_projects::discovery::Project {

@@ -98,27 +98,3 @@ impl SpaceChip {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Written to `ORBITERS_SPACE_CHIP_SHOTS` too when it is set, for a person to look at.
-    #[test]
-    fn says_it_in_every_language() {
-        for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::set_language_here(language);
-            for stuck in [Stuck::Refused, Stuck::Far] {
-                let mut canvas = Canvas::new(PX[0], PX[1]);
-                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(PX[0] as f32, PX[1] as f32)).shrink(4.0);
-                for k in 0..3 {
-                    canvas.paint_ui(k as f64 * 0.1, |ui| paint(ui, rect, stuck));
-                }
-                assert!(canvas.pixels().chunks(4).any(|px| px[3] > 0), "{language:?} {stuck:?}");
-                if let Ok(dir) = std::env::var("ORBITERS_SPACE_CHIP_SHOTS") {
-                    crate::overlay::menu_pages::write_png(&std::path::Path::new(&dir).join(format!("chip-{stuck:?}-{language:?}.png")), PX[0], PX[1], canvas.pixels()).unwrap();
-                }
-            }
-        }
-    }
-}

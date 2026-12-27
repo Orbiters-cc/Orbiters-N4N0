@@ -260,11 +260,11 @@ fn vrcnext_opened_at_any_point_of_a_move_is_waited_for() {
             for cut in open.max(1)..=points {
                 through(way, &[(open, Event::Open)], Some(cut), cut % 2 == 0);
             }
-            // Edited, which writes back what it read, and closed, or left open.
-            for edit in open..=points {
+            // Edited soon after (a move only waits once it is open), which writes back what it read, and closed, or left open.
+            for edit in open..=(open + 3).min(points) {
                 through(way, &[(open, Event::Open), (edit, Event::Edit)], None, false);
                 through(way, &[(open, Event::Open), (edit, Event::Edit)], Some(edit + 1), false);
-                for close in edit..=(edit + 4).min(points) {
+                for close in [edit, (edit + 4).min(points)] {
                     through(way, &[(open, Event::Open), (edit, Event::Edit), (close, Event::Close)], None, false);
                 }
             }

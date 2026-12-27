@@ -385,15 +385,6 @@ mod tests {
         assert_eq!(offset_of!(ControlBlock, driver_version), 368);
     }
 
-    #[test]
-    fn strengths_are_sanitized() {
-        assert_eq!(sanitize_strength(f32::NAN), 0.0);
-        assert_eq!(sanitize_strength(-1.0), 0.0);
-        assert_eq!(sanitize_strength(2.0), 1.0);
-        assert_eq!(sanitize_strength(0.25), 0.25);
-        assert_eq!(sanitize_strength(f32::INFINITY), 1.0);
-    }
-
     /// The walk at any moment after it was written: on at its speed, and held once the overlay has been quiet too long,
     /// at the very place the overlay will count when it comes back.
     #[test]

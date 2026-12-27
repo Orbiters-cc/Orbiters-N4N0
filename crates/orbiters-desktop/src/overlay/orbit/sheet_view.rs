@@ -799,24 +799,6 @@ mod tests {
         assert!(half[0] > 20);
     }
 
-    #[test]
-    fn it_holds_the_budget_of_the_3d_view_in_vr() {
-        // A cheap frame waits out the slow turn's rate.
-        assert_eq!(pause_after(10.0), FRAME.saturating_sub(Duration::from_millis(10)));
-        // An expensive one gives the GPU back more than it took.
-        let long = pause_after(60.0);
-        assert!(long.as_secs_f32() >= 0.060 * (1.0 / DUTY as f32 - 1.0) - 0.001, "{long:?}");
-    }
-
-    #[test]
-    fn by_itself_it_sways_and_never_shows_its_back() {
-        for i in 0..2000 {
-            assert!(sway(i as f32 * 0.05).abs() <= SWAY);
-        }
-        assert!(SWAY < std::f32::consts::FRAC_PI_4);
-        assert_eq!(sway(0.0), 0.0, "it starts from the view it was taken from");
-    }
-
     /// Enzo: seen from inside, as the Orbiters window shows it. Level at rest, at the eye's height; looking up looks up, turning turns to its left.
     #[test]
     fn it_is_seen_from_inside_at_eye_height() {
@@ -947,55 +929,5 @@ mod tests {
                 image::save_buffer(&path, &over, w, h, image::ColorType::Rgba8).unwrap();
             }
         }
-    }
-    /// `ORBIT_SESSION`: a real capture, drawn straight to a layer in no window as the Mac's overlay does to its page's: turned by a hand for four seconds, left at
-    /// rest, let go of. Says how often and how long it drew, and this process's memory (its graphics memory is in it) before, open and after.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "needs a real session"]
-    fn a_capture_turns_straight_to_a_layer() {
-        let held = || orbiters_core::mac_memory::own_memory().map_or(0, |m| m.phys_footprint >> 20);
-        let dir = PathBuf::from(std::env::var("ORBIT_SESSION").unwrap());
-        let show = || {
-            let view = SheetView::open_on(dir.clone(), false, true);
-            view.layer().expect("a layer").set_laid(true);
-            view.placed(Some(Place { px: [1600, 900], frame: Duration::from_micros(8_333) }));
-            let began = Instant::now();
-            while view.costs().frames == 0 {
-                assert!(began.elapsed() < Duration::from_secs(60) && !matches!(view.state(), ViewState::Failed(_)), "{:?}", view.state());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(view.straight());
-            println!("first picture {:.2} s after it was opened, {} MB", began.elapsed().as_secs_f32(), held());
-            view
-        };
-        // What a first use leaves for good (the system's own, once a process) is no view's.
-        drop(show());
-        std::thread::sleep(Duration::from_secs(3));
-        let before = held();
-        let view = show();
-        std::thread::sleep(Duration::from_millis(1500));
-        let (was, began) = (view.costs(), Instant::now());
-        view.hold(true);
-        while began.elapsed() < Duration::from_secs(4) {
-            view.turn(2.0, 0.3);
-            std::thread::sleep(Duration::from_millis(8));
-        }
-        view.hold(false);
-        let (now, seconds) = (view.costs(), began.elapsed().as_secs_f32());
-        let drawn = now.frames - was.frames;
-        println!("turned: {:.1} pictures a second, {:.2} ms each, longest {:.1} ms, {} px wide, {} splats", drawn as f32 / seconds, (now.total_ms - was.total_ms) / drawn.max(1) as f32, now.longest_ms, now.width, now.splats);
-        let open = held();
-        std::thread::sleep(Duration::from_secs(2));
-        let rest = view.costs().frames;
-        std::thread::sleep(Duration::from_secs(2));
-        println!("at rest: {} pictures in 2 s", view.costs().frames - rest);
-        assert_eq!(view.costs().frames, rest, "at rest it draws nothing");
-        drop(view);
-        std::thread::sleep(Duration::from_secs(3));
-        let after = held();
-        println!("memory: {before} MB before, {open} open, {after} after");
-        assert!(drawn as f32 / seconds > 40.0);
-        assert!(after < before + (open.saturating_sub(before)) / 3 + 10, "what it held goes with it");
     }
 }

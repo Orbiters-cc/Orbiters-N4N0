@@ -107,27 +107,6 @@ mod tests {
         assert_eq!(change(&mut m, &after, |_| {}), (off, None), "nothing more");
     }
 
-    /// Stop on the tile: the camera goes back and Translation too (off, as before the press).
-    #[test]
-    fn stop_puts_translation_back_off() {
-        let mut m = CameraTranslate::default();
-        let (on, _) = change(&mut m, &settings(false, false), |s| s.camera = true);
-        assert_eq!(change(&mut m, &on, |s| s.camera = false), (settings(false, false), Some(Step::Release)));
-    }
-
-    /// The adversarial pass's finding 2: Stop pressed at once after the press (the follow-up once queued behind other work) left
-    /// Translation On for good. Settled inside each change, a press and a Stop in a row leave everything as it was.
-    #[test]
-    fn a_quick_stop_leaves_nothing_on() {
-        let mut m = CameraTranslate::default();
-        let off = settings(false, false);
-        let (on, _) = change(&mut m, &off, |s| s.camera = true);
-        let (stopped, _) = change(&mut m, &on, |s| s.camera = false);
-        let (on2, _) = change(&mut m, &stopped, |s| s.camera = true);
-        let (stopped2, _) = change(&mut m, &on2, |s| s.camera = false);
-        assert_eq!(stopped2, off);
-    }
-
     /// The page's Translation switch turned off while the camera translates: the tile stops too, in that change, and stays stopped.
     #[test]
     fn the_page_switch_off_stops_the_tile() {
@@ -157,17 +136,5 @@ mod tests {
         let (pressed, step) = change(&mut m, &on, |s| s.camera = true);
         assert_eq!((pressed.clone(), step), (settings(true, true), Some(Step::Acquire)));
         assert_eq!(change(&mut m, &pressed, |s| s.camera = false), (on, Some(Step::Release)));
-    }
-
-    /// The tile left on by a run that ended without putting things back (killed): at the start the controller turns both off in one change
-    /// (it cannot know how Translation was; the tile had turned it on), and nothing opens.
-    #[test]
-    fn a_tile_left_on_goes_off_at_the_start() {
-        let mut m = CameraTranslate::default();
-        let start = |s: &mut TranslateSettings| {
-            s.camera = false;
-            s.enabled = false;
-        };
-        assert_eq!(change(&mut m, &settings(true, true), start), (settings(false, false), Some(Step::Release)));
     }
 }

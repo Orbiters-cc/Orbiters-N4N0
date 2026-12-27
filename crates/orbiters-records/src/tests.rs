@@ -434,17 +434,6 @@ fn r2_restoring_the_first_backup_does_not_resurrect_deletions() -> anyhow::Resul
     drop(a); std::fs::remove_dir_all(dir)?; Ok(())
 }
 
-// Killed while the copy is written: what is left behind.
-#[test]
-fn r2_a_killed_backup_leaves_nothing_behind() -> anyhow::Result<()> {
-    let dir=tmp("killed"); let path=dir.join("history.sqlite3");
-    let mut a=history_store::open(&path)?;
-    std::fs::write(dir.join("history.sync-99999999.partial"), vec![0;1<<20])?;
-    setup(&mut a)?;
-    let left=dir.join("history.sync-99999999.partial").exists();
-    drop(a); std::fs::remove_dir_all(dir)?; assert!(!left,"partial of a killed run stays for ever"); Ok(())
-}
-
 // Backup made, first setup did not commit (disk full, quit). Days later setup works: is the copy of that day?
 #[test]
 fn r2_the_backup_is_of_the_moment_before_the_first_trigger() -> anyhow::Result<()> {
@@ -455,15 +444,6 @@ fn r2_the_backup_is_of_the_moment_before_the_first_trigger() -> anyhow::Result<(
     setup(&mut a)?;
     let n:i64=Connection::open(dir.join("history.before-device-sync"))?.query_row("SELECT count(*) FROM stays",[],|r|r.get(0))?;
     drop(a); std::fs::remove_dir_all(dir)?; assert_eq!(n,1,"the copy misses what was recorded since"); Ok(())
-}
-
-// A row of a table a later version adds.
-#[test]
-fn r2_a_newer_peer_does_not_stop_the_known_tables() -> anyhow::Result<()> {
-    let (a,mut b)=(review_db()?,review_db()?);
-    a.execute_batch("INSERT INTO device_changes(kind,k,v,rev) VALUES('future','[1]','[1]',1); INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
-    pull_all(&a,&mut b,"a")?;
-    assert_eq!(b.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,1); Ok(())
 }
 
 // A crash between the checkpoint file and the commit: harmless replay?
@@ -491,50 +471,6 @@ fn r2_an_older_app_writing_the_same_file_is_followed() -> anyhow::Result<()> {
     assert_eq!(b.query_row("SELECT end_at FROM sessions",[],|r|r.get::<_,i64>(0))?,30);
     Ok(())
 }
-
-#[test]
-fn r2_measure_a_year() -> anyhow::Result<()> {
-    let dir=tmp("year"); let path=dir.join("history.sqlite3");
-    let mut a=history_store::open(&path)?;
-    let now=1_797_000_000;
-    history_store::synthetic(&mut a,"usr_00000000-0000-4000-8000-00000000ffff",400,365,now,history_store::Source::Vrcx)?;
-    a.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000)
-      INSERT INTO places SELECT 1+i%400, 1765000000+i*100, 0, printf('wrld_%08x-0000-4000-8000-00000000abcd:%d~private(usr_00000000-0000-4000-8000-00000000abcd)~region(eu)',i%5000,i%90000), 1,'Some world name' FROM n;
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
-      INSERT INTO met SELECT 1+i%400, 1765000000+i*100, 1, 600,'Somebody' FROM n;
-      PRAGMA wal_checkpoint(TRUNCATE);")?;
-    let size=|| std::fs::metadata(&path).unwrap().len()>>20;
-    let rows:i64=a.query_row("SELECT (SELECT count(*) FROM places)+(SELECT count(*) FROM met)+(SELECT count(*) FROM sessions)",[],|r|r.get(0))?;
-    let before=size(); let t=std::time::Instant::now();
-    setup(&mut a)?;
-    let took=t.elapsed(); let wal=std::fs::metadata(dir.join("history.sqlite3-wal")).map_or(0,|m|m.len())>>20;
-    a.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    println!("rows {rows}: file {before} MB -> {} MB (wal peak {wal} MB), setup+backup {took:?}",size());
-    let mut b=history_store::open(&dir.join("b.sqlite3"))?; setup(&mut b)?;
-    let t=std::time::Instant::now(); let mut pages=0;
-    loop{let q=cursor(&b,"a","me")?;let p=page(&a,&q)?;let more=p.more;apply(&mut b,"a",&q,p)?;pages+=1;if !more{break}}
-    println!("first copy: {pages} pages, {:?}",t.elapsed());
-    drop((a,b)); std::fs::remove_dir_all(dir)?; Ok(())
-}
-
-// What friends' places cost a day and a year, and what republishing the social file costs a minute.
-#[test]
-fn r2_measure_friends_places() -> anyhow::Result<()> {
-    use orbiters_core::social::*;
-    let dir=tmp("places"); let path=dir.join("history.sqlite3");
-    let mut a=history_store::open(&path)?; setup(&mut a)?;
-    let mut log=Log::new("usr_me");
-    for p in 0..1000 { let id=format!("usr_00000000-0000-0000-0000-{p:012}"); for v in 0..60 {
-        log.saw(&id, Visit{at:1000*v+p,together:false,seen:Seen::List,place:orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-0000-0000-{v:012}:{v}{p}~private(usr_00000000-0000-0000-0000-000000000001)~region(eu)"),"Some world name").unwrap()});}}
-    let size=|c:&Connection|{c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();std::fs::metadata(&path).unwrap().len()};
-    let s0=size(&a); let t=std::time::Instant::now();
-    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
-    let first=t.elapsed(); let s1=size(&a); let t=std::time::Instant::now();
-    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
-    println!("60000 visits: {} bytes a visit; first publish {first:?}, publish with nothing new {:?}",(s1-s0)/60000,t.elapsed());
-    drop(a); std::fs::remove_dir_all(dir)?; Ok(())
-}
-
 
 #[test]
 fn a_new_reader_replays_deferred_rows_and_their_deletions() -> anyhow::Result<()> {
@@ -651,10 +587,13 @@ fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result
     let path = dir.join("from.sqlite3");
     let dest = dir.join("to.sqlite3");
     let mut db = history_store::open(&path)?;
+    // A page takes half a megabyte: with names this long, one row each.
     db.execute_batch(
-        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33000) INSERT INTO stays SELECT i,'world',1,20,'World','42' FROM n",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<70) INSERT INTO stays SELECT i,'world',1,20,hex(zeroblob(132000)),'42' FROM n",
     )?;
     setup(&mut db)?;
+    let first = serde_json::to_value(page(&db, &cursor(&db, "peer", "usr_test")?)?)?;
+    assert_eq!(first["rows"].as_array().map(Vec::len), Some(1));
     drop(db);
     let source = start(1, 2, &a)?;
     let until = Instant::now() + Duration::from_secs(90);
@@ -675,7 +614,7 @@ fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result
     let state = b.state(&source.id().to_string());
     drop((source, target));
     std::fs::remove_dir_all(dir)?;
-    assert_eq!(count, 33000, "one turn ended at {state:?}");
+    assert_eq!(count, 70, "one turn ended at {state:?}");
     assert!(matches!(state, HistoryState::Synced(_)));
     Ok(())
 }

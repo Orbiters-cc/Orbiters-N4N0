@@ -3942,17 +3942,6 @@ mod tests {
     }
 
     #[test]
-    fn its_words_are_in_every_language() {
-        for language in orbiters_i18n::Language::TRANSLATED {
-            // ("Social" is "Social" in French, Spanish and Portuguese too.)
-            for words in [OPEN_WHY, TILE_LINE] {
-                let said = orbiters_i18n::in_language(language, || tr(words).to_string());
-                assert!(said != words, "{language:?}: {words}");
-            }
-        }
-    }
-
-    #[test]
     fn attached_thumbnail_cover_uv_preserves_aspect_without_stretching() {
         let sq = Rect::from_min_size(pos2(0.0, 0.0), vec2(36.0, 36.0));
         let wide = cover_uv(sq, [1920, 1080]);

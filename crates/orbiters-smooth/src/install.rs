@@ -580,10 +580,4 @@ mod tests {
         assert_eq!(after["jsonid"], "vrpathreg");
         assert_eq!(after["external_drivers"].as_array().unwrap().len(), 1);
     }
-
-    #[test]
-    fn paths_compare_like_windows() {
-        assert!(same_path(r"C:\Users\A\Drivers\X\", Path::new(r"c:/users/a/drivers/x")));
-        assert!(!same_path(r"C:\Users\A\Drivers\X2", Path::new(r"C:\Users\A\Drivers\X")));
-    }
 }

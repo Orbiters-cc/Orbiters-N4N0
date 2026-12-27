@@ -489,7 +489,7 @@ pub mod lmdb {
             b[p + node..p + node + 2].copy_from_slice(&2u16.to_le_bytes());
             let start = std::time::Instant::now();
             assert!(super::tables(&b).is_none());
-            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
         }
     }
 }

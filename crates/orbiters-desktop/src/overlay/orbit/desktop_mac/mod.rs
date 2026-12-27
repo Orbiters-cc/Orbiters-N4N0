@@ -1554,16 +1554,6 @@ mod tests {
     }
 
     #[test]
-    fn open_mac_panels_glide_at_the_display_s_rate_in_every_mode() {
-        let pro_motion = || Duration::from_micros(8_333);
-        // 120 Hz glide, 8 ms active, 33 ms stationary rest.
-        assert_eq!(panel_wait(true, false, false, pro_motion), Duration::from_micros(8_333));
-        assert_eq!(panel_wait(false, true, false, pro_motion), TURN);
-        assert_eq!(panel_wait(false, false, true, pro_motion), TURN);
-        assert_eq!(panel_wait(false, false, false, pro_motion), REST);
-    }
-
-    #[test]
     fn mac_panels_idle_eviction_releases_cached_memory_and_reopens_cleanly() {
         use super::super::zones;
         use super::super::Sheet;

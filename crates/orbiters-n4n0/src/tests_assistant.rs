@@ -29,7 +29,7 @@ fn call(id: &str, tool: &str, input: Value) -> Value {
 fn until(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(start.elapsed() < Duration::from_secs(5), "never: {what}");
+        assert!(start.elapsed() < AT_MOST, "never: {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -431,6 +431,9 @@ fn busy(retry_after: u64, limit: &str) -> String {
     failed("rate_limited", BUSY, json!({ "limit": limit, "retry_after": retry_after }))
 }
 
+/// Past the moment a turn refused with no wait of the service's ([`busy`] of 0) goes again by itself: a second and a half.
+const PAST_RETRY: Duration = Duration::from_millis(2000);
+
 fn you_lines(t: &TestHost) -> usize {
     t.view().lines.iter().filter(|l| l.who == N4n0Who::You).count()
 }
@@ -461,17 +464,15 @@ fn a_minute_limit_is_tried_again_once_by_itself() {
 #[test]
 fn an_automatic_retry_that_fails_is_never_tried_again_by_itself() {
     let (t, n) = ready();
-    let (base, bodies) = orbiters(vec![busy(1, "requests_per_minute"), busy(1, "requests_per_minute"), done(json!([]), json!([]))]);
+    let (base, bodies) = orbiters(vec![busy(0, "requests_per_minute"), busy(0, "requests_per_minute"), done(json!([]), json!([]))]);
     t.sign_in(base, "orbit-test");
     n.asked("tell me about the moon".into(), "typed");
     until("the automatic retry's failure", || bodies.lock().unwrap().len() == 2 && !n.n4n0.lock().unwrap().thinking());
-    std::thread::sleep(Duration::from_millis(4000));
+    std::thread::sleep(PAST_RETRY);
     assert_eq!(bodies.lock().unwrap().len(), 2, "no loop");
     let f = t.view().assistant.failure.clone().expect("Retry is offered");
     assert!(f.retry && !f.automatic);
     // Its button: one send, however often it is pressed.
-    let wait = f.waits(crate::unix_ms());
-    std::thread::sleep(Duration::from_secs(wait) + Duration::from_millis(200));
     n.command(Command::RetryTurn { id: f.id, stamp: n.stamped() });
     n.command(Command::RetryTurn { id: f.id, stamp: n.stamped() });
     until("Retry's send", || bodies.lock().unwrap().len() == 3 && !n.n4n0.lock().unwrap().thinking());
@@ -510,26 +511,27 @@ fn retry_before_its_moment_and_of_an_older_failure_does_nothing() {
 #[test]
 fn asking_something_else_takes_the_automatic_retry_away() {
     let (t, n) = ready();
-    let (base, bodies) = orbiters(vec![busy(1, "tokens_per_minute"), done(json!([]), json!([])), done(json!([]), json!([]))]);
+    let (base, asked) = orbiters(vec![busy(1, "tokens_per_minute"), done(json!([]), json!([])), done(json!([]), json!([]))]);
     t.sign_in(base, "orbit-test");
     n.asked("tell me about the moon".into(), "typed");
-    turn_ended(&n, &bodies, 1);
+    turn_ended(&n, &asked, 1);
     n.asked("never mind, tell me about the sun".into(), "typed");
-    turn_ended(&n, &bodies, 2);
+    turn_ended(&n, &asked, 2);
     assert!(t.view().assistant.failure.is_none());
-    std::thread::sleep(Duration::from_millis(3500));
-    assert_eq!(bodies.lock().unwrap().len(), 2, "the moon is not asked again");
-    // Nor after New conversation, nor for another account.
+    // Nor after New conversation, nor for another account (another N4N0, so that one wait is enough for both).
+    let (t2, n2) = ready();
     let (base, bodies) = orbiters(vec![busy(1, "tokens_per_minute"), busy(1, "tokens_per_minute"), done(json!([]), json!([]))]);
-    t.sign_in(base, "orbit-test");
-    n.asked("tell me about the moon".into(), "typed");
-    turn_ended(&n, &bodies, 1);
-    n.command(Command::NewConversation { conversation: Some(t.view().conversation), stamp: n.stamped() });
-    assert!(t.view().assistant.failure.is_none());
-    n.asked("tell me about the moon".into(), "typed");
-    turn_ended(&n, &bodies, 2);
-    t.switch_member(&n, None);
-    std::thread::sleep(Duration::from_millis(3500));
+    t2.sign_in(base, "orbit-test");
+    n2.asked("tell me about the moon".into(), "typed");
+    turn_ended(&n2, &bodies, 1);
+    n2.command(Command::NewConversation { conversation: Some(t2.view().conversation), stamp: n2.stamped() });
+    assert!(t2.view().assistant.failure.is_none());
+    n2.asked("tell me about the moon".into(), "typed");
+    turn_ended(&n2, &bodies, 2);
+    t2.switch_member(&n2, None);
+    // (A second later than with no wait: a busy computer has the time to ask before the retry goes.)
+    std::thread::sleep(PAST_RETRY + Duration::from_secs(1));
+    assert_eq!(asked.lock().unwrap().len(), 2, "the moon is not asked again");
     assert_eq!(bodies.lock().unwrap().len(), 2);
 }
 
@@ -620,14 +622,14 @@ fn a_turn_carries_the_named_tools_and_opens_more_on_request() {
 fn a_turn_that_did_something_is_not_repeated_by_itself() {
     let (t, n) = ready();
     let walk = json!([call("w1", "orbiters_walk", json!({ "intent": "fast_walk", "on": true }))]);
-    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), walk), busy(1, "tokens_per_minute"), done(json!([]), json!([]))]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), walk), busy(0, "tokens_per_minute"), done(json!([]), json!([]))]);
     t.sign_in(base, "orbit-test");
     n.asked("could you please do the fast walk thing for me".into(), "typed");
     turn_ended(&n, &bodies, 2);
     assert!(t.settings().walk_boost.enabled);
     let f = t.view().assistant.failure.clone().unwrap();
     assert!(f.retry && !f.automatic, "{f:?}");
-    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::sleep(PAST_RETRY);
     assert_eq!(bodies.lock().unwrap().len(), 2);
     n.command(Command::RetryTurn { id: f.id, stamp: n.stamped() });
     until("Retry", || bodies.lock().unwrap().len() == 3 && !n.n4n0.lock().unwrap().thinking());

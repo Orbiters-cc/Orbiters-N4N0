@@ -102,25 +102,18 @@ pub struct Lane {
     order: Vec<usize>,
     /// The owner's lane stops after this many rounds until asked for another.
     rounds: u32,
-    /// The owner's lane as it went until 0.3.17: layer by layer (the tests' measure of what that took).
-    layers_first: bool,
 }
 
 impl Lane {
     /// Everyone's lane with `sync` text values (8 or 16).
     pub fn synced(sync: usize) -> Self {
         assert!(chunk::SYNCED_VALUES.contains(&sync));
-        Self { kind: Kind::Synced(sync), slots: Default::default(), order: Vec::new(), rounds: u32::MAX, layers_first: false }
+        Self { kind: Kind::Synced(sync), slots: Default::default(), order: Vec::new(), rounds: u32::MAX }
     }
 
     /// The owner's lane (`N4N0/Picture/Value0` … `Value63`).
     pub fn local() -> Self {
-        Self { kind: Kind::Local, slots: Default::default(), order: Vec::new(), rounds: LOCAL_ROUNDS, layers_first: false }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn local_layers_first() -> Self {
-        Self { layers_first: true, ..Self::local() }
+        Self { kind: Kind::Local, slots: Default::default(), order: Vec::new(), rounds: LOCAL_ROUNDS }
     }
 
     fn chunk_count(&self, len: usize) -> usize {
@@ -184,7 +177,7 @@ impl Lane {
 
     /// [`Self::next_chunk`], with its number and its picture's stream.
     fn next_of(&mut self) -> Option<(Chunk, usize, Arc<Vec<u8>>)> {
-        let whole = self.kind == Kind::Local && !self.layers_first;
+        let whole = self.kind == Kind::Local;
         let mut best: Option<(u32, usize, usize, usize, usize)> = None;
         for (rank, &slot) in self.order.iter().enumerate() {
             let Some(s) = self.slots[slot].as_ref() else { continue };

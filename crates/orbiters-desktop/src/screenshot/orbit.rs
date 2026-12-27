@@ -5269,7 +5269,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 n4n0: true,
                 desktop,
                 vr_close: !desktop,
-                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, mic: Some(crate::state::VideoMic::On), ..Default::default() },
                 ..Default::default()
             };
             let video = |first_person: bool| CameraNow { video_state: VideoRecState::Recording, video_first_person: first_person, video_seconds: 78, ..rest.camera.clone() };
@@ -5278,7 +5278,9 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 ("rest", rest.clone()),
                 ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
                 ("recording", Facts { camera: video(true), ..rest.clone() }),
-                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { mic: Some(crate::state::VideoMic::On), ..video(true) }, ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::VideoMic), camera: video(false), ..rest.clone() }),
+                ("recording-mic-off", Facts { pointed: Some(Action::VideoMic), camera: CameraNow { mic: Some(crate::state::VideoMic::Off), ..video(false) }, ..rest.clone() }),
+                ("recording-mic-missing", Facts { pointed: Some(Action::VideoMic), camera: CameraNow { mic: Some(crate::state::VideoMic::Missing), ..video(false) }, ..rest.clone() }),
                 ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
                 ("refused", Facts { note: Some(refused), ..rest.clone() }),
             ] {

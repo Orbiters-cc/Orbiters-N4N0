@@ -61,10 +61,7 @@ impl Curve {
             return bez(a.value, a.value + a.out_slope * x1 * dt, b.value - b.in_slope * (1.0 - x2) * dt, b.value, u);
         }
         let (s2, s3) = (s * s, s * s * s);
-        (2.0 * s3 - 3.0 * s2 + 1.0) * a.value
-            + (s3 - 2.0 * s2 + s) * a.out_slope * dt
-            + (3.0 * s2 - 2.0 * s3) * b.value
-            + (s3 - s2) * b.in_slope * dt
+        (2.0 * s3 - 3.0 * s2 + 1.0) * a.value + (s3 - 2.0 * s2 + s) * a.out_slope * dt + (3.0 * s2 - 2.0 * s3) * b.value + (s3 - s2) * b.in_slope * dt
     }
 }
 

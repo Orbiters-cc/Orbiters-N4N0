@@ -1,0 +1,122 @@
+//! All eight animations on bodies of every build: no made-up avatar's foot slides, no joint breaks, no loop jumps.
+use orbiters_character::acts::ACTS;
+use orbiters_character::check::look;
+use orbiters_character::format::{Character, Mesh};
+use orbiters_character::made_up::{Build, character};
+use orbiters_character::measure::Missing;
+use orbiters_character::mesh::Model;
+use orbiters_character::player::Player;
+use orbiters_character::rig::Rig;
+use std::sync::Arc;
+
+fn player(c: &Character) -> Result<Player, Missing> {
+    let (rig, skel) = Rig::new(c)?;
+    let model = Model::new(c, &skel, &rig.faces, rig.floor)?;
+    Ok(Player::new(c, Arc::new(rig), skel, model.binds, &ACTS[0]))
+}
+
+#[test]
+fn every_animation_holds_on_every_build() {
+    let builds = [
+        ("human", Build::HUMAN),
+        ("small, with a big head", Build::SMALL),
+        ("digitigrade", Build::DIGITIGRADE),
+        ("long arms", Build { arms: 1.35, ..Build::HUMAN }),
+        ("broad, arms hanging", Build { girth: 1.4, shoulders: 1.2, arms_down: 0.9, ..Build::HUMAN }),
+        ("scaled, without chest or fingers", Build { scale: 1.7, chest: false, fingers: false, ..Build::HUMAN }),
+        ("a tiny root, known by names only", Build { scale: 0.01, unmapped: true, ..Build::DIGITIGRADE }),
+    ];
+    let found: Vec<String> = std::thread::scope(|s| {
+        let all: Vec<_> = builds
+            .iter()
+            .map(|(name, b)| {
+                s.spawn(move || {
+                    let mut p = player(&character(*b)).unwrap();
+                    ACTS.iter()
+                        .flat_map(|a| {
+                            look(&mut p, a).into_iter().map(move |f| format!("{name}, {}: {} {:.3} at {:.2} s, {} times", a.id, f.what, f.worst, f.at, f.times))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn measures_do_not_depend_on_scale_axes_or_names() {
+    let body = |b| Rig::new(&character(b)).unwrap().0.body;
+    let a = body(Build::DIGITIGRADE);
+    for b in [
+        Build { scale: 40.0, ..Build::DIGITIGRADE },
+        Build { turned: false, ..Build::DIGITIGRADE },
+        Build { unmapped: true, ..Build::DIGITIGRADE },
+        Build { tall: 0.1, ..Build::DIGITIGRADE },
+    ] {
+        let b = body(b);
+        for (x, y) in [(a.height, b.height), (a.arm, b.arm), (a.toe, b.toe), (a.tail, b.tail), (a.head_side, b.head_side), (a.shoulders_up, b.shoulders_up)] {
+            assert!((x - y).abs() < 2e-3, "{a:?}\n{b:?}");
+        }
+        assert!(b.has_tail);
+    }
+}
+
+#[test]
+fn soles_above_or_below_the_avatars_origin_stand_on_the_ground() {
+    let mut c = character(Build::HUMAN);
+    // The whole body 20 cm up in the avatar's own space.
+    c.skeleton.rest_pos[1].y += 0.2;
+    c.skeleton.reset_pose();
+    c.skeleton.update_world();
+    let mut p = player(&c).unwrap();
+    assert!((p.rig.unit - 0.94).abs() < 0.01 && (p.rig.floor - 0.2).abs() < 0.01, "{} {}", p.rig.unit, p.rig.floor);
+    p.advance(0.0);
+    p.seek(ACTS[0].intro_len + 1.0);
+    assert!(p.rig.sole(&p.skel, 0)[0].y.abs() < 0.03);
+}
+
+#[test]
+fn a_strange_avatar_is_refused_in_words() {
+    let why = |f: &dyn Fn(&mut Character)| {
+        let mut c = character(Build::HUMAN);
+        f(&mut c);
+        player(&c).err()
+    };
+    let rename = |c: &mut Character, part: &str| {
+        c.humanoid.clear();
+        c.skeleton.names.iter_mut().filter(|n| n.contains(part)).for_each(|n| *n = "bone".into());
+    };
+    assert_eq!(why(&|c| rename(c, "Hips")), Some(Missing::Hips));
+    assert_eq!(why(&|c| rename(c, "Head")), Some(Missing::Head));
+    assert_eq!(why(&|c| rename(c, "wrist")), Some(Missing::Arms));
+    assert_eq!(why(&|c| rename(c, "knee")), Some(Missing::Legs));
+    assert_eq!(why(&|c| c.meshes.clear()), Some(Missing::Mesh));
+    assert_eq!(why(&|c| c.meshes = vec![Mesh::default()]), Some(Missing::Mesh));
+    assert_eq!(why(&|c| c.skeleton.rest_scale.iter_mut().for_each(|s| *s *= 0.0)), Some(Missing::NotStanding));
+    assert_eq!(why(&|c| c.skeleton.rest_pos[2].y = -3.0), Some(Missing::NotStanding));
+    assert_eq!(why(&|c| c.skeleton.rest_pos[5].x = f32::NAN), Some(Missing::NotStanding));
+}
+
+#[test]
+fn tail_and_ears_are_found_by_name_or_by_their_physbones() {
+    let c = character(Build::DIGITIGRADE);
+    let tail = |c: &Character| Rig::new(c).unwrap().0.tails.first().map_or(0, Vec::len);
+    assert_eq!(tail(&c), 7);
+    let mut other = c.clone();
+    other.skeleton.names.iter_mut().filter(|n| n.starts_with("Tail")).enumerate().for_each(|(i, n)| *n = format!("Bone.{i}"));
+    assert_eq!(tail(&other), 7);
+    other.phys_bones.clear();
+    assert_eq!(tail(&other), 0);
+}
+
+#[test]
+fn an_hour_of_standing_there_keeps_its_clock_small() {
+    let mut p = player(&character(Build::SMALL)).unwrap();
+    p.play(&ACTS[5]);
+    for _ in 0..400 {
+        p.advance(0.2);
+    }
+    assert!(p.time < 40.0);
+}

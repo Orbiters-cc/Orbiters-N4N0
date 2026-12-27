@@ -243,26 +243,55 @@ impl Character {
         let s = &self.skeleton;
         let n = s.names.len();
         anyhow::ensure!(n > 0 && s.parents.len() == n, "no skeleton");
-        anyhow::ensure!([s.rest_pos.len(), s.local_pos.len(), s.rest_scale.len(), s.local_scale.len(), s.rest_rot.len(), s.local_rot.len(), s.world.len(), s.world_rot.len()].iter().all(|l| *l == n), "a skeleton of uneven lists");
+        anyhow::ensure!(
+            [
+                s.rest_pos.len(),
+                s.local_pos.len(),
+                s.rest_scale.len(),
+                s.local_scale.len(),
+                s.rest_rot.len(),
+                s.local_rot.len(),
+                s.world.len(),
+                s.world_rot.len()
+            ]
+            .iter()
+            .all(|l| *l == n),
+            "a skeleton of uneven lists"
+        );
         anyhow::ensure!(s.parents.iter().enumerate().all(|(i, p)| if i == 0 { *p == -1 } else { *p >= 0 && *p < i as i32 }), "a skeleton out of order");
         anyhow::ensure!(self.humanoid.iter().all(|(_, b)| *b < n), "a bone outside the skeleton");
         for m in &self.meshes {
             let v = m.positions.len();
-            anyhow::ensure!(m.normals.len() == v && m.uvs.len() == v && m.joints.len() == v && m.weights.len() == v && (m.tangents.is_empty() || m.tangents.len() == v), "{}: uneven lists", m.name);
+            anyhow::ensure!(
+                m.normals.len() == v && m.uvs.len() == v && m.joints.len() == v && m.weights.len() == v && (m.tangents.is_empty() || m.tangents.len() == v),
+                "{}: uneven lists",
+                m.name
+            );
             anyhow::ensure!(m.indices.iter().all(|i| (*i as usize) < v), "{}: a corner outside", m.name);
             anyhow::ensure!(m.bind_poses.len() == m.skin_bones.len() && m.skin_bones.iter().all(|b| *b < n), "{}: a bone outside", m.name);
             anyhow::ensure!(m.joints.iter().flatten().all(|j| (*j as usize) < m.skin_bones.len()), "{}: a joint outside", m.name);
-            anyhow::ensure!(m.submeshes.iter().all(|x| u64::from(x.first) + u64::from(x.count) <= m.indices.len() as u64 && x.material < self.materials.len()), "{}: a submesh outside", m.name);
+            anyhow::ensure!(
+                m.submeshes.iter().all(|x| u64::from(x.first) + u64::from(x.count) <= m.indices.len() as u64 && x.material < self.materials.len()),
+                "{}: a submesh outside",
+                m.name
+            );
             anyhow::ensure!(m.shapes.iter().flat_map(|x| &x.offsets).all(|o| (o.0 as usize) < v), "{}: a shape outside", m.name);
         }
         for m in &self.materials {
-            anyhow::ensure!([m.picture, m.surface_picture, m.normal_picture, m.emission_picture].iter().flatten().all(|p| *p < self.pictures.len()), "{}: a picture outside", m.name);
+            anyhow::ensure!(
+                [m.picture, m.surface_picture, m.normal_picture, m.emission_picture].iter().flatten().all(|p| *p < self.pictures.len()),
+                "{}: a picture outside",
+                m.name
+            );
         }
         let shape = |s: &ShapeAt| self.meshes.get(s.0).is_some_and(|m| s.1 < m.shapes.len());
         anyhow::ensure!(self.eyelids.iter().chain(&self.visemes).flatten().all(shape), "a face's shape outside");
         anyhow::ensure!(self.eye_look.iter().flat_map(|e| [e.left_eye, e.right_eye]).flatten().all(|b| b < n), "an eye outside");
         anyhow::ensure!(self.colliders.iter().all(|c| c.root < n), "a collider outside");
-        anyhow::ensure!(self.phys_bones.iter().all(|p| p.root < n && p.ignore.iter().all(|b| *b < n) && p.colliders.iter().all(|c| *c < self.colliders.len())), "a PhysBone outside");
+        anyhow::ensure!(
+            self.phys_bones.iter().all(|p| p.root < n && p.ignore.iter().all(|b| *b < n) && p.colliders.iter().all(|c| *c < self.colliders.len())),
+            "a PhysBone outside"
+        );
         Ok(())
     }
 }
@@ -286,7 +315,14 @@ mod tests {
             submeshes: vec![Submesh { first: 0, count: 3, material: 0 }],
             ..Default::default()
         };
-        Character { name: "Paper".into(), skeleton, humanoid: vec![(HumanBone::Hips, 1)], meshes: vec![mesh], materials: vec![Material::default()], ..Default::default() }
+        Character {
+            name: "Paper".into(),
+            skeleton,
+            humanoid: vec![(HumanBone::Hips, 1)],
+            meshes: vec![mesh],
+            materials: vec![Material::default()],
+            ..Default::default()
+        }
     }
 
     #[test]

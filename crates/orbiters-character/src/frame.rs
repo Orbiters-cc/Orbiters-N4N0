@@ -1,0 +1,344 @@
+//! What a proposition answers for one moment. Lengths in hip heights (the hips stand at y = 1), angles in degrees.
+//! Stage space: origin on the ground under the avatar's mark, +Y up, +Z toward the viewer, +X the character's right,
+//! which is the **left of the picture**, where N4N0's tabs are. Home's content is on its left, -X.
+use crate::fx::Fx;
+use crate::linear;
+use crate::linear::Linear;
+use crate::pose::{Face, Pose};
+use glam::{Quat, Vec3, Vec4};
+
+linear! {
+    /// Where the character is. Feet held by goals do not follow it by themselves.
+    pub struct Root {
+        pub pos: Vec3,
+        /// + toward its own right (from a front view: toward the tabs). -90 is a profile looking at Home's content.
+        pub yaw: f32,
+        /// Turns of the whole body about the hips, for flips and falls: + forward.
+        pub pitch: f32,
+        /// + toward the own right.
+        pub lean: f32,
+        /// Squash and stretch: y height factor minus one; width follows to keep the volume. Within ±0.15.
+        pub stretch: f32,
+        /// Size factor minus one, for appearing or vanishing.
+        pub size: f32,
+    }
+}
+impl Default for Root {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+impl Root {
+    pub fn at(pos: Vec3, yaw: f32) -> Self {
+        Self { pos, yaw, ..Self::zero() }
+    }
+    pub fn rot(&self) -> Quat {
+        Quat::from_rotation_y(self.yaw.to_radians())
+    }
+    /// A point given in the character's axes, from the ground under it, in stage space.
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        self.pos + self.rot() * p
+    }
+}
+
+linear! {
+    /// Where a foot is held, in stage space.
+    pub struct Foot {
+        /// 1 the goal holds the foot, 0 the pose's `Leg` angles do.
+        pub hold: f32,
+        /// The point of the sole under the ankle. y 0 is flat on the ground.
+        pub pos: Vec3,
+        /// Where the toes point, stage degrees: 0 toward the viewer, + the character's right when it faces the viewer.
+        pub yaw: f32,
+        /// + heel up, turning on the ball of the foot, which stays where it is; - toes up, turning on the heel.
+        pub roll: f32,
+        /// Sole banked, + outer edge down.
+        pub bank: f32,
+        /// The knee points outward of the toes by this much.
+        pub knee_out: f32,
+    }
+}
+
+impl Foot {
+    /// The foot moved in its own axes (ahead, and to its right) and turned (+ right).
+    pub fn moved(mut self, ahead: f32, right: f32, turn: f32) -> Self {
+        self.pos += Quat::from_rotation_y(self.yaw.to_radians()) * Vec3::new(right, 0.0, ahead);
+        self.yaw += turn;
+        self
+    }
+}
+
+linear! {
+    /// Where a hand is held.
+    pub struct Hand {
+        /// 0 the pose's `Arm` angles, 1 the goal.
+        pub hold: f32,
+        /// The middle of the palm.
+        pub pos: Vec3,
+        /// How much `fingers` and `palm` decide the hand's direction, 0 to 1; otherwise it follows the forearm.
+        pub turn: f32,
+        /// Where the fingers point and where the palm looks, in the same axes as `pos`.
+        pub fingers: Vec3,
+        pub palm: Vec3,
+        /// Elbow swung about the line from shoulder to hand. As built: - out and up, + in toward the body. 0 hangs naturally.
+        pub elbow_out: f32,
+    }
+}
+impl Default for Hand {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+
+/// What a hand's goal is measured from: that part's origin, in the character's own axes when it stands neutral
+/// (x own right, y up, z ahead), turning with the part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Space {
+    /// The stage itself.
+    Stage,
+    /// The ground under the character.
+    Root,
+    #[default]
+    Hips,
+    /// The upper chest.
+    Chest,
+    Head,
+}
+
+linear! {
+    /// Eyes and head following a point.
+    pub struct Look {
+        /// Stage space.
+        pub at: Vec3,
+        /// 0 to 1.
+        pub eyes: f32,
+        pub head: f32,
+        /// The trunk's share; keep it small.
+        pub body: f32,
+    }
+}
+impl Default for Look {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+
+linear! {
+    pub struct Camera {
+        /// Looked at, stage space.
+        pub target: Vec3,
+        /// Orbit: + the camera goes to the character's right side (left of the picture).
+        pub yaw: f32,
+        /// + from above.
+        pub pitch: f32,
+        pub roll: f32,
+        /// Height of what is seen at the target, in hip heights. The lens does not change it.
+        pub height: f32,
+        /// Vertical opening of the lens, degrees. 20 flattering, 50 dramatic.
+        pub fov: f32,
+        /// Shaking, about 0 to 1.
+        pub shake: f32,
+    }
+}
+impl Default for Camera {
+    /// The whole body with room for the ears and the ground.
+    fn default() -> Self {
+        Self { target: Vec3::new(0.0, 0.93, 0.0), yaw: 0.0, pitch: 4.0, roll: 0.0, height: 2.3, fov: 22.0, shake: 0.0 }
+    }
+}
+
+linear! {
+    /// Light an animation brings along, on top of what falls on the character from the page around it.
+    pub struct OwnLight {
+        /// Share of the page's light from ahead that it takes away.
+        pub dim: f32,
+        /// From behind, on the character's left and right.
+        pub rim_l: Vec3,
+        pub rim_r: Vec3,
+        /// Thrown up by the ground.
+        pub ground: Vec3,
+        /// A light in the scene, such as a flame, and its color at one hip height from it.
+        pub lamp: Vec3,
+        pub lamp_color: Vec3,
+    }
+}
+impl Default for OwnLight {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+
+linear! {
+    /// How the avatar's surface is drawn.
+    pub struct Skin {
+        /// 0 invisible, 1 solid.
+        pub opacity: f32,
+        /// Light added over the whole surface.
+        pub glow: Vec3,
+        /// Glow along the outline as seen by the camera.
+        pub rim: Vec3,
+        /// Flat color over the material: rgb and how much (1 a pure silhouette).
+        pub fill: Vec4,
+        /// Share of the body that is not there: 0 whole, 1 gone.
+        pub dissolve: f32,
+        /// The way it goes: 0 in scattered specks, + from the feet up, - from the head down.
+        pub dissolve_way: f32,
+        /// Color of the burning edge (above 1 it glows), and the edge's width, 1 normal.
+        pub edge: Vec3,
+        pub edge_width: f32,
+        /// Specks of this size, in hip heights; 0 means 0.05.
+        pub grain: f32,
+        /// Hologram: scanlines and transparency, 0 to 1.
+        pub hologram: f32,
+        pub hologram_color: Vec3,
+        /// Pieces torn sideways, 0 to 1.
+        pub glitch: f32,
+        /// Ink around the body: color and width in thousandths of a hip height.
+        pub outline: Vec4,
+        /// The body dragged out against its movement: the direction and length of the drag, stage space.
+        pub smear: Vec3,
+        /// Shine, 0 as the material (matte), 1 wet.
+        pub gloss: f32,
+    }
+}
+impl Default for Skin {
+    fn default() -> Self {
+        Self { opacity: 1.0, edge: Vec3::new(0.2, 1.6, 0.8), edge_width: 1.0, hologram_color: Vec3::new(0.25, 1.0, 0.65), ..Self::zero() }
+    }
+}
+
+/// The avatar as it was a moment ago, drawn behind it.
+#[derive(Clone, Copy, Debug)]
+pub struct Ghost {
+    /// Seconds ago, up to 1.
+    pub ago: f32,
+    pub skin: Skin,
+}
+
+/// What is behind the avatar, inside its area. Edges fade out by themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BackKind {
+    /// A ring of light behind the character.
+    #[default]
+    Halo,
+    /// Falling strokes, like code.
+    Rain,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Back {
+    pub kind: BackKind,
+    /// Center in stage space, on the plane of the character.
+    pub at: Vec3,
+    /// Radius in hip heights.
+    pub size: f32,
+    pub color: Vec3,
+    /// Strength of the added light.
+    pub light: f32,
+    /// Time of its own movement, seconds (give it a looping value: whole periods of 1 look the same).
+    pub time: f32,
+}
+impl Default for Back {
+    fn default() -> Self {
+        Self { kind: BackKind::Halo, at: Vec3::new(0.0, 1.0, 0.0), size: 1.2, color: Vec3::new(0.1, 0.8, 0.45), light: 0.25, time: 0.0 }
+    }
+}
+
+/// The whole answer.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub root: Root,
+    pub pose: Pose,
+    pub face: Face,
+    pub look: Look,
+    /// Left, right.
+    pub feet: [Foot; 2],
+    pub hands: [Hand; 2],
+    pub hand_space: [Space; 2],
+    pub camera: Camera,
+    pub light: OwnLight,
+    pub skin: Skin,
+    pub ghosts: Vec<Ghost>,
+    pub backs: Vec<Back>,
+    pub fx: Vec<Fx>,
+    pub props: Vec<crate::props::Prop>,
+    /// A flash over the avatar's area: color, and how much (kept soft at the edges).
+    pub flash: Vec4,
+    /// The scene's air: color and how thick it is at the character, 0 to 1, more toward the ground.
+    pub haze: Vec4,
+}
+
+impl Frame {
+    /// The character standing on its mark in `pose`, feet held under it.
+    pub fn new(ctx: &crate::ctx::Ctx) -> Self {
+        Self {
+            root: Root::default(),
+            pose: Pose::default(),
+            face: Face::default(),
+            look: Look::default(),
+            feet: ctx.stand(&Root::default()),
+            hands: [Hand::default(); 2],
+            hand_space: [Space::Hips; 2],
+            camera: Camera::default(),
+            light: OwnLight::default(),
+            skin: Skin::default(),
+            ghosts: vec![],
+            backs: vec![],
+            fx: vec![],
+            props: vec![],
+            flash: Vec4::ZERO,
+            haze: Vec4::ZERO,
+        }
+    }
+
+    /// `self` at 0, `o` at 1. Effects of both stay, fading.
+    pub fn mix(mut self, o: Frame, t: f32) -> Frame {
+        if t <= 0.0 {
+            return self;
+        }
+        if t >= 1.0 {
+            return o;
+        }
+        for (a, b) in self.fx.iter_mut().zip(std::iter::repeat(1.0 - t)) {
+            a.fade(b);
+        }
+        for b in &mut self.backs {
+            b.light *= 1.0 - t;
+        }
+        self.backs.extend(o.backs.iter().map(|b| Back { light: b.light * t, ..*b }));
+        self.fx.extend(o.fx.into_iter().map(|mut f| {
+            f.fade(t);
+            f
+        }));
+        for p in &mut self.props {
+            p.opacity *= 1.0 - t;
+        }
+        // A prop both have stays solid.
+        for mut p in o.props {
+            if let Some(q) = self.props.iter_mut().find(|q| q.same(&p)) {
+                q.opacity = p.opacity;
+            } else {
+                p.opacity *= t;
+                self.props.push(p);
+            }
+        }
+        Frame {
+            root: self.root.mix(o.root, t),
+            pose: self.pose.mix(o.pose, t),
+            face: self.face.mix(o.face, t),
+            look: self.look.mix(o.look, t),
+            feet: self.feet.mix(o.feet, t),
+            hands: self.hands.mix(o.hands, t),
+            hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
+            camera: self.camera.mix(o.camera, t),
+            light: self.light.mix(o.light, t),
+            skin: self.skin.mix(o.skin, t),
+            ghosts: if t < 0.5 { self.ghosts } else { o.ghosts },
+            flash: self.flash.lerp(o.flash, t),
+            haze: self.haze.lerp(o.haze, t),
+            backs: self.backs,
+            fx: self.fx,
+            props: self.props,
+        }
+    }
+}

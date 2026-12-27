@@ -880,6 +880,26 @@ impl State {
         if !self.has_unseen_textures() {
             return false;
         }
+        self.let_go_of_pictures();
+        self.preview.release_unseen();
+        true
+    }
+
+    /// [`Self::let_go_of_unseen_textures`] of a window nobody sees, whatever it has open: the page is as it was left when it is back, its 3D
+    /// preview turned as it was.
+    pub fn rest_unseen(&mut self) -> bool {
+        if self.fixture || self.photoshoot.is_open() {
+            return false;
+        }
+        let mut shed = self.has_unseen_textures();
+        shed |= self.preview.rest_unseen();
+        if shed {
+            self.let_go_of_pictures();
+        }
+        shed
+    }
+
+    fn let_go_of_pictures(&mut self) {
         self.thumbs.clear();
         self.thumbs.shrink_to_fit();
         self.thumb_sums.clear();
@@ -895,12 +915,10 @@ impl State {
         self.repo_icons.shrink_to_fit();
         self.repo_icons_asked.clear();
         self.elsewhere.let_go();
-        self.preview.release_unseen();
         self.thumb_warmed = false;
         self.thumb_preload = None;
         self.thumb_preload_waited = false;
         self.banners_loaded = false;
-        true
     }
     pub(super) fn refresh(&mut self, ctx: &egui::Context, force: bool) {
         if self.fixture {

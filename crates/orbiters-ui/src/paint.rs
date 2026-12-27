@@ -206,6 +206,11 @@ fn clip_convex(pts: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2,
 
 /// A rectangle with squircle corners, filled.
 pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
+    if crate::retro::on() {
+        // (A box: what it gets is said once, where the pass ends.)
+        painter.rect_filled(rect, crate::theme::radius(radius * 0.5), color);
+        return;
+    }
     painter.add(Shape::mesh(squircle_mesh(rect, radius, color, feather(painter))));
 }
 
@@ -318,6 +323,10 @@ pub fn squircle_mesh(rect: Rect, radius: f32, color: Color32, feather: f32) -> M
 
 /// A squircle outline drawn inside `rect`.
 pub fn stroke_squircle(painter: &Painter, rect: Rect, radius: f32, stroke: egui::Stroke) {
+    if crate::retro::on() {
+        painter.rect_stroke(rect, crate::theme::radius(radius * 0.5), stroke, egui::StrokeKind::Inside);
+        return;
+    }
     let inner = rect.shrink(stroke.width * 0.5);
     painter.add(Shape::closed_line(squircle_points(inner, (radius - stroke.width * 0.5).max(0.0)), stroke));
 }
@@ -330,6 +339,11 @@ pub fn squircle_texture(painter: &Painter, rect: Rect, radii: [f32; 4], texture:
 /// A texture (its `uv` part) in the circle inscribed in `rect` (people's pictures), anti-aliased at the edge.
 pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5);
+    if crate::retro::on() {
+        let square = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+        texture_in(painter, &crate::retro::cut_points(square, [crate::retro::round_cut(r); 4]), rect, texture, uv, tint);
+        return;
+    }
     let steps = ((r * 1.2).ceil() as usize).clamp(16, 64);
     let points: Vec<Pos2> = (0..steps).map(|i| c + Vec2::angled(std::f32::consts::TAU * i as f32 / steps as f32) * r).collect();
     texture_in(painter, &points, rect, texture, uv, tint);
@@ -415,7 +429,7 @@ pub fn convex_mesh(points: &[Pos2], color_at: impl Fn(Pos2) -> Color32, f: f32) 
 }
 
 /// Splits a convex polygon where the gradient crosses its stops, so every piece is exactly affine in colour.
-fn clip_half(points: &[Pos2], keep: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
+pub(crate) fn clip_half(points: &[Pos2], keep: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
     let mut out = Vec::with_capacity(points.len() + 2);
     for i in 0..points.len() {
         let a = points[i];
@@ -433,6 +447,12 @@ fn clip_half(points: &[Pos2], keep: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
 
 /// Fills a convex polygon with a multi-stop linear gradient (exact between stops), anti-aliased.
 pub fn fill_gradient(painter: &Painter, points: &[Pos2], g: &Gradient) {
+    if crate::retro::on() && g.stops.iter().all(|s| s.1.a() > 200) {
+        // Flat; a veil over a picture stays one.
+        let middle = sample(&g.stops, 0.5);
+        fill_convex(painter, points, |_| middle);
+        return;
+    }
     let inner: Vec<f32> = g.stops.iter().map(|s| s.0).filter(|t| *t > 0.0 && *t < 1.0).collect();
     if inner.is_empty() {
         fill_convex(painter, points, |p| g.color(p));
@@ -499,7 +519,7 @@ pub fn shadow(painter: &Painter, rect: Rect, radius: f32, offset: Vec2, blur: f3
         return;
     }
     let r = rect.translate(offset).expand(spread);
-    if !r.is_finite() || r.width() <= 0.0 || r.height() <= 0.0 || color.a() == 0 {
+    if !r.is_finite() || r.width() <= 0.0 || r.height() <= 0.0 || color.a() == 0 || crate::retro::on() {
         return;
     }
     painter.add(Shape::mesh(shadow_mesh(r, looks::shadow_radius(radius) + spread.max(0.0), blur, color)));

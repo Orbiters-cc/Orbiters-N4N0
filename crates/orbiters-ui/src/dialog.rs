@@ -197,7 +197,12 @@ impl<'a> Dialog<'a> {
             let p = ui.painter();
             paint::shadow(p, shape, radius, vec2(0.0, 18.0), 40.0, -10.0, theme::black(0.5 * k * solid));
             // From the colour of what it grew out of to its own, early in the flight.
-            widgets::frame(p, shape, radius, theme::mix(self.origin_fill, theme::ink_850(), (k * 1.7).clamp(0.0, 1.0)).gamma_multiply(solid));
+            let fill = theme::mix(self.origin_fill, theme::ink_850(), (k * 1.7).clamp(0.0, 1.0)).gamma_multiply(solid);
+            if crate::retro::on() {
+                crate::retro::window(p, shape, radius, fill);
+            } else {
+                widgets::frame(p, shape, radius, fill);
+            }
             let _ = ui.interact(shape, id.with("shape"), Sense::click());
 
             // The contents are laid out where the dialog lands and drawn through the flight's transform (pictures and

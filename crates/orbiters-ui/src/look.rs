@@ -169,7 +169,7 @@ pub fn passing(accent: Color32, tint: Tint) -> Color32 {
 }
 
 /// `color` as it is when it is at `least` on `ground`, else lightened (its hue kept) just until it is.
-fn lightened(color: Color32, ground: Color32, least: f32) -> Color32 {
+pub(crate) fn lightened(color: Color32, ground: Color32, least: f32) -> Color32 {
     if contrast(color, ground) >= least {
         return color;
     }

@@ -245,8 +245,12 @@ pub fn panel(painter: &Painter, id: Id, textures: Option<&Textures>, area: Rect,
     let Some(textures) = glass else {
         painter.rect_filled(area, 0.0, theme::black(PLAIN_DIM * shown));
         shadow(0.55);
-        widgets::frame(painter, rect, radius * 0.5, theme::surface_strong());
-        paint::stroke_squircle(painter, rect, radius, theme::hairline());
+        if crate::retro::on() {
+            crate::retro::window(painter, rect, radius * 0.5, theme::surface_strong());
+        } else {
+            widgets::frame(painter, rect, radius * 0.5, theme::surface_strong());
+            paint::stroke_squircle(painter, rect, radius, theme::hairline());
+        }
         return Pane::Solid;
     };
 

@@ -166,7 +166,31 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
 
 /// The ground of the app's window where no background lies over it, in the look of `a`: what its frames are cleared with.
 pub fn plain_ground(a: &AppearanceSettings) -> Color32 {
+    if let Some(c) = retro_of(a) {
+        return orbiters_ui::retro::tokens(c).ink_950;
+    }
     look::Tokens::of(&look(a)).ink_950
+}
+
+/// The one colour of the retro theme, when that is the window's.
+pub fn retro_of(a: &AppearanceSettings) -> Option<Color32> {
+    (a.theme() == orbiters_core::appearance::WindowTheme::Retro).then(|| color(a.retro_color()))
+}
+
+/// The retro theme's colours and letters, when it is the window's ([`orbiters_ui::retro`]): whether it is.
+fn follow_retro(a: &AppearanceSettings, woken: impl FnOnce() + Send + 'static) -> bool {
+    let Some(c) = retro_of(a) else { return false };
+    theme::set_retro(c);
+    theme::set_over_background(false);
+    faces::choose(faces::RETRO, woken);
+    true
+}
+
+/// [`follow`] for the window in Optimized mode, which draws nothing behind its pages.
+pub fn follow_in_plain_window(settings: &Settings, woken: impl FnOnce() + Send + Clone + 'static) {
+    if !follow_retro(&settings.appearance, woken.clone()) {
+        follow(settings, None, woken);
+    }
 }
 
 /// Takes up how the window is drawn, apart from its colours: the window alone, each frame ([`looks::set`]).
@@ -182,7 +206,10 @@ pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() +
 }
 
 /// [`follow`] for the window, whose words may lie on a background. Cheap to ask each frame: what it works out is kept in `wallpaper`.
-pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: impl FnOnce() + Send + 'static) {
+pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: impl FnOnce() + Send + Clone + 'static) {
+    if follow_retro(&settings.appearance, woken.clone()) {
+        return;
+    }
     let (b, _, ground) = wallpaper.wanted(&settings.appearance);
     let over = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(&settings.appearance).map(|(_, ground)| ground) };
     theme::set_look_over(&look(&settings.appearance), over);
@@ -674,6 +701,16 @@ pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
     let mut parts = text.split(':');
     let mut a = AppearanceSettings::default();
     let palette = parts.next().unwrap_or_default();
+    if palette.eq_ignore_ascii_case("retro") {
+        // `retro[:<its colour, #rrggbb>[:pictures]]`: the retro theme, its pictures in their own colours with the last word.
+        a.theme = Some(orbiters_core::appearance::WindowTheme::Retro);
+        if let Some(code) = parts.next().filter(|c| !c.is_empty()) {
+            let c = look::parse_hex(code)?;
+            a.retro_color = Some([c.r(), c.g(), c.b()]);
+        }
+        a.retro_pictures = parts.next().map(|w| w == "pictures");
+        return Some(a);
+    }
     if !palette.is_empty() {
         PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
     }

@@ -122,17 +122,36 @@ pub fn set_look(look: &Look) {
     set_look_over(look, None);
 }
 
+/// What was asked for last. It is asked each frame: the colours are worked out when it changes.
+static LAST: Mutex<Option<Asked>> = Mutex::new(None);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Look(Look, Option<Color32>),
+    Retro(Color32),
+}
+
 /// The same, its pages over a background whose brightest is the colour given ([`Tokens::over`]).
 pub fn set_look_over(look: &Look, ground: Option<Color32>) {
-    // Asked each frame: the colours are worked out when they change.
-    static LAST: Mutex<Option<(Look, Option<Color32>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.replace((*look, ground)) == Some((*look, ground)) {
+    if last.replace(Asked::Look(*look, ground)) == Some(Asked::Look(*look, ground)) {
         return;
     }
-    let mut changed = false;
     let tokens = Tokens::of(look);
-    for (now, new) in NOW.iter().zip(of(&ground.map_or(tokens, |g| tokens.over(g)))) {
+    set_tokens(&ground.map_or(tokens, |g| tokens.over(g)));
+}
+
+/// The process draws in the retro theme's colours, of the one colour given ([`crate::retro`]).
+pub fn set_retro(color: Color32) {
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.replace(Asked::Retro(color)) != Some(Asked::Retro(color)) {
+        set_tokens(&crate::retro::tokens(color));
+    }
+}
+
+fn set_tokens(tokens: &Tokens) {
+    let mut changed = false;
+    for (now, new) in NOW.iter().zip(of(tokens)) {
         changed |= now.swap(new, Ordering::Relaxed) != new;
     }
     if changed {

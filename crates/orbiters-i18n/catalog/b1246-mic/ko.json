@@ -5,5 +5,7 @@
   "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "마이크가 녹음되지 않아요. 영상은 VRChat 소리로 계속 녹화돼요: {error}",
   "Your microphone is not heard. The video goes on with VRChat's sound.": "마이크 소리가 들리지 않아요. 영상은 VRChat 소리로 계속 녹화돼요.",
   "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "내 목소리가 영상에 별도의 사운드 트랙으로 녹음돼요. 누르면 꺼져요.",
-  "Your voice is not recorded in your videos. Press to turn it on.": "내 목소리가 영상에 녹음되지 않아요. 누르면 켜져요."
+  "Your voice is not recorded in your videos. Press to turn it on.": "내 목소리가 영상에 녹음되지 않아요. 누르면 켜져요.",
+  "Your microphone will be recorded in your videos from now on.": "이제부터 내 마이크 소리가 영상에 녹음돼요.",
+  "Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}": "이 영상에 내 목소리를 넣지 못했어요. 디스크가 거의 가득 찼을 수 있어요. 목소리는 영상 옆에 저장돼 있어요: {path}"
 }

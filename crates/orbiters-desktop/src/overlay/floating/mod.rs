@@ -650,10 +650,10 @@ impl Floating {
         // The recording's Stop: the video ends and is saved.
         if outcome.stop_press && recording.is_some() {
             clicked = true;
-            // (Its right end is the microphone's.)
-            match recording_face(&cx.snap.video_rec).zip(outcome.stop_at).and_then(|(face, at)| face.mic_at(at[0])) {
-                Some(mic) => cx.backend.patch_settings(mic.press()),
-                None => cx.backend.stop_video(cx.snap.video_rec.session),
+            match recording_face(&cx.snap.video_rec).zip(outcome.stop_at).map_or(Some(stop::Press::Stop), |(face, at)| face.press(at)) {
+                Some(stop::Press::Mic(mic)) => cx.backend.patch_settings(mic.press()),
+                Some(stop::Press::Stop) => cx.backend.stop_video(cx.snap.video_rec.session),
+                None => {}
             }
         }
         // "Stop translating": translation off; it goes at once.
@@ -1139,10 +1139,10 @@ pub fn recording_shown(video: &crate::state::VideoRecStatus) -> Option<(u64, u64
 pub fn recording_face(video: &crate::state::VideoRecStatus) -> Option<stop::Face> {
     let (_, seconds) = recording_shown(video)?;
     let mic = video.microphone(false);
-    if !video.picture_hidden && seconds < video.view_restored_until_s {
+    if !video.mic_waits && !video.picture_hidden && seconds < video.view_restored_until_s {
         Some(stop::Face::ViewRestored { seconds, no_sound: video.no_game_sound, mic })
     } else {
-        Some(stop::Face::Recording { seconds, no_sound: video.no_game_sound, hidden: video.picture_hidden, mic })
+        Some(stop::Face::Recording { seconds, no_sound: video.no_game_sound, hidden: video.picture_hidden, mic, line: video.mic_waits })
     }
 }
 
@@ -1214,15 +1214,15 @@ mod tests {
         assert_eq!(recording_shown(&VideoRecStatus { first_person: false, ..fpv(VideoRecState::Recording) }), None, "VRChat's camera's video: its tile");
         assert_eq!(recording_shown(&VideoRecStatus { from_vr: false, ..fpv(VideoRecState::Recording) }), None, "on a screen: the badge");
         // REC-04: a video without game sound (no per-app sound on this Windows) says so in the headset, beside its time.
-        assert_eq!(recording_face(&fpv(VideoRecState::Recording)), Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: false, mic: None }));
+        assert_eq!(recording_face(&fpv(VideoRecState::Recording)), Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: false, mic: None, line: false }));
         assert_eq!(
             recording_face(&VideoRecStatus { no_game_sound: true, ..fpv(VideoRecState::Recording) }),
-            Some(stop::Face::Recording { seconds: 4, no_sound: true, hidden: false, mic: None })
+            Some(stop::Face::Recording { seconds: 4, no_sound: true, hidden: false, mic: None, line: false })
         );
         // REC-03: while the headset shows something else than VRChat, the video is black and the capsule says so.
         assert_eq!(
             recording_face(&VideoRecStatus { picture_hidden: true, ..fpv(VideoRecState::Recording) }),
-            Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: true, mic: None })
+            Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: true, mic: None, line: false })
         );
         // The overlay can miss every hidden update if SteamVR itself froze. The
         // service must retain the recovery long enough for the headset to show it.
@@ -1232,18 +1232,18 @@ mod tests {
         video.update_picture(10, false);
         assert_eq!(recording_face(&video), Some(stop::Face::ViewRestored { seconds: 10, no_sound: false, mic: None }));
         video.update_picture(14, false);
-        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 14, no_sound: false, hidden: false, mic: None }));
+        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 14, no_sound: false, hidden: false, mic: None, line: false }));
         video.update_picture(18, true);
         video.update_picture(20, false);
         video.update_picture(21, true);
-        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 21, no_sound: false, hidden: true, mic: None }));
+        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 21, no_sound: false, hidden: true, mic: None, line: false }));
         // Its face paints in every language without a panic (the words fitted to the capsule).
         for lang in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(lang, || {
                 let ctx = egui::Context::default();
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let p = ui.painter();
-                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725, no_sound: false, hidden: false, mic: None });
+                    stop::paint_face(p, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)), false, stop::Face::Recording { seconds: 3725, no_sound: false, hidden: false, mic: None, line: false });
                 });
                 out.textures_delta.clear();
             });

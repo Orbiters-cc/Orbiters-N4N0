@@ -1287,6 +1287,12 @@ pub struct VideoRecStatus {
     /// The microphone is on for this video and nothing is heard of it (none, no permission, taken out).
     #[serde(default)]
     pub mic_missing: bool,
+    /// This video tells the person once that their microphone is recorded ([`crate::overlay::mic_line`]).
+    #[serde(default)]
+    pub mic_line: bool,
+    /// That line shows now, and the microphone is not listened to yet.
+    #[serde(default)]
+    pub mic_waits: bool,
 }
 
 /// The microphone of the videos as every record control shows it (batch 1246).
@@ -1318,13 +1324,13 @@ impl VideoMic {
 
 impl VideoRecStatus {
     /// The microphone, before a video (`wanted`, the setting) and during one; None where there is nothing to turn: a video started without
-    /// it has no track for it, and one being saved is over.
+    /// it has no track for it, one whose first line still shows has its own Turn off there, and one being saved is over.
     pub fn microphone(&self, wanted: bool) -> Option<VideoMic> {
         let on = |on| if on { VideoMic::On } else { VideoMic::Off };
         match self.state {
             VideoRecState::Idle => Some(on(wanted)),
             VideoRecState::Stopping => None,
-            _ if !self.mic_track => None,
+            _ if !self.mic_track || self.mic_waits => None,
             _ if self.mic && self.mic_missing => Some(VideoMic::Missing),
             _ => Some(on(self.mic)),
         }

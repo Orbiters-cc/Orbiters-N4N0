@@ -115,6 +115,26 @@ pub(super) struct ActiveVideo {
     game: Option<VideoGame>,
     /// Last pre-start notice emitted (deduplicates repeated rapid presses within 3 s).
     last_refusal: Option<(String, Instant)>,
+    /// Since when the line about the microphone is on the screen ([`VideoRecStatus::mic_waits`]).
+    line_since: Option<Instant>,
+}
+
+/// How long that line is on the screen before the microphone is listened to: read, and time to press its Turn off.
+const LINE_FOR: Duration = Duration::from_secs(5);
+
+/// A video of someone not told yet that their microphone is recorded: it starts at once and says so, and nothing is listened to until that was on the
+/// screen ([`Controller::line_on_screen`]). Two things can say it, so one of them shows this video, whatever it was started from.
+fn tell_first(status: &mut VideoRecStatus, control: &orbiters_video::RecordingControl) {
+    if !status.mic_track {
+        return;
+    }
+    (status.mic_line, status.mic_waits) = (true, true);
+    if status.from_vr {
+        status.capsule = true;
+    } else {
+        status.desktop_badge = true;
+    }
+    control.mic(false);
 }
 
 /// Clear the indicator and overlay capture affinity even if finalization or error reporting unwinds.
@@ -127,6 +147,7 @@ impl Drop for VideoSessionGuard {
         #[cfg(target_os = "macos")]
         { active.interrupted = false; }
         active.game = None;
+        active.line_since = None;
         self.0.update(|s| s.video_rec = VideoRecStatus::default());
     }
 }
@@ -846,11 +867,15 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
     out
 }
 
+/// Voices that could not be put into their videos and stay beside them (batch 1246), to be said once ([`Controller::say_voices_beside`]).
+static VOICES_BESIDE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// A recording interrupted mid-way (the app or the computer stopped) still plays: it is published under its name first,
 /// so it is listed with the others (REC-06).
 pub fn recover_interrupted(dir: &Path) {
     for recovered in orbiters_video::recover_interrupted_recordings(dir) {
         log_info!("video recovered after an interruption: {}", recovered.display()); // i18n: not shown (a log's line)
+        VOICES_BESIDE.locked().extend(orbiters_video::voice_beside(&recovered));
     }
 }
 
@@ -1138,7 +1163,7 @@ impl Controller {
     }
 
     /// Starts the recording worker for `target`, its state `status` (Starting): it records once what shows it says so.
-    fn launch_video(self: &Shared, active: &mut ActiveVideo, snap: &Snapshot, game: VideoGame, target: orbiters_video::VideoTarget, status: VideoRecStatus) {
+    fn launch_video(self: &Shared, active: &mut ActiveVideo, snap: &Snapshot, game: VideoGame, target: orbiters_video::VideoTarget, mut status: VideoRecStatus) {
         // Note: do NOT clear `active.last_refusal` here (a retrying identical worker refusal within 3 s must stay deduplicated
         // until a recording actually starts or the refusal cause changes) and do NOT perform disk-space IO under `video_rec` mutex.
         let settings = snap.settings.video.clone();
@@ -1157,8 +1182,12 @@ impl Controller {
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
             target,
         };
-        let start_wait = if status.desktop_badge && !crate::panels_wanted::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
         let control = Arc::new(orbiters_video::RecordingControl::default());
+        if !snap.settings.video.microphone_told {
+            tell_first(&mut status, &control);
+        }
+        let start_wait = if status.desktop_badge && !crate::panels_wanted::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
+        active.line_since = None;
         active.control = Some(control.clone());
         active.game = Some(game.clone());
         self.update(|s| s.video_rec = status);
@@ -1301,6 +1330,8 @@ impl Controller {
                 if result.seek_degraded {
                     ctl.notify(NoticeKind::Warning, tr("The video is saved, but jumping to some points in it may land a little off."));
                 }
+                VOICES_BESIDE.locked().extend(orbiters_video::voice_beside(&result.path));
+                ctl.say_voices_beside();
                 match &result.stopped_reason {
                     StopReason::LowDisk => ctl.notify(NoticeKind::Warning, tr("Disk space is running low: video recording stopped and saved.")),
                     StopReason::Error(e) => ctl.notify(NoticeKind::Warning, tr!("Video recording ended early: {error}", error = e)),
@@ -1343,7 +1374,7 @@ impl Controller {
         }
     }
 
-    pub fn video_indicator(&self, session: u64, shown_ns: u64) {
+    pub fn video_indicator(self: &Shared, session: u64, shown_ns: u64) {
         let active = self.video_rec.locked();
         #[cfg(target_os = "macos")]
         let mut active = active;
@@ -1359,8 +1390,32 @@ impl Controller {
                     self.update(|s| s.video_rec.state = VideoRecState::Stopping);
                 } else {
                     control.shown(shown_ns.min(orbiters_core::clock::now_ns()));
+                    self.line_on_screen(active);
                 }
             }
+        }
+    }
+
+    /// What shows the video is on the screen: once the line about the microphone was for [`LINE_FOR`], the person is told, and is listened to.
+    fn line_on_screen(self: &Shared, mut active: std::sync::MutexGuard<'_, ActiveVideo>) {
+        let snap = self.view();
+        // (Turned off a moment ago: [`Controller::video_microphone`] is about to say so.)
+        if !snap.video_rec.mic_waits || !snap.settings.video.microphone || active.line_since.get_or_insert_with(Instant::now).elapsed() < LINE_FOR {
+            return;
+        }
+        if let Some(control) = &active.control {
+            control.mic(true);
+        }
+        self.update(|s| s.video_rec.mic_waits = false);
+        drop(active);
+        self.patch_settings(&serde_json::json!({ "video": { "microphone_told": true } }));
+    }
+
+    /// Says, once each, which videos' voices could not be put into them, and where they are.
+    pub(super) fn say_voices_beside(&self) {
+        let voices = std::mem::take(&mut *VOICES_BESIDE.locked());
+        for voice in voices {
+            self.notify(NoticeKind::Warning, tr!("Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}", path = voice.display()));
         }
     }
 
@@ -1372,6 +1427,7 @@ impl Controller {
         self.update(|s| {
             s.video_rec.mic = on;
             s.video_rec.mic_missing = false;
+            s.video_rec.mic_waits = false;
         });
     }
 

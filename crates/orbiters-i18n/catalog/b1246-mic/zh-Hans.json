@@ -5,5 +5,7 @@
   "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "没有录到你的麦克风，视频会继续录制 VRChat 的声音：{error}",
   "Your microphone is not heard. The video goes on with VRChat's sound.": "听不到你的麦克风。视频会继续录制 VRChat 的声音。",
   "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "你的声音会作为单独的音轨录进视频。按下即可关闭。",
-  "Your voice is not recorded in your videos. Press to turn it on.": "你的声音不会录进视频。按下即可开启。"
+  "Your voice is not recorded in your videos. Press to turn it on.": "你的声音不会录进视频。按下即可开启。",
+  "Your microphone will be recorded in your videos from now on.": "从现在起，你的麦克风声音会录进你的视频。",
+  "Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}": "无法将你的声音加入此视频，可能是因为磁盘快满了。声音已保存在视频旁边：{path}"
 }

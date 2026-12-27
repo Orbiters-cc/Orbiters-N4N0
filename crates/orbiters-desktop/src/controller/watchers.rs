@@ -387,6 +387,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             let mut blocked_seen = 0u64;
             while !ctl.quitting.load(Ordering::Relaxed) {
                 ctl.blocked_follow(&mut blocked_seen);
+                ctl.say_voices_beside();
                 // VRChat process, every 3 s (first, so the world below knows whether VRChat runs).
                 if tick.is_multiple_of(3) {
                     // One Windows inventory (`perf::scan_fresh`) gives names, birth times, and counters, shared with

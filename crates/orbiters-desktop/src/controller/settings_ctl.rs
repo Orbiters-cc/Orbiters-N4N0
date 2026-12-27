@@ -116,6 +116,8 @@ impl Controller {
             // A copy: whole or not at all, should `f` panic halfway.
             let mut next = previous.clone();
             f(&mut next);
+            // Who turns the videos' microphone knows of it.
+            next.video.microphone_told |= next.video.microphone != previous.video.microphone;
             // The camera's Translate tile and the page's Translation switch: one truth, in this same change (batch 1207).
             let camera_step = self.camera_translate.locked().settle(&previous.translate, &mut next.translate);
             if next == previous {

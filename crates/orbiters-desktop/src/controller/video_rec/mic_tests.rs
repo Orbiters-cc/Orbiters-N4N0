@@ -30,3 +30,29 @@ fn a_press_during_a_video_turns_its_microphone_and_nothing_else() {
     ctl.update(|s| s.video_rec = VideoRecStatus::default());
     assert_eq!(shown(), Some(VideoMic::On));
 }
+
+/// The first time, the microphone is opened only once the line that says so has been on the screen, and not at all when it is turned off there.
+#[test]
+fn nobody_is_listened_to_before_they_were_told() {
+    for off in [false, true] {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.video.dir = orbiters_core::paths::local_data_root().join("video-mic-tests");
+        let ctl = Controller::new(settings);
+        let control = Arc::new(orbiters_video::RecordingControl::default());
+        let mut status = VideoRecStatus { session: 5, state: VideoRecState::Recording, from_vr: off, mic: true, mic_track: true, ..Default::default() };
+        tell_first(&mut status, &control);
+        assert!(if off { status.capsule } else { status.desktop_badge }, "what says it shows the video");
+        ctl.update(|s| s.video_rec = status);
+        ctl.video_rec.locked().control = Some(control.clone());
+        ctl.line_on_screen(ctl.video_rec.locked());
+        assert!(!control.mic_on() && !ctl.view().settings.video.microphone_told);
+        if off {
+            ctl.patch_settings(&VideoMic::On.press());
+        }
+        ctl.video_rec.locked().line_since = Instant::now().checked_sub(LINE_FOR);
+        ctl.line_on_screen(ctl.video_rec.locked());
+        let now = ctl.view();
+        assert_eq!((control.mic_on(), now.settings.video.microphone, now.settings.video.microphone_told, now.video_rec.mic_waits), (!off, !off, true, false));
+        ctl.video_rec.locked().control = None;
+    }
+}

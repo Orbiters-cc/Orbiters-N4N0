@@ -608,23 +608,26 @@ impl VideoBadge {
         let s = &snap.video_rec;
         self.displayed == Some((s.session, s.mic, s.state))
             && self.window.as_ref().is_some_and(|w| {
-                let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + w.size.cy / 2 };
+                // (In its first row: under it is the line about the microphone, or nothing.)
+                let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + (Self::SIZE.y / 2.0 * self.zoom) as i32 };
                 let timer = POINT { x: w.at.x + w.size.cx / 4, y: stop.y };
                 w.presented() && [stop, timer].into_iter().all(|p| unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p) } == w.hwnd)
             })
     }
 
-    /// What a press with the pointer at `at` (the screen's pixels) does: the microphone's chip turns it, all the rest of it stops the video.
-    pub(super) fn pressed(&self, at: (i32, i32)) -> desk_shared::BadgePress {
-        let Some(window) = self.window.as_ref() else { return desk_shared::BadgePress::Stop };
+    /// What a press with the pointer at `at` (the screen's pixels) does: the microphone's chip turns it, all the rest of its row stops the video,
+    /// and beside the line's own button nothing happens.
+    pub(super) fn pressed(&self, at: (i32, i32)) -> Option<desk_shared::BadgePress> {
+        let Some(window) = self.window.as_ref() else { return Some(desk_shared::BadgePress::Stop) };
         let local = pos2((at.0 - window.at.x) as f32, (at.1 - window.at.y) as f32) / self.zoom.max(0.1);
-        desk_shared::badge_press(&self.status, local).unwrap_or(desk_shared::BadgePress::Stop)
+        desk_shared::badge_press(&self.status, local).or((local.y < Self::SIZE.y).then_some(desk_shared::BadgePress::Stop))
     }
 
     pub(super) fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>, ctx: &mut WidgetCtx) {
         let s = &snap.video_rec;
         let zoom = game_rect.map_or(1.0, |(_, client)| (client.y / 720.0).clamp(0.75, 1.4));
-        let px = [(Self::SIZE.x * zoom).ceil() as u32, (Self::SIZE.y * zoom).ceil() as u32];
+        let size = desk_shared::badge_size(s) * zoom;
+        let px = [size.x.ceil() as u32, size.y.ceil() as u32];
         if self.px != px || self.window.is_none() || self.canvas.is_none() {
             if self.px != px || self.window.is_none() {
                 self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("video badge window: {e}", e = e)).ok(); // i18n: not shown (a log's line)

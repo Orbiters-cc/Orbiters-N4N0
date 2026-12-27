@@ -5,5 +5,7 @@
   "Your microphone is not recorded, the video goes on with VRChat's sound: {error}": "Seu microfone não está sendo gravado, o vídeo continua com o som do VRChat: {error}",
   "Your microphone is not heard. The video goes on with VRChat's sound.": "Seu microfone não é ouvido. O vídeo continua com o som do VRChat.",
   "Your voice is recorded in your videos, as a sound track of its own. Press to turn it off.": "Sua voz é gravada nos seus vídeos, em uma faixa de som própria. Pressione para desligar.",
-  "Your voice is not recorded in your videos. Press to turn it on.": "Sua voz não é gravada nos seus vídeos. Pressione para ligar."
+  "Your voice is not recorded in your videos. Press to turn it on.": "Sua voz não é gravada nos seus vídeos. Pressione para ligar.",
+  "Your microphone will be recorded in your videos from now on.": "A partir de agora, seu microfone será gravado nos seus vídeos.",
+  "Your voice could not be added to this video, maybe because the disk is nearly full. It is saved beside the video: {path}": "Não foi possível adicionar sua voz a este vídeo, talvez porque o disco esteja quase cheio. Ela está salva ao lado do vídeo: {path}"
 }

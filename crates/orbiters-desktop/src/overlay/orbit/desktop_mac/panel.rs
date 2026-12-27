@@ -717,10 +717,16 @@ impl VideoBadge {
         }
         let client = game.client();
         let zoom = (client.y / 720.0).clamp(0.75, 1.4);
-        let size = (desk_shared::BADGE_SIZE * zoom).ceil();
+        let size = (desk_shared::badge_size(status) * zoom).ceil();
         let inset = if game.title == 0.0 { 40.0 * game.scale as f32 } else { 0.0 };
         let rect = Rect::from_min_size(pos2(((client.x - size.x) / 2.0).floor(), (14.0 * zoom).floor().max(inset)), size);
         Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect).then_some(rect)
+    }
+
+    /// What of it is painted: its own row alone once the line about the microphone went.
+    pub fn covers(game: &Game, status: &VideoRecStatus) -> Option<Rect> {
+        let row = desk_shared::BADGE_SIZE.y / desk_shared::badge_size(status).y;
+        Self::rect(game, status).map(|r| if status.mic_waits { r } else { r.with_max_y(r.top() + r.height() * row) })
     }
 
     pub fn hide(&mut self) {
@@ -802,7 +808,9 @@ impl VideoBadge {
 
     fn unobscured(list: &[orbiters_core::mac_windows::MacWindow], number: isize) -> bool {
         let Some(badge) = list.iter().find(|item| item.id as isize == number) else { return false };
-        let middle = badge.y + badge.height / 2.0;
+        // The middle of its own row: under it is the line about the microphone, or nothing.
+        let row = if badge.height > badge.width / 4.0 { badge.width * f64::from(desk_shared::BADGE_SIZE.y / desk_shared::BADGE_SIZE.x) } else { badge.height };
+        let middle = badge.y + row / 2.0;
         [0.25, 0.85].into_iter().all(|fraction| {
             let point = badge.x + badge.width * fraction;
             list.iter().find(|item| item.alpha != Some(0.0) && (item.x..item.x + item.width).contains(&point)
@@ -917,6 +925,9 @@ mod tests {
                 assert_eq!(desk_shared::badge_press(&status, pixel / zoom), press, "{at:?}");
             }
         }
+        // The line about the microphone, under it: its Turn off, and nothing beside that.
+        let told = VideoRecStatus { mic_line: true, mic_waits: true, ..status };
+        assert_eq!([pos2(265., 76.), pos2(90., 76.), pos2(200., 21.), pos2(286., 21.)].map(|at| desk_shared::badge_press(&told, at)), [mic, None, None, stop]);
     }
 
     #[test]

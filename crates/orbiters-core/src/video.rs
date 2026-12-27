@@ -218,6 +218,9 @@ pub struct VideoSettings {
     /// The microphone is recorded too, as a second sound track (on by default, batch 1246). Called `record_mic` before, when it was off by
     /// default: a settings file is written whole, so nearly every one says an off nobody chose, and that name is not read any more.
     pub microphone: bool,
+    /// The person knows that it is: told before the first video that has their voice, or it was they who turned it. Kept beside the settings
+    /// too ([`crate::settings::Settings::save_to`]).
+    pub microphone_told: bool,
     /// Active framing guide drawn over VRChat's camera viewfinder.
     pub framing: FramingGuide,
     /// Crop recorded videos to the active framing guide (off by default: guide is preview-only).
@@ -236,6 +239,7 @@ impl Default for VideoSettings {
             fps: VideoFps::default(),
             quality: VideoQuality::default(),
             microphone: true,
+            microphone_told: false,
             framing: FramingGuide::None,
             crop_to_guide: false,
             first_person_menus: false,

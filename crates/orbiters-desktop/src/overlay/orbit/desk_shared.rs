@@ -15,6 +15,21 @@ use std::sync::Arc;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) const BADGE_SIZE: Vec2 = egui::vec2(330.0, 42.0);
 
+/// With the line about the microphone under it ([`crate::overlay::mic_line`]).
+#[cfg(any(windows, target_os = "macos"))]
+const BADGE_LINE_SIZE: Vec2 = egui::vec2(330.0, 118.0);
+
+/// The badge's size for the whole of a video: its window is never made again during one.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn badge_size(status: &crate::state::VideoRecStatus) -> Vec2 {
+    if status.mic_line { BADGE_LINE_SIZE } else { BADGE_SIZE }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn badge_line() -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(2.0, BADGE_SIZE.y - 2.0), (BADGE_LINE_SIZE - egui::vec2(2.0, 6.0)).to_pos2())
+}
+
 /// What a press on the badge does.
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,7 +61,8 @@ pub(super) fn badge_chips(status: &crate::state::VideoRecStatus) -> Vec<(BadgePr
 /// What a press at `at` (the badge's own units) does.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn badge_press(status: &crate::state::VideoRecStatus, at: Pos2) -> Option<BadgePress> {
-    badge_chips(status).into_iter().find(|(_, chip)| {
+    let line = status.mic_waits.then(|| (BadgePress::Mic(crate::state::VideoMic::On), crate::overlay::mic_line::button(badge_line())));
+    badge_chips(status).into_iter().chain(line).find(|(_, chip)| {
         let radius = chip.height() / 2.0;
         at.distance_sq(chip.shrink(radius).clamp(at)) <= radius * radius
     }).map(|(press, _)| press)
@@ -66,15 +82,15 @@ fn badge_tag(status: &crate::state::VideoRecStatus) -> Option<&'static str> {
 
 /// What the badge's picture is made of: painted again when it changes.
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) type BadgeLook = (u64, crate::state::VideoRecState, u64, Option<crate::state::VideoMic>, Option<&'static str>);
+pub(super) type BadgeLook = (u64, crate::state::VideoRecState, u64, Option<crate::state::VideoMic>, Option<&'static str>, bool);
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn badge_look(status: &crate::state::VideoRecStatus) -> BadgeLook {
-    (status.session, status.state, status.seconds, status.microphone(false), badge_tag(status))
+    (status.session, status.state, status.seconds, status.microphone(false), badge_tag(status), status.mic_waits)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
+pub(crate) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, status: &crate::state::VideoRecStatus) -> &'canvas [u8] {
     use crate::state::{VideoMic, VideoRecState};
     use egui::{pos2, Align2, Color32};
     use orbiters_ui::theme::{self, weight};
@@ -91,8 +107,12 @@ pub(super) fn video_badge<'canvas>(canvas: &'canvas mut crate::overlay::Canvas, 
     canvas.paint(0.0, |painter| {
         let rect = egui::Rect::from_min_size(Pos2::ZERO, BADGE_SIZE).shrink(2.0);
         let radius = rect.height() / 2.0;
-        painter.rect_filled(rect, radius, theme::mix(Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
-        painter.rect_stroke(rect, radius, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
+        let whole = if status.mic_waits { egui::Rect::from_min_size(Pos2::ZERO, BADGE_LINE_SIZE).shrink(2.0) } else { rect };
+        painter.rect_filled(whole, radius, theme::mix(Color32::from_rgba_unmultiplied(18, 20, 26, 236), theme::REC, 0.22));
+        if status.mic_waits {
+            crate::overlay::mic_line::paint(painter, badge_line(), 13.5, Color32::WHITE);
+        }
+        painter.rect_stroke(whole, radius, egui::Stroke::new(1.5, theme::alpha(theme::REC, 0.85)), egui::StrokeKind::Inside);
         let cy = rect.center().y;
         painter.circle_filled(pos2(rect.left() + 18.0, cy), 5.5, theme::REC);
         let left = rect.left() + 32.0;

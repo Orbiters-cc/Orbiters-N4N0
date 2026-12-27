@@ -374,7 +374,7 @@ impl Windows {
                 egui::Rect::from_min_size(pos2(spot[0] as f32, spot[1] as f32), vec2(px[0] as f32, px[1] as f32))
             })
             .collect();
-        let badge = panel::VideoBadge::rect(game, &snap.video_rec);
+        let badge = panel::VideoBadge::covers(game, &snap.video_rec);
         if let Some(rect) = badge {
             rects.insert(0, rect);
         }
@@ -1140,7 +1140,7 @@ impl Desk {
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
             if hand.is_some() && seen == Seen::Resting && words.is_none() && !snap.n4n0.screen_open && pointer != Some(Pointer::Free) {
                 self.pill.hide();
-                self.hand.show(self.mtm, now, &game, panel::VideoBadge::rect(&game, &snap.video_rec));
+                self.hand.show(self.mtm, now, &game, panel::VideoBadge::covers(&game, &snap.video_rec));
             } else {
                 self.hand.cover();
             }

@@ -5348,11 +5348,41 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
             let mut canvas = Canvas::new(stop::PX[0], stop::PX[1]);
             let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(stop::PX[0] as f32, stop::PX[1] as f32));
             for _ in 0..2 {
-                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false, mic: Some(crate::state::VideoMic::On) }));
+                canvas.paint(0.0, |p| stop::paint_face(p, all, pointed, stop::Face::Recording { seconds: 75, no_sound: false, hidden: false, mic: Some(crate::state::VideoMic::On), line: false }));
             }
             let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
             eye.quad(&Quad { transform: at, width: stop::WIDTH_M, height: stop::height_m() }, canvas.pixels(), stop::PX, if pointed { stop::POINTED_ALPHA } else { stop::REST_ALPHA });
             eye.save(out, &format!("b1214-vr-capsule-recording-{state}-{tag}"))?;
+        }
+    }
+    // The line about the microphone (batch 1246), once a person: under the capsule in the headset, under the badge over the game on the desktop.
+    let face = stop::Face::Recording { seconds: 2, no_sound: false, hidden: false, mic: None, line: true };
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let px = face.px();
+        let mut canvas = Canvas::new(px[0], px[1]);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| stop::paint_face(p, egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(px[0] as f32, px[1] as f32)), false, face));
+        }
+        let mut eye = Eye::seeing([1600, 1200], &ground_rgb, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+        eye.quad(&Quad { transform: stop::Lazy::default().step(&head, 0.011, true), width: stop::WIDTH_M, height: face.height_m() }, canvas.pixels(), px, stop::POINTED_ALPHA);
+        eye.save(out, &format!("b1246-mic-line-vr-{tag}"))?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            use crate::overlay::orbit::desk_shared::{badge_size, video_badge};
+            let status = crate::state::VideoRecStatus { state: crate::state::VideoRecState::Recording, seconds: 2, mic: true, mic_track: true, mic_line: true, mic_waits: true, ..Default::default() };
+            let (zoom, mut picture) = (1.4_f32, ground_rgb.clone());
+            let size = (badge_size(&status) * zoom).ceil();
+            let mut canvas = Canvas::zoomed(size.x as u32, size.y as u32, zoom);
+            video_badge(&mut canvas, &status);
+            let from = [(1920 - size.x as u32) / 2, 20];
+            for (i, c) in video_badge(&mut canvas, &status).chunks_exact(4).enumerate() {
+                let under = picture.get_pixel_mut(from[0] + i as u32 % size.x as u32, from[1] + i as u32 / size.x as u32);
+                for n in 0..3 {
+                    under.0[n] = c[n].saturating_add((u16::from(under.0[n]) * (255 - u16::from(c[3])) / 255) as u8);
+                }
+            }
+            picture.save(out.join(format!("b1246-mic-line-desktop-{tag}.png")))?;
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);

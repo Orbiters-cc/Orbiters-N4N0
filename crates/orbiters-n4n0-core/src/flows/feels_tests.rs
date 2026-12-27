@@ -79,7 +79,10 @@ fn only_what_the_flows_that_are_on_feel_is_asked_for() {
     flows[3].on = false;
     flows[1].until = Some(5);
     assert_eq!(e.feels(&flows, 6), [Feel::LOW]);
+    // (Another account's: only while it needs that account.)
     (flows[0].account, flows[2].stopped, flows[2].on) = ("usr_other".into(), true, false);
+    assert_eq!(e.feels(&flows, 6), [Feel::LOW]);
+    flows[0].steps.push(Step::Invite);
     assert_eq!(e.feels(&flows, 6), []);
 }
 

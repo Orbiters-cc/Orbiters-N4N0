@@ -12,7 +12,6 @@ mod pool;
 pub mod profile_pictures;
 #[cfg(test)]
 mod server_tiles;
-mod shot_index;
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -23,6 +22,7 @@ use orbiters_core::bundle::{self, SessionSummary};
 use orbiters_core::maps::WorldPage;
 use orbiters_core::visited::{self, Shot};
 use orbiters_i18n::tr;
+use crate::shot_index;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -229,11 +229,6 @@ pub fn load_gallery_with(sessions_dir: &Path, folders: &[PathBuf], history: &vis
     from_index(sessions_dir, &picture_index(&visited::shot_index_file(), visited::screenshot_dirs_with(folders)), history, true)
 }
 
-/// The pictures' index as its file has it ([`shot_index::look`]), no folder walked.
-pub fn kept_pictures() -> Arc<visited::ShotIndex> {
-    shot_index::look(&visited::shot_index_file())
-}
-
 /// [`load_gallery`] from a pictures' index and a visit history handed over, not read from where the app keeps them.
 pub fn gallery_from(sessions_dir: &Path, index: visited::ShotIndex, history: &visited::History) -> Vec<VisitedWorld> {
     from_index(sessions_dir, &index, history, true)
@@ -419,7 +414,8 @@ fn pictures_changed() {
 
 fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> Arc<visited::ShotIndex> {
     // (Let go before the file is read: a walk that found something waits for it to say so.)
-    let live = LIVE_PICTURES.locked().as_ref().map(|(_, index)| index.clone());
+    // (Of this file: the tests walk others beside it, and one listed another's pictures.)
+    let live = LIVE_PICTURES.locked().as_ref().filter(|(of, _)| of == file).map(|(_, index)| index.clone());
     let index = live.unwrap_or_else(|| shot_index::read(file));
     picture_cache::set_index(&index);
     scan_pictures(file, dirs);

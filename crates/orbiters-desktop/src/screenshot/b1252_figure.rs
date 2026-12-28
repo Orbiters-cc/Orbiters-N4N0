@@ -64,9 +64,14 @@ fn look(name: &str, usual: AppearanceSettings) -> AppearanceSettings {
     }
 }
 
-/// Scenes with the real view: it reads its light from frames that were painted.
-pub(super) fn is_lit(name: &str) -> bool {
-    name.starts_with("b1252-figure") || name.starts_with("b1252-real")
+/// How many of a scene's last frames are painted before its picture: the real view reads its light from those, and the gallery's
+/// pictures, which stand in that light, come after it and fade in.
+pub(super) fn painted(name: &str) -> u32 {
+    match name {
+        n if n.contains("-gallery") => 60,
+        n if n.starts_with("b1252-figure") || n.starts_with("b1252-real") => 8,
+        _ => 0,
+    }
 }
 
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {

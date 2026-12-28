@@ -229,9 +229,13 @@ fn cards(width: f32, height: f32, lines: impl Fn(f32) -> usize) -> Cards {
     all_at_once.max_by(|a, b| a.card.x.total_cmp(&b.card.x)).unwrap_or_else(|| Cards::new(most, wide(most), lines(wide(most)), room))
 }
 
-/// A name under its picture, in the middle of `width`, folded into two lines where it has to be.
+/// A name under its picture, in the middle of `width`, folded into two lines where it has to be: between words, for which a long one
+/// is written a little smaller.
 fn folded(p: &egui::Painter, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    let txt = Txt::new(name, 13.0).weight(weight::SEMIBOLD).tracking(-0.01);
+    let write = |text: &str, size: f32| Txt::new(text, size).weight(weight::SEMIBOLD).tracking(-0.01);
+    let longest = |size: f32| name.split_whitespace().map(|w| p.layout_job(egui::text::LayoutJob::single_section(w.into(), write(w, size).format())).size().x).fold(0.0, f32::max);
+    let size = [13.0, 12.0, 11.0].into_iter().find(|s| longest(*s) <= width).unwrap_or(10.5);
+    let txt = write(name, size);
     let mut job = egui::text::LayoutJob::single_section(txt.text.clone(), txt.format());
     job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, ..Default::default() };
     job.halign = egui::Align::Center;
@@ -488,6 +492,20 @@ mod tests {
         assert_eq!(place(page(1280.0, 500.0), true), None);
         // Without the friends (nobody signed in anywhere), the content has their room.
         assert!(place(page(1040.0, 700.0), false).is_some_and(|at| !at.rail));
+    }
+
+    #[test]
+    fn a_long_name_is_never_broken_in_a_word() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (name, lines) in [("Wolkenschläfchen", 1), ("Snow on the nose", 2), ("Cloud nap", 1)] {
+                let g = folded(ui.painter(), name, 98.0);
+                let words: Vec<String> = g.rows.iter().map(|r| r.text().trim().to_string()).collect();
+                assert_eq!((words.join(" ").as_str(), words.len()), (name, lines), "{words:?}");
+            }
+        });
+        output.textures_delta.clear();
     }
 
     /// The gallery's cards fit the panel at every size it is shown at, all at once where there is room, and the arrow keys go

@@ -1137,9 +1137,10 @@ impl Service {
                         b.pending.insert(job.key.id.clone(), job);
                     }
                     let p = b.pairs.entry(tag).or_default();
-                    if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
-                        orbiters_core::log_warn!("devices: project copy paused ({cause})", cause = e);
-                        // i18n: not shown (diagnostic)
+                    if p.issue != Some(e) && e.ours() {
+                        orbiters_core::log_warn!("devices: project copy paused ({cause})", cause = e); // i18n: not shown (diagnostic)
+                    } else if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
+                        orbiters_core::log_info!("devices: project copy paused ({cause})", cause = e); // i18n: not shown (diagnostic)
                     }
                     if matches!(e, Reason::Name | Reason::Package) && p.item.is_none() {
                         p.item = c

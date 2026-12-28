@@ -262,6 +262,8 @@ pub struct Host {
     from: Option<From>,
     /// The view has this avatar's character.
     has: Option<String>,
+    /// What stands there goes as soon as there is something to say of the avatar worn, which no project here has.
+    leaves: bool,
     link: Option<(Sender<Answer>, Receiver<Answer>)>,
     /// A worker is on its way for this avatar; it is told to stop here.
     working: Option<(String, Stop)>,
@@ -355,6 +357,7 @@ impl Host {
             self.working = None;
             self.avatar = want.clone();
             (self.from, self.unreadable, self.since, self.worn) = (None, false, None, None);
+            self.leaves = false;
             if want.is_none() {
                 self.let_go(ctx);
             }
@@ -366,6 +369,9 @@ impl Host {
             Some(_) => self.asks.none(),
             // (Being read: what was asked for stands.)
             None => {}
+        }
+        if self.leaves && !self.asks.is_open() {
+            self.let_go(ctx);
         }
         if self.working.is_some() {
             return;
@@ -434,7 +440,8 @@ impl Host {
             self.since = None;
             match answer.found {
                 Found::Same => {}
-                Found::Nowhere => self.let_go(ctx),
+                // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
+                Found::Nowhere => self.leaves = true,
                 Found::Failed(why) => {
                     log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
@@ -444,6 +451,7 @@ impl Host {
                     }
                 }
                 Found::Ready(character, off) => {
+                    self.leaves = false;
                     self.dress(&character, off);
                     self.unreadable = false;
                     if !character.left_out.is_empty() {
@@ -503,6 +511,10 @@ impl Host {
             self.let_go(ctx);
         }
         self.working = None;
+        // (The one before it stood there still: its picture is not this one's.)
+        if self.given.is_none() && !self.by_file && self.has != avatar {
+            self.let_go(ctx);
+        }
         let at_once = view::is_at_once(ctx);
         let tall = self.view.tall();
         match (avatar, self.view.give_up()) {
@@ -756,6 +768,7 @@ impl Host {
     }
 
     fn let_go(&mut self, ctx: &egui::Context) {
+        self.leaves = false;
         if self.has.take().is_some() {
             self.view.set_character(ctx, None);
         }

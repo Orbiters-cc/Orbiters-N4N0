@@ -17,11 +17,11 @@ pub fn friend_world(friend: &orbiters_core::launcher::Friend) -> Option<&orbiter
     }
 }
 
-/// A status's colour (VRChat's meaning, Orbiters' shades).
+/// A status's colour (VRChat's meaning, Orbiters' shades). Online is green whatever the accent: a white one said nothing.
 pub fn status_color(status: Status) -> Color32 {
     match status {
         Status::JoinMe => theme::BLUE,
-        Status::Active => theme::accent(),
+        Status::Active => theme::OK,
         Status::AskMe => theme::WARN,
         Status::Busy => theme::DANGER,
         Status::Offline => theme::fg_4(),
@@ -59,5 +59,23 @@ pub fn n4n0_face(p: &Painter, center: Pos2, radius: f32) {
     let k = radius / 11.0;
     for dx in [-3.6f32, 3.6] {
         p.rect_filled(Rect::from_center_size(center + vec2(dx * k, -0.5 * k), vec2(2.4 * k, 5.0 * k)), theme::radius(1.2 * k), theme::on_accent());
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use orbiters_ui::look::{Look, Tint};
+
+    /// Batch 1260: with a white accent the friends online had white dots.
+    #[test]
+    fn online_is_the_same_green_whatever_the_accent() {
+        for accent in [Color32::WHITE, Color32::from_rgb(0xff, 0xab, 0x76), theme::base::ACCENT] {
+            theme::in_look(&Look { tint: Tint::Zinc, accent }, || {
+                assert_eq!(status_color(Status::Active), theme::OK);
+                let all = [Status::JoinMe, Status::Active, Status::AskMe, Status::Busy].map(status_color);
+                assert!((1..4).all(|i| !all[..i].contains(&all[i])), "each status has a colour of its own");
+            });
+        }
     }
 }

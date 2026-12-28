@@ -258,7 +258,7 @@ pub fn draw_crop_toggle(p: &Painter, rect: Rect, on: bool, guide_active: bool, h
     };
     p.rect_filled(switch, switch_h / 2.0, track_col);
     let knob_x = if on { switch.right() - switch_h / 2.0 } else { switch.left() + switch_h / 2.0 };
-    p.circle_filled(pos2(knob_x, switch.center().y), (switch_h / 2.0) - 2.5, Color32::WHITE);
+    p.circle_filled(pos2(knob_x, switch.center().y), (switch_h / 2.0) - 2.5, if on { orbiters_ui::look::knob_on(accent, look::on_accent()) } else { Color32::WHITE });
 
     let icon_x = rect.left() + if compact { 12.0 } else { 14.0 };
     let text_x = rect.left() + if compact { 22.0 } else { 26.0 };

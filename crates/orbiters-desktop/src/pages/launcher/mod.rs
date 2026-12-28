@@ -1448,8 +1448,8 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
         // A copy knows nobody's presence now: only how many. While friends are coming in no number is known (the line under this
         // one says they are being read).
         if let Some((in_game, web, _)) = numbers.filter(|_| states::live(&state.data) == states::Live::SignedIn) {
-            part(p, Some((theme::accent(), true)), orbiters_i18n::tr!("{n} in game", n = in_game));
-            part(p, Some((theme::accent(), false)), orbiters_i18n::tr!("{n} on the website", n = web));
+            part(p, Some((theme::OK, true)), orbiters_i18n::tr!("{n} in game", n = in_game));
+            part(p, Some((theme::OK, false)), orbiters_i18n::tr!("{n} on the website", n = web));
         }
         // The list last on show, not read again yet: as of when, quietly, where the count is (no spinner over what is there).
         // One that does not follow VRChat for longer says so plainly below, with its date (batch 1129 B).

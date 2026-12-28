@@ -459,7 +459,7 @@ fn draw_keep_pose_card(
     };
     p.rect_filled(switch, switch.height() / 2.0, track_fill);
     let knob_x = if keep_pose { switch.right() - 15.0 } else { switch.left() + 15.0 };
-    p.circle_filled(pos2(knob_x, switch.center().y), 11.0, Color32::WHITE);
+    p.circle_filled(pos2(knob_x, switch.center().y), 11.0, if keep_pose { orbiters_ui::look::knob_on(look::accent(), look::on_accent()) } else { Color32::WHITE });
 
     let text_left = chip.right() + 16.0;
     let text_room = (switch.left() - 20.0 - text_left).max(200.0);

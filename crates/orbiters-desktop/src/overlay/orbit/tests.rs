@@ -398,6 +398,12 @@ fn a_second_ring_blooms_stays_while_pointed_at_and_goes_a_moment_after() {
     assert_eq!(b.step(Some(Zone::BloomPeople), at(300)), Some(Group::Pictures));
     assert_eq!(b.step(None, at(400)), Some(Group::Pictures));
     assert_eq!(b.step(None, at(400) + BLOOM_GRACE), None, "gone");
+    // On another cell it goes sooner, but not while that cell is only crossed on the way to the ring.
+    assert_eq!(b.step(Some(Zone::WheelPictures), at(1000)), Some(Group::Pictures));
+    assert_eq!(b.step(Some(Zone::WheelWorlds), at(1010)), Some(Group::Pictures));
+    assert_eq!(b.step(Some(Zone::BloomWorld), at(1060)), Some(Group::Pictures), "its corner was cut");
+    assert_eq!(b.step(Some(Zone::WheelWorlds), at(1070)), Some(Group::Pictures));
+    assert_eq!(b.step(Some(Zone::WheelWorlds), at(1070) + BLOOM_PASSING), None, "that cell was meant");
     // Another cell that blooms takes over at once.
     assert_eq!(b.step(Some(Zone::WheelPictures), at(2000)), Some(Group::Pictures));
     assert_eq!(b.step(Some(Zone::WheelPlaying), at(2100)), Some(Group::Playing));

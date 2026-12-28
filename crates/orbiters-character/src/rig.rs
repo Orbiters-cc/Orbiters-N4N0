@@ -70,7 +70,7 @@ struct ArmRig {
 
 /// Shoulder blade and collarbone come along as an arm rises, a little at first and more from the height of the shoulder on: (the
 /// arm from hanging down, the shoulder up), degrees.
-const RISES: [(f32, f32); 7] = [(0.0, -5.0), (30.0, -3.0), (60.0, 3.0), (90.0, 11.0), (120.0, 21.0), (150.0, 32.0), (180.0, 40.0)];
+pub(crate) const RISES: [(f32, f32); 7] = [(0.0, -5.0), (30.0, -3.0), (60.0, 3.0), (90.0, 11.0), (120.0, 21.0), (150.0, 32.0), (180.0, 40.0)];
 
 /// How much of the upper arm's turn about itself (degrees, -180 to 180) its bone has. Half: the mesh has no bones to share a turn
 /// among, and all of it in one place wrings the shoulder like a cloth; the other half is taken at the elbow. A half turn and its
@@ -115,6 +115,7 @@ pub struct Rig {
     n: Vec<Quat>,
     rest_world: Vec<Vec3>,
     eye_mid: Vec3,
+    view: Vec3,
     mouth: Vec3,
     pub faces: Faces,
     look: EyeLook,
@@ -126,7 +127,7 @@ pub struct Rig {
 pub type Shaped = (ShapeAt, f32);
 
 /// Turns basis (a, b) into basis (c, d): a onto c exactly, b as near d as that allows.
-fn onto(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Quat {
+pub(crate) fn onto(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Quat {
     let basis = |x: Vec3, y: Vec3| {
         let x = x.normalize_or(Vec3::Y);
         let y = (y - x * x.dot(y)).normalize_or(x.any_orthonormal_vector());
@@ -196,6 +197,7 @@ impl Rig {
             arms[k] = ArmRig { b: b.clone(), finger_dir, palm, lay, laid: Quat::from_rotation_arc(lay, down).inverse() };
         }
         let m = measure(c, &s, &bones, arms[0].palm.length())?;
+        let view = seen_from(c, &m, bones.head);
         let (unit, w) = (m.unit, m.at);
         let legs = [0, 1].map(|k| {
             let b = bones.legs[k].clone();
@@ -231,6 +233,7 @@ impl Rig {
             human,
             n,
             rest_world: w,
+            view,
             eye_mid: m.eye_mid,
             mouth: m.mouth,
             faces: Faces::find(c),
@@ -289,6 +292,57 @@ impl Rig {
     /// The bone its head hangs from: hair, ears and hats too.
     pub fn head_bone(&self) -> usize {
         self.head
+    }
+
+    /// The bones by joint, as [`crate::wear`] numbers them.
+    pub(crate) fn joints(&self) -> [Option<usize>; crate::wear::body::JOINTS] {
+        use crate::wear::body::{HEAD, NECK, arm, leg};
+        let mut out = [None; crate::wear::body::JOINTS];
+        for (b, k) in &self.trunk {
+            out[usize::from(*k)] = Some(*b);
+        }
+        (out[NECK], out[HEAD]) = (self.neck, Some(self.head));
+        for k in 0..2 {
+            let (a, l) = (&self.arms[k].b, &self.legs[k].b);
+            for (i, b) in [a.shoulder, Some(a.upper), Some(a.fore), Some(a.hand)].into_iter().enumerate() {
+                out[arm(k) + i] = b;
+            }
+            for (i, b) in [Some(l.thigh), Some(l.shin), Some(l.foot), l.toes].into_iter().enumerate() {
+                out[leg(k) + i] = b;
+            }
+        }
+        out
+    }
+    /// Every bone's neutral turn, and its place at rest above the soles.
+    pub(crate) fn neutral(&self) -> (&[Quat], &[Vec3]) {
+        (&self.n, &self.rest_world)
+    }
+    /// Which way thigh and shin lead at rest.
+    pub(crate) fn leg_ways(&self, k: usize) -> [Vec3; 2] {
+        [self.legs[k].d_thigh, self.legs[k].d_shin]
+    }
+    /// 1 where the toes stay on the ground while the heel rises, 0 for a paw.
+    pub(crate) fn toes_bend(&self, k: usize) -> f32 {
+        self.legs[k].toes_bend
+    }
+    /// The view point the avatar's maker chose, above the soles; between its eyes where that is nowhere near its head.
+    pub(crate) fn view(&self) -> Vec3 {
+        self.view
+    }
+    pub(crate) fn own_scale(&self) -> Vec3 {
+        self.scale
+    }
+    /// An upper arm turned by `d` with a part only of the turn about itself, which is what its bone gets.
+    pub(crate) fn upper_arm_turn(&self, k: usize, chest: Quat, d: Quat) -> Quat {
+        let (r, q) = (&self.arms[k], chest.inverse() * d);
+        let (dir, a) = r.turned(q);
+        // (Straight against the way it lies in the mesh every way there is as short: it keeps the turn it has.)
+        let sure = 1.0 - crate::anim::smooth((r.lay.angle_between(dir).to_degrees() - 135.0) / 35.0);
+        chest * Quat::from_axis_angle(dir, deg((upper_turn(a) - a) * sure)) * q
+    }
+    /// The fingers of hand `k`, which is turned by `d_hand`, its bones up to date.
+    pub(crate) fn close_hand(&self, s: &mut Skeleton, k: usize, f: &Fingers, d_hand: Quat) {
+        self.fingers(s, &self.arms[k], if k == 0 { -1.0 } else { 1.0 }, f, d_hand);
     }
 
     fn turn(&self, s: &mut Skeleton, bone: usize, d: Quat) {
@@ -514,11 +568,7 @@ impl Rig {
 
     /// The upper arm where `d` has it, its bone with a part only of the turn about itself.
     fn upper_arm(&self, s: &mut Skeleton, k: usize, chest: Quat, d: Quat) {
-        let (r, q) = (&self.arms[k], chest.inverse() * d);
-        let (dir, a) = r.turned(q);
-        // (Straight against the way it lies in the mesh every way there is as short: it keeps the turn it has.)
-        let sure = 1.0 - crate::anim::smooth((r.lay.angle_between(dir).to_degrees() - 135.0) / 35.0);
-        self.turn(s, r.b.upper, chest * Quat::from_axis_angle(dir, deg((upper_turn(a) - a) * sure)) * q);
+        self.turn(s, self.arms[k].b.upper, self.upper_arm_turn(k, chest, d));
     }
 
     fn fingers(&self, s: &mut Skeleton, r: &ArmRig, sg: f32, f: &Fingers, d_hand: Quat) {
@@ -757,6 +807,13 @@ impl Rig {
             ang(l[1].b.thigh, l[1].b.shin, l[1].b.foot),
         ]
     }
+}
+
+/// The view point its maker chose, where it is one: about the head.
+fn seen_from(c: &Character, m: &crate::measure::Measured, head: usize) -> Vec3 {
+    let v = c.view_position - Vec3::Y * m.floor;
+    let near = v.is_finite() && v.y > m.at[head].y - 0.1 * m.unit && v.distance(m.eye_mid) < 0.35 * m.unit;
+    if near { v } else { m.eye_mid }
 }
 
 /// A point of the resting avatar, in the head bone's space.

@@ -4,14 +4,28 @@
 //! What comes in is as OpenVR gives it: the STANDING space, metres, right-handed, -Z ahead. Everything that comes out
 //! ([`Wearer::skeleton`], [`Wearer::palette`], [`Wearer::eyes`], [`Wearer::calibration`]) is the same space with Z turned
 //! round, as Unity has it (left-handed, +Z ahead): [`Pose::flipped`] takes one to the other, either way.
+pub(crate) mod body;
+mod hands;
+mod solve;
+mod space;
+mod stand;
+mod who;
+mod worn;
+
+use crate::anim::smooth;
 use crate::physbone::PhysBoneChain;
+use crate::pose::Fingers;
 use crate::rig::{Rig, Shaped};
 use crate::skeleton::Skeleton;
-use glam::{Mat4, Quat, Vec3};
+use body::{Body, Joints};
+use glam::{Mat4, Quat, Vec3, Vec4};
+use solve::{ArmMemory, Limb};
+use stand::Stand;
 use std::sync::Arc;
+use worn::{Held, Worn};
 
 /// A place and a turn.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     pub at: Vec3,
     pub turn: Quat,
@@ -167,52 +181,202 @@ pub struct Wearer {
     skel: Skeleton,
     chains: Vec<PhysBoneChain>,
     binds: Vec<(usize, Mat4)>,
+    /// Which of `binds` hang from the head.
+    on_head: Vec<bool>,
     how: How,
-    head: usize,
-    eyes: Vec3,
-    tall: f32,
+    body: Body,
+    joints: Joints,
+    stand: Stand,
+    /// The person's eyes above the ground as they stand straight, metres, and whether that was seen.
+    tall: Tall,
+    arms: [ArmMemory; 2],
+    /// Where each hand was, and how much of it counts: one that is lost comes to hang.
+    hands: [(Pose, f32); 2],
+    fingers: [Fingers; 2],
+    view: Pose,
+    begun: bool,
+    worn: Worn,
+    /// Both triggers have been let go since calibrating began: the next pull is meant.
+    armed: bool,
+    /// Finish at the next step.
+    asked: bool,
     calibration: Calibration,
     shaped: Vec<Shaped>,
+}
+
+/// How high the eyes of someone this tall are.
+const EYES: f32 = 0.936;
+/// Shoulder to palm, of someone this tall: VRChat's `--custom-arm-ratio` goes to the fingertips, the palm is this far.
+const ARM: f32 = 0.382;
+
+/// The person's height, told from the headset.
+#[derive(Clone, Copy, Debug)]
+struct Tall {
+    eyes: f32,
+    /// A height it has stayed at, and for how long.
+    at: f32,
+    long: f32,
+    seen: bool,
+}
+
+impl Tall {
+    fn new(how: &How) -> Self {
+        Self { eyes: how.height.filter(|h| (0.8..2.6).contains(h)).unwrap_or(1.70) * EYES, at: 0.0, long: 0.0, seen: false }
+    }
+    /// The highest the head stays at is how high it is when the person stands straight.
+    fn see(&mut self, how: &How, y: f32, dt: f32) {
+        if (y - self.at).abs() > 0.012 {
+            (self.at, self.long) = (y, 0.0);
+            return;
+        }
+        self.long += dt;
+        if self.long < 0.8 || !(0.9..2.4).contains(&y) {
+            return;
+        }
+        let near = how.height.is_some() || self.seen || y > 1.25;
+        let least = if how.height.is_some() || self.seen { self.eyes } else { 0.0 };
+        // What VRChat was told decides, and this puts right what it is off by.
+        let most = how.height.map_or(2.4, |h| h * EYES * 1.08);
+        let close = how.height.is_none_or(|h| y > h * EYES * 0.95);
+        if near && close && y > least && y < most {
+            (self.eyes, self.seen) = (y, true);
+        } else if !self.seen && close && how.height.is_some() && y < self.eyes {
+            (self.eyes, self.seen) = (y, true);
+        }
+    }
 }
 
 impl Wearer {
     /// `skel` and `chains` are the [`crate::player::Player`]'s, `binds` its bones for the skin ([`crate::mesh::Model::binds`]).
     pub fn new(rig: Arc<Rig>, skel: Skeleton, chains: Vec<PhysBoneChain>, binds: Vec<(usize, Mat4)>, how: How) -> Self {
+        let mut skel = skel;
+        skel.reset_pose();
+        skel.update_world();
         let head = rig.head_bone();
-        Self { rig, skel, chains, binds, how, head, eyes: Vec3::ZERO, tall: 0.0, calibration: Calibration::default(), shaped: vec![] }
+        let on_head = binds.iter().map(|(b, _)| skel.under(*b, head)).collect();
+        let body = Body::new(&rig, &skel);
+        Self {
+            rig,
+            skel,
+            chains,
+            binds,
+            on_head,
+            how,
+            body,
+            joints: Joints::default(),
+            stand: Stand::default(),
+            tall: Tall::new(&how),
+            arms: Default::default(),
+            hands: [(Pose::HERE, 0.0); 2],
+            fingers: [Fingers::RELAXED; 2],
+            view: Pose::HERE,
+            begun: false,
+            worn: Worn::default(),
+            armed: false,
+            asked: false,
+            calibration: Calibration::default(),
+            shaped: vec![],
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        let eyes = self.tall.eyes / self.body.own_eyes.max(1e-3);
+        match self.how.measure {
+            Measure::Height => eyes,
+            Measure::Arms => self.how.height.map_or(self.tall.eyes / EYES, |h| h) * ARM / self.body.own_arm.max(1e-3),
+        }
     }
 
     /// Goes on to this moment. Once a frame.
     pub fn step(&mut self, i: &Input) {
-        // (Stands in for the real one, which is made on its own branch: the body straight under the head, its arms as they were.)
-        let _ = &self.how;
-        if let Some(h) = i.seen.iter().find(|s| s.what == What::Head).and_then(|s| s.pose).map(Pose::flipped) {
-            let s = &mut self.skel;
-            s.reset_pose();
-            s.update_world();
-            let eyes = [crate::rig::Part::EyeL, crate::rig::Part::EyeR].map(|p| self.rig.part(s, p).0);
-            let eyes = (eyes[0] + eyes[1]) * 0.5;
-            let in_head = s.world[self.head].inverse().transform_point3(eyes);
-            let turned = s.world_rot[self.head];
-            if self.tall == 0.0 {
-                self.tall = (h.at.y / eyes.y).clamp(0.3, 3.0);
+        let dt = if i.dt.is_finite() { i.dt.clamp(0.0, 0.25) } else { 0.0 };
+        let of = |w: What| i.seen.iter().find(|s| s.what == w).and_then(|s| s.pose).filter(|p| p.at.is_finite() && p.turn.length_squared() > 0.5);
+        let Some(head) = of(What::Head).map(Pose::flipped).or(self.begun.then_some(self.view)) else { return };
+        self.view = head;
+        self.tall.see(&self.how, head.at.y, dt);
+        let to = self.scale();
+        let size = if self.begun { self.body.scale + (to - self.body.scale) * (1.0 - (-dt / 0.25).exp()) } else { to };
+        self.body.resize(&self.rig, size);
+        let b = &self.body;
+        let joint = Pose::new(head.at - head.turn * b.view, head.turn);
+
+        let mut wrists = [None; 2];
+        for (k, w) in [What::HandL, What::HandR].into_iter().enumerate() {
+            let there = of(w).map(|p| hands::wrist(k, p.flipped(), &i.hands[k]));
+            let (at, held) = &mut self.hands[k];
+            match there {
+                Some(p) => {
+                    *held = if self.begun { (*held + dt / 0.25).min(1.0) } else { 1.0 };
+                    *at = p;
+                    wrists[k] = Some(p.at);
+                }
+                None => *held = (*held - dt / 0.5).max(0.0),
             }
-            let ahead = h.turn * Vec3::Z;
-            let body = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
-            let roots: Vec<usize> = (0..s.len()).filter(|b| s.parent(*b).is_none()).collect();
-            for b in &roots {
-                (s.local_pos[*b], s.local_rot[*b], s.local_scale[*b]) = (body * (s.local_pos[*b] * self.tall), body * s.local_rot[*b], s.local_scale[*b] * self.tall);
+            hands::follow(&mut self.fingers[k], &if there.is_some() { hands::fingers(&i.hands[k]) } else { Fingers::RELAXED }, dt);
+        }
+
+        let now = worn::Now {
+            body: b,
+            head: joint,
+            eyes: self.tall.eyes,
+            yaw: if self.begun { self.stand.says } else { solve::facing(head.turn) },
+            elbows: [0, 1].map(|k| self.joints.at[body::arm(k) + 2]),
+            shoulders: [0, 1].map(|k| self.joints.at[body::arm(k) + 1]),
+            speed: self.stand.fast(),
+        };
+        if self.worn.calibrating() {
+            let pulled = i.hands.map(|h| h.trigger);
+            if pulled.iter().all(|t| *t < 0.3) {
+                self.armed = true;
             }
-            s.update_world();
-            s.set_world_rot(self.head, h.turn * turned);
-            s.update_world();
-            let off = h.at - s.world[self.head].transform_point3(in_head);
-            roots.iter().for_each(|b| s.local_pos[*b] += off);
-            s.update_world();
-            self.eyes = h.at;
+            if self.asked || (self.armed && pulled.iter().all(|t| *t > 0.6)) {
+                self.worn.finish(&now);
+            }
+        }
+        self.asked = false;
+        self.worn.step(i.seen, &now, dt);
+        let straight = self.worn.calibrating();
+        let held = if straight { [Held::default(); who::N] } else { self.worn.held.map(|h| Held { much: smooth(h.much), ..h }) };
+        let feet = [held[worn::FEET], held[worn::FEET + 1]];
+        let hips = held[worn::WAIST];
+        let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
+        let j = &mut self.joints;
+        solve::trunk(b, j, joint, &solve::Trunk {
+            hips: g.hips.slerp(hips.at.turn, hips.much).normalize(),
+            chest: g.chest.slerp(held[worn::CHEST].at.turn, held[worn::CHEST].much).normalize(),
+            chest_held: held[worn::CHEST].much,
+            hips_at: hips.at.at,
+            hips_held: hips.much,
+            stretch: self.how.lock == Lock::Both,
+        });
+        for k in 0..2 {
+            let (at, there) = self.hands[k];
+            let hangs = hangs(b, j, k);
+            let end = if there >= 1.0 { at } else { hangs.toward(at, smooth(there)) };
+            let (elbow, knee) = (held[worn::ELBOWS + k], held[worn::KNEES + k]);
+            solve::arm_to(&self.rig, b, j, k, &Limb { end, middle: elbow.at.at, middle_held: elbow.much, toes: 0.0 }, &mut self.arms[k]);
+            let foot = feet[k];
+            let toes = g.heels[k] + (near_ground(b, k, &foot.at) - g.heels[k]) * foot.much;
+            solve::leg_to(&self.rig, b, j, k, &Limb { end: g.ankles[k].toward(foot.at, foot.much), middle: knee.at.at, middle_held: knee.much, toes });
+        }
+        self.write(dt);
+        self.begun = true;
+        self.calibration.known = self.worn.known();
+        self.worn.list(&mut self.calibration.trackers);
+    }
+
+    fn write(&mut self, dt: f32) {
+        let (b, j) = (&self.body, &self.joints);
+        j.write(b, self.rig.own_scale(), self.rig.floor, solve::facing(j.turn[body::HIPS]), self.view.at, &mut self.skel);
+        self.skel.update_world();
+        for k in 0..2 {
+            self.rig.close_hand(&mut self.skel, k, &self.fingers[k], j.turn[body::arm(k) + 3]);
+        }
+        if !self.begun {
+            self.chains.iter_mut().for_each(|c| c.reset(&self.skel));
         }
         for c in &mut self.chains {
-            c.step(&mut self.skel, i.dt);
+            c.step(&mut self.skel, dt);
         }
     }
 
@@ -223,14 +387,14 @@ impl Wearer {
 
     /// The skin's matrices, in the order of `binds`. Without `head`, all that hangs from the head's bone is drawn to one point in it.
     pub fn palette(&self, head: bool, out: &mut Vec<Mat4>) {
-        let gone = Mat4::from_cols(glam::Vec4::ZERO, glam::Vec4::ZERO, glam::Vec4::ZERO, self.skel.world[self.head].w_axis);
+        let gone = Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, self.skel.world[self.rig.head_bone()].w_axis);
         out.clear();
-        out.extend(self.binds.iter().map(|(b, bind)| if head || !self.skel.under(*b, self.head) { self.skel.world[*b] * *bind } else { gone }));
+        out.extend(self.binds.iter().zip(&self.on_head).map(|((b, bind), on)| if *on && !head { gone } else { self.skel.world[*b] * *bind }));
     }
 
     /// Between the person's eyes, where the avatar's view point is. Unity's space.
     pub fn eyes(&self) -> Vec3 {
-        self.eyes
+        self.view.at
     }
 
     /// The face's blend shapes now (it blinks): for the mirror.
@@ -244,8 +408,30 @@ impl Wearer {
 
     /// The avatar stands straight under the head until both triggers are pulled ([`Self::step`] then finishes by itself) or one of
     /// the two below is called.
-    pub fn start_calibrating(&mut self) {}
-    pub fn finish_calibrating(&mut self) {}
+    pub fn start_calibrating(&mut self) {
+        self.armed = false;
+        self.worn.start();
+    }
+    pub fn finish_calibrating(&mut self) {
+        self.asked = true;
+    }
     /// Back to what was there before.
-    pub fn cancel_calibrating(&mut self) {}
+    pub fn cancel_calibrating(&mut self) {
+        self.worn.cancel();
+    }
+}
+
+/// How far the toes of a foot there stay on the ground: 1 where its ball is on it.
+fn near_ground(b: &Body, k: usize, foot: &Pose) -> f32 {
+    let ball = foot.at + foot.turn * Vec3::new(0.0, -b.stood(body::leg(k) + 2).y, b.ball);
+    1.0 - smooth((ball.y / b.unit - 0.02) / 0.05)
+}
+
+/// Where the wrist of an arm that nothing holds is.
+fn hangs(b: &Body, j: &Joints, k: usize) -> Pose {
+    let (a, sg, chest) = (body::arm(k), body::side(k), j.turn[b.chest]);
+    let from = j.at[b.chest] + chest * (b.off[a] + b.off[a + 1]);
+    let upright = Quat::from_rotation_y(solve::facing(chest));
+    let long = b.long(a + 2) + b.long(a + 3);
+    Pose::new(from + upright * (Vec3::new(sg * 0.16, -0.95, 0.12) * long), upright * Quat::from_rotation_y(-sg * 0.35) * Quat::from_rotation_x(-0.2))
 }

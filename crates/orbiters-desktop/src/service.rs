@@ -256,6 +256,11 @@ impl Service {
             return;
         }
         log_info!("the window lost its GPU device: a new window opens once it is gone");
+        self.reopen_window_once_gone(link);
+    }
+
+    /// A new window opens once the one of `link` is gone, on the page it kept.
+    fn reopen_window_once_gone(self: &Arc<Self>, link: u64) {
         let svc = self.clone();
         std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
             let started = Instant::now();
@@ -1006,7 +1011,7 @@ impl Service {
             ToService::Quit => self.quit_by_person(),
             ToService::Restart { page } => self.restart(page),
             // Only a window's own link reopens it (`serve`): from anything else, nothing.
-            ToService::ReopenWindow => {}
+            ToService::ReopenWindow | ToService::RemakeWindow => {}
         }
         self.settle_edit(link, edit);
     }
@@ -1131,6 +1136,7 @@ impl Service {
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
+                    ToService::RemakeWindow if role == Role::Window => self.reopen_window_once_gone(id),
                     // The same for a restart: its quit waits too.
                     ToService::Restart { page } => {
                         let svc = self.clone();
@@ -1579,6 +1585,9 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings)
         orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
     });
     cmd.arg("--ground").arg(crate::window::ground_word(crate::appearance::plain_ground(&settings.appearance)));
+    if crate::see_through::wanted(settings) {
+        cmd.arg(crate::see_through::ARGUMENT);
+    }
     // A sandboxed service's window works over its folder, and does not take the foreground from the person.
     if let Some(root) = crate::children::sandboxed_service() {
         cmd.arg("--sandbox").arg(root).arg("--no-focus");

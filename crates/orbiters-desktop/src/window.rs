@@ -113,6 +113,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // `--link-smoke` starts a window to read what its link holds, on a computer someone may be using: it does not take
     // the foreground. The service never passes this.
     let viewport = if args.iter().any(|a| a == "--no-focus") { viewport.with_active(false) } else { viewport };
+    // The desktop shows through it: known when it is made, or never.
+    let viewport = if args.iter().any(|a| a == crate::see_through::ARGUMENT) {
+        crate::see_through::made();
+        viewport.with_transparent(true)
+    } else {
+        viewport
+    };
     // Where the person left it (batch 1228 N5). On Windows the window is put there before it first shows (`App::new`, fitted
     // to the screens there are now, in their pixels); elsewhere it is made there, in points (macOS keeps a window's title bar
     // on a screen by itself).

@@ -1,0 +1,15 @@
+{
+  "See-through": "Transparente",
+  "Your desktop, behind the window": "Sua área de trabalho, atrás da janela",
+  "Windows cannot be see-through on this computer yet: the window is drawn plain.": "As janelas ainda não podem ser transparentes neste computador: a janela é desenhada lisa.",
+  "The window opens again by itself on this page to become see-through, once it has no work to finish.": "A janela reabre sozinha nesta página para ficar transparente, assim que não tiver trabalho a terminar.",
+  "This desktop cannot blur what is behind a window.": "Esta área de trabalho não consegue desfocar o que está atrás de uma janela.",
+  "This system has {count} amounts of it: the nearest one is taken.": "Este sistema tem {count} níveis: o mais próximo é usado.",
+  "Blur behind the window": "Desfoque atrás da janela",
+  "How strongly what is behind it is blurred. Your system does it, at no cost to the app.": "Quanto o que está atrás é desfocado. Seu sistema faz isso, sem custo para o app.",
+  "Darkness over the desktop": "Escuridão sobre a área de trabalho",
+  "At 0 the window is as clear as its text stays readable, even over a white desktop.": "Em 0 a janela fica tão clara quanto seu texto continua legível, mesmo sobre uma área de trabalho branca.",
+  "Shown with the See-through background": "Mostrado com o plano de fundo Transparente",
+  "see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper": "transparente translúcido área de trabalho janela desfoque acrílico mica fundo",
+  "see-through transparent opacity desktop window dark readable contrast": "transparente opacidade área de trabalho janela escuro legível contraste"
+}

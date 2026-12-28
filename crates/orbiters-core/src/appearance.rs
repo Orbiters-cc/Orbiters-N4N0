@@ -84,6 +84,24 @@ pub enum Background {
     DottedNebula,
     /// The person's own picture, kept in [`crate::paths::backgrounds_dir`].
     Picture,
+    /// None: the window shows the desktop behind it ([`SeeThrough`]).
+    SeeThrough,
+}
+
+/// How the desktop is seen through the window, in percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeeThrough {
+    /// How strong the blur over it, of those the system has.
+    pub blur: u8,
+    /// How much darker than words need.
+    pub darkness: u8,
+}
+
+impl Default for SeeThrough {
+    fn default() -> Self {
+        Self { blur: 50, darkness: 0 }
+    }
 }
 
 /// How a background is drawn, whichever it is, the person's own picture or video too (batch 1260).
@@ -202,6 +220,7 @@ pub struct AppearanceSettings {
     pub picture: String,
     /// The filter and the blur laid over it (batch 1232).
     pub custom: CustomLook,
+    pub see_through: SeeThrough,
     // Batch 1247. Each is `None` until the person chooses: what an update makes the usual one then reaches who never chose, and
     // nobody else. Read them by the functions of the same names.
     pub theme: Option<WindowTheme>,
@@ -328,6 +347,7 @@ impl Default for AppearanceSettings {
             size: InterfaceSize::Default,
             background: DEFAULT_BACKGROUND,
             background_colors: DEFAULT_BACKGROUND_COLORS,
+            see_through: SeeThrough::default(),
             background_style: None,
             background_grain: BackgroundGrain::Medium,
             animate: true,

@@ -328,6 +328,8 @@ pub trait Backend: Send + Sync {
     /// The window's GPU device was lost and this window process ends: the service opens a new window once it is gone
     /// (its page is kept by `window_rest::resume`). Nothing where there is no service.
     fn reopen_window(&self) {}
+    /// The window ends to be made anew, see-through: the same.
+    fn remake_window(&self) {}
     /// The service asked this window to come to the front.
     fn take_show(&self) -> bool {
         false
@@ -769,6 +771,10 @@ impl Backend for Remote {
 
     fn reopen_window(&self) {
         self.0.send(&ToService::ReopenWindow);
+    }
+
+    fn remake_window(&self) {
+        self.0.send(&ToService::RemakeWindow);
     }
 
     fn take_show(&self) -> bool {

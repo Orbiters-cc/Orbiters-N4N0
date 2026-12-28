@@ -1,0 +1,15 @@
+{
+  "See-through": "透過",
+  "Your desktop, behind the window": "ウィンドウの後ろのデスクトップ",
+  "Windows cannot be see-through on this computer yet: the window is drawn plain.": "このパソコンではまだウィンドウを透過にできません。ウィンドウは無地で描かれます。",
+  "The window opens again by itself on this page to become see-through, once it has no work to finish.": "終わらせる作業がなくなると、ウィンドウは透過になるために、このページで自動的に開き直します。",
+  "This desktop cannot blur what is behind a window.": "このデスクトップは、ウィンドウの後ろをぼかせません。",
+  "This system has {count} amounts of it: the nearest one is taken.": "このシステムのぼかしは{count}段階です。最も近いものを使います。",
+  "Blur behind the window": "ウィンドウの後ろのぼかし",
+  "How strongly what is behind it is blurred. Your system does it, at no cost to the app.": "後ろにあるものをどれだけぼかすか。システムが行うので、アプリの負担はありません。",
+  "Darkness over the desktop": "デスクトップの上の暗さ",
+  "At 0 the window is as clear as its text stays readable, even over a white desktop.": "0では、白いデスクトップの上でも文字が読める範囲で最も透明になります。",
+  "Shown with the See-through background": "背景が透過のときに表示されます",
+  "see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper": "透過 透明 半透明 デスクトップ ウィンドウ ぼかし アクリル 壁紙",
+  "see-through transparent opacity desktop window dark readable contrast": "透過 透明 不透明度 デスクトップ ウィンドウ 暗さ 読みやすさ コントラスト"
+}

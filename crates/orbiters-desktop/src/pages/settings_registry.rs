@@ -465,6 +465,12 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.background-grain", Appearance, appearance::BACKGROUND, appearance::GRAIN, mark("How big the style's pixels or characters are."), mark("pixel art ascii small medium large resolution grid"))
         .needs("appearance.background-style", appearance::needs_style)
         .controls(&["appearance-background-grain"]),
+    e("appearance.see-blur", Appearance, appearance::BACKGROUND, appearance::SEE_BLUR, appearance::SEE_BLUR_ABOUT, mark("see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper"))
+        .needs("appearance.background", appearance::needs_see_through)
+        .controls(&["appearance-see-blur"]),
+    e("appearance.see-darkness", Appearance, appearance::BACKGROUND, appearance::SEE_DARK, appearance::SEE_DARK_ABOUT, mark("see-through transparent opacity desktop window dark readable contrast"))
+        .needs("appearance.background", appearance::needs_see_through)
+        .controls(&["appearance-see-darkness"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate video"))
         .needs("appearance.background", appearance::needs_motion)
         .controls(&["appearance-motion"]),

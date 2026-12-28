@@ -63,17 +63,22 @@ fn fs_page(q: Q) -> @location(0) vec4<f32> {
     var light = s.rgb;
     var a = saturate(s.a);
     if (g.rich.x > 0.0 && a > 0.0) {
-        // Its dither goes in four looks, each in the middle of four places: every turn of it once, whichever is under this one.
+        // Its dither goes in the mean of four by four places round this one, all alike: every turn of it once, in nine looks.
         let px = 1.0 / vec2<f32>(textureDimensions(open));
-        let mid = floor(q.uv / px - 0.5) + 1.0;
+        let on = q.uv / px - 0.5;
+        let f = fract(on);
+        let first = floor(on) - 1.0;
         var o = 0.0;
-        for (var i = 0; i < 4; i++) {
-            o += textureSampleLevel(open, samp, (mid + vec2<f32>(f32(i & 1), f32(i >> 1u)) * 2.0 - 1.0) * px, 0.0).r * 0.25;
+        for (var i = 0; i < 9; i++) {
+            let k = vec2<i32>(i % 3, i / 3);
+            let w = select(select(1.0 + f, vec2<f32>(1.0), k == vec2<i32>(1)), 2.0 - f, k == vec2<i32>(0));
+            let at = select(select(3.5 + f / (1.0 + f), vec2<f32>(2.5), k == vec2<i32>(1)), 0.5 + 1.0 / (2.0 - f), k == vec2<i32>(0));
+            o += textureSampleLevel(open, samp, (first + at) * px, 0.0).r * w.x * w.y / 16.0;
         }
         // Not what shines by itself; and light goes to and fro in a hollow of a light colour.
         let peak = max(s.r, max(s.g, s.b));
         o = mix(1.0, o, g.rich.x * (1.0 - smoothstep(0.95, 1.8, peak)));
-        light *= o / (1.0 - saturate(s.rgb / max(s.a, 0.05)) * (1.0 - o) * 0.4);
+        light *= o / (1.0 - saturate(s.rgb / max(s.a, 0.05)) * (1.0 - o) * 0.25);
     }
     if (g.behind[0].w > 0.0) {
         light += textureSampleLevel(extra, samp, q.uv, 0.0).rgb * g.behind[0].w;

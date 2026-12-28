@@ -106,7 +106,10 @@ mod tests {
             (window.fullscreen, window.maximized) = (Some(full), Some(maximized));
             let mut out = ctx.run_ui(input, |ui| f(ui.ctx()));
             out.textures_delta.clear();
-            out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+            let mut commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+            // (egui says the theme beside them in its first pass.)
+            commands.retain(|c| matches!(c, ViewportCommand::Maximized(_) | ViewportCommand::Fullscreen(_)));
+            commands
         };
         let ctx = Context::default();
         let mut full = None;

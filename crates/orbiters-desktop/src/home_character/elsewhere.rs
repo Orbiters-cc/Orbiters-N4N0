@@ -316,7 +316,7 @@ mod tests {
                 off: Arc::new(Kept::new(self.dir.clone(), "avatar-parts.json")),
                 find: Arc::new(move |a| here.load(Ordering::Relaxed).then(|| Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
                 files: Arc::new(|_| Some(1)),
-                load: Arc::new(move |_, _| {
+                load: Arc::new(move |_, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
                     Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
                 }),

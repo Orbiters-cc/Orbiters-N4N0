@@ -4,7 +4,7 @@ use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
 use std::collections::HashSet;
 
-pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts) -> Result<()> {
+pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &mut Loader, parts: &mut cache::Parts, first: Option<&mut dyn FnMut(Arc<Character>)>) -> Result<()> {
     let mut lower = HashSet::new();
     let mut filters = HashMap::new();
     let mut renderers = vec![];
@@ -53,6 +53,34 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         loader.files.extend(of.files.iter().map(|f| f.0.clone()));
         parts.meshes = Some(of);
     }
+    let wanted = |k: i64, r: &Renderer, i: usize, n: &str| {
+        r.blend_weights.get(i).is_some_and(|&w| w != 0.)
+            || binding(n) != Binding::Other
+            || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
+            || (k == id(d.get("VisemeSkinnedMesh")) && visemes.iter().any(|v| v.as_str() == Some(n)))
+    };
+    // Those Unity keeps in files of its own are read side by side.
+    let mut natives = vec![];
+    for &(_, k, r) in renderers.iter().filter(|(_, k, _)| !again && !lower.contains(k)) {
+        let source = if r.skinned { Some(&r.mesh) } else { filters.get(&r.game_object).copied() };
+        if let Some(MeshSource::Asset(reference)) = source {
+            natives.extend(native(loader, reference).map(|n| (k, r, reference.file_id, n)));
+        }
+    }
+    let mut room = loader.limits.max_model_memory as u64 / 4;
+    natives.retain(|(_, _, id, n)| {
+        let size = n.0.size(*id);
+        let fits = size <= room;
+        room -= if fits { size } else { 0 };
+        fits
+    });
+    natives.sort_by_key(|(_, _, id, n)| std::cmp::Reverse(n.0.size(*id)));
+    let limits = loader.limits;
+    let read = build::in_parallel(&natives, limits, |(k, r, id, (file, _))| {
+        let _t = takes("  a mesh read");
+        file.character_mesh(*id, limits, |i, n| wanted(*k, r, i, n)).map(Arc::new)
+    });
+    let mut natives: HashMap<i64, _> = natives.into_iter().zip(read).filter(|((_, _, _, n), read)| n.1 || read.is_ok()).map(|(n, read)| (n.0, read)).collect();
     for &(o, k, r) in renderers.iter().filter(|_| !again) {
         if lower.contains(&k) {
             continue;
@@ -62,14 +90,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         if matches!(source, MeshSource::None) {
             continue;
         }
-        let wanted = |i: usize, n: &str| {
-            r.blend_weights.get(i).is_some_and(|&w| w != 0.)
-                || binding(n) != Binding::Other
-                || (k == id(eye.get("eyelidsSkinnedMesh")) && lid_indices.contains(&Some(i)))
-                || (k == id(d.get("VisemeSkinnedMesh")) && visemes.iter().any(|v| v.as_str() == Some(n)))
-        };
-        let t = takes("  a mesh read");
+        let wanted = |i: usize, n: &str| wanted(k, r, i, n);
+        let t = takes("  a mesh waited for");
         let found = match source {
+            _ if natives.contains_key(&k) => natives.remove(&k),
             MeshSource::Asset(reference) => {
                 reference
                     .guid
@@ -88,11 +112,8 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
                                 return Some(large_mesh::read(file, reference.file_id, loader.limits, wanted).map(Arc::new));
                             }
                         }
-                        // Native binary meshes have no YAML expansion. The serialized
-                        // fields and file coexist briefly, within the model memory cap.
-                        let cap = loader.limits.max_model_memory as u64 / 3;
-                        let asset = scene::artifact::Artifact::open(&path, "", cap).ok()?;
-                        loader.files.push(path);
+                        // (One there was no room for beside the others.)
+                        let (asset, _) = native(loader, reference)?;
                         Some(asset.character_mesh(reference.file_id, loader.limits, wanted).map(Arc::new))
                     })
             }
@@ -218,19 +239,48 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             missing: loader.missing[missed..].to_vec(),
         });
     }
+    // (Most of its pictures were kept: it is there soon as it is.)
+    if let Some(first) = first.filter(|_| !parts.had_some) {
+        quick::show(c, loader, &slots, &mut looks, first);
+    }
     let t = takes("  materials and pictures");
-    pictures::read(c, loader, &slots, &mut looks, parts)?;
+    pictures::read(c, loader, &slots, &mut looks, parts, false)?;
     drop(t);
+    bumps(c, loader.limits);
+    Ok(())
+}
+
+/// Which way the bumps of a mesh go, where it has any.
+pub(super) fn bumps(c: &mut Character, limits: &Limits) {
     let _t = takes("  tangents");
     let bumpy: Vec<usize> = (0..c.meshes.len()).filter(|&i| c.meshes[i].submeshes.iter().any(|s| c.materials[s.material].normal_picture.is_some())).collect();
-    let made = build::in_parallel(&bumpy, loader.limits, |&i| {
+    let made = build::in_parallel(&bumpy, limits, |&i| {
         let m = &c.meshes[i];
         tangents(&m.positions, &m.normals, &m.uvs, &m.indices)
     });
     for (i, tangents) in bumpy.into_iter().zip(made) {
         c.meshes[i].tangents = tangents;
     }
-    Ok(())
+}
+
+/// Unity's own file with the mesh in it: a binary asset, whose word is the last, or what it made of a model at its import, which can be
+/// read from its own file instead. Only the shapes that are wanted are taken out of it: there can be hundreds of megabytes of others.
+fn native(loader: &mut Loader, reference: &scene::yaml::Ref) -> Option<(Arc<scene::artifact::Artifact>, bool)> {
+    let guid = reference.guid.as_deref().filter(|g| *g != "0000000000000000e000000000000000")?;
+    let path = loader.assets.path(guid)?;
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext == "asset" {
+        // Native binary meshes have no YAML expansion. The serialized
+        // fields and file coexist briefly, within the model memory cap.
+        let cap = loader.limits.max_model_memory as u64 / 3;
+        let asset = scene::artifact::Artifact::open(&path, "", cap).ok()?;
+        loader.files.push(path);
+        return Some((Arc::new(asset), true));
+    }
+    let imported = prefab::only_unity_reads(&ext);
+    let asset = (imported || ext == "fbx" || ext == "obj").then(|| loader.artifact(guid, &path, imported)).flatten()?;
+    loader.files.push(path);
+    Some((asset, false))
 }
 
 /// All that the meshes are made by, but for the files they are read from ([`cache::Meshes`]). None: one of them is in the scene's own

@@ -237,6 +237,35 @@ impl ArtifactDb {
     }
 }
 
+/// Which files Unity has seen as they are now: its `Library/SourceAssetDB` holds when each was written, as Unity saw it last. A file
+/// that was written again to the same content keeps the artifact it had, so that one's own age says little.
+pub(crate) struct Seen {
+    pages: Pages,
+    project: PathBuf,
+    table: u64,
+}
+
+impl Seen {
+    pub(crate) fn open(project: &Path) -> Option<Self> {
+        let pages = Pages::open(&project.join("Library/SourceAssetDB"))?;
+        let table = *pages.tables()?.get(b"hash".as_slice())?;
+        Some(Self { pages, project: project.to_path_buf(), table })
+    }
+
+    /// Whether it saw this file of the project's own as it is.
+    pub(crate) fn as_it_is(&self, path: &Path) -> bool {
+        let there = || {
+            let written = path.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            // As .NET counts: tenths of a microsecond since the year 1.
+            let written = u64::try_from(written.as_nanos() / 100).ok()? + 621_355_968_000_000_000;
+            let key = path.strip_prefix(&self.project).ok()?.to_str()?.replace('\\', "/").to_lowercase() + "\0";
+            let seen = self.pages.find(self.table, key.as_bytes(), 0)?;
+            Some(u64::from_le_bytes(seen.get(16..24)?.try_into().ok()?) == written)
+        };
+        there() == Some(true)
+    }
+}
+
 /// An imported model's artifact: its objects' list, the objects read as they are needed.
 pub struct Artifact {
     pub path: PathBuf,
@@ -277,6 +306,11 @@ impl Artifact {
         self.read(o)
     }
 
+    /// How many bytes an object is.
+    pub(crate) fn size(&self, id: i64) -> u64 {
+        self.info.objects().iter().find(|o| o.id == id).map_or(0, |o| u64::from(o.size))
+    }
+
     /// Avoid a second copy of native meshes' large blend shape buffers.
     pub(crate) fn character_mesh(&self, id: i64, limits: &super::Limits, keep: impl Fn(usize, &str) -> bool) -> anyhow::Result<ModelMesh> {
         let o = self.info.objects().iter().find(|o| o.id == id && o.class == 43).with_context(|| tr("an object its import did not make"))?;
@@ -293,6 +327,23 @@ impl Artifact {
         }
         let (fields, vertices) = self.info.mesh_fields(o, &data)?;
         super::mesh_asset::parse_selected(&fields, vertices, keep)
+    }
+
+    /// What a picture was imported as: its fields, where in the file its pixels are, and how many bytes they are.
+    pub(crate) fn picture(&self) -> anyhow::Result<(Value, u64, u64)> {
+        let o = self.info.objects().iter().find(|o| o.class == 28).with_context(|| tr("an object its import did not make"))?;
+        let start = self.info.data_offset + o.start;
+        let head = self.bytes(start, (o.size as usize).min(8192))?;
+        let (fields, at, len) = self.info.before_bytes(o, &head)?;
+        Ok((fields, start + at as u64, (len as u64).min(u64::from(o.size))))
+    }
+
+    pub(crate) fn bytes(&self, at: u64, len: usize) -> anyhow::Result<Vec<u8>> {
+        let mut data = vec![0u8; len];
+        let mut f = self.file.locked();
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut data)?;
+        Ok(data)
     }
 
     /// A mesh the import made, by Unity's ID of it.
@@ -627,6 +678,21 @@ pub(crate) mod tests {
             ],
             &["dddd0000000000000000000000000004"],
         )
+    }
+
+    /// Has the project's `Library` say that Unity saw these files (by their names in lower case) as they are now.
+    pub(crate) fn saw(project: &Path, files: &[&str]) {
+        let mut rows: Vec<(Vec<u8>, Vec<u8>)> = files
+            .iter()
+            .map(|name| {
+                let written = project.join(name).metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+                let ticks = (written.as_nanos() / 100) as u64 + 621_355_968_000_000_000;
+                let row = [&[1u8; 16][..], &ticks.to_le_bytes(), &[2; 8]].concat();
+                ((name.to_lowercase() + "\0").into_bytes(), row)
+            })
+            .collect();
+        rows.sort();
+        std::fs::write(project.join("Library/SourceAssetDB"), database(&[("hash", rows)])).unwrap();
     }
 
     /// Puts `artifact` in `project`'s `Library` as the current import of `guid`, as Unity keeps it.

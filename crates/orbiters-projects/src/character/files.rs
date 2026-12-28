@@ -204,14 +204,7 @@ impl Files {
         let mut all = Read::default();
         for ((one, _), (plain, layer, map)) in jobs.into_iter().zip(done) {
             all.plain.extend(plain);
-            match layer {
-                Some(Ok(d)) => all.layers.add(&one.guid, one.frame, d),
-                Some(Err(e)) => {
-                    loader.missing.push(format!("Picture {}: {e}", one.guid));
-                    all.lost.insert(one.guid.clone());
-                }
-                None => {}
-            }
+            loader.missing.extend(all.layers_of(&one, layer));
             if let Some(map) = map {
                 all.maps.insert(one.guid, map);
             }
@@ -221,25 +214,102 @@ impl Files {
     }
 }
 
+/// A file as small as [`quick`] needs it, when it is there at once.
+enum Soon {
+    Imported(PathBuf),
+    /// Not imported as its file is, or not at all, and quickly read.
+    Itself(PathBuf),
+    /// One of Unity's own, or no file.
+    Own(Option<PathBuf>),
+}
+/// A file of so many bytes is quickly read.
+const LITTLE: u64 = 512 << 10;
+
+impl Files {
+    /// The same of Unity's small copies; none when one of the files is not there soon.
+    pub(super) fn read_small(self, loader: &mut Loader) -> Result<Option<Read>> {
+        let limits = loader.limits;
+        let mut jobs = vec![];
+        for one in self.0 {
+            let soon = match loader.assets.path(&one.guid) {
+                Some(p) if !is_native(&p) => match loader.is_imported_as_it_is(&p).then(|| loader.imported(&one.guid)).flatten().filter(|_| imported::is_as_its_file(&p)) {
+                    Some(f) => Soon::Imported(f),
+                    None if p.metadata().is_ok_and(|m| m.len() <= LITTLE) => Soon::Itself(p),
+                    None => return Ok(None),
+                },
+                p => Soon::Own(p),
+            };
+            jobs.push((one, soon));
+        }
+        let room = Arc::new(Room(Mutex::new(ROOM), Condvar::new()));
+        let done = build::in_parallel(&jobs, limits, |(one, soon)| {
+            let _t = takes("      a small picture");
+            let side = |s: u32| s.min(quick::SIDE);
+            let little = One { guid: one.guid.clone(), frame: one.frame, plain: one.plain.iter().map(|&(i, l, s)| (i, l, side(s))).collect(), layer: one.layer.map(side), map: one.map };
+            let (path, whole): (_, Whole) = match soon {
+                Soon::Imported(f) => (loader.assets.path(&one.guid), imported::small(f, quick::SIDE).map(|img| (img, room.take(0))).map_err(|e| e.to_string())),
+                Soon::Itself(p) => (Some(p.clone()), whole(p, limits, room.take(0))),
+                Soon::Own(p) => (p.clone(), Err("not a picture".into())),
+            };
+            (whole.is_err() && !matches!(soon, Soon::Own(_)), little.made(path.as_deref(), limits, move || whole))
+        });
+        // (A format that is not read here.)
+        if done.iter().any(|d| d.0) {
+            return Ok(None);
+        }
+        let mut all = Read::default();
+        for ((one, _), (_, (plain, layer, map))) in jobs.into_iter().zip(done) {
+            all.plain.extend(plain);
+            all.layers_of(&one, layer);
+            all.maps.extend(map.map(|m| (one.guid, m)));
+        }
+        limits.check("reading avatar pictures")?;
+        Ok(Some(all))
+    }
+}
+
+impl Read {
+    fn layers_of(&mut self, one: &One, layer: Option<Made<Decoded>>) -> Option<String> {
+        match layer? {
+            Ok(d) => {
+                self.layers.add(&one.guid, one.frame, d);
+                None
+            }
+            Err(e) => {
+                self.lost.insert(one.guid.clone());
+                Some(format!("Picture {}: {e}", one.guid))
+            }
+        }
+    }
+}
+
 type Made<T> = Result<T, String>;
 
+/// What came of one file: the pictures of their own, the layer, the map of a surface.
+type Uses = (Vec<(usize, Made<Picture>)>, Option<Made<Decoded>>, Option<Made<image::RgbaImage>>);
+
 impl One {
-    #[allow(clippy::type_complexity)]
-    fn read(&self, path: Option<&Path>, limits: &Limits, ahead: &Ahead) -> (Vec<(usize, Made<Picture>)>, Option<Made<Decoded>>, Option<Made<image::RgbaImage>>) {
-        let Some(path) = path else {
-            let e = "missing picture".to_string();
-            return (self.plain.iter().map(|p| (p.0, Err(e.clone()))).collect(), self.layer.map(|_| Err(e)), self.map.then(|| Err("missing surface map".into())));
-        };
-        // Unity's own files hold layers only; any other is one picture for all.
-        let native = is_native(path);
-        let whole = (!native || self.map || !self.plain.is_empty()).then(|| {
+    fn read(&self, path: Option<&Path>, limits: &Limits, ahead: &Ahead) -> Uses {
+        self.made(path, limits, || {
+            let path = path.unwrap_or(Path::new(""));
             if let Some(whole) = ahead.take(path) {
                 return whole;
             }
             let room = ahead.0.room.take(weighs(path));
             limits.check("reading avatar pictures").map_err(|e| e.to_string())?;
             whole(path, limits, room)
-        });
+        })
+    }
+
+    /// `whole`: the picture itself.
+    fn made(&self, path: Option<&Path>, limits: &Limits, whole: impl FnOnce() -> Whole) -> Uses {
+        let Some(path) = path else {
+            let e = "missing picture".to_string();
+            return (self.plain.iter().map(|p| (p.0, Err(e.clone()))).collect(), self.layer.map(|_| Err(e)), self.map.then(|| Err("missing surface map".into())));
+        };
+        // Unity's own files hold layers only; any other is one picture for all.
+        let native = is_native(path);
+        let whole = (!native || self.map || !self.plain.is_empty()).then(whole);
         let of_whole = || match &whole {
             Some(Ok((img, _))) => Ok(img),
             Some(Err(e)) => Err(e.clone()),

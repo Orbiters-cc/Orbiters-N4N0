@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 pub struct Wait {
     /// Since when it is waited for, and how many had come by then ([`super::view::View::came`]).
     since: Option<(Instant, u32)>,
+    /// The same while it stands there with small pictures, waiting for the whole ones.
+    whole: Option<Instant>,
 }
 
 impl Wait {
@@ -19,13 +21,16 @@ impl Wait {
     }
 
     pub fn ends(&mut self) {
-        self.since = None;
+        (self.since, self.whole) = (None, None);
     }
 
-    /// Once a frame: the one that was waited for is on the page.
-    pub fn look(&mut self, came: u32, drawn: bool) {
+    /// Once a frame: the one that was waited for is on the page; `quick`, with small pictures for now.
+    pub fn look(&mut self, came: u32, drawn: bool, quick: bool) {
+        if let Some(since) = self.whole.take_if(|_| drawn && !quick) {
+            log_info!("home character: with all of its pictures after {ms} ms", ms = since.elapsed().as_millis()); // i18n: not shown (the log)
+        }
         let Some((since, _)) = self.since.filter(|(_, before)| drawn && *before != came) else { return };
-        self.since = None;
+        (self.since, self.whole) = (None, quick.then_some(since));
         let whole = since.elapsed();
         let steps = said(&clock::seen(), since);
         clock::over();

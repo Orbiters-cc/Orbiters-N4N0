@@ -19,7 +19,7 @@ use orbiters_character::notice::{Face, Notice};
 use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
 use orbiters_character::rig::Part;
-use orbiters_character::stage::{Area, Pipes, Shot, Sight, Stage};
+use orbiters_character::stage::{Area, Clothes, Pipes, Shot, Sight, Stage};
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_ui::{anim, surroundings};
@@ -169,6 +169,18 @@ struct Making {
     choice: u32,
 }
 
+/// The whole pictures of the one that stands there, on their way.
+struct Dressing {
+    made: Arc<Mutex<Option<Clothes>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Dressing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What an animation needs before it can play, on its way on a worker; the one before goes on until then.
 struct Coming {
     act: &'static Act,
@@ -226,6 +238,11 @@ pub struct View {
     made: Option<Made>,
     /// How many were made so far.
     came: u32,
+    /// The one that stands there, or is made, has small pictures for now; the whole one, once it is read; and its pictures, on
+    /// their way to the graphics card.
+    quick: bool,
+    whole: Option<Arc<Character>>,
+    clothes: Option<Dressing>,
     making: Option<Making>,
     pipes: Option<Arc<Pipes>>,
     gpu: Option<Handles>,
@@ -254,6 +271,9 @@ impl Default for View {
             choice: 0,
             made: None,
             came: 0,
+            quick: false,
+            whole: None,
+            clothes: None,
             making: None,
             pipes: None,
             gpu: None,
@@ -272,7 +292,7 @@ impl Default for View {
 impl View {
     /// Another avatar, or none. Its pictures and buffers are made on a worker; the one before stays until the new one is ready.
     pub fn set_character(&mut self, ctx: &Context, c: Option<Arc<Character>>) {
-        self.making = None;
+        (self.making, self.quick, self.whole, self.clothes) = (None, false, None, None);
         self.character = c;
         if self.character.is_none() {
             self.stood = false;
@@ -280,6 +300,55 @@ impl View {
         } else {
             self.make(ctx);
         }
+    }
+
+    /// The same with small pictures, until the whole one is there ([`View::complete`]).
+    pub fn set_quick(&mut self, ctx: &Context, c: Arc<Character>) {
+        self.set_character(ctx, Some(c));
+        self.quick = true;
+    }
+
+    /// The one given to [`View::set_quick`], with all of its pictures: it stands and moves on as it does, and wears these as soon as
+    /// the graphics card has them.
+    pub fn complete(&mut self, ctx: &Context, c: Arc<Character>) {
+        if self.quick && (self.made.is_some() || self.making.is_some()) {
+            self.whole = Some(c);
+            ctx.request_repaint();
+        } else {
+            self.set_character(ctx, Some(c));
+        }
+    }
+
+    /// Its pictures are not the whole ones yet.
+    pub fn is_quick(&self) -> bool {
+        self.quick
+    }
+
+    /// The whole pictures: they are sent once the quick ones stand there, and worn once they are all sent.
+    fn dress(&mut self, ctx: &Context) {
+        let Some(made) = self.made.as_mut().filter(|_| self.quick && self.making.is_none()) else { return };
+        if let Some(clothes) = self.clothes.as_ref().and_then(|c| c.made.locked().take()) {
+            made.stage.wear(clothes);
+            made.drawn = None;
+            (self.quick, self.clothes) = (false, None);
+            return;
+        }
+        let (Some(w), Some(pipes)) = (told(ctx), self.pipes.clone()) else { return };
+        let Some(c) = self.whole.take() else { return };
+        let coming = Dressing { made: Arc::default(), stop: Arc::default() };
+        let (made, stop, ctx) = (coming.made.clone(), coming.stop.clone(), ctx.clone());
+        let at_once = orbiters_ui::glass::is_at_once(&w.gpu.textures);
+        let send = move || {
+            *made.locked() = Clothes::new(&w.gpu.device, &w.gpu.queue, &pipes, &c, &|| stop.load(Ordering::Relaxed));
+            ctx.request_repaint();
+        };
+        // (Where every frame is kept, a picture never depends on when a thread is done.)
+        if at_once {
+            send();
+        } else {
+            orbiters_core::threads::start("home-character-clothes", send);
+        }
+        self.clothes = Some(coming);
     }
 
     /// Plays an animation's intro from the start, then its idle ([`orbiters_character::ANIMATIONS`]).
@@ -394,7 +463,7 @@ impl View {
         (self.making, self.pipes, self.light, self.waits, self.held, self.pointer) = (None, None, None, None, None, None);
         self.let_go();
         // (What it was still being made of too.)
-        (self.gpu, self.coming, self.character) = (None, None, None);
+        (self.gpu, self.coming, self.character, self.quick, self.whole, self.clothes) = (None, None, None, false, None, None);
     }
 
     /// Lets go of everything as [`View::sleep`] does, and gives what it was made of to who asks, for one last picture; none where
@@ -526,6 +595,7 @@ impl View {
         let ctx = ui.ctx().clone();
         let Some(window) = told(&ctx) else { return };
         self.take();
+        self.dress(&ctx);
         self.prepare(&ctx);
         let next = if self.again && self.made.is_some() { self.ready_to_play(&ctx, &window.gpu) } else { None };
         let Some(made) = &mut self.made else { return };
@@ -859,6 +929,46 @@ mod tests {
         assert!(!page.view.ready() && page.view.failed().is_some() && page.view.made.is_none());
         page.view.set_character(&page.ctx.clone(), None);
         assert!(!page.view.ready() && page.view.failed().is_none());
+    }
+
+    /// One that came with small pictures moves on as it does when the whole ones are there, and looks as if it had come with them;
+    /// one that went in between comes whole.
+    #[test]
+    fn the_whole_pictures_take_the_place_of_the_small_ones() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let mut page = Page::on(gpu);
+        let ctx = page.ctx.clone();
+        let of = |color: [f32; 4]| {
+            let mut c = character(Build::HUMAN);
+            c.materials.iter_mut().for_each(|m| m.color = color);
+            Arc::new(c)
+        };
+        let (small, whole) = (of([0.1, 0.2, 0.9, 1.0]), of([0.9, 0.1, 0.1, 1.0]));
+        let red = |i: &egui::ColorImage| i.pixels.iter().filter(|p| p.r() > p.b().saturating_add(40)).count();
+        let time = |p: &Page| p.view.made.as_ref().unwrap().player.time;
+        page.frame(vec![]);
+        page.view.set_quick(&ctx, small.clone());
+        page.view.play("too-cool");
+        (0..60).for_each(|_| drop(page.frame(vec![])));
+        let (before, looked) = (time(&page), red(&page.frame(vec![])));
+        assert!(page.view.is_quick() && page.view.came() == 1 && looked < 500, "{looked}");
+        page.view.complete(&ctx, whole.clone());
+        (0..3).for_each(|_| drop(page.frame(vec![])));
+        let (after, looks) = (time(&page), red(&page.frame(vec![])));
+        assert!(!page.view.is_quick() && page.view.came() == 1 && looks > 5000, "{looks}");
+        assert!((0.01..0.2).contains(&(after - before)), "{before} {after}");
+        // Nothing of it is there any more when the whole one is.
+        page.view.set_quick(&ctx, small.clone());
+        page.view.sleep();
+        assert!(!page.view.is_quick());
+        page.view.complete(&ctx, whole);
+        (0..4).for_each(|_| drop(page.frame(vec![])));
+        assert!(!page.view.is_quick() && page.view.ready() && red(&page.frame(vec![])) > 5000);
+        // Another one that comes in between is not dressed in them.
+        page.view.set_quick(&ctx, small.clone());
+        page.view.set_character(&ctx, Some(small));
+        (0..4).for_each(|_| drop(page.frame(vec![])));
+        assert!(!page.view.is_quick() && red(&page.frame(vec![])) < 500);
     }
 
     /// The mouse beside its face is looked at plainly after a while, not at once; between its eyes they cross; gone, neither stays.

@@ -31,6 +31,12 @@ impl Looks {
         Ok(Self { read, shaders, ahead: files::Ahead::new(files, loader.limits) })
     }
 
+    /// One that is still wanted after this.
+    fn seen(&self, slot: &prefab::MatSource) -> Result<scene::material::Look> {
+        let look = self.read.iter().find(|(s, _)| s == slot).and_then(|(_, look)| look.as_ref()?.as_ref().ok());
+        look.cloned().context("a material that is not read yet")
+    }
+
     fn take(&mut self, loader: &mut Loader, slot: &prefab::MatSource) -> Result<scene::material::Look> {
         match self.read.iter_mut().find(|(s, _)| s == slot).and_then(|(_, look)| look.take()) {
             Some(look) => look,
@@ -39,7 +45,9 @@ impl Looks {
     }
 }
 
-pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &mut Looks, parts: &mut cache::Parts) -> Result<()> {
+/// `quickly`: of Unity's small pictures alone ([`quick`]); says whether they were all there.
+pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatSource], looks: &mut Looks, parts: &mut cache::Parts, quickly: bool) -> Result<bool> {
+    let largest = if quickly { quick::SIDE } else { u32::MAX };
     let mut surfaces = vec![];
     let mut paints = paint::Jobs::default();
     let mut eyes = vec![];
@@ -48,7 +56,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     let principal = c.meshes.iter().max_by_key(|m| m.positions.len()).and_then(|m| m.submeshes.iter().max_by_key(|s| s.count)).map(|s| s.material);
     for (i, slot) in slots.iter().enumerate() {
         loader.limits.check("reading avatar materials")?;
-        let look = match looks.take(loader, slot) {
+        let look = match if quickly { looks.seen(slot) } else { looks.take(loader, slot) } {
             Ok(look) => look,
             Err(e) => {
                 loader.missing.push(format!("Material: {e}"));
@@ -123,6 +131,7 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
         }
         c.materials.push(mat);
     }
+    paints.0.iter_mut().for_each(|j| j.0.small(largest));
     if !overlays.is_empty() {
         // (What is left of the meshes is not what was read of them.)
         parts.meshes = None;
@@ -187,7 +196,12 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
     }).collect();
     loader.files.extend(used);
     let t = after(t, "    pictures decoded and written");
-    let files::Read { plain: mut read, layers, maps, lost } = files.read(loader, &looks.ahead)?;
+    let files::Read { plain: mut read, layers, maps, lost } = if quickly {
+        let Some(read) = files.read_small(loader)? else { return Ok(false) };
+        read
+    } else {
+        files.read(loader, &looks.ahead)?
+    };
 
     let t = after(t, "    painted, eyes and surfaces");
     enum Work<'a> {
@@ -311,5 +325,6 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             }
         }
     }
-    limits.check("finishing the avatar's pictures")
+    limits.check("finishing the avatar's pictures")?;
+    Ok(true)
 }

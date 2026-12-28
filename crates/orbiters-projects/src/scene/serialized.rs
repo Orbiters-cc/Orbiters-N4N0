@@ -318,6 +318,22 @@ impl SerializedFile {
         Ok((value, &data[d.shape_range.unwrap_or_default()]))
     }
 
+    /// The fields of an object before its first run of plain bytes (a picture's pixels), from its first bytes; and where in it those
+    /// begin, and how many they are.
+    pub(crate) fn before_bytes(&self, info: &ObjectInfo, head: &[u8]) -> anyhow::Result<(Value, usize, usize)> {
+        let t = self.types.get(info.ty).with_context(|| tr("an object of an unknown type"))?;
+        let mut d = Reader { b: head, at: 0, big: self.big, values: 0, shape_range: None, externals: &self.externals };
+        let mut fields = vec![];
+        for k in children(&t.nodes, 0) {
+            if t.nodes[k].ty == "TypelessData" {
+                let n = d.i32()?;
+                return Ok((Value::Map(fields), d.at, n.max(0) as usize));
+            }
+            fields.push((t.nodes[k].name.clone(), read(&t.nodes, k, &mut d, 1)?.0));
+        }
+        bail!("{}", tr("cut short"))
+    }
+
     /// An object's fields from its bytes. Pointers read as a text file writes them: `{fileID: <its ID in the other
     /// file>, guid: <that file's GUID>}`, or only the ID for an object of this file.
     pub fn value(&self, info: &ObjectInfo, data: &[u8]) -> anyhow::Result<Value> {

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 const MAPS: [(&str, &str); 4] = [("_MainTex", "5"), ("_EmissionMap", "8"), ("_EmissionMask", "7"), ("_MochieMetallicMaps", "6")];
 
 /// A painted body with a glow and a map of its surface, its files saved a while ago.
-fn project() -> (tempfile::TempDir, Source) {
+pub(super) fn project() -> (tempfile::TempDir, Source) {
     let floats = "_EnableEmission: 1, _EmissionStrength: 1, _MochieBRDF: 1, _MochieMetallicMultiplier: 1, _MainColorAdjustToggle: 1, _MainBrightness: 0.2";
     let (d, s) = project_by("Hidden/Locked/.poiyomi/Poiyomi Toon/123", "", &MAPS, floats, "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}");
     for e in walkdir::WalkDir::new(&s.project).into_iter().flatten().filter(|e| e.file_type().is_file()) {
@@ -19,17 +19,17 @@ fn project() -> (tempfile::TempDir, Source) {
     (d, s)
 }
 
-fn aged(path: &Path, seconds: u64) {
+pub(super) fn aged(path: &Path, seconds: u64) {
     fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
 }
 
 /// Saved again, a while after everything else.
-fn saved(path: &Path, bytes: &[u8]) {
+pub(super) fn saved(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
     aged(path, 100);
 }
 
-fn picture(color: [u8; 4]) -> Vec<u8> {
+pub(super) fn picture(color: [u8; 4]) -> Vec<u8> {
     let mut out = std::io::Cursor::new(vec![]);
     image::RgbaImage::from_pixel(8, 8, image::Rgba(color)).write_to(&mut out, image::ImageFormat::Png).unwrap();
     out.into_inner()

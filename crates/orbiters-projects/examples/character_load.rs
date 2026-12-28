@@ -64,9 +64,46 @@ fn main() -> anyhow::Result<()> {
         clock::begin();
         let began = Instant::now();
         let mut steps = vec![];
-        let loaded = character::load_first(&source, &Default::default())?;
+        let draw = |stage: &mut Stage, player: &orbiters_character::player::Player| {
+            let mut e = g.d.create_command_encoder(&Default::default());
+            let shot = Shot { page: [1000., 1080.], x: 500., floor: 1040., tall: 1000. };
+            stage.draw(&g.d, &g.q, &mut e, player, &Light::default(), &shot);
+            g.q.submit([e.finish()]);
+            let _ = g.d.poll(wgpu::PollType::wait_indefinitely());
+        };
+        // What is there sooner is shown while the rest is read, as on Home.
+        let (tx, rx) = std::sync::mpsc::channel::<Arc<orbiters_character::format::Character>>();
+        let rx = std::sync::Mutex::new(rx);
+        let (loaded, quick) = std::thread::scope(|s| {
+            let quick = s.spawn(|| {
+                let c = rx.lock().unwrap().recv().ok()?;
+                let read = began.elapsed();
+                let (mut stage, mut player) = Stage::new(&g.d, &g.q, pipes.clone(), &c, &|| false).ok()??;
+                pipes.ready_for(&g.d, act);
+                player.play_ready(act, Ready::new(act, &Extras::default()));
+                player.seek(1.0);
+                draw(&mut stage, &player);
+                Some((stage, player, read, began.elapsed()))
+            });
+            let loaded = character::load_first(&source, &Default::default(), &mut |c| drop(tx.send(c)));
+            drop(tx);
+            (loaded, quick.join().ok().flatten())
+        });
+        let loaded = loaded?;
         let (c, keep) = (loaded.character, loaded.keep);
         steps.push(("1 read", began.elapsed()));
+        let mut quick = quick.map(|(stage, player, read, drawn)| {
+            steps.push(("0 first look: read", read));
+            steps.push(("0 FIRST LOOK", drawn));
+            let small = out.as_ref().map(|_| proof::read(&g, stage.picture_texture().unwrap()));
+            (stage, player, small)
+        });
+        if let Some((stage, player, _)) = &mut quick {
+            let at = Instant::now();
+            stage.wear(Clothes::new(&g.d, &g.q, &pipes, &c, &|| false).unwrap());
+            steps.push(("2 whole pictures worn", at.elapsed()));
+            draw(stage, player);
+        }
         let at = Instant::now();
         let (mut stage, mut player) = Stage::new(&g.d, &g.q, pipes.clone(), &c, &|| false)?.unwrap();
         steps.push(("3 stage", at.elapsed()));
@@ -110,7 +147,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        last = Some((c, stage));
+        last = Some((c, stage, quick));
     }
     let mut all: Vec<_> = all.into_iter().collect();
     all.sort_by_key(|a| a.1 .0);
@@ -119,8 +156,12 @@ fn main() -> anyhow::Result<()> {
         ms.sort_by(f64::total_cmp);
         println!("{what:<40}{count:>5} {:>9.1} {:>9.1} {:>9.1}", ms[0], ms[ms.len() / 2], ms[ms.len() - 1]);
     }
-    if let (Some(out), Some((c, stage))) = (out, last) {
+    if let (Some(out), Some((c, stage, quick))) = (out, last) {
         std::fs::create_dir_all(&out)?;
+        if let Some((worn, _, small)) = quick {
+            small.unwrap().save(out.join("quick.png"))?;
+            proof::read(&g, worn.picture_texture().unwrap()).save(out.join("worn.png"))?;
+        }
         std::fs::write(out.join("read.character"), c.write()?)?;
         std::fs::write(out.join("left-out.txt"), c.left_out.join("\n"))?;
         proof::read(&g, stage.picture_texture().unwrap()).save(out.join("first.png"))?;

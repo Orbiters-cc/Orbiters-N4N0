@@ -85,6 +85,8 @@ enum Found {
     Nowhere,
     /// And which of its meshes are switched off.
     Ready(Arc<Character>, BTreeSet<String>),
+    /// The same, there sooner: with small pictures. The whole one follows.
+    First(Arc<Character>, BTreeSet<String>),
     /// Why it cannot be shown (the log's).
     Failed(String),
     /// Looked at again: as it was.
@@ -178,7 +180,8 @@ struct Reader {
     off: Arc<Kept<BTreeSet<String>>>,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
     files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
-    load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<character::Loaded, String> + Send + Sync>,
+    #[allow(clippy::type_complexity)]
+    load: Arc<dyn Fn(&Source, Arc<AtomicBool>, &mut dyn FnMut(Arc<Character>)) -> Result<character::Loaded, String> + Send + Sync>,
 }
 
 impl Default for Reader {
@@ -191,17 +194,18 @@ impl Default for Reader {
             off: Arc::new(Kept::new(orbiters_core::paths::home_dir(), "avatar-parts.json")),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
             files: Arc::new(character::files_now),
-            load: Arc::new(|source, cancel| {
+            load: Arc::new(|source, cancel, first| {
                 let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
-                character::load_first(source, &limits).map_err(|e| format!("{e:#}"))
+                character::load_first(source, &limits, first).map_err(|e| format!("{e:#}"))
             }),
         }
     }
 }
 
 impl Reader {
-    /// `before`: what the last answer came from, when it is only looked at again. `heard`: [`elsewhere::heard`].
-    fn read(&self, avatar: &str, before: Option<&From>, heard: Option<&Option<Parts>>, cancel: Arc<AtomicBool>) -> Answer {
+    /// `before`: what the last answer came from, when it is only looked at again. `heard`: [`elsewhere::heard`]. `first`: is given what
+    /// can be shown before the answer.
+    fn read(&self, avatar: &str, before: Option<&From>, heard: Option<&Option<Parts>>, cancel: Arc<AtomicBool>, first: &mut dyn FnMut(Found)) -> Answer {
         let projects = stamp(&self.projects);
         let mut known_nowhere = false;
         if let Some(b) = before {
@@ -244,22 +248,26 @@ impl Reader {
             }
             // The list of projects was written again, this one is as it was.
             Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
-            Some(s) => match (self.load)(&s, cancel) {
+            Some(s) => match (self.load)(&s, cancel, &mut |c| first(Found::First(worn(c), self.off.of(avatar).unwrap_or_default()))) {
                 Ok(loaded) => {
-                    let mut c = loaded.character;
                     // (What it was read from may be other files than before.)
                     (from.files, keep) = (loaded.files, loaded.keep);
-                    let parts = c.n4n0_parts();
-                    if !parts.is_empty() {
-                        Arc::make_mut(&mut c).leave_out(&parts);
-                    }
-                    Found::Ready(c, self.off.of(avatar).unwrap_or_default())
+                    Found::Ready(worn(loaded.character), self.off.of(avatar).unwrap_or_default())
                 }
                 Err(e) => Found::Failed(e),
             },
         };
         Answer { avatar: avatar.into(), from, found, own: None, says, keep }
     }
+}
+
+/// What a page shows of it: without what N4N0 itself put on it.
+fn worn(mut c: Arc<Character>) -> Arc<Character> {
+    let parts = c.n4n0_parts();
+    if !parts.is_empty() {
+        Arc::make_mut(&mut c).leave_out(&parts);
+    }
+    c
 }
 
 /// The character of one window's Home.
@@ -366,7 +374,7 @@ impl Host {
             }
         }
         self.take(ctx, snap, choose);
-        self.wait.look(self.view.came(), self.view.is_drawn());
+        self.wait.look(self.view.came(), self.view.is_drawn(), self.view.is_quick());
         let want = wanted(snap).map(str::to_string);
         if want != self.avatar {
             self.working = None;
@@ -423,7 +431,14 @@ impl Host {
                 reader.copies.choose(&avatar, copy);
             }
             let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
-            let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop) };
+            // (One that stands there already is not to be seen with small pictures again.)
+            let mut first = |found| {
+                if before.is_none() && !gone.load(Ordering::Relaxed) {
+                    let _ = tx.send(Answer { avatar: of.clone(), from: From::default(), found, own: None, says: None, keep: None });
+                    wake.request_repaint();
+                }
+            };
+            let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop, &mut first) };
             let keep = answer.keep.take();
             // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
             if gone.load(Ordering::Relaxed) {
@@ -453,6 +468,16 @@ impl Host {
         let answers: Vec<Answer> = self.link.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
         let mut choose = Some(choose);
         for answer in answers {
+            if let Found::First(character, off) = answer.found {
+                // (Not when another was put on since, or this one is read anew.)
+                if self.avatar.as_deref() == Some(answer.avatar.as_str()) && self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) && self.from.is_none() {
+                    (self.leaves, self.unreadable, self.since) = (false, false, None);
+                    self.dress(&character, off);
+                    self.view.set_quick(ctx, character);
+                    self.comes(answer.avatar, snap, &mut choose);
+                }
+                continue;
+            }
             if self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) {
                 self.working = None;
             }
@@ -471,7 +496,7 @@ impl Host {
             self.from = Some(answer.from);
             self.since = None;
             match answer.found {
-                Found::Same => {}
+                Found::Same | Found::First(..) => {}
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
                 Found::Nowhere => self.leaves = true,
                 Found::Failed(why) => {
@@ -490,27 +515,32 @@ impl Host {
                         let kinds = character::kinds(&character.left_out).join("; ");
                         log_info!("home character: {count} things of the avatar are not shown: {kinds}", count = character.left_out.len(), kinds = kinds); // i18n: not shown (the log)
                     }
-                    self.view.set_character(ctx, Some(character));
-                    // An avatar put on comes in; the same one saved again goes on as it was.
-                    if self.has.as_deref() != Some(answer.avatar.as_str()) {
-                        self.has = Some(answer.avatar);
-                        let id = match self.playing.as_deref() {
-                            Some(id) => ANIMATIONS.iter().find(|a| a.id == id).map_or(ANIMATIONS[0].id, |a| a.id),
-                            None => {
-                                let chance = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-                                opening(&snap.settings.home, chance)
-                            }
-                        };
-                        if id != snap.settings.home.animation {
-                            if let Some(choose) = choose.take() {
-                                choose(id);
-                            }
-                        }
-                        self.play(id);
-                    }
+                    self.view.complete(ctx, character);
+                    self.comes(answer.avatar, snap, &mut choose);
                 }
             }
         }
+    }
+
+    /// An avatar put on comes in; the same one saved again goes on as it was.
+    fn comes(&mut self, avatar: String, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
+        if self.has.as_deref() == Some(avatar.as_str()) {
+            return;
+        }
+        self.has = Some(avatar);
+        let id = match self.playing.as_deref() {
+            Some(id) => ANIMATIONS.iter().find(|a| a.id == id).map_or(ANIMATIONS[0].id, |a| a.id),
+            None => {
+                let chance = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+                opening(&snap.settings.home, chance)
+            }
+        };
+        if id != snap.settings.home.animation {
+            if let Some(choose) = choose.take() {
+                choose(id);
+            }
+        }
+        self.play(id);
     }
 
     /// A game runs: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
@@ -728,7 +758,8 @@ impl Host {
 
     /// The gallery is open, once a frame: its pictures are read or drawn, in this look of the window.
     pub fn picture_all(&mut self, ctx: &egui::Context, look: &str) {
-        let Some(avatar) = self.has.as_deref() else { return };
+        // (Its whole pictures are on their way: those of the gallery are kept.)
+        let Some(avatar) = self.has.as_deref().filter(|_| !self.view.is_quick()) else { return };
         // (One given by hand has no files: what it is made of stands for them.)
         let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
         let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
@@ -857,7 +888,7 @@ impl Host {
             off: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
             find: Arc::new(|_| None),
             files: Arc::new(|_| None),
-            load: Arc::new(|_, _| Err("no project".into())),
+            load: Arc::new(|_, _, _| Err("no project".into())),
         };
         Self { reader: Some(reader), ..Self::default() }
     }
@@ -931,7 +962,7 @@ mod tests {
             },
             load: {
                 let (broken, loads, files) = (broken.clone(), loads.clone(), files.clone());
-                Arc::new(move |s, _| {
+                Arc::new(move |s, _, _| {
                     loads.lock().unwrap().push(s.avatar_id.clone());
                     if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(character::Loaded { character: Arc::default(), files: Some(files.load(Ordering::Relaxed)), keep: None }) }
                 })
@@ -1016,7 +1047,7 @@ mod tests {
             files: Arc::new(|_| Some(1)),
             load: {
                 let loads = loads.clone();
-                Arc::new(move |_, _| {
+                Arc::new(move |_, _, _| {
                     loads.fetch_add(1, Ordering::Relaxed);
                     Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
                 })
@@ -1042,6 +1073,72 @@ mod tests {
         assert!(host.view.is_empty() && loads.load(Ordering::Relaxed) == 1);
     }
 
+    /// The first look of an avatar put on is shown while the rest is read, and never one of an avatar that was taken off since, nor of
+    /// one that stands there already.
+    #[test]
+    fn a_first_look_stands_there_until_the_whole_one_does() {
+        let dir = own::tests::folder("first");
+        let (go, goes) = channel::<()>();
+        let (goes, files) = (Arc::new(Mutex::new(goes)), Arc::new(std::sync::atomic::AtomicU64::new(1)));
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.clone(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.clone())),
+            off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: {
+                let files = files.clone();
+                Arc::new(move |_| Some(files.load(Ordering::Relaxed)))
+            },
+            load: {
+                let files = files.clone();
+                Arc::new(move |_, _, first| {
+                    let wait = || goes.lock().unwrap().recv().map_err(|e| e.to_string());
+                    wait()?;
+                    first(Arc::default());
+                    wait()?;
+                    Ok(character::Loaded { character: Arc::default(), files: Some(files.load(Ordering::Relaxed)), keep: None })
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut host = Host { reader: Some(reader), ..Host::default() };
+        let until = |host: &mut Host, n: u8, what: &dyn Fn(&Host) -> bool| {
+            own::tests::until(|| {
+                host.follow(&ctx, &wearing(n), |_| {});
+                what(host)
+            })
+        };
+        let has = |host: &Host, n: u8| host.has.as_deref() == Some(id(n).as_str());
+        assert!(until(&mut host, 1, &|h| h.working.is_some()) && host.has.is_none());
+        go.send(()).unwrap();
+        assert!(until(&mut host, 1, &|h| has(h, 1)));
+        assert!(host.view.is_quick() && host.working.is_some() && host.from.is_none());
+        go.send(()).unwrap();
+        assert!(until(&mut host, 1, &|h| h.from.is_some()));
+        assert!(has(&host, 1) && !host.view.is_quick() && host.working.is_none());
+        // Saved again: it stands there as it was until all of it is read.
+        files.store(2, Ordering::Relaxed);
+        host.looked = None;
+        assert!(until(&mut host, 1, &|h| h.working.is_some()));
+        go.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        host.follow(&ctx, &wearing(1), |_| {});
+        assert!(!host.view.is_quick() && host.working.is_some());
+        go.send(()).unwrap();
+        assert!(until(&mut host, 1, &|h| h.from.as_ref().unwrap().files == Some(2)));
+        // Another one is put on before the first look of this one comes.
+        assert!(until(&mut host, 2, &|h| h.working.is_some()));
+        assert!(until(&mut host, 3, &|h| h.working.as_ref().is_some_and(|w| w.0 == id(3))));
+        (0..3).for_each(|_| go.send(()).unwrap());
+        assert!(until(&mut host, 3, &|h| {
+            assert!(!has(h, 2));
+            has(h, 3)
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.
     #[test]
     fn what_was_taken_off_an_avatar_stays_off() {
@@ -1065,7 +1162,7 @@ mod tests {
                 files: Arc::new(|_| Some(1)),
                 load: {
                     let dressed = dressed.clone();
-                    Arc::new(move |_, _| Ok(character::Loaded { character: dressed.clone(), files: Some(1), keep: None }))
+                    Arc::new(move |_, _, _| Ok(character::Loaded { character: dressed.clone(), files: Some(1), keep: None }))
                 },
             };
             let mut host = Host { reader: Some(reader), ..Host::default() };

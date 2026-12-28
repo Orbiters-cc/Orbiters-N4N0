@@ -718,6 +718,57 @@ fn material_uniform(m: &Material, has: [bool; 4]) -> [f32; 28] {
     ]
 }
 
+/// The pictures some material of it shows, on the graphics card.
+fn sent(d: &wgpu::Device, q: &wgpu::Queue, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Option<wgpu::TextureView>> {
+    let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
+    let used = c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
+    let mut wanted: Vec<usize> = used.flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    // The largest first, so that none is waited for at the end.
+    wanted.sort_by_key(|i| std::cmp::Reverse(c.pictures[*i].data.len()));
+    at_once(wanted.len(), |i| {
+        if stop() {
+            return;
+        }
+        let p = &c.pictures[wanted[i]];
+        let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+        let t = takes("  a picture decoded");
+        let pixels = decoded(&p.data);
+        drop(t);
+        let _t = takes("  a picture made smaller and sent");
+        let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
+        *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
+    });
+    pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
+}
+
+/// An avatar's materials on the graphics card, which [`Stage::wear`] puts in the place of those it has.
+pub struct Clothes {
+    materials: Vec<wgpu::BindGroup>,
+    shines: bool,
+}
+
+impl Clothes {
+    /// Takes a while, as [`Stage::new`] does; `stop` ends it early.
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
+        let pictures = sent(d, q, c, stop);
+        (!stop()).then(|| Self::of(d, q, pipes, c, &pictures))
+    }
+
+    fn of(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, pictures: &[Option<wgpu::TextureView>]) -> Self {
+        let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
+        let one = |m: &Material| {
+            let find = |i: Option<usize>| pictures.get(i?)?.as_ref();
+            let all = [m.picture, m.normal_picture, m.surface_picture, m.emission_picture].map(find);
+            let uniform = filled(d, q, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), wgpu::BufferUsages::UNIFORM);
+            let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
+            bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
+        };
+        Self { materials: c.materials.iter().map(one).collect(), shines: c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9)) }
+    }
+}
+
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
@@ -726,55 +777,26 @@ impl Stage {
         let used = || c.meshes.iter().flat_map(|m| &m.submeshes).filter(|s| s.count >= 3).filter_map(|s| c.materials.get(s.material));
         let mut culls = [false; 3];
         used().for_each(|m| culls[cull_at(m.cull)] = true);
-        let pictures: Vec<Mutex<Option<wgpu::TextureView>>> = c.pictures.iter().map(|_| Mutex::default()).collect();
-        let mut wanted: Vec<usize> = used().flat_map(|m| [m.picture, m.normal_picture, m.surface_picture, m.emission_picture]).flatten().filter(|i| *i < c.pictures.len()).collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        // The largest first, so that none is waited for at the end.
-        wanted.sort_by_key(|i| std::cmp::Reverse(c.pictures[*i].data.len()));
         let t = takes("stage: corners, pictures and pipelines");
         let made = std::thread::scope(|s| {
             s.spawn(|| {
                 let _t = takes("  pipelines");
                 pipes.ready(d, culls)
             });
-            s.spawn(|| at_once(wanted.len(), |i| {
-                if stop() {
-                    return;
-                }
-                let p = &c.pictures[wanted[i]];
-                let format = if p.linear { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
-                let t = takes("  a picture decoded");
-                let pixels = decoded(&p.data);
-                drop(t);
-                let _t = takes("  a picture made smaller and sent");
-                let made = pixels.map(|(pixels, size)| pictures::upload(d, q, "character picture", pixels, size, format));
-                *pictures[wanted[i]].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made;
-            }));
+            let pictures = s.spawn(|| sent(d, q, c, stop));
             let _t = takes("  rig and corners");
             let (rig, skeleton) = Rig::new(c)?;
             let model = Model::new(c, &skeleton, &rig.faces, rig.floor)?;
-            Ok::<_, Missing>((rig, skeleton, model))
+            drop(_t);
+            Ok::<_, Missing>((rig, skeleton, model, pictures.join().unwrap_or_default()))
         });
-        let (rig, skeleton, model) = made?;
+        let (rig, skeleton, model, pictures) = made?;
         if stop() {
             return Ok(None);
         }
         drop(t);
         let t = takes("stage: buffers");
-        let pictures: Vec<Option<wgpu::TextureView>> = pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
-        let white = pictures::upload(d, q, "character white", vec![255; 4], (1, 1), wgpu::TextureFormat::Rgba8Unorm);
-        let materials = c
-            .materials
-            .iter()
-            .map(|m| {
-                let find = |i: Option<usize>| i.and_then(|i| pictures[i].as_ref());
-                let all = [m.picture, m.normal_picture, m.surface_picture, m.emission_picture].map(find);
-                let uniform = filled(d, q, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), U::UNIFORM);
-                let [picture, normal, surface, emission] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
-                bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission])
-            })
-            .collect();
+        let Clothes { materials, shines } = Clothes::of(d, q, &pipes, c, &pictures);
         let bones = model.binds.len();
         let boxes = |least: u16| {
             let mut boxes: Vec<Option<[Vec3; 2]>> = vec![None; bones];
@@ -797,13 +819,19 @@ impl Stage {
             Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole }
         };
         let pieces = model.pieces.iter().map(cut).collect();
-        let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
         let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
         drop(t);
         let _t = takes("stage: player");
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
         player.take_skin(&model.vertices);
         Ok(Some((stage, player)))
+    }
+
+    /// Its materials are these from now on: of the same avatar, with other pictures.
+    pub fn wear(&mut self, c: Clothes) {
+        if c.materials.len() == self.materials.len() {
+            (self.materials, self.shines) = (c.materials, c.shines);
+        }
     }
 
     /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its

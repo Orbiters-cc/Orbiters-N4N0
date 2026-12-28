@@ -1089,6 +1089,11 @@ impl Job {
         self.main.iter().map(|m| (m, self.side)).chain(layers).map(|(m, side)| (m.guid.as_str(), m.frame, side)).collect()
     }
 
+    /// The same, no larger than `side`.
+    pub(super) fn small(&mut self, side: u32) {
+        self.side = self.side.min(side);
+    }
+
     /// How much there is to paint: the largest first.
     pub(super) fn weight(&self) -> u32 {
         self.side * (1 + self.paint.maps().len() as u32)

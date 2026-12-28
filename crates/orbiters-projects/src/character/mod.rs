@@ -7,6 +7,7 @@ mod bc7;
 mod cache;
 mod components;
 mod frames;
+mod imported;
 mod fx;
 mod expressions;
 mod files;
@@ -17,6 +18,7 @@ mod mesh;
 pub mod packed;
 pub(crate) mod paint;
 mod pictures;
+mod quick;
 mod rig;
 pub(crate) mod surface;
 use crate::scene::{
@@ -70,7 +72,7 @@ pub fn files_now(source: &Source) -> Option<u64> {
 
 /// On a dedicated worker. Set limits.cancel to stop an obsolete request.
 pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
-    let mut loaded = load_first(source, limits)?;
+    let mut loaded = read(source, &hurried(limits), None)?;
     if let Some(Err(e)) = loaded.keep.take().map(Keep::write) {
         Arc::make_mut(&mut loaded.character).left_out.push(format!("Could not cache this avatar: {e}"));
     }
@@ -92,18 +94,23 @@ pub fn prepare(source: &Source, limits: &Limits) -> Result<bool> {
         return Ok(false);
     }
     let limits = Limits { background: true, threads: 2, ..limits.clone() };
-    if let Some(keep) = read(source, &limits)?.keep {
+    if let Some(keep) = read(source, &limits, None)?.keep {
         keep.write()?;
     }
     Ok(true)
 }
 
-/// The same, with the writing left to the caller: someone waits for the character.
-pub fn load_first(source: &Source, limits: &Limits) -> Result<Loaded> {
-    read(source, &Limits { background: true, threads: threads(), ..limits.clone() })
+/// The same, with the writing left to the caller: someone waits for the character. `first` is given it before that, where that is
+/// sooner: the same in all but its pictures, which are smaller.
+pub fn load_first(source: &Source, limits: &Limits, first: &mut dyn FnMut(Arc<Character>)) -> Result<Loaded> {
+    read(source, &hurried(limits), Some(first))
 }
 
-fn read(source: &Source, limits: &Limits) -> Result<Loaded> {
+fn hurried(limits: &Limits) -> Limits {
+    Limits { background: true, threads: threads(), ..limits.clone() }
+}
+
+fn read(source: &Source, limits: &Limits, first: Option<&mut dyn FnMut(Arc<Character>)>) -> Result<Loaded> {
     limits.check("reading the avatar")?;
     if let Some(c) = cache::read(source, limits) {
         limits.check("reading cached avatar")?;
@@ -161,7 +168,7 @@ fn read(source: &Source, limits: &Limits) -> Result<Loaded> {
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     t = after(t, "read: meshes and pictures");
-    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts)?;
+    mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, first)?;
     t = after(t, "read: checked");
     ensure!(!c.meshes.is_empty(), "No visible meshes could be read for this avatar: {}", loader.missing.join(", "));
     if assets.missing_imports() {
@@ -257,3 +264,5 @@ mod tests;
 mod look_tests;
 #[cfg(test)]
 mod parts_tests;
+#[cfg(test)]
+mod quick_tests;

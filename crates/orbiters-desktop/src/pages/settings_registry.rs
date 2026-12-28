@@ -508,7 +508,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
     e("n4n0.watch-around", N4n0, crate::hand_player::SETTINGS_TITLE, crate::hand_player::WATCH_AROUND, crate::hand_player::WATCH_AROUND_WHY, crate::hand_player::WATCH_AROUND_WORDS).gate(Gate::Headset).controls(&["n4n0-watch-around"]),
     e("n4n0.player-design", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::DESIGN, super::settings_n4n0::DESIGN_WHY, super::settings_n4n0::DESIGN_WORDS)
-        .needs("n4n0.player-room-light", super::settings_n4n0::design_unmet).controls(&[mark("Change design")]),
+        .gate(PLAYER_LIGHT_GATE).needs("n4n0.player-room-light", super::settings_n4n0::design_unmet).controls(&[mark("Change design")]),
     e("n4n0.player-room-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ROOM_LIGHT, super::settings_n4n0::ROOM_LIGHT_WHY, super::settings_n4n0::ROOM_LIGHT_WORDS).gate(PLAYER_LIGHT_GATE).controls(&["n4n0-player-room-light"]),
     e("n4n0.player-light-strength", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::LIGHT_STRENGTH, super::settings_n4n0::LIGHT_STRENGTH_WHY, super::settings_n4n0::LIGHT_STRENGTH_WORDS)
         .gate(PLAYER_LIGHT_GATE)

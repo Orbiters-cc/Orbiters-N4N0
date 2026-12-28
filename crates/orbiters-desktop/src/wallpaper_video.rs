@@ -17,7 +17,7 @@ use crate::wallpaper_picture;
 use egui::{Color32, ColorImage};
 use orbiters_core::appearance::CustomLook;
 use orbiters_video::player::{DecodedFrame, VideoPlayer};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +33,10 @@ pub const LONGEST: u32 = 2560;
 pub const HEARTBEAT: Duration = Duration::from_millis(400);
 /// How long it stays paused before its decoder is given back.
 pub const CLOSED_AFTER: Duration = Duration::from_secs(5);
+/// How long after a failure (a busy decoder, a computer that slept, a file that is gone) the video is opened again: twice as long after each
+/// more, [`LAST_RETRY`] at most.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LAST_RETRY: Duration = Duration::from_secs(30);
 
 /// What the thread and the window share.
 struct Shared {
@@ -74,6 +78,21 @@ impl LiveVideo {
     /// Starts it for the kept video `name` from `at` seconds in, blurred as `look` asks, no longer than `most`; `peak` that of the picture shown until then;
     /// `woken` for each picture.
     pub fn start(name: &str, look: CustomLook, most: Option<u32>, peak: Color32, at: f64, woken: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+        Self::start_with(name, look, most, peak, at, woken, |path| VideoPlayer::open(path.to_path_buf(), false, None, Arc::new(|| {})), FIRST_RETRY)
+    }
+
+    /// [`Self::start`] by what opens the video, and how long after a first failure it does again.
+    #[allow(clippy::too_many_arguments)]
+    fn start_with(
+        name: &str,
+        look: CustomLook,
+        most: Option<u32>,
+        peak: Color32,
+        at: f64,
+        woken: impl Fn() + Send + Sync + 'static,
+        opens: impl FnMut(&Path) -> anyhow::Result<VideoPlayer> + Send + 'static,
+        first_retry: Duration,
+    ) -> Option<Self> {
         let path = wallpaper_picture::path_of(name)?;
         let shared = Arc::new(Shared {
             moving_at: AtomicU64::new(0),
@@ -88,7 +107,7 @@ impl LiveVideo {
         });
         let (to, l) = (shared.clone(), look);
         let kept = name.to_string();
-        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, most.unwrap_or(LONGEST), kept, to, woken)).ok()?; // i18n: not shown (a thread's name)
+        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, most.unwrap_or(LONGEST), kept, to, woken, opens, Failures::new(first_retry))).ok()?; // i18n: not shown (a thread's name)
         Some(Self { name: name.to_string(), look, most, shared, thread: Some(thread) })
     }
 
@@ -204,7 +223,61 @@ fn between(a: &Seen<'_>, b: &Seen<'_>, k: f32) -> image::RgbaImage {
     image::RgbaImage::from_raw(a.width(), a.height(), bytes).unwrap_or_default()
 }
 
-fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Shared>, woken: impl Fn()) {
+/// The failures of a video to open, or to go on playing, one after the other.
+struct Failures {
+    first: Duration,
+    /// How long the next one waits.
+    wait: Duration,
+    /// When the last one was; the video is not opened before `wait` has passed.
+    last: Option<Instant>,
+    count: u32,
+}
+
+impl Failures {
+    fn new(first: Duration) -> Self {
+        Self { first, wait: Duration::ZERO, last: None, count: 0 }
+    }
+
+    /// Another one, for `why`: said once for them all.
+    fn another(&mut self, why: &str) {
+        if self.count == 0 {
+            orbiters_core::log_warn!("the background video does not play, and is tried again: {}", why);
+        }
+        self.count += 1;
+        self.wait = if self.wait.is_zero() { self.first } else { (self.wait * 2).min(LAST_RETRY) };
+        self.last = Some(Instant::now());
+    }
+
+    /// How long until it may be opened.
+    fn left(&self) -> Duration {
+        self.last.map_or(Duration::ZERO, |t| self.wait.saturating_sub(t.elapsed()))
+    }
+
+    /// The window moves again after a rest: no more than the first wait is left, whatever they were.
+    fn came_back(&mut self) {
+        self.wait = self.wait.min(self.first);
+    }
+
+    /// It shows pictures: over once it has for as long as the longest wait, so that one that breaks at once each time is not tried each second.
+    fn plays(&mut self) {
+        if self.count > 0 && self.last.is_some_and(|t| t.elapsed() >= self.wait + LAST_RETRY) {
+            orbiters_core::log_info!("the background video plays again after {} failures", self.count);
+            *self = Self::new(self.first);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(
+    path: PathBuf,
+    look: CustomLook,
+    most: u32,
+    kept: String,
+    shared: Arc<Shared>,
+    woken: impl Fn(),
+    mut opens: impl FnMut(&Path) -> anyhow::Result<VideoPlayer>,
+    mut failures: Failures,
+) {
     let mut player: Option<VideoPlayer> = None;
     let mut playing = false;
     let mut paused_at = Instant::now();
@@ -240,6 +313,7 @@ fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Sha
             let Some(open) = player.as_mut() else {
                 // Nothing held: until the window moves again.
                 std::thread::park_timeout(Duration::from_secs(60));
+                failures.came_back();
                 continue;
             };
             if playing {
@@ -260,7 +334,19 @@ fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Sha
             continue;
         }
         if player.is_none() {
-            let Ok(opened) = VideoPlayer::open(path.clone(), false, None, Arc::new(|| {})) else { return };
+            let left = failures.left();
+            if !left.is_zero() {
+                // (No longer than a heartbeat: whether the window still moves is asked again.)
+                std::thread::park_timeout(left.min(HEARTBEAT));
+                continue;
+            }
+            let opened = match opens(&path) {
+                Ok(opened) => opened,
+                Err(e) => {
+                    failures.another(&format!("{e:#}"));
+                    continue;
+                }
+            };
             crate::cleared_memory::after_a_new_device();
             opened.set_loop(true);
             opened.set_muted(true);
@@ -271,6 +357,15 @@ fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Sha
             shared.open.store(true, Ordering::Relaxed);
         }
         let Some(open) = player.as_mut() else { continue };
+        // (It opens on a thread of the player's own: a file it cannot read, or a decoder it does not get or loses, is said there.)
+        if let Some(why) = open.state().error {
+            failures.another(&why);
+            keep(&last, &mut unkept);
+            open.close_with_timeout(Duration::from_secs(2));
+            (player, playing, last, pair, turning) = (None, false, None, (None, None), false);
+            shared.open.store(false, Ordering::Relaxed);
+            continue;
+        }
         let asked = f32::from_bits(shared.speed.load(Ordering::Relaxed));
         if asked.to_bits() != speed.to_bits() {
             speed = asked;
@@ -283,6 +378,7 @@ fn run(path: PathBuf, look: CustomLook, most: u32, kept: String, shared: Arc<Sha
         let started = Instant::now();
         if let Some(frame) = open.take_latest_frame(last_serial).filter(|f| f.seek >= sought) {
             last_serial = frame.serial;
+            failures.plays();
             shared.at.store(frame.pts_s.to_bits(), Ordering::Relaxed);
             if let Some(ready) = ready(&frame, &look, most) {
                 // The brightest, once a second: it only ever goes up.
@@ -417,6 +513,38 @@ mod tests {
         moving_until(&live, "it plays again", |l| l.is_open() && l.take().is_some());
         wallpaper_picture::forget(&name, "");
         assert!(wallpaper_picture::last(&name).is_none(), "its stills go with it");
+    }
+
+    /// Batch 1260: a video that could not be opened (the player refused, then its thread did) plays once it can; its thread once ended with the first.
+    #[test]
+    fn a_video_that_fails_to_open_is_opened_again_and_plays() {
+        let name = own("wallpaper-fails");
+        let tried = Arc::new(AtomicUsize::new(0));
+        let t = tried.clone();
+        let opens = move |path: &Path| match t.fetch_add(1, Ordering::Relaxed) {
+            0 => anyhow::bail!("no thread for it"),
+            1 => VideoPlayer::open(path.with_file_name("gone.mp4"), false, None, Arc::new(|| {})),
+            _ => VideoPlayer::open(path.to_path_buf(), false, None, Arc::new(|| {})),
+        };
+        let live = LiveVideo::start_with(&name, CustomLook::default(), None, Color32::BLACK, 0.0, || {}, opens, Duration::from_millis(40)).unwrap();
+        moving_until(&live, "it plays", |l| l.take().is_some());
+        assert_eq!(tried.load(Ordering::Relaxed), 3);
+    }
+
+    /// One that never opens is tried ever more seldom, whatever wakes its thread, and at once enough when the window comes back.
+    #[test]
+    fn a_video_that_never_opens_is_not_tried_without_end() {
+        let mut f = Failures::new(FIRST_RETRY);
+        let waits: Vec<u64> = (0..7)
+            .map(|_| {
+                f.another("gone");
+                assert!(f.left() > f.wait / 2);
+                f.wait.as_secs()
+            })
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        f.came_back();
+        assert!(f.left() > FIRST_RETRY / 2 && f.left() <= FIRST_RETRY);
     }
 
     /// Row 9: slowed down to a quarter, its pictures turn into each other rather than stepping six times a second.

@@ -2249,6 +2249,7 @@ pub fn window_icon() -> egui::IconData {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::screen_rate::begin(ctx);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {

@@ -47,5 +47,10 @@
   "Try again. If it happens again, repair Easy Anti-Cheat.": "다시 시도하세요. 또 그러면 Easy Anti-Cheat을 복구하세요.",
   "Error {code}": "오류 {code}",
   "Easy Anti-Cheat's installer was not opened.": "Easy Anti-Cheat 설치 프로그램이 열리지 않았어요.",
-  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChat 폴더에 Easy Anti-Cheat 설치 프로그램이 없어요. Steam에서 VRChat 파일을 검사하세요."
+  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChat 폴더에 Easy Anti-Cheat 설치 프로그램이 없어요. Steam에서 VRChat 파일을 검사하세요.",
+  "Added to {count} avatars": "아바타 {count}개에 추가했어요",
+  "Added to {count} of {all} avatars": "아바타 {all}개 중 {count}개에 추가했어요",
+  "{asset} is on: {avatars}.": "{asset} 있음: {avatars}.",
+  "Not on {avatar}: {reason}": "{avatar}에는 없음: {reason}",
+  "Not on {avatar}.": "{avatar}에는 없어요."
 }

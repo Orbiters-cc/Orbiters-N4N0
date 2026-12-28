@@ -25,5 +25,7 @@
   "VRChat starts by itself in about {seconds} s.": "VRChat pounces by itself in about {seconds} s.",
   "VRChat starts by itself any moment now.": "VRChat pounces by itself any moment now.",
   "Wait a minute, then try again.": "Nap a minute, then try again.",
-  "Check your internet connection, VPN or firewall, then try again.": "Sniff at your internet connection, VPN or firewall, then try again."
+  "Check your internet connection, VPN or firewall, then try again.": "Sniff at your internet connection, VPN or firewall, then try again.",
+  "Added to {count} avatars": "Hopped onto {count} avatars",
+  "Added to {count} of {all} avatars": "Hopped onto {count} of {all} avatars"
 }

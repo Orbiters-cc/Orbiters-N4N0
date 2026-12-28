@@ -130,6 +130,43 @@ fn setup_results() {
     }
     assert!(setup::take_result(temp.path(), "../../other").is_err());
 }
+/// An avatar the project has several times (batch 1260): each is read; a list that cannot be read whole is none, and never loses
+/// the answer; without one, all is as before.
+#[test]
+fn a_result_names_each_avatar_and_a_bad_list_never_breaks_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = "5f0c4d1e-8a8b-4d58-9a3a-2b7c1c4f0e11";
+    let p = temp.path().join("UserSettings/Orbiters/SetupRequests").join(format!("{id}.result.json"));
+    let read = |avatars: Option<serde_json::Value>| {
+        let mut v = serde_json::json!({"schema":1,"id":id,"status":"failed","message":"m","finishedUtc":"2026-12-28T01:52:10Z","installed":[]});
+        if let Some(a) = avatars {
+            v["avatars"] = a;
+        }
+        orbiters_projects::write_json(&p, &v).unwrap();
+        let r = setup::take_result(temp.path(), id).unwrap().unwrap();
+        assert_eq!((r.status.clone(), r.message.as_str()), (setup::Status::Failed, "m"));
+        r.avatars
+    };
+    let two = read(Some(serde_json::json!([
+        {"name":"Canine","scene":"Assets/Canine.unity","status":"done","message":""},
+        {"name":"Canine","scene":"Assets/Club.unity","status":"failed","message":"The scene is read-only.","more":1}
+    ])));
+    assert_eq!(two.iter().map(|a| (a.name.as_str(), a.scene.as_str(), a.done, a.message.as_str())).collect::<Vec<_>>(), [("Canine", "Assets/Canine.unity", true, ""), ("Canine", "Assets/Club.unity", false, "The scene is read-only.")]);
+    assert_eq!(read(Some(serde_json::json!([{"name":"Canine","status":"done"}]))).len(), 1, "no scene, no message");
+    assert!(read(None).is_empty());
+    for bad in [
+        serde_json::json!(null),
+        serde_json::json!("three"),
+        serde_json::json!({"name":"Canine"}),
+        serde_json::json!([1, 2]),
+        serde_json::json!([{"name":"Canine","status":"done"}, {"name":"Canine","status":"maybe"}]),
+        serde_json::json!([{"name":"Canine","status":"done"}, {"status":"done"}]),
+        serde_json::json!([{"name":" ","status":"done"}]),
+        serde_json::json!([{"name":"Canine","status":true}]),
+    ] {
+        assert!(read(Some(bad.clone())).is_empty(), "{bad}");
+    }
+}
 #[test]
 fn a_project_is_added_to_orbiters_list_and_taken_off() {
     let root = tempfile::tempdir().unwrap();

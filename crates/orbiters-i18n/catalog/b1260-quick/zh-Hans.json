@@ -47,5 +47,10 @@
   "Try again. If it happens again, repair Easy Anti-Cheat.": "请再试一次。如果再次发生，请修复 Easy Anti-Cheat。",
   "Error {code}": "错误 {code}",
   "Easy Anti-Cheat's installer was not opened.": "Easy Anti-Cheat 的安装程序没有打开。",
-  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChat 文件夹里没有 Easy Anti-Cheat 的安装程序。请在 Steam 中验证 VRChat 的文件。"
+  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChat 文件夹里没有 Easy Anti-Cheat 的安装程序。请在 Steam 中验证 VRChat 的文件。",
+  "Added to {count} avatars": "已添加到 {count} 个虚拟形象",
+  "Added to {count} of {all} avatars": "已添加到 {all} 个虚拟形象中的 {count} 个",
+  "{asset} is on: {avatars}.": "已有 {asset}：{avatars}。",
+  "Not on {avatar}: {reason}": "{avatar} 没有：{reason}",
+  "Not on {avatar}.": "{avatar} 没有。"
 }

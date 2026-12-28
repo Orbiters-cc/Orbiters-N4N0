@@ -2958,6 +2958,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-setup",
         "projects-setup-closed",
         "projects-setup-done",
+        "projects-setup-several",
+        "projects-setup-several-some",
         "projects-setup-declined",
         "projects-setup-failed",
         "projects-installed",

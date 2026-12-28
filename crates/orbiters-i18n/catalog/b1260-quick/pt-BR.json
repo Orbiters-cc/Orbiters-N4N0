@@ -47,5 +47,10 @@
   "Try again. If it happens again, repair Easy Anti-Cheat.": "Tente de novo. Se acontecer outra vez, repare o Easy Anti-Cheat.",
   "Error {code}": "Erro {code}",
   "Easy Anti-Cheat's installer was not opened.": "O instalador do Easy Anti-Cheat não foi aberto.",
-  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "O instalador do Easy Anti-Cheat não está na pasta do VRChat. Na Steam, verifique os arquivos do VRChat."
+  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "O instalador do Easy Anti-Cheat não está na pasta do VRChat. Na Steam, verifique os arquivos do VRChat.",
+  "Added to {count} avatars": "Adicionado a {count} avatares",
+  "Added to {count} of {all} avatars": "Adicionado a {count} de {all} avatares",
+  "{asset} is on: {avatars}.": "{asset} está em: {avatars}.",
+  "Not on {avatar}: {reason}": "Não está em {avatar}: {reason}",
+  "Not on {avatar}.": "Não está em {avatar}."
 }

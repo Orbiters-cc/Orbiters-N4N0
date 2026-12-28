@@ -1023,6 +1023,21 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             (tone, icon, headline.to_string(), message)
         }
     };
+    // Several avatars of the project: how many have it, and which do not.
+    let told = matches!(s, Stage::Done | Stage::Failed).then(|| state.flow.as_ref().and_then(|f| f.result.as_ref()).and_then(|r| super::several::told(r, &what))).flatten();
+    let (tone, headline, message) = match told {
+        Some(t) => {
+            // (An update keeps its own headline: nothing was added.)
+            let some = t.headline.filter(|_| update.is_none());
+            let tone = if s == Stage::Failed && some.is_some() { Tone::Warn } else { tone };
+            let next = (s == Stage::Done).then(|| match &update {
+                Some(_) => tr("Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel)."),
+                None => tr("Upload the avatar from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel), then wear it in VRChat to capture."),
+            });
+            (tone, some.unwrap_or(headline), [Some(t.words.as_str()), next].into_iter().flatten().collect::<Vec<_>>().join("\n"))
+        }
+        None => (tone, headline, message),
+    };
     // Unity's own window turns its server: said where its answer is waited for.
     let itself = matches!(s, Stage::Confirm | Stage::Lost) && state.flow.as_ref().is_some_and(|f| f.unity.itself);
     let message = if itself { format!("{message} {}", tr("If the button says \"Switch and add\", it connects Unity to N4N0's server first.")) } else { message };
@@ -1328,7 +1343,7 @@ mod setup_stage_tests {
         let mut f = flow(t0 + Duration::from_secs(200));
         assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(250)), Stage::Confirm);
         // Unity's own answer always wins; a request removed with no answer is said as such.
-        f.result = Some(setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Declined, message: String::new(), finished_utc: String::new(), installed: vec![], reason: None, unity_server: None });
+        f.result = Some(setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Declined, message: String::new(), finished_utc: String::new(), installed: vec![], reason: None, unity_server: None, avatars: vec![] });
         assert_eq!(stage_of(Some(&f), t0), Stage::Declined);
         let mut f = flow(t0);
         f.progress = Some(setup::Progress::Gone);

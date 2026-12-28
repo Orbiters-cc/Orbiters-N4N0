@@ -47,5 +47,10 @@
   "Try again. If it happens again, repair Easy Anti-Cheat.": "もう一度試してください。また起きる場合は、Easy Anti-Cheatを修復してください。",
   "Error {code}": "エラー {code}",
   "Easy Anti-Cheat's installer was not opened.": "Easy Anti-Cheatのインストーラーは開かれませんでした。",
-  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChatのフォルダーにEasy Anti-Cheatのインストーラーがありません。SteamでVRChatのファイルを確認してください。"
+  "Easy Anti-Cheat's installer is not in VRChat's folder. In Steam, verify VRChat's files.": "VRChatのフォルダーにEasy Anti-Cheatのインストーラーがありません。SteamでVRChatのファイルを確認してください。",
+  "Added to {count} avatars": "{count}体のアバターに追加しました",
+  "Added to {count} of {all} avatars": "{all}体中{count}体のアバターに追加しました",
+  "{asset} is on: {avatars}.": "{asset}があるアバター：{avatars}。",
+  "Not on {avatar}: {reason}": "{avatar}には未追加：{reason}",
+  "Not on {avatar}.": "{avatar}には未追加です。"
 }

@@ -48,6 +48,39 @@ pub struct ResultFile {
     /// With [`OTHER_SERVER`], the API Unity's tools are set to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unity_server: Option<String>,
+    /// Each avatar it was asked for (a newer Toolkit; the project may have the avatar several times): which have it, and
+    /// why the others do not. Empty when Unity named none, or in a way this app cannot read whole.
+    #[serde(default, deserialize_with = "copies", skip_serializing_if = "Vec::is_empty")]
+    pub avatars: Vec<AvatarResult>,
+}
+/// One avatar of the project a request was carried out on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarResult {
+    pub name: String,
+    #[serde(default)]
+    pub scene: String,
+    #[serde(rename = "status", with = "copy_status")]
+    pub done: bool,
+    #[serde(default)]
+    pub message: String,
+}
+mod copy_status {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(done: &bool, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(if *done { "done" } else { "failed" })
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        match String::deserialize(d)?.as_str() {
+            "done" => Ok(true),
+            "failed" => Ok(false),
+            other => Err(D::Error::unknown_variant(other, &["done", "failed"])),
+        }
+    }
+}
+/// The list whole, or none of it: a part that cannot be read would make the counts wrong, and must never lose the answer itself.
+fn copies<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AvatarResult>, D::Error> {
+    let list = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value::<Vec<AvatarResult>>(list).ok().filter(|l| l.iter().all(|c| !c.name.trim().is_empty())).unwrap_or_default())
 }
 /// The [`ResultFile::reason`] of a request made for another server than the one Unity's tools are on.
 pub const OTHER_SERVER: &str = "other-server";

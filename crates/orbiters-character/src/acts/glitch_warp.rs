@@ -2,7 +2,7 @@
 use super::kit::*;
 use crate::measure::Body;
 
-pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, intro, idle };
+pub const ACT: Act = Act { id: "glitch-warp", intro_len: INTRO, idle_len: IDLE, echo: 0.15, crossfade: 0.7, brings: Brings::Nothing, still: Still { at: 1.06, x: 0.0, low: -0.15, high: 2.3 }, intro, idle };
 
 const INTRO: f32 = 3.4;
 const IDLE: f32 = 10.0;

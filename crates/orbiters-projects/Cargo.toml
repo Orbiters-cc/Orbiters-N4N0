@@ -4,7 +4,17 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+character-proof = ["dep:wgpu", "dep:pollster"]
+
+[[example]]
+name = "character_proof"
+harness = false
+required-features = ["character-proof"]
+
 [dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl"], optional = true }
+pollster = { workspace = true, optional = true }
 orbiters-character.workspace = true
 glam = "0.33"
 orbiters-i18n = { workspace = true }

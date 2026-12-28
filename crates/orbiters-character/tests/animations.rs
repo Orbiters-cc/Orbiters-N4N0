@@ -1,4 +1,4 @@
-//! All eight animations on bodies of every build: no made-up avatar's foot slides, no joint breaks, no loop jumps.
+//! All animations on bodies of every build: no made-up avatar's foot slides, no joint breaks, no loop jumps.
 use orbiters_character::acts::ACTS;
 use orbiters_character::check::look;
 use orbiters_character::format::{Character, Mesh};

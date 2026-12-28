@@ -72,7 +72,7 @@ fn a_held_slider_swept_across_a_camera_button_lets_go_only_at_the_up() {
             let sample = (!missing && asked[1]).then(|| blocked_read(physical));
             let routed = route_pointer(
                 PointerState { camera_triggers: &mut routes, block: &mut block, panel_press: &mut panel_press, active, trigger_was },
-                on, near_camera, &mut triggers, |h| (on[h], false), asked, [None, sample], |_| [None, sample],
+                on, [false; 2], near_camera, &mut triggers, |h| (on[h], false), asked, [None, sample], |_| [None, sample],
             );
             if i >= 1 && i <= 6 {
                 assert!(routed.blocked[1], "turn {i} (missing {missing_on_leaving}): the slider's press keeps its block");
@@ -133,7 +133,7 @@ fn a_slider_let_go_in_the_other_hands_resample_ends_there_and_the_next_camera_cl
             let asked = block.blocked();
             let routed = route_pointer(
                 PointerState { camera_triggers: &mut routes, block: &mut block, panel_press: &mut panel_press, active, trigger_was },
-                on, near_camera, &mut triggers, |h| (on[h], false), asked, samples, |_| resample,
+                on, [false; 2], near_camera, &mut triggers, |h| (on[h], false), asked, samples, |_| resample,
             );
             // As the update dispatches: a let-go the pointer reports, or the pointer's hand up after a down; then a press edge.
             active = routed.active;

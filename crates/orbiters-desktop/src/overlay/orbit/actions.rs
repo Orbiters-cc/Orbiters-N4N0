@@ -42,6 +42,8 @@ impl Panels {
     pub fn hover(&mut self, on: Option<(usize, Pos2)>) {
         let count = self.list.len();
         let (sheet, desktop, stale) = (self.facts.sheet, self.facts.desktop, self.stage.stale);
+        // As the page's picture shows it: with its keys or without.
+        let no_keys = self.stage.presented_scene.as_ref().and_then(|s| s.hides_keys()).unwrap_or(self.facts.no_page_keys());
         let mut worlds_hover = None;
         let mut on_zone = None;
         self.header_pointer = on.filter(|(at, _)| self.list.get(*at).is_some_and(|p| p.zone == Zone::SheetBack)).map(|(_, p)| p);
@@ -132,10 +134,10 @@ impl Panels {
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
                             if panels::states_sheet::on_states(menu) {
                                 panels::states_sheet::menu_hit(menu, self.facts.deleting_state.as_deref(), p)
-                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, self.facts.video_cacher, p) {
-                                // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, no_keys, recent_count, self.facts.video_cacher, p) {
+                                // YouTube's History button & empty-query recent videos (before the KEYS_TOP filter).
                                 Some(hit)
-                            } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
+                            } else if no_keys && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
                             } else {
                                 let page = layout::shown(menu);
@@ -1795,7 +1797,7 @@ impl Panels {
                 self.dirty_takeover();
             }
             Action::PublicAvatarField => {
-                if self.facts.desktop {
+                if self.facts.no_page_keys() {
                     self.avatars_typing = true;
                 } else {
                     self.avatars_typing = !self.avatars_typing;

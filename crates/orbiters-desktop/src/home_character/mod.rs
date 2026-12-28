@@ -6,6 +6,7 @@
 //! the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
 //! log.
 
+pub mod stills;
 pub mod view;
 
 use crate::state::Snapshot;
@@ -163,6 +164,8 @@ pub struct Host {
     /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
     given: Option<Arc<Character>>,
     looked_for_file: bool,
+    /// The gallery's pictures, while it is open.
+    stills: Option<stills::Stills>,
 }
 
 /// Whether `id` is one of the animations.
@@ -303,6 +306,44 @@ impl Host {
     pub fn play(&mut self, id: &str) {
         self.playing = Some(id.to_string());
         self.view.play(id);
+    }
+
+    /// What the person drew for it and who it holds. The animation that shows what changed begins again with it, at once.
+    #[allow(dead_code)] // (The screens where one draws and chooses a model come next.)
+    pub fn set_extras(&mut self, extras: orbiters_character::extras::Extras) {
+        let playing = self.playing.clone().and_then(|id| orbiters_character::acts::act(&id));
+        let again = playing.filter(|a| extras.mark(a) != self.view.extras().mark(a));
+        self.view.set_extras(extras);
+        if let Some(a) = again {
+            self.view.play(a.id);
+        }
+    }
+
+    /// The gallery is open, once a frame: its pictures are read or drawn, in this look of the window.
+    pub fn picture_all(&mut self, ctx: &egui::Context, look: &str) {
+        let Some(avatar) = self.has.as_deref() else { return };
+        // (One given by hand has no files: what it is made of stands for them.)
+        let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
+        let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
+        let of = stills::Of { avatar, files, look };
+        if !self.stills.as_ref().is_some_and(|s| s.is_of(&of, self.view.choice())) {
+            let Some(twin) = self.view.twin() else { return };
+            let at_once = orbiters_ui::glass::is_at_once(&twin.gpu.textures);
+            self.stills = Some(stills::Stills::new(ctx, &of, self.view.choice(), twin, at_once, self.stills.take()));
+        }
+        if let Some(s) = &mut self.stills {
+            s.take(ctx);
+        }
+    }
+
+    /// The avatar in that animation, once there is a picture of it.
+    pub fn picture(&self, id: &str) -> Option<egui::TextureId> {
+        self.stills.as_ref()?.picture(id).map(egui::TextureHandle::id)
+    }
+
+    /// The gallery is closed: its pictures go.
+    pub fn drop_pictures(&mut self) {
+        self.stills = None;
     }
 
     /// The animation it has, or will have.

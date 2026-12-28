@@ -588,6 +588,7 @@ impl Panels {
             }
             // Shown or not: another tab, the sheet or the menu closed, and what turned on its side panel stops at once, not started again (verify-r15 B2).
             worlds.set_shown(self.open.is_some() && self.facts.sheet == Some(Sheet::Worlds));
+            worlds.set_keys_apart(self.facts.keys_apart);
             worlds.update_alone(snap, &self.backend);
             if self.facts.sheet == Some(Sheet::Worlds) && !worlds.open {
                 self.close_sheet();
@@ -775,6 +776,7 @@ impl Panels {
             reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)).or_else(|| elsewhere.first().and_then(|dir| snap.away(dir)).map(|a| a.fraction)),
             waiting: snap.reconstruct_queue.len(),
             desktop: snap.n4n0.desktop_mode || !snap.steamvr.running,
+            keys_apart: self.stands && !snap.n4n0.desktop_mode && snap.steamvr.running,
             // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value
             // (batch 1203: the tile was lit from the setting while its press flipped the menu's own copy).
             fast_walk: menu.fast_walk,
@@ -869,7 +871,7 @@ impl Panels {
             social: if self.facts.sheet != Some(Sheet::Social) {
                 panels::social_sheet::preview(snap, &self.social, orbiters_core::launcher_seen::now())
             } else {
-                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
+                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.no_page_keys(), self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
                 if !snap.settings.reduce_motion
                     && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
                 {
@@ -884,7 +886,7 @@ impl Panels {
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) {
-                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout);
+                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.no_page_keys(), self.avatars_cursor, self.stage.host.menu.layout);
                 facts.favorite_page = self.avatar_favorite_page.as_ref().map(|(_, page)| *page);
                 facts
             } else { Default::default() },
@@ -1051,7 +1053,16 @@ impl Panels {
         self.problem_turn(snap);
         let desktop = self.facts.desktop;
         let mut left_menu_field = false;
-        let menu_focused = on_sheet && (!desktop || self.menu_typing);
+        // In a headset a page that is typed in has its keyboard at once, however it was come to, on it or apart.
+        let typed = (on_sheet && !desktop && self.stage.host.menu.shows_keyboard()).then_some(self.stage.host.menu.page);
+        if self.menu_typed != typed {
+            self.menu_typed = typed;
+            if typed.is_some() {
+                self.menu_typing = true;
+                self.dirty_takeover();
+            }
+        }
+        let menu_focused = on_sheet && (self.menu_typing || !self.facts.no_page_keys());
         let host = &mut self.stage.host;
         let mut effects = if menu_focused {
             let on_search = host.menu.page == Page::Search;
@@ -1089,55 +1100,15 @@ impl Panels {
 
     /// Physical keyboard input for Public Avatars' search field.
     pub(super) fn avatars_turn(&mut self, snap: &Snapshot) {
-        use orbiters_n4n0::Clipboard as _;
-        use orbiters_n4n0_core::menu::KeyAction;
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
-        let seen = self.avatars_keys_seen.replace(newest);
-        if self.facts.sheet != Some(Sheet::PublicAvatars) || !self.avatars_typing {
+        let Some(seen) = self.avatars_keys_seen.replace(newest) else { return };
+        if self.facts.sheet != Some(Sheet::PublicAvatars) {
             return;
         }
-        let Some(seen) = seen else { return };
-        let mut query = self.avatars.query().to_string();
-        let mut changed = false;
-        let mut submitted = false;
-        let mut left = false;
-        for (n, key) in &snap.n4n0.keys {
-            if n.wrapping_sub(seen) as i32 <= 0 {
-                continue;
+        for (_, key) in snap.n4n0.keys.iter().filter(|(n, _)| n.wrapping_sub(seen) as i32 > 0) {
+            if self.avatars_typing {
+                self.avatars_key(key);
             }
-            let action = self.avatars_cursor.apply(
-                &mut query,
-                orbiters_core::avatar_search::QUERY_MAX,
-                true,
-                key,
-                || crate::device::WindowsClipboard.paste(),
-                |s| {
-                    let _ = crate::device::WindowsClipboard.copy(s);
-                },
-            );
-            match action {
-                KeyAction::Edited => changed = true,
-                KeyAction::Ignored => {}
-                KeyAction::Submit => submitted = true,
-                KeyAction::Leave => left = true,
-            }
-        }
-        if changed {
-            self.avatars.set_query(&query);
-            self.avatars_to_top();
-            self.dirty_takeover();
-        }
-        if submitted {
-            self.avatars.search_now();
-            if !self.facts.desktop {
-                self.avatars_typing = false;
-            }
-            self.avatars_to_top();
-            self.dirty_takeover();
-        }
-        if left {
-            self.avatars_typing = false;
-            self.dirty_takeover();
         }
     }
 
@@ -1289,55 +1260,9 @@ impl Panels {
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
         let seen = self.social_keys_seen.replace(newest);
         if let (true, Some(seen)) = (self.social.typing, seen) {
-            use orbiters_n4n0::Clipboard as _;
-            use orbiters_n4n0_core::menu::KeyAction;
-            let finding = self.social.finding;
-            let most = if finding { panels::social_sheet::MESSAGE_MOST } else { panels::social_sheet::most_typed(&self.facts.social) };
-            let (mut send, mut found) = (false, false);
-            for (n, key) in &snap.n4n0.keys {
-                if n.wrapping_sub(seen) as i32 <= 0 {
-                    continue;
-                }
-                let (into, cursor) = if finding { (&mut self.social.search, &mut self.social.search_cursor) } else { (&mut self.social.draft, &mut self.social.draft_cursor) };
-                let action = cursor.apply(
-                    into,
-                    most,
-                    false,
-                    key,
-                    || crate::device::WindowsClipboard.paste(),
-                    |s| {
-                        let _ = crate::device::WindowsClipboard.copy(s);
-                    },
-                );
-                match action {
-                    KeyAction::Edited => {
-                        if finding {
-                            self.social_list_to_top();
-                        }
-                        self.dirty_takeover();
-                    }
-                    KeyAction::Ignored => {}
-                    KeyAction::Submit if finding => found = true,
-                    KeyAction::Submit => send = true,
-                    KeyAction::Leave => {
-                        self.social.typing = false;
-                        self.social.finding = false;
-                        self.report_menu();
-                        self.dirty_takeover();
-                    }
-                }
-            }
-            if send {
-                self.social_send_draft(snap);
-            }
-            // Enter in the search: the first friend it finds, opened (the keys let go).
-            if found {
-                match Some(&self.social.search).filter(|s| !s.trim().is_empty()).and_then(|s| panels::social_sheet::first_found(snap, s)) {
-                    Some(key) => self.social_pick(key, snap),
-                    None => {
-                        self.social.typing = false;
-                        self.report_menu();
-                    }
+            for (_, key) in snap.n4n0.keys.iter().filter(|(n, _)| n.wrapping_sub(seen) as i32 > 0) {
+                if self.social.typing {
+                    self.social_key(key, snap);
                 }
             }
         }

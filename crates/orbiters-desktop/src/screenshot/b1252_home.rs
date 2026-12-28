@@ -44,11 +44,11 @@ fn real() -> std::sync::Arc<orbiters_character::format::Character> {
 
 /// Before frame `f` of a scene with the renderer: its worker is waited for.
 pub(super) fn wait(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
-    if name.starts_with("b1252-real") && (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
+    if (name.starts_with("b1252-real") || name.starts_with("b1252-figure-gallery")) && (2..400).contains(&f) && !app.home_mut().character_mut().ready() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // (It opens beside a character that stands there.)
-    if name == "b1252-real-gallery" && f == 400 {
+    if (name == "b1252-real-gallery" || name.starts_with("b1252-figure-gallery")) && f == 400 {
         crate::pages::home::figure::open(ctx, true);
     }
 }

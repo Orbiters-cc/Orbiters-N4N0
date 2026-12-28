@@ -183,8 +183,11 @@ pub(super) fn note_press(panel_press: &mut [bool; 2], hand: usize, zone: Option<
 /// A press a panel other than the camera's took stays that panel's until this hand's own read says let go: a laser held from it across a
 /// camera part neither takes it into the camera's routing (which read it as the game's, dropped the block and let the pointer see a let-go on
 /// leaving into empty space, committing a held Quick Menu slider early: Astra, camera-layout-8 verify A.2) nor drops its block.
+///
+/// `keys`: the hands the keyboard has ([`super::keyboard`]). Their triggers are taken from VRChat as on any part of ours, and are never the
+/// menus' pointer: each types for itself, and the other goes on pointing.
 pub(super) fn route_pointer(
-    state: PointerState<'_>, on: [bool; 2], near_camera: [bool; 2], triggers: &mut [bool; 2], aim: impl Fn(usize) -> (bool, bool),
+    state: PointerState<'_>, on: [bool; 2], keys: [bool; 2], near_camera: [bool; 2], triggers: &mut [bool; 2], aim: impl Fn(usize) -> (bool, bool),
     active_block: [bool; 2], readings: [Option<crate::overlay::orbit::block::TriggerSample>; 2],
     update: impl FnMut([bool; 2]) -> [Option<crate::overlay::orbit::block::TriggerSample>; 2],
 ) -> PointerTurn {
@@ -196,7 +199,7 @@ pub(super) fn route_pointer(
     }
     let mut press_allowed = block.blocked();
     let camera_input: [bool; 2] = std::array::from_fn(|h| {
-        !panel_press[h] && (near_camera[h] || camera_triggers[h].held() || camera_triggers[h].reserved())
+        !panel_press[h] && !keys[h] && (near_camera[h] || camera_triggers[h].held() || camera_triggers[h].reserved())
     });
     // A panel's press ends at that hand's up wherever it is read (Astra, camera-layout-9 verify 2): in this turn's sample, in a resample the
     // other hand's handover makes, or as a changed down under the same block (the up between went unread). Its release is delivered once, now,
@@ -214,7 +217,7 @@ pub(super) fn route_pointer(
         }
         read
     };
-    let mut blocked = block.step(std::array::from_fn(|h| HandNow { on_panel: on[h], trigger: triggers[h] }), true);
+    let mut blocked = block.step(std::array::from_fn(|h| HandNow { on_panel: on[h] || keys[h], trigger: triggers[h] }), true);
     if camera_input.contains(&true) {
         let edges = crate::overlay::orbit::block::route_camera_triggers(camera_triggers, camera_input, aim, active_block, &mut blocked, readings, update);
         for h in 0..2 {
@@ -233,9 +236,9 @@ pub(super) fn route_pointer(
     }
     // A hand that lets go off every part is the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held). A
     // release and a new protected down can both be observed during a handover: the classified edge counts even if last turn ended held.
-    let was = std::array::from_fn(|h| trigger_was[h] && !(camera_input[h] && press_allowed[h]));
-    let pointing = std::array::from_fn(|h| triggers[h] && !(camera_triggers[h].held() && !camera_triggers[h].captured()));
-    let (active, let_go) = pointer_hand(active, on, pointing, was, press_allowed);
+    let was: [bool; 2] = std::array::from_fn(|h| trigger_was[h] && !(camera_input[h] && press_allowed[h]));
+    let pointing = std::array::from_fn(|h| triggers[h] && !keys[h] && !(camera_triggers[h].held() && !camera_triggers[h].captured()));
+    let (active, let_go) = pointer_hand(active, on, pointing, std::array::from_fn(|h| was[h] && !keys[h]), press_allowed);
     PointerTurn { blocked, press_allowed, was, active, let_go }
 }
 

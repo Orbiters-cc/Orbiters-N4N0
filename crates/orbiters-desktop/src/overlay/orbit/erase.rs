@@ -1,6 +1,6 @@
 //! Backspace on the pages' keyboards, pressed and held ([`orbiters_n4n0_core::menu::erase`] keeps the iPhone's times and words): N4N0's own
 //! pages (YouTube's search, a name, a friend), the 3D worlds, Public Avatars and Social. The press takes its letter as any key does;
-//! what holding it takes afterwards comes from here, once a turn.
+//! what holding it takes afterwards comes from here, once a turn. The keyboard that stands apart holds its own ([`super::keyboard::Keyboard::hold`]).
 use super::panels::{self, Action, Sheet};
 use super::Panels;
 use orbiters_n4n0_core::menu::{erase::{Erase, HeldBackspace, WORDS_AT_ONCE}, layout, KeyInput, Target};
@@ -26,21 +26,10 @@ impl Panels {
         self.backspace_held = self.on_backspace().then(|| HeldBackspace::pressed(self.turn_at.unwrap_or_else(Instant::now)));
     }
 
-    /// Whether Backspace has something to take in the page's field.
-    fn can_erase(&self) -> bool {
-        match self.facts.sheet {
-            Some(Sheet::Menu) => self.stage.host.menu.can_erase(),
-            Some(Sheet::Social) if self.social.finding => self.social.search_cursor.can_erase(&self.social.search),
-            Some(Sheet::Social) => self.social.draft_cursor.can_erase(&self.social.draft),
-            Some(Sheet::Problem) => self.problem.typing && self.problem.cursor.can_erase(&self.problem.words),
-            _ => self.avatars_typing && self.avatars_cursor.can_erase(self.avatars.query()),
-        }
-    }
-
     /// `key` (Backspace, or a held one's word) in Social's field, or in Public Avatars'.
     pub(super) fn erase_typed(&mut self, key: &KeyInput) {
         if self.facts.sheet == Some(Sheet::Problem) {
-            self.problem_erase(key);
+            self.problem_key(key);
         } else if self.facts.sheet == Some(Sheet::Social) {
             if self.social.finding {
                 let _ = self.social.search_cursor.apply(&mut self.social.search, panels::social_sheet::MESSAGE_MOST, true, key, || None, |_| {});

@@ -101,7 +101,7 @@ impl Panel {
             Page::Compose(_) => {
                 out.push((Target::Field, field_rect()));
                 out.push((Target::Done, SEND));
-                if d.status.headset {
+                if self.has_keys(d.status) {
                     out.extend(keys(self.layout, true));
                 }
             }
@@ -327,7 +327,7 @@ impl Panel {
                 let mut job = orbit_look::txt(self.draft.clone(), 16.0).color(fade(theme::fg_2(), shown)).line_height(21.0).job(952.0);
                 job.wrap.max_rows = 3;
                 p.galley(pos2(36.0, 158.0), p.layout_job(job), theme::fg_2());
-                if d.status.headset {
+                if self.has_keys(d.status) {
                     self.keyboard(p, targets, shown);
                 }
             }

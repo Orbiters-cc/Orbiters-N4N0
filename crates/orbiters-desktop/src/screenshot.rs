@@ -4202,6 +4202,12 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 None => {}
             }
         }
+        // Batch 1260: a "Sign in" or the Explorer points pressed where they were drawn.
+        if let Some(p) = b1260_people::press(&ctx, sc.name, f) {
+            input.events.push(Event::PointerMoved(p));
+            input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            release = Some(p);
+        }
         // The diagnostics notice's "What is sent?" pressed where it was drawn.
         if sc.name == "diagnostics-notice-open" {
             if f == 0 {
@@ -5729,7 +5735,7 @@ fn with_explorer_points(snap: &Snapshot, points: f64) -> Snapshot {
     let title = titles.iter().rev().find(|t| t.points <= points).cloned();
     let next = titles.iter().find(|t| t.points > points).map(|t| Next { key: t.key.clone(), points: t.points, name: t.name.clone(), remaining: t.points - points });
     let mut s = snap.clone();
-    s.explorer.points = Some(Explorer { points, half_points: Some((points * 2.0) as i64), title, next, titles });
+    s.explorer.points = Some(Explorer { points, half_points: Some((points * 2.0) as i64), title, next, titles, rank: None });
     s
 }
 

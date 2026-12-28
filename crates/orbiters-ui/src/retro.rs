@@ -632,7 +632,7 @@ pub fn level(p: &Painter, r: Rect, f: f32, color: Color32) {
 }
 
 /// The line round a field, and the brackets of the one being written in.
-pub(crate) fn field(p: &Painter, r: Rect, radius: f32, focus: f32) {
+pub fn field(p: &Painter, r: Rect, radius: f32, focus: f32) {
     p.rect_stroke(r, theme::radius(radius), Stroke::new(1.0, theme::mix(dim(), theme::accent(), focus)), StrokeKind::Inside);
     if focus > 0.01 {
         brackets(p, r.expand(4.0), 9.0, Stroke::new(2.0, theme::alpha(hot(), focus)));

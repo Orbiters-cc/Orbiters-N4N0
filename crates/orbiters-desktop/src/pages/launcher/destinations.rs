@@ -9,9 +9,12 @@
 //! 2. **Events** of Orbiters the member asked an invite for (the Events tab's "Invite me": a step signed up for and not
 //!    withdrawn, `GET community-events/{id}/invites/me`) that are on now or start within [`EVENT_AHEAD`]: the event's
 //!    live instance when Orbiters gives one; else VRChat starts at home, where the event's invite arrives.
-//! 3. **The last instance** of this computer's history (`visited-worlds.json`, kept by the tray service from VRChat's
+//! 3. **The worlds pinned here** (batch 1260, owner: "Make it possible to pin worlds in the Where area"), in the order pinned: a new
+//!    instance of each. With no invite and no event they stand right after Home, always in the same place. A world pinned is not
+//!    offered again as one visited; an instance of it that is there (an invite's, the last one while it is open) still is.
+//! 4. **The last instance** of this computer's history (`visited-worlds.json`, kept by the tray service from VRChat's
 //!    logs): rejoined while VRChat says it is open and its kind lets the account in, else a new instance of its world.
-//! 4. **The [`FREQUENT_MAX`] places visited most** in that history: each visit of the last [`FREQUENT_DAYS`] days counts,
+//! 5. **The [`FREQUENT_MAX`] places visited most** in that history: each visit of the last [`FREQUENT_DAYS`] days counts,
 //!    halved for every [`HALF_LIFE_DAYS`] days of age (a world of last week outweighs one of two months ago); a new
 //!    instance of each, Friends+ unless the card's kind says otherwise.
 //!
@@ -34,6 +37,7 @@ use super::states::PlayState;
 use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
 use crate::controller::vrchat_data::{Request, Response, Scope, WorldError};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui};
+use orbiters_core::settings::{PinnedWorld, PINS_MOST};
 use orbiters_core::launcher::{Action, InstanceAccess, Invite, InviteKind, LaunchMode, Place, Source};
 use orbiters_core::vrchat_api::{CreateAccess, InstanceRegion};
 use orbiters_i18n::{tr, tr_ctx};
@@ -96,6 +100,8 @@ pub enum Reason {
     Recent { rejoin: bool },
     /// Visited this many times in the last [`FREQUENT_DAYS`] days.
     Frequent { visits: u32 },
+    /// Pinned here.
+    Pinned,
     /// Chosen among the previous instances (REQUEST21 7), joined last at `at` (Unix seconds).
     Previous { at: u64 },
     /// A friend's instance chosen with Select (REQUEST23): who is there.
@@ -126,7 +132,8 @@ pub enum Go {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Suggestion {
-    /// Which card it is, whatever it goes to now: `home`, `invite:<id>`, `event:<id>`, `recent:<world>`, `often:<world>`.
+    /// Which card it is, whatever it goes to now: `home`, `invite:<id>`, `event:<id>`, `recent:<world>`, `often:<world>`,
+    /// `pin:<world>`.
     pub key: String,
     /// `wrld_…`, empty for Home (and an event that names no world).
     pub world_id: String,
@@ -144,7 +151,7 @@ impl Suggestion {
     /// Whether its place comes from this computer alone (Home, the history), not from an account's list: such a card is
     /// started whatever account is on show.
     pub fn local(&self) -> bool {
-        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) && self.go == Go::New
+        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Pinned | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Live { .. }) && self.go == Go::New
     }
 
     /// Whether Play makes a new instance for it.
@@ -287,6 +294,8 @@ pub struct Inputs<'a> {
     pub dismissed: &'a dyn Fn(&str) -> bool,
     pub events: &'a [EventSoon],
     pub history: Option<&'a HistoryView>,
+    /// The worlds pinned, in the order pinned.
+    pub pins: &'a [PinnedWorld],
     /// Whether VRChat says the last instance is open (`None`: not known).
     pub last_open: Option<bool>,
     /// The VRChat account signed in and on show, whose places these are for (its user id); `None`: none, or the profile
@@ -335,11 +344,20 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         };
         out.push(Suggestion { key: v.key(), world_id: v.world_id.clone(), name: world_name(&v.name), picture, reason, go, region });
     }
+    // The worlds pinned, right after Home: an invite or an event that comes does not move them. Each is a card of its own whatever
+    // else its world is offered for.
+    for pin in i.pins.iter().filter(|p| orbiters_core::vrchat_log::is_world_id(&p.id)) {
+        let seen = i.history.and_then(|h| h.frequent.iter().find(|f| f.world_id == pin.id).map(|f| (&f.name, &f.picture)).or_else(|| h.last.as_ref().filter(|l| l.world_id == pin.id).map(|l| (&l.name, &l.picture))));
+        let name = if pin.name.trim().is_empty() { seen.map(|s| s.0.as_str()).unwrap_or_default() } else { pin.name.as_str() };
+        out.push(Suggestion { key: pin_key(&pin.id), world_id: pin.id.clone(), name: world_name(name), picture: seen.and_then(|s| s.1.clone()), reason: Reason::Pinned, go: Go::New, region: region.clone() });
+    }
+    // Offered already as a place to go to; a pin leads to a new instance, and an invite or an event to its world says more.
+    let there = |out: &[Suggestion], world: &str| taken(out, world) && out.iter().any(|s| s.world_id == world && s.reason != Reason::Pinned && !matches!(s.go, Go::Home | Go::EventWaiting));
     if i.me.is_some() {
         let fresh = i.invites.iter().filter(|v| v.kind == InviteKind::Invite && !(i.dismissed)(&v.id) && (v.received_at <= 0 || i.now - v.received_at <= INVITE_FOR));
         for v in fresh {
             let Some(place) = v.place.clone().filter(|p| orbiters_core::vrchat_launch::is_destination(&p.world_id, &p.instance_id)) else { continue };
-            if taken(&out, &place.world_id) || out.iter().filter(|s| matches!(s.reason, Reason::Invite { .. })).count() >= INVITES_MAX {
+            if there(&out, &place.world_id) || out.iter().filter(|s| matches!(s.reason, Reason::Invite { .. })).count() >= INVITES_MAX {
                 continue;
             }
             let name = if place.world_name.trim().is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
@@ -362,7 +380,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         // event's invite arrives.
         let place = place.filter(|p| !i.several || i.me.is_some() || orbiters_core::vrchat_launch::is_public_instance(&p.instance_id));
         let world = place.as_ref().map(|p| p.world_id.clone()).or_else(|| e.world_id.clone()).unwrap_or_default();
-        if place.is_some() && taken(&out, &world) {
+        if place.is_some() && there(&out, &world) {
             continue;
         }
         out.push(Suggestion {
@@ -376,7 +394,10 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         });
     }
     if let Some(last) = i.history.and_then(|h| h.last.as_ref()) {
-        if !taken(&out, &last.world_id) {
+        let open = i.last_open == Some(true) && i.me.is_some_and(|me| rejoinable(&last.instance, me));
+        // Its world pinned: only its very instance says more than the pin does.
+        let beside = || open && !out.iter().any(|s| s.world_id == last.world_id && s.reason != Reason::Pinned && !matches!(s.go, Go::Home | Go::EventWaiting));
+        if !taken(&out, &last.world_id) || beside() {
             let rejoin = i.me.is_some_and(|me| i.last_open == Some(true) && rejoinable(&last.instance, me));
             let place = orbiters_core::launcher_feed::place(&format!("{}:{}", last.world_id, last.instance), &last.name);
             let (go, region) = match place {
@@ -421,6 +442,43 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
 
 #[cfg(test)]
 thread_local!(pub(in crate::pages) static SUGGESTION_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// The key of the card of a pinned world.
+fn pin_key(world: &str) -> String {
+    format!("pin:{world}")
+}
+
+/// The choice follows its world's card as it is pinned or no longer is: the same world, a new instance of it, on the card it has
+/// now. `None`: nothing to change; `Some(None)`: its pin was taken away and nothing else offers it, so the choice is Home's (the person
+/// took it away: there is nothing to say).
+fn follow_pin(selection: &Selection, cards: &[Suggestion]) -> Option<Option<Suggestion>> {
+    let Destination::Card { key, instance: false, .. } = selection.destination() else { return None };
+    let (kind, world) = key.split_once(':')?;
+    if cards.iter().any(|c| c.key == *key) {
+        return None;
+    }
+    let new = |c: &&Suggestion| c.world_id == world && c.go == Go::New;
+    match kind {
+        "often" | "recent" => cards.iter().find(|c| c.key == pin_key(world)).map(|c| Some(c.clone())),
+        "pin" => Some(cards.iter().filter(|c| matches!(c.reason, Reason::Frequent { .. } | Reason::Recent { .. })).find(new).cloned()),
+        _ => None,
+    }
+}
+
+/// Pins `world` in Where, or takes its pin away, and says so when nothing on screen shows it.
+pub fn pin_world(ctx: &egui::Context, cx: &Cx, world: &str, name: &str, on: bool, say: bool) {
+    let home = &cx.snap.settings.home;
+    if on && home.worlds.len() >= PINS_MOST && !home.world_pinned(world) {
+        let said = orbiters_i18n::tr!("{count} worlds are pinned: unpin one first.", count = PINS_MOST);
+        return orbiters_ui::toast::post(ctx, orbiters_ui::toast::Kind::Info, said);
+    }
+    let worlds = home.with_world(PinnedWorld { id: world.into(), name: name.trim().into() }, on);
+    cx.ctl.patch_settings(serde_json::json!({ "home": { "worlds": worlds } }));
+    if say {
+        orbiters_ui::toast::post(ctx, orbiters_ui::toast::Kind::Success, if on { tr("Pinned in Where, on Home") } else { tr("No longer pinned") });
+    }
+    ctx.request_repaint();
+}
 
 fn world_name(name: &str) -> String {
     if name.trim().is_empty() { tr("Unnamed world").into() } else { name.to_string() }
@@ -671,6 +729,7 @@ struct ShownSuggestions {
     history: Option<Arc<HistoryView>>,
     events: Option<Arc<[EventSoon]>>,
     dismissed: HashSet<String>,
+    pins: Vec<PinnedWorld>,
     last_open: Option<bool>,
     selection: Selection,
     asker: Asker,
@@ -1025,6 +1084,7 @@ fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (
     let invites: &[Invite] = if feed { &state.data.invites } else { &[] };
     let desk = &state.places.desk;
     let language = orbiters_i18n::language();
+    let pins = &cx.snap.settings.home.worlds;
     if let Some(cached) = state.places.suggestions.as_ref().filter(|cached| {
         cached.now == now
             && cached.language == language
@@ -1034,6 +1094,7 @@ fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (
             && same_publication(&cached.history, &history)
             && same_publication(&cached.events, &events)
             && cached.dismissed == state.dismissed
+            && cached.pins == *pins
             && cached.last_open == last_open
             && &cached.selection == desk.selection()
             && &cached.asker == desk.asker()
@@ -1041,7 +1102,7 @@ fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (
     }) {
         return (cached.list.clone(), loading);
     }
-    let inputs = Inputs { now, invites, dismissed: &dismissed, events: events.as_deref().unwrap_or_default(), history: history.as_deref(), last_open, me, selection: Some((desk.selection(), desk.asker())), offer: desk.offer(), several: state.data.several_profiles };
+    let inputs = Inputs { now, invites, dismissed: &dismissed, events: events.as_deref().unwrap_or_default(), history: history.as_deref(), pins, last_open, me, selection: Some((desk.selection(), desk.asker())), offer: desk.offer(), several: state.data.several_profiles };
     let list: Arc<[Suggestion]> = suggestions(&inputs).into();
     state.places.suggestions = Some(ShownSuggestions {
         now,
@@ -1052,6 +1113,7 @@ fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (
         history,
         events,
         dismissed: state.dismissed.clone(),
+        pins: pins.clone(),
         last_open,
         selection: desk.selection().clone(),
         asker: desk.asker().clone(),
@@ -1112,6 +1174,11 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     state.places.desk.drawn(ctx.cumulative_pass_nr());
     super::previous::follow(state, cx, clock);
     let (cards, loading) = cards(ui, cx, state, me.as_deref(), who.feed);
+    match follow_pin(state.places.desk.selection(), &cards) {
+        Some(Some(card)) => state.places.desk.choose(Destination::Card { key: card.key, name: card.name, instance: false }, Origin::Card),
+        Some(None) => state.places.desk.go_home(),
+        None => {}
+    }
     if let Some(name) = settle(state.places.desk.selection(), &cards) {
         state.places.desk.go_home();
         state.places.notice = Some((orbiters_i18n::tr!("{name} is no longer available: Play starts VRChat at home.", name = name), clock));
@@ -1348,6 +1415,7 @@ fn reason_line(card: &Suggestion, now: i64) -> (String, &'static str, Color32) {
         }
         Reason::Recent { .. } => (tr("Last visited").into(), icons::CLOCK_COUNTER_CLOCKWISE, theme::fg_3()),
         Reason::Frequent { .. } => (tr("Often visited").into(), icons::STAR, theme::fg_3()),
+        Reason::Pinned => (tr("Pinned").into(), icons::PUSH_PIN, theme::accent()),
         Reason::Friend { name } => (orbiters_i18n::tr!("With {name}", name = name), icons::USERS, theme::accent()),
         Reason::N4n0 => (tr("Named by N4N0").into(), icons::SPARKLE, theme::accent()),
         Reason::Live { .. } => (tr("Event · on now").into(), icons::CALENDAR_DOTS, theme::WARN),
@@ -1471,6 +1539,23 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
             }
         }
     }
+    // The pin, as on Wearing's cards: small while its world is pinned, a button under the pointer.
+    let pinned = cx.snap.settings.home.world_pinned(&card.world_id);
+    let mut pin = None;
+    if can_pin(card) {
+        let at = Rect::from_center_size(pic.min + vec2(18.0, 18.0), vec2(26.0, 26.0));
+        if hover > 0.01 && !popup::any_open(&ctx) {
+            let (glyph, label) = if pinned { (icons::PUSH_PIN_SLASH, orbiters_i18n::mark("Unpin")) } else { (icons::PUSH_PIN, orbiters_i18n::mark("Pin")) };
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("where-pin", &card.key)));
+            over.multiply_opacity(hover.clamp(0.0, 1.0));
+            if widgets::activated(&widgets::IconButton::new(glyph, label).size(26.0, 13.0).backdrop(theme::black(0.55)).id_salt("pin").show_at(&mut over, at)) {
+                pin = Some(!pinned);
+            }
+        } else if card.reason == Reason::Pinned {
+            p.circle_filled(at.center(), 10.5, theme::black(0.55));
+            widgets::icon_fill(&p, at.center(), icons::PUSH_PIN, 12.0, theme::fg());
+        }
+    }
     // The name, and why it is offered.
     let x = rect.left() + 14.0;
     let room = rect.width() - 28.0;
@@ -1493,11 +1578,27 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     } else if hover > 0.01 {
         paint::stroke_squircle(&p, rect, theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.08 * hover)));
     }
-    if widgets::pressed_fresh(&resp) && !popup::any_open(&ctx) {
+    if pin.is_none() && widgets::pressed_fresh(&resp) && !popup::any_open(&ctx) {
         choose(state, cx, card);
     }
-    // A right press copies the instance's invite link (the world's, for a new one), its name or its ID (batch 1205).
-    crate::pages::copy_menu::context(ui, &resp, ("where-card", card.key.as_str()), &copy_target(card));
+    // A right press pins its world, and copies the instance's invite link (the world's, for a new one), its name or its ID (batch
+    // 1205).
+    {
+        use crate::pages::copy_menu;
+        let target = copy_target(card);
+        let rows = || {
+            let pin = can_pin(card).then(|| (popup::Item::new(if pinned { tr("Unpin") } else { tr("Pin") }).icon(if pinned { icons::PUSH_PIN_SLASH } else { icons::PUSH_PIN }), None));
+            pin.into_iter().chain(copy_menu::items(&target).into_iter().map(|(item, what)| (item, Some(what)))).collect::<Vec<_>>()
+        };
+        match popup::context_menu(ui, &resp, ("copy-menu", ("where-card", card.key.as_str())), rows, |(item, _)| *item) {
+            Some((_, Some(what))) => copy_menu::copy(&ctx, &target, what),
+            Some((_, None)) => pin = Some(!pinned),
+            None => {}
+        }
+    }
+    if let Some(on) = pin {
+        pin_world(&ctx, cx, &card.world_id, &card.name, on, false);
+    }
     let tip = match &card.reason {
         Reason::Invite { message, from, .. } if !message.trim().is_empty() => format!("{from}: “{}”", message.trim()),
         Reason::Frequent { visits } => orbiters_i18n::tr_n("Visited once in the last 60 days", "Visited {count} times in the last 60 days", *visits as u64),
@@ -1506,6 +1607,11 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
         _ => card.name.clone(),
     };
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+}
+
+/// Whether a card's world can be pinned from it (an event's card has the event's name, not its world's).
+fn can_pin(card: &Suggestion) -> bool {
+    !matches!(card.reason, Reason::Event { .. }) && orbiters_core::vrchat_log::is_world_id(&card.world_id)
 }
 
 /// What a card's menu copies: the instance it goes to, else its world (nothing for Home).
@@ -1973,7 +2079,7 @@ mod tests {
     }
 
     fn inputs<'a>(invites: &'a [Invite], events: &'a [EventSoon], history: Option<&'a HistoryView>, last_open: Option<bool>, me: Option<&'a str>) -> Inputs<'a> {
-        Inputs { now: NOW, invites, dismissed: &|_| false, events, history, last_open, me, selection: None, offer: None, several: false }
+        Inputs { now: NOW, invites, dismissed: &|_| false, events, history, pins: &[], last_open, me, selection: None, offer: None, several: false }
     }
 
     #[test]
@@ -2141,6 +2247,44 @@ mod tests {
         assert!(matches!(card(&mine, Some(true), Some(ME)).go, Go::Instance(_)), "one's own");
         assert!(rejoinable("1~hidden(usr_x)~region(eu)", ME) && rejoinable("1~group(grp_x)~groupAccessType(public)", ME));
         assert!(!rejoinable("1~group(grp_x)~groupAccessType(members)", ME));
+    }
+
+    /// Pinned worlds stand in the order pinned, before the places visited, whatever else their world is offered for; the last instance
+    /// of one is still offered while it can be gone back into, and not otherwise.
+    #[test]
+    fn pinned_worlds_keep_their_place_and_are_not_offered_twice() {
+        let pin = |n: u32| PinnedWorld { id: world(n), name: format!("Pinned {n}") };
+        let pins = [pin(5), pin(2), PinnedWorld { id: "not-a-world".into(), name: String::new() }];
+        let history = view(Some((2, "11~region(eu)")), &[1, 2, 3, 4, 6]);
+        let cards = |open, invites: &[Invite]| keys(&suggestions(&Inputs { pins: &pins, ..inputs(invites, &[], Some(&history), open, Some(ME)) }));
+        let of = |kind: &str, n: u32| format!("{kind}:{}", world(n));
+        assert_eq!(cards(None, &[]), ["home".to_string(), of("pin", 5), of("pin", 2), of("often", 1), of("often", 3), of("often", 4)], "and the places visited fill their own three");
+        assert_eq!(cards(Some(true), &[]), ["home".to_string(), of("pin", 5), of("pin", 2), of("recent", 2), of("often", 1), of("often", 3), of("often", 4)]);
+        assert_eq!(cards(None, &[invite("a", 5, NOW)])[..4], ["home".to_string(), of("pin", 5), of("pin", 2), "invite:a".into()], "an invite does not take the pin's place, and shows beside it");
+        let made = suggestions(&Inputs { pins: &pins, ..inputs(&[], &[], Some(&history), None, None) });
+        let first = made.iter().find(|c| c.key == of("pin", 5)).unwrap();
+        assert!(first.new_instance() && first.local() && first.name == "Pinned 5");
+        assert!(can_pin(first) && !can_pin(&made[0]), "Home is not a world to pin");
+    }
+
+    /// The world chosen stays chosen as it is pinned and as its pin is taken away; with nothing else to offer it, the choice is Home's.
+    #[test]
+    fn the_choice_follows_its_world_as_it_is_pinned() {
+        let history = view(None, &[1, 2]);
+        let pins = [PinnedWorld { id: world(1), name: "World 1".into() }, PinnedWorld { id: world(9), name: "World 9".into() }];
+        let (without, with) = (suggestions(&inputs(&[], &[], Some(&history), None, None)), suggestions(&Inputs { pins: &pins, ..inputs(&[], &[], Some(&history), None, None) }));
+        let chosen = |key: String| {
+            let mut desk = Desk::default();
+            desk.choose(Destination::Card { key, name: "World".into(), instance: false }, Origin::Card);
+            desk
+        };
+        let often = chosen(format!("often:{}", world(1)));
+        assert_eq!(follow_pin(often.selection(), &without), None);
+        assert_eq!(follow_pin(often.selection(), &with).unwrap().unwrap().key, pin_key(&world(1)));
+        let pinned = chosen(pin_key(&world(1)));
+        assert_eq!(follow_pin(pinned.selection(), &with), None);
+        assert_eq!(follow_pin(pinned.selection(), &without).unwrap().unwrap().key, format!("often:{}", world(1)));
+        assert_eq!(follow_pin(chosen(pin_key(&world(9))).selection(), &without), Some(None));
     }
 
     #[test]

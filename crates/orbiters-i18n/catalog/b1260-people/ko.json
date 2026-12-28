@@ -23,5 +23,19 @@
   "Friends in this world": "이 월드에 있는 친구",
   "No other open instances right now.": "지금은 다른 열린 인스턴스가 없어요.",
   "Wrote your note about {person}": "{person}님에 대한 메모를 저장함",
-  "Wrote one of your notes about people": "사람에 대한 메모를 저장함"
+  "Wrote one of your notes about people": "사람에 대한 메모를 저장함",
+  "Type to find it": "입력해서 찾기",
+  "Show the {count} others": "나머지 {count}개 보기",
+  "No channel matches “{typed}”": "“{typed}”에 맞는 채널이 없어요",
+  "Pinned": "고정됨",
+  "Pinned in Where, on Home": "홈의 ‘어디서’에 고정했어요",
+  "No longer pinned": "고정을 풀었어요",
+  "{count} worlds are pinned: unpin one first.": "월드 {count}개가 고정되어 있어요. 먼저 하나를 풀어 주세요.",
+  "Pin in Where, on Home": "홈의 ‘어디서’에 고정",
+  "Unpin from Where, on Home": "홈의 ‘어디서’에서 고정 풀기",
+  "Earned by sharing the first public 3D pictures of a world.": "월드의 첫 공개 3D 사진을 공유하면 받아요.",
+  "Latest uploads": "최근 업로드",
+  "#{place} of {count} explorers": "탐험가 {count}명 중 {place}위",
+  "Your captures on Orbiters could not be read.": "Orbiters에 있는 내 캡처를 읽지 못했어요.",
+  "The 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters에 올린 3D 캡처가 최신순으로 여기에 나와요."
 }

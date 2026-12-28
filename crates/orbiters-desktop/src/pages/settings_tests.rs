@@ -28,11 +28,16 @@ struct Recorder {
     /// What the other VRChat tools' card asked (batch 1235).
     other_tools: Mutex<Vec<crate::parts::other_tools::Ask>>,
     db_import: Mutex<Vec<crate::parts::db_import::Ask>>,
+    /// What the VRChat sign-in asked (batch 1260).
+    vrchat: Mutex<Vec<crate::controller::vrchat_login::Command>>,
 }
 
 impl Backend for Recorder {
     fn bridge_command(&self, command: crate::addon::shown::Command) {
         self.bridge.lock().unwrap().push(command);
+    }
+    fn vrchat_login(&self, command: crate::controller::vrchat_login::Command) {
+        self.vrchat.lock().unwrap().push(command);
     }
     fn n4n0(&self, command: N4n0Command) {
         self.n4n0.lock().unwrap().push(command);
@@ -1442,6 +1447,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("other_tools_card.rs"),
         // Start's favourite headset and programs (batch 1216).
         include_str!("launcher/vr_start.rs"),
+        // VRChat's sign-in, one form here and in place (batch 1260).
+        include_str!("vrchat_sign_in.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));
@@ -1948,4 +1955,97 @@ fn the_smaller_tools_are_imported_when_asked() {
     h.snap.db_import.file = Some(FileState::Whose { tool: Tool::Vrcaa, id: "b".into(), account: "usr_before".into() });
     h.settle_a_little();
     assert!(button(&h, "Yes, add it").is_none() && button(&h, "Choose a file").is_some(), "asked of another account");
+}
+
+/// The sign-in window (batch 1260) alone over an empty page, frame by frame.
+fn sign_in_frame(h: &mut Harness, window: &mut crate::pages::vrchat_sign_in::Window, events: Vec<Event>) -> String {
+    h.time += 1.0 / 60.0;
+    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, h.size)), time: Some(h.time), events, ..Default::default() };
+    let mut out = h.ctx.run_ui(input, |ui| window.show(ui.ctx(), &h.ctl, &h.snap));
+    out.textures_delta.clear();
+    super::super::rest::texts(&out)
+}
+
+fn sign_in_settled(h: &mut Harness, window: &mut crate::pages::vrchat_sign_in::Window) -> String {
+    let mut texts = String::new();
+    for _ in 0..60 {
+        texts = sign_in_frame(h, window, Vec::new());
+    }
+    texts
+}
+
+fn tap(h: &mut Harness, window: &mut crate::pages::vrchat_sign_in::Window, key: egui::Key) {
+    for pressed in [true, false] {
+        sign_in_frame(h, window, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+    }
+}
+
+/// "Sign in" grows into the form where it was pressed: the made-up name and password are typed and sent from the keyboard alone, the
+/// password is gone from the form at once, the second step is asked in the same window, and it closes by itself once signed in.
+#[test]
+fn signing_in_to_vrchat_happens_where_sign_in_was_pressed() {
+    use crate::controller::vrchat_login::Command;
+    use crate::pages::vrchat_sign_in::{Press, Window};
+    in_language(Language::En, || {
+        let mut h = Harness::new();
+        let mut window = Window::default();
+        let button = Rect::from_min_size(pos2(1100.0, 120.0), vec2(90.0, 28.0));
+        assert_eq!(window.pressed(&h.snap, button), Press::Here);
+        let texts = sign_in_settled(&mut h, &mut window);
+        for said in ["VRChat account", "Sign in with a QR code", "Username", "Password", "Sign in to VRChat"] {
+            assert!(texts.contains(said), "{said}: {texts}");
+        }
+        assert!(!texts.contains("VRCX"), "VRCX is not here: {texts}");
+        // The name's field has the keys already.
+        sign_in_frame(&mut h, &mut window, vec![Event::Text("DesktopTester".into())]);
+        tap(&mut h, &mut window, egui::Key::Tab);
+        let texts = sign_in_frame(&mut h, &mut window, vec![Event::Text("made-up-only".into())]);
+        assert!(window.holds_a_secret());
+        assert!(!texts.contains("made-up-only"), "a password shows as dots");
+        tap(&mut h, &mut window, egui::Key::Enter);
+        let sent = h.recorder.vrchat.lock().unwrap().clone();
+        assert!(matches!(&sent[..], [Command::SignIn { username, password }] if username == "DesktopTester" && password.0 == "made-up-only"), "{sent:?}");
+        assert!(!format!("{sent:?}").contains("made-up-only"), "never in a log");
+        assert!(!window.holds_a_secret(), "gone from the form once sent");
+
+        // VRChat asks for the second step: the same window, its field with the keys; a press beside it loses nothing.
+        h.snap.vrchat_login.methods = vec![orbiters_core::vrchat_api::TwoFactor::Totp];
+        assert!(sign_in_settled(&mut h, &mut window).contains("The six digits your authenticator app shows"));
+        let beside = pos2(60.0, 700.0);
+        for pressed in [true, false] {
+            sign_in_frame(&mut h, &mut window, vec![Event::PointerMoved(beside), Event::PointerButton { pos: beside, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        assert!(sign_in_settled(&mut h, &mut window).contains("The six digits your authenticator app shows"), "still there");
+
+        // Signed in: it goes by itself, and "Sign in" pressed now leads to the account in Settings.
+        h.snap.vrchat_login.methods.clear();
+        h.snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_a".into(), display_name: "Sample".into(), ..Default::default() });
+        assert!(!sign_in_settled(&mut h, &mut window).contains("VRChat account"), "closed by itself");
+        assert_eq!(window.pressed(&h.snap, button), Press::Settings);
+    });
+}
+
+/// VRCX's own sign-in is offered in the window where VRCX is, and taken only at its press; closing the window forgets the password.
+#[test]
+fn the_sign_in_window_offers_vrcx_and_forgets_as_it_closes() {
+    use crate::controller::vrchat_login::Command;
+    in_language(Language::En, || {
+        let mut h = Harness::new();
+        h.snap.launcher.source = orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 1, following: false, account: String::new() };
+        let mut window = crate::pages::vrchat_sign_in::Window::default();
+        window.pressed(&h.snap, Rect::from_min_size(pos2(200.0, 120.0), vec2(90.0, 28.0)));
+        widgets::watch_controls();
+        assert!(sign_in_settled(&mut h, &mut window).contains("Your VRCX sign-in"));
+        assert!(h.recorder.vrchat.lock().unwrap().is_empty(), "nothing is taken before its press");
+        let at = widgets::control(&h.ctx, "Use my VRCX sign-in").expect("its button").0.center();
+        for pressed in [true, false] {
+            sign_in_frame(&mut h, &mut window, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        assert!(matches!(&h.recorder.vrchat.lock().unwrap()[..], [Command::UseVrcx]));
+        window.stand_in_typed();
+        assert!(window.holds_a_secret());
+        tap(&mut h, &mut window, egui::Key::Escape);
+        assert!(!window.holds_a_secret(), "closed: the password is gone");
+        assert!(!sign_in_settled(&mut h, &mut window).contains("VRChat account"));
+    });
 }

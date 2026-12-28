@@ -27,6 +27,9 @@ pub mod auto_accept;
 pub mod automation;
 pub mod boop_picker;
 pub mod friend_note;
+pub mod pick_field;
+pub(crate) mod grown;
+pub mod vrchat_sign_in;
 pub mod friend_alerts;
 pub mod copy_menu;
 pub mod friend_menu;
@@ -177,7 +180,8 @@ pub enum Go {
     Projects,
     /// The Automation page (its tile on Home, its card among All tools).
     Automation,
-    /// Settings, where the VRChat account is signed in (the launcher's "Sign in to VRChat").
+    /// The sign-in to VRChat, in a small window grown out of the button pressed (batch 1260); Settings, where the account is, for
+    /// whoever is signed in already and from SteamVR's dashboard.
     VrchatAccount,
     /// Settings, where the Explorer points are with the Orbiters account (Home's points, REQUEST19 1).
     ExplorerPoints,

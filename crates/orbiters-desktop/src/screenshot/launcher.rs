@@ -633,7 +633,7 @@ fn stage_previous(ctx: &egui::Context, state: &mut crate::pages::launcher::State
 }
 
 /// Where's made-up places for a scenario, handed to the page (nothing is read).
-fn stage_where(ctx: &egui::Context, state: &mut crate::pages::launcher::State, name: &str, t: f64) {
+pub(super) fn stage_where(ctx: &egui::Context, state: &mut crate::pages::launcher::State, name: &str, t: f64) {
     use crate::pages::launcher::destinations::{EventSoon, Frequent, HistoryView, LastVisit};
     use orbiters_core::vrchat_api::CreateAccess;
     let offline = name == "launcher-where-offline";

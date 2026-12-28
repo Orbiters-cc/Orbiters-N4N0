@@ -528,10 +528,11 @@ impl State {
 
     /// Screenshots: what Delete asks about the first `n` pictures, or the first 3D capture (nothing is ever pressed there).
     pub fn stage_delete(&mut self, n: usize, capture: bool) {
-        let these = self.shown.iter().filter(|e| matches!((&e.local, capture), (Some(controller::Local::Session(_)), true) | (Some(controller::Local::Picture(_)), false)));
+        let mut these = self.shown.iter().filter(|e| matches!((&e.local, capture), (Some(controller::Local::Session(_)), true) | (Some(controller::Local::Picture(_)), false))).peekable();
+        let world = these.peek().map(|e| e.world_name.clone()).unwrap_or_default();
         let items: Vec<_> = these.take(n).filter_map(|e| Some((e.local.clone()?, Vec::new()))).collect();
         let Some((first, _)) = items.first() else { return };
-        let name = if capture { "Paper Theater".into() } else { first.path().file_stem().unwrap_or_default().to_string_lossy().into_owned() };
+        let name = if capture { world } else { first.path().file_stem().unwrap_or_default().to_string_lossy().into_owned() };
         self.delete_confirm = Some(PendingDelete { items, name, shared: capture, cancel_rect: None, confirm_rect: None });
     }
 

@@ -17,6 +17,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 blake3 = "1"
 tokio = { version = "1", features = ["rt", "time"] }
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]
 orbiters-test-disk = { workspace = true }

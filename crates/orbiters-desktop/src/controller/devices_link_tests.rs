@@ -650,3 +650,82 @@ fn home_shows_the_avatar_of_the_other_computer() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The sharp picture of the other computer's project comes over the real link and is kept; it goes with the switch of the shared projects,
+/// when the other computer is removed, and on a computer that was removed itself.
+#[test]
+fn pictures_of_the_others_projects_go_with_sharing_and_with_the_computer() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let root = orbiters_core::paths::local_data_root().join(format!("link-e2e-covers-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    // (A picture behind a link is not read, and the system's folder for tests may be one.)
+    let root = root.canonicalize().unwrap();
+    for (d, name) in [(&a, "here"), (&b, "there")] {
+        let path = root.join(name);
+        for (file, text) in [("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.22f1\n"), ("ProjectSettings/ProjectSettings.asset", "PlayerSettings:\n"), ("Packages/manifest.json", r#"{"dependencies":{}}"#), ("Packages/vpm-manifest.json", r#"{"dependencies":{},"locked":{}}"#), ("Assets/scene", name)] {
+            std::fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+            std::fs::write(path.join(file), text).unwrap();
+        }
+        let picture = image::RgbImage::from_fn(480, 360, |x, y| image::Rgb([(x / 2) as u8, (y / 2) as u8, name.len() as u8 * 20]));
+        let jpeg = |p: &image::RgbImage| {
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(p).unwrap();
+            out
+        };
+        let file = root.join(format!("{name}.jpg"));
+        std::fs::write(&file, jpeg(&picture)).unwrap();
+        let small = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg(&image::imageops::thumbnail(&picture, 96, 72)));
+        let source = orbiters_project_sync::pictures::Source { stamp: orbiters_project_sync::file_stamp(&file).unwrap(), path: file, kept: true };
+        let list = move || vec![orbiters_project_sync::Local { path: path.clone(), hidden: false, cover_jpeg: small.clone(), picture: Some(source.clone()) }];
+        crate::device_link::TEST_PROJECTS.locked().insert(d.actor.engine.id().to_string(), Arc::new(list));
+    }
+    let folder = |d: &Dev| crate::device_link::covers(d.actor.engine.id());
+    let kept = |d: &Dev| std::fs::read_dir(folder(d)).into_iter().flatten().count();
+    // As the page asks: for what it shows.
+    let ask = |d: &Dev| {
+        let v = d.ctl.view();
+        let names = v.devices.projects.iter().flat_map(|p| &p.projects).filter(|p| !p.cover_jpeg.is_empty()).map(|p| orbiters_project_sync::pictures::name(&p.cover_jpeg)).collect();
+        d.ctl.devices_command(crate::devices::Command { generation: v.devices.generation, action: Action::ProjectPictures(names) });
+    };
+    // Any command wakes the projects' worker, which looks at the other computer every 12 seconds by itself.
+    let woken = std::cell::Cell::new(Instant::now());
+    let wake = |a: &Dev, b: &Dev| {
+        if woken.get().elapsed() > Duration::from_millis(700) {
+            woken.set(Instant::now());
+            for d in [a, b] {
+                if let Some(link) = &d.actor.direct {
+                    link.projects.command(orbiters_project_sync::Command::Dismiss(orbiters_project_sync::Key { device: "none".into(), id: "none".into() }));
+                }
+            }
+        }
+    };
+    let come = |a: &mut Dev, b: &mut Dev, what: &str| {
+        until(a, b, what, |a, b| {
+            wake(a, b);
+            ask(a);
+            ask(b);
+            kept(a) == 1 && kept(b) == 1 && a.ctl.view().devices.project_pictures > 0
+        })
+    };
+    link_on(&a);
+    link_on(&b);
+    come(&mut a, &mut b, "each has the other's picture");
+    // The switch, on this one: its own go, the other's stay until it is switched off there.
+    let share = |d: &Dev, on: bool| d.ctl.update(|s| s.settings.devices.share_projects = on);
+    share(&a, false);
+    until(&mut a, &mut b, "gone with the switch", |a, _| kept(a) == 0);
+    assert_eq!(kept(&b), 1);
+    share(&a, true);
+    come(&mut a, &mut b, "it comes again");
+    // Removed: gone from the one that removed it, and from the removed one as soon as it learns of it.
+    let gone = b.actor.engine.id().to_string();
+    a.press(Action::Remove(gone));
+    until(&mut a, &mut b, "gone from both", |a, b| {
+        ask(a);
+        ask(b);
+        kept(a) == 0 && kept(b) == 0
+    });
+    assert_eq!(b.status().state, State::Removed);
+    let _ = std::fs::remove_dir_all(&root);
+}

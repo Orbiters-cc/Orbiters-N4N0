@@ -525,6 +525,7 @@ fn label(a: &Action) -> &'static str {
         Action::Retry => "retry", // i18n: not shown (the log)
         Action::Reconstruct(_) => "reconstruction", // i18n: not shown (the log)
         Action::Projects(_) => "projects", // i18n: not shown (the log)
+        Action::ProjectPictures(_) => "project pictures", // i18n: not shown (the log)
         Action::Avatar(_) => "avatar", // i18n: not shown (the log)
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
@@ -747,6 +748,13 @@ impl Actor {
                     }
                 }
             }
+            Msg::Act(Action::ProjectPictures(names)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.projects.want_pictures(names);
+                    }
+                }
+            }
             Msg::Act(Action::Pictures(action)) => {
                 if self.current() {
                     if let Some(direct) = &self.direct {
@@ -775,9 +783,11 @@ impl Actor {
     fn link_turn(&mut self, now: u64) {
         // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
         let verified = std::mem::take(&mut self.verified);
-        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects };
+        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects && !matches!(self.engine.st.status, Standing::Removed | Standing::Replaced) };
+        // Nothing the other computers gave stays once nothing is shared, or once this one is no longer among them.
         if std::mem::replace(&mut self.shares, shares) && !shares {
             orbiters_projects::character::packed::Folders::default().keep_only_from(&[]);
+            orbiters_project_sync::pictures::keep_only_from(&crate::device_link::covers(self.engine.id()), &[]);
         }
         let on = self.ctl.view().settings.devices.sync && self.granted() && self.engine.ready() && self.current();
         #[cfg(test)]
@@ -877,10 +887,15 @@ impl Actor {
             let active = current.clone();
             let project_ctl = self.ctl.clone();
             let game = self.ctl.clone();
+            let (pictures_ctl, pictures_link, pictures_on) = (self.ctl.clone(), direct.projects.clone(), current.clone());
             direct.projects_turn(&self.engine, view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
                 let view = project_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
-            }), Arc::new(move || game.copies_wait()));
+            }), Arc::new(move || game.copies_wait()), Arc::new(move || {
+                if pictures_on() {
+                    pictures_ctl.devices_project_picture_came(generation, &pictures_link)
+                }
+            }));
             let (avatar_ctl, avatars_on, game) = (self.ctl.clone(), current.clone(), self.ctl.clone());
             let (shown, link, active, worn) = (self.ctl.clone(), direct.avatars.clone(), current.clone(), self.ctl.clone());
             direct.avatars_turn(view.settings.devices.sync && view.settings.devices.share_projects, verified, Arc::new(move || {
@@ -1497,7 +1512,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_) => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_) => Ok(()),
                 Action::VrchatAnswer { question, code, account, consent } => {
                     if let (Some(share), Some(scope)) = (&self.share, &scope) {
                         share.answer(scope, question, code, account, *consent);
@@ -1748,6 +1763,7 @@ impl Actor {
             parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone(), about: about(p) }).collect(),
             held_back: self.held_back,
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
+            project_pictures: self.direct.as_ref().map_or(0, |l| l.projects.pictures()),
             reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             avatar: self.direct.as_ref().and_then(|l| l.avatars.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
@@ -1870,7 +1886,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
                     match &msg {
                         Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
-                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
+                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
                         Msg::Stop | Msg::Resync | Msg::Shares | Msg::Act(_) => immediate = true,
                     }
@@ -2664,6 +2680,18 @@ impl Controller {
         });
     }
 
+    /// A sharp picture of another computer's project came: the page looks at what is kept again. Straight into the view, as the others.
+    pub(crate) fn devices_project_picture_came(&self, generation: u64, link: &orbiters_project_sync::Exchange) {
+        self.update_if(|s| {
+            let now = link.pictures();
+            if s.devices.generation != generation || s.devices.project_pictures == now {
+                return false;
+            }
+            s.devices.project_pictures = now;
+            true
+        });
+    }
+
     /// What there is to say of the avatar Home asked the other computers for changed.
     pub(crate) fn devices_avatar_shown(&self, generation: u64, link: &orbiters_avatar_link::Exchange) {
         self.update_if(|s| {
@@ -2687,6 +2715,13 @@ impl Controller {
                 drop(rt);
                 if let (Action::Reconstruct(action), true) = (command.action, current) {
                     link.command(action);
+                }
+            }
+            Some(h) if h.generation == command.generation && matches!(command.action, Action::ProjectPictures(_)) => {
+                let (link, current) = (h.projects.clone(), !rt.stop && h.epoch == epoch && !h.fence.load(Ordering::SeqCst));
+                drop(rt);
+                if let (Action::ProjectPictures(names), true) = (command.action, current) {
+                    link.want_pictures(names);
                 }
             }
             Some(h) if h.generation == command.generation && matches!(command.action, Action::Avatar(_)) => {
@@ -2714,7 +2749,7 @@ impl Controller {
                 }
             }
             // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
-            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
+            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));

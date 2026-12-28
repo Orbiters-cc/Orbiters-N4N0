@@ -61,7 +61,7 @@ pub(crate) fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<Atom
         data: root.join("data"),
         destination: dest,
         key: [42; 32],
-        list: Arc::new(move || list.locked().iter().map(|p| Local { path: p.clone(), hidden: true, cover_jpeg: String::new() }).collect()),
+        list: Arc::new(move || list.locked().iter().map(|p| Local { path: p.clone(), hidden: true, cover_jpeg: String::new(), picture: None }).collect()),
         register: Arc::new(move |path| {
             if orbiters_projects::gallery::add(&vcc, path).is_err() {
                 return false;
@@ -79,9 +79,15 @@ pub(crate) fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<Atom
         current: Arc::new(|| true),
         playing: Arc::new(|| false),
         wake: Arc::new(|| {}),
+        pictures: root.join("pictures"),
+        picture_came: Arc::new(|| {}),
+        busy: Arc::new(|| false),
     }
 }
 pub(crate) fn start(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, ex: Option<&Exchange>) -> Arc<Background> {
+    start_with(board, root, seed, other, ex.map_or_else(Handlers::new, |s| s.handlers(Handlers::new())))
+}
+pub(crate) fn start_with(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, handlers: Handlers) -> Arc<Background> {
     let mut cfg = Config::new([seed; 32], root.join(seed.to_string()));
     cfg.bind = Bind::Loopback;
     cfg.lan_discovery = false;
@@ -93,7 +99,7 @@ pub(crate) fn start(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, 
             board.device(device_id_of(&[seed; 32])),
             Arc::new(NoBlobs),
             Arc::new(FixedCost::default()),
-            ex.map_or_else(Handlers::new, |s| s.handlers(Handlers::new())),
+            handlers,
         )
         .unwrap(),
     )

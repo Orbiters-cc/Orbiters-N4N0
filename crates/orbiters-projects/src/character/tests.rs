@@ -2,7 +2,7 @@ use super::*;
 use crate::avatars::Avatar;
 use std::fs;
 
-fn fixture() -> (tempfile::TempDir, Source) {
+pub(super) fn fixture() -> (tempfile::TempDir, Source) {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().to_owned();
     fs::create_dir(project.join("Assets")).unwrap();

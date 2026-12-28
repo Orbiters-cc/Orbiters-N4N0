@@ -7,7 +7,8 @@ use super::Running;
 
 /// The events asked for (each a provider and its ids).
 const WHICH: &str = "((Provider[@Name='User32'] and EventID=1074) or (Provider[@Name='EventLog'] and (EventID=6006 or EventID=6008)) \
-or (Provider[@Name='Microsoft-Windows-Winlogon'] and EventID=7002) or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=13) \
+or (Provider[@Name='Microsoft-Windows-Winlogon'] and (EventID=7001 or EventID=7002)) or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=13) \
+or (Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27) \
 or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=41 or EventID=42 or EventID=107 or EventID=109 or EventID=506 or EventID=507)) \
 or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID=2004) or (Provider[@Name='Display'] and EventID=4101))"; // i18n: not shown (a query)
 
@@ -16,14 +17,22 @@ or (Provider[@Name='Microsoft-Windows-Resource-Exhaustion-Detector'] and EventID
 enum What {
     /// The person signs out, or Windows shuts down or starts again.
     Leaving(&'static str),
-    Sleeps,
+    SignsIn,
+    /// Sleep, or what a shutdown is with fast startup: the state it goes to and why, by the kernel's own numbers.
+    Sleeps(Option<u32>, Option<u32>),
     Wakes,
     /// Windows started after it had stopped without shutting down (the power, a stop error).
     Stopped,
+    /// Windows started, by its boot type: 0 from nothing, [`FAST`], [`HIBERNATED`].
+    Started(Option<u32>),
     ShortOfMemory(Memory),
     /// The graphics driver stopped answering and was started again.
     GraphicsRestarted,
 }
+
+/// After a shutdown with fast startup: the kernel had only been put to sleep.
+const FAST: u32 = 1;
+const HIBERNATED: u32 = 2;
 
 /// Windows' word that memory ran out: what programs held of the most it can give, the app's part and VRChat's (MB; 0: not among the largest).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +61,13 @@ fn last_sign(before: &Running) -> i64 {
 /// The text of the first `<name>…</name>` in `xml`, and what follows it.
 fn tag<'a>(xml: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     xml.split_once(&format!("<{name}>"))?.1.split_once(&format!("</{name}>"))
+}
+
+/// The number an event gives as `name` (`5` or `0x5`).
+fn number(xml: &str, name: &str) -> Option<u32> {
+    let after = xml.split_once(&format!("Name='{name}'>")).or_else(|| xml.split_once(&format!("Name=\"{name}\">")))?.1;
+    let value = after.split('<').next()?.trim();
+    value.strip_prefix("0x").map_or_else(|| value.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())
 }
 
 fn memory(xml: &str) -> Memory {
@@ -83,9 +99,11 @@ fn read(events: &[String]) -> Around {
             let what = match (provider, id) {
                 ("User32", 1074) => What::Leaving("a shutdown or restart was asked for"), // i18n: not shown (a report)
                 ("Microsoft-Windows-Winlogon", 7002) => What::Leaving("the person signed out"), // i18n: not shown (a report)
+                ("Microsoft-Windows-Winlogon", 7001) => What::SignsIn,
+                ("Microsoft-Windows-Kernel-Boot", 27) => What::Started(number(xml, "BootType")), // i18n: not shown (a name of an event)
                 ("EventLog", 6006) | ("Microsoft-Windows-Kernel-General", 13) | ("Microsoft-Windows-Kernel-Power", 109) => What::Leaving("Windows shut down"), // i18n: not shown (a report)
                 ("EventLog", 6008) | ("Microsoft-Windows-Kernel-Power", 41) => What::Stopped,
-                ("Microsoft-Windows-Kernel-Power", 42 | 506) => What::Sleeps,
+                ("Microsoft-Windows-Kernel-Power", 42 | 506) => What::Sleeps(number(xml, "TargetState"), number(xml, "Reason")), // i18n: not shown (names of an event)
                 ("Microsoft-Windows-Kernel-Power", 107 | 507) => What::Wakes,
                 ("Microsoft-Windows-Resource-Exhaustion-Detector", 2004) => What::ShortOfMemory(memory(xml)),
                 ("Display", 4101) => What::GraphicsRestarted,
@@ -111,9 +129,17 @@ impl Around {
             return None;
         }
         let (mut from, mut slept, mut asleep) = (last_sign(before) - STILL_THERE_S, 0, None);
+        // Whether the computer last went to sleep as the run was still there: what a shutdown with fast startup is, told by the start after it.
+        let mut slept_with_it = false;
         for (at, what) in &self.0 {
             match what {
-                What::Sleeps if *at >= from => asleep = asleep.or(Some(*at)),
+                What::Sleeps(..) => {
+                    slept_with_it = *at >= from && at - slept <= last_sign(before) + STILL_THERE_S;
+                    if *at >= from {
+                        asleep = asleep.or(Some(*at));
+                    }
+                }
+                What::Started(Some(FAST)) if slept_with_it => return Some("Windows shut down (fast startup)"), // i18n: not shown (a report)
                 What::Wakes => slept += asleep.take().map_or(0, |s| at - s),
                 What::Leaving(how) if *at >= from && at - slept <= last_sign(before) + STILL_THERE_S => return Some(how),
                 // It ran on past an earlier one (cancelled).
@@ -133,11 +159,13 @@ impl Around {
         };
         let nearest = |of: fn(&What) -> bool| self.0.iter().filter(|(_, w)| of(w)).min_by_key(|(at, _)| (at - sign).abs());
         let mut out = Vec::new();
-        let kinds: [fn(&What) -> bool; 6] = [
+        let kinds: [fn(&What) -> bool; 8] = [
             |w| matches!(w, What::Leaving(_)),
             |w| matches!(w, What::Stopped),
-            |w| matches!(w, What::Sleeps),
+            |w| matches!(w, What::Sleeps(..)),
             |w| matches!(w, What::Wakes),
+            |w| matches!(w, What::Started(_)),
+            |w| matches!(w, What::SignsIn),
             |w| matches!(w, What::ShortOfMemory(_)),
             |w| matches!(w, What::GraphicsRestarted),
         ];
@@ -147,7 +175,13 @@ impl Around {
             out.push(match what {
                 What::Leaving(how) => format!("{how} {when}"), // i18n: not shown (a report)
                 What::Stopped => format!("the computer had stopped without shutting down (said {when})"), // i18n: not shown (a report)
-                What::Sleeps => format!("the computer went to sleep {when}"), // i18n: not shown (a report)
+                What::Sleeps(None, None) => format!("the computer went to sleep {when}"), // i18n: not shown (a report)
+                What::Sleeps(state, why) => format!("the computer went to sleep {when} (to state {state:?}, reason {why:?})"), // i18n: not shown (a report)
+                What::SignsIn => format!("somebody signed in {when}"), // i18n: not shown (a report)
+                What::Started(Some(0)) => format!("Windows started from nothing {when}"), // i18n: not shown (a report)
+                What::Started(Some(FAST)) => format!("Windows started after a fast startup's shutdown {when}"), // i18n: not shown (a report)
+                What::Started(Some(HIBERNATED)) => format!("the computer came back from hibernation {when}"), // i18n: not shown (a report)
+                What::Started(kind) => format!("Windows started {when} (kind {kind:?})"), // i18n: not shown (a report)
                 What::Wakes => format!("the computer woke {when}"), // i18n: not shown (a report)
                 What::ShortOfMemory(m) => format!(
                     "Windows said memory ran out {when}: {} of {} MB given, the app's programs {} MB, VRChat {} MB", // i18n: not shown (a report)
@@ -215,6 +249,22 @@ mod tests {
         ]);
         assert!(slept.ended_with_windows(&run(), None).is_some());
         assert_eq!(read(&[]).ended_with_windows(&run(), None), None);
+    }
+
+    /// A shutdown with fast startup puts the kernel to sleep, and only the start after it says so; a computer that hibernated under a run
+    /// that then ended is still a report, with what Windows said of it.
+    #[test]
+    fn a_fast_startup_s_shutdown_is_told_from_a_night_s_sleep() {
+        let sleep = |at| event("Microsoft-Windows-Kernel-Power", 42, at, "<EventData><Data Name='TargetState'>5</Data><Data Name='Reason'>6</Data></EventData>");
+        let woke = event("Microsoft-Windows-Kernel-Power", 107, "18:00:01", "");
+        let start = |kind: &str| event("Microsoft-Windows-Kernel-Boot", 27, "18:00:02", &format!("<EventData><Data Name='BootType'>{kind}</Data></EventData>"));
+        assert_eq!(read(&[sleep("10:00:20"), woke.clone(), start("1")]).ended_with_windows(&run(), None), Some("Windows shut down (fast startup)"));
+        // The run was gone long before that shutdown.
+        assert_eq!(read(&[sleep("12:00:00"), woke.clone(), start("0x1")]).ended_with_windows(&run(), None), None);
+        let hibernated = read(&[sleep("10:00:20"), woke, start("0x2")]);
+        assert_eq!(hibernated.ended_with_windows(&run(), None), None);
+        let said = hibernated.said(&run()).join(" · ");
+        assert!(said.starts_with("the computer went to sleep 20 s after its last sign of life (to state Some(5), reason Some(6))") && said.contains("came back from hibernation"), "{said}");
     }
 
     /// Who held the memory is said for the app and VRChat alone.

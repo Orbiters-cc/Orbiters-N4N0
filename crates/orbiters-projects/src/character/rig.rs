@@ -357,7 +357,14 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             };
             // MA keeps the proxy aligned in the editor. Its saved world
             // transform includes the chosen keep-position/rotation options.
-            merge(c, rig, o, target, false, "", "");
+            // (An older one, and one that says nothing, stays where it was saved.)
+            let align = match v.get("attachmentMode").as_i64() {
+                Some(0 | 1) => (true, true),
+                Some(3) => (true, false),
+                Some(4) => (false, true),
+                _ => (false, false),
+            };
+            merge(c, rig, o, target, false, "", "", align);
         }
         if v.at(&["references", "RefIds"])
             .items()
@@ -369,7 +376,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
         let ma = v.get("mergeTarget");
         if !ma.is_null() {
             let dest = rig.objects.get(&id(ma.get("targetObject"))).copied().or_else(|| path(&c.skeleton, 0, ma.get("referencePath").as_str()?));
-            merge(c, rig, o, dest, true, v.get("prefix").str_or(""), v.get("suffix").str_or(""));
+            merge(c, rig, o, dest, true, v.get("prefix").str_or(""), v.get("suffix").str_or(""), (false, false));
         }
         for link in links(v) {
             let Some(&src) = rig.objects.get(&id(link.get("propBone"))) else {
@@ -386,7 +393,9 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
                 };
                 path(&c.skeleton, base, target.get("offset").str_or(""))
             });
-            merge(c, rig, src, dst, link.get("recursive").as_bool().unwrap_or(true), "", link.get("removeBoneSuffix").str_or(""));
+            let on = |k: &str| link.get("version").as_i64().is_some_and(|v| v >= 7) && link.get(k).as_bool() == Some(true);
+            let align = (on("alignPosition"), on("alignRotation"));
+            merge(c, rig, src, dst, link.get("recursive").as_bool().unwrap_or(true), "", link.get("removeBoneSuffix").str_or(""), align);
         }
     }
     // A fitted garment can retain its own small skeleton without an
@@ -411,19 +420,25 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
                 && s.children(hips).any(|k| s.names[j] == s.names[k])
         });
         if matches {
-            merge(c, rig, i, Some(hips), true, "", "");
+            merge(c, rig, i, Some(hips), true, "", "", (false, false));
         }
     }
     Ok(())
 }
 
-fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recursive: bool, prefix: &str, suffix: &str) {
+fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recursive: bool, prefix: &str, suffix: &str, align: (bool, bool)) {
     let s = &c.skeleton;
     let Some(dst) = dst.filter(|&x| !s.under(x, src)) else {
         c.left_out.push(format!("Armature target missing for {}", s.names[src]));
         return;
     };
     rig.target[src] = dst;
+    let mut on = |i: usize, bone: usize| {
+        if align.0 || align.1 {
+            rig.places.push((i, follow::Place::On { bone, position: align.0, rotation: align.1 }));
+        }
+    };
+    on(src, dst);
     if !recursive {
         return;
     }
@@ -443,6 +458,7 @@ fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recur
         if let Some(j) = target {
             mapped.insert(i, j);
             rig.target[i] = j;
+            on(i, j);
         }
     }
 }
@@ -452,16 +468,19 @@ fn merge(c: &mut Character, rig: &mut Rig, src: usize, dst: Option<usize>, recur
 // can come after the garment in the source file, so reorder parents first.
 pub(super) fn attach(c: &mut Character, rig: &mut Rig, components: &mut [Component]) -> Result<()> {
     let s = &c.skeleton;
-    if rig.target.iter().enumerate().all(|(i, &t)| i == t) {
+    if rig.target.iter().enumerate().all(|(i, &t)| i == t) && rig.hung.is_empty() && rig.places.is_empty() {
         return Ok(());
     }
     let mut children = vec![vec![]; s.len()];
     let mut parents = s.parents.clone();
     let (mut pos, mut rot, mut scale) = (s.rest_pos.clone(), s.rest_rot.clone(), s.rest_scale.clone());
+    let world = follow::placed(s, &rig.places);
     for i in 1..rig.target.len() {
         let j = rig.target[i];
-        if i != j {
-            let local = s.world[j].inverse() * s.world[i];
+        let j = if i != j { Some(j) } else { rig.hung.get(&i).copied() };
+        // (What follows from where it hangs already has its place there too.)
+        if let Some(j) = j.or_else(|| rig.places.iter().any(|p| p.0 == i).then(|| s.parents[i] as usize)) {
+            let local = world[j].inverse() * world[i];
             if !local.is_finite() || local.determinant().abs() < 1e-12 {
                 c.left_out.push(format!("Zero scale at clothing link {}", s.names[i]));
                 rig.target[i] = i;

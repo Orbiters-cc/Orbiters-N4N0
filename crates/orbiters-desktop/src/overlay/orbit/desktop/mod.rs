@@ -176,6 +176,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         super::ground::follow_settings(&snap.settings);
         backend.shown(settling.turn(snap.n4n0.account_epoch, turn), orbiters_n4n0::Surface::Overlay);
         if client.should_close() || !super::wanted_on_desktop(&snap) {
+            // Nothing here needs putting back: taking it down one by one (a capture's thread waited for, the hooks', the graphics card)
+            // kept the process there until it was ended from outside, 3 s at every Quit and update (59530, 59600).
+            #[cfg(not(test))]
+            crate::ipc::leave_now();
+            #[cfg(test)]
             return Ok(());
         }
         let mismatch_on = crate::mismatch::switches(&snap.settings).buttons;

@@ -59,9 +59,6 @@ pub(super) fn read(c: &mut Character, rig: &Rig, components: &[Component], d: &V
                 c.left_out.push(format!("{name} uses the saved meshes and materials only. Upload-time changes are not applied."));
             }
         }
-        if !v.get("GlobalWeight").is_null() || !v.get("FreezeToWorld").is_null() || !v.get("TargetTransform").is_null() {
-            c.left_out.push(format!("VRChat constraint on {}", c.skeleton.names[o]));
-        }
         if v.get("bonesAsSpheres").is_null() {
             continue;
         }

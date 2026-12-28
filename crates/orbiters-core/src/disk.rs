@@ -9,9 +9,9 @@ static FULL: AtomicU64 = AtomicU64::new(0);
 pub const NEARLY_FULL: u64 = 200 << 20;
 
 /// Whether a line of the log ([`crate::app_log`]) says a disk was full: the kind and the systems' codes of a write that
-/// found no room (Windows 112 and 39; 28 elsewhere).
+/// found no room (Windows 112 and 39; 28 elsewhere), and SQLite's own word for it.
 fn says_full(line: &str) -> bool {
-    line.contains("StorageFull") || line.contains("(os 112)") || (cfg!(windows) && line.contains("(os 39)")) || (cfg!(not(windows)) && line.contains("(os 28)")) // i18n: not shown
+    line.contains("StorageFull") || line.contains("SQLite: DiskFull") || line.contains("(os 112)") || (cfg!(windows) && line.contains("(os 39)")) || (cfg!(not(windows)) && line.contains("(os 28)")) // i18n: not shown
 }
 
 /// Counts a line that says a disk was full; true when this process had said so before. Production 12-18..12-22: one full
@@ -199,7 +199,8 @@ mod tests {
         let before = super::times_full();
         assert!(!super::said_again(&line), "the first is said");
         assert!(super::said_again(&line) && super::said_again(&format!("a file could not be written: {full}")));
-        assert_eq!(super::times_full(), before + 3);
+        assert!(super::said_again("videos: the history could not be written (SQLite: DiskFull)"), "a database's words for it are another writer's");
+        assert_eq!(super::times_full(), before + 4);
         assert!(!super::said_again("a file could not be written: PermissionDenied (os 5)"));
     }
 

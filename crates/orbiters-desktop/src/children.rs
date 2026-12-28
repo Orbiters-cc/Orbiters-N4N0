@@ -270,9 +270,11 @@ impl Family {
         }
         // What was ended is waited for a moment, so that it is gone when this returns.
         wait_for_exit(&known, Duration::from_secs(2));
+        // Windows refuses to end a program that is leaving already (0x80070005): it has a while longer to be gone.
+        until_gone(|| refused.iter().any(|(k, _)| k.still_there()), LEAVING_LONGER);
         for (k, e) in refused {
             if k.still_there() {
-                log_warn!("{what} (process {}) still running after the final quit wait: {e}", k.pid, what = Word(k.what), e = e);
+                log_warn!("{what} (process {}) still running after the final quit wait: {e}; its exit code is set: {ending}", k.pid, what = Word(k.what), e = e, ending = k.ending()); // i18n: not shown (a log's line)
             } else {
                 log_info!("{what} left during the final quit wait", what = Word(k.what));
             }
@@ -281,9 +283,16 @@ impl Family {
     }
 }
 
+/// What a program Windows would not end, as it was leaving, still gets after the others are gone.
+const LEAVING_LONGER: Duration = Duration::from_secs(4);
+
 fn wait_for_exit(known: &[Known], wait: Duration) {
+    until_gone(|| known.iter().any(Known::still_there), wait);
+}
+
+fn until_gone(there: impl Fn() -> bool, wait: Duration) {
     let until = Instant::now() + wait;
-    while known.iter().any(Known::still_there) && Instant::now() < until {
+    while Instant::now() < until && there() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }

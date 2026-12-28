@@ -1,0 +1,11 @@
+{
+  "Delete the selected": "選択したものを削除",
+  "Delete the {count} selected?": "選択した{count}件を削除しますか?",
+  "Delete this picture?": "この写真を削除しますか?",
+  "Delete this 3D capture?": "この3Dキャプチャを削除しますか?",
+  "Moves them to the Recycle Bin.": "ごみ箱に移動します。",
+  "Moves them to the Trash.": "ゴミ箱に移動します。",
+  "What is on Orbiters stays there.": "Orbitersにあるものはそのまま残ります。",
+  "{name} was not deleted: {error}": "{name}は削除されませんでした: {error}",
+  "Moved to the {bin}": "{bin}に移動しました"
+}

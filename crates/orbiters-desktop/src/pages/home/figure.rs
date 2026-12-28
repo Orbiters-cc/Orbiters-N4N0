@@ -1,5 +1,5 @@
 //! The worn avatar on Home (batch 1252), its place on the page: the free column between the side menu and Home's content
-//! ([`place`]), the name of its animation and "Change animation" under its feet ([`controls`]), and the gallery of the
+//! ([`place`]), its name over its head ([`called`]), "Change animation" under its feet ([`controls`]), and the gallery of the
 //! animations at its right, over the content ([`gallery`]). The character itself is `crate::home_character`'s.
 //!
 //! The content moves aside only once the character is there, with a short move, and back when it goes: until then, and wherever
@@ -22,8 +22,11 @@ const LANE_W: f32 = 239.0;
 const DRAWN_AT: f32 = 846.0;
 /// How far under the side menu's right edge the lane begins (the menu's own margin there is free).
 const UNDER_MENU: f32 = 16.0;
-/// From the ground to the window's foot: the animation's name and the buttons stand there, one under the other.
-const UNDER_FEET: f32 = 100.0;
+/// From the ground to the window's foot: the buttons stand there, one under the other.
+const UNDER_FEET: f32 = 82.0;
+/// The avatar's name stands over its ears, which go this much of its height over the head, and never nearer to the page's top.
+const EARS: f32 = 0.11;
+const UNDER_TOP: f32 = 14.0;
 /// The character's height, of the page's.
 const TALL: f32 = 0.74;
 /// The content's margin without a character.
@@ -201,12 +204,34 @@ fn widths(change: f32, own: Option<f32>, most: f32) -> (f32, Option<(f32, Shows)
 const BETWEEN: f32 = 6.0;
 const ICON_ALONE: f32 = 32.0;
 
-/// Under its feet: the animation's name, the button that offers the others, and where the animation shows something a person can
+/// Over it (`card`: its picture stands there instead): what the avatar is called. `top`: where the page's title bar ends.
+pub fn called(ui: &mut Ui, lane: Lane, top: f32, card: bool, name: &str, shown: f32) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+    let most = lane.right - 4.0 - left;
+    let title = Txt::new(name, 14.5).weight(weight::SEMIBOLD);
+    let wide = widgets::text_size(ui, &title).x.min(most);
+    let over = if card { portrait_at(lane).top() - 20.0 } else { lane.floor - lane.height * (1.0 + EARS) - 12.0 };
+    let at = pos2(((lane.left + lane.right) * 0.5).max(left + wide * 0.5), over.max(top + UNDER_TOP));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(at, vec2(wide, 20.0))).id_salt("home-figure-name"));
+    ui.multiply_opacity(shown);
+    let p = ui.painter();
+    // It stands on whatever the background is: a soft shadow under it, no box.
+    if !orbiters_ui::retro::on() {
+        paint::shadow(p, Rect::from_center_size(at, vec2(wide, 10.0)), 5.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.55));
+    }
+    widgets::text_truncated(p, at, Align2::CENTER_CENTER, &title, most);
+}
+
+/// Under its feet: the button that offers the other animations, and where the animation shows something a person can
 /// make theirs (a drawing, a model), the button for that.
 pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wears: &mut clothes::State, lane: Lane, shown: f32) -> Buttons {
     let ctx = ui.ctx().clone();
     let playing = host.playing(&cx.snap.settings.home);
-    let (name, kind) = (name(playing), Kind::of(playing));
+    let kind = Kind::of(playing);
     let label = tr(CHANGE);
     let mid = (lane.left + lane.right) * 0.5;
     // (The lane begins under the side menu; what stands here does not.)
@@ -216,20 +241,11 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     let (words, more) = (txt(label), kind.map(|k| txt(k.words().0)));
     let said = widgets::text_size(ui, &words).x;
     let (wide, beside) = widths(said, more.as_ref().map(|t| widgets::text_size(ui, t).x), most);
-    let whole = Rect::from_center_size(pos2(mid, lane.floor + 44.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
+    let whole = Rect::from_center_size(pos2(mid, lane.floor + 21.0), vec2(wide + beside.map_or(0.0, |b| BETWEEN + b.0), 26.0));
     let whole = whole.translate(vec2((left - whole.left()).max(0.0), 0.0));
     let change = Rect::from_min_size(whole.min, vec2(wide, 26.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole).id_salt("home-figure"));
     ui.multiply_opacity(shown);
-    let p = ui.painter().clone();
-    // The name stands on whatever the feet and the background are: a soft shadow under it, no box.
-    let title = Txt::new(name, 14.5).weight(weight::SEMIBOLD);
-    let at = pos2(mid, lane.floor + 17.0);
-    if !orbiters_ui::retro::on() {
-        let w = widgets::text_size(&ui, &title).x.min(most);
-        paint::shadow(&p, Rect::from_center_size(at, vec2(w, 10.0)), 5.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.55));
-    }
-    widgets::text_truncated(&p, at, Align2::CENTER_CENTER, &title, most);
     widgets::note_control(&ctx, label, change, true);
     if chip(&ui, change, "home-change-animation", icons::FILM_STRIP, &words, first(said, wide), is_open(&ctx)).1 {
         open(&ctx, !is_open(&ctx));
@@ -270,11 +286,15 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, wea
     Buttons { change, own: add, clothes }
 }
 
-/// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be. Answers where it ends.
-pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f32) -> f32 {
+fn portrait_at(lane: Lane) -> Rect {
     let mid = (lane.left + lane.right) * 0.5;
     let wide = (lane.right - lane.left - 44.0).clamp(96.0, 220.0);
-    let rect = Rect::from_center_size(pos2(mid + UNDER_MENU * 0.5, lane.floor - lane.height * 0.5), vec2(wide, (wide * 0.75).round()));
+    Rect::from_center_size(pos2(mid + UNDER_MENU * 0.5, lane.floor - lane.height * 0.5), vec2(wide, (wide * 0.75).round()))
+}
+
+/// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be. Answers where it ends.
+pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f32) -> f32 {
+    let rect = portrait_at(lane);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-figure-card"));
     ui.multiply_opacity(shown);
     let (p, round) = (ui.painter(), theme::squircle(18.0));

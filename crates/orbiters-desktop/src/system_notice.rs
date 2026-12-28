@@ -59,6 +59,19 @@ fn refusal(domain: &str, code: i64) -> NotShown {
     }
 }
 
+/// What Windows' refusal of a notification says, by its number (winerror.h's `WPN_E_*`): its notification service is not there
+/// (0x803E0105, "the notification platform is unavailable"), or the person, or whoever looks after
+/// the computer, turned notifications off. States of the computer, not failures of the app's.
+#[cfg_attr(not(any(test, windows)), allow(dead_code))]
+fn windows_refusal(code: u32) -> NotShown {
+    let state = match code {
+        0x803E_0105 => "Windows' notification service is not there, its number", // i18n: not shown (the log)
+        0x803E_0111 | 0x803E_0112 | 0x803E_0114 => "notifications are off in Windows, its number", // i18n: not shown (the log)
+        _ => return NotShown::failed("Windows did not take it, its number", Some(i64::from(code))), // i18n: not shown (the log)
+    };
+    NotShown { why: Fault { what: state, code: Some(i64::from(code)) }, chosen: true }
+}
+
 /// What [`Reach`] is now. Elsewhere than on a Mac this is [`here`] alone; a Mac's last answer of Notification Center is
 /// read again in the background, never waited for (a frame asks it).
 pub fn reach() -> Reach {
@@ -144,7 +157,8 @@ pub fn take_routed_of(what: &str) -> Vec<(String, String, bool)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotShown {
     pub why: Fault,
-    /// The person turned the app's notifications off, or has yet to answer the system: nothing failed.
+    /// The person turned the app's notifications off or has yet to answer the system, or the system gives none on this computer:
+    /// nothing of the app's failed.
     pub chosen: bool,
 }
 
@@ -618,7 +632,7 @@ mod win {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
         };
-        shown().map_err(|e| NotShown::failed("Windows did not take it, its number", Some(i64::from(e.code().0 as u32)))) // i18n: not shown (the log)
+        shown().map_err(|e| super::windows_refusal(e.code().0 as u32))
     }
 }
 
@@ -645,6 +659,14 @@ mod tests {
         fail_for("Told Sparrow");
         assert!(!told("a test", "Told Sparrow", ""), "the caller tells it in the window");
         assert!(told("a test", "Told Finch", "") && take_shown_of("Told Finch").len() == 1);
+    }
+
+    /// Notifications turned off on a computer are its state, said in the log with their number; any other number is a failure.
+    #[test]
+    fn windows_without_notifications_is_no_failure() {
+        let off = windows_refusal(0x803E_0105);
+        assert!(off.chosen && off.plain().ends_with(" 2151547141"), "{off:?}");
+        assert!(windows_refusal(0x803E_0111).chosen && !windows_refusal(0x8007_0005).chosen && !windows_refusal(0x803E_0110).chosen);
     }
 
     #[test]

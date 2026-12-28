@@ -4,11 +4,15 @@ use crate::discovery::Project;
 pub use crate::scene::Limits;
 mod cache;
 mod components;
+mod frames;
 mod fx;
 mod expressions;
+pub(crate) mod eyes;
+pub(crate) mod follow;
 mod large_mesh;
 mod mesh;
 pub mod packed;
+pub(crate) mod paint;
 mod pictures;
 mod rig;
 pub(crate) mod surface;
@@ -107,6 +111,7 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
         .collect();
     components.sort_by_key(|x| x.0);
     rig::humanoid(&mut c, &mut rig, &components, &graph, &descriptor, &mut loader)?;
+    follow::read(&mut c, &mut rig, &components);
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;
@@ -127,12 +132,54 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
     Ok(Arc::new(c))
 }
 
+/// What could not be shown, by kind and with a count: for the log, where the person's own names (of a mesh, a bone, a file)
+/// have no place. A line that names none stays as it is.
+pub fn kinds(left_out: &[String]) -> Vec<String> {
+    // i18n: not shown (the log)
+    const COUNTED: [(&str, &str); 8] = [
+        ("a mesh that is not in the project", "meshes that are not in the project"),
+        ("has weights on missing bones", "meshes with weights on missing bones"),
+        ("Armature target missing for", "links to an armature that is not there"),
+        ("Zero scale at clothing link", "clothing links of no size"),
+        ("Material: ", "materials that could not be read"),
+        ("Screen overlay ", "overlays of the whole screen"),
+        ("Picture ", "pictures that could not be read"),
+        ("", "files that could not be read"),
+    ];
+    const PLAIN: [&str; 11] = [
+        "Shader ",
+        "Complex FX layers",
+        "FX controller",
+        "Some references are absent",
+        "No humanoid definition",
+        "VRCFury ",
+        "MyCustomBase uses",
+        "My Avatar uses",
+        "Could not cache",
+        "constraints are shown as they rest",
+        "that hang from nothing go with the body",
+    ];
+    let (mut said, mut counts) = (vec![], [0; COUNTED.len()]);
+    for line in left_out {
+        if PLAIN.iter().any(|p| line.starts_with(p)) || PLAIN[9..].iter().any(|p| line.ends_with(p)) {
+            said.push(if line.starts_with(PLAIN[8]) { "Could not cache this avatar".into() } else { line.clone() });
+        } else if let Some(k) = COUNTED.iter().position(|c| if c.0.starts_with(|l: char| l.is_uppercase()) { line.starts_with(c.0) } else { line.contains(c.0) }) {
+            counts[k] += 1;
+        }
+    }
+    said.extend(COUNTED.iter().zip(counts).filter(|(_, n)| *n > 0).map(|(c, n)| format!("{n} {}", c.1)));
+    said
+}
+
 #[derive(Default)]
 struct Rig {
     transforms: HashMap<i64, usize>,
     objects: HashMap<i64, usize>,
     active: Vec<bool>,
     target: Vec<usize>,
+    /// What hangs from something else than its parent, itself still a bone.
+    hung: HashMap<usize, usize>,
+    places: Vec<(usize, follow::Place)>,
 }
 type Component<'a> = (i64, usize, bool, &'a Value);
 fn id(v: &Value) -> i64 {
@@ -149,3 +196,5 @@ fn rotation(q: [f32; 4]) -> Quat {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod look_tests;

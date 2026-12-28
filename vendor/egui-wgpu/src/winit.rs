@@ -17,6 +17,23 @@ struct SurfaceState {
     resizing: bool,
     needs_reconfigure: bool,
     needs_recreate: bool,
+    /// Orbiters - N4N0 (batch 1263): how many times in a row it could not be configured, and when it is tried again.
+    refused: u32,
+    again_at: Option<web_time::Instant>,
+}
+
+/// Orbiters - N4N0 (batch 1263): what an error scope caught, which natively is known as soon as it is closed.
+fn said_now(caught: impl Future<Output = Option<wgpu::Error>>) -> Option<wgpu::Error> {
+    let mut waker = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(caught).poll(&mut waker) {
+        std::task::Poll::Ready(said) => said,
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// Orbiters - N4N0 (batch 1263): how long after the `refused`th refusal in a row the surface is made anew.
+fn again_after(refused: u32) -> std::time::Duration {
+    std::time::Duration::from_millis((50_u64 << refused.saturating_sub(1).min(5)).min(1000))
 }
 
 /// Everything you need to paint egui with [`wgpu`] on [`winit`].
@@ -120,7 +137,7 @@ impl Painter {
     }
 
     fn configure_surface(
-        surface_state: &SurfaceState,
+        surface_state: &mut SurfaceState,
         render_state: &RenderState,
         config: &SurfaceConfig,
     ) {
@@ -159,9 +176,32 @@ impl Painter {
             surf_config.desired_maximum_frame_latency = desired_maximum_frame_latency;
         }
 
+        // Orbiters - N4N0 (batch 1263): a surface the system refused has no pictures to draw in, and on DX12 its swap chain is
+        // gone: it is made anew at a later frame, or the window would stand still (black, had it never shown anything) until it is resized.
+        let scope = render_state
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);
+        if let Some(err) = said_now(scope.pop()) {
+            surface_state.refused = surface_state.refused.saturating_add(1);
+            let wait = again_after(surface_state.refused);
+            surface_state.again_at = Some(web_time::Instant::now() + wait);
+            surface_state.needs_recreate = true;
+            if surface_state.refused == 1 {
+                log::warn!("The window's surface was refused, it is made again: {err}");
+            }
+        } else {
+            if surface_state.refused > 0 {
+                log::warn!("The window's surface is back after {} refusals", surface_state.refused);
+            }
+            if surface_state.refused > 0 {
+                surface_state.needs_recreate = false;
+            }
+            surface_state.refused = 0;
+            surface_state.again_at = None;
+        }
     }
 
     /// Drop the existing [`wgpu::Surface`] for `viewport_id` and create a fresh one for the
@@ -180,14 +220,16 @@ impl Painter {
             return Ok(());
         };
 
-        let surface = self.instance.create_surface(Arc::clone(window))?;
-        self.install_surface(
-            surface,
-            viewport_id,
+        let (width, height, resizing, refused) = (
             old_state.width,
             old_state.height,
             old_state.resizing,
+            old_state.refused,
         );
+        // Orbiters - N4N0 (batch 1263): a window has one swap chain at a time, so the old one goes first.
+        drop(old_state);
+        let surface = self.instance.create_surface(Arc::clone(window))?;
+        self.install_surface(surface, viewport_id, width, height, resizing, refused);
         Ok(())
     }
 
@@ -280,7 +322,7 @@ impl Painter {
                     .await?;
             self.render_state = Some(render_state);
         }
-        self.install_surface(surface, viewport_id, size.width, size.height, false);
+        self.install_surface(surface, viewport_id, size.width, size.height, false, 0);
         if let Some(on_stage) = &self.config.on_stage {
             on_stage("surface");
         }
@@ -298,6 +340,7 @@ impl Painter {
         width: u32,
         height: u32,
         resizing: bool,
+        refused: u32,
     ) {
         let alpha_mode = {
             // Panic: We use the same failure mode as `resize_and_generate_depth_texture_view_and_msaa_view`
@@ -334,6 +377,8 @@ impl Painter {
                 resizing,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                refused,
+                again_at: None,
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -555,6 +600,18 @@ impl Painter {
             return vsync_sec;
         }
 
+        // Orbiters - N4N0 (batch 1263): refused a moment ago: nothing is asked of it until it is tried again. (What is to be
+        // uploaded stays in `textures_delta`.)
+        if !capture
+            && let Some(at) = self.surfaces.get(&viewport_id).and_then(|s| s.again_at)
+        {
+            let left = at.saturating_duration_since(web_time::Instant::now());
+            if !left.is_zero() {
+                self.context.request_repaint_after_for(left, viewport_id);
+                return vsync_sec;
+            }
+        }
+
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
         // `self.render_state` / `self.surfaces` for the rest of the paint.
@@ -565,6 +622,16 @@ impl Painter {
             && let Err(err) = self.recreate_surface(viewport_id, window)
         {
             log::error!("Failed to recreate surface for {viewport_id:?}: {err}");
+            return vsync_sec;
+        }
+        // Orbiters - N4N0 (batch 1263): refused again: asking it for a picture would be an error (or, never configured, a panic).
+        if !capture
+            && let Some(at) = self.surfaces.get(&viewport_id).and_then(|s| s.again_at)
+        {
+            self.context.request_repaint_after_for(
+                at.saturating_duration_since(web_time::Instant::now()),
+                viewport_id,
+            );
             return vsync_sec;
         }
 
@@ -622,11 +689,18 @@ impl Painter {
             surface_state.needs_reconfigure = false;
         }
 
+        // Orbiters - N4N0 (batch 1263): the same, refused just now.
+        let refused = surface_state.again_at.is_some();
         let output_frame = {
             profiling::scope!("get_current_texture");
             // This is what vsync-waiting happens on my Mac.
             let start = web_time::Instant::now();
-            let output_frame = surface_state.surface.get_current_texture();
+            let output_frame = if refused {
+                self.context.request_repaint_after_for(again_after(surface_state.refused), viewport_id);
+                wgpu::CurrentSurfaceTexture::Occluded
+            } else {
+                surface_state.surface.get_current_texture()
+            };
             vsync_sec += start.elapsed().as_secs_f32();
             output_frame
         };
@@ -844,5 +918,22 @@ impl Painter {
     #[expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)]
     pub fn destroy(&mut self) {
         // TODO(emilk): something here?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_surface_is_tried_again_at_once_then_every_second() {
+        let waits: Vec<_> = [1, 2, 3, 6, 7, 1000].map(|n| again_after(n).as_millis()).into();
+        assert_eq!(waits, [50, 100, 200, 1000, 1000, 1000]);
+    }
+
+    #[test]
+    fn what_a_scope_caught_is_known_at_once() {
+        assert!(said_now(std::future::ready(None)).is_none());
+        assert!(said_now(std::future::pending()).is_none());
     }
 }

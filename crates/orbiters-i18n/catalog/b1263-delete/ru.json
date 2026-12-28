@@ -1,0 +1,11 @@
+{
+  "Delete the selected": "Удалить выбранные",
+  "Delete the {count} selected?": "Удалить выбранные: {count}?",
+  "Delete this picture?": "Удалить это фото?",
+  "Delete this 3D capture?": "Удалить этот 3D-захват?",
+  "Moves them to the Recycle Bin.": "Перемещает их в Корзину.",
+  "Moves them to the Trash.": "Перемещает их в Корзину.",
+  "What is on Orbiters stays there.": "То, что есть на Orbiters, останется там.",
+  "{name} was not deleted: {error}": "{name}: не удалено: {error}",
+  "Moved to the {bin}": "Перемещено в {bin}"
+}

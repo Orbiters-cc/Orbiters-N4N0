@@ -6,6 +6,7 @@
 //! one is written again only once SteamVR has made [`FRAMES`] frames since another took its place, the time after which `gpu` destroys one.
 
 use crate::{calls, Overlay, OverlayHandle};
+use orbiters_core::app_log::Fault;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
@@ -54,6 +55,11 @@ struct Turn {
     used: Use,
 }
 
+/// What a graphics call said, for the log: the call and its number (an error's own text is not kept there).
+fn refused(what: &'static str) -> impl FnOnce(windows::core::Error) -> Fault {
+    move |e| Fault { what, code: Some(i64::from(e.code().0 as u32)) }
+}
+
 pub struct Stream {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -96,7 +102,7 @@ impl Stream {
 
     /// A copy of the top left `width` by `height` of `picture` (B8G8R8A8, of this stream's device) is on its way to SteamVR: given at a
     /// [`Stream::settle`], once the graphics card has made it.
-    pub fn put(&mut self, overlay: &Overlay, picture: &ID3D11Texture2D, width: u32, height: u32, now: Instant) -> Result<bool, String> {
+    pub fn put(&mut self, overlay: &Overlay, picture: &ID3D11Texture2D, width: u32, height: u32, now: Instant) -> Result<bool, Fault> {
         if self.size != (width, height) {
             // Shown or not, what is of another size leaves the ring; what shows stays alive until something takes its place.
             self.before.append(&mut self.ring);
@@ -129,7 +135,7 @@ impl Stream {
         Ok(true)
     }
 
-    fn make(&self, width: u32, height: u32) -> Result<Turn, String> {
+    fn make(&self, width: u32, height: u32) -> Result<Turn, Fault> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -145,9 +151,9 @@ impl Stream {
         let (mut texture, mut written) = (None, None);
         // SAFETY: valid descriptions and out parameters; the handle is asked of a live texture.
         unsafe {
-            self.device.CreateTexture2D(&desc, None, Some(&mut texture)).map_err(|e| format!("CreateTexture2D: {e}"))?;
-            let texture: ID3D11Texture2D = texture.ok_or("no texture")?; // i18n: not shown (a graphics call named in a log)
-            let shared = texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()).map_err(|e| format!("GetSharedHandle: {e}"))?.0 as usize;
+            self.device.CreateTexture2D(&desc, None, Some(&mut texture)).map_err(refused("CreateTexture2D"))?;
+            let texture: ID3D11Texture2D = texture.ok_or(Fault { what: "no texture", code: None })?; // i18n: not shown (a graphics call named in a log)
+            let shared = texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()).map_err(refused("GetSharedHandle"))?.0 as usize;
             let _ = self.device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut written));
             Ok(Turn { texture, shared, written, used: Use::Free })
         }
@@ -162,15 +168,15 @@ impl Stream {
     }
 
     /// Gives SteamVR the newest picture that is there, once a turn. `Ok(true)` when it took one.
-    pub fn settle(&mut self, overlay: &Overlay, handle: OverlayHandle, now: Instant) -> Result<bool, String> {
+    pub fn settle(&mut self, overlay: &Overlay, handle: OverlayHandle, now: Instant) -> Result<bool, Fault> {
         // SAFETY: a plain query of the device.
         if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
-            return Err(format!("the graphics device was lost: {e}")); // i18n: not shown (a log's words)
+            return Err(refused("the graphics device was lost")(e)); // i18n: not shown (a log's words)
         }
         let coming = |t: &Turn| if let Use::Coming(n) = t.used { Some(n) } else { None };
         let newest = self.ring.iter().enumerate().filter_map(|(i, t)| Some((coming(t)?, i))).filter(|(_, i)| self.there(&self.ring[*i])).max();
         let Some((number, at)) = newest else { return Ok(false) };
-        overlay.set_texture_shared(handle, self.ring[at].shared as *mut _).map_err(|code| format!("SetOverlayTexture: SteamVR overlay error {code}"))?; // i18n: not shown (a log's words)
+        overlay.set_texture_shared(handle, self.ring[at].shared as *mut _).map_err(|code| Fault { what: "SetOverlayTexture: SteamVR overlay error", code: Some(i64::from(code)) })?; // i18n: not shown (a log's words)
         let frame = overlay.frame();
         for (i, turn) in self.ring.iter_mut().enumerate() {
             match turn.used {

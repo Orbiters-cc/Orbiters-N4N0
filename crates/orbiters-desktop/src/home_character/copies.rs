@@ -18,6 +18,11 @@ impl Copies {
         self.0.of(avatar).filter(|s| s.scene_or_prefab.is_file())
     }
 
+    /// One was chosen for this avatar, wherever its file is by now. (Reads this app's own file the first time.)
+    pub fn chose(&self, avatar: &str) -> bool {
+        self.0.of(avatar).is_some()
+    }
+
     /// One was chosen for this avatar, as far as is known by now: for a frame, which waits for no file.
     pub fn has(&self, avatar: &str) -> bool {
         self.0.has(avatar)

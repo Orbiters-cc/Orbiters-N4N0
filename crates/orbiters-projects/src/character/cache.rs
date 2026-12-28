@@ -55,6 +55,11 @@ pub(super) fn files_now(s: &Source) -> Option<u64> {
     Some(crate::scene::model::xxh64(&serde_json::to_vec(&now).ok()?, 0))
 }
 
+/// The kept character is of the files as they are.
+pub(super) fn is_current(s: &Source) -> bool {
+    open(s).is_some_and(|(_, h, _)| h.files.iter().all(|(p, t)| stamp(p) == *t))
+}
+
 pub(super) fn read(s: &Source, limits: &Limits) -> Option<Character> {
     let (mut f, h, size) = open(s)?;
     if h.files.len() > limits.max_files {

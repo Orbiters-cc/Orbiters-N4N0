@@ -334,6 +334,10 @@ pub struct Controller {
     pending_start: Mutex<Option<(SourceSpec, bool, bool, u64)>>,
     #[cfg(test)]
     test_commands: Mutex<Option<Vec<WorkerCommand>>>,
+    /// How long VRChat's camera gets to say its values ([`Controller::camera_values`]), for a test whose stand-in does answer, on a
+    /// computer that may be too busy for it to be in time.
+    #[cfg(test)]
+    test_camera_answers: Mutex<Option<std::time::Duration>>,
     /// A test's: called right before the worker is sent a start, after all that is before it.
     #[cfg(test)]
     test_before_worker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -700,6 +704,8 @@ impl Controller {
             pending_start: Mutex::new(None),
             #[cfg(test)]
             test_commands: Mutex::new(None),
+            #[cfg(test)]
+            test_camera_answers: Mutex::new(None),
             #[cfg(test)]
             test_before_worker: Mutex::new(None),
             #[cfg(test)]

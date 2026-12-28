@@ -360,7 +360,10 @@ impl super::Controller {
     /// VRChat does not say (not found, or before 2025.3.3, whose tree has no camera).
     pub(super) fn camera_values(&self) -> Vec<(String, OscValue)> {
         let query = self.with_osc(|o| o.vrchat_query()).flatten();
-        query.map(|addr| orbiters_core::osc::vrchat_camera_values(addr, Duration::from_millis(500))).unwrap_or_default()
+        let within = Duration::from_millis(500);
+        #[cfg(test)]
+        let within = self.test_camera_answers.lock().unwrap().unwrap_or(within);
+        query.map(|addr| orbiters_core::osc::vrchat_camera_values(addr, within)).unwrap_or_default()
     }
 
     /// Takes a 3D picture with VRChat's camera where it stands now.

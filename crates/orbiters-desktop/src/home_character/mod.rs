@@ -790,14 +790,19 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut host = Host { reader: Some(reader), ..Host::default() };
+        // (Each answer comes from a thread that reads files: the clock is only against one that never does.)
         let until = |host: &mut Host, snap: &Snapshot, what: &dyn Fn(&Host) -> bool| {
-            (0..400).any(|_| {
+            let began = Instant::now();
+            loop {
                 host.follow(&ctx, snap, |_| {});
-                what(host) || {
-                    std::thread::sleep(Duration::from_millis(5));
-                    false
+                if what(host) {
+                    return true;
                 }
-            })
+                if began.elapsed() > Duration::from_secs(60) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
         assert!(until(&mut host, &wearing(9), &|h| h.from.is_some()));
         assert!(!host.ready() && !host.preparing() && loads.lock().unwrap().is_empty());

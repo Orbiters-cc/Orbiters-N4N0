@@ -3,6 +3,8 @@
 //! silent (Orbiters sends a comment line every 20 s) so that one that died without a word is opened again.
 
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Orbiters pings every 20 s: a connection that lived two pings was a healthy one.
@@ -96,23 +98,28 @@ pub(super) fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>, most: usiz
 /// An HTTP client whose reads give up after `idle` without a byte: a connection that died without a word ends
 /// instead of waiting forever. (ureq has only overall timeouts; this wraps its transport.)
 pub(super) fn idle_agent(connect: Duration, idle: Duration) -> ureq::Agent {
+    agent_with(connect, Arc::new(AtomicU64::new(idle.as_millis() as u64)))
+}
+
+/// [`idle_agent`], `idle` in milliseconds and changed at will: a test's server that has nothing more to say makes it short.
+fn agent_with(connect: Duration, idle: Arc<AtomicU64>) -> ureq::Agent {
     use ureq::unversioned::resolver::DefaultResolver;
     use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport};
 
     #[derive(Debug)]
-    struct Idle(Duration);
+    struct Idle(Arc<AtomicU64>);
 
     #[derive(Debug)]
     struct IdleTransport<T> {
         inner: T,
-        idle: Duration,
+        idle: Arc<AtomicU64>,
     }
 
     impl<In: Transport> Connector<In> for Idle {
         type Out = IdleTransport<In>;
 
         fn connect(&self, _: &ConnectionDetails, chained: Option<In>) -> Result<Option<Self::Out>, ureq::Error> {
-            Ok(chained.map(|inner| IdleTransport { inner, idle: self.0 }))
+            Ok(chained.map(|inner| IdleTransport { inner, idle: self.0.clone() }))
         }
     }
 
@@ -126,7 +133,7 @@ pub(super) fn idle_agent(connect: Duration, idle: Duration) -> ureq::Agent {
         }
 
         fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-            let idle = NextTimeout { after: self.idle.into(), reason: ureq::Timeout::RecvBody };
+            let idle = NextTimeout { after: Duration::from_millis(self.idle.load(Ordering::Relaxed)).into(), reason: ureq::Timeout::RecvBody };
             self.inner.await_input(if idle.after < timeout.after { idle } else { timeout })
         }
 
@@ -253,12 +260,15 @@ mod tests {
             // Then nothing, as from a server behind a connection that died.
             let _ = wait.recv_timeout(Duration::from_secs(30));
         });
-        let agent = idle_agent(Duration::from_secs(2), Duration::from_millis(300));
+        // As long as the server has something to say, a computer too busy to let it speak is no silence: the 300 ms count from its last word.
+        let idle = Arc::new(AtomicU64::new(30_000));
+        let agent = agent_with(Duration::from_secs(30), idle.clone());
         let response = agent.get(&format!("http://127.0.0.1:{port}/n4n0/calls/events")).call().unwrap();
         let mut reader = BufReader::new(response.into_body().into_with_config().limit(u64::MAX).reader());
         let mut line = Vec::new();
         assert_eq!(read_line(&mut reader, &mut line, MOST).unwrap(), Some(true));
         assert_eq!(line, b": ping");
+        idle.store(300, Ordering::Relaxed);
         let started = Instant::now();
         let mut ended = false;
         for _ in 0..3 {

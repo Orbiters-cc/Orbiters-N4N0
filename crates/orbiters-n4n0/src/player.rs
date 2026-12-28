@@ -215,6 +215,16 @@ impl PlayerOut {
         self.sender.as_ref().is_some_and(|(s, _, _)| s.wants(now))
     }
 
+    /// Whether a step of the memory waits to be sent, for the thread to come back for it ([`Self::wants`] decides it anew then).
+    pub(crate) fn has_a_step(&self, now: Instant) -> bool {
+        self.is_out() && self.sender.as_ref().is_none_or(|(s, _, _)| s.wants(now))
+    }
+
+    /// Out on an avatar whose text channel can tell it things.
+    pub(crate) fn is_out(&self) -> bool {
+        self.present && self.wanted.open && self.sync != 0
+    }
+
     /// A new sender when the mode or the broadcast changed (cleared first), else the bytes that changed.
     fn refresh(&mut self) {
         let (mine, tag) = (self.wanted.mine, self.wanted.tag.filter(|_| self.wanted.mine));

@@ -569,7 +569,13 @@ fn painted() -> Character {
     c
 }
 fn seen(p: &Picture) -> image::RgbaImage {
-    let i = image::load_from_memory(&p.data).unwrap().into_rgba8();
+    let i = match super::pictures::pixels(&p.data) {
+        Some(both) => {
+            let (pixels, (w, h)) = both.unwrap();
+            image::RgbaImage::from_raw(w, h, pixels).unwrap()
+        }
+        None => image::load_from_memory(&p.data).unwrap().into_rgba8(),
+    };
     assert_eq!(i.dimensions(), (p.width, p.height));
     i
 }

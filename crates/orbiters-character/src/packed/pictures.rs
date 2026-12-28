@@ -163,27 +163,36 @@ fn said(b: &[u8], format: ImageFormat, most: u32) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
-/// A picture that came, as the engine takes it: a JPEG as it is, or a PNG of the two parts.
-///
-/// (`stage::decoded` could take the two parts themselves and spare the PNG: that waits, see the design's list of hooks.)
+/// A picture that came, as the engine takes it. Only its first lines are looked at: [`pixels`] or the engine decodes it.
 pub(super) fn whole(b: &[u8], linear: bool, most: u32) -> Result<Picture> {
-    let Some((jpeg, beside)) = parts(b)? else {
-        let (width, height) = said(b, ImageFormat::Jpeg, most)?;
-        return Ok(Picture { width, height, linear, data: b.into() });
+    let (width, height) = match parts(b)? {
+        None => said(b, ImageFormat::Jpeg, most)?,
+        Some((jpeg, beside)) => {
+            let size = said(jpeg, ImageFormat::Jpeg, most)?;
+            ensure!(said(beside, ImageFormat::Png, most)? == size, "two parts of two sizes");
+            size
+        }
     };
-    let (width, height) = said(jpeg, ImageFormat::Jpeg, most)?;
-    ensure!(said(beside, ImageFormat::Png, most)? == (width, height), "two parts of two sizes");
-    let read = |b: &[u8], format| -> Result<image::DynamicImage> {
-        let mut r = ImageReader::with_format(Cursor::new(b), format);
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(32 << 20);
-        r.limits(limits);
-        Ok(r.decode()?)
-    };
-    let (colours, beside) = (read(jpeg, ImageFormat::Jpeg)?.into_rgb8(), read(beside, ImageFormat::Png)?.into_luma8());
-    ensure!(colours.dimensions() == (width, height) && beside.dimensions() == (width, height), "not as large as it says");
-    let pixels: Vec<u8> = colours.as_raw().as_chunks::<3>().0.iter().zip(beside.as_raw()).flat_map(|(c, a)| [c[0], c[1], c[2], *a]).collect();
-    let mut data = vec![];
-    PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub).write_image(&pixels, width, height, ExtendedColorType::Rgba8)?;
-    Ok(Picture { width, height, linear, data })
+    Ok(Picture { width, height, linear, data: b.into() })
+}
+
+type Decoded = (Vec<u8>, (u32, u32));
+
+/// The pixels of a picture in two parts; `None` where it is a file like any other.
+pub(crate) fn pixels(b: &[u8]) -> Option<Result<Decoded>> {
+    let both = parts(b).transpose()?;
+    Some(both.and_then(|(jpeg, beside)| {
+        let size = said(jpeg, ImageFormat::Jpeg, SHARP)?;
+        let read = |b: &[u8], format| -> Result<image::DynamicImage> {
+            let mut r = ImageReader::with_format(Cursor::new(b), format);
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(32 << 20);
+            r.limits(limits);
+            Ok(r.decode()?)
+        };
+        ensure!(said(beside, ImageFormat::Png, SHARP)? == size, "two parts of two sizes");
+        let (colours, beside) = (read(jpeg, ImageFormat::Jpeg)?.into_rgb8(), read(beside, ImageFormat::Png)?.into_luma8());
+        ensure!(colours.dimensions() == size && beside.dimensions() == size, "not as large as it says");
+        Ok((colours.as_raw().as_chunks::<3>().0.iter().zip(beside.as_raw()).flat_map(|(c, a)| [c[0], c[1], c[2], *a]).collect(), size))
+    }))
 }

@@ -594,6 +594,9 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
 
 /// A picture's pixels, no side longer than [`LARGEST_PICTURE`].
 fn decoded(data: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
+    if let Some(both) = crate::packed::pictures::pixels(data) {
+        return both.ok();
+    }
     let img = image::load_from_memory(data).ok()?.into_rgba8();
     let (mut w, mut h) = img.dimensions();
     let mut pixels = img.into_raw();

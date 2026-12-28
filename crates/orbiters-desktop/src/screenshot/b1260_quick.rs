@@ -106,7 +106,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         "b1260-editor-wait" => Flow::new(Start::World, vec![Step::Wait { seconds: 135 }, Step::Picture]),
         "b1260-editor-sound" => Flow::new(Start::World, vec![Step::SoundFile { sound: sound() }]),
         "b1260-editor-sound-none" => Flow::new(Start::World, vec![Step::SoundFile { sound: Person::default() }]),
-        _ => Flow { only_if: vec![Check::More(More::Avatar { avatars: vec![person(&own[0]), Person::new("avtr_00000000-0000-4000-8000-00000000abcd", "")], not: false })], ..Flow::new(Start::World, vec![Step::Picture]) }, // i18n: not shown (a made-up ID)
+        _ => Flow { only_if: vec![Check::More(More::Avatar { avatars: vec![person(&own[0]), Person::new("avtr_00000000-0000-4000-8000-00000000abcd", "avtr_00000000-0000-4000-8000-00000000abcd")], not: false })], ..Flow::new(Start::World, vec![Step::Picture]) }, // i18n: not shown (a made-up ID)
     };
     let e = app.automation_mut().stage(at, Some(flow));
     e.stage_lists(Vec::new(), own.to_vec());

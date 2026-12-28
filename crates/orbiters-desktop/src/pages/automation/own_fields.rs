@@ -80,6 +80,7 @@ pub(super) fn wait(ui: &mut Ui, texts: &mut HashMap<(u64, u8), String>, key: u64
         ui.spacing_mut().item_spacing.x = 10.0;
         let text = texts.entry((key, NUMBER)).or_insert_with(|| shown(*seconds, minutes));
         let resp = writes(ui, |ui| widgets::text_field(ui, "flow-wait-own", text, "", 84.0, false));
+        ui.add_space(8.0);
         let was = minutes;
         widgets::segmented(ui, "flow-wait-unit", &mut minutes, &[SegOption::new(false, tr_ctx("time", "Seconds")), SegOption::new(true, tr_ctx("time", "Minutes"))], false);
         // The number written stays, in the other unit.
@@ -122,10 +123,20 @@ pub(super) fn no_avatar(search: &str) -> &'static str {
     if search.contains("avtr_") { tr("That is not a whole avatar ID") } else { tr("Neither worn now nor in your favourites") }
 }
 
+/// What an avatar goes by while VRChat has not said its name: the start of its ID (the whole is 41 characters, in every sentence).
+pub(super) fn by_id(id: &str) -> String {
+    format!("{}…", id.get(..13).unwrap_or(id))
+}
+
+/// No name of its own yet.
+pub(super) fn nameless(p: &Person) -> bool {
+    !p.id.is_empty() && (p.name.is_empty() || p.name == p.id || p.name == by_id(&p.id))
+}
+
 /// One chosen by its ID goes by its name once that is known.
 pub(super) fn named(chosen: &mut [Person], all: &[Person]) {
-    for p in chosen.iter_mut().filter(|p| !p.id.is_empty() && p.name == p.id) {
-        if let Some(known) = all.iter().find(|a| a.id == p.id && a.name != a.id) {
+    for p in chosen.iter_mut().filter(|p| nameless(p)) {
+        if let Some(known) = all.iter().find(|a| a.id == p.id) {
             p.name.clone_from(&known.name);
         }
     }
@@ -152,6 +163,8 @@ mod tests {
         assert_eq!((avatar_in("fox"), avatar_in("avtr_00000000"), avatar_in(&format!("{FOX}0"))), (None, None, None));
         assert_ne!(no_avatar("avtr_0000"), no_avatar("fox"));
         let mut chosen = [Person::new(FOX, FOX), Person::new("avtr_1", "Own name")];
+        named(&mut chosen, &[Person::new(FOX, &by_id(FOX))]);
+        assert_eq!((chosen[0].name.chars().count(), nameless(&chosen[0])), (14, true), "short until its name is known");
         named(&mut chosen, &[Person::new(FOX, "Fox"), Person::new("avtr_1", "Other")]);
         assert_eq!((chosen[0].name.as_str(), chosen[1].name.as_str()), ("Fox", "Own name"));
     }

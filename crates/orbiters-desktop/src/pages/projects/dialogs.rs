@@ -1097,7 +1097,9 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 _ => Step::Done,
             },
         ));
-        steps.push((tr("Confirm adding N4N0 in Unity").into(), if stopped_early { Step::Later } else { confirm_step(s) }));
+        // (On some of the avatars and not on others: a warning, as above it.)
+        let confirm = if s == Stage::Failed && tone == Tone::Warn { Step::Stopped(Tone::Warn) } else { confirm_step(s) };
+        steps.push((tr("Confirm adding N4N0 in Unity").into(), if stopped_early { Step::Later } else { confirm }));
         steps.push((tr("Upload the avatar and wear it in VRChat").into(), if matches!(s, Stage::Done | Stage::Reached) { Step::Now } else { Step::Later }));
     } else {
         steps.push((tr("Open the project and My Avatar's window").into(), if s == Stage::Installed { Step::Now } else { Step::Later }));

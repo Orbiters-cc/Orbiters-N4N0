@@ -2525,9 +2525,9 @@ impl Editor {
         for a in store.groups().iter().filter_map(|g| g.avatars.as_ref()).flatten() {
             add(&a.id, &a.name);
         }
-        let pasted = own_fields::avatar_in(&self.search).or_else(|| chosen.iter().find(|p| p.name == p.id).and_then(|p| own_fields::avatar_in(&p.id)));
+        let pasted = own_fields::avatar_in(&self.search).or_else(|| chosen.iter().find(|p| own_fields::nameless(p)).and_then(|p| own_fields::avatar_in(&p.id)));
         if let Some(id) = pasted.filter(|id| !all.iter().any(|p| p.id == *id)).map(str::to_string) {
-            all.push(self.linked(ctx, cx, &id).unwrap_or_else(|| Person::new(&id, &id)));
+            all.push(self.linked(ctx, cx, &id).unwrap_or_else(|| Person::new(&id, &own_fields::by_id(&id))));
         }
         all
     }

@@ -1409,7 +1409,7 @@ impl App {
             self.cached_version = Some((snap.settings.development, lang, snap.version.clone(), formatted));
         }
         let version = self.cached_version.as_ref().map(|(_, _, _, f)| f.as_str()).unwrap_or("");
-        let version_txt = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let version_txt = Txt::new(version, 11.0).color(orbiters_ui::see_through::words(if snap.settings.development { theme::WARN } else { theme::fg_4() }));
         let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
         let ver_resp = ui.interact(shown, id.with("version"), Sense::hover());
         if ver_resp.hovered() {

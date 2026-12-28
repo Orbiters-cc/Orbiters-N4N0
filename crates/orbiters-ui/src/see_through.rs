@@ -44,6 +44,11 @@ impl Ground {
         theme::mix(desktop, self.color, self.opacity)
     }
 
+    /// `color` for words that stand straight on it: as light as they must be to be read over any desktop, its hue kept.
+    pub fn words(&self, color: Color32) -> Color32 {
+        look::lightened(color, self.brightest(), AA)
+    }
+
     /// The colour to lay over the cleared window.
     pub fn tint(&self) -> Color32 {
         theme::alpha(self.color, self.opacity)
@@ -81,6 +86,12 @@ pub fn now() -> Option<Ground> {
         return Some(ground);
     }
     *NOW.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The colour of words that stand straight on the window, with no card under them, in a step the theme does not lift itself
+/// ([`Tokens::over`]): `color` as it is in an opaque window.
+pub fn words(color: Color32) -> Color32 {
+    now().map_or(color, |ground| ground.words(color))
 }
 
 /// Said by the window, each frame. What was kept of something drawn is out of date when it changes ([`theme::generation`]).

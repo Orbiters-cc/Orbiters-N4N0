@@ -120,10 +120,11 @@ mod glance_tests {
             let mut events = Some(events);
             for _ in 0..(for_s * 60.0) as usize {
                 t += 1.0 / 60.0;
-                let out = ctx.run_ui(RawInput { time: Some(t), events: events.take().unwrap_or_default(), ..Default::default() }, |ui| {
+                let mut out = ctx.run_ui(RawInput { time: Some(t), events: events.take().unwrap_or_default(), ..Default::default() }, |ui| {
                     orbiters_ui::anim::set_live(ui.ctx(), live);
                     seen.push(glance(ui.ctx(), c));
                 });
+                out.textures_delta.clear();
                 again = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
             }
             (seen, again)

@@ -925,7 +925,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 47] = [
+const DEPENDENT: [&str; 48] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -951,6 +951,7 @@ const DEPENDENT: [&str; 47] = [
     "n4n0.direct-calls",
     "n4n0.call-ring",
     "n4n0.call-ring-volume",
+    "n4n0.player-design",
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",

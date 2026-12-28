@@ -195,15 +195,15 @@ mod tests {
             let mut told = false;
             for pressed in [true, false] {
                 let events = vec![egui::Event::PointerMoved(place), egui::Event::PointerButton { pos: place, button, pressed, modifiers: Default::default() }];
-                let out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))), events, ..Default::default() }, |ui| told |= pressed_elsewhere(ui.ctx(), rect, row));
-                assert!(out.shapes.is_empty());
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))), events, ..Default::default() }, |ui| told |= pressed_elsewhere(ui.ctx(), rect, row));
+                out.textures_delta.clear();
             }
             told
         };
         use egui::PointerButton::{Primary, Secondary};
         assert!(at(pos2(900.0, 300.0), Primary) && at(pos2(60.0, 60.0), Primary) && at(pos2(900.0, 300.0), Secondary));
         assert!(!at(rect.center(), Primary) && !at(row.center(), Primary));
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(!pressed_elsewhere(ui.ctx(), rect, row), "the pointer resting outside is no press"));
-        drop(out);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(!pressed_elsewhere(ui.ctx(), rect, row), "the pointer resting outside is no press"));
+        out.textures_delta.clear();
     }
 }

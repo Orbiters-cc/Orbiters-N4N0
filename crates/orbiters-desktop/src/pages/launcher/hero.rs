@@ -51,8 +51,18 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let seen = Id::unique("launcher-held-seen");
     if let Some(held) = state.data.start_held.clone() {
         let h = held_layout(ui, &held).height;
-        let now = (held.why.as_ref().map(|w| w.kind), held.starts_at.is_some());
-        let come = ui.data_mut(|d| d.get_temp::<HeldSeen>(seen).is_none_or(|was| was != now) && { d.insert_temp(seen, now); true });
+        let come = {
+            let says = (held.why.as_ref().map(|w| w.kind), held.starts_at.is_some());
+            let now = anim::time(ui.ctx());
+            let was = ui.data(|d| d.get_temp::<HeldSeen>(seen)).filter(|w| w.says == says).unwrap_or(HeldSeen { says, since: now, shown: false });
+            // Home stays at its top for its first moments: asked for then, it would be lost.
+            let come = !was.shown && now - was.since >= HELD_AFTER;
+            ui.data_mut(|d| d.insert_temp(seen, HeldSeen { shown: was.shown || come, ..was }));
+            if !was.shown && !come {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HELD_AFTER - (now - was.since)));
+            }
+            come
+        };
         super::super::block(ui, cx, index, h, |ui, rect| {
             start_held(ui, cx, state, rect, &held);
             if come {
@@ -223,7 +233,13 @@ struct HeldLayout {
 const HELD_PAD: f32 = 14.0;
 
 /// What the card said when it was last brought into view.
-type HeldSeen = (Option<orbiters_core::anticheat::Kind>, bool);
+#[derive(Clone, Copy)]
+struct HeldSeen {
+    says: (Option<orbiters_core::anticheat::Kind>, bool),
+    since: f64,
+    shown: bool,
+}
+const HELD_AFTER: f64 = 0.4;
 
 fn held_layout(ui: &Ui, held: &orbiters_core::launcher::StartHeld) -> HeldLayout {
     use orbiters_core::anticheat::Kind;

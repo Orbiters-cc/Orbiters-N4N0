@@ -77,7 +77,7 @@ pub struct Looks {
 }
 
 impl Looks {
-    /// Unless the person chose otherwise.
+    /// What is drawn apart from the window (its own are the settings', each frame), and until it draws.
     pub const ORBITERS: Looks = Looks { theme: Theme::Normal, corners: Corners::Squircle, elements: Fill::Transparent, frames: Fill::Glass };
 
     /// What is drawn of what was chosen: the retro theme has corners and surfaces of its own.
@@ -156,16 +156,6 @@ pub(crate) fn reach(corners: Corners, radius: f32, limit: f32) -> f32 {
     }
 }
 
-/// The radius of an outline `out` points around a shape of `radius` (as for a quarter circle), the same distance from it at its corners as
-/// along its sides: a ring around a tile.
-pub fn radius_around(radius: f32, out: f32) -> f32 {
-    match corners() {
-        Corners::Rounded | Corners::Squircle => radius + out,
-        Corners::Bevel => radius + out * (2.0 - std::f32::consts::SQRT_2),
-        Corners::Rabbet | Corners::Sharp => radius,
-    }
-}
-
 /// How a shader cuts what it draws to the outline of a frame of now ([`crate::widgets::frame`], [`crate::surface::pane`]) of `radius`,
 /// `side` its shorter side: the shape of a corner (0 none, 1 a quarter circle, 2 the squircle of [`paint::superellipse_points`], 3
 /// cut straight, 4 a notch) and how far it reaches along each side.
@@ -177,6 +167,16 @@ pub fn mask(radius: f32, side: f32) -> [f32; 2] {
         Corners::Bevel => [3.0, reach(corners, radius, limit)],
         Corners::Rabbet => [4.0, reach(corners, radius, limit)],
         Corners::Sharp => [0.0; 2],
+    }
+}
+
+/// The radius of an outline `out` points around a shape of `radius` (as for a quarter circle), the same distance from it at its corners as
+/// along its sides: a ring around a tile.
+pub fn radius_around(radius: f32, out: f32) -> f32 {
+    match corners() {
+        Corners::Rounded | Corners::Squircle => radius + out,
+        Corners::Bevel => radius + out * (2.0 - std::f32::consts::SQRT_2),
+        Corners::Rabbet | Corners::Sharp => radius,
     }
 }
 

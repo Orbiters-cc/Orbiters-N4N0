@@ -19,3 +19,10 @@ Moved verbatim from AGENTS.md on 2026-12-12. These are Enzo's standing rulings: 
   accepted. Where the invite cannot be sent (not signed in, refused), the link goes and VRChat shows the world's page with its Join.
   Home's Where is useful in game: with VRChat running on the chosen profile, its main button reads "Invite me there" (or "Join there"
   for a public place) and does the above. No route ever restarts VRChat to change worlds.
+- **A start Easy Anti-Cheat stops is said, and made again when that is all it takes** (batch 1260). Each start is followed for three
+  minutes: VRChat's process, its launcher's own log (`anticheatlauncher.log`: "Launcher finished with: 206, 'EAC unload timeout'."; 301
+  is a success) and the code in the error window's title. The common failure is a VRChat quit moments ago whose driver Windows is still
+  unloading (about 80 s): Home counts down and starts once more by itself, with Cancel beside it; a second failure is the person's to
+  decide. A start asked right after a VRChat ended here waits for that driver first, instead of failing. Everything else is named with
+  what to do (restart Windows, quit the other game, check the connection, Repair: VRChat's own Easy Anti-Cheat installer, opened on a
+  click only). The app never stops, closes or changes anything of Easy Anti-Cheat. Windows only.

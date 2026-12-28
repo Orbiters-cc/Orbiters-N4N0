@@ -266,6 +266,17 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
             });
             widgets::separator(ui);
         }
+        // Whether the player is out or put away: the avatar goes on to its next design either way.
+        if cx.snap.n4n0.player_designs {
+            let press = widgets::Button::new(tr("Change design")).icon(icons::PALETTE).size(widgets::Size::Sm).id_salt("n4n0-player-design");
+            let width = press.desired_width(ui);
+            widgets::field(ui, tr(DESIGN), Some(tr(DESIGN_WHY)), width, |ui| {
+                if press.show(ui).clicked() {
+                    change_design(cx);
+                }
+            });
+            widgets::separator(ui);
+        }
         widgets::field(ui, tr(ROOM_LIGHT), Some(tr(room_light_why(cx.snap, draft.n4n0.player_room_light))), 48.0, |ui| {
             let available = cx.snap.n4n0.player_light;
             let mut on = available && draft.n4n0.player_room_light;
@@ -299,6 +310,22 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
         }
     });
     apply
+}
+
+/// Hand player: the next of the designs the avatar worn carries of it.
+pub const DESIGN: &str = mark("Player design");
+pub const DESIGN_WHY: &str = mark("Your avatar carries several designs of the player. Each press shows the next one, to everyone around.");
+pub const DESIGN_WORDS: &str = mark("look style body frame next change");
+const DESIGN_NONE: &str = mark("This avatar has no other design of the player. Choose more in My Avatar and upload it again.");
+
+/// Search: why Player design is not on the card now, or nothing when it is.
+pub(super) fn design_unmet(snap: &crate::state::Snapshot) -> Option<&'static str> {
+    (!snap.n4n0.player_designs).then_some(DESIGN_NONE)
+}
+
+/// Change design was pressed.
+pub(super) fn change_design(cx: &Cx) {
+    cx.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::NextDesign });
 }
 
 /// Hand player: the avatar's N4N0 Light takes the playing video's colours (owner's V5).

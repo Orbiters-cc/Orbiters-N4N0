@@ -1,0 +1,5 @@
+# Batch 1260: a start Easy Anti-Cheat stops, an automation's own time, avatar and sound, who to join now, the hand player's designs, N4N0 added to several avatars.
+crates/orbiters-desktop/src/controller/launcher/anticheat.rs
+crates/orbiters-desktop/src/own_sounds.rs
+crates/orbiters-desktop/src/pages/automation/own_fields.rs
+crates/orbiters-desktop/src/pages/projects/several.rs

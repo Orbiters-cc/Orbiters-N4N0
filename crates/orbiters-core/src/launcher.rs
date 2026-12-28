@@ -631,6 +631,12 @@ pub enum Action {
     OpenEngine,
     /// On a Mac where VRChat is not set up: get what runs it, sign in to Steam, download VRChat, then play it on `profile`.
     InstallEngine { profile: u32 },
+    /// The start Easy Anti-Cheat stopped ([`LauncherState::start_held`]): made again, as it was asked for.
+    StartAgain,
+    /// Put away: it is not made again by itself either.
+    GiveUpStart,
+    /// Open Easy Anti-Cheat's own installer, which repairs it (only ever on a press).
+    RepairAntiCheat,
     /// On a Mac: move the engine's damaged start record `file` ([`StartTrouble`]) out of its records, kept aside.
     SetAsideRecord { file: String },
     /// On a Mac: the VRChat of Game session `session`, which Home showed as having lost its picture for good
@@ -765,6 +771,9 @@ pub struct LauncherState {
     /// offers to set aside).
     #[serde(default)]
     pub start_trouble: Option<StartTrouble>,
+    /// On Windows: a start that waits for Easy Anti-Cheat, or that it stopped.
+    #[serde(default)]
+    pub start_held: Option<StartHeld>,
     /// This computer uses several VRChat profiles ([`crate::vrchat_launch::several`]): a private place goes to a VRChat in two
     /// steps ([`crate::vrchat_launch::way`]).
     #[serde(default)]
@@ -909,6 +918,15 @@ pub struct EngineTrouble {
     pub repairing: bool,
     #[serde(default)]
     pub percent: Option<u8>,
+}
+
+/// A start of VRChat that Easy Anti-Cheat holds or stopped ([`LauncherState::start_held`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartHeld {
+    /// Why the start failed; none for one that waits before it is made (the last VRChat is still being closed).
+    pub why: Option<crate::anticheat::Failure>,
+    /// When it is likely made by itself (Unix seconds); none where the person has to do something first.
+    pub starts_at: Option<i64>,
 }
 
 /// A record of VRChat's engine on a Mac that cannot be read ([`LauncherState::start_trouble`]).
@@ -1164,6 +1182,7 @@ pub fn sample() -> LauncherState {
         picture_lost: None,
         engine_trouble: None,
         start_trouble: None,
+        start_held: None,
         several_profiles: true,
         joining: None,
         people: Default::default(),

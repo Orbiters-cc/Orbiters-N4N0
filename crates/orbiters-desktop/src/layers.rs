@@ -57,7 +57,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
         "desktop_notify",
         // Production issues 1223: a full disk said once, asked by the watchers and the update; the pages name a disk with it.
-        "disk_full"]),
+        "disk_full",
+        // Batch 1260: a sound of the person's own for an automation, chosen on the page and played by the controller.
+        "own_sounds"]),
     // What the window and the overlay share.
     ("surface", &[
         // Batch 1239: how far a download or an upload is, its words and its strip, for the pages and the menus.

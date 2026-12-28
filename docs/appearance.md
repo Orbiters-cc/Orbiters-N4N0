@@ -202,10 +202,10 @@ fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: t
 ## Frames and elements
 
 A **frame** is a window that dims the page, the friends list, Automation's elements, a card of a Unity project's panel. An
-**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window has always
-drawn it: the usual for elements), *plain* (nothing shines through), *translucent* (what is behind it, blurred) or *glass* (bent
-at the edge too, and lit along the rim: the usual for frames). What opens beside a button (a menu, a list, a small card, a tip) is
-made of what elements are, over what lies under it. The picture in a viewer stays as it was.
+**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window was
+drawn at first), *plain* (nothing shines through), *translucent* (what is behind it, blurred: the usual for both since batch
+1260) or *glass* (bent at the edge too, and lit along the rim). What opens beside a button (a menu, a list, a small card, a tip)
+is made of what elements are, over what lies under it. The picture in a viewer stays as it was.
 
 | What | Draw it with |
 |---|---|

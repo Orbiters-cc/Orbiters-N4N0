@@ -216,6 +216,17 @@ pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
 pub(super) fn friend_json_for(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> Value {
     use orbiters_core::launcher::{Presence, Whereabouts};
     let mut v = friend_json(f);
+    if let (Presence::InGame, Some(at)) = (f.presence, at(f)) {
+        v["can_join"] = json!(can_join(f, s));
+        let with: Vec<Value> = beside(f, &at, s).take(WITH).map(|o| json!(data(&o.name, NAME_CHARS))).collect();
+        if !with.is_empty() {
+            v["with"] = Value::Array(with); // Other friends of the owner's in that same instance.
+        }
+        if mine(s).is_some_and(|m| m == at) {
+            v["with_the_owner_now"] = json!(true);
+        }
+        v["_at"] = json!(at);
+    }
     if matches!(s.launcher.source, Source::SignedIn { .. }) {
         return v;
     }
@@ -240,6 +251,53 @@ pub(super) fn friend_json_for(f: &orbiters_core::launcher::Friend, s: &Snapshot)
     v["next"] = Value::String(next.into());
     v
 }
+
+/// Other friends in a friend's instance named with them, at most.
+const WITH: usize = 8;
+
+/// The instance a friend is seen in (`wrld_…:…`).
+fn at(f: &orbiters_core::launcher::Friend) -> Option<String> {
+    match &f.whereabouts {
+        orbiters_core::launcher::Whereabouts::World(p) => Some(format!("{}:{}", p.world_id, p.instance_id)),
+        _ => None,
+    }
+}
+
+/// The owner's other friends in the instance `there` that `f` is in.
+fn beside<'a>(f: &'a orbiters_core::launcher::Friend, there: &'a str, s: &'a Snapshot) -> impl Iterator<Item = &'a orbiters_core::launcher::Friend> {
+    s.launcher.friends.iter().filter(move |o| o.id != f.id && o.presence == orbiters_core::launcher::Presence::InGame && at(o).as_deref() == Some(there))
+}
+
+/// Whether the owner can go where `f` is without asking anyone: what Join on their card goes by.
+fn can_join(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> bool {
+    use orbiters_core::launcher::{Presence, Whereabouts};
+    let me = match &s.launcher.source {
+        Source::SignedIn { user_id, .. } => user_id.as_str(),
+        Source::Database { following: true, account, .. } => account.as_str(),
+        _ => return false,
+    };
+    let has = |id: &str| s.launcher.is_friend(id);
+    matches!(&f.whereabouts, Whereabouts::World(p) if f.presence == Presence::InGame && orbiters_core::launcher_feed::joinable_without_asking(&p.instance_id, me, &has))
+}
+
+/// The friends in the game now, for "who should I join?" (batch 1260: N4N0 named friends who might come later while eleven
+/// were there): those one can join first, the ones who ask to be joined (blue) before the others, then favourites, then
+/// where the most friends are; then those in a private instance; those already with the owner last.
+pub(super) fn to_join(s: &Snapshot) -> Vec<Value> {
+    use orbiters_core::launcher::Status;
+    let mut here: Vec<_> = s.launcher.sections().in_game.into_iter().collect();
+    let with_me = mine(s);
+    here.sort_by_cached_key(|f| {
+        let there = at(f);
+        let already = there.is_some() && there == with_me;
+        let friends = there.as_deref().map_or(0, |t| beside(f, t, s).count());
+        (already, !can_join(f, s), f.status != Status::JoinMe, f.favourite_groups.is_empty(), std::cmp::Reverse(friends))
+    });
+    here.into_iter().take(TO_JOIN).map(|f| friend_json_for(f, s)).collect()
+}
+
+/// How many of them are given.
+const TO_JOIN: usize = 24;
 
 /// What the owner can do with friends from here, said once with a friends list (stream V round 2), or nothing when signed in.
 pub(super) fn connection_note(s: &Snapshot) -> Option<&'static str> {

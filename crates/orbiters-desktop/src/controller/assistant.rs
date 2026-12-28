@@ -411,7 +411,12 @@ impl Controller {
                 }
                 let more = online.len().saturating_sub(FRIENDS_LISTED);
                 let note = (more > 0).then(|| format!("{more} more online are not listed: find_friend finds anyone by name.")); // i18n: not shown
+                // Who to join, before who is only online (batch 1260).
+                let to_join = super::friend_watch::to_join(&s);
+                let now: Vec<Value> = to_join.iter().filter(|f| f["can_join"] == json!(true) && f["with_the_owner_now"].is_null()).take(6).map(|f| f["name"].clone()).collect();
                 Ok(json!({
+                    "joinable_now": now,
+                    "_to_join": to_join,
                     "in_game_count": sections.in_game.len(),
                     "on_website_count": sections.website.len(),
                     "friends": items,
@@ -817,6 +822,39 @@ mod tests {
         assert!(next.contains("not on") && next.contains("do not offer a request"), "{next}");
         let online = ctl.assistant_intent(&Intent::FriendsOnline, None, &Value::Null).unwrap();
         assert!(online["connection"].as_str().unwrap().contains("cannot be sent from here"), "{online}");
+    }
+
+    /// Batch 1260: who to join is the friends in the game now: one asking to be joined first, then where most friends are,
+    /// a private instance after those one can enter; each with whom they are; nobody offline or only on the website.
+    #[test]
+    fn who_to_join_is_who_is_here_with_whom_and_whether_one_can_enter() {
+        use orbiters_core::launcher::{Status, Whereabouts};
+        let at = |i: &str| Whereabouts::World(orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-4000-8000-0000000000aa:{i}~hidden(usr_x)~region(eu)"), "Sky Lounge").unwrap());
+        let invite = Whereabouts::World(orbiters_core::launcher_feed::place("wrld_00000000-0000-4000-8000-0000000000aa:9~private(usr_x)~region(eu)", "Sky Lounge").unwrap());
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+            s.launcher.friends = vec![
+                friend_at("usr_priv", "Juni", Status::AskMe, Presence::InGame, Whereabouts::Private),
+                friend_at("usr_inv", "Olle", Status::Active, Presence::InGame, invite),
+                friend_at("usr_alone", "Wren", Status::Active, Presence::InGame, at("1")),
+                friend_at("usr_a", "Kira", Status::Active, Presence::InGame, at("2")),
+                friend_at("usr_b", "Moth", Status::Active, Presence::InGame, at("2")),
+                friend_at("usr_blue", "Lark", Status::JoinMe, Presence::InGame, at("3")),
+                friend_at("usr_web", "Pebble", Status::Active, Presence::Website, Whereabouts::Website),
+                friend_at("usr_off", "Nym", Status::Offline, Presence::Offline, Whereabouts::Offline),
+            ]
+            .into();
+        });
+        let v = ctl.assistant_intent(&Intent::FriendsOnline, None, &Value::Null).unwrap();
+        assert_eq!(v["joinable_now"], json!(["Lark", "Kira", "Moth", "Wren"]), "{v}");
+        let row = |name: &str| v["friends"].as_array().unwrap().iter().find(|f| f["name"] == name).cloned().unwrap();
+        assert_eq!(row("Kira")["with"], json!(["Moth"]));
+        assert_eq!((&row("Olle")["can_join"], &row("Juni")["can_join"]), (&json!(false), &Value::Null));
+        assert_eq!(v["_to_join"].as_array().unwrap().len(), 6);
+        // Asked who may come later, those here come with it.
+        let soon = ctl.assistant_intent(&Intent::MyHistory { ask: orbiters_n4n0_core::intents::HistoryAsk::OnlineSoon, days: None, subject: None }, None, &Value::Null).unwrap();
+        assert_eq!(soon["in_the_game_now"][0]["name"], "Lark", "{soon}");
     }
 
     /// Batch 1130 K, the owner's first answer: "in which world was I this session?" with VRChat closed is the run that just

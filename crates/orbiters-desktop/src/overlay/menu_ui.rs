@@ -568,12 +568,17 @@ fn element(p: &Painter, e: &Element, origin: Pos2, skin: &Skin) {
 /// The room a switch's row keeps at its right for its switch.
 const SWITCH_ROOM: f32 = 100.0;
 
+/// The colour of a switch's knob: white, unless its track while `on` is as light.
+fn knob(on: bool, pal: &Palette) -> Color32 {
+    if on { orbiters_ui::look::knob_on(pal.accent, pal.on_accent) } else { Color32::WHITE }
+}
+
 /// A switch at the right of row `r`, its knob at the right and the accent while `on`.
 fn switch(p: &Painter, r: Rect, on: bool, pal: &Palette) {
     let track = Rect::from_center_size(pos2(r.max.x - 24.0 - 32.0, r.center().y), vec2(64.0, 36.0));
     p.rect_filled(track, theme::radius(18.0), if on { pal.accent } else { theme::alpha(pal.muted, 0.45) });
     let x = if on { track.max.x - 18.0 } else { track.min.x + 18.0 };
-    p.circle_filled(pos2(x, track.center().y), 13.0, Color32::WHITE);
+    p.circle_filled(pos2(x, track.center().y), 13.0, knob(on, pal));
 }
 
 /// Home's microphone as the assistant's switch (Enzo, 2026-11-16): on, the green microphone of the page's picture with a
@@ -597,7 +602,7 @@ fn assistant_switch(p: &Painter, origin: Pos2, on: bool, hovered: bool, pressed:
     p.rect_filled(track.expand(2.5), theme::radius(13.5), pal.card);
     p.rect_filled(track, theme::radius(11.0), if on { pal.accent } else { theme::alpha(pal.muted, 0.6) });
     let x = if on { track.max.x - 11.0 } else { track.min.x + 11.0 };
-    p.circle_filled(pos2(x, track.center().y), 8.0, Color32::WHITE);
+    p.circle_filled(pos2(x, track.center().y), 8.0, knob(on, pal));
 }
 
 /// Whether a home tile lays its icon beside its title (a tile half as wide again as it is tall, or wider) rather than

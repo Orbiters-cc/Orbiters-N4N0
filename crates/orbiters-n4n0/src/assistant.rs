@@ -1016,6 +1016,30 @@ impl Fence<'_> {
                     }
                 }
             }
+            // Who is here to join (batch 1260: asked it, N4N0 named two friends who might come later, with eleven in the game).
+            Question::WhoToJoin => match self.host.assistant_intent(&Intent::FriendsOnline, None, &Value::Null) {
+                Ok(value) => {
+                    // The history only settles between two who are both here, and speaks alone when nobody is.
+                    let history = |ask, days| self.host.assistant_intent(&Intent::MyHistory { ask, days, subject: None }, None, &Value::Null).unwrap_or(Value::Null);
+                    let here = value.get("in_game_count").and_then(Value::as_u64).unwrap_or(0) > 0;
+                    let known = if here { history(intents::HistoryAsk::TopPeople, Some(90)) } else { history(intents::HistoryAsk::OnlineSoon, None) };
+                    let say = || who_to_join_words(&value, &known);
+                    let answer = say();
+                    let mut found = crate::cited::of_result(&Intent::FriendsOnline, &value);
+                    if !here {
+                        found.extend(crate::cited::of_result(&Intent::MyHistory { ask: intents::HistoryAsk::OnlineSoon, days: None, subject: None }, &known));
+                    }
+                    let refs = crate::cited::cite(&answer, &found, &[]);
+                    let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, say);
+                    let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from Home's friends list: {english}"); // i18n: not shown
+                    (answer, String::new(), note, refs, context::Taint::Others)
+                }
+                Err(_) => {
+                    let answer = tr("No friends list yet: connect your VRChat account in Orbiters - N4N0's Settings, or run VRCX or VRCNext.").to_string();
+                    let note = format!("The owner asked {quoted}; Orbiters - N4N0 said itself that it has no friends list (no VRChat account connected, no VRCX or VRCNext)."); // i18n: not shown
+                    (answer, String::new(), note, Vec::new(), context::Taint::None)
+                }
+            },
             Question::WhereAmI => {
                 let running = self.host.scene().vrchat;
                 let world = self.host.world();
@@ -1062,14 +1086,19 @@ impl Fence<'_> {
                 let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, say);
                 let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from the history on this computer: {english}"); // i18n: not shown
                 // The panel never shows it (owner-only below): its line is the neutral one.
-                (answer, String::new(), note, Vec::new(), context::Taint::Others)
+                // The friends it names, as cards (batch 1260).
+                let refs = match question {
+                    Question::OnlineSoon => crate::cited::cite(&answer, &crate::cited::of_result(&Intent::MyHistory { ask, days, subject: None }, &value), &[]),
+                    _ => Vec::new(),
+                };
+                (answer, String::new(), note, refs, context::Taint::Others)
             }
         };
         // Who may read it (A01): the friends list is the owner's alone, whatever the avatar's panel would show of it.
         let audience = match question {
             Question::WhereAmI => crate::runtime::Audience::Anyone,
             // Friends, places and time of the owner's own: theirs alone.
-            Question::WhoIsOnline | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople | Question::OnlineSoon => crate::runtime::Audience::Owner,
+            Question::WhoIsOnline | Question::WhoToJoin | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople | Question::OnlineSoon => crate::runtime::Audience::Owner,
         };
         let mut rt = self.n4n0.locked();
         // A conversation that already named something of the owner's keeps its answers off the avatar (A01).
@@ -1083,12 +1112,12 @@ impl Fence<'_> {
         drop(rt);
         self.log_line(
             match question {
-                Question::WhoIsOnline => "friends_online",
+                Question::WhoIsOnline | Question::WhoToJoin => "friends_online",
                 Question::WhereAmI => "where_am_i",
                 _ => "my_history",
             },
             match question {
-                Question::WhoIsOnline => Intent::FriendsOnline.says(),
+                Question::WhoIsOnline | Question::WhoToJoin => Intent::FriendsOnline.says(),
                 Question::WhereAmI => Intent::WhereAmI.says(),
                 Question::OnlineSoon => Intent::MyHistory { ask: intents::HistoryAsk::OnlineSoon, days: None, subject: None }.says(),
                 _ => Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: None, subject: None }.says(),
@@ -1360,6 +1389,83 @@ pub(crate) fn who_is_online_words(value: &Value) -> (String, String, String) {
     (answer, panel, english)
 }
 
+/// Instances named after the first in an answer to "who should I join", and people named in one sentence.
+const JOIN_MORE: usize = 2;
+const JOIN_NAMES: usize = 4;
+
+/// N4N0's own answer to "who should I join?" (batch 1260), from `friends_online`'s value: who is in the game now, those one
+/// can join first, each with the place and the friends there; then who can only be asked for an invite. `known`: with someone
+/// in the game, who the owner spent the most time with (it settles between friends who are both here); with nobody, who may
+/// come later. Nobody is named who is not in one of these lists.
+pub(crate) fn who_to_join_words(value: &Value, known: &Value) -> String {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let yes = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let rows = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let listed = |mut names: Vec<String>| -> String {
+        let more = names.len().saturating_sub(JOIN_NAMES);
+        names.truncate(JOIN_NAMES);
+        if more > 0 {
+            names.push(tr!("{count} more", count = more));
+        }
+        names.join(", ")
+    };
+    let mut parts = Vec::new();
+    if yes(value, "_behind") {
+        parts.push(tr("This list may be out of date.").to_string());
+    }
+    let here = rows(value, "_to_join");
+    if here.is_empty() {
+        parts.push(tr("None of your friends is in the game right now.").to_string());
+        if rows(known, "friends").iter().any(|f| f.get("chance_within_3_hours_percent").and_then(Value::as_i64).unwrap_or(0) >= 1) {
+            parts.push(history_words(intents::quick::Question::OnlineSoon, known));
+        }
+        return parts.join(" ");
+    }
+    let (mut can, rest): (Vec<Value>, Vec<Value>) = here.into_iter().filter(|f| !yes(f, "with_the_owner_now")).partition(|f| yes(f, "can_join"));
+    // Among those one can join and whose colour says the same, who the owner is with most.
+    let people = rows(known, "people");
+    let close = |f: &Value| people.iter().position(|p| p.get("ref") == f.get("ref")).unwrap_or(usize::MAX);
+    can.sort_by_key(|f| (!text(f, "status").starts_with("blue"), close(f)));
+    // One instance each, its people together.
+    let mut places: Vec<(String, String, Vec<String>)> = Vec::new();
+    for f in &can {
+        let (at, name) = (text(f, "_at"), text(f, "name"));
+        match places.iter_mut().find(|(there, ..)| *there == at) {
+            Some((_, _, names)) => names.push(name),
+            None => places.push((at, text(f, "_world"), vec![name])),
+        }
+    }
+    let mut places = places.into_iter();
+    if let Some((_, world, mut names)) = places.next() {
+        let first = names.remove(0);
+        parts.push(match (world.is_empty(), names.is_empty()) {
+            (false, false) => tr!("Join {name} in {world}: {people} there too.", name = first, world = world, people = listed(names)),
+            (false, true) => tr!("Join {name} in {world}.", name = first, world = world),
+            (true, false) => tr!("Join {name}: {people} there too.", name = first, people = listed(names)),
+            (true, true) => tr!("Join {name}.", name = first),
+        });
+        let others: Vec<String> = places
+            .take(JOIN_MORE)
+            .map(|(_, world, names)| if world.is_empty() { listed(names) } else { tr!("{name} in {world}", name = listed(names), world = world) })
+            .collect();
+        if !others.is_empty() {
+            parts.push(tr!("You can also join {people}.", people = others.join("; ")));
+        }
+    }
+    let ask: Vec<String> = rest.iter().filter(|f| matches!(text(f, "_where").as_str(), "private" | "world")).map(|f| text(f, "name")).collect();
+    match (can.is_empty(), ask.is_empty()) {
+        (true, false) => parts.push(tr!("Nobody can be joined without an invite right now. In the game: {people}.", people = listed(ask))),
+        (false, false) => parts.push(tr!("By invite only: {people}.", people = listed(ask))),
+        (true, true) => match rest.is_empty() {
+            // Only where they are is not known, or everyone is here already.
+            false => parts.push(tr!("In the game, but where is not known: {people}.", people = listed(rest.iter().map(|f| text(f, "name")).collect()))),
+            true => parts.push(tr("Your friends in the game are already with you.").to_string()),
+        },
+        (false, true) => {}
+    }
+    parts.join(" ")
+}
+
 /// The start of an error, for a line.
 fn short(e: &str) -> String {
     e.chars().take(120).collect()
@@ -1389,6 +1495,51 @@ mod local_answer_tests {
         let nobody = json!({ "in_game_count": 0, "on_website_count": 0, "offline_count": 193, "friends": [] });
         let (answer, _, _) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&nobody));
         assert_eq!(answer, "Your friends list shows nobody in the game.");
+    }
+}
+
+#[cfg(test)]
+mod who_to_join_tests {
+    use super::*;
+
+    fn friend(name: &str, at: &str, world: &str, extra: Value) -> Value {
+        let mut v = json!({ "ref": format!("usr_{name}"), "name": name, "_where": if at.is_empty() { "private" } else { "world" }, "_world": world, "_at": at, "can_join": !at.is_empty() });
+        for (k, x) in extra.as_object().cloned().unwrap_or_default() {
+            v[k] = x;
+        }
+        v
+    }
+
+    fn said(value: &Value, known: &Value) -> String {
+        orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_to_join_words(value, known))
+    }
+
+    /// Batch 1260, the owner's words: "I asked it to tell me who I should join and it only told me about friends that might
+    /// get online in the future rather than those who are already here". Those here, where, with whom; who may come only
+    /// when nobody is here.
+    #[test]
+    fn who_to_join_names_who_is_here_and_never_who_may_come() {
+        let value = json!({ "in_game_count": 6, "_to_join": [
+            friend("Kira", "wrld_a:1", "Midnight Rooftop", json!({ "status": "green (online)" })),
+            friend("Moth", "wrld_a:1", "Midnight Rooftop", json!({ "status": "green (online)" })),
+            friend("Wren", "wrld_b:2", "Sky Lounge", json!({ "status": "green (online)" })),
+            friend("Juni", "", "", json!({ "status": "orange (ask me)" })),
+            friend("Lark", "wrld_c:3", "Here", json!({ "with_the_owner_now": true })),
+        ] });
+        let later = json!({ "friends": [{ "ref": "usr_Nym", "name": "Nym", "chance_within_1_hour_percent": 40, "chance_within_3_hours_percent": 68, "evidence": "much" }] });
+        assert_eq!(said(&value, &Value::Null), "Join Kira in Midnight Rooftop: Moth there too. You can also join Wren in Sky Lounge. By invite only: Juni.");
+        assert!(!said(&value, &later).contains("Nym"), "who may come later is not here");
+        // The one the owner is with most, of two who are both here.
+        let people = json!({ "people": [{ "ref": "usr_Wren", "name": "Wren" }] });
+        assert!(said(&value, &people).starts_with("Join Wren in Sky Lounge. You can also join Kira, Moth in Midnight Rooftop."), "{}", said(&value, &people));
+        // Only private ones: said so. Nobody: said so, and only then who may come.
+        let private = json!({ "in_game_count": 1, "_to_join": [friend("Juni", "", "", json!({}))] });
+        assert_eq!(said(&private, &Value::Null), "Nobody can be joined without an invite right now. In the game: Juni.");
+        let nobody = json!({ "in_game_count": 0, "_to_join": [] });
+        assert_eq!(said(&nobody, &Value::Null), "None of your friends is in the game right now.");
+        assert!(said(&nobody, &later).starts_with("None of your friends is in the game right now. Most likely to come online soon"), "{}", said(&nobody, &later));
+        let with_me = json!({ "in_game_count": 1, "_to_join": [friend("Lark", "wrld_c:3", "Here", json!({ "with_the_owner_now": true }))] });
+        assert_eq!(said(&with_me, &Value::Null), "Your friends in the game are already with you.");
     }
 }
 

@@ -727,7 +727,7 @@ mod tests {
             ("pages/event_instances.rs:event-instances", "reads a group's live instances from VRChat into memory"),
             ("pages/capture_background.rs:capture-background-video", "encodes for the job that makes the background, which is counted and waits for it"),
             ("pages/automation/editor.rs:flow-worlds", "reads the worlds the person was in (this computer's history) into memory"),
-            ("pages/automation/editor.rs:flow-linked-world", "asks VRChat the name of a world whose link was pasted, into memory"),
+            ("pages/automation/editor.rs:flow-linked", "asks VRChat the name of a world or an avatar whose link or ID was pasted, into memory"),
             ("pages/launcher/decor.rs:worn on a profile", "decodes what a person wears on their profile into memory, while it is seen"),
             ("pages/home/wearing.rs:home-wearing", "asks the service for Wearing's avatars, into memory"),
             ("pages/launcher/vr_start.rs:vr-start-read", "reads the programs that can start with VRChat into memory"),

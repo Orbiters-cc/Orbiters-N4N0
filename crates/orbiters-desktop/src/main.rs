@@ -58,6 +58,7 @@ mod drop_link;
 mod hand_player;
 mod home_character;
 mod power;
+mod own_sounds;
 mod space;
 mod vr_log;
 #[cfg(windows)]

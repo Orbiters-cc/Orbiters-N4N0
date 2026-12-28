@@ -17,7 +17,7 @@
 use super::automations::{here, rule_answers, signed_in, HISTORY_SHOWN};
 use super::flows_also::{hooks, shown, Outside, LOOK_S};
 use super::flows_moves::SWITCHES;
-use super::notify_sounds::Cue;
+use super::notify_sounds::{Cue, Played};
 use super::{unix_ms, Controller, NoticeKind, Shared};
 use crate::automations_view::{Ask, Old, Running, Tried};
 use crate::controller::friend_watch::{Alert, ALERT_MS};
@@ -592,6 +592,15 @@ impl Controller {
                     Ok(())
                 }
                 Step::Sound { .. } if told_before(list, at) => Ok(()),
+                // Said when it is gone, played with the words before it or alone.
+                Step::SoundFile { sound } => match crate::own_sounds::path_of(&sound.id) {
+                    None => Err(tr("That sound is not on this computer. Choose it again.").into()),
+                    Some(_) if told_before(list, at) => Ok(()),
+                    Some(path) => {
+                        self.notify_file_alone(path);
+                        Ok(())
+                    }
+                },
                 Step::Sound { sound } => {
                     self.notify_sound_alone(cue(*sound));
                     Ok(())
@@ -866,8 +875,12 @@ impl Controller {
         let people = before.as_ref().map_or_else(|| run.people.clone(), |t| together(&t.people, &run.people));
         let words = Flow::told(text, &Run { people: people.clone(), ..run.clone() }, &facts(&self.view(), run, now));
         let alert = self.flows_band(&words, before.as_ref().map(|t| t.alert), None, ALERT_MS);
-        let own = list[at..].iter().take_while(|s| at_once(s)).find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
-        let carded = self.flows_desktop(&words, own.unwrap_or(Cue::Other), before.map(|t| t.carded));
+        let own = list[at..].iter().take_while(|s| at_once(s)).find_map(|s| match s {
+            Step::Sound { sound } => Some(Played::Cue(cue(*sound))),
+            Step::SoundFile { sound } => crate::own_sounds::path_of(&sound.id).map(Played::File),
+            _ => None,
+        });
+        let carded = self.flows_desktop(&words, own.unwrap_or(Played::Cue(Cue::Other)), before.map(|t| t.carded));
         self.flows.locked().told = Some(Told { flow: flow.id, step, alert, at: now, people, carded });
     }
 
@@ -889,9 +902,9 @@ impl Controller {
 
     /// `words` on the desktop: N4N0's card with its sound, else the system's own notification (which waits by its own rules),
     /// else the window's. `again`: it adds to one shown a moment ago, on a card (true) or not: no second one, no second sound.
-    fn flows_desktop(&self, words: &str, cue: Cue, again: Option<bool>) -> bool {
+    fn flows_desktop(&self, words: &str, sound: Played, again: Option<bool>) -> bool {
         use crate::desktop_notify::{self, DesktopNotice, NotifyKind};
-        let card = || DesktopNotice::new(cue, NotifyKind::FriendAlert, words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION);
+        let card = || DesktopNotice::new(sound.cue(), NotifyKind::FriendAlert, words, tr(super::friend_watch::FROM_FLOW), super::assistant::AUTOMATION);
         match again {
             Some(true) => {
                 desktop_notify::push(card());
@@ -901,7 +914,8 @@ impl Controller {
             None => {}
         }
         // On a Mac the card is no more than a sound: its notification is the system's, silent when ours played, and opens this page.
-        let sounded = self.notify_sound_with(cue, None, card());
+        let (notice, cue) = (card(), sound.cue());
+        let sounded = self.notify_played(sound, cue, None, notice);
         if sounded && cfg!(windows) {
             return true;
         }
@@ -998,7 +1012,7 @@ impl Controller {
         };
         self.update(|s| s.automations.asks.push(Ask { id: ask, flow: id, people, says: says.clone(), yes: yes.to_string(), until }));
         self.flows_band(&says, None, Some((ask, yes)), band);
-        self.flows_desktop(&says, Cue::Other, None);
+        self.flows_desktop(&says, Played::Cue(Cue::Other), None);
     }
 
     /// A press on its yes or on No, on the band or the page.
@@ -1396,6 +1410,12 @@ impl Controller {
                 }
                 Step::Sound { .. } if told_before(list, at) => {}
                 Step::Sound { sound } => self.notify_sound_alone(cue(*sound)),
+                Step::SoundFile { .. } if told_before(list, at) => {}
+                Step::SoundFile { sound } => {
+                    if let Some(path) = crate::own_sounds::path_of(&sound.id) {
+                        self.notify_file_alone(path);
+                    }
+                }
                 Step::Music { .. } => drop(self.flows_does(&account, &run, step)),
                 // What others would see, and what would stay changed after.
                 _ => {}

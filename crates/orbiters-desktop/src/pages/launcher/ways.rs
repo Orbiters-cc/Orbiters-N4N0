@@ -69,18 +69,20 @@ impl Ways {
         (if self.ask_w > 0.0 { self.ask_w + 10.0 } else { 0.0 }) + if self.join_w > 0.0 { self.join_w + GAP } else { 0.0 }
     }
 
-    /// The buttons, ending at `right`, around `y`. Returns whether the friend's place was chosen in Where.
+    /// The buttons, ending at `right`, around `y`: Join alone in the accent where it stands, the other quiet beside it. Returns whether
+    /// the friend's place was chosen in Where.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn show(self, ui: &mut Ui, cx: &mut Cx, state: &mut State, friend: &Friend, salts: [&str; 3], right: f32, y: f32, clock: f64) -> bool {
         let mut chosen = false;
+        let quiet = self.join.is_some();
         if self.ask_w > 0.0 {
             let r = Rect::from_min_size(pos2(right - self.ask_w, y - HEIGHT * 0.5), vec2(self.ask_w, HEIGHT));
             if let Some(place) = &self.select {
-                if reach_pill(ui, r, (salts[0], friend.id.as_str()), Reach::Ready, icons::CROSSHAIR, self.label, None, clock) {
+                if reach_pill_why(ui, r, (salts[0], friend.id.as_str()), Reach::Ready, icons::CROSSHAIR, self.label, None, clock, (None, quiet)) {
                     previous::select_friend(state, cx, &friend.id, &friend.name, place);
                     chosen = true;
                 }
-            } else if reach_pill_why(ui, r, (salts[1], friend.id.as_str()), self.reach, icons::PAPER_PLANE_TILT, self.label, state.requested.get(&friend.id).copied(), clock, Some(copy_reason(friend))) {
+            } else if reach_pill_why(ui, r, (salts[1], friend.id.as_str()), self.reach, icons::PAPER_PLANE_TILT, self.label, state.requested.get(&friend.id).copied(), clock, (Some(copy_reason(friend)), quiet)) {
                 state.act(cx, clock, Action::RequestInvite { to: friend.id.clone() });
             }
         }

@@ -244,7 +244,7 @@ pub(super) fn feature(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Icon, Text,
     let bg = anim::color(&ctx, id.with("chip-bg"), bg, Spring::SOFT);
     let fg = anim::color(&ctx, id.with("chip-fg"), fg, Spring::SOFT);
     let chip = Rect::from_min_size(r.min + vec2(INSET, 22.0), vec2(36.0, 36.0));
-    p.rect_filled(chip, theme::radius(11.0), bg);
+    p.rect_filled(chip, theme::radius(orbiters_ui::looks::inner_radius(theme::CARD_RADIUS, INSET, 11.0)), bg);
     widgets::icon(&p, chip.center(), menu_ui::glyph(icon), 17.0, fg);
     news_dot(&p, cx, target, chip);
 
@@ -345,7 +345,7 @@ pub(super) fn feature_compact(ui: &mut Ui, cx: &Cx, i: usize, tile: (Target, Ico
     let bg = anim::color(&ctx, id.with("chip-bg"), bg, Spring::SOFT);
     let fg = anim::color(&ctx, id.with("chip-fg"), fg, Spring::SOFT);
     let chip = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 16.0), vec2(32.0, 32.0));
-    p.rect_filled(chip, theme::radius(10.0), bg);
+    p.rect_filled(chip, theme::radius(orbiters_ui::looks::inner_radius(14.0, 12.0, 10.0)), bg);
     widgets::icon(&p, chip.center(), menu_ui::glyph(icon), 15.0, fg);
     news_dot(&p, cx, target, chip);
     let active = state.on
@@ -430,7 +430,7 @@ pub(super) fn said(ui: &mut Ui, cx: &Cx, index: usize, rect: Rect, menu: &Menu) 
     if r.height() <= COMPACT_H + 0.5 {
         // A compact grid's: N4N0, its caption and its words on one line.
         let chip = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 16.0), vec2(32.0, 32.0));
-        p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.12));
+        p.rect_filled(chip, theme::radius(orbiters_ui::looks::inner_radius(theme::CARD_RADIUS, 12.0, 10.0)), theme::alpha(theme::accent(), 0.12));
         n4n0_face(&p, chip.center(), 9.0);
         let caption = match (&menu.heard, menu.heard_private) {
             (None, _) => "N4N0",
@@ -446,7 +446,7 @@ pub(super) fn said(ui: &mut Ui, cx: &Cx, index: usize, rect: Rect, menu: &Menu) 
         return;
     }
     let chip = Rect::from_min_size(r.min + vec2(INSET, 22.0), vec2(36.0, 36.0));
-    p.rect_filled(chip, theme::radius(11.0), theme::alpha(theme::accent(), 0.12));
+    p.rect_filled(chip, theme::radius(orbiters_ui::looks::inner_radius(theme::CARD_RADIUS, INSET, 11.0)), theme::alpha(theme::accent(), 0.12));
     n4n0_face(&p, chip.center(), 10.0);
     let caption = match (&menu.heard, menu.heard_private) {
         (None, _) => "N4N0",

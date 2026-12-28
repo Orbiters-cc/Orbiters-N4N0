@@ -10,6 +10,9 @@ pub struct FullScreen {
     ctx: Context,
     /// We asked for it: ours to give back.
     ours: bool,
+    /// It was maximised, and is again afterwards. Windows' own full screen of a maximised window leaves the taskbar's strip black and
+    /// keeps the screen's size when it ends (seen 28 December), so it is not maximised meanwhile.
+    maximized: bool,
     /// The window was seen full screen since.
     seen: bool,
     moved: f64,
@@ -18,10 +21,14 @@ pub struct FullScreen {
 impl FullScreen {
     pub fn enter(ctx: &Context) -> Self {
         let already = is_full(ctx);
+        let maximized = cfg!(windows) && !already && ctx.input(|i| i.viewport().maximized == Some(true));
+        if maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
         if !already {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
-        Self { ctx: ctx.clone(), ours: !already, seen: already, moved: ctx.input(|i| i.time) }
+        Self { ctx: ctx.clone(), ours: !already, maximized, seen: already, moved: ctx.input(|i| i.time) }
     }
 
     /// The person left the window's full screen another way (the system's own key, its green button): the video follows.
@@ -49,6 +56,9 @@ impl Drop for FullScreen {
     fn drop(&mut self) {
         if self.ours {
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            if self.maximized {
+                self.ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
             self.ctx.request_repaint();
         }
     }
@@ -84,6 +94,26 @@ mod tests {
             let given = pass(&ctx, 0.3, true, |_| full = None);
             assert_eq!(given.contains(&ViewportCommand::Fullscreen(false)), !already);
         }
+    }
+
+    /// On Windows a maximised window stops being it before it goes full screen, and is it again after: in this order, or it ends wrong.
+    #[cfg(windows)]
+    #[test]
+    fn a_maximised_window_is_maximised_again_after() {
+        let run = |ctx: &Context, time: f64, full: bool, maximized: bool, f: &mut dyn FnMut(&Context)| {
+            let mut input = egui::RawInput { time: Some(time), ..Default::default() };
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (window.fullscreen, window.maximized) = (Some(full), Some(maximized));
+            let mut out = ctx.run_ui(input, |ui| f(ui.ctx()));
+            out.textures_delta.clear();
+            out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+        };
+        let ctx = Context::default();
+        let mut full = None;
+        let asked = run(&ctx, 0.0, false, true, &mut |ctx| full = Some(FullScreen::enter(ctx)));
+        assert_eq!(asked, [ViewportCommand::Maximized(false), ViewportCommand::Fullscreen(true)]);
+        let given = run(&ctx, 0.5, true, false, &mut |_| full = None);
+        assert_eq!(given, [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]);
     }
 
     #[test]

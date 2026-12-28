@@ -372,6 +372,9 @@ fn fnv_mix(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 fn paint_icon_cached(painter: &Painter, center: Pos2, glyph: &str, size: f32, filled: bool, color: Color32) {
+    if crate::cells::icon(painter, center, glyph, size, filled, color) {
+        return;
+    }
     let key = IconKey { size: size.to_bits(), filled };
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     h = fnv_mix(h, &key.size.to_le_bytes());
@@ -693,7 +696,7 @@ pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
 
 /// [`frame`] in the place kept for it before what lies on it was drawn (`painter.add(Shape::Noop)`), once its size is known.
 pub fn frame_at(painter: &Painter, at: egui::layers::ShapeIdx, rect: Rect, radius: f32, fill: Color32) {
-    if retro::on() {
+    if crate::looks::boxed() {
         painter.set(at, egui::Shape::rect_filled(rect, theme::radius(radius), fill));
         return;
     }
@@ -991,6 +994,7 @@ impl<'a> Button<'a> {
             _ if retro::on() => retro::button(&painter, bg, self.variant, hover, press),
             Variant::Primary => {
                 painter.rect_filled(bg, theme::radius(r), theme::mix(theme::accent(), theme::accent_hover(), hover));
+                crate::cells::shade(&painter, bg, self.variant);
                 theme::on_accent()
             }
             Variant::Secondary => {
@@ -1009,6 +1013,7 @@ impl<'a> Button<'a> {
             }
             Variant::Stop => {
                 painter.rect_filled(bg, theme::radius(r), theme::mix(theme::DANGER, theme::fg(), 0.12 * hover));
+                crate::cells::shade(&painter, bg, self.variant);
                 theme::ink_900()
             }
             Variant::Glass => {
@@ -1400,6 +1405,11 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
         resp.on_hover_cursor(CursorIcon::PointingHand);
         return changed;
     }
+    if crate::cells::on() {
+        crate::cells::switch(p, track, k.clamp(0.0, 1.0), fill);
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+        return changed;
+    }
     // (A switch is one whatever the corners and the cards: a mesh, which neither takes.)
     paint::fill_convex(p, &paint::circular_points_corners(track, [track.height() * 0.5; 4]), |_| theme::mix(theme::ink_600(), theme::accent(), fill));
     let knob_r = 10.0 * (1.0 - 0.08 * press);
@@ -1470,6 +1480,9 @@ pub fn slider_for(
         retro::level(p, bar.expand2(vec2(0.0, 2.0)), fill_t, theme::accent());
         let knob = Rect::from_center_size(pos2(bar.left() + bar.width() * knob_t, bar.center().y), vec2(8.0 + 2.0 * hover, 22.0));
         retro::cut_box(p, knob, 0.0, retro::hot(), Stroke::new(2.0, theme::ink_950()));
+    } else if crate::cells::on() {
+        crate::cells::level(p, bar, fill_t, theme::accent());
+        crate::cells::handle(p, pos2(bar.left() + bar.width() * knob_t, bar.center().y), hover);
     } else {
         p.rect_filled(bar, theme::radius(3.0), theme::white(0.09));
         if fill_t > 0.0 {
@@ -1789,6 +1802,10 @@ pub fn progress(ui: &mut Ui, id: Id, fraction: f32, height: f32) {
     let f = anim::spring_from(ui.ctx(), id, [0.0], [fraction.clamp(0.0, 1.0)], Spring::SOFT)[0].clamp(0.0, 1.0);
     if retro::on() {
         retro::level(p, rect, f, if fraction > 0.9 { theme::DANGER } else { theme::accent() });
+        return;
+    }
+    if crate::cells::on() {
+        crate::cells::level(p, rect, f, if fraction > 0.9 { theme::DANGER } else if fraction > 0.7 { theme::WARN } else { theme::accent() });
         return;
     }
     p.rect_filled(rect, theme::radius(height * 0.5), theme::white(0.07));

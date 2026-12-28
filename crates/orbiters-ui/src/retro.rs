@@ -154,10 +154,10 @@ pub fn chosen(usual: Color32, amount: f32) -> Color32 {
     }
 }
 
-/// The size for words of `size` that are `wide` where there is `room`: in Retro, whose letters are wider than the look's own, a
+/// The size for words of `size` that are `wide` where there is `room`: in Retro and ASCII, whose letters are wider than the look's own, a
 /// little smaller rather than cut.
 pub fn fit(size: f32, wide: f32, room: f32) -> f32 {
-    if on() && wide > room {
+    if (on() || crate::cells::art() == Some(looks::Art::Ascii)) && wide > room {
         ((size * room / wide * 2.0).floor() * 0.5).clamp(size.min(10.0), size)
     } else {
         size
@@ -188,7 +188,12 @@ pub fn face<R>(framed: bool, f: impl FnOnce() -> R) -> R {
 
 /// Whether what is round becomes a cut square here.
 pub(crate) fn cuts_round() -> bool {
-    on() && !ROUND.with(|r| r.get())
+    on() && cuts_faces()
+}
+
+/// Whether a face may be given another outline: not inside a round frame of its own ([`face`]).
+pub(crate) fn cuts_faces() -> bool {
+    !ROUND.with(|r| r.get())
 }
 
 /// What stands for a colour of the theme that is no token.
@@ -320,7 +325,7 @@ thread_local! {
 
 /// A layer egui will not name ([`crate::front::painter`]) is drawn on in this pass.
 pub(crate) fn told(layer: LayerId) {
-    if on() {
+    if looks::boxed() {
         TOLD.with(|t| t.borrow_mut().push(layer));
     }
 }
@@ -335,9 +340,9 @@ fn seen_by<R>(color: Color32, f: impl FnOnce(&mut All) -> R) -> R {
     })
 }
 
-/// What is seen inside `rect` in this pass keeps its colours, pictures too: a colour the person is choosing, a picture being made.
+/// What is seen inside `rect` in this pass keeps its colours, pictures too (and in the themes of [`crate::cells`] its corners): a colour the person is choosing, a picture being made.
 pub fn keep(painter: &Painter, rect: Rect) {
-    if on() {
+    if looks::boxed() {
         KEPT.with(|k| k.borrow_mut().push((painter.layer_id(), rect.expand(1.5))));
     }
 }
@@ -463,7 +468,7 @@ pub fn cut_box(painter: &Painter, rect: Rect, cut: f32, fill: Color32, stroke: S
 pub fn mapped(c: Color32) -> Color32 {
     match looks::now().theme {
         looks::Theme::Retro { color, .. } => seen_by(color, |all| all.see(c).to),
-        looks::Theme::Normal => c,
+        looks::Theme::Normal | looks::Theme::Cells(_) => c,
     }
 }
 
@@ -679,14 +684,9 @@ fn rows_of_dots(rect: Rect, step: f32, [from, high]: [f32; 2], texture: TextureI
     Shape::mesh(mesh)
 }
 
-/// The end of a pass in the retro theme: what its layers hold is drawn as the theme has it, and the painter told of its pictures.
-pub(crate) fn finish(ctx: &Context) {
-    let looks::Theme::Retro { color, pictures } = looks::now().theme else {
-        egui_wgpu::mono::set(None);
-        return;
-    };
+/// What is to be gone over at the end of a pass, for this theme and for those of [`crate::cells`]: where nothing changes, and the layers.
+pub(crate) fn said(ctx: &Context) -> (Vec<(LayerId, Rect)>, Vec<LayerId>) {
     let kept = KEPT.with(|k| std::mem::take(&mut *k.borrow_mut()));
-    let ppp = ctx.pixels_per_point();
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
     // (Each once: what is gone over twice is changed twice.)
     for layer in TOLD.with(|t| std::mem::take(&mut *t.borrow_mut())).into_iter().chain([LayerId::background()]) {
@@ -694,6 +694,17 @@ pub(crate) fn finish(ctx: &Context) {
             layers.push(layer);
         }
     }
+    (kept, layers)
+}
+
+/// The end of a pass in the retro theme: what its layers hold is drawn as the theme has it, and the painter told of its pictures.
+pub(crate) fn finish(ctx: &Context) {
+    let looks::Theme::Retro { color, pictures } = looks::now().theme else {
+        egui_wgpu::mono::set(None);
+        return;
+    };
+    let (kept, layers) = said(ctx);
+    let ppp = ctx.pixels_per_point();
     let masks = seen_by(color, |all| {
         let mut pass = Pass { ppp, under: Vec::new(), kept: Vec::new(), said: Vec::new(), clip: Rect::EVERYTHING, masks: HashSet::new(), ink: all.ramp.at(GROUND), all };
         ctx.graphics_mut(|g| {

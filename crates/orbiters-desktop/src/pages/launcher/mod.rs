@@ -8,6 +8,7 @@
 //! ([`State::wanted_pictures`]).
 
 mod behind;
+mod graph;
 pub(crate) mod decor;
 pub mod destinations;
 pub(crate) mod hero;
@@ -163,6 +164,9 @@ pub struct State {
     modal: Option<Modal>,
     /// What the friends list is drawn on in this frame.
     column: orbiters_ui::glass::Pane,
+    /// Where the list was drawn last and how far it was scrolled (the friends' graph takes its pictures from there), and that graph.
+    listed: Option<(Rect, f32)>,
+    graph: graph::FriendsGraph,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     /// Tests: whose picture each row of the Notifications list or of Automation drew, and whether there was one.
@@ -245,6 +249,8 @@ impl Default for State {
             modal: None,
             column: Default::default(),
             drawer: None,
+            listed: None,
+            graph: Default::default(),
             #[cfg(test)]
             row_faces: Vec::new(),
             pictures: HashMap::new(),
@@ -480,6 +486,7 @@ impl State {
     fn mask_if_stale(&mut self) {
         if self.stale() || self.modal.as_ref().is_some_and(|m| m.account.as_deref() != profile_account(&self.data)) {
             self.modal = None;
+            self.graph = Default::default();
             self.drawer = None;
             self.wanted.clear();
         }
@@ -749,7 +756,7 @@ impl State {
     /// A friend's profile (or another of its windows) is open, or the account's own is being changed
     /// (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some() || self.mine.editing.is_some() || self.places.previous.is_up() || self.options.is_some()
+        self.modal.is_some() || self.graph_up() || self.mine.editing.is_some() || self.places.previous.is_up() || self.options.is_some()
     }
 
     /// A boop or request the service could not send: its "Sent" (shown at the press) is taken back; the toast says why.
@@ -1405,11 +1412,12 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
         let mut panel = over.new_child(UiBuilder::new().max_rect(at));
         paint::shadow(panel.painter(), at, 18.0, vec2(0.0, 16.0), 40.0, -6.0, theme::black(0.5));
         column(&mut panel, cx, state, at, Some(behind));
-        let escape = state.modal.is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
+        let escape = state.modal.is_none() && !state.graph_up() && ctx.input(|i| i.key_pressed(Key::Escape));
         if (scrim.clicked() && !at.contains(ctx.pointer_interact_pos().unwrap_or(Pos2::ZERO))) || escape {
             state.drawer = None;
         }
     }
+    graph::window(ui, cx, state, page);
     modal::show(ui, cx, state, page, clock);
     // Where's previous instances (REQUEST21 7).
     previous::sheet(ui, cx, state, page);
@@ -1448,29 +1456,15 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
         widgets::search_field_clearable(&mut child, "launcher-search", &mut state.query, hint, field.width());
         y += 40.0 + 10.0;
     }
-    // Counts.
+    // Counts, and the graph of who knows whom.
     {
         let numbers = state.numbers();
-        let p = ui.painter();
-        let mut x = inner.left() + 8.0;
-        let cy = y + 8.0;
-        let mut part = |p: &egui::Painter, dot: Option<(Color32, bool)>, text: String| {
-            if let Some((c, filled)) = dot {
-                if filled {
-                    p.circle_filled(pos2(x + 4.0, cy), 4.0, c);
-                } else {
-                    p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, c));
-                }
-                x += 13.0;
-            }
-            let r = widgets::text(p, pos2(x, cy), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()));
-            x = r.right() + 14.0;
-        };
         // A copy knows nobody's presence now: only how many. While friends are coming in no number is known (the line under this
         // one says they are being read).
+        let mut parts: Vec<(bool, String)> = Vec::new();
         if let Some((in_game, web, _)) = numbers.filter(|_| states::live(&state.data) == states::Live::SignedIn) {
-            part(p, Some((theme::accent(), true)), orbiters_i18n::tr!("{n} in game", n = in_game));
-            part(p, Some((theme::accent(), false)), orbiters_i18n::tr!("{n} on the website", n = web));
+            parts.push((true, orbiters_i18n::tr!("{n} in game", n = in_game)));
+            parts.push((false, orbiters_i18n::tr!("{n} on the website", n = web)));
         }
         // The list last on show, not read again yet: as of when, quietly, where the count is (no spinner over what is there).
         // One that does not follow VRChat for longer says so plainly below, with its date (batch 1129 B).
@@ -1478,7 +1472,33 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
             None => numbers.map_or_else(String::new, |(.., all)| orbiters_i18n::tr!("{n} friends", n = all)),
         };
-        widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_3()));
+        let words = |text: &str| widgets::text_size(&ui, &Txt::new(text, 12.0)).x;
+        let button = graph::width(&ui, state);
+        let (left, right) = (inner.left() + 8.0, inner.right() - 8.0);
+        let head: f32 = parts.iter().map(|(_, t)| 13.0 + words(t) + 14.0).sum();
+        // All in one line where there is room; else how many there are goes to a line of its own with the button.
+        let two = button.is_some_and(|b| head + words(&total) + 10.0 + b > right - left);
+        let mut x = left;
+        let cy = y + 8.0;
+        let p = ui.painter().clone();
+        for (filled, text) in parts {
+            if filled {
+                p.circle_filled(pos2(x + 4.0, cy), 4.0, theme::accent());
+            } else {
+                p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, theme::accent()));
+            }
+            x = widgets::text(&p, pos2(x + 13.0, cy), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2())).right() + 14.0;
+        }
+        let total = Txt::new(total, 12.0).color(theme::fg_3());
+        if two {
+            y += 24.0;
+            widgets::text(&p, pos2(left, y + 8.0), Align2::LEFT_CENTER, &total);
+        } else {
+            widgets::text(&p, pos2(right - button.map_or(0.0, |b| b + 6.0), cy), Align2::RIGHT_CENTER, &total);
+        }
+        if let Some(w) = button {
+            graph::button(&mut ui, state, cx.visit, pos2(right + 4.0, y + 8.0), w);
+        }
         y += 16.0 + 10.0;
     }
     // How a signed-in account's list follows VRChat when it does not; else the one line about what needs the sign-in.

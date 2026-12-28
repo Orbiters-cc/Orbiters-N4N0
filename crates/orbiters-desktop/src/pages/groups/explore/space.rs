@@ -9,12 +9,13 @@
 //!   come close to; never two over each other, never of what is hidden behind something nearer.
 //!
 //! Nothing is drawn while nothing moves ([`Space::show`] asks for a frame only then).
-use super::space_gpu::{self as gpu, Mark, Marks};
-use super::{community_color, name_of, tip, zoom_place, zoom_row, Explore, Shown, EASE};
-use eframe::egui_wgpu;
-use egui::{pos2, vec2, Align2, CursorIcon, PointerButton, Pos2, Rect, Sense, Ui, Vec2};
+use super::{community_color, name_of, step_label, tip, zoom_place, zoom_row, Explore, Shown};
+use crate::pages::Cx;
+use crate::pages::graph3d::gpu::{self, Canvas, Mark};
+use crate::pages::graph3d::{along, dot, sub, Camera, Eye, Rig};
+use egui::{pos2, vec2, Align2, CursorIcon, Pos2, Rect, Sense, Ui, Vec2};
 use orbiters_core::app_log::OrLog as _;
-use orbiters_core::group_explore::{self as gx, space::P3, View};
+use orbiters_core::group_explore::{self as gx, placement::Placement, space::P3, View};
 use orbiters_i18n::tr;
 use orbiters_ui::anim;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -22,14 +23,6 @@ use orbiters_ui::widgets;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// How tall the view is seen (radians): narrow enough that balls at the sides stay round.
-const FOV: f32 = 0.72;
-const TURN: f32 = 0.0052;
-/// How fast a turn, a move and a zoom run out once let go (a second).
-const DRAG: f32 = 4.2;
-const ZOOM_CATCH: f32 = 14.0;
-const FLIGHT: f64 = 0.6;
-const DIST: (f32, f32) = (60.0, 14_000.0);
 /// A group's ball, times the size it has in 2D: small beside the room between them, so that links show.
 const BALL: f32 = 0.56;
 /// Names shown at once at most, and how quickly they come and go (a second).
@@ -38,83 +31,19 @@ const NAME_FADE: f32 = 6.0;
 /// How it may stand when it opens: a little from above. Of these and of every way round, the one from which its communities
 /// hide the least of each other.
 const OPENS: [f32; 4] = [0.12, 0.22, 0.32, 0.42];
-/// The part of the stage's height and width what is framed takes.
-const FRAMED: f32 = 0.84;
 /// The groups closest to a chosen one that are framed with it.
 const FRAMED_WITH: usize = 14;
 
-fn sub(a: P3, b: P3) -> P3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn along(a: P3, d: P3, k: f32) -> P3 {
-    [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k]
-}
-fn dot(a: P3, b: P3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// Where the picture is looked at from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Camera {
-    yaw: f32,
-    pitch: f32,
-    dist: f32,
-    /// The point looked at, about which it turns.
-    at: P3,
-}
-
-/// A camera's axes, worked out once a frame.
-struct Eye {
-    right: P3,
-    up: P3,
-    ahead: P3,
-    from: P3,
-    focal: f32,
-    middle: Vec2,
-}
-
-impl Camera {
-    fn eye(&self, stage: Vec2) -> Eye {
-        let ((sy, cy), (sp, cp)) = (self.yaw.sin_cos(), self.pitch.sin_cos());
-        let ahead = [-sy * cp, -sp, -cy * cp];
-        Eye { right: [cy, 0.0, -sy], up: [-sy * sp, cp, -cy * sp], ahead, from: along(self.at, ahead, -self.dist), focal: 0.5 * stage.y / (0.5 * FOV).tan(), middle: stage * 0.5 }
-    }
-}
-
-impl Eye {
-    /// A place on the stage (points from its corner) and how far ahead it is; `None` behind the eye or right before it.
-    fn see(&self, p: P3) -> Option<(Vec2, f32)> {
-        let d = sub(p, self.from);
-        let z = dot(d, self.ahead);
-        (z > 12.0).then(|| (self.middle + vec2(dot(d, self.right), -dot(d, self.up)) * (self.focal / z), z))
-    }
-}
-
+#[derive(Default)]
 pub(super) struct Space {
-    camera: Option<Camera>,
-    /// Radians and points a second, once let go.
-    spin: Vec2,
-    slide: Vec2,
-    /// How much nearer it still goes (the logarithm of the distance), and towards which point of the stage.
-    nearer: f32,
-    towards: Vec2,
-    flight: Option<(Camera, Camera, f64)>,
+    rig: Rig,
     /// How much of each name shows, by [`Name::key`].
     names: HashMap<u32, f32>,
     /// The group flown to last.
     chosen: Option<String>,
-    last: f64,
-    /// The person turned it once: the words on how to are no longer needed.
-    turned: bool,
     /// Where it was drawn last.
     #[cfg(test)]
-    stage: Rect,
-}
-
-impl Default for Space {
-    fn default() -> Self {
-        Self { camera: None, spin: Vec2::ZERO, slide: Vec2::ZERO, nearer: 0.0, towards: Vec2::ZERO, flight: None, names: HashMap::new(), chosen: None, last: 0.0, turned: false, #[cfg(test)] stage: Rect::NOTHING }
-    }
+    stage: Option<Rect>,
 }
 
 /// What of a graph in space is what, worked out once a layout.
@@ -169,10 +98,12 @@ impl Body {
         let across = graph.links.iter().filter(|l| of(l.a) != of(l.b)).count();
         Self { apart, across, reach, communities, opens }
     }
-}
 
-fn ease(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(4)
+    /// Of groups in steps: none is apart, no community has a middle, and it is looked at from the front.
+    pub(super) fn placed(graph: &gx::Graph, places: &[P3]) -> Self {
+        let reach = places.iter().map(|p| dot(*p, *p).sqrt()).fold(1.0f32, f32::max);
+        Self { apart: vec![false; graph.nodes.len()], across: 0, reach, communities: Vec::new(), opens: (0.0, OPENS[0]) }
+    }
 }
 
 impl Space {
@@ -180,7 +111,7 @@ impl Space {
     /// not make the rest small.)
     fn whole(s: &Shown, turn: (f32, f32), stage: Vec2, community: Option<u32>) -> Option<Camera> {
         let kept: Vec<P3> = s.graph.nodes.iter().zip(&s.pos3).zip(&s.solid.apart).filter(|((n, _), apart)| community.map_or(!**apart, |c| n.community == c)).map(|((_, p), _)| *p).collect();
-        Self::framed(&kept, turn, stage, 0.01)
+        Rig::framed(&kept, turn, stage, 0.01)
     }
 
     /// The camera from which a group and those closest to it are in view, turned as it is.
@@ -191,115 +122,7 @@ impl Space {
         // Room for its ball, and the group itself never at the edge.
         let own = 40.0;
         near.extend([[own, 0.0, 0.0], [-own, 0.0, 0.0], [0.0, own, 0.0], [0.0, -own, 0.0]].map(|d| along(at, d, 1.0)));
-        Self::framed(&near, turn, stage, 0.0)
-    }
-
-    /// The camera from which `kept` fill the stage, but for the outermost `aside` of them on each side.
-    fn framed(kept: &[P3], turn: (f32, f32), stage: Vec2, aside: f32) -> Option<Camera> {
-        if kept.is_empty() {
-            return None;
-        }
-        let n = kept.len() as f32;
-        let mut camera = Camera { yaw: turn.0, pitch: turn.1, dist: 1.0, at: kept.iter().fold([0.0; 3], |a, p| along(a, *p, 1.0 / n)) };
-        let nth = |mut v: Vec<f32>, q: f32| {
-            v.sort_by(f32::total_cmp);
-            v[((v.len() - 1) as f32 * q).round() as usize]
-        };
-        let half = (stage * 0.5 * FRAMED).max(Vec2::splat(20.0));
-        for _ in 0..3 {
-            let eye = camera.eye(stage);
-            let seen: Vec<P3> = kept.iter().map(|p| { let d = sub(*p, camera.at); [dot(d, eye.right), dot(d, eye.up), dot(d, eye.ahead)] }).collect();
-            // Its middle in the middle, then as near as its sides allow at the depth they are at.
-            let mid = |k: usize| 0.5 * (nth(seen.iter().map(|p| p[k]).collect(), aside) + nth(seen.iter().map(|p| p[k]).collect(), 1.0 - aside));
-            let (x, y) = (mid(0), mid(1));
-            camera.dist = nth(seen.iter().map(|p| ((p[0] - x).abs() * eye.focal / half.x).max((p[1] - y).abs() * eye.focal / half.y) - p[2]).collect(), 1.0 - aside).clamp(DIST.0 * 2.0, DIST.1);
-            camera.at = along(along(camera.at, eye.right, x), eye.up, y);
-        }
-        Some(camera)
-    }
-
-    fn fly(&mut self, ctx: &egui::Context, to: Camera, now: f64) {
-        (self.spin, self.slide, self.nearer) = (Vec2::ZERO, Vec2::ZERO, 0.0);
-        match self.camera.filter(|_| anim::is_live(ctx)) {
-            Some(from) => self.flight = Some((from, to, now)),
-            None => self.camera = Some(to),
-        }
-    }
-
-    /// The camera at `now`, moved by the person and by what still runs out; whether it moves on.
-    fn steer(&mut self, ui: &Ui, resp: &egui::Response, stage: Rect, now: f64) -> bool {
-        let dt = (now - self.last).clamp(0.0, 0.05) as f32;
-        self.last = now;
-        let live = anim::is_live(ui.ctx());
-        let Some(mut c) = self.camera else { return false };
-        let shift = ui.input(|i| i.modifiers.shift);
-        let turning = resp.dragged_by(PointerButton::Primary) && !shift;
-        let moving = resp.dragged() && !turning;
-        let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().ln() * 200.0) } else { 0.0 };
-        if turning || moving || scroll.abs() > 0.01 {
-            self.flight = None;
-        }
-        if let Some((from, to, at)) = self.flight {
-            let t = ((now - at) / FLIGHT).clamp(0.0, 1.0) as f32;
-            let k = t * t * (3.0 - 2.0 * t);
-            let mix = |a: f32, b: f32| a + (b - a) * k;
-            c = Camera { yaw: mix(from.yaw, to.yaw), pitch: mix(from.pitch, to.pitch), dist: (mix(from.dist.ln(), to.dist.ln())).exp(), at: along(from.at, sub(to.at, from.at), k) };
-            self.camera = Some(c);
-            if t >= 1.0 {
-                (self.camera, self.flight) = (Some(to), None);
-            }
-            return true;
-        }
-        // Pressed: it holds still, or follows the pointer.
-        if resp.is_pointer_button_down_on() {
-            (self.spin, self.slide) = (Vec2::ZERO, Vec2::ZERO);
-        }
-        let (mut turn, mut slide) = (Vec2::ZERO, Vec2::ZERO);
-        if turning {
-            turn = resp.drag_delta() * TURN;
-            self.turned = true;
-        } else if moving {
-            slide = resp.drag_delta();
-            self.turned = true;
-        } else if resp.drag_stopped() && live {
-            // (The pointer's own speed: held still before it is let go, nothing runs on.)
-            let v = ui.input(|i| i.pointer.velocity());
-            if resp.drag_stopped_by(PointerButton::Primary) && !shift { self.spin = v * TURN } else { self.slide = v }
-        }
-        if !turning && !moving {
-            turn = self.spin * dt;
-            slide = self.slide * dt;
-            let k = (-DRAG * dt).exp();
-            self.spin *= k;
-            self.slide *= k;
-            if self.spin.length() < 0.012 {
-                self.spin = Vec2::ZERO;
-            }
-            if self.slide.length() < 3.0 {
-                self.slide = Vec2::ZERO;
-            }
-        }
-        c.yaw -= turn.x;
-        c.pitch = (c.pitch + turn.y).clamp(-1.45, 1.45);
-        let eye = c.eye(stage.size());
-        let unit = c.dist / eye.focal;
-        c.at = along(along(c.at, eye.right, -slide.x * unit), eye.up, slide.y * unit);
-        if scroll.abs() > 0.01 {
-            self.nearer += scroll * 0.0025;
-            self.towards = resp.hover_pos().map_or(Vec2::ZERO, |p| p - stage.center());
-        }
-        if self.nearer != 0.0 {
-            self.turned = true;
-            let step = if !live || self.nearer.abs() < 0.002 { self.nearer } else { self.nearer * (1.0 - (-ZOOM_CATCH * dt).exp()) };
-            self.nearer -= step;
-            let was = c.dist;
-            c.dist = (c.dist * (-step).exp()).clamp(DIST.0, DIST.1);
-            // What is under the pointer stays under it.
-            let k = (was - c.dist) / eye.focal;
-            c.at = along(along(c.at, eye.right, self.towards.x * k), eye.up, -self.towards.y * k);
-        }
-        self.camera = Some(c);
-        self.spin != Vec2::ZERO || self.slide != Vec2::ZERO || self.nearer != 0.0
+        Rig::framed(&near, turn, stage, 0.0)
     }
 }
 
@@ -313,28 +136,31 @@ struct Seen {
     far: f32,
 }
 
-pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
+pub(super) fn show(ui: &mut Ui, cx: &Cx, e: &mut Explore, scope: &crate::controller::vrchat_data::Scope, stage: Rect, now: f64) {
     let ctx = ui.ctx().clone();
     let p = ui.painter_at(stage);
     let resp = ui.interact(stage, ui.scope_id().with("explore-graph-3d"), Sense::click_and_drag());
-    let Explore { shown, space, focus, selected, hover, fitted, said, .. } = e;
+    let by = e.by();
+    let Explore { shown, space, focus, selected, hover, fitted, said, view_from, canvas, .. } = e;
     let Some(s) = shown.as_ref() else { return };
     let size = stage.size();
     #[cfg(test)]
     {
-        space.stage = stage;
+        space.stage = Some(stage);
     }
-    if !*fitted || space.camera.is_none() {
+    if !*fitted || space.rig.camera.is_none() {
         *fitted = true;
-        let first = space.camera.is_none();
-        let turn = space.camera.map_or(s.solid.opens, |c| (c.yaw, c.pitch));
+        let first = space.rig.camera.is_none();
+        // In another placement it is seen from the front again: its steps side by side.
+        let turned = view_from.take().is_some();
+        let turn = space.rig.camera.filter(|_| !turned).map_or(s.solid.opens, |c| (c.yaw, c.pitch));
         if let Some(to) = Space::whole(s, turn, size, *focus) {
             if first {
                 // It opens with a short turn into place: it says it is a space.
-                space.camera = Some(Camera { yaw: to.yaw - 0.55, dist: to.dist * 1.25, ..to });
+                space.rig.camera = Some(Camera { yaw: to.yaw - 0.55, dist: to.dist * 1.25, ..to });
                 space.chosen = None;
             }
-            space.fly(&ctx, to, now);
+            space.rig.fly(&ctx, to, now);
         }
     }
     let index = |id: &str| s.graph.nodes.iter().position(|n| s.input.groups[n.group as usize].id == id);
@@ -342,23 +168,18 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
     // A group chosen (here, or in the details' closest groups) and those closest to it come to fill the stage.
     if space.chosen != *selected {
         space.chosen = selected.clone();
-        if let (Some(i), Some(c)) = (chosen, space.camera) {
+        if let (Some(i), Some(c)) = (chosen, space.rig.camera) {
             if let Some(to) = Space::around(s, i, (c.yaw, c.pitch), size) {
-                space.fly(&ctx, to, now);
+                space.rig.fly(&ctx, to, now);
             }
         }
     }
-    let mut moves = space.steer(ui, &resp, stage, now);
-    let Some(camera) = space.camera else { return };
+    let mut moves = space.rig.steer(ui, &resp, stage, now);
+    let Some(camera) = space.rig.camera else { return };
     let eye = camera.eye(size);
 
-    // Eased into place once after a rebuild, then still.
-    let t = s.from3.as_ref().map_or(1.0, |(_, at)| ((now - at) / EASE).clamp(0.0, 1.0) as f32);
-    moves |= t < 1.0;
-    let place = |i: usize| match &s.from3 {
-        Some((from, _)) if t < 1.0 => along(from[i], sub(s.pos3[i], from[i]), ease(t)),
-        _ => s.pos3[i],
-    };
+    // Eased into place once after a rebuild or in another placement, then still.
+    moves |= s.moves(now, true);
     // The distance fades from the nearest of the picture to its farthest.
     let reach = s.solid.reach;
     let (near_z, far_z) = ((camera.dist - reach).max(0.0), camera.dist + reach);
@@ -367,12 +188,12 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         0.70 * k * k * (3.0 - 2.0 * k)
     };
     let seen: Vec<Option<Seen>> = (0..s.graph.nodes.len())
-        .map(|i| eye.see(place(i)).map(|(at, z)| Seen { at, z, r: (BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z * if s.solid.apart[i] { 0.6 } else { 1.0 }).max(1.2), far: far(z) }))
+        .map(|i| eye.see(s.place3(i, now)).map(|(at, z)| Seen { at, z, r: (BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z * if s.solid.apart[i] { 0.6 } else { 1.0 }).max(1.2), far: far(z) }))
         .collect();
     let inside = |v: &Seen| Rect::from_min_size(Pos2::ZERO, size).expand(v.r).contains(v.at.to_pos2());
 
     // The group under the pointer: the nearest one it is on, else the one it is closest to. None while the picture turns.
-    let busy = resp.dragged() || space.flight.is_some() || space.spin.length() > 0.2;
+    let busy = resp.dragged() || space.rig.busy();
     let pointer = resp.hover_pos().filter(|_| !busy);
     let hit = pointer.and_then(|at| {
         let at = at - stage.min;
@@ -400,6 +221,13 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
     };
     let lights: Vec<bool> = (0..seen.len()).map(lit).collect();
 
+    // Those near enough have their pictures.
+    let live = anim::is_live(&ctx);
+    let canvas = canvas.get_or_insert_with(|| Canvas::new(&ctx, Some(cx.ctl.clone()), 1024));
+    let large = super::pictured(s, scope, seen.iter().enumerate().filter_map(|(i, v)| v.filter(|v| inside(v) && v.r < 80.0).map(|v| (i, v.r))));
+    let (faces, coming) = canvas.faces(now, live, &large);
+    moves |= coming;
+
     // The marks, the farthest first.
     let ground = theme::mix(theme::ink_950(), theme::ink_850(), 0.92);
     let ink = theme::fg_3();
@@ -418,15 +246,16 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let of_anchor = anchor.is_some_and(|x| a == x || b == x);
         let on = if anchor.is_some() { of_anchor } else { lights[a] && lights[b] };
         let same = s.graph.nodes[a].community == s.graph.nodes[b].community;
-        if !on && !same {
+        if (!on && !same) || (by != Placement::Shared && !of_anchor) {
             continue;
         }
         let strong = if of_anchor { 0.85 } else if !on { 0.02 } else if same { 0.24 } else { across };
         let color = if same { community_color(s.graph.nodes[a].community) } else { ink };
         let end = |v: &Seen| theme::alpha(color, strong * (1.0 - v.far * if of_anchor { 0.5 } else { 0.95 })).to_array();
         let wide = |v: &Seen| (if of_anchor { 1.0 } else { 0.5 }) * (camera.dist / v.z).clamp(0.6, 2.0);
+        let Some((from, to)) = gpu::between(va.at, va.r, vb.at, vb.r) else { continue };
         // At the middle of its length: over what is behind it, under what is before.
-        marks.push((0.5 * (va.z + vb.z) + behind(on), Mark { a: va.at.into(), b: vb.at.into(), size: [wide(va), wide(vb)], color: [end(va), end(vb)], kind: gpu::LINK }));
+        marks.push((0.5 * (va.z + vb.z) + behind(on), Mark { a: from, b: to, size: [wide(va), wide(vb)], color: [end(va), end(vb)], kind: gpu::LINK, ..Default::default() }));
     }
     for (i, v) in seen.iter().enumerate() {
         let Some(v) = v.as_ref().filter(|v| inside(v)) else { continue };
@@ -443,13 +272,13 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let color = theme::alpha(theme::mix(community_color(node.community), ground, fade), show);
         let kind = if node.mine && s.graph.view == View::Friends { gpu::RING } else { gpu::BALL };
         let rim = (v.r * 0.16).clamp(0.6, 2.0);
-        marks.push((v.z + behind(lit), Mark { a: v.at.into(), b: [0.0; 2], size: [v.r, rim], color: [color.to_array(), theme::alpha(ground, show * 0.9).to_array()], kind }));
+        marks.push((v.z + behind(lit), Mark { a: v.at.into(), b: [0.0; 2], size: [v.r, rim], color: [color.to_array(), theme::alpha(ground, show * 0.9).to_array()], kind, face: faces.get(&i).map_or([0.0; 3], |f| [f[0], f[1], f[2] * (1.0 - fade)]) }));
         if Some(i) == chosen {
-            marks.push((v.z - 0.01, Mark { a: v.at.into(), b: [0.0; 2], size: [v.r + 6.0, 2.5], color: [theme::fg().to_array(); 2], kind: gpu::HALO }));
+            marks.push((v.z - 0.01, Mark { a: v.at.into(), b: [0.0; 2], size: [v.r + 6.0, 2.5], color: [theme::fg().to_array(); 2], kind: gpu::HALO, ..Default::default() }));
         }
     }
     marks.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-    p.add(egui_wgpu::Callback::new_paint_callback(stage, Marks { marks: marks.into_iter().map(|(_, m)| m).collect(), size: [size.x, size.y] }));
+    canvas.draw(&p, stage, theme::CARD_RADIUS, 0.0, marks.into_iter().map(|(_, m)| m).collect());
 
     let look = Look { stage, eye: &eye, seen: &seen, lights: &lights, far: &far, anchor, tipped: hit.filter(|h| Some(*h) != chosen), focus: *focus };
     moves |= names(ui, &p, s, space, &look);
@@ -459,13 +288,12 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
             tip(ui, &p, stage, at, s, i);
         }
     }
-    if !space.turned && focus.is_none() && chosen.is_none() && stage.width() > 560.0 && !s.input.crawl.busy() {
+    if !space.rig.turned && focus.is_none() && chosen.is_none() && stage.width() > 560.0 && !s.input.crawl.busy() {
         widgets::text(&p, pos2(stage.left() + 20.0, stage.bottom() - 30.0), Align2::LEFT_CENTER, &Txt::new(tr("Drag to turn · right-drag to move · scroll to zoom"), 12.5).color(theme::fg_3()));
     }
     let (zoom_by, fit) = zoom_row(ui, stage);
     if let Some(f) = zoom_by {
-        space.nearer += f.ln();
-        space.towards = Vec2::ZERO;
+        space.rig.zoom(f);
         moves = true;
     }
     let press = resp.clicked().then_some(hit);
@@ -562,13 +390,22 @@ fn names(ui: &Ui, p: &egui::Painter, s: &Shown, space: &mut Space, look: &Look) 
         }
     };
     let mut on: Vec<(Name, Rect)> = Vec::new();
+    // The steps' own names, over their balls.
+    let steps: Vec<Rect> = s
+        .steps
+        .iter()
+        .filter_map(|c| {
+            let (at, z) = look.eye.see(c.centre3)?;
+            step_label(ui, p, look.stage, look.stage.min + at - vec2(0.0, c.radius3 * look.eye.focal / z), c)
+        })
+        .collect();
     let buttons = zoom_place(look.stage).expand(4.0);
     for n in want.into_iter().take(200) {
         if on.len() >= NAMES {
             break;
         }
         let r = boxed(&n);
-        if !within.contains_rect(r) || buttons.intersects(r) || on.iter().any(|(_, b)| b.expand(3.0).intersects(r)) {
+        if !within.contains_rect(r) || buttons.intersects(r) || steps.iter().any(|b| b.intersects(r)) || on.iter().any(|(_, b)| b.expand(3.0).intersects(r)) {
             continue;
         }
         // Behind a nearer group: its name would be read as that one's.

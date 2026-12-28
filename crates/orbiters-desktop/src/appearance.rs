@@ -47,6 +47,8 @@ pub fn looks(a: &AppearanceSettings) -> looks::Looks {
         theme: match a.theme() {
             WindowTheme::Normal => looks::Theme::Normal,
             WindowTheme::Retro => looks::Theme::Retro { color: color(a.retro_color()), pictures: a.retro_pictures() },
+            WindowTheme::PixelArt => looks::Theme::Cells(looks::Art::Pixels),
+            WindowTheme::Ascii => looks::Theme::Cells(looks::Art::Ascii),
         },
         corners: match a.corners() {
             Corners::Rounded => looks::Corners::Rounded,
@@ -132,7 +134,7 @@ pub fn scene(b: Background) -> Scene {
         Background::RainOnGlass => Scene::RainOnGlass,
         Background::DottedNebula => Scene::DottedNebula,
         // Drawn by the window itself ([`Wallpaper`]), not as a scene.
-        Background::Picture => Scene::None,
+        Background::Picture | Background::SeeThrough => Scene::None,
     }
 }
 
@@ -231,10 +233,21 @@ fn follow_retro(a: &AppearanceSettings, woken: impl FnOnce() + Send + 'static) -
     true
 }
 
+/// The font the window is drawn in: the one chosen, but for what the theme has of its own ([`faces::choose`]).
+fn window_face(a: &AppearanceSettings) -> std::borrow::Cow<'_, str> {
+    use orbiters_core::appearance::WindowTheme;
+    match a.theme() {
+        WindowTheme::Normal => a.font.as_str().into(),
+        WindowTheme::PixelArt => format!("{}{}", faces::PIXELS, a.font).into(),
+        WindowTheme::Ascii | WindowTheme::Retro => faces::RETRO.into(),
+    }
+}
+
 /// [`follow`] for the window in Optimized mode, which draws nothing behind its pages.
 pub fn follow_in_plain_window(settings: &Settings, woken: impl FnOnce() + Send + Clone + 'static) {
     if !follow_retro(&settings.appearance, woken.clone()) {
-        follow(settings, None, woken);
+        theme::set_look_over(&look(&settings.appearance), None);
+        faces::choose(&window_face(&settings.appearance), woken);
     }
 }
 
@@ -268,11 +281,12 @@ pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: i
     }
     let (b, _, ground) = wallpaper.wanted(&settings.appearance);
     let over = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(&settings.appearance).map(|(_, ground)| ground) };
+    let over = over.or_else(|| orbiters_ui::see_through::now().map(|g| g.brightest()));
     // Elements that let the page shine through hold it at a brightness of their own.
     let brighter = |a: Color32, b: Color32| if look::luminance(a) >= look::luminance(b) { a } else { b };
     let over = [over, orbiters_ui::surface::brightest(&looks::now())].into_iter().flatten().reduce(brighter);
     theme::set_look_over(&look(&settings.appearance), over);
-    faces::choose(&settings.appearance.font, woken);
+    faces::choose(&window_face(&settings.appearance), woken);
 }
 
 /// What anything drawn now is drawn in: something kept is out of date once this differs.
@@ -817,7 +831,15 @@ pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
         a.retro_pictures = parts.next().map(|w| w == "pictures");
         return Some(a);
     }
-    if !palette.is_empty() {
+    // `pixel-art` or `ascii` for a palette: that theme in Orbiters' own colours, the other parts as ever.
+    let cells = match palette.to_ascii_lowercase().as_str() {
+        "pixel-art" => Some(orbiters_core::appearance::WindowTheme::PixelArt),
+        "ascii" => Some(orbiters_core::appearance::WindowTheme::Ascii),
+        _ => None,
+    };
+    if cells.is_some() {
+        a.theme = cells;
+    } else if !palette.is_empty() {
         PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
     }
     // No font named: the look's own (Nunito); named empty (`aurora::`), Orbiters' own face.
@@ -845,8 +867,10 @@ pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
 
 /// A background by its scene's id (`pattern-waves`), or `picture`.
 pub(crate) fn background_named(id: &str) -> Option<Background> {
-    if id == "picture" {
-        return Some(Background::Picture);
+    match id {
+        "picture" => return Some(Background::Picture),
+        "see-through" => return Some(Background::SeeThrough),
+        _ => {}
     }
     BACKGROUNDS.into_iter().find(|b| scene(*b).id() == id)
 }

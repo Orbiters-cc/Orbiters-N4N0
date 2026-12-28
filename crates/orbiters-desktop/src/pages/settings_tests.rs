@@ -377,7 +377,11 @@ fn every_setting_of_the_registry_is_drawn_where_it_says() {
                         if drawn(&h, e) {
                             wrong.push(format!("dependencies {state}: {} is drawn while {when:?}", e.id));
                         }
-                        let parent = registry::entry(needs.parent).expect("its parent is an entry");
+                        let mut parent = registry::entry(needs.parent).expect("its parent is an entry");
+                        // (One that is hidden itself is shown by its own parent: the first of the chain that shows.)
+                        while let Some((above, _)) = super::hidden_by(parent, &h.snap) {
+                            parent = registry::entry(above.parent).expect("its parent is an entry");
+                        }
                         if parent.group != e.group || !drawn(&h, parent) {
                             wrong.push(format!("dependencies {state}: {} is hidden, and {} that shows it is not drawn beside it", e.id, parent.id));
                         }
@@ -924,7 +928,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 50] = [
+const DEPENDENT: [&str; 52] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -941,6 +945,8 @@ const DEPENDENT: [&str; 50] = [
     "appearance.background-colors",
     "appearance.background-style",
     "appearance.background-grain",
+    "appearance.see-blur",
+    "appearance.see-darkness",
     "appearance.motion",
     "appearance.picture",
     "appearance.rain",
@@ -994,21 +1000,42 @@ fn signed_in(h: &mut Harness) {
     h.snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
 }
 
-/// The states of what one of the window's two themes has.
-fn of_theme(retro: bool) -> Vec<DepState> {
+/// The states of what one of the window's themes has: `shown` in Normal, Retro, Pixel art and ASCII.
+fn of_themes(said: &'static str, shown: [bool; 4]) -> Vec<DepState> {
     use orbiters_core::appearance::WindowTheme;
-    let set: [fn(&mut Harness); 2] = [|h| h.snap.settings.appearance.theme = Some(WindowTheme::Normal), |h| h.snap.settings.appearance.theme = Some(WindowTheme::Retro)];
-    let said = |shows: bool| (!shows).then_some(if retro { "Shown with the Retro theme" } else { "Shown with the Normal theme" });
-    vec![("Normal", set[0], said(!retro)), ("Retro", set[1], said(retro))]
+    let set: [(&'static str, fn(&mut Harness)); 4] = [
+        ("Normal", |h| h.snap.settings.appearance.theme = Some(WindowTheme::Normal)),
+        ("Retro", |h| h.snap.settings.appearance.theme = Some(WindowTheme::Retro)),
+        ("Pixel art", |h| h.snap.settings.appearance.theme = Some(WindowTheme::PixelArt)),
+        ("ASCII", |h| h.snap.settings.appearance.theme = Some(WindowTheme::Ascii)),
+    ];
+    set.into_iter().zip(shown).map(|((name, set), shows)| (name, set, (!shows).then_some(said))).collect()
 }
 
-/// The states of the colours, the font and the background: in Retro too where panels show beside VRChat's menus, which are drawn in them.
+fn of_theme(retro: bool) -> Vec<DepState> {
+    of_themes(if retro { "Shown with the Retro theme" } else { "Shown with the Normal theme" }, [!retro, retro, false, false])
+}
+
+/// The states of the colours and the background: Pixel art and ASCII are drawn in them, and so are the panels beside VRChat's menus while
+/// the window is in Retro.
 fn of_look() -> Vec<DepState> {
-    let mut states = of_theme(false);
-    if orbiters_core::here::HERE.around() {
-        states[1].2 = None;
-    }
-    states
+    of_themes("Shown with the Normal theme", [true, orbiters_core::here::HERE.around(), true, true])
+}
+
+/// The states of what the window has while the desktop shows through it, on a system that can.
+fn of_see_through() -> Vec<DepState> {
+    use orbiters_core::appearance::Background;
+    let can = crate::see_through::can().see_through;
+    vec![
+        ("see-through", |h| h.snap.settings.appearance.background = Background::SeeThrough, (!can).then_some("Shown with the See-through background")),
+        ("a scene", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with the See-through background")),
+    ]
+}
+
+/// And of the font, which ASCII has of its own.
+fn of_font() -> Vec<DepState> {
+    let around = orbiters_core::here::HERE.around();
+    of_themes("Shown with the Normal theme", [true, around, true, around])
 }
 
 /// The states of what shows under Calls.
@@ -1033,8 +1060,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("appearance.own-accent", of_look()),
         ("appearance.surfaces", of_look()),
         ("appearance.menus", of_look()),
-        ("appearance.font", of_look()),
-        ("appearance.own-font", of_look()),
+        ("appearance.font", of_font()),
+        ("appearance.own-font", of_font()),
         ("appearance.background", of_look()),
         ("appearance.corners", of_theme(false)),
         ("appearance.frames", of_theme(false)),
@@ -1050,6 +1077,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
             ],
         ),
+        ("appearance.see-blur", of_see_through()),
+        ("appearance.see-darkness", of_see_through()),
         (
             "appearance.background-grain",
             vec![

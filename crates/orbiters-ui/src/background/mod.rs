@@ -14,6 +14,17 @@ mod touch;
 
 pub use glow_cache::paint_glow;
 pub use touch::{Hand, Touching};
+
+/// How many of [`characters`] lie side by side.
+pub(crate) const CHARACTER_COLUMNS: usize = 16;
+
+/// The characters of [`Style::Characters`] as coverage, in one row with every smaller level, and how many of them are the ramp from none
+/// to the most ink (the window's ASCII theme shades with them, [`crate::cells`]).
+pub(crate) fn characters() -> (&'static [(usize, usize, Vec<u8>)], usize) {
+    let letters = scenes::finish::letters();
+    (&letters.levels, letters.ramp)
+}
+
 pub use stage::{system_reduces_motion, Motion, Stage, CROSSFADE, SHOWN_BY};
 
 use crate::look;

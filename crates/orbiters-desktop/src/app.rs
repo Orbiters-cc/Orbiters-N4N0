@@ -47,6 +47,10 @@ pub struct App {
     out_of_captures: bool,
     /// False offscreen (screenshots): no window commands.
     windowed: bool,
+    see_through: crate::see_through::Follow,
+    reopening: crate::see_through::Reopening,
+    /// The window before this one was full screen: this one goes so once it shows.
+    full_screen_due: bool,
     gpu: Option<crate::gpu::Handles>,
     /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
     gpu_loss: Option<crate::gpu::Loss>,
@@ -191,7 +195,9 @@ impl App {
         app.background_ahead(&cc.egui_ctx, &app.ctl.view());
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
-            app.go_named(&name, 0.0);
+            let (page, full) = crate::window_rest::resume::page_of(&name);
+            app.go_named(page, 0.0);
+            app.full_screen_due = full;
         }
         // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs): its page first.
         if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
@@ -210,6 +216,9 @@ impl App {
             place_written: None,
             out_of_captures: false,
             windowed: false,
+            see_through: Default::default(),
+            full_screen_due: false,
+            reopening: Default::default(),
             gpu: None,
             gpu_loss: None,
             page: Page::Home,
@@ -676,6 +685,8 @@ impl App {
         {
             let woken = ctx.clone();
             crate::appearance::follow_looks(&snap.settings);
+            let through = crate::see_through::is_made() && crate::see_through::wanted(&snap.settings);
+            orbiters_ui::see_through::set(through.then(|| crate::see_through::ground(&snap.settings.appearance)));
             if optimized {
                 crate::appearance::follow_in_plain_window(&snap.settings, move || woken.request_repaint());
             } else {
@@ -733,6 +744,13 @@ impl App {
         } else if optimized {
             // Optimized: a plain background, no shader passes, no glow, no picture.
             ui.painter().rect_filled(full, 0.0, theme::ink_950());
+        } else if let Some(ground) = orbiters_ui::see_through::now() {
+            // The desktop, under the least dark words can be read on: the window is cleared to nothing.
+            self.wallpaper.release_picture_texture();
+            ui.painter().rect_filled(full, 0.0, ground.tint());
+            if let Some(gpu) = self.gpu.as_ref() {
+                orbiters_ui::surface::set_textures(&ctx, &gpu.textures);
+            }
         } else {
             let mood = match snap.capture.state {
                 CaptureState::Importing => Mood::Importing,
@@ -1150,6 +1168,36 @@ impl App {
         self.ctl.reopen_window();
         orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
         std::process::exit(0)
+    }
+
+    /// The system's side of a see-through window; an opaque one that is to be one opens again by itself on its page, once the line that
+    /// says so was there to read ([`crate::see_through`]).
+    fn follow_see_through(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.windowed {
+            return;
+        }
+        // (Once it is on the screen: a Mac takes no hidden window there.)
+        if self.full_screen_due && self.opening_frames == 0 {
+            self.full_screen_due = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        let snap = self.ctl.view();
+        self.see_through.follow(&snap.settings, frame);
+        let (wanted, made) = (crate::see_through::wanted(&snap.settings), crate::see_through::is_made());
+        let busy = wanted && !made && !self.may_rest(ctx, &snap);
+        let (now, again) = self.reopening.step(ctx.input(|i| i.time), wanted, crate::see_through::can(), made, busy);
+        if let Some(seconds) = again {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(seconds));
+        }
+        if now {
+            log_info!("the window is made anew to be see-through");
+            self.follow_place(ctx, true);
+            crate::window_rest::resume::save_as_it_is(&format!("{:?}", self.page), ctx.input(|i| i.viewport().fullscreen == Some(true)));
+            self.ctl.remake_window();
+            // (At once, as after the loss of the GPU: a window that closes first would show its old self on the way out.)
+            orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
+            std::process::exit(0)
+        }
     }
 
     /// The page the app comes back on after a restart (`relaunch.rs`): this one.
@@ -2268,6 +2316,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         crate::screen_rate::follow(ui.ctx(), frame);
+        self.follow_see_through(ui.ctx(), frame);
         if std::mem::take(&mut self.first_page_waits) {
             self.ready_first_page(ui);
         }
@@ -2327,7 +2376,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::ink_950().to_normalized_gamma_f32()
+        if orbiters_ui::see_through::now().is_some() { egui::Rgba::TRANSPARENT.to_array() } else { theme::ink_950().to_normalized_gamma_f32() }
     }
 }
 
@@ -2338,9 +2387,12 @@ impl App {
         if !self.windowed {
             return;
         }
+        // Full screen for a video is not where the person left the window: what it was before stays kept.
+        if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+            return self.write_place(closing);
+        }
         #[cfg(windows)]
         {
-            let _ = ctx;
             if let Some(now) = crate::window_place::win::now(self.hwnd) {
                 self.place.follow(now);
             }

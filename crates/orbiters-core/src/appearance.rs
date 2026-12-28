@@ -84,6 +84,24 @@ pub enum Background {
     DottedNebula,
     /// The person's own picture, kept in [`crate::paths::backgrounds_dir`].
     Picture,
+    /// None: the window shows the desktop behind it ([`SeeThrough`]).
+    SeeThrough,
+}
+
+/// How the desktop is seen through the window, in percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeeThrough {
+    /// How strong the blur over it, of those the system has.
+    pub blur: u8,
+    /// How much darker than words need.
+    pub darkness: u8,
+}
+
+impl Default for SeeThrough {
+    fn default() -> Self {
+        Self { blur: 50, darkness: 0 }
+    }
 }
 
 /// How a background is drawn, whichever it is, the person's own picture or video too (batch 1260).
@@ -130,6 +148,10 @@ pub enum WindowTheme {
     Normal,
     /// N4N0's one-colour terminal, as the panels around VRChat's menus have it ([`crate::settings::MenuLook::Retro`]).
     Retro,
+    /// Big square pixels, in the person's own colours (batch 1260).
+    PixelArt,
+    /// Characters, in the person's own colours.
+    Ascii,
 }
 
 /// The corners of what the window draws, by the website's ids (`CornerStylePicker.jsx`). The window's own have been the
@@ -198,6 +220,7 @@ pub struct AppearanceSettings {
     pub picture: String,
     /// The filter and the blur laid over it (batch 1232).
     pub custom: CustomLook,
+    pub see_through: SeeThrough,
     // Batch 1247. Each is `None` until the person chooses: what an update makes the usual one then reaches who never chose, and
     // nobody else. Read them by the functions of the same names.
     pub theme: Option<WindowTheme>,
@@ -364,6 +387,7 @@ impl Default for AppearanceSettings {
             size: InterfaceSize::Default,
             background: DEFAULT_BACKGROUND,
             background_colors: DEFAULT_BACKGROUND_COLORS,
+            see_through: SeeThrough::default(),
             background_style: None,
             background_grain: BackgroundGrain::Medium,
             animate: true,
@@ -386,8 +410,13 @@ impl AppearanceSettings {
         self.theme.unwrap_or_default()
     }
 
+    /// The one chosen; the theme's until then.
     pub fn background_style(&self) -> BackgroundStyle {
-        self.background_style.unwrap_or_default()
+        self.background_style.unwrap_or(match self.theme() {
+            WindowTheme::PixelArt => BackgroundStyle::PixelArt,
+            WindowTheme::Ascii => BackgroundStyle::Ascii,
+            WindowTheme::Normal | WindowTheme::Retro => BackgroundStyle::Normal,
+        })
     }
 
     pub fn retro_color(&self) -> [u8; 3] {
@@ -489,6 +518,9 @@ mod tests {
         assert_eq!(dropped.len(), 1, "only the size it does not know: {dropped:?}");
         let styled = AppearanceSettings { background_style: Some(BackgroundStyle::Ascii), ..Default::default() };
         assert!(!styled.is_orbiters());
+        // Until one is chosen it is the theme's; one that was chosen stays, whatever the theme.
+        let themed = |style| AppearanceSettings { theme: Some(WindowTheme::PixelArt), background_style: style, ..Default::default() }.background_style();
+        assert_eq!((themed(None), themed(Some(BackgroundStyle::Normal))), (BackgroundStyle::PixelArt, BackgroundStyle::Normal));
         a.reset();
         assert!(a.is_orbiters() && a.custom.rain);
     }

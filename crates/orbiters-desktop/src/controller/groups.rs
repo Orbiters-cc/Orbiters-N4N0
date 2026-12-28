@@ -34,6 +34,8 @@ use super::vrchat_login::Presence;
 use super::Controller;
 #[path = "groups_explore.rs"]
 mod explore;
+#[path = "friends_graph.rs"]
+mod friends;
 pub use super::groups_ledger::{Answer, By, Closing, Entry, Evidence, Key, Kind, Ledger, Not, State, Stop, Target, Warning};
 use super::groups_ledger::{known_id, FORMAT, SETTLES_AFTER_MS};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Beside, Catalogue, FileTag, Group, GroupCard, InventoryFile, Member, Membership, Missing, Part, PermissionInfo, Permit, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, RoleField, Why};
@@ -121,6 +123,8 @@ pub enum Request {
     SeenTo { op: String },
     /// Explore groups (b1215): the graph's input, from what this computer keeps (starts the slow crawl of friends' groups).
     Explore,
+    /// The friends' graph is open (said every few seconds), or closed (batch 1260): what is known of who knows whom.
+    FriendGraph { open: bool },
     /// A group's details for Explore's pane.
     ExploreGroup { group: String },
     /// Join `group`, or ask to (the person's press in Explore's pane).
@@ -645,8 +649,8 @@ fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refus
 const CARD_READS: [&str; 3] = ["group card", "explored group", "friend's groups"]; // i18n: not shown (the log)
 
 /// Reads of a group's page or picture where HTTP 404/403 is an expected VRChat state (a deleted, left, or private group
-/// opened from cache/link, or an image URL VRChat no longer serves) handled cleanly by the UI (N22 / G78).
-const PAGE_ABSENCE_READS: [&str; 2] = ["group page", "group picture"]; // i18n: not shown (the log)
+/// opened from cache/link, or an image URL VRChat no longer serves), or a friend who does not share their friends in common, handled cleanly by the UI (N22 / G78).
+const PAGE_ABSENCE_READS: [&str; 3] = ["group page", "group picture", friends::WHAT]; // i18n: not shown (the log)
 
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
 /// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a
@@ -699,6 +703,8 @@ pub enum Reply {
     /// Explore groups (b1215).
     Explore(Box<orbiters_core::group_explore::Input>),
     Found(Box<orbiters_core::group_explore::Found>),
+    /// The friends' graph (batch 1260).
+    FriendGraph(Box<orbiters_core::friend_graph::Input>),
     /// Where the account stands in the group after Join (`member`, `requested`…).
     Joined { group: String, status: String },
 }
@@ -748,6 +754,8 @@ pub(crate) struct Runtime {
     was: VecDeque<Was>,
     writing: HashSet<String>,
     running: usize,
+    /// The friends' graph (batch 1260).
+    friends: friends::Watch,
     #[cfg(test)]
     pub(crate) sent_ops: u64,
     /// Requests that reached the controller (the service's admission is tested by it).
@@ -977,6 +985,7 @@ impl Controller {
                 Ok(Reply::Cancelled)
             }
             Request::Explore => self.explore_input(&scope).map(|i| Reply::Explore(Box::new(i))),
+            Request::FriendGraph { open } => self.friend_graph(&scope, open).map(|i| Reply::FriendGraph(Box::new(i))),
             Request::ExploreGroup { group } => self.explore_group(&scope, &group).map(|f| Reply::Found(Box::new(f))),
             Request::Join { group } => self.explore_join(&scope, &group).map(|status| Reply::Joined { group, status }),
         };

@@ -19,6 +19,7 @@ mod flight;
 mod footprint_view;
 mod live_graph;
 mod screen_rate;
+mod see_through;
 mod status_view;
 mod states_view;
 mod wallpaper_picture;

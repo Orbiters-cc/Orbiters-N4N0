@@ -36,7 +36,7 @@ fn len(a: P3) -> f32 {
 }
 
 /// The `i`th of `n` directions spread evenly over a sphere.
-fn direction(i: usize, n: usize) -> P3 {
+pub(super) fn direction(i: usize, n: usize) -> P3 {
     let y = 1.0 - 2.0 * (i as f32 + 0.5) / n.max(1) as f32;
     let (r, a) = ((1.0 - y * y).max(0.0).sqrt(), i as f32 * 2.399_963);
     [r * a.cos(), y, r * a.sin()]

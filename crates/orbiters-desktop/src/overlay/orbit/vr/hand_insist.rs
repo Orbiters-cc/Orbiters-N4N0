@@ -73,6 +73,10 @@ impl Anchor {
             return false;
         }
         let (m, deg) = self.rest.map_or((f32::INFINITY, 0.0), |rest| apart(rest.local(), seen.local()));
+        if self.rest.is_some() && self.stays(now, m, deg) {
+            self.against.clear();
+            return false;
+        }
         if m <= OFF[0] + 1.5 * doubt.m && deg <= OFF[1] + 1.5 * doubt.deg {
             // (One that could be off by more than the others say nothing against them.)
             if doubt.m <= OFF[0] {

@@ -737,13 +737,13 @@ impl Client {
         Ok(list.iter().map(|f| s(f, "id")).take(MUTUALS_PAGE).collect())
     }
 
-    /// What someone wrote of themselves (`/users/{id}`).
+    /// What someone wrote of themselves (`/profile/{id}`: `/users/{id}` has it no more). One who wrote nothing has no such field.
     pub fn bio_of(&mut self, user: &str) -> GroupResult<String> {
         if !crate::vrchat_accounts::is_user_id(user) {
             return Err(Failure::NotFound);
         }
-        let v = self.group_read(&format!("/users/{}", encode(user)))?;
-        v.get("bio").and_then(Value::as_str).map(str::to_string).ok_or(Failure::BadAnswer)
+        let v = self.group_read(&format!("/profile/{}", encode(user)))?;
+        v.as_object().map(|v| v.get("bio").and_then(Value::as_str).unwrap_or_default().to_string()).ok_or(Failure::BadAnswer)
     }
 
     /// Whether the account itself takes part in sharing friends in common: with that off in VRChat's settings, VRChat shows it nobody's.
@@ -1151,6 +1151,19 @@ mod tests {
         assert_eq!(g.online_count, Some(9));
         let text = serde_json::to_string(&g).unwrap();
         assert!(!text.contains("private"), "manager notes are never read");
+    }
+
+    /// A bio comes from the public profile; one who wrote nothing is read, not a failure (0.3.18-nightly.31 asked for them for ever).
+    #[test]
+    fn a_bio_is_read_from_the_public_profile() {
+        let (mut c, seen) = mock_signed_in(vec![
+            raw_response(200, &json!({"id": U, "bio": "I draw foxes"}).to_string()),
+            raw_response(200, &json!({"id": U}).to_string()),
+            raw_response(200, &json!({"id": U, "bio": null}).to_string()),
+            raw_response(200, "<html>"),
+        ]);
+        assert_eq!([0; 4].map(|_| c.bio_of(U)), [Ok("I draw foxes".into()), Ok(String::new()), Ok(String::new()), Err(Failure::BadAnswer)]);
+        assert!(seen.lock().unwrap().iter().all(|r| r.url == format!("{BASE}/profile/{U}")));
     }
 
     /// Explore groups (b1215): a friend's groups, a group's public page, joining; each one call, to the route named.

@@ -920,9 +920,7 @@ pub(super) fn status_popover(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     over.multiply_opacity(pop.opacity);
     let rect = pop.rect;
     let p = over.painter().clone();
-    paint::shadow(&p, rect, 18.0, vec2(0.0, 14.0), 36.0, -6.0, theme::black(0.5));
-    widgets::frame(&p, rect, 18.0, theme::surface_strong());
-    paint::stroke_squircle(&p, rect, theme::squircle(18.0), theme::hairline());
+    widgets::panel(&p, rect, 18.0);
     let panel = over.interact(rect, id.with("panel"), Sense::click());
     let inner = rect.shrink(16.0);
     widgets::text(&p, pos2(inner.left(), inner.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(tr("Your status"), 15.0).weight(weight::SEMIBOLD));
@@ -1172,9 +1170,7 @@ fn picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     over.multiply_opacity(pop.opacity);
     let rect = pop.rect;
     let p = over.painter().clone();
-    paint::shadow(&p, rect, 18.0, vec2(0.0, 14.0), 36.0, -6.0, theme::black(0.5));
-    widgets::frame(&p, rect, 18.0, theme::surface_strong());
-    paint::stroke_squircle(&p, rect, theme::squircle(18.0), theme::hairline());
+    widgets::panel(&p, rect, 18.0);
     let panel = over.interact(rect, id.with("panel"), Sense::click());
     let inner = rect.shrink(16.0);
     let title = match kind {

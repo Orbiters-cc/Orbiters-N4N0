@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "このPCのUnityプロジェクトにありません。選択…",
+  "Its Unity project couldn't be read. Choose another…": "Unityプロジェクトを読み込めませんでした。別のものを選択…",
+  "Choose its Unity project…": "Unityプロジェクトを選択…",
+  "Which one is this avatar?": "このアバターはどれですか？",
+  "Choose the avatar in {project}.": "{project}の中のアバターを選んでください。",
+  "Choose the Unity project it is in.": "このアバターが入っているUnityプロジェクトを選んでください。",
+  "Choose the Unity project {avatar} is in.": "{avatar}が入っているUnityプロジェクトを選んでください。",
+  "Looking through its scenes and prefabs…": "シーンとプレハブを調べています…",
+  "There is no avatar in this project.": "このプロジェクトにアバターはありません。",
+  "Looking for your Unity projects…": "Unityプロジェクトを探しています…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "このPCでUnityプロジェクトが見つかりませんでした。「Unityプロジェクト」を一度開くと、N4N0が探します。",
+  "Search avatars": "アバターを検索",
+  "Search projects": "プロジェクトを検索",
+  "The same upload": "同じアップロード",
+  "Has this avatar": "このアバターあり",
+  "Avatars uploaded from it: {count}": "ここからアップロードされたアバター：{count}",
+  "Let N4N0 choose": "N4N0に任せる",
+  "Resting while VRChat runs": "VRChatの起動中は休憩中"
+}

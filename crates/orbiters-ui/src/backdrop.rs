@@ -891,6 +891,20 @@ pub(crate) fn begin(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView
         .forget_lifetime()
 }
 
+/// A pass over what `view` holds already.
+pub(crate) fn begin_over(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> wgpu::RenderPass<'static> {
+    encoder
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("orbiters backdrop"), // i18n: not shown (names a graphics debugger shows)
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        })
+        .forget_lifetime()
+}
+
 impl Backdrop {
     /// Draws the triangles it holds over the background's picture, and blurs that.
     fn redraw(&mut self, encoder: &mut wgpu::CommandEncoder, steps: &Steps, meter: &mut Meter, ground: &[crate::background::Again]) {

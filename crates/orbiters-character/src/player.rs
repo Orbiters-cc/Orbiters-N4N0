@@ -5,6 +5,7 @@ use crate::ctx::{Ctx, Phase};
 use crate::extras::Ready;
 use crate::format::Character;
 use crate::frame::Frame;
+use crate::gaze::Gaze;
 use crate::mesh::Vertex;
 use crate::physbone::PhysBoneChain;
 use crate::physdata::ColliderSettings;
@@ -43,6 +44,8 @@ pub struct Player {
     started: bool,
     /// Some corners of its surface, for what falls off it.
     skin: Vec<Vertex>,
+    /// Where its head is on the way to what it looks at.
+    gaze: Gaze,
 }
 
 impl Player {
@@ -65,7 +68,7 @@ impl Player {
             .collect();
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![] }
+        Self { rig, skel, chains, binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default() }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -88,6 +91,7 @@ impl Player {
             history: VecDeque::new(),
             started: false,
             skin: self.skin.clone(),
+            gaze: Gaze::default(),
         }
     }
 
@@ -129,6 +133,7 @@ impl Player {
         self.act = act;
         self.time = 0.0;
         self.started = false;
+        self.gaze.forget();
         self.history.clear();
     }
 
@@ -139,9 +144,15 @@ impl Player {
         &mut self.chains
     }
 
-    fn pose(&mut self, time: f32) {
+    fn pose(&mut self, time: f32, dt: f32) {
         self.frame = self.act.frame_at(&self.ctx, time);
-        self.shaped = self.rig.apply(&mut self.skel, &self.frame);
+        let gaze = &mut self.gaze;
+        self.shaped = self.rig.apply_with(&mut self.skel, &self.frame, |want| gaze.step(want, dt));
+        let shut = gaze.blink();
+        if shut > 0.0 {
+            let face = &mut self.frame.face;
+            (face.blink_l, face.blink_r) = (face.blink_l.max(shut), face.blink_r.max(shut));
+        }
         self.rig.faces.weights(&self.frame.face, &mut self.shaped);
     }
 
@@ -149,7 +160,7 @@ impl Player {
     pub fn advance(&mut self, dt: f32) {
         if !self.started {
             self.started = true;
-            self.pose(self.time);
+            self.pose(self.time, 0.0);
             for c in &mut self.chains {
                 c.reset(&self.skel);
             }
@@ -174,7 +185,7 @@ impl Player {
                 m.time -= self.act.idle_len;
             }
         }
-        self.pose(self.time);
+        self.pose(self.time, dt.max(0.0));
         self.step(dt.max(0.0));
         if dt > 0.0 {
             self.remember();

@@ -1,0 +1,15 @@
+{
+  "Glass": "玻璃",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "玻璃的样子。半透明的地方使用同样的模糊和颜色。无论怎么调，文字都清晰可读。",
+  "How blurred what is behind it is.": "后面的内容有多模糊。",
+  "Refraction": "折射",
+  "How far its edge bends what is behind it.": "边缘让后面的内容弯曲多少。",
+  "Edge light": "边缘光",
+  "How bright the line around it is.": "四周线条的亮度。",
+  "Glass tint": "玻璃色调",
+  "How much of the surfaces' own color is in it.": "其中有多少表面自身的颜色。",
+  "How strongly the colors behind it come through.": "后面的颜色透出来有多浓。",
+  "Reset the glass": "重置玻璃",
+  "Shown while something is made of Glass": "有内容使用玻璃时显示",
+  "glass blur refraction edge light border tint saturation transparent strength": "玻璃 模糊 折射 边缘 光 边框 色调 饱和度 透明 强度"
+}

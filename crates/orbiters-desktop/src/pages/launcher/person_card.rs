@@ -296,7 +296,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
     if let Some(t) = worn(state, &profile.worn.effect, r.size()) {
         for (part, tint) in [(Rect::everything_above(band.bottom()), Color32::WHITE), (Rect::everything_below(band.bottom()), theme::white(EFFECT_UNDER_WORDS))] {
             let p = p.with_clip_rect(p.clip_rect().intersect(part));
-            paint::squircle_texture(&p, r, [theme::squircle(RADIUS); 4], t.id(), effect_uv(t.size_vec2(), r.size()), tint);
+            let (at, uv, ends) = effect_at(t.size_vec2(), r);
+            let points = paint::squircle_points(r, theme::squircle(RADIUS));
+            // (One that ends on the card thins out before it does.)
+            let fade = at.height() * EFFECT_ENDS;
+            let shown = |y: f32| if ends { ((at.bottom() - y) / fade.max(1.0)).clamp(0.0, 1.0) } else { 1.0 };
+            let stops: &[f32] = if ends { &[at.bottom() - fade, at.bottom()] } else { &[] };
+            paint::texture_graded(&p, &points, at, t.id(), uv, paint::Along::Down, stops, |q| tint.gamma_multiply(shown(q.y)));
         }
     }
 
@@ -332,7 +338,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, profile
         nameplate(&p, plate, d.colours, art.as_ref());
     } else if let Some(t) = state.picture(&friend.look.nameplate) {
         widgets::frame(&p, plate, 12.0, theme::surface_strong());
-        super::banner(&p, plate, 12.0, &t, theme::surface_strong(), 0.1, 1.0);
+        super::nameplate_picture(&p, plate, 12.0, &t, 1.0);
     }
     let mut name_x = x;
     if !who.stranger() {
@@ -453,20 +459,18 @@ fn nameplate(p: &egui::Painter, plate: Rect, colours: Option<[[u8; 3]; 2]>, art:
     paint::fill_convex(p, &points, |at| theme::black(0.62 * (1.0 - along(at) / 0.85).clamp(0.0, 1.0)));
 }
 
-/// The part of an effect's picture that is laid over a card of `card`: all of it from the top, stretched as VRChat does, but
-/// not out of shape: beyond a third, what is too much is cut off its bottom or, evenly, its sides.
-fn effect_uv(picture: Vec2, card: Vec2) -> Rect {
-    const STRETCH: f32 = 1.33;
-    if picture.x <= 0.0 || picture.y <= 0.0 || card.x <= 0.0 || card.y <= 0.0 {
-        return Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+/// How much of an effect's height it thins out over, where it ends on the card.
+const EFFECT_ENDS: f32 = 0.16;
+
+/// Where an effect's picture is laid over the card `card`, and which part of it: as wide as the card, from its top, in its own
+/// proportions, as it was drawn; what is lower than the card is cut off. True where it ends before the card does.
+fn effect_at(picture: Vec2, card: Rect) -> (Rect, Rect, bool) {
+    if picture.x <= 0.0 || picture.y <= 0.0 || !card.is_positive() {
+        return (card, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), false);
     }
-    let k = (card.y / card.x) / (picture.y / picture.x);
-    if k > STRETCH {
-        let w = STRETCH / k;
-        Rect::from_min_max(pos2(0.5 - w * 0.5, 0.0), pos2(0.5 + w * 0.5, 1.0))
-    } else {
-        Rect::from_min_max(Pos2::ZERO, pos2(1.0, (k * STRETCH).min(1.0)))
-    }
+    let whole = card.width() * picture.y / picture.x;
+    let shown = whole.min(card.height());
+    (Rect::from_min_size(card.min, vec2(card.width(), shown)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, shown / whole)), whole < card.height() - 0.5)
 }
 
 /// An icon and a line of words, whole on pointing when it is cut.
@@ -549,16 +553,30 @@ mod tests {
         assert_eq!(picture_height(Vec2::ZERO, 300.0), 225.0);
     }
 
-    /// An effect is stretched over the card, a third at most; what would be more is cut off its bottom, or its sides evenly.
+    /// An effect is laid over the card as it was drawn: as wide as it, its proportions kept, whatever the two are like.
     #[test]
-    fn an_effect_covers_the_card_and_keeps_its_shape() {
-        let uv = |w: f32, h: f32| effect_uv(vec2(w, h), vec2(300.0, 600.0));
-        assert_eq!(uv(300.0, 600.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
-        assert_eq!(uv(300.0, 700.0).max, pos2(1.0, 1.0), "a little too tall: whole");
-        let tall = uv(300.0, 1200.0);
-        assert!((tall.max.y - 0.665).abs() < 0.001 && tall.min == Pos2::ZERO && tall.max.x == 1.0, "{tall:?}");
-        let wide = uv(600.0, 600.0);
-        assert!((wide.width() - 0.665).abs() < 0.001 && (wide.center().x - 0.5).abs() < 0.001 && wide.height() == 1.0, "{wide:?}");
+    fn an_effect_keeps_its_proportions_on_any_card() {
+        let card = Rect::from_min_size(pos2(40.0, 30.0), vec2(300.0, 600.0));
+        for picture in [vec2(300.0, 600.0), vec2(300.0, 460.0), vec2(300.0, 1200.0), vec2(600.0, 600.0), vec2(900.0, 2000.0)] {
+            let (at, uv, ends) = effect_at(picture, card);
+            assert!(card.expand(0.01).contains_rect(at) && at.min == card.min && at.width() == card.width(), "{picture:?}: {at:?}");
+            let (x, y) = (at.width() / (uv.width() * picture.x), at.height() / (uv.height() * picture.y));
+            assert!((x / y - 1.0).abs() < 1e-3, "{picture:?} is drawn {x} by {y} as large");
+            assert_eq!(ends, at.bottom() < card.bottom() - 0.5, "{picture:?}");
+        }
+    }
+
+    /// A nameplate lies in a row as VRChat's own draws it: all of its height at the row's right end, never stretched nor enlarged.
+    #[test]
+    fn a_nameplate_shows_all_of_its_height_at_the_rows_end() {
+        let row = Rect::from_min_size(pos2(20.0, 50.0), vec2(280.0, 56.0));
+        for picture in [vec2(1024.0, 256.0), vec2(512.0, 256.0), vec2(4096.0, 256.0)] {
+            let (at, uv) = super::super::nameplate_at(picture, row);
+            assert_eq!((at.right(), at.y_range(), uv.y_range(), uv.right()), (row.right(), row.y_range(), egui::Rangef::new(0.0, 1.0), 1.0), "{picture:?}");
+            assert!(at.left() >= row.left() - 0.01, "{picture:?}: {at:?}");
+            let (x, y) = (at.width() / (uv.width() * picture.x), at.height() / picture.y);
+            assert!((x / y - 1.0).abs() < 1e-3, "{picture:?} is drawn {x} by {y} as large");
+        }
     }
 
     /// In a low window the card says less and still fits; with room it says everything.

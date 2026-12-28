@@ -1,0 +1,15 @@
+{
+  "Glass": "Стекло",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "Так выглядит стекло. У полупрозрачного то же размытие и те же цвета. Текст читается при любых настройках.",
+  "How blurred what is behind it is.": "Насколько размыто то, что позади.",
+  "Refraction": "Преломление",
+  "How far its edge bends what is behind it.": "Насколько край искажает то, что позади.",
+  "Edge light": "Свет по краю",
+  "How bright the line around it is.": "Яркость линии по контуру.",
+  "Glass tint": "Оттенок стекла",
+  "How much of the surfaces' own color is in it.": "Сколько в нём собственного цвета поверхностей.",
+  "How strongly the colors behind it come through.": "Насколько ярко просвечивают цвета позади.",
+  "Reset the glass": "Сбросить стекло",
+  "Shown while something is made of Glass": "Видно, пока что-нибудь сделано из стекла",
+  "glass blur refraction edge light border tint saturation transparent strength": "стекло размытие преломление край свет рамка оттенок насыщенность прозрачный сила"
+}

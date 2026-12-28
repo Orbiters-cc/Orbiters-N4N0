@@ -709,9 +709,7 @@ impl Selection {
             ui.set_min_size(rect.size());
             ui.multiply_opacity(k.clamp(0.0, 1.0));
             let p = ui.painter().clone();
-            paint::shadow(&p, rect, h * 0.5, vec2(0.0, 14.0), 34.0, -6.0, theme::black(0.5));
-            p.rect_filled(rect, theme::radius(h * 0.5), theme::surface_strong());
-            p.rect_stroke(rect, theme::radius(h * 0.5), theme::hairline(), egui::StrokeKind::Inside);
+            widgets::panel(&p, rect, h * 0.5);
             // Takes the clicks that land on it (not the cards under it).
             ui.interact(rect, id.with("body"), Sense::click());
             let mut x = rect.left() + 14.0;

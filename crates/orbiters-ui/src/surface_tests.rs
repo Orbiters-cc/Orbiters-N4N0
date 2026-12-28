@@ -240,32 +240,25 @@ fn a_card_under_a_band_is_of_what_it_is_beside_it() {
     }
 }
 
-/// The controls on a page's fixed head stay as they are while cards and pictures scroll under it; one that lies on a card
-/// below the head, and one on a card opened over it, are drawn as on any card.
+/// What scrolls under a page's fixed head shows through the controls on it as it does through the head beside them, in the frame it is
+/// there: never a frame late, and never brighter than what words are read on. A plain control hides it; one that lies on the page's
+/// cards, below the head, is as it is without one.
 #[test]
-fn what_scrolls_under_a_head_changes_nothing_on_it() {
+fn what_scrolls_under_a_head_shows_through_its_controls_at_once() {
     let Some((mut gpu, ctx)) = started() else { return };
     let textures = gpu.textures().clone();
-    let picture = ctx.load_texture("test-picture", ColorImage::filled([4, 4], Color32::from_rgb(30, 90, 60)), egui::TextureOptions::LINEAR);
+    let picture = ctx.load_texture("test-picture", ColorImage::filled([4, 4], Color32::from_rgb(40, 200, 120)), egui::TextureOptions::LINEAR);
     let band = Rect::from_min_max(Pos2::ZERO, pos2(SIZE.x, 180.0));
-    // A search field, a slider's ground, a switch of two (one of our own drawing, two of egui's).
+    // A search field, a slider's ground, a switch of two (one of our own drawing, two of egui's), a round button.
     let field = Rect::from_min_size(pos2(120.0, 60.0), vec2(220.0, 40.0));
     let slider = Rect::from_min_size(pos2(400.0, 60.0), vec2(120.0, 40.0));
     let switch = Rect::from_min_size(pos2(560.0, 60.0), vec2(90.0, 40.0));
-    let opened = Rect::from_min_size(pos2(680.0, 40.0), vec2(200.0, 80.0));
-    let on_opened = Rect::from_min_size(pos2(700.0, 60.0), vec2(160.0, 40.0));
-    let controls = |p: &Painter| {
-        crate::widgets::frame(p, field, 12.0, theme::surface());
-        p.rect_filled(slider, theme::radius(12.0), theme::white(0.05));
-        p.rect_filled(switch, theme::radius(12.0), theme::ink_800());
-        crate::widgets::frame(p, opened, 18.0, theme::surface());
-        crate::widgets::frame(p, on_opened, 12.0, theme::surface());
-    };
-    // The page's cards: two that hold every control in turn, a picture between them; each card with a button on it.
+    let round = Rect::from_center_size(pos2(720.0, 80.0), vec2(40.0, 40.0));
+    let all = [("field", field), ("slider", slider), ("switch", switch), ("round button", round)];
     let button = |card: Rect| Rect::from_min_size(card.min + vec2(20.0, 200.0), vec2(160.0, 40.0));
     let cards = |scrolled: f32| [200.0, 760.0].map(|y| Rect::from_min_size(pos2(60.0, y - scrolled), vec2(830.0, 260.0)));
     let mut shot = |elements: Fill, scrolled: f32, head: bool| {
-        let mut ui = |ui: &mut egui::Ui| {
+        let ui = |ui: &mut egui::Ui| {
             colour(Color32::from_rgb(120, 60, 90))(ui.painter());
             ground(ui.painter(), ui.max_rect());
             let from = crate::blur::next_shape(ui);
@@ -278,34 +271,228 @@ fn what_scrolls_under_a_head_changes_nothing_on_it() {
             p.image(picture.id(), image, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
             if head {
                 crate::blur::under(ui, Id::unique("test-band"), &textures, from, band);
-                controls(ui.painter());
+                let p = ui.painter();
+                crate::widgets::frame(p, field, 12.0, theme::surface());
+                p.rect_filled(slider, theme::radius(12.0), theme::white(0.05));
+                p.rect_filled(switch, theme::radius(12.0), theme::ink_800());
+                p.circle_filled(round.center(), 20.0, theme::surface());
             }
         };
-        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), ..Default::default() };
-        looks::with(of(elements, Fill::Glass), || {
-            gpu.frame(&ctx, input(), &mut ui, false).expect("a frame");
-            gpu.frame(&ctx, input(), &mut ui, true).expect("a frame").expect("its picture")
-        })
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), ..Default::default() };
+        looks::with(of(elements, Fill::Glass), || gpu.frame(&ctx, input, ui, true)).expect("a frame").expect("its picture")
     };
     let apart = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
     for elements in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        (0..3).for_each(|_| drop(shot(elements, 0.0, true)));
         let rest = shot(elements, 0.0, true);
-        // A card under the controls, the picture, the second card, half a card (its lower edge at y 80).
-        for scrolled in [160.0, 200.0, 440.0, 720.0, 380.0] {
-            let now = shot(elements, scrolled, true);
-            for (name, control) in [("field", field), ("slider", slider), ("switch", switch), ("on a card over the head", on_opened)] {
-                // (Its middle, and its outline's upper and lower edge.)
-                for y in [control.top() + 1.0, control.center().y, control.bottom() - 2.0] {
-                    let p = pos2(control.center().x, y);
-                    let off = apart(at(&now, p), at(&rest, p));
-                    assert!(off <= 2, "{elements:?}, {scrolled} down: the {name} at {p:?} is {:?}, at rest {:?}", at(&now, p), at(&rest, p));
+        // The picture under the controls, half a card, the second card, nothing again.
+        for scrolled in [440.0, 380.0, 720.0, 0.0] {
+            let first = shot(elements, scrolled, true);
+            shot(elements, scrolled, true);
+            let settled = shot(elements, scrolled, true);
+            for x in (70..890).step_by(20) {
+                for y in (8..176).step_by(12) {
+                    let p = pos2(x as f32, y as f32);
+                    let off = apart(at(&first, p), at(&settled, p));
+                    assert!(off <= 2, "{elements:?}, {scrolled} down: {:?} at {p:?} in its first frame, then {:?}", at(&first, p), at(&settled, p));
                 }
             }
-            // What lies on the page's cards, below the head, is as it is without one.
+            for (name, control) in all {
+                let c = control.center();
+                let (now, was) = (at(&settled, c), at(&rest, c));
+                if elements == Fill::Plain {
+                    assert!(apart(now, was) <= 2, "{scrolled} down: the plain {name} is {now:?}, at rest {was:?}");
+                } else {
+                    let ground = glass::material().ground();
+                    assert!(look::luminance(now) <= look::luminance(ground) + 0.02, "{elements:?}: {now:?} on the {name}, words are for {ground:?}");
+                    if scrolled == 440.0 {
+                        assert!(now.g() > was.g() + 12 && now.g() > now.r(), "{elements:?}: the picture under the {name}: {now:?}, at rest {was:?}");
+                    }
+                }
+            }
             let bare = shot(elements, scrolled, false);
             for button in cards(scrolled).map(button).into_iter().filter(|b| b.top() > band.bottom() && b.bottom() < SIZE.y) {
-                assert_eq!(at(&now, button.center()), at(&bare, button.center()), "{elements:?}, {scrolled} down: on a card at {button:?}");
+                assert_eq!(at(&settled, button.center()), at(&bare, button.center()), "{elements:?}, {scrolled} down: on a card at {button:?}");
             }
+        }
+    }
+}
+
+/// Stripes: what is not blurred shows them.
+fn stripes(p: &Painter) {
+    p.rect_filled(p.clip_rect(), 0.0, Color32::BLACK);
+    for i in 0..75 {
+        p.rect_filled(Rect::from_min_size(pos2(12.0 * i as f32, 0.0), vec2(6.0, SIZE.y)), 0.0, Color32::from_rgb(255, 120, 170));
+    }
+}
+
+/// Everything of a page that lets its background through blurs it, whatever it looks like: a notice in the colour of a warning or of an
+/// error, a round button, a count beside a name, a control that cannot be used now, one that is chosen.
+#[test]
+fn nothing_of_a_page_is_transparent_beside_the_rest() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let r = |i: usize, w: f32, h: f32| Rect::from_min_size(pos2(60.0, 20.0 + 70.0 * i as f32), vec2(w, h));
+    let all: [(&str, Rect, &dyn Fn(&Painter, Rect)); 8] = [
+        ("a card", r(0, 300.0, 50.0), &|p, r| crate::widgets::card(p, r, 14.0)),
+        ("a warning", r(1, 300.0, 50.0), &|p, r| crate::widgets::frame(p, r, 14.0, theme::alpha(theme::WARN, 0.08))),
+        ("an error", r(2, 300.0, 50.0), &|p, r| {
+            p.rect_filled(r, theme::radius(14.0), theme::alpha(theme::DANGER, 0.12));
+        }),
+        ("a chosen chip", r(3, 160.0, 34.0), &|p, r| {
+            p.rect_filled(r, theme::radius(17.0), theme::alpha(theme::accent(), 0.16));
+        }),
+        ("a round button", r(4, 40.0, 40.0), &|p, r| {
+            p.circle_filled(r.center(), 20.0, theme::surface());
+        }),
+        ("a count", r(5, 44.0, 20.0), &|p, r| {
+            p.rect_filled(r, theme::radius(10.0), theme::white(0.08));
+        }),
+        ("a tile that is off", r(6, 200.0, 60.0), &|p, r| {
+            let mut p = p.clone();
+            p.multiply_opacity(0.5);
+            crate::widgets::frame(&p, r, 14.0, theme::surface());
+        }),
+        ("a field", r(7, 200.0, 40.0), &|p, r| {
+            p.rect_filled(r, theme::radius(12.0), theme::control());
+        }),
+    ];
+    let page = |p: &Painter| all.iter().for_each(|(_, r, draw)| draw(p, *r));
+    let mut spread = |fill: Fill| {
+        left_as_they_are();
+        let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(fill, Fill::Glass), &stripes, &page)).last().expect("frames");
+        let left = left_as_they_are();
+        assert!(fill == Fill::Transparent || left.is_empty(), "{fill:?}: {left:?}");
+        all.map(|(name, r, _)| {
+            let row: Vec<u8> = (-13..13).map(|x| at(&picture, r.center() + vec2(x as f32, 0.0)).r()).collect();
+            (name, row.iter().max().unwrap_or(&0) - row.iter().min().unwrap_or(&0))
+        })
+    };
+    for (name, s) in spread(Fill::Transparent) {
+        assert!(s > 14, "{name}: the stripes are seen through it where nothing is blurred ({s})");
+    }
+    for fill in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        for (name, s) in spread(fill) {
+            assert!(s <= 6, "{fill:?}: the stripes are {s} apart in {name}");
+        }
+    }
+}
+
+/// A status's dot and the ring that goes out from it are lights, not surfaces: as ever, whatever elements are made of.
+#[test]
+fn a_status_dot_stays_a_light() {
+    let page = |p: &Painter| {
+        for r in [5.0, 8.0, 10.0] {
+            p.circle_filled(pos2(40.0, 60.0), r, theme::alpha(theme::accent(), 0.3));
+        }
+    };
+    let usual = drawn(of(Fill::Transparent, Fill::Glass), &page);
+    for fill in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        assert_eq!(drawn(of(fill, Fill::Glass), &page), usual, "{fill:?}");
+    }
+}
+
+/// A picture that fills a card's upper half has the card's line around it as the lower half has.
+#[test]
+fn the_line_around_a_card_goes_over_its_picture() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let picture = ctx.load_texture("test-cover", ColorImage::filled([4, 4], Color32::from_rgb(60, 60, 60)), egui::TextureOptions::LINEAR);
+    let cover = CARD.with_max_y(200.0);
+    let page = |p: &Painter| {
+        crate::widgets::card(p, CARD, 18.0);
+        crate::paint::squircle_texture(p, cover, [theme::squircle(18.0), theme::squircle(18.0), 0.0, 0.0], picture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    };
+    let picture = (0..3).map(|_| frame(&mut gpu, &ctx, of(Fill::Glass, Fill::Glass), &colour(Color32::from_rgb(120, 60, 90)), &page)).last().expect("frames");
+    let inside = at(&picture, pos2(CARD.left() + 40.0, 170.0));
+    let brightest = |y: f32| (0..3).map(|x| at(&picture, pos2(CARD.left() + x as f32, y)).g()).max().unwrap_or(0);
+    assert!(brightest(170.0) > inside.g() + 8, "{} at the picture's side, {inside:?} in it", brightest(170.0));
+    let across = (0..3).map(|y| at(&picture, pos2(CARD.center().x, CARD.top() + y as f32)).g()).max().unwrap_or(0);
+    assert!(across > inside.g() + 8, "{across} at the picture's top, {inside:?} in it");
+}
+
+/// Glass can be tuned to anything: words stay at AA on it over the brightest backgrounds.
+#[test]
+fn words_are_readable_on_glass_however_it_is_tuned() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let page = |p: &Painter| {
+        pane(p, CARD, 18.0, theme::ink_900());
+        crate::widgets::card(p, CARD.translate(vec2(0.0, 250.0)), 18.0);
+    };
+    let (none, much) = (glass::Tuning { blur: 0.2, bend: 0.0, light: 0.0, tint: 0.0, colour: 0.0 }, glass::Tuning { blur: 1.5, bend: 2.0, light: 2.0, tint: 2.0, colour: 2.0 });
+    for tuning in [none, much, glass::Tuning { tint: 0.0, ..much }, glass::Tuning { colour: 2.0, ..none }] {
+        glass::OF_A_TEST.set((Some(tuning), None));
+        for under in [Color32::WHITE, Color32::YELLOW, Color32::from_rgb(0, 255, 255)] {
+            let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(Fill::Glass, Fill::Glass), &colour(under), &page)).last().expect("frames");
+            for rect in [CARD, CARD.translate(vec2(0.0, 250.0))] {
+                let tokens = theme::tokens().over(Material::PANEL.ground());
+                for i in 0..60 {
+                    let c = at(&picture, rect.shrink(20.0).lerp_inside(vec2((i % 10) as f32 / 9.5, (i / 10) as f32 / 5.5)));
+                    for word in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent] {
+                        assert!(look::contrast(word, c) >= look::AA, "{word:?} on {c:?} over {under:?}, {tuning:?}");
+                    }
+                }
+            }
+        }
+    }
+    glass::OF_A_TEST.set((None, None));
+}
+
+/// Through a window the desktop is seen through: a surface is the theme's darkest at the panels' opacity, and never so clear that words
+/// would be lost over a white desktop (over a black one they are as on any dark panel).
+#[test]
+fn words_are_readable_where_the_desktop_is_behind_the_window() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    gpu.over_nothing();
+    let page = |p: &Painter| {
+        pane(p, CARD, 18.0, theme::ink_900());
+        crate::widgets::card(p, CARD.translate(vec2(0.0, 250.0)), 18.0);
+    };
+    for fill in [Fill::Translucent, Fill::Glass] {
+        let mut clear = Vec::new();
+        for opacity in [0.0, 0.5, 1.0] {
+            glass::OF_A_TEST.set((None, Some(opacity)));
+            // (Nothing of ours is behind: the picture has what the window hands the desktop's compositor.)
+            let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(fill, fill), &|_| {}, &page)).last().expect("frames");
+            for rect in [CARD, CARD.translate(vec2(0.0, 250.0))] {
+                let c = at(&picture, rect.center());
+                clear.push(c.a());
+                for desktop in [255.0, 0.0] {
+                    // (The picture's parts are multiplied by its alpha already.)
+                    let raw = c.to_srgba_unmultiplied();
+                    let [r, g, b] = [0, 1, 2].map(|i| (f32::from(raw[i]) + desktop * (1.0 - f32::from(c.a()) / 255.0)).round().min(255.0) as u8);
+                    let seen = Color32::from_rgb(r, g, b);
+                    let tokens = theme::tokens().over(Material::PANEL.ground());
+                    for word in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent] {
+                        assert!(look::contrast(word, seen) >= look::AA, "{fill:?} at {opacity}: {word:?} on {seen:?} ({c:?}) over {desktop:?}");
+                    }
+                }
+            }
+        }
+        assert!(clear[0] < 255 && clear[4] == 255, "{fill:?}: {clear:?}");
+    }
+    glass::OF_A_TEST.set((None, None));
+}
+
+/// A menu over the page is of what elements are: opaque where they are plain, and of what lies under it (blurred, dark enough for words
+/// in their usual colours) where they let it through.
+#[test]
+fn a_menu_is_of_what_elements_are_made_of() {
+    let Some((mut gpu, ctx)) = started() else { return };
+    let menu = Rect::from_min_size(pos2(300.0, 200.0), vec2(220.0, 240.0));
+    let page = |p: &Painter| {
+        stripes(p);
+        let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("test-menu"));
+        crate::front::layer(p.ctx(), layer, true);
+        crate::widgets::panel(&p.clone().with_layer_id(layer), menu, 14.0);
+    };
+    for fill in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(fill, Fill::Plain), &|_| {}, &page)).last().expect("frames");
+        let row: Vec<Color32> = (0..160).map(|x| at(&picture, menu.center() + vec2(x as f32 - 80.0, 0.0))).collect();
+        let red = |f: fn(u8, u8) -> u8| row.iter().map(|c| c.r()).reduce(f).unwrap_or(0);
+        assert!(red(u8::max) - red(u8::min) <= 6, "{fill:?}: the stripes are blurred: {row:?}");
+        let (c, t) = (row[80], theme::tokens());
+        assert_eq!(c.r() > c.b() + 1, fill != Fill::Plain, "{fill:?}: {c:?} has the colour of what is under it");
+        for word in [t.fg, t.fg_2, t.fg_3] {
+            assert!(look::contrast(word, c) >= look::AA, "{fill:?}: {word:?} on {c:?}");
         }
     }
 }
@@ -333,4 +520,36 @@ fn the_shader_and_the_triangles_cut_the_same_corners() {
             }
         });
     }
+}
+
+/// The line over a picture is the whole outline's, cut where the picture ends: as if every triangle of it were cut.
+#[test]
+fn a_line_over_a_picture_is_cut_where_it_ends() {
+    let area = |m: &Mesh| -> f32 {
+        let at = |i: u32| m.vertices[i as usize].pos;
+        m.indices.chunks_exact(3).map(|t| ((at(t[1]) - at(t[0])).rot90().dot(at(t[2]) - at(t[0]))).abs() * 0.5).sum()
+    };
+    for corners in Corners::ALL {
+        let line = rim(&Rings::new(CARD, 18.0, corners, Size::Element), 0.6, 0.3, 1.0, 1.0);
+        for part in [CARD.expand(4.0), Rect::from_min_max(CARD.min, pos2(CARD.right(), CARD.top() + 90.0)), CARD.shrink(30.0), Rect::from_min_max(pos2(CARD.left() + 5.0, 0.0), pos2(CARD.left() + 7.0, 900.0))] {
+            let all = paint::clip_mesh_to_convex(&line, &[part.left_top(), part.right_top(), part.right_bottom(), part.left_bottom()]);
+            let cut = within(line.clone(), part);
+            assert!(cut.is_valid() && (area(&cut) - area(&all)).abs() < 0.05, "{corners:?} {part:?}: {} of {}", area(&cut), area(&all));
+            assert!(cut.indices.iter().all(|i| part.expand(0.01).contains(cut.vertices[*i as usize].pos)));
+        }
+    }
+}
+
+/// A grey mark on the bare page is a surface like a white one; on a card that is a drawing of its own, marks stay what they are.
+#[test]
+fn a_grey_mark_is_a_surface_and_one_on_a_drawn_card_stays() {
+    let page = |p: &Painter| {
+        p.rect_filled(Rect::from_min_size(pos2(600.0, 20.0), vec2(120.0, 28.0)), theme::radius(14.0), theme::alpha(Color32::from_rgb(0xb1, 0xb1, 0xb8), 0.14));
+        p.add(Shape::mesh(paint::convex_mesh(&looks::outline(CARD, [18.0; 4], Corners::Rounded), |at| theme::mix(theme::ink_800(), theme::ink_950(), (at.y - CARD.top()) / CARD.height()), 0.5)));
+        p.rect_filled(Rect::from_min_size(CARD.min + vec2(12.0, 12.0), vec2(50.0, 24.0)), theme::radius(12.0), theme::black(0.55));
+        p.rect_filled(Rect::from_min_size(CARD.min + vec2(80.0, 12.0), vec2(50.0, 24.0)), theme::radius(12.0), theme::white(0.1));
+    };
+    let (usual, plain) = (drawn(of(Fill::Transparent, Fill::Glass), &page), drawn(of(Fill::Plain, Fill::Glass), &page));
+    let changed: Vec<usize> = (0..usual.len()).filter(|i| usual[*i] != plain[*i]).collect();
+    assert_eq!((usual.len(), changed), (plain.len(), vec![0]));
 }

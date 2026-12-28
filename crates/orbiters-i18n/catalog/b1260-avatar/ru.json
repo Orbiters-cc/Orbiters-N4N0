@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "Его нет ни в одном проекте Unity. Выбрать…",
+  "Its Unity project couldn't be read. Choose another…": "Не удалось прочитать его проект Unity. Выбрать другой…",
+  "Choose its Unity project…": "Выбрать его проект Unity…",
+  "Which one is this avatar?": "Какой это аватар?",
+  "Choose the avatar in {project}.": "Выбери аватар в проекте {project}.",
+  "Choose the Unity project it is in.": "Выбери проект Unity, в котором он находится.",
+  "Choose the Unity project {avatar} is in.": "Выбери проект Unity, в котором находится {avatar}.",
+  "Looking through its scenes and prefabs…": "Просмотр сцен и префабов…",
+  "There is no avatar in this project.": "В этом проекте нет аватаров.",
+  "Looking for your Unity projects…": "Поиск твоих проектов Unity…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "На этом компьютере не найдено проектов Unity. Открой один раз «Проекты Unity», чтобы N4N0 их поискал.",
+  "Search avatars": "Поиск аватаров",
+  "Search projects": "Поиск проектов",
+  "The same upload": "Та же загрузка",
+  "Has this avatar": "Содержит этот аватар",
+  "Avatars uploaded from it: {count}": "Загружено из него аватаров: {count}",
+  "Let N4N0 choose": "Пусть выберет N4N0",
+  "Resting while VRChat runs": "Отдыхает, пока запущен VRChat"
+}

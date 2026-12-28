@@ -37,8 +37,8 @@ pub(super) struct Options {
 /// What [`surfaces`] measures the window in.
 #[derive(Clone, Copy)]
 enum Look {
-    /// The normal theme's frames and elements.
-    Surfaces([Fill; 2]),
+    /// The normal theme's frames and elements; with the first start's notice, which stays open over the page until it is closed.
+    Surfaces([Fill; 2], bool),
     Retro,
 }
 
@@ -128,7 +128,12 @@ fn staged<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Back
 fn staged_as<'a>(draw: &'a Drawing, o: &Options, scene_name: &str, background: Background, look: Option<Look>) -> anyhow::Result<Bench<'a>> {
     let mut settings = Settings::default();
     match look {
-        Some(Look::Surfaces([frames, elements])) => (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements)),
+        Some(Look::Surfaces([frames, elements], notice)) => {
+            (settings.appearance.frames, settings.appearance.elements) = (Some(frames), Some(elements));
+            if !notice {
+                (settings.usage.told, settings.usage.told_perf, settings.usage.told_account, settings.diagnostics.told) = (true, true, true, true);
+            }
+        }
         Some(Look::Retro) => settings.appearance.theme = Some(WindowTheme::Retro),
         None => {}
     }
@@ -215,7 +220,8 @@ pub(super) fn run(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
 }
 
 /// `--surfaces <frames>:<elements>/...` (batch 1247), by the settings' names (`transparent:transparent/glass:transparent`): Home
-/// with its friends list, which is there all the time; `retro` among them is the retro theme. Nothing moving, its list scrolled, over a background that moves, both at
+/// with its friends list, which is there all the time; `retro` among them is the retro theme, `glass:glass+notice` has the first start's
+/// notice open over the page. Nothing moving, its list scrolled, over a background that moves, both at
 /// once, and the window resized.
 pub(super) fn surfaces(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
     let fill = |name: &str| serde_json::from_value::<Fill>(name.into()).map_err(|_| anyhow::anyhow!("--surfaces: {name}"));
@@ -223,8 +229,9 @@ pub(super) fn surfaces(draw: &Drawing, o: &Options) -> anyhow::Result<()> {
         if w == "retro" {
             return Ok((w, Look::Retro));
         }
-        let (frames, elements) = w.split_once(':').ok_or_else(|| anyhow::anyhow!("--surfaces: {w}"))?;
-        anyhow::Ok((w, Look::Surfaces([fill(frames)?, fill(elements)?])))
+        let (of, notice) = w.strip_suffix("+notice").map_or((w, false), |of| (of, true));
+        let (frames, elements) = of.split_once(':').ok_or_else(|| anyhow::anyhow!("--surfaces: {w}"))?;
+        anyhow::Ok((w, Look::Surfaces([fill(frames)?, fill(elements)?], notice)))
     }).collect::<Result<_, _>>()?;
     glass::study(Study { always: true, ..Study::default() });
     println!("head,look,how,round,frames,cpu,cpu99,gpu,gpu99,gpu_mean,gpu_before,gpu_pass,copy,blurs,copies,graphics_mb,allocated_mb"); // i18n: not shown (a developer's bench)

@@ -1,0 +1,15 @@
+{
+  "Glass": "Cristal",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "Así se ve el Cristal. Lo Translúcido tiene el mismo desenfoque y los mismos colores. El texto se lee bien elijas lo que elijas.",
+  "How blurred what is behind it is.": "Cuánto se desenfoca lo que hay detrás.",
+  "Refraction": "Refracción",
+  "How far its edge bends what is behind it.": "Cuánto dobla su borde lo que hay detrás.",
+  "Edge light": "Luz del borde",
+  "How bright the line around it is.": "Cuánto brilla la línea que lo rodea.",
+  "Glass tint": "Tinte del cristal",
+  "How much of the surfaces' own color is in it.": "Cuánto color propio de las superficies lleva.",
+  "How strongly the colors behind it come through.": "Con qué fuerza se ven los colores que hay detrás.",
+  "Reset the glass": "Restablecer el cristal",
+  "Shown while something is made of Glass": "Se muestra mientras algo sea de Cristal",
+  "glass blur refraction edge light border tint saturation transparent strength": "cristal desenfoque refracción luz borde tinte saturación transparente intensidad"
+}

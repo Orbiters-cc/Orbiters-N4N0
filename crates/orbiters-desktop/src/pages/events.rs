@@ -2403,8 +2403,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     if let Some(w) = state.window.as_mut() {
         let covers = &state.covers;
-        if let Some(r) = state.cover_rects.get(&w.id).copied().filter(|r| r.intersects(page)) {
-            w.set_origin(r);
+        match state.cover_rects.get(&w.id).copied() {
+            Some(r) if r.intersects(page) => w.set_origin(r),
+            Some(_) => w.morph.lose_origin(),
+            None => {}
         }
         let pictures = state.pictures.as_mut().unwrap();
         // A picture over the window: the window waits under it.

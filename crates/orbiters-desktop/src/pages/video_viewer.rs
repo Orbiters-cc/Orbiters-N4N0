@@ -6,31 +6,46 @@
 //!   (default-device-following output, zero GPL codecs).
 //! - Play/pause (`Space`), single timeline scrubber with integrated trim handles, frame stepping (`,` / `.`),
 //!   ±5 s seek (`←`/`→`), volume/mute (`M`), loop (`L`), and fullscreen (`F` / `Esc`) — all suppressed while typing.
+//! - The window grows out of the video's card and goes back into it ([`Morph`], as every other medium's), sized to the video's own shape: nothing
+//!   black around it, but the light of its own frame ([`backlight`]). Full screen is the window's own ([`full_screen`]).
 //! - Metadata & management: full wrapping title, inline rename, favourite star, world/date/instance people, notes,
 //!   copy file, show in folder, open in system player, and delete (to Recycle Bin, with fresh-press confirmation).
-//! - Inline Trim & Crop editor: integrated range handles on the timeline with precise sub-second readouts,
+//! - Inline Trim & Crop editor: a timeline of the video's frames with a grip at each end ([`timeline`]) and exact times,
 //!   "Set start" / "Set end" buttons at the playhead, Social media & Broadcast and film framing guides, cancellable
 //!   background export that inherits metadata even if the viewer closes, and off-thread "Save frame" PNG export.
 
+mod backlight;
+mod full_screen;
+mod timeline;
+
+use super::sharing::Source;
 use super::{Cx, Job};
 use crate::controller::shares::{Entry, Local};
 use crate::controller::video_rec;
+use backlight::Backlight;
 use egui::{pos2, vec2, Align2, Color32, ColorImage, CursorIcon, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder};
 use orbiters_core::video::{FramingGuide, VideoQuality};
 use orbiters_i18n::{mark, tr};
+use full_screen::FullScreen;
 use orbiters_ui::{
-    icons,
+    anim::{self, Spring},
+    feedback, icons, morph, paint,
     theme::{self, weight, Txt},
+    viewer::{self, Morph},
     widgets::{self, Button, Chip, IconButton, Size, Variant},
 };
 use orbiters_video::edit::{compute_edit_crop, export_edited_video, is_edit_cancelled, VideoEditOptions, VideoEditResult};
 use orbiters_video::player::{AudioSink, DecodedFrame, LetGo, PlayerState, VideoPlayer};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc,
 };
 use std::time::Duration;
+use timeline::{Act, Timeline, Times};
+
+/// Every opening gets springs of its own.
+static OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// Bridges `orbiters_video::player::AudioSink` onto Orbiters' own `orbiters_sound::PcmStream` output path.
 pub(crate) struct SoundAudioSink(pub(crate) orbiters_sound::PcmStream);
@@ -90,7 +105,25 @@ pub struct VideoViewer {
     volume: f32,
     muted: bool,
     looping: bool,
-    fullscreen: bool,
+    /// The window is full screen for the video, while it is.
+    full: Option<FullScreen>,
+    /// The card it came out of, when its page draws it under the window (set every frame; none when it scrolled away).
+    pub source: Option<Source>,
+    /// Where it opens from (its card's picture) and that rect's corner radius; the middle of the page when not given.
+    origin: Option<(Rect, f32)>,
+    morph: Option<Morph>,
+    /// Its card is gone (scrolled away, the video deleted): it closes where it is, fading.
+    lost: bool,
+    deleted: bool,
+    /// Landed back on its card on the last frame drawn.
+    finished: bool,
+    /// Where its window was drawn last.
+    window: Rect,
+    /// The card's picture, shown until the video's first frame is there; and what the window showed before this video.
+    pub poster: Option<TextureHandle>,
+    before: Option<TextureHandle>,
+    light: Backlight,
+    timeline: Timeline,
     /// Metadata & inline editing fields.
     name_draft: String,
     renaming: bool,
@@ -117,6 +150,8 @@ pub struct VideoViewer {
     /// The seek the start handle asked for, until the frame shown for it arrives: the start is then that frame's own time,
     /// the frame the person sees, which is the first frame a saved copy keeps (REC-09).
     start_seek: Option<u64>,
+    /// What was kept slid as one with that seek: this long, whatever frame it starts on.
+    start_keeps: Option<f64>,
     guide: FramingGuide,
     export_job: Job<Result<VideoEditResult, String>>,
     export_progress: Arc<AtomicU32>,
@@ -154,15 +189,15 @@ impl VideoViewer {
 
     /// Opens a real `.mp4` video for playback (and optionally opens the Trim & Crop drawer immediately).
     pub fn open(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
-        Self::opened(ctx, entry, edit_open, false)
+        Self::begun(ctx, entry, edit_open, false)
     }
 
     /// [`VideoViewer::open`] with the real player and no sound (screenshots of a real video, tests): nothing reaches the speakers.
     pub fn open_silent(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
-        Self::opened(ctx, entry, edit_open, true)
+        Self::begun(ctx, entry, edit_open, true)
     }
 
-    fn opened(ctx: &egui::Context, entry: Entry, edit_open: bool, silent: bool) -> Self {
+    fn begun(ctx: &egui::Context, entry: Entry, edit_open: bool, silent: bool) -> Self {
         let path = entry
             .local
             .as_ref()
@@ -226,7 +261,18 @@ impl VideoViewer {
             volume: 1.0,
             muted: false,
             looping: false,
-            fullscreen: false,
+            full: None,
+            source: None,
+            origin: None,
+            morph: None,
+            lost: false,
+            deleted: false,
+            finished: false,
+            window: Rect::NOTHING,
+            poster: None,
+            before: None,
+            light: Backlight::default(),
+            timeline: Timeline::default(),
             name_draft,
             renaming: false,
             notes_draft: notes.clone(),
@@ -243,6 +289,7 @@ impl VideoViewer {
             trim_start_s: 0.0,
             trim_end_s: duration_s,
             start_seek: None,
+            start_keeps: None,
             guide: FramingGuide::None,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
@@ -302,6 +349,7 @@ impl VideoViewer {
         }
         let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
         let tex = ctx.load_texture("video-viewer-staged", img, TextureOptions::LINEAR);
+        let frame = Arc::new(DecodedFrame { serial: 1, seek: 0, pts_s: 8.4, width: w as u32, height: h as u32, rgba });
         let duration_s = entry.video_duration_s().unwrap_or(24.0).max(1.0);
         let name_draft = path.file_stem().and_then(|s| s.to_str()).unwrap_or("video").to_string(); // i18n: not shown (fallback stem in screenshot fixture)
         let notes = entry.video_notes().to_string();
@@ -315,7 +363,7 @@ impl VideoViewer {
             player_error: None,
             texture: Some(tex),
             last_serial: 1,
-            last_frame: Some(Arc::new(DecodedFrame { serial: 1, seek: 0, pts_s: 8.4, width: w as u32, height: h as u32, rgba })),
+            last_frame: Some(frame),
             state: PlayerState {
                 width: 1920,
                 height: 1080,
@@ -334,7 +382,18 @@ impl VideoViewer {
             volume: 0.85,
             muted: false,
             looping: false,
-            fullscreen: false,
+            full: None,
+            source: None,
+            origin: None,
+            morph: None,
+            lost: false,
+            deleted: false,
+            finished: false,
+            window: Rect::NOTHING,
+            poster: None,
+            before: None,
+            light: Backlight::default(),
+            timeline: Timeline::default(),
             name_draft,
             renaming: false,
             notes_draft: notes.clone(),
@@ -349,6 +408,7 @@ impl VideoViewer {
             trim_start_s: 2.5,
             trim_end_s: (duration_s - 3.0).max(6.0),
             start_seek: None,
+            start_keeps: None,
             guide,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
@@ -372,7 +432,10 @@ impl VideoViewer {
     fn reset_frame_mailbox(&mut self) {
         self.last_serial = 0;
         self.last_frame = None;
-        self.texture = None;
+        // (Its picture stays until the next one is there: no gap while it is opened again.)
+        if let Some(shown) = self.texture.take() {
+            self.poster = Some(shown);
+        }
     }
 
     /// The player ends on its own thread. The window's never waits for it: it stood still for up to two seconds.
@@ -383,7 +446,11 @@ impl VideoViewer {
     /// Does `work` with the file once the player let go of it.
     fn with_the_file(&mut self, ctx: &egui::Context, work: impl FnOnce() -> FileDone + Send + 'static) {
         let freed = self.let_go_of_player();
+        let strip = self.timeline.let_go();
         self.file_job = Job::spawn(ctx, move || {
+            if let Some(strip) = strip {
+                strip.wait(FILE_FREE_WAIT);
+            }
             if let Some(freed) = freed {
                 freed.wait(FILE_FREE_WAIT);
             }
@@ -417,6 +484,7 @@ impl VideoViewer {
             Some(FileDone::Deleted(Ok(()))) => {
                 outcome.changed = true;
                 outcome.closed = true;
+                self.deleted = true;
             }
             Some(FileDone::Deleted(Err(e))) => {
                 self.status_note = Some((true, tr!("Could not delete video: {error}", error = e)));
@@ -532,6 +600,9 @@ impl VideoViewer {
                 self.last_serial = frame.serial;
                 if let Some(start) = snapped_start(self.start_seek, &frame, self.trim_end_s) {
                     self.trim_start_s = start;
+                    if let Some(kept) = self.start_keeps.take() {
+                        self.trim_end_s = (start + kept).min(self.state.duration_s);
+                    }
                     self.start_seek = None;
                 }
                 let image = ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
@@ -732,8 +803,7 @@ impl VideoViewer {
                 self.confirm_delete = false;
                 return;
             }
-            if self.fullscreen {
-                self.fullscreen = false;
+            if self.full.take().is_some() {
                 return;
             }
             if !typing {
@@ -814,8 +884,86 @@ impl VideoViewer {
             }
         }
         if key_f {
-            self.fullscreen = !self.fullscreen;
+            self.toggle_full(ctx);
         }
+    }
+
+    /// Opens out of `origin` (its card's picture, whose corners have `radius`), and closes back into it.
+    pub fn from(mut self, origin: Rect, radius: f32) -> Self {
+        self.origin = Some((origin, radius));
+        self
+    }
+
+    /// Takes the place of `old`, whose video it follows: in the same window, full screen if that was.
+    pub fn instead_of(mut self, mut old: VideoViewer) -> Self {
+        self.before = old.texture.take().or(old.poster.take()).or(old.before.take());
+        self.full = old.full.take();
+        self.morph = old.morph.take();
+        self.origin = old.origin;
+        self.window = old.window;
+        self
+    }
+
+    /// Takes the place of a window of another kind at `window`.
+    pub fn in_place_of(mut self, window: Rect, radius: f32) -> Self {
+        self.morph = Some(Morph::replacing(Self::new_id(), window, radius));
+        self
+    }
+
+    fn new_id() -> Id {
+        Id::unique(("video-window", OPENED.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// The card it closes into, where it is now.
+    pub fn set_origin(&mut self, origin: Rect) {
+        self.lost = false;
+        if let Some(m) = self.morph.as_mut() {
+            m.set_origin(origin);
+        }
+        self.origin = self.origin.map(|(_, r)| (origin, r));
+    }
+
+    /// Its card is nowhere to be seen: it closes where it is, fading.
+    pub fn lose_origin(&mut self) {
+        self.lost = true;
+        self.source = None;
+    }
+
+    /// It was drawn, or takes the place of a window that was.
+    pub fn opened(&self) -> bool {
+        self.morph.is_some()
+    }
+
+    /// Whether its card is under the window (which draws it as it leaves and lands): the page leaves it out until it landed.
+    pub fn hides_source(&self) -> bool {
+        self.morph.is_some() && !self.finished
+    }
+
+    /// Where its window is, for one that takes its place.
+    pub fn window(&self) -> Rect {
+        self.window
+    }
+
+    fn closing(&self) -> bool {
+        self.morph.as_ref().is_some_and(Morph::is_closing)
+    }
+
+    fn toggle_full(&mut self, ctx: &egui::Context) {
+        if self.full.take().is_none() {
+            self.full = Some(FullScreen::enter(ctx));
+        }
+    }
+
+    /// The video's size in pixels, as well as it is known by now.
+    fn shape(&self) -> egui::Vec2 {
+        if self.state.width > 0 && self.state.height > 0 {
+            return vec2(self.state.width as f32, self.state.height as f32);
+        }
+        if let Some([w, h]) = self.entry.size.filter(|s| s[0] > 0 && s[1] > 0) {
+            return vec2(w as f32, h as f32);
+        }
+        // (A small picture of it: its shape, at the size of a video.)
+        self.texture.as_ref().or(self.poster.as_ref()).map_or(vec2(1920.0, 1080.0), |t| t.size_vec2() * (1920.0 / t.size_vec2().max_elem().max(1.0)))
     }
 
     /// Draws the video lightbox over the page and returns actions for `gallery.rs`.
@@ -828,142 +976,229 @@ impl VideoViewer {
         let mut outcome = ViewerOutcome::default();
         let ctx = ui.ctx().clone();
         self.poll(&ctx, &mut outcome);
-        self.handle_shortcuts(&ctx, &mut outcome);
-        if outcome.closed {
+        if !self.closing() {
+            self.handle_shortcuts(&ctx, &mut outcome);
+        }
+        if self.full.as_mut().is_some_and(FullScreen::left) {
+            self.full = None;
+        }
+        let landed = self.show_window(ui, cx, &mut outcome, person_picture);
+        if self.closing() {
+            outcome.step = None;
+        } else {
             self.settle_notes_before_leaving(&mut outcome);
             if outcome.closed {
-                return outcome;
+                self.close();
             }
         }
-
-        let viewport = ctx.content_rect();
-        orbiters_ui::front::area(&ctx, Id::unique("video-viewer-overlay"), Order::Foreground, true)
-            .fixed_pos(viewport.min)
-            .show(&ctx, |ui| {
-                ui.set_min_size(viewport.size());
-                let scrim = ui.interact(viewport, Id::unique("video-viewer-scrim"), Sense::click());
-                let veil = Color32::from_black_alpha(if self.fullscreen { 244 } else { 196 });
-
-                if self.fullscreen && self.can_play() {
-                    ui.painter().rect_filled(viewport, 0.0, veil);
-                    self.show_fullscreen(ui, viewport, &mut outcome);
-                    return;
-                }
-                let behind = orbiters_ui::glass::page(ui.painter(), Id::unique("video-viewer-glass"), viewport, veil, 1.0);
-
-                // Gallery neighbour chevrons on the backdrop edges.
-                if self.neighbours.0 {
-                    let prev_r = Rect::from_center_size(pos2(viewport.left() + 34.0, viewport.center().y), vec2(44.0, 44.0));
-                    if IconButton::new(icons::CARET_LEFT, mark("Previous")).size(44.0, 20.0).backdrop(theme::black(0.45)).show_at(ui, prev_r).clicked() {
-                        outcome.step = Some(-1);
-                    }
-                }
-                if self.neighbours.1 {
-                    let next_r = Rect::from_center_size(pos2(viewport.right() - 34.0, viewport.center().y), vec2(44.0, 44.0));
-                    if IconButton::new(icons::CARET_RIGHT, mark("Next")).size(44.0, 20.0).backdrop(theme::black(0.45)).show_at(ui, next_r).clicked() {
-                        outcome.step = Some(1);
-                    }
-                }
-
-                // Centered modal surface matching Orbiters' lightbox proportions (adapts cleanly down to 1040x700).
-                let pad_x = if self.neighbours.0 || self.neighbours.1 { 68.0 } else { 24.0 };
-                let max_w = (viewport.width() - pad_x * 2.0).clamp(540.0, 1220.0);
-                let max_h = (viewport.height() - 40.0).clamp(440.0, 780.0);
-                let modal = Rect::from_center_size(viewport.center(), vec2(max_w, max_h));
-
-                // Click outside closes the lightbox.
-                if scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !modal.contains(p)) {
-                    outcome.closed = true;
-                    return;
-                }
-
-                // Lightbox card frame (Orbiters surface + subtle border).
-                let pane = if orbiters_ui::looks::now().frames == orbiters_ui::looks::Fill::Transparent {
-                    let radius = theme::radius(20.0);
-                    ui.painter().rect_filled(modal.expand(1.0), radius, theme::white(0.08));
-                    ui.painter().rect_filled(modal, radius, theme::surface_strong());
-                    orbiters_ui::glass::Pane::Plain { fill: theme::surface_strong(), lined: true }
-                } else {
-                    behind.window(ui.painter(), modal, 20.0)
-                };
-                let _words = theme::wear(&pane.tokens());
-
-                // Split horizontally: video stage + transport on the left, details & Trim/Crop inspector on the right.
-                let side_w = (modal.width() * 0.33).clamp(320.0, 384.0);
-                let left_rect = Rect::from_min_max(modal.min + vec2(16.0, 16.0), pos2(modal.right() - side_w - 16.0, modal.bottom() - 16.0));
-                let right_rect = Rect::from_min_max(pos2(modal.right() - side_w, modal.top() + 16.0), modal.max - vec2(16.0, 16.0));
-
-                // Hairline divider between stage and inspector.
-                ui.painter().line_segment(
-                    [pos2(right_rect.left() - 8.0, modal.top() + 16.0), pos2(right_rect.left() - 8.0, modal.bottom() - 16.0)],
-                    Stroke::new(1.0, theme::white(0.07)),
-                );
-
-                // Left side: video stage + transport bar below.
-                let transport_h = if self.edit_open && self.can_play() { 94.0 } else { 84.0 };
-                let stage_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.right(), (left_rect.bottom() - transport_h - 10.0).max(left_rect.top() + 140.0)));
-                let bar_rect = Rect::from_min_max(pos2(left_rect.left(), stage_rect.bottom() + 10.0), left_rect.max);
-
-                self.paint_video_stage(ui, stage_rect, cx);
-                self.paint_transport_bar(ui, bar_rect, false);
-
-                // Right side: pinned header + single scrollable inspector body so controls stay reachable at 1040x700.
-                let mut side = ui.new_child(UiBuilder::new().max_rect(right_rect).id_salt("video-viewer-side"));
-                self.show_inspector(&mut side, cx, &mut outcome, person_picture);
-            });
-
-        self.settle_notes_before_leaving(&mut outcome);
+        outcome.closed = landed;
         outcome
     }
 
-    fn show_fullscreen(&mut self, ui: &mut Ui, viewport: Rect, outcome: &mut ViewerOutcome) {
-        let bar_h = 84.0;
-        let stage_rect = Rect::from_min_max(viewport.min + vec2(12.0, 12.0), pos2(viewport.right() - 12.0, viewport.bottom() - bar_h - 16.0));
-        // Fullscreen only shows when `can_play()` is true, so no external-open button needed inside stage.
-        self.paint_video_stage_inner(ui, stage_rect, None);
-
-        let bar_w = (viewport.width() - 48.0).min(960.0);
-        let bar_rect = Rect::from_center_size(pos2(viewport.center().x, viewport.bottom() - bar_h * 0.5 - 12.0), vec2(bar_w, bar_h));
-        ui.painter().rect_filled(bar_rect, theme::radius(16.0), Color32::from_black_alpha(205));
-        ui.painter().rect_stroke(bar_rect, theme::radius(16.0), Stroke::new(1.0, theme::white(0.10)), StrokeKind::Inside);
-        self.paint_transport_bar(ui, bar_rect.shrink2(vec2(14.0, 6.0)), true);
-
-        let close_r = Rect::from_min_size(pos2(viewport.right() - 52.0, viewport.top() + 16.0), vec2(36.0, 36.0));
-        if IconButton::new(icons::X, mark("Close")).backdrop(theme::black(0.55)).show_at(ui, close_r).clicked() {
-            self.fullscreen = false;
-            outcome.closed = true;
+    /// Starts back into its card; [`ViewerOutcome::closed`] says when it is there.
+    fn close(&mut self) {
+        self.full = None;
+        if let Some(p) = &self.player {
+            p.pause();
+        }
+        if let Some(m) = self.morph.as_mut() {
+            m.close();
         }
     }
 
-    fn paint_video_stage(&mut self, ui: &mut Ui, rect: Rect, cx: &mut Cx) {
-        self.paint_video_stage_inner(ui, rect, Some(cx));
+    /// The window, or the video full screen; true once it landed back on its card.
+    fn show_window(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        outcome: &mut ViewerOutcome,
+        person_picture: &mut dyn FnMut(Option<&str>, &str) -> Option<TextureHandle>,
+    ) -> bool {
+        let ctx = ui.ctx().clone();
+        let viewport = ctx.content_rect();
+        let page = Rect::from_min_max(pos2(viewport.left(), viewport.top() + super::TITLE_H), viewport.max);
+        let shape = self.shape();
+        let editing = self.edit_open && self.can_play();
+        // (The arrows' room is kept without them: a copy saved beside the video brings one, and the window stays as it is.)
+        let to = layout(Rect::from_min_max(page.min + vec2(68.0, 12.0), page.max - vec2(68.0, 24.0)), shape, editing);
+
+        let origin = self.origin;
+        let morph = self.morph.get_or_insert_with(|| {
+            let (origin, radius) = origin.unwrap_or((Rect::from_center_size(to.window.center(), to.window.size() * 0.92), viewer::RADIUS));
+            Morph::new(Self::new_id(), origin, radius)
+        });
+        if self.lost || self.deleted {
+            morph.lose_origin();
+        }
+        morph.riding(self.source.is_some());
+        let f = morph.frame(&ctx, to.window);
+        let (wid, closing) = (morph.id(), morph.is_closing());
+        let picture = morph.part(&ctx, "picture", to.picture, &f);
+        self.finished = f.closed;
+        self.window = f.rect;
+
+        // From the window to the whole screen, and back.
+        let whole = anim::toggle(&ctx, wid.with("whole"), self.full.is_some(), Spring::EXPAND);
+        let on_screen = whole.clamp(0.0, 1.0);
+        let picture = viewer::lerp_rect(picture, viewer::contain(viewport, shape.x / shape.y), whole.max(0.0));
+        let radius = (PICTURE_RADIUS + (morph_radius(origin) - PICTURE_RADIUS) * (1.0 - f.t.clamp(0.0, 1.0))) * (1.0 - on_screen);
+
+        let still = cx.snap.settings.reduce_motion || crate::appearance::system_reduces_motion() || orbiters_ui::is_plain();
+        let lit = !still && on_screen < 0.99 && crate::win_cover::is_shown(&ctx);
+        if still {
+            self.light.clear();
+        } else if lit {
+            if let Some(frame) = &self.last_frame {
+                self.light.follow(frame);
+            }
+            self.light.advance(&ctx);
+        }
+
+        let source = self.source.take();
+        let mut reopen = false;
+        let covers = if self.full.is_some() || on_screen > 0.0 { viewport } else { page };
+        orbiters_ui::front::area(&ctx, wid.with("area"), Order::Foreground, !closing).fixed_pos(covers.min).fade_in(false).show(&ctx, |ui| {
+            ui.set_min_size(covers.size());
+            let backdrop = ui.interact(covers, wid.with("backdrop"), Sense::click());
+            if on_screen < 0.999 {
+                let over = ui.painter().with_clip_rect(viewport);
+                let behind = viewer::paint_backdrop(&over, viewport, &f);
+                if !closing && widgets::pressed(&backdrop) && !f.rect.contains(backdrop.interact_pointer_pos().unwrap_or_default()) {
+                    outcome.closed = true;
+                }
+                // Its card, riding under it near the card's place.
+                if let Some(src) = source.as_ref().filter(|_| f.source > 0.001) {
+                    let ride = morph::ride(src.home, src.picture, picture, f.landing);
+                    let mut su = ui.new_child(UiBuilder::new().max_rect(src.home).id_salt(wid.with("source")));
+                    su.set_clip_rect(ride.inverse() * viewport);
+                    su.multiply_opacity(f.source);
+                    su.with_visual_transform(ride, |su| (src.paint)(su, cx));
+                }
+                // Pressed again on its way back: it opens again from where it is.
+                if widgets::pressed(&ui.interact(f.rect, wid.with("surface"), Sense::click())) && closing {
+                    reopen = true;
+                }
+                let pane = viewer::paint_surface(ui.painter(), behind, &f);
+                let _words = theme::wear(&pane.tokens());
+                let mut wu = ui.new_child(UiBuilder::new().max_rect(f.rect).id_salt(wid.with("window")));
+                wu.multiply_opacity(f.shape * (1.0 - on_screen));
+                if lit {
+                    let inside = paint::squircle_points(f.rect, theme::squircle(f.radius));
+                    self.light.paint(wu.painter(), picture, &inside, viewer::smoothstep(0.35, 1.0, f.t));
+                }
+                wu.multiply_opacity(f.content);
+                if closing || f.content < 0.5 || self.full.is_some() {
+                    // (Out of reach, not greyed: it fades on its own.)
+                    let alpha = wu.opacity();
+                    wu.disable();
+                    wu.set_opacity(alpha);
+                }
+                self.show_neighbours(&mut wu, viewport, outcome);
+                wu.set_clip_rect(f.rect.intersect(wu.clip_rect()));
+                // At their places in the open window, carried by its lower left and its upper right corner.
+                self.paint_transport_bar(&mut wu, to.bar.translate(f.rect.left_bottom() - to.window.left_bottom()), false);
+                let mut side = wu.new_child(UiBuilder::new().max_rect(to.side.translate(f.rect.right_top() - to.window.right_top())).id_salt("video-viewer-side"));
+                self.show_inspector(&mut side, cx, outcome, person_picture);
+                orbiters_ui::retro::over_window(&ui.painter().clone(), f.rect, f.radius);
+            }
+            if on_screen > 0.0 {
+                ui.painter().rect_filled(viewport, 0.0, theme::alpha(Color32::BLACK, on_screen));
+            }
+            let mut pu = ui.new_child(UiBuilder::new().max_rect(picture).id_salt(wid.with("stage")));
+            pu.multiply_opacity(f.shape);
+            if closing {
+                let alpha = pu.opacity();
+                pu.disable();
+                pu.set_opacity(alpha);
+            }
+            self.paint_video_stage(&mut pu, picture, radius, f.content, cx);
+            if self.full.is_some() {
+                self.show_full_controls(ui, viewport, on_screen);
+            }
+        });
+        if reopen && !f.closed && !self.deleted {
+            if let Some(m) = self.morph.as_mut() {
+                m.reopen();
+            }
+        }
+        f.closed
     }
 
-    fn paint_video_stage_inner(&mut self, ui: &mut Ui, rect: Rect, cx: Option<&mut Cx>) {
-        let radius = theme::radius(14.0);
-        // (A picture's own ground: nothing shines through beside it, whatever elements are made of.)
-        orbiters_ui::surface::cover_rounded(ui.painter(), rect, 14.0, Color32::from_rgb(10, 11, 15));
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
+    /// Gallery neighbour chevrons on the backdrop's edges.
+    fn show_neighbours(&mut self, ui: &mut Ui, viewport: Rect, outcome: &mut ViewerOutcome) {
+        for (there, x, glyph, label, step) in [
+            (self.neighbours.0, viewport.left() + 34.0, icons::CARET_LEFT, mark("Previous"), -1),
+            (self.neighbours.1, viewport.right() - 34.0, icons::CARET_RIGHT, mark("Next"), 1),
+        ] {
+            let r = Rect::from_center_size(pos2(x, viewport.center().y), vec2(44.0, 44.0));
+            if there && IconButton::new(glyph, label).size(44.0, 20.0).backdrop(theme::black(0.45)).show_at(ui, r).clicked() {
+                outcome.step = Some(step);
+            }
+        }
+    }
 
+    /// Full screen: the controls over the picture's bottom, gone (and the pointer with them) a moment after it was last moved while it plays.
+    fn show_full_controls(&mut self, ui: &mut Ui, viewport: Rect, on_screen: f32) {
+        let bar = Rect::from_center_size(pos2(viewport.center().x, viewport.bottom() - 24.0 - (BAR + 16.0) * 0.5), vec2((viewport.width() - 48.0).min(960.0), BAR + 16.0));
+        let held = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| bar.contains(p)));
+        let playing = self.state.playing;
+        let on = self.full.as_mut().is_some_and(|full| full.controls(playing, held));
+        let k = anim::toggle(ui.ctx(), Id::unique("video-viewer-full-controls"), on, Spring::SOFT).clamp(0.0, 1.0);
+        if !on {
+            ui.ctx().set_cursor_icon(CursorIcon::None);
+        }
+        if k < 0.01 {
+            return;
+        }
+        let mut bu = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("video-viewer-full-bar"));
+        bu.multiply_opacity(k * on_screen);
+        // (A picture's own ground, dark under light words whatever the window is made of.)
+        orbiters_ui::surface::cover_rounded(bu.painter(), bar, 18.0, theme::alpha(theme::ink_950(), 0.78));
+        self.paint_transport_bar(&mut bu, bar.shrink2(vec2(16.0, 8.0)), true);
+    }
+
+    /// The video in `rect`, which has its shape: the frame shown last, over the card's picture until the first is there.
+    fn paint_video_stage(&mut self, ui: &mut Ui, rect: Rect, radius: f32, content: f32, cx: &mut Cx) {
+        let ctx = ui.ctx().clone();
+        let radii = [radius; 4];
         let can_play = self.can_play();
+        let p = ui.painter().clone();
+        let id = self.morph.as_ref().map_or(Id::NULL, Morph::id).with(&self.entry.key);
+        let own = self.texture.as_ref().or(self.poster.as_ref());
+        let shown = feedback::loaded(&ctx, id.with("shown"), own.is_some());
+        if shown < 0.99 {
+            match &self.before {
+                Some(before) => feedback::cover(&p, rect, radii, before, 1.0, 1.0),
+                None => feedback::fill_corners(&p, rect, radii, theme::ink_800()),
+            }
+        } else {
+            self.before = None;
+        }
+        if let Some(tex) = self.texture.as_ref().or(self.poster.as_ref()) {
+            feedback::cover(&p, rect, radii, tex, 1.0, shown);
+        }
+        let mut words = p.clone();
+        words.multiply_opacity(content);
+
         if let Some(err) = self.playback_error().map(str::to_owned) {
+            feedback::fill_corners(&words, rect, radii, theme::black(0.72));
             widgets::text(
-                ui.painter(),
-                rect.center() - vec2(0.0, 22.0),
+                &words,
+                rect.center() - vec2(0.0, 30.0),
                 Align2::CENTER_CENTER,
-                &Txt::new(tr("Could not play this video"), 15.0).weight(weight::SEMIBOLD).color(theme::fg()),
+                &Txt::new(tr("Could not play this video"), 15.0).weight(weight::SEMIBOLD).color(Color32::WHITE),
             );
-            let job = Txt::new(err, 12.5).color(theme::fg_3()).line_height(18.0).job((rect.width() - 48.0).max(160.0));
-            let galley = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - 4.0), galley, theme::fg_3());
-            if let Some(cx) = cx {
-                let open_btn = Button::new(tr("Open in system player")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm);
-                let bw = open_btn.desired_width(ui).min(rect.width() - 32.0);
-                let br = Rect::from_center_size(pos2(rect.center().x, rect.center().y + 44.0), vec2(bw, 34.0));
-                if open_btn.show_at(ui, br).clicked() && !self.fixture {
-                    let res = crate::controller::open_path(&self.path);
-                    cx.run(ui.ctx(), res);
-                }
+            let job = Txt::new(err, 12.5).color(theme::white(0.7)).line_height(18.0).job((rect.width() - 48.0).max(160.0));
+            let galley = words.layout_job(job);
+            words.galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - 12.0), galley.clone(), theme::white(0.7));
+            let open_btn = Button::new(tr("Open in system player")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm);
+            let bw = open_btn.desired_width(ui).min(rect.width() - 32.0);
+            let br = Rect::from_center_size(pos2(rect.center().x, rect.center().y + galley.size().y + 18.0), vec2(bw, 34.0));
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(br).id_salt("video-viewer-elsewhere"));
+            bu.multiply_opacity(content);
+            if open_btn.show_at(&mut bu, br).clicked() && !self.fixture {
+                let res = crate::controller::open_path(&self.path);
+                cx.run(&ctx, res);
             }
             return;
         }
@@ -980,32 +1215,56 @@ impl VideoViewer {
             stage_resp.on_hover_cursor(CursorIcon::PointingHand);
         }
 
-        if let Some(tex) = &self.texture {
-            let sz = tex.size_vec2();
-            let fit = fit_rect(rect.shrink(4.0), sz.x.max(1.0) / sz.y.max(1.0));
-            ui.painter().image(
-                tex.id(),
-                fit,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-
+        if self.texture.is_some() {
             // Live crop / framing guide preview over the video picture when a guide is active in Edit mode.
-            if self.edit_open && self.guide.is_active() {
-                paint_crop_guide(ui.painter(), fit, self.state.width.max(16), self.state.height.max(16), self.guide);
+            if self.edit_open && self.full.is_none() && self.guide.is_active() {
+                paint_crop_guide(&words, rect, self.state.width.max(16), self.state.height.max(16), self.guide);
             }
 
             // Centered play disc while paused — hidden during Edit mode so it never obscures the crop preview.
             if !self.state.playing && !self.edit_open && can_play {
-                super::gallery::paint_play_badge(ui.painter(), fit, 28.0, 0.0);
+                super::gallery::paint_play_badge(&words, rect, 28.0, 0.0);
             }
-        } else {
-            widgets::text(
-                ui.painter(),
-                rect.center(),
-                Align2::CENTER_CENTER,
-                &Txt::new(tr("Loading video…"), 13.5).color(theme::fg_3()),
-            );
+        } else if own_is_missing(&self.poster, &self.before) {
+            widgets::text(&words, rect.center(), Align2::CENTER_CENTER, &Txt::new(tr("Loading video…"), 13.5).color(theme::fg_3()));
+        }
+    }
+
+    /// What was done on the timeline of Trim & crop: the frame it is about is shown.
+    fn trim(&mut self, act: Act) {
+        let show = |v: &mut Self, t: f64, start: bool| {
+            if let Some(p) = &v.player {
+                let tag = p.seek_tagged(t);
+                v.start_seek = start.then_some(tag);
+            } else if v.fixture {
+                v.state.position_s = t;
+            }
+        };
+        let kept = self.start_keeps.take();
+        match act {
+            Act::Start(t) => {
+                self.trim_start_s = t;
+                show(self, t, true);
+            }
+            Act::End(t) => {
+                self.trim_end_s = t;
+                show(self, t, false);
+            }
+            Act::Slide(t) => {
+                let kept = kept.unwrap_or(self.trim_end_s - self.trim_start_s);
+                (self.trim_start_s, self.trim_end_s) = (t, t + kept);
+                self.start_keeps = self.player.is_some().then_some(kept);
+                show(self, t, true);
+            }
+            Act::Seek(t) => {
+                // (The start keeps the frame it asked for.)
+                if self.start_seek.is_none() {
+                    show(self, t, false);
+                } else if let Some(p) = &self.player {
+                    p.seek(t);
+                    self.start_seek = None;
+                }
+            }
         }
     }
 
@@ -1013,111 +1272,46 @@ impl VideoViewer {
         let can_play = self.can_play();
         let dur = self.state.duration_s.max(0.001);
         let pos = self.state.position_s.clamp(0.0, dur);
-        let min_span = 0.04_f64.min(dur * 0.5);
-
-        // Top row of transport: unified timeline scrubber + integrated draggable trim start/end handles when editing.
-        let scrub_h = if self.edit_open && can_play { 34.0 } else { 26.0 };
-        let scrub_rect = Rect::from_min_size(rect.min, vec2(rect.width(), scrub_h));
-        let track = Rect::from_center_size(scrub_rect.center(), vec2(scrub_rect.width(), 6.0));
-
-        let mut handle_dragged = false;
-        if self.edit_open && can_play && self.state.duration_s > 0.05 {
-            self.trim_start_s = self.trim_start_s.clamp(0.0, (dur - min_span).max(0.0));
-            self.trim_end_s = self.trim_end_s.clamp((self.trim_start_s + min_span).min(dur), dur);
-
-            let a = (self.trim_start_s / dur).clamp(0.0, 1.0) as f32;
-            let b = (self.trim_end_s / dur).clamp(a as f64, 1.0) as f32;
-            let start_x = track.left() + track.width() * a;
-            let end_x = track.left() + track.width() * b;
-
-            let start_hit = Rect::from_center_size(pos2(start_x, track.center().y), vec2(18.0, 30.0));
-            let end_hit = Rect::from_center_size(pos2(end_x, track.center().y), vec2(18.0, 30.0));
-
-            let start_resp = ui
-                .interact(start_hit, Id::unique("video-trim-start-handle"), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::ResizeHorizontal);
-            if start_resp.dragged() {
-                if let Some(p) = start_resp.interact_pointer_pos() {
-                    let frac = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
-                    self.trim_start_s = (frac * dur).clamp(0.0, (self.trim_end_s - min_span).max(0.0));
-                    if let Some(pl) = &self.player {
-                        self.start_seek = Some(pl.seek_tagged(self.trim_start_s));
-                    } else if self.fixture {
-                        self.state.position_s = self.trim_start_s;
-                    }
-                    handle_dragged = true;
-                }
+        let editing = self.edit_open && can_play && !fullscreen_bar;
+        let row_y = rect.bottom() - 34.0;
+        if editing {
+            self.trim_start_s = self.trim_start_s.clamp(0.0, (dur - timeline::SHORTEST).max(0.0));
+            self.trim_end_s = self.trim_end_s.clamp((self.trim_start_s + timeline::SHORTEST).min(dur), dur);
+            let line = Rect::from_min_size(rect.min, vec2(rect.width(), timeline::HEIGHT));
+            let times = Times { start: self.trim_start_s, end: self.trim_end_s, now: pos, length: dur, frame: 1.0 / if self.state.fps > 1.0 { self.state.fps } else { 30.0 } };
+            let shape = self.shape();
+            let path = (!self.fixture && !self.file_job.running()).then_some(&self.path);
+            let still = self.texture.as_ref().filter(|_| self.fixture);
+            if let Some(act) = self.timeline.show(ui, line, &times, shape.x / shape.y, path, still) {
+                self.trim(act);
             }
-            let end_resp = ui
-                .interact(end_hit, Id::unique("video-trim-end-handle"), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::ResizeHorizontal);
-            if end_resp.dragged() {
-                if let Some(p) = end_resp.interact_pointer_pos() {
-                    let frac = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
-                    self.trim_end_s = (frac * dur).clamp((self.trim_start_s + min_span).min(dur), dur);
-                    if let Some(pl) = &self.player {
-                        pl.seek(self.trim_end_s);
-                    } else if self.fixture {
-                        self.state.position_s = self.trim_end_s;
-                    }
-                    handle_dragged = true;
-                }
-            }
-        }
-
-        let scrub_resp = ui.interact(scrub_rect, Id::unique("video-viewer-scrubber"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
-        if can_play {
-            let scrub_resp = scrub_resp.on_hover_cursor(CursorIcon::PointingHand);
-            if !handle_dragged && (scrub_resp.is_pointer_button_down_on() || scrub_resp.dragged()) {
-                if let Some(pt) = scrub_resp.interact_pointer_pos() {
-                    let frac = ((pt.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
-                    let target = frac as f64 * dur;
-                    if let Some(p) = &self.player {
-                        p.seek(target);
-                    } else if self.fixture {
-                        self.state.position_s = target;
+        } else {
+            let scrub_rect = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0));
+            let track = Rect::from_center_size(scrub_rect.center(), vec2(scrub_rect.width(), 6.0));
+            let resp = ui.interact(scrub_rect, Id::unique("video-viewer-scrubber"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
+            if can_play {
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                if resp.is_pointer_button_down_on() || resp.dragged() {
+                    if let Some(pt) = resp.interact_pointer_pos() {
+                        let target = ((pt.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * dur;
+                        if let Some(p) = &self.player {
+                            p.seek(target);
+                        } else if self.fixture {
+                            self.state.position_s = target;
+                        }
                     }
                 }
             }
-        }
-
-        let p = ui.painter();
-        p.rect_filled(track, theme::radius(3.0), theme::white(if can_play { 0.12 } else { 0.06 }));
-
-        // Playhead fill along the track.
-        let frac = if can_play { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let fill_w = (track.width() * frac).max(0.0);
-        if fill_w > 0.5 && !self.edit_open {
-            p.rect_filled(Rect::from_min_size(track.min, vec2(fill_w, track.height())), theme::radius(3.0), theme::accent());
-        }
-
-        // Integrated trim range highlight + start/end handles directly on the timeline.
-        if self.edit_open && can_play && self.state.duration_s > 0.05 {
-            let a = (self.trim_start_s / dur).clamp(0.0, 1.0) as f32;
-            let b = (self.trim_end_s / dur).clamp(a as f64, 1.0) as f32;
-            let sx = track.left() + track.width() * a;
-            let ex = track.left() + track.width() * b;
-            let trim_r = Rect::from_min_max(pos2(sx, track.top() - 4.0), pos2(ex, track.bottom() + 4.0));
-            p.rect_filled(trim_r, theme::radius(4.0), theme::alpha(theme::accent(), 0.28));
-            p.rect_stroke(trim_r, theme::radius(4.0), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
-
-            // Start and End trim handles (crisp vertical grip pills).
-            for hx in [sx, ex] {
-                let hrect = Rect::from_center_size(pos2(hx, track.center().y), vec2(10.0, 22.0));
-                p.rect_filled(hrect, theme::radius(4.0), theme::accent());
-                p.rect_stroke(hrect, theme::radius(4.0), Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
-                p.line_segment([pos2(hx, hrect.top() + 5.0), pos2(hx, hrect.bottom() - 5.0)], Stroke::new(1.5, theme::on_accent()));
+            let p = ui.painter();
+            p.rect_filled(track, theme::radius(3.0), theme::white(if can_play { 0.12 } else { 0.06 }));
+            if can_play {
+                let x = track.left() + track.width() * (pos / dur).clamp(0.0, 1.0) as f32;
+                p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), theme::radius(3.0), theme::accent());
+                p.circle_filled(pos2(x, track.center().y), 6.5, Color32::WHITE);
             }
-        }
-
-        if can_play {
-            let knob_x = track.left() + track.width() * frac;
-            let knob_r = if self.edit_open { 5.5 } else { 6.5 };
-            p.circle_filled(pos2(knob_x, track.center().y), knob_r, Color32::WHITE);
         }
 
         // Bottom row of transport: play/pause, step back/forward, timecode, mute + volume, loop, fullscreen.
-        let row_y = scrub_rect.bottom() + 8.0;
         let btn_sz = 34.0;
         let mut x = rect.left();
 
@@ -1167,7 +1361,7 @@ impl VideoViewer {
             let fs_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
             let (fs_icon, fs_lbl) = if fullscreen_bar { (icons::CORNERS_IN, mark("Exit fullscreen")) } else { (icons::CORNERS_OUT, mark("Fullscreen")) };
             if IconButton::new(fs_icon, fs_lbl).size(btn_sz, 16.0).show_at(ui, fs_r).clicked() {
-                self.fullscreen = !self.fullscreen;
+                self.toggle_full(ui.ctx());
             }
             rx -= btn_sz + 4.0;
 
@@ -1266,11 +1460,14 @@ impl VideoViewer {
 
         let show_edit_footer = self.edit_open && can_play;
         let footer_h = if show_edit_footer {
-            if self.export_job.running() { 64.0 } else { 48.0 }
+            // (The space, the line and the space over it, then its controls.)
+            6.0 + 1.0 + 12.0 + if self.export_job.running() { 12.0 + 32.0 } else { 32.0 }
         } else {
             0.0
         };
         let scroll_h = (ui.available_height() - footer_h).max(80.0);
+        // (Between what is scrolled and the footer only the space the footer's height counts.)
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
 
         // Single scrollable inspector body so long titles, translations, chips, trim/crop, and delete confirm stay reachable at 1040x700.
         egui::ScrollArea::vertical()
@@ -1278,6 +1475,7 @@ impl VideoViewer {
             .max_height(scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = spacing;
                 let w = ui.available_width();
 
                 // Full wrapping title row (no premature ellipsis while room exists).
@@ -1330,20 +1528,25 @@ impl VideoViewer {
                     ui.add_space(8.0);
                     let shown_people: Vec<(Option<&str>, &str)> = self.people.iter().take(6).map(|(id, n)| (id.as_deref(), n.as_str())).collect();
                     let extra = self.people.len().saturating_sub(shown_people.len());
-                    let people_tex: Vec<Option<TextureHandle>> = shown_people.iter().map(|(id, name)| person_picture(*id, name)).collect();
+                    let people_tex: Vec<Option<TextureHandle>> = shown_people
+                        .iter()
+                        .enumerate()
+                        // (Staged, the first of them has a picture: the video's.)
+                        .map(|(i, (id, name))| person_picture(*id, name).or_else(|| self.texture.clone().filter(|_| self.fixture && i == 0)))
+                        .collect();
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         for ((_, person), tex) in shown_people.iter().zip(&people_tex) {
                             let chip = Chip::new(person).person(tex.as_ref());
                             let cw = chip.width(ui).min(w);
-                            let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                            let (cr, _) = ui.allocate_exact_size(vec2(cw, widgets::CHIP_H), Sense::hover());
                             chip.show_at(ui, cr);
                         }
                         if extra > 0 {
                             let more = format!("+{extra}");
                             let chip = Chip::new(&more);
                             let cw = chip.width(ui);
-                            let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                            let (cr, _) = ui.allocate_exact_size(vec2(cw, widgets::CHIP_H), Sense::hover());
                             chip.show_at(ui, cr);
                         }
                     });
@@ -1477,7 +1680,7 @@ impl VideoViewer {
         if show_edit_footer {
             ui.add_space(6.0);
             widgets::separator(ui);
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             self.show_edit_footer(ui, cx.snap.settings.video.quality);
         }
     }
@@ -1492,18 +1695,6 @@ impl VideoViewer {
         // Trim header + exact sub-second endpoints + clear Set start / Set end buttons at playhead.
         let (tr_h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         widgets::text(ui.painter(), pos2(tr_h.left(), tr_h.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(tr("Trim")), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
-        ui.add_space(3.0);
-
-        let trim_summary = tr!(
-            "Start {start} · End {end} ({length})",
-            start = format_precise_time(self.trim_start_s),
-            end = format_precise_time(self.trim_end_s),
-            length = format_precise_time((self.trim_end_s - self.trim_start_s).max(0.0))
-        );
-        let job = Txt::new(trim_summary, 12.0).color(theme::fg_2()).line_height(17.0).job(w);
-        let g = ui.painter().layout_job(job);
-        let (sr, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(18.0)), Sense::hover());
-        ui.painter().galley(sr.min, g, theme::fg_2());
 
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
@@ -1531,7 +1722,7 @@ impl VideoViewer {
                 let lbl = g.ratio_label().unwrap_or_else(|| tr("Original"));
                 let chip = Chip::new(lbl).selected(self.guide == g);
                 let cw = chip.width(ui);
-                let (r, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(cw, widgets::CHIP_H), Sense::hover());
                 if chip.show_at(ui, r).response.clicked() {
                     self.guide = g;
                 }
@@ -1548,7 +1739,7 @@ impl VideoViewer {
                 let lbl = g.ratio_label().unwrap_or("");
                 let chip = Chip::new(lbl).selected(self.guide == g);
                 let cw = chip.width(ui);
-                let (r, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(cw, widgets::CHIP_H), Sense::hover());
                 if chip.show_at(ui, r).response.clicked() {
                     self.guide = g;
                 }
@@ -1613,12 +1804,52 @@ impl VideoViewer {
     }
 }
 
-fn fit_rect(bounds: Rect, aspect: f32) -> Rect {
-    let aspect = aspect.clamp(0.2, 5.0);
-    let bw = bounds.width().max(1.0);
-    let bh = bounds.height().max(1.0);
-    let (w, h) = if bw / bh > aspect { (bh * aspect, bh) } else { (bw, bw / aspect) };
-    Rect::from_center_size(bounds.center(), vec2(w, h))
+/// Corners of the picture in the window.
+const PICTURE_RADIUS: f32 = 14.0;
+const PAD: f32 = 20.0;
+/// Between the picture and the controls under it, and between them and the details.
+const GAP: f32 = 14.0;
+/// The controls under the picture: a line and a row of buttons.
+const BAR: f32 = 26.0 + 8.0 + 34.0;
+const BAR_EDITING: f32 = timeline::HEIGHT + 10.0 + 34.0;
+
+/// Where the parts of the open window go.
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    window: Rect,
+    picture: Rect,
+    bar: Rect,
+    side: Rect,
+}
+
+/// The window in `area` for a video `size` large: the picture whole and in its own shape, as large as fits (a tiny one no more than two and a
+/// half times its size), the window no larger than that asks, its controls and its details having the room they need.
+fn layout(area: Rect, size: egui::Vec2, editing: bool) -> Layout {
+    let size = if size.x >= 1.0 && size.y >= 1.0 { size } else { vec2(1920.0, 1080.0) };
+    let bar_h = if editing { BAR_EDITING } else { BAR };
+    let side_w = (area.width() * 0.33).clamp(300.0, 372.0);
+    let room = vec2((area.width() - side_w - 3.0 * PAD).max(120.0), (area.height() - 2.0 * PAD - GAP - bar_h).max(120.0)).min(vec2(1280.0, 1000.0));
+    let k = (room.x / size.x).min(room.y / size.y).min(2.5);
+    let picture = size * k;
+    let column = picture.x.max(440.0f32.min(room.x));
+    let least = if editing { 580.0f32 } else { 480.0 };
+    let h = (picture.y + 2.0 * PAD + GAP + bar_h).max(least.min(area.height()));
+    let window = Rect::from_center_size(area.center(), vec2(column + side_w + 3.0 * PAD, h));
+    let left = Rect::from_min_size(window.min + vec2(PAD, PAD), vec2(column, h - 2.0 * PAD));
+    let bar = Rect::from_min_max(pos2(left.left(), left.bottom() - bar_h), left.max);
+    let stage = Rect::from_min_max(left.min, pos2(left.right(), bar.top() - GAP));
+    let side = Rect::from_min_max(pos2(left.right() + PAD, left.top()), window.max - vec2(PAD, PAD));
+    Layout { window, picture: Rect::from_center_size(stage.center(), picture), bar, side }
+}
+
+/// Corners of the card's picture it opened from.
+fn morph_radius(origin: Option<(Rect, f32)>) -> f32 {
+    origin.map_or(PICTURE_RADIUS, |(_, r)| r)
+}
+
+/// Nothing of the video to show yet.
+fn own_is_missing(poster: &Option<TextureHandle>, before: &Option<TextureHandle>) -> bool {
+    poster.is_none() && before.is_none()
 }
 
 fn paint_crop_guide(painter: &egui::Painter, frame_rect: Rect, src_w: u32, src_h: u32, guide: FramingGuide) {
@@ -1632,19 +1863,27 @@ fn paint_crop_guide(painter: &egui::Painter, frame_rect: Rect, src_w: u32, src_h
         pos2(frame_rect.left() + frame_rect.width() * fx1, frame_rect.top() + frame_rect.height() * fy1),
     );
     let dim = Color32::from_black_alpha(150);
+    // (Inside the picture's round corners.)
+    let shape = paint::squircle_points(frame_rect, theme::squircle(PICTURE_RADIUS));
     if inner.top() > frame_rect.top() {
-        painter.rect_filled(Rect::from_min_max(frame_rect.min, pos2(frame_rect.right(), inner.top())), 0.0, dim);
+        timeline::within(painter, Rect::from_min_max(frame_rect.min, pos2(frame_rect.right(), inner.top())), &shape, dim);
     }
     if inner.bottom() < frame_rect.bottom() {
-        painter.rect_filled(Rect::from_min_max(pos2(frame_rect.left(), inner.bottom()), frame_rect.max), 0.0, dim);
+        timeline::within(painter, Rect::from_min_max(pos2(frame_rect.left(), inner.bottom()), frame_rect.max), &shape, dim);
     }
     if inner.left() > frame_rect.left() {
-        painter.rect_filled(Rect::from_min_max(pos2(frame_rect.left(), inner.top()), pos2(inner.left(), inner.bottom())), 0.0, dim);
+        timeline::within(painter, Rect::from_min_max(pos2(frame_rect.left(), inner.top()), pos2(inner.left(), inner.bottom())), &shape, dim);
     }
     if inner.right() < frame_rect.right() {
-        painter.rect_filled(Rect::from_min_max(pos2(inner.right(), inner.top()), pos2(frame_rect.right(), inner.bottom())), 0.0, dim);
+        timeline::within(painter, Rect::from_min_max(pos2(inner.right(), inner.top()), pos2(frame_rect.right(), inner.bottom())), &shape, dim);
     }
-    painter.rect_stroke(inner, 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
+    let line = Stroke::new(1.5, theme::accent());
+    if inner.width() > frame_rect.width() - 1.0 && inner.height() > frame_rect.height() - 1.0 {
+        // All of it is kept: along the picture's own corners.
+        paint::stroke_squircle(painter, inner.shrink(0.75), theme::squircle(PICTURE_RADIUS), line);
+    } else {
+        painter.rect_stroke(inner, 0.0, line, StrokeKind::Inside);
+    }
     if let Some(lbl) = guide.ratio_label() {
         widgets::text(
             painter,
@@ -1795,6 +2034,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Whatever the video's shape and the room there is, the window is in it, the picture whole, in its own shape and as large as fits beside
+    /// what the window needs: it touches the window's padding one way or the other, or is as large as a small video gets.
+    #[test]
+    fn the_window_takes_the_videos_own_shape() {
+        for room in [vec2(904.0, 624.0), vec2(1304.0, 824.0), vec2(2400.0, 1300.0)] {
+            for size in [vec2(1920.0, 1080.0), vec2(1080.0, 1920.0), vec2(2560.0, 720.0), vec2(1000.0, 1000.0), vec2(160.0, 120.0), vec2(3840.0, 400.0)] {
+                for editing in [false, true] {
+                    let area = Rect::from_min_size(pos2(68.0, 52.0), room);
+                    let l = layout(area, size, editing);
+                    let what = format!("{size:?} in {room:?}, editing {editing}: {l:?}");
+                    assert!(area.expand(0.01).contains_rect(l.window), "{what}");
+                    let inside = l.window.shrink(PAD - 0.01);
+                    assert!([l.picture, l.bar, l.side].iter().all(|r| inside.contains_rect(*r) && r.is_positive()), "{what}");
+                    assert!(l.picture.bottom() <= l.bar.top() - GAP + 0.01 && l.picture.right() <= l.side.left() - PAD + 0.01 && l.bar.width() >= 430.0, "{what}");
+                    assert!((l.picture.width() / l.picture.height() - size.x / size.y).abs() < 0.01, "{what}");
+                    let (across, down) = (l.side.left() - PAD - inside.left() - l.picture.width(), l.bar.top() - GAP - inside.top() - l.picture.height());
+                    assert!(across < 1.0 || down < 1.0 || l.picture.width() >= 2.49 * size.x, "smaller than it could be: {what}");
+                }
+            }
+        }
+    }
+
     /// A new name is given off the window's thread, once the player let go of the file; it plays on from where it was. Leaving meanwhile
     /// waits for it, so what came of it is not lost.
     #[test]
@@ -1872,7 +2133,7 @@ mod tests {
             assert!(!viewer.state.playing, "{state}: Space must not toggle play");
             assert!(!viewer.muted, "{state}: M must not mute");
             assert!(!viewer.looping, "{state}: L must not toggle loop");
-            assert!(!viewer.fullscreen, "{state}: F must not toggle fullscreen");
+            assert!(viewer.full.is_none(), "{state}: F must not toggle fullscreen");
             assert!((viewer.state.position_s - 8.4).abs() < 1e-6, "{state}: {arrow:?} must not seek");
         }
     }
@@ -1909,7 +2170,7 @@ mod tests {
     fn the_card_over_stripes(mut gpu: Option<orbiters_ui::offscreen::Offscreen>, shines: bool, what: &str) {
         const SIZE: Vec2 = vec2(1040.0, 700.0);
         // A free piece of the card's right side, under what the viewer says of the video.
-        let free = Rect::from_min_max(pos2(740.0, 600.0), pos2(960.0, 660.0));
+        let free = Rect::from_min_max(pos2(700.0, 530.0), pos2(930.0, 580.0));
         let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
         let snap = (*ctl.view()).clone();
         let ctx = egui::Context::default();
@@ -1950,7 +2211,7 @@ mod tests {
         if gpu.is_none() {
             // Without a GPU there is no picture: what is drawn over the page there must hide it by itself.
             let hidden = |p: Pos2| shapes.iter().any(|c| c.clip_rect.contains(p) && hides(&c.shape, p, Rect::from_min_size(Pos2::ZERO, SIZE)));
-            for p in [free.left_top(), free.center(), free.right_bottom(), pos2(520.0, 30.0), pos2(740.0, 60.0)] {
+            for p in [free.left_top(), free.center(), free.right_bottom(), pos2(520.0, 134.0), pos2(740.0, 134.0)] {
                 assert!(hidden(p), "{what}: the page shows at {p:?}");
             }
             return;

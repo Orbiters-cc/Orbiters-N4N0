@@ -5,9 +5,9 @@
 //! ink (they lie on VRChat's menus), and the accent they follow is the app's unless one was picked for them.
 
 use egui::{Color32, Painter, Rect};
-use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, Tint, ACCENT};
+use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, BackgroundGrain, BackgroundStyle, Tint, ACCENT};
 use orbiters_core::settings::{OrbitSettings, Settings};
-use orbiters_ui::background::{self, Backdrop, Scene};
+use orbiters_ui::background::{self, Backdrop, Finish, Scene};
 use orbiters_ui::look::{self, Look};
 use orbiters_ui::{anim, faces, looks, theme};
 
@@ -125,13 +125,19 @@ pub fn scene(b: Background) -> Scene {
         Background::GradientAscii => Scene::GradientAscii,
         Background::LeafShadow => Scene::WindowLight,
         Background::WoolStitches => Scene::WoolStitches,
+        Background::SheddingMoon => Scene::SheddingMoon,
+        Background::LanternHill => Scene::LanternHill,
+        Background::RingedGiant => Scene::RingedGiant,
+        Background::KoiPond => Scene::KoiPond,
+        Background::RainOnGlass => Scene::RainOnGlass,
+        Background::DottedNebula => Scene::DottedNebula,
         // Drawn by the window itself ([`Wallpaper`]), not as a scene.
         Background::Picture => Scene::None,
     }
 }
 
 /// The scenes, in the website's order (a picture of one's own is offered after them).
-pub const BACKGROUNDS: [Background; 10] = [
+pub const BACKGROUNDS: [Background; 16] = [
     Background::None,
     Background::AeroShards,
     Background::AeroShards2,
@@ -142,13 +148,19 @@ pub const BACKGROUNDS: [Background; 10] = [
     Background::GradientAscii,
     Background::LeafShadow,
     Background::WoolStitches,
+    Background::SheddingMoon,
+    Background::LanternHill,
+    Background::RingedGiant,
+    Background::KoiPond,
+    Background::RainOnGlass,
+    Background::DottedNebula,
 ];
 
 /// A background in the colours `colors` gives it under the app's accent.
 pub fn backdrop_in(scene: Scene, colors: BackgroundColors, accent: [u8; 3]) -> Backdrop {
     let hex = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     // The website's palettes (`AppearanceControls.jsx`): their three colours, and the signature colour.
-    let palette = |primary: u32, c: [u32; 3]| Backdrop { scene, colors: c.map(hex), primary: hex(primary) };
+    let palette = |primary: u32, c: [u32; 3]| Backdrop { scene, colors: c.map(hex), primary: hex(primary), finish: Finish::default() };
     match colors {
         BackgroundColors::Own => Backdrop::of(scene),
         BackgroundColors::Aurora => palette(0xb78aff, [0x171420, 0x643c91, 0x257a84]),
@@ -161,7 +173,40 @@ pub fn backdrop_in(scene: Scene, colors: BackgroundColors, accent: [u8; 3]) -> B
 }
 
 pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
-    backdrop_in(scene(a.background), a.background_colors, a.accent)
+    backdrop_in(scene(a.background), a.background_colors, a.accent).finished(Finish { rain: false, ..finish(a) })
+}
+
+/// What is done to the background's picture: its style, and rain over a picture or a video of the person's own.
+pub fn finish(a: &AppearanceSettings) -> Finish {
+    Finish {
+        style: match a.background_style() {
+            BackgroundStyle::Normal => background::Style::Normal,
+            BackgroundStyle::PixelArt => background::Style::Pixels,
+            BackgroundStyle::Ascii => background::Style::Characters,
+        },
+        grain: match a.background_grain {
+            BackgroundGrain::Small => background::Grain::Small,
+            BackgroundGrain::Medium => background::Grain::Medium,
+            BackgroundGrain::Large => background::Grain::Large,
+        },
+        rain: a.shown_picture().is_some() && a.custom.rain,
+    }
+}
+
+/// What must be made on the GPU before the background of `a` shows ([`background::ahead`]).
+pub fn made_for(a: &AppearanceSettings) -> background::Key {
+    let finish = finish(a);
+    if a.shown_picture().is_some() && finish.changes() { background::Key::media(finish) } else { background::Key::from(&backdrop(a)) }
+}
+
+/// The longest side of the person's own picture under `finish`, when it needs no more than that: some pixels or characters
+/// are made of it, or a pane of wet glass.
+fn enough_for(finish: Finish) -> Option<u32> {
+    match (finish.rain, finish.style) {
+        (true, _) => Some(960),
+        (false, background::Style::Normal) => None,
+        (false, _) => Some(480),
+    }
 }
 
 /// The ground of the app's window where no background lies over it, in the look of `a`: what its frames are cleared with.
@@ -258,6 +303,10 @@ pub struct Wallpaper {
     picture: Option<Picture>,
     /// The person's own picture shows as soon as it is read, over nothing else first (the menus', which go on from what they showed last).
     at_once: bool,
+    /// What the pointer does over it, for the rain.
+    touching: background::Touching,
+    /// The GPU refused the finish of the person's own picture: it shows as it is.
+    unfinished: bool,
 }
 
 /// A picture or a video of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]):
@@ -275,6 +324,28 @@ struct Picture {
     /// How much of it shows (it comes over what was there, and goes the same way).
     shown: f32,
     live: Option<crate::wallpaper_video::LiveVideo>,
+    /// The longest side it was read at ([`enough_for`]).
+    most: Option<u32>,
+    /// What a finish is laid over, while there is one.
+    media: Option<background::Media>,
+    /// How long its rain ran, in seconds.
+    rained: f64,
+}
+
+impl Picture {
+    /// `image` is what shows now: what `finish` is laid over, when it changes anything.
+    fn take_media(&mut self, image: &std::sync::Arc<egui::ColorImage>, finish: Finish) {
+        let before = self.media.take();
+        if finish.changes() {
+            let (version, drawn) = before.map_or((0, Default::default()), |m| (m.version + 1, m.drawn));
+            self.media = Some(background::Media { image: image.clone(), version, drawn });
+        }
+    }
+}
+
+/// Whether the finish over `m` is on the screen.
+fn drawn(m: &background::Media) -> bool {
+    m.drawn.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether two looks blur alike (what the picture is read with).
@@ -328,6 +399,7 @@ impl Wallpaper {
     pub fn paint(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) -> bool {
         // A background the GPU refused is left out (the page shows without it, never a black frame): said once, by its id.
         for scene in background::take_refused() {
+            self.unfinished |= scene == Scene::Media.id();
             log_warn!("background left out, the GPU refused it: {scene}", scene = orbiters_core::app_log::Word(scene));
         }
         let (wanted, veil, _) = self.wanted(a);
@@ -347,6 +419,7 @@ impl Wallpaper {
             return false;
         }
         p.texture = None;
+        p.media = None;
         p.coming = None;
         true
     }
@@ -357,20 +430,22 @@ impl Wallpaper {
         let ctx = painter.ctx().clone();
         let wanted = a.shown_picture();
         let custom = a.custom.bounded();
-        let needs_reload = wanted.is_some_and(|n| self.picture.as_ref().is_some_and(|p| p.name == n && ((p.texture.is_none() && p.coming.is_none() && p.shown > 0.0) || !blurs_alike(&p.look, &custom))));
+        let finish = if self.unfinished { Finish::default() } else { finish(a) };
+        let most = enough_for(finish);
+        let needs_reload = wanted.is_some_and(|n| self.picture.as_ref().is_some_and(|p| p.name == n && ((p.texture.is_none() && p.coming.is_none() && p.shown > 0.0) || p.most != most || !blurs_alike(&p.look, &custom))));
         if let Some(name) = wanted.filter(|n| needs_reload || self.picture.as_ref().is_none_or(|p| p.name != *n)) {
             let (to, from) = std::sync::mpsc::channel();
             let (read, woken) = (name.to_string(), ctx.clone());
             let work = move || {
-                let _ = to.send(crate::wallpaper_picture::load_as(&read, &custom));
+                let _ = to.send(crate::wallpaper_picture::load_as(&read, &custom, most));
                 woken.request_repaint();
             };
             // No thread to be had: no picture, the page as it is.
             let _ = std::thread::Builder::new().name("background picture".into()).spawn(work); // i18n: not shown (a thread's name)
             // The same picture read again (another blur): what shows stays until the new one is there.
             let prev = self.picture.take().filter(|p| p.name == name);
-            let (peak, shown, texture, at) = prev.map_or((Color32::BLACK, 0.0, None, None), |p| (p.peak, p.shown, p.texture, p.live.as_ref().map(|l| l.at()).or(p.at)));
-            self.picture = Some(Picture { name: name.to_string(), look: custom, coming: Some(from), texture, peak, at, shown, live: None });
+            let (peak, shown, texture, at, media, rained) = prev.map_or((Color32::BLACK, 0.0, None, None, None, 0.0), |p| (p.peak, p.shown, p.texture, p.live.as_ref().map(|l| l.at()).or(p.at), p.media, p.rained));
+            self.picture = Some(Picture { name: name.to_string(), look: custom, coming: Some(from), texture, peak, at, shown, live: None, most, media, rained });
         }
         let at_once = self.at_once;
         let Some(p) = self.picture.as_mut() else { return };
@@ -379,9 +454,11 @@ impl Wallpaper {
             if let Some(read) = read {
                 p.peak = read.peak;
                 p.at.get_or_insert(read.at);
+                let image = std::sync::Arc::new(read.image);
+                p.take_media(&image, finish);
                 match p.texture.as_mut() {
-                    Some(t) => t.set(read.image, egui::TextureOptions::LINEAR),
-                    None => p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", read.image, egui::TextureOptions::LINEAR)), // i18n: not shown (a texture's name)
+                    Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+                    None => p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", image, egui::TextureOptions::LINEAR)), // i18n: not shown (a texture's name)
                 }
             }
         }
@@ -400,10 +477,10 @@ impl Wallpaper {
         // A video plays while the window may move, from the picture shown on; it pauses otherwise and its last picture stays.
         if orbiters_core::appearance::is_video_name(&p.name) && p.texture.is_some() && p.coming.is_none() && goal > 0.0 {
             let moves = motion.moves();
-            if moves && p.live.as_ref().is_none_or(|l| l.name != p.name || !blurs_alike(&l.look, &custom)) {
+            if moves && p.live.as_ref().is_none_or(|l| l.name != p.name || l.most != most || !blurs_alike(&l.look, &custom)) {
                 let woken = ctx.clone();
                 let at = p.live.take().map(|l| l.at()).or(p.at).unwrap_or(0.0);
-                p.live = crate::wallpaper_video::LiveVideo::start(&p.name, custom, p.peak, at, move || woken.request_repaint());
+                p.live = crate::wallpaper_video::LiveVideo::start(&p.name, custom, most, p.peak, at, move || woken.request_repaint());
             }
             if let Some(live) = p.live.as_ref() {
                 live.set_speed(custom.speed);
@@ -412,13 +489,14 @@ impl Wallpaper {
                     // One with few pictures a second (a slow one, slowed down) goes on although none asked for a frame meanwhile.
                     ctx.request_repaint_after(crate::wallpaper_video::HEARTBEAT / 2);
                 }
-                if let Some(image) = live.take() {
-                    if let Some(t) = p.texture.as_mut() {
+                (p.peak, p.at) = (live.peak(), Some(live.at()));
+                if let Some(image) = live.take().map(std::sync::Arc::new) {
+                    p.take_media(&image, finish);
+                    // (Under a finish the picture itself shows only until that is drawn.)
+                    if let Some(t) = p.texture.as_mut().filter(|_| !p.media.as_ref().is_some_and(drawn)) {
                         t.set(image, egui::TextureOptions::LINEAR);
                     }
                 }
-                p.peak = live.peak();
-                p.at = Some(live.at());
             }
         } else {
             p.live = None;
@@ -429,7 +507,21 @@ impl Wallpaper {
         let tokens = look::Tokens::of(&look(a));
         let (filter, opacity) = filter_of(a);
         let veil = background::under_filtered(p.peak, filter, opacity, &tokens).0;
-        paint_cover(painter, rect, texture, k);
+        let finished = p.media.as_ref().filter(|_| finish.changes());
+        if !finished.is_some_and(drawn) {
+            paint_cover(painter, rect, texture, k);
+        }
+        if let Some(media) = finished {
+            let rains = finish.rain && motion.moves();
+            let hand = self.touching.follow(&ctx, rect, anim::time(&ctx), rains);
+            if rains {
+                p.rained += f64::from(dt);
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / Scene::Media.fps()));
+            }
+            // (It falls from where a pane is wet already.)
+            let time = if motion.still() { background::Time::STILL } else { background::Time { hand, ..background::Time::moved(8.0 + p.rained) } };
+            background::paint_media(painter, egui::Id::unique("orbiters-wallpaper-finish"), rect, media, finish, time, background::Laid { fade: k, ..background::Laid::PAGE });
+        }
         if opacity > 0.002 {
             painter.rect_filled(rect, 0.0, theme::alpha(filter, opacity * k));
         }
@@ -699,7 +791,7 @@ pub fn service_tone(health: crate::controller::vrchat_service::Health) -> orbite
     }
 }
 
-/// A look as the screenshots' and the paint bench's `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` says it.
+/// A look as the screenshots' and the paint bench's `--appearance <palette>[:<font>[:<background>[:<its colours>[:<its style>[:<its size>]]]]]` says it.
 pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
     let mut parts = text.split(':');
     let mut a = AppearanceSettings::default();
@@ -729,6 +821,13 @@ pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
     // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
     if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
         a.background_colors = serde_json::from_value(serde_json::Value::String(colors.to_string())).ok()?;
+    }
+    // A fifth and a sixth: its style (`pixel-art`, `ascii`) and how big that is (`small`, `large`).
+    if let Some(style) = parts.next().filter(|s| !s.is_empty()) {
+        a.background_style = serde_json::from_value(serde_json::Value::String(style.to_string())).ok()?;
+    }
+    if let Some(grain) = parts.next().filter(|g| !g.is_empty()) {
+        a.background_grain = serde_json::from_value(serde_json::Value::String(grain.to_string())).ok()?;
     }
     Some(a)
 }

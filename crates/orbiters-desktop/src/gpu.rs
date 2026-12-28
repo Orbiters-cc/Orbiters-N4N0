@@ -471,10 +471,10 @@ pub fn prepare() -> anyhow::Result<()> {
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let mut renderer = eframe::egui_wgpu::Renderer::new(&device, format, eframe::egui_wgpu::RendererOptions::default());
     orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
-    let mut left = orbiters_ui::background::Scene::ALL.to_vec();
+    let mut left = orbiters_ui::background::Key::every();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !left.is_empty() && std::time::Instant::now() < until {
-        left.retain(|&scene| !orbiters_ui::background::ahead(&device, &mut renderer.callback_resources, scene, || {}));
+        left.retain(|&key| !orbiters_ui::background::ahead(&device, &mut renderer.callback_resources, key, || {}));
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     anyhow::ensure!(left.is_empty(), "backgrounds not made in 30 s: {left:?}"); // i18n: not shown (a developer's command line)

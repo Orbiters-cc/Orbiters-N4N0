@@ -713,8 +713,10 @@ impl State {
         let ctx = ui.ctx().clone();
         let page = ui.max_rect();
         if let Some(w) = self.window.as_mut() {
-            if let Some(r) = self.cards.get(&w.key()).copied().filter(|r| r.intersects(page)) {
-                w.set_origin(r);
+            match self.cards.get(&w.key()).copied() {
+                Some(r) if r.intersects(page) => w.set_origin(r),
+                Some(_) => w.lose_origin(),
+                None => {}
             }
             w.covered = self.event.is_some();
             if w.show(ui, cx, pictures, Order::Foreground) {
@@ -971,6 +973,13 @@ impl PictureWindow {
     pub fn set_origin(&mut self, r: Rect) {
         if let Some(m) = self.morph.as_mut() {
             m.set_origin(r);
+        }
+    }
+
+    /// Its card is out of the page: it closes by fading where it is.
+    pub fn lose_origin(&mut self) {
+        if let Some(m) = self.morph.as_mut() {
+            m.lose_origin();
         }
     }
 

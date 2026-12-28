@@ -551,6 +551,21 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
     }
 }
 
+/// `count` small pictures (RGBA, at most `max_width` wide) of moments spread evenly along an `.mp4` file, the middle of each part, for a
+/// strip under a timeline: `each` gets them in order as they are read, and says whether to go on. A moment is shown by the frame its
+/// decoder reaches first (on Windows the key frame before it): only one frame is decoded for each.
+pub fn frames_along(path: &Path, count: usize, max_width: u32, each: impl FnMut(usize, (u32, u32, Vec<u8>)) -> bool) -> anyhow::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        probe::frames_along(path, count, max_width, each)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (path, count, max_width, each);
+        anyhow::bail!("{}", tr("Video thumbnails are only available on Windows for now."))
+    }
+}
+
 /// Extracts a preview frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
     #[cfg(any(windows, target_os = "macos"))]

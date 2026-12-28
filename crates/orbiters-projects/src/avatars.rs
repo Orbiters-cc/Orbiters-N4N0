@@ -25,11 +25,16 @@ impl Avatar {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CachedScene {
+    /// How it was read ([`READING`]).
+    #[serde(default)]
+    pub read: u32,
     pub modified: u64,
     pub len: u64,
     pub avatars: Vec<Avatar>,
     pub dependencies: Vec<(PathBuf, u64)>,
 }
+/// One more whenever more is found in the same files: every scene is read once more then. (1: an upload whose component is a prefab's prefab's.)
+pub const READING: u32 = 1;
 pub type SceneCache = HashMap<PathBuf, CachedScene>;
 
 /// One document of a scene or a prefab: of the kinds read here, with the lines read of it ([`Wanted`]).
@@ -362,12 +367,23 @@ fn overrides(d: &Doc, property_name: &str) -> HashMap<String, String> {
     out
 }
 
+/// A prefab instance's own word on its upload: `Some(None)` when it takes away the one of its prefab.
+fn upload_of(instance: &Doc) -> Option<Option<String>> {
+    let said = overrides(instance, "blueprintId");
+    let valid = said.values().filter(|id| valid_id(id)).min().cloned();
+    (!said.is_empty()).then_some(valid)
+}
+
 struct Model {
     docs: Vec<Doc>,
     names: HashMap<String, String>,
     transforms: HashMap<String, (String, String)>,
 }
 impl Model {
+    /// The prefab this one is a variant of, as it is placed in it.
+    fn base(&self) -> Option<&Doc> {
+        self.docs.iter().find(|d| d.kind == 1001 && value(d, "m_TransformParent").is_none_or(|p| fileid(&p) == "0"))
+    }
     fn new(text: &str) -> Self {
         Self::of(Wanted::of_text(text).docs)
     }
@@ -544,7 +560,7 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
         let modified = crate::discovery::fingerprint(&p);
         if let Some(c) = cache
             .get(&p)
-            .filter(|c| c.modified == modified && c.len == meta.len() && c.dependencies.iter().all(|(p, m)| crate::discovery::fingerprint(p) == *m))
+            .filter(|c| c.read == READING && c.modified == modified && c.len == meta.len() && c.dependencies.iter().all(|(p, m)| crate::discovery::fingerprint(p) == *m))
         {
             out.extend(c.avatars.clone());
             continue;
@@ -593,22 +609,62 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
                 }
                 found
             });
+            let above = value(d, "m_TransformParent").map(|s| fileid(&s)).and_then(|t| model.transforms.get(&t)).map(|t| model.path(&t.0));
+            // One whose component is not in the prefab it is placed from, but in what that is a variant of: it stands at the instance's root.
+            let mut inherited = |id: String, stem: &str| {
+                let named = overrides(d, "m_Name");
+                let name = named.values().filter(|n| n.contains(stem)).min().or_else(|| named.values().filter(|n| !n.is_empty()).min()).cloned().unwrap_or_else(|| stem.into());
+                let path = above.as_ref().map_or_else(|| name.clone(), |a| format!("{a}/{name}"));
+                avatars.push(Avatar { id, name, scene: scene.clone(), path, ..Default::default() });
+            };
             let Some(source) = prefabs.get(&g) else {
-                // Perhaps one whose `.meta` could not be read.
+                // A package's prefab, or perhaps one whose `.meta` could not be read.
+                if let Some(id) = upload_of(d).flatten() {
+                    inherited(id, "");
+                }
                 whole &= metas;
                 continue;
             };
+            let stem = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             dependencies.push((source.clone(), crate::discovery::fingerprint(source)));
-            let prefab = prefab_models.entry(source.clone()).or_insert_with(|| match read_file_looking(source, true) {
-                Ok(ReadFile::Yaml(model, blueprint)) => Some(blueprint.then_some(model)),
+            let mut read = |source: &Path| match read_file_looking(source, true) {
+                Ok(ReadFile::Yaml(model, blueprint)) => Some((blueprint || model.base().is_some()).then_some(model)),
                 Ok(ReadFile::OtherText) => Some(None),
                 Ok(ReadFile::Unreadable) | Err(_) => None,
-            });
-            let Some(prefab) = prefab.as_ref() else {
-                whole = false;
-                continue;
             };
-            let Some(prefab) = prefab.as_ref() else { continue };
+            // What it is a variant of, as deep as that goes, until something says what was uploaded.
+            let (mut said, mut at) = (upload_of(d), source);
+            let mut own = false;
+            for depth in 0..8 {
+                let Some(here) = prefab_models.entry(at.clone()).or_insert_with(|| read(at)).as_ref() else {
+                    whole = false;
+                    break;
+                };
+                let Some(here) = here.as_ref() else { break };
+                let uploaded = here.docs.iter().filter(|d| d.kind == 114).filter_map(|d| value(d, "blueprintId")).collect::<Vec<_>>();
+                if depth == 0 {
+                    own = !uploaded.is_empty();
+                }
+                if said.is_some() || own {
+                    break;
+                }
+                if let Some(id) = uploaded.into_iter().find(|id| valid_id(id)) {
+                    said = Some(Some(id));
+                    break;
+                }
+                let Some(base) = here.base() else { break };
+                said = upload_of(base);
+                let Some(next) = value(base, "m_SourcePrefab").and_then(|s| guid(&s)).and_then(|g| prefabs.get(&g)) else { break };
+                dependencies.push((next.clone(), crate::discovery::fingerprint(next)));
+                at = next;
+            }
+            if !own {
+                if let Some(id) = said.flatten() {
+                    inherited(id, &stem);
+                }
+                continue;
+            }
+            let Some(Some(Some(prefab))) = prefab_models.get(source) else { continue };
             let mut names = prefab.names.clone();
             let mut ids: HashMap<String, String> = HashMap::new();
             let mut target = String::new();
@@ -649,7 +705,7 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
         avatars.sort_by(|a, b| (&a.id, &a.path).cmp(&(&b.id, &b.path)));
         avatars.dedup();
         if whole {
-            cache.insert(p, CachedScene { modified, len: meta.len(), avatars: avatars.clone(), dependencies });
+            cache.insert(p, CachedScene { read: READING, modified, len: meta.len(), avatars: avatars.clone(), dependencies });
         }
         complete &= whole;
         out.extend(avatars);
@@ -969,6 +1025,49 @@ mod read_completeness_tests {
         std::fs::write(dir.path().join("Assets").join("Placed.unity"), "%YAML 1.1\n--- !u!1001 &100\nPrefabInstance:\n  m_SourcePrefab: {fileID: 100100000, guid: 0123456789abcdef0123456789abcdef, type: 3}\n").unwrap();
         let (_, complete) = in_project_checked(dir.path(), &mut cache);
         assert!(!complete);
+    }
+
+    /// Production 59734: creators' avatars come as prefabs, and a person's own is a variant of one: the component with the upload is the
+    /// base prefab's, and only the scene (or the variant) says the person's ID.
+    #[test]
+    fn the_upload_of_a_prefab_variant_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        std::fs::create_dir(&assets).unwrap();
+        let guid = |n: u8| format!("{n:032x}");
+        let prefab = |name: &str, n: u8, text: &str| {
+            std::fs::write(assets.join(format!("{name}.prefab")), text).unwrap();
+            std::fs::write(assets.join(format!("{name}.prefab.meta")), format!("fileFormatVersion: 2\nguid: {}\n", guid(n))).unwrap();
+        };
+        let instance = |n: u8, said: &[(&str, &str)]| {
+            let said: String = said.iter().map(|(p, v)| format!("    - target: {{fileID: 77, guid: {}, type: 3}}\n      propertyPath: {p}\n      value: {v}\n      objectReference: {{fileID: 0}}\n", guid(n))).collect();
+            format!("%YAML 1.1\n--- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications:\n{said}  m_SourcePrefab: {{fileID: 100100000, guid: {}, type: 3}}\n", guid(n))
+        };
+        let creators = "avtr_00000000-0000-4000-8000-00000000000c";
+        prefab("Pup", 1, &scene_with("Pup", creators));
+        prefab("Pup Custom", 2, &instance(1, &[("m_Name", "Pup Custom")]));
+        prefab("Pup Uploaded", 3, &instance(1, &[("m_Name", "Pup Uploaded"), ("blueprintId", AVATAR)]));
+        prefab("Pup Detached", 4, &instance(1, &[("blueprintId", "")]));
+        let found = |scene: &str| {
+            std::fs::write(assets.join("A.unity"), scene).unwrap();
+            let (found, complete) = in_project_checked(dir.path(), &mut SceneCache::default());
+            assert!(complete);
+            found.into_iter().map(|a| (a.id, a.name, a.path)).collect::<Vec<_>>()
+        };
+        let one = |id: &str, name: &str| vec![(id.to_string(), name.to_string(), name.to_string())];
+        assert_eq!(found(&instance(2, &[("m_Name", "Mine"), ("blueprintId", AVATAR)])), one(AVATAR, "Mine"), "the scene says it");
+        assert_eq!(found(&instance(3, &[])), one(AVATAR, "Pup Uploaded"), "the variant says it");
+        assert_eq!(found(&instance(2, &[])), one(creators, "Pup Custom"), "nobody does but the prefab it comes from");
+        assert_eq!(found(&instance(4, &[])), vec![], "detached from its upload");
+        assert_eq!(found(&instance(9, &[("m_Name", "Packed"), ("blueprintId", AVATAR)])), one(AVATAR, "Packed"), "of a prefab that is not in Assets");
+        // Kept from before this was read: read again.
+        let mut cache = SceneCache::default();
+        std::fs::write(assets.join("A.unity"), instance(3, &[])).unwrap();
+        in_project_checked(dir.path(), &mut cache);
+        for c in cache.values_mut() {
+            (c.read, c.avatars) = (0, vec![]);
+        }
+        assert_eq!(in_project_checked(dir.path(), &mut cache).0.len(), 1);
     }
 
     /// PRJ-12: a scene that is gone leaves the cache when its project was walked whole; another project's stays.

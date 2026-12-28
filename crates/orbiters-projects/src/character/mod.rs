@@ -6,9 +6,12 @@ mod cache;
 mod components;
 mod fx;
 mod expressions;
+pub(crate) mod eyes;
+pub(crate) mod follow;
 mod large_mesh;
 mod mesh;
 pub mod packed;
+pub(crate) mod paint;
 mod pictures;
 mod rig;
 pub(crate) mod surface;
@@ -107,6 +110,7 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
         .collect();
     components.sort_by_key(|x| x.0);
     rig::humanoid(&mut c, &mut rig, &components, &graph, &descriptor, &mut loader)?;
+    follow::read(&mut c, &mut rig, &components);
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;
@@ -133,6 +137,9 @@ struct Rig {
     objects: HashMap<i64, usize>,
     active: Vec<bool>,
     target: Vec<usize>,
+    /// What hangs from something else than its parent, itself still a bone.
+    hung: HashMap<usize, usize>,
+    places: Vec<(usize, follow::Place)>,
 }
 type Component<'a> = (i64, usize, bool, &'a Value);
 fn id(v: &Value) -> i64 {
@@ -149,3 +156,5 @@ fn rotation(q: [f32; 4]) -> Quat {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod look_tests;

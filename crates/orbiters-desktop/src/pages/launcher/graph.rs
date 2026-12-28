@@ -365,11 +365,11 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     up.follow(&ctx, cx, &scope, now);
 
     let layer = LayerId::new(Order::Middle, Id::unique("friends-graph-layer"));
-    orbiters_ui::front::layer(&ctx, layer, up.closing.is_none());
     // (Opened from the drawer of a narrow window, it is over that.)
     if up.opened == now {
         ctx.move_to_top(layer);
     }
+    orbiters_ui::front::layer(&ctx, layer, up.closing.is_none());
     let mut over = ui.new_child(UiBuilder::new().max_rect(page).layer_id(layer));
     let scrim = over.interact(page, Id::unique("friends-graph-scrim"), Sense::click());
     let behind = orbiters_ui::glass::page(over.painter(), Id::unique("friends-graph-glass"), ctx.content_rect(), theme::black(0.5 * t), t);
@@ -808,5 +808,50 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
         };
         widgets::text_truncated(&p, pos2(x + 18.0, c.y), Align2::LEFT_CENTER, &Txt::new(words, 12.5).color(theme::fg_2()), room - 18.0);
         y += 20.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::screenshot::{b1233_groups_3d::signed_in, b1260_graph as scene, idle_snapshot, launcher};
+    use egui::{pos2, Event, Key, Modifiers, Pos2, RawInput, Rect, ViewportId};
+
+    /// The pictures come to rest and ask for no frame of their own any more; Escape takes them back and leaves nothing of the window.
+    #[test]
+    fn it_comes_to_rest_and_escape_takes_it_back() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        ctl.set_snapshot(snapshot);
+        let mut app = App::offline(std::sync::Arc::new(crate::backend::Local::new(ctl)));
+        app.set_page(crate::pages::Page::Home, 0.0);
+        launcher::stand_in(&ctx, &mut app, scene::list(40));
+        let mut t = 0.0;
+        // Whether another frame is asked for at once after `seconds`.
+        let mut run = |app: &mut App, seconds: f64, events: Vec<Event>| {
+            let (mut at_once, mut events) = (false, Some(events));
+            for _ in 0..((seconds * 60.0) as usize).max(1) {
+                t += 1.0 / 60.0;
+                let mut raw = RawInput { screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 820.0))), time: Some(t), focused: true, events: events.take().unwrap_or_default(), ..Default::default() };
+                raw.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
+                app.logic_offline(&ctx);
+                let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
+                out.textures_delta.clear();
+                at_once = out.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+            }
+            at_once
+        };
+        run(&mut app, 1.0, vec![]);
+        scene::open(&ctx, &mut app, orbiters_core::friend_graph::made_up(40, 40, 2));
+        assert!(run(&mut app, 0.5, vec![]), "they fly");
+        assert!(!run(&mut app, 5.0, vec![]), "nothing moves: {:?}", ctx.repaint_causes());
+        assert!(app.home_mut().launcher_mut().graph_up());
+        let escape = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        run(&mut app, 0.1, vec![escape(true), escape(false)]);
+        assert!(!app.home_mut().launcher_mut().graph_up());
+        run(&mut app, 2.0, vec![]);
+        assert!(app.home_mut().launcher_mut().graph.up.is_none());
     }
 }

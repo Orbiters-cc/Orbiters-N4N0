@@ -3854,7 +3854,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         if layers.is_some() {
             // The narrow windows' scenes, in one.
             match sc.name {
-                name if name.starts_with("launcher-small") || name.starts_with("mac-b1253-vr-small") => size.x = 880.0,
+                name if name.starts_with("launcher-small") || name.starts_with("mac-b1253-vr-small") || matches!(name, "graph-button-narrow" | "graph-friends-narrow") => size.x = 880.0,
                 "projects-preview-sheet" => size.x = 1040.0,
                 _ => {}
             }

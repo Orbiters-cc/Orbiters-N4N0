@@ -208,34 +208,23 @@ mod tests {
         }
     }
 
-    /// Nothing is asked of VRChat until the graph is open, a request a turn while it is, none once it said to wait; and what comes for
-    /// an account that is not signed in any more is nobody's.
-    #[test]
-    fn it_reads_only_while_open_and_only_for_the_account_signed_in() {
+    /// Signed in with two friends on the list, VRChat answering `replies`; how many requests went out.
+    fn with(replies: impl FnOnce(&super::super::super::Shared) -> Vec<Scripted>) -> (super::super::super::Shared, impl Fn() -> usize) {
         let c = Controller::new(Settings::default());
-        let c2 = c.clone();
-        let another = move || {
-            let before = c2.identity_epoch();
-            let c3 = c2.clone();
-            std::thread::spawn(move || c3.sign_in_for_test("another"));
-            let start = Instant::now();
-            while c2.identity_epoch() == before && start.elapsed() < Duration::from_secs(60) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        };
-        let sent = c.test_vrchat_scripted(vec![
-            Scripted::Answer(200, json!({ "id": "usr_me" })),
-            Scripted::Answer(200, json!([{ "id": V, "displayName": "Sam" }])),
-            Scripted::Answer(429, json!({})),
-            Scripted::During(Box::new(another), 200, json!([{ "id": U }])),
-        ]);
+        let sent = c.test_vrchat_scripted(replies(&c));
         let user = scope_user(&scope(&c)).unwrap();
         let said = c.vrchat_now().unwrap().said(Some(&user));
         c.update(|s| {
             s.launcher.verified_for = Some(said);
             s.launcher.friends = [U, V].map(|id| orbiters_core::launcher::Friend { id: id.into(), ..Default::default() }).to_vec();
         });
-        let count = || sent.lock().unwrap().len();
+        (c, move || sent.locked().len())
+    }
+
+    /// Nothing is asked of VRChat until the graph is open, a request a turn while it is, none once it said to wait.
+    #[test]
+    fn it_reads_only_while_open_and_stops_when_told() {
+        let (c, count) = with(|_| vec![Scripted::Answer(200, json!({ "id": "usr_me" })), Scripted::Answer(200, json!([{ "id": V, "displayName": "Sam" }])), Scripted::Answer(429, json!({}))]);
         assert_eq!((c.friends_graph_step(1_000), count()), (None, 0), "closed: nothing");
         assert_eq!(asked(&c).progress.friends, 2);
         // The account's own setting, then a friend, then VRChat says to wait.
@@ -248,14 +237,32 @@ mod tests {
             now += BUDGET.every;
         }
         assert_eq!(asked(&c).common, vec![(0, vec![1])]);
-        c.friends_graph_step(now + 600);
-        assert_eq!(count(), 3, "ten minutes after a 429: nothing");
-        // It goes on later, and the account changes while the answer is on its way.
+        assert_eq!((c.friends_graph_step(now + 600), count()), (Some(BUDGET.after_refusal - BUDGET.every - 600), 3), "ten minutes after a 429: nothing");
+    }
+
+    /// What comes for an account that is not signed in any more is nobody's.
+    #[test]
+    fn an_answer_for_the_account_before_is_dropped() {
+        let (c, count) = with(|c| {
+            let c2 = c.clone();
+            let another = move || {
+                let before = c2.identity_epoch();
+                let c3 = c2.clone();
+                std::thread::spawn(move || c3.sign_in_for_test("another"));
+                let start = Instant::now();
+                while c2.identity_epoch() == before && start.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            vec![Scripted::Answer(200, json!({ "id": "usr_me" })), Scripted::During(Box::new(another), 200, json!([{ "id": V }]))]
+        });
         let mine = scope(&c);
-        c.friends_graph_step(now + 1_000);
-        assert_eq!(count(), 4);
+        asked(&c);
+        c.friends_graph_step(1_000);
+        c.friends_graph_step(2_000);
+        assert_eq!(count(), 2);
         assert_eq!(c.groups(LINK, mine, Request::FriendGraph { open: true }), Reply::Failed(Failure::AccountChanged));
-        c.friends_graph_step(now + 2_000);
-        assert_eq!((count(), c.groups.locked().friends.reader.is_of("")), (4, true), "nothing of the one before is left");
+        c.friends_graph_step(3_000);
+        assert_eq!((count(), c.groups.locked().friends.reader.is_of("")), (2, true), "nothing of the one before is left");
     }
 }

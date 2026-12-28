@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "Ningún proyecto de Unity lo tiene aquí. Elige uno…",
+  "Its Unity project couldn't be read. Choose another…": "No se pudo leer su proyecto de Unity. Elige otro…",
+  "Choose its Unity project…": "Elegir su proyecto de Unity…",
+  "Which one is this avatar?": "¿Cuál es este avatar?",
+  "Choose the avatar in {project}.": "Elige el avatar en {project}.",
+  "Choose the Unity project it is in.": "Elige el proyecto de Unity en el que está.",
+  "Choose the Unity project {avatar} is in.": "Elige el proyecto de Unity en el que está {avatar}.",
+  "Looking through its scenes and prefabs…": "Buscando en sus escenas y prefabs…",
+  "There is no avatar in this project.": "No hay ningún avatar en este proyecto.",
+  "Looking for your Unity projects…": "Buscando tus proyectos de Unity…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "No se encontró ningún proyecto de Unity en este ordenador. Abre Proyectos de Unity una vez para que N4N0 los busque.",
+  "Search avatars": "Buscar avatares",
+  "Search projects": "Buscar proyectos",
+  "The same upload": "La misma subida",
+  "Has this avatar": "Tiene este avatar",
+  "Avatars uploaded from it: {count}": "Avatares subidos desde él: {count}",
+  "Let N4N0 choose": "Que elija N4N0",
+  "Resting while VRChat runs": "Descansa mientras VRChat está abierto"
+}

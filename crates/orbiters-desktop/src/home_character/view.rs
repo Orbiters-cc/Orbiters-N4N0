@@ -71,6 +71,11 @@ fn told(ctx: &Context) -> Option<Arc<Window>> {
     ctx.data(|d| d.get_temp(window_id()))
 }
 
+/// Every frame is kept (the screenshot review, a test): what a worker makes is made before the next line.
+pub fn is_at_once(ctx: &Context) -> bool {
+    told(ctx).is_some_and(|w| orbiters_ui::glass::is_at_once(&w.gpu.textures))
+}
+
 /// Seconds between two pictures; none: what is there stays.
 fn pace(w: &Window, focused: bool, used: bool) -> Option<f64> {
     if w.still || w.paused {
@@ -122,6 +127,16 @@ impl Drop for Making {
 
 /// What the gallery's pictures are drawn with: the character on Home once more, sharing what it is made of.
 pub struct Twin {
+    pub stage: Stage,
+    pub player: Player,
+    pub pipes: Arc<Pipes>,
+    pub light: Light,
+    pub gpu: Handles,
+    pub extras: Extras,
+}
+
+/// All a character is on the graphics card, given away ([`View::give_up`]).
+pub struct Parts {
     pub stage: Stage,
     pub player: Player,
     pub pipes: Arc<Pipes>,
@@ -291,7 +306,32 @@ impl View {
     pub fn sleep(&mut self) {
         (self.making, self.pipes, self.light, self.waits, self.held, self.pointer) = (None, None, None, None, None, None);
         self.let_go();
-        (self.gpu, self.coming) = (None, None);
+        // (What it was still being made of too.)
+        (self.gpu, self.coming, self.character) = (None, None, None);
+    }
+
+    /// Lets go of everything as [`View::sleep`] does, and gives what it was made of to who asks, for one last picture; none where
+    /// it did not stand there yet.
+    pub fn give_up(&mut self) -> Option<Parts> {
+        let (pipes, gpu, light) = (self.pipes.clone(), self.gpu.clone(), self.light.unwrap_or_default());
+        let made = self.made.take();
+        self.sleep();
+        let mut made = made?;
+        let gpu = gpu?;
+        if let Some((id, _)) = made.shown.take() {
+            gpu.textures.write().free_texture(&id);
+        }
+        Some(Parts { stage: made.stage, player: made.player, pipes: pipes?, light, gpu, extras: self.extras.clone() })
+    }
+
+    /// How tall it was drawn last, pixels.
+    pub fn tall(&self) -> Option<f32> {
+        Some(self.made.as_ref()?.drawn?.0.tall)
+    }
+
+    /// Its picture is on the page.
+    pub fn is_drawn(&self) -> bool {
+        self.made.as_ref().is_some_and(|m| m.shown.is_some() && m.drawn.is_some())
     }
 
     fn let_go(&mut self) {

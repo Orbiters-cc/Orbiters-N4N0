@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "이 컴퓨터의 Unity 프로젝트에 없습니다. 선택하기…",
+  "Its Unity project couldn't be read. Choose another…": "Unity 프로젝트를 읽지 못했습니다. 다른 프로젝트 선택…",
+  "Choose its Unity project…": "Unity 프로젝트 선택…",
+  "Which one is this avatar?": "이 아바타는 어떤 것인가요?",
+  "Choose the avatar in {project}.": "{project}에 있는 아바타를 선택하세요.",
+  "Choose the Unity project it is in.": "이 아바타가 들어 있는 Unity 프로젝트를 선택하세요.",
+  "Choose the Unity project {avatar} is in.": "{avatar}가 들어 있는 Unity 프로젝트를 선택하세요.",
+  "Looking through its scenes and prefabs…": "씬과 프리팹을 살펴보는 중…",
+  "There is no avatar in this project.": "이 프로젝트에는 아바타가 없습니다.",
+  "Looking for your Unity projects…": "Unity 프로젝트를 찾는 중…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "이 컴퓨터에서 Unity 프로젝트를 찾지 못했습니다. Unity 프로젝트를 한 번 열면 N4N0가 찾습니다.",
+  "Search avatars": "아바타 검색",
+  "Search projects": "프로젝트 검색",
+  "The same upload": "같은 업로드",
+  "Has this avatar": "이 아바타 있음",
+  "Avatars uploaded from it: {count}": "여기서 업로드한 아바타: {count}",
+  "Let N4N0 choose": "N4N0에 맡기기",
+  "Resting while VRChat runs": "VRChat이 실행되는 동안 쉬는 중"
+}

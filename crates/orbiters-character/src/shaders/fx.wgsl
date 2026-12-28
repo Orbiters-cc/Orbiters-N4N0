@@ -26,7 +26,7 @@ fn dot_mask(kind: i32, p: vec2<f32>, seed: f32, life: f32) -> f32 {
     case 2: { let n = fbm(vec3<f32>(p * 1.7 + seed * 17.0, seed * 5.0 + life * 0.6)); return saturate((1.0 - r) * 1.5) * smoothstep(0.22, 0.75, n + (1.0 - r) * 0.42); }
     case 3: { return aa(max(abs(p.x), abs(p.y)) - 0.8); }
     case 4: { let rim = ln(r - 0.86, 0.05); return rim + 0.12 * aa(r - 0.86) + 0.8 * aa(length(p - vec2<f32>(-0.36, 0.42)) - 0.12); }
-    case 5: { let y = p.y * 0.5 + 0.5; let n = noise3(vec3<f32>(p.x * 2.5, y * 2.5 - life * 3.0, seed * 9.0)) - 0.5; let w = 0.62 * sqrt(saturate(y * 1.6)) * (1.0 - y) * 1.5; return smoothstep(w, w * 0.3, abs(p.x + n * 0.5 * y)) * smoothstep(0.0, 0.12, y); }
+    case 5: { let y = p.y * 0.5 + 0.5; let n = noise3(vec3<f32>(p.x * 2.5, y * 2.5 - life * 3.0, seed * 9.0)) - 0.5; let w = max(0.93 * sqrt(saturate(y * 1.6)) * (1.0 - y), 1e-3); return (1.0 - smoothstep(w * 0.3, w, abs(p.x + n * 0.5 * y))) * smoothstep(0.0, 0.12, y) * smoothstep(1.0, 0.93, y); }
     case 6: { let head = length(rot(p - vec2<f32>(-0.3, -0.55), 0.4) * vec2<f32>(1.0, 1.45)) - 0.32; let stem = max(abs(p.x - 0.0) - 0.06, abs(p.y - 0.12) - 0.68); let flag = max(abs(p.y - 0.68 + (p.x) * 0.5) - 0.12, abs(p.x - 0.22) - 0.26); return max(aa(head), max(aa(stem), aa(flag))); }
     case 7: { let s6 = abs(fract(atan2(p.y, p.x) / TAU * 6.0) - 0.5) * TAU / 6.0; let d = r * sin(s6); let b = min(abs(r * cos(s6) - 0.5 - d), 1.0); return saturate((1.0 - smoothstep(0.03, 0.09, r * sin(TAU / 12.0 - s6))) + (1.0 - smoothstep(0.03, 0.1, b)) * step(d, 0.25)) * aa(r - 0.95); }
     case 8: { return ln(r - 0.8, 0.09); }
@@ -83,7 +83,8 @@ fn weave_mask(kind: i32, uv: vec2<f32>, t: f32) -> f32 { // uv.x along in widths
 @fragment fn fs_fx(v: FV) -> @location(0) vec4<f32> {
   let kind = i32(v.p.x);
   var m = 0.0;
-  if (kind < 100) { m = dot_mask(kind, v.uv, v.p.z, v.p.w); }
+  // (The edge's own pixels are read a little outside of it.)
+  if (kind < 100) { m = dot_mask(kind, clamp(v.uv, vec2<f32>(-1.0), vec2<f32>(1.0)), v.p.z, v.p.w); }
   else if (kind < 200) { m = mark_mask(kind - 100, v.uv, v.p.w, v.q, v.p.z); }
   else if (kind < 300) { m = weave_mask(kind - 200, v.uv, v.p.w); }
   else { m = back_mask(kind - 300, v.uv, v.p.w); }

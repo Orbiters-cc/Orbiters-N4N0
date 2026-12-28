@@ -6,7 +6,9 @@
 //! the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
 //! log.
 
+pub mod copies;
 pub mod own;
+pub mod standing;
 pub mod stills;
 pub mod view;
 
@@ -20,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use copies::Copies;
+use standing::Standing;
 use view::{Ground, Lane, View};
 
 /// How often the project's file is looked at while the character shows.
@@ -30,16 +34,32 @@ const READS_FOR: Duration = Duration::from_secs(120);
 /// How long it is kept made while the window is too narrow for it (one being resized gets it back at once).
 const CROWDED_FOR: Duration = Duration::from_secs(15);
 
+/// A read that takes longer than this shows the avatar's picture meanwhile; most are over before.
+const WAITS_FOR: Duration = Duration::from_millis(700);
+
 /// `ORBITERS_SHOW_CHARACTER=<file>`: a developer's look at one character ([`Character::write`]), without a project or an account.
 pub fn from_file() -> Option<Arc<Character>> {
     let file = std::env::var_os("ORBITERS_SHOW_CHARACTER")?;
     match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|b| Character::read(&b)) {
-        Ok(c) => Some(Arc::new(c)),
+        Ok(mut c) => {
+            c.leave_out(&c.n4n0_parts());
+            Some(Arc::new(c))
+        }
         Err(e) => {
             log_info!("home character: the file to show was not read: {why}", why = format!("{e:#}")); // i18n: not shown (the log)
             None
         }
     }
+}
+
+/// `ORBITERS_HOME_GAME=<file>`: a developer's switch, a game runs while that file is there; to measure what is let go of.
+fn is_told_a_game_runs(ctx: &egui::Context) -> bool {
+    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("ORBITERS_HOME_GAME").filter(|_| orbiters_home::developer_switches()).map(PathBuf::from));
+    file.as_ref().is_some_and(|f| {
+        ctx.request_repaint_after(Duration::from_millis(500));
+        f.exists()
+    })
 }
 
 /// A file as it was last seen: when it was written, and how long it is.
@@ -89,12 +109,29 @@ struct Answer {
     own: Option<(PathBuf, own::Found)>,
 }
 
+/// What a page can say of the avatar worn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It stands there, is about to, or there is nothing to say.
+    Nothing,
+    /// It has been read for a while.
+    Reading,
+    /// A game runs: it stands there as a picture, or not at all.
+    Resting,
+    /// No project of this computer has it.
+    Nowhere,
+    /// Its project has it, and it could not be read or cannot stand.
+    Unreadable,
+}
+
 /// Finds an avatar in this computer's projects, and reads it: the projects' own (`orbiters_projects::character`), or a test's.
 #[derive(Clone)]
 struct Reader {
     projects: PathBuf,
     /// Where what the person made theirs is kept.
     own: PathBuf,
+    /// The copies chosen by hand.
+    copies: Arc<Copies>,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
     files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
     load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
@@ -105,6 +142,7 @@ impl Default for Reader {
         Self {
             projects: orbiters_projects::data_dir().join("unity-projects.json"),
             own: orbiters_core::paths::home_dir(),
+            copies: Arc::new(Copies::new(orbiters_core::paths::home_dir())),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
             files: Arc::new(character::files_now),
             load: Arc::new(|source, cancel| {
@@ -125,7 +163,7 @@ impl Reader {
                 return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None };
             }
         }
-        let source = (self.find)(avatar);
+        let source = self.copies.of(avatar).or_else(|| (self.find)(avatar));
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(|s| (self.files)(s));
         let mut from = From { source: source.clone(), file, files, projects };
@@ -134,7 +172,11 @@ impl Reader {
             // The list of projects was written again, this one is as it was.
             Some(ref s) if before.is_some_and(|b| b.source.as_ref() == Some(s) && b.file == file && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, cancel) {
-                Ok(c) => {
+                Ok(mut c) => {
+                    let parts = c.n4n0_parts();
+                    if !parts.is_empty() {
+                        Arc::make_mut(&mut c).leave_out(&parts);
+                    }
                     // (What it was read from may be other files than before.)
                     from.files = (self.files)(&s);
                     Found::Ready(c)
@@ -170,9 +212,23 @@ pub struct Host {
     /// Given its character by hand (the same, or a developer's file): nobody's avatar is followed.
     given: Option<Arc<Character>>,
     looked_for_file: bool,
+    /// The one given is that file's, which is read again after a game.
+    by_file: bool,
     /// The gallery's pictures, while it is open.
     stills: Option<stills::Stills>,
     own: own::Own,
+    /// A game runs: its picture stands there.
+    rests: bool,
+    standing: Option<Standing>,
+    /// A copy chosen for an avatar (none: found by the upload again), for the next worker to keep.
+    chosen: Option<(String, Option<Source>)>,
+    /// The avatar worn could not be read.
+    unreadable: bool,
+    /// Since when it is being read.
+    since: Option<Instant>,
+    /// What the screenshot review stages: whether a game runs, and what is said.
+    game: Option<bool>,
+    says: Option<Said>,
 }
 
 /// Whether `id` is one of the animations.
@@ -205,6 +261,9 @@ impl Host {
         if self.stand_in.is_some() {
             return;
         }
+        if self.rest(ctx, snap) {
+            return;
+        }
         if let Some(c) = &self.given {
             if self.view.is_empty() {
                 self.view.set_character(ctx, Some(c.clone()));
@@ -213,6 +272,7 @@ impl Host {
         }
         if !std::mem::replace(&mut self.looked_for_file, true) {
             if let Some(c) = from_file() {
+                self.by_file = true;
                 self.give(ctx, c, opening(&snap.settings.home, 0));
                 return;
             }
@@ -222,7 +282,7 @@ impl Host {
         if want != self.avatar {
             self.working = None;
             self.avatar = want.clone();
-            self.from = None;
+            (self.from, self.unreadable, self.since) = (None, false, None);
             if want.is_none() {
                 self.let_go(ctx);
             }
@@ -240,11 +300,15 @@ impl Host {
             return;
         }
         self.looked = Some(Instant::now());
+        self.since.get_or_insert_with(Instant::now);
         let cancel = Arc::new(AtomicBool::new(false));
         let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
         let (tx, ctx, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
-        let known = self.own.known;
+        let (known, chosen) = (self.own.known, self.chosen.take());
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
+            if let Some((avatar, copy)) = chosen {
+                reader.copies.choose(&avatar, copy);
+            }
             let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
             let answer = Answer { own, ..reader.read(&of, before.as_ref(), stop) };
             // (Nothing new to show: no frame for it.)
@@ -277,6 +341,7 @@ impl Host {
             }
             let looked_again = self.from.is_some();
             self.from = Some(answer.from);
+            self.since = None;
             match answer.found {
                 Found::Same => {}
                 Found::Nowhere => self.let_go(ctx),
@@ -284,10 +349,12 @@ impl Host {
                     log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
                     if !looked_again {
+                        self.unreadable = true;
                         self.let_go(ctx);
                     }
                 }
                 Found::Ready(character) => {
+                    self.unreadable = false;
                     if !character.left_out.is_empty() {
                         let some: Vec<&str> = character.left_out.iter().take(12).map(String::as_str).collect();
                         log_info!("home character: {count} things of the avatar are not shown: {some}", count = character.left_out.len(), some = some.join("; ")); // i18n: not shown (the log)
@@ -313,6 +380,100 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// A game runs: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
+    fn rest(&mut self, ctx: &egui::Context, snap: &Snapshot) -> bool {
+        let rests = self.game.unwrap_or(snap.vrchat.running) || is_told_a_game_runs(ctx);
+        if let Some(s) = &mut self.standing {
+            s.take(ctx);
+        }
+        if std::mem::replace(&mut self.rests, rests) && !rests {
+            log_info!("home character: the game is over, it comes back"); // i18n: not shown (the log)
+        }
+        if !rests {
+            // The picture stays until the character stands in its place again.
+            let (worn, drawn) = (self.given.is_none() && self.avatar.as_deref() != wanted(snap), self.view.is_drawn());
+            let nowhere = self.from.is_some() && self.has.is_none();
+            let _ = self.standing.take_if(|_| worn || drawn || nowhere || self.view.failed().is_some());
+            return false;
+        }
+        let avatar = match &self.given {
+            Some(c) => Some(c.avatar_id.clone()),
+            None if self.by_file => self.standing.as_ref().map(|s| s.avatar.clone()),
+            None => wanted(snap).map(str::to_string),
+        };
+        if self.given.is_none() && !self.by_file && avatar != self.avatar {
+            // Another was put on in the game.
+            (self.avatar, self.from, self.unreadable, self.since) = (avatar.clone(), None, false, None);
+            self.let_go(ctx);
+        }
+        self.working = None;
+        let at_once = view::is_at_once(ctx);
+        let tall = self.view.tall();
+        match (avatar, self.view.give_up()) {
+            (Some(a), Some(parts)) if self.has.is_some() => {
+                log_info!("home character: a game runs, its picture stands there instead"); // i18n: not shown (the log)
+                self.stills = None;
+                self.standing = Some(Standing::of(ctx, &a, parts, tall.unwrap_or(600.0), at_once));
+            }
+            (Some(a), _) if self.standing.as_ref().is_none_or(|s| s.avatar != a) => self.standing = Some(Standing::kept(ctx, &a, at_once)),
+            (None, _) => self.standing = None,
+            _ => {}
+        }
+        if let Some(s) = &mut self.standing {
+            s.take(ctx);
+        }
+        if self.by_file {
+            (self.given, self.looked_for_file) = (None, false);
+        }
+        true
+    }
+
+    /// What there is to say of the avatar worn.
+    pub fn said(&self) -> Said {
+        if let Some(said) = self.says {
+            said
+        } else if self.stand_in.is_some() {
+            Said::Nothing
+        } else if self.rests {
+            if self.avatar.is_some() || self.given.is_some() || self.by_file { Said::Resting } else { Said::Nothing }
+        } else if self.avatar.is_none() || self.view.is_drawn() {
+            Said::Nothing
+        } else if self.unreadable || self.view.failed().is_some() {
+            Said::Unreadable
+        } else if self.from.is_some() && self.has.is_none() && self.working.is_none() {
+            Said::Nowhere
+        } else if self.since.is_some_and(|s| s.elapsed() > WAITS_FOR) {
+            Said::Reading
+        } else {
+            Said::Nothing
+        }
+    }
+
+    /// Stands this copy on Home for `avatar` from now on; none: the one found by its upload.
+    pub fn choose_copy(&mut self, avatar: &str, copy: Option<Source>) {
+        if self.avatar.as_deref() != Some(avatar) {
+            // (Not the one that stands there: nothing is read for it.)
+            let (copies, avatar) = (self.reader.get_or_insert_with(Reader::default).copies.clone(), avatar.to_string());
+            orbiters_core::threads::start("home-character-keep", move || copies.choose(&avatar, copy));
+        } else {
+            self.chosen = Some((avatar.into(), copy));
+            (self.working, self.from, self.looked, self.unreadable, self.since) = (None, None, None, false, None);
+        }
+    }
+
+    /// Whether a copy was chosen by hand for this avatar.
+    pub fn is_chosen(&self, avatar: &str) -> bool {
+        match &self.chosen {
+            Some((a, copy)) if a == avatar => copy.is_some(),
+            _ => self.reader.as_ref().is_some_and(|r| r.copies.has(avatar)),
+        }
+    }
+
+    /// Where the one that stands there was read from.
+    pub fn source(&self) -> Option<&Source> {
+        self.from.as_ref()?.source.as_ref()
     }
 
     /// Plays an animation from its beginning, and stays with it.
@@ -395,22 +556,30 @@ impl Host {
 
     /// It stands there: Home makes room for it.
     pub fn ready(&self) -> bool {
-        self.stand_in.is_some() || (self.has.is_some() && self.view.ready())
+        self.stand_in.is_some() || self.stands_still() || (!self.rests && self.has.is_some() && self.view.ready())
+    }
+
+    /// Its picture stands in its place: nothing of it can be played or touched.
+    pub fn stands_still(&self) -> bool {
+        self.standing.as_ref().is_some_and(Standing::there)
     }
 
     /// The avatar worn is being read or made: it will stand there soon.
     pub fn preparing(&self) -> bool {
-        !self.ready() && self.view.failed().is_none() && (self.has.is_some() || (self.working.is_some() && self.from.is_none()))
+        !self.rests && !self.ready() && self.view.failed().is_none() && (self.has.is_some() || (self.working.is_some() && self.from.is_none()))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, page: egui::Rect, lane: Lane, ground: &Ground) {
         match self.stand_in {
             Some(draw) => draw(ui.painter(), lane),
-            None if self.has.is_some() => {
+            None if self.has.is_some() && !self.rests => {
                 (self.asleep, self.crowded) = (false, None);
                 self.view.show(ui, page, lane, ground);
             }
             None => {}
+        }
+        if let Some(s) = self.standing.as_ref().filter(|_| !self.view.is_drawn()) {
+            s.paint(ui.painter(), page, lane);
         }
     }
 
@@ -423,7 +592,8 @@ impl Host {
 
     /// Home was left for a while, or the window is not seen (`pages/lifecycle.rs`): what it has on the graphics card goes.
     pub fn unseen(&mut self) -> bool {
-        let had = !self.asleep && self.has.is_some();
+        let had = (!self.asleep && self.has.is_some()) || self.standing.is_some();
+        self.standing = None;
         if had {
             self.asleep = true;
             self.view.sleep();
@@ -432,7 +602,7 @@ impl Host {
     }
 
     pub fn awake(&self) -> bool {
-        !self.asleep && self.has.is_some()
+        (!self.asleep && self.has.is_some()) || self.standing.is_some()
     }
 
     fn let_go(&mut self, ctx: &egui::Context) {
@@ -445,6 +615,16 @@ impl Host {
     pub fn stand_in(&mut self, draw: fn(&egui::Painter, Lane), playing: &str) {
         self.stand_in = Some(draw);
         self.playing = Some(playing.into());
+    }
+
+    /// A game starts or ends, whatever runs (the screenshot review).
+    pub fn stage_game(&mut self, runs: bool) {
+        self.game = Some(runs);
+    }
+
+    /// Nothing stands there and nothing is read; this is said of it (the same).
+    pub fn stage_said(&mut self, said: Said) {
+        (self.says, self.game) = (Some(said), Some(true));
     }
 
     /// `character` is shown, whoever wears what (the screenshot review), `playing` this animation.
@@ -506,6 +686,7 @@ mod tests {
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.join("home"),
+            copies: Arc::new(Copies::new(dir.join("home"))),
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
@@ -579,6 +760,45 @@ mod tests {
         assert!(until(&mut host, &wearing(3), &|h| h.from.is_some()));
         assert!(!host.ready() && !host.preparing());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a game runs nothing of an avatar is read or kept on the graphics card, whichever is put on; after it, the one worn is.
+    #[test]
+    fn nothing_is_read_while_a_game_runs() {
+        let loads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let dir = own::tests::folder("rests");
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.clone(),
+            copies: Arc::new(Copies::new(dir.clone())),
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_| Some(1)),
+            load: {
+                let loads = loads.clone();
+                Arc::new(move |_, _| {
+                    loads.fetch_add(1, Ordering::Relaxed);
+                    Ok(Arc::new(Character::default()))
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut host = Host { reader: Some(reader), ..Host::default() };
+        let mut game = wearing(1);
+        game.vrchat.running = true;
+        for n in 1..4 {
+            game.public_avatars.wears = wearing(n).public_avatars.wears;
+            (0..4).for_each(|_| host.follow(&ctx, &game, |_| {}));
+            assert!(host.working.is_none() && !host.preparing() && host.view.is_empty() && host.said() == Said::Resting);
+        }
+        assert_eq!(loads.load(Ordering::Relaxed), 0);
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(3), |_| {});
+            host.has.as_deref() == Some(id(3).as_str())
+        }));
+        // The game again: what was read goes.
+        game.public_avatars.wears = wearing(3).public_avatars.wears;
+        host.follow(&ctx, &game, |_| {});
+        assert!(host.view.is_empty() && loads.load(Ordering::Relaxed) == 1);
     }
 
     /// Home left for a while: the graphics card gets back what it had, once.

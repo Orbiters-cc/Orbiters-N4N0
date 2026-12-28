@@ -8,7 +8,7 @@
 use super::super::Cx;
 use super::own::{self, Kind};
 use crate::home_character::view::{Ground, Lane};
-use crate::home_character::Host;
+use crate::home_character::{Host, Said};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
 use orbiters_character::ANIMATIONS;
 use orbiters_i18n::{mark, tr};
@@ -34,6 +34,7 @@ const PAGE_MIN_H: f32 = 540.0;
 pub const CHANGE: &str = mark("Change animation");
 pub const EACH_TIME: &str = mark("A different one each time N4N0 opens");
 pub const TITLE: &str = mark("How your avatar shows up");
+pub const RESTS: &str = mark("Resting while VRChat runs");
 
 /// An animation's name.
 pub fn name(id: &str) -> &'static str {
@@ -248,6 +249,37 @@ pub fn controls(ui: &mut Ui, cx: &Cx, host: &mut Host, own: &mut own::State, lan
     Buttons { change, own }
 }
 
+/// The avatar's picture in its place, while it cannot stand there itself: a card where its chest would be.
+pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f32) {
+    let mid = (lane.left + lane.right) * 0.5;
+    let wide = (lane.right - lane.left - 44.0).clamp(96.0, 220.0);
+    let rect = Rect::from_center_size(pos2(mid + UNDER_MENU * 0.5, lane.floor - lane.height * 0.5), vec2(wide, (wide * 0.75).round()));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-figure-card"));
+    ui.multiply_opacity(shown);
+    let (p, round) = (ui.painter(), theme::squircle(18.0));
+    widgets::panel(p, rect.expand(6.0), 24.0);
+    paint::squircle_texture(p, rect, [round; 4], picture.id(), super::super::launcher::cover_uv(picture.size_vec2(), rect.size()), Color32::WHITE);
+}
+
+/// Under it, or under the picture of the figure: why it does not move.
+pub fn waits(ui: &mut Ui, lane: Lane, said: Said, shown: f32) {
+    let words = tr(if said == Said::Reading { super::wearing::PREPARING } else { RESTS });
+    let left = lane.left.max(ui.clip_rect().left()) + 4.0;
+    let rect = Rect::from_min_max(pos2(left, lane.floor + 2.0), pos2(lane.right - 4.0, lane.floor + 50.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-figure-waits"));
+    ui.multiply_opacity(shown);
+    let p = ui.painter();
+    let mut job = egui::text::LayoutJob::single_section(words.into(), Txt::new(words, 12.5).weight(weight::MEDIUM).format());
+    job.wrap = egui::text::TextWrapping { max_width: rect.width(), max_rows: 2, ..Default::default() };
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    let at = pos2((lane.left + lane.right) * 0.5, lane.floor + 24.0 - galley.size().y * 0.5);
+    if !orbiters_ui::retro::on() {
+        paint::shadow(p, Rect::from_center_size(at + vec2(0.0, galley.size().y * 0.5), vec2(galley.size().x, galley.size().y - 4.0)), 6.0, egui::Vec2::ZERO, 16.0, 2.0, theme::black(0.5));
+    }
+    p.galley(at, galley, theme::fg_2());
+}
+
 const PAD: f32 = 20.0;
 const CARD_GAP: f32 = 12.0;
 /// A card is never narrower, nor needs to be wider: its picture is a figure's.
@@ -398,12 +430,14 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
     let mut each_time = settings.different_each_time;
     let mut close = false;
     // The content behind steps back; the character stays in its light.
+    let sheer = !orbiters_ui::retro::on() && matches!(orbiters_ui::looks::now().frames, orbiters_ui::looks::Fill::Glass | orbiters_ui::looks::Fill::Translucent);
     let dim = orbiters_ui::front::area(&ctx, id.with("dim"), Order::Foreground, false).fixed_pos(area.min).interactable(false).show(&ctx, |ui| {
         ui.multiply_opacity(pop.opacity);
         let edge = 56.0;
         let whole = Rect::from_min_max(pos2(area.left() - edge * 0.5, page.top()), page.max);
         ui.set_clip_rect(whole);
-        let dark = if orbiters_ui::retro::on() { 0.8 } else { 0.62 };
+        // (Where windows are of glass or translucent, the page is still seen through this one.)
+        let dark = if orbiters_ui::retro::on() { 0.8 } else if sheer { 0.34 } else { 0.55 };
         paint::fill_convex(ui.painter(), &[whole.left_top(), pos2(whole.left() + edge, whole.top()), pos2(whole.left() + edge, whole.bottom()), whole.left_bottom()], |p| theme::black(dark * ((p.x - whole.left()) / edge).clamp(0.0, 1.0)));
         ui.painter().rect_filled(Rect::from_min_max(pos2(whole.left() + edge, whole.top()), whole.max), 0.0, theme::black(dark));
     });
@@ -413,7 +447,11 @@ pub fn gallery(ui: &Ui, cx: &Cx, host: &mut Host, page: Rect, lane: Lane, anchor
         ui.set_min_size(rect.size());
         ui.multiply_opacity(pop.opacity);
         ui.interact(rect, id.with("ground"), Sense::click());
-        widgets::panel(ui.painter(), rect, 22.0);
+        // The same surface as every other window's.
+        paint::shadow(ui.painter(), rect, 22.0, vec2(0.0, 18.0), 40.0, -10.0, theme::black(0.5 * pop.opacity));
+        let pane = orbiters_ui::glass::pane_over(ui.painter(), id.with("glass"), rect, 22.0, theme::surface_strong());
+        pane.outline(ui.painter(), rect, theme::squircle(22.0));
+        let _words = theme::wear(&pane.tokens());
         let inner = rect.shrink(PAD);
         let p = ui.painter().clone();
         widgets::text_truncated(&p, pos2(inner.left() + 2.0, inner.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr(TITLE), 17.0).weight(weight::SEMIBOLD).tracking(-0.01), inner.width() - 44.0);

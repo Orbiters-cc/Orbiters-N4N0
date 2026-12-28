@@ -8,6 +8,8 @@
 //! named yet. The pins are the VRChat account's, in the settings (`HomeSettings::pins`).
 
 use super::super::Cx;
+use super::copies::Picker;
+use crate::home_character::{Host, Said};
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
 use crate::controller::vrchat_login::Presence;
@@ -45,6 +47,9 @@ pub const UNPIN: &str = mark("Unpin");
 pub const GONE: &str = mark("VRChat says you can't wear this avatar anymore.");
 pub const PREPARING: &str = mark("Getting it ready for Home…");
 pub const UNNAMED: &str = mark("Unnamed avatar");
+/// Beside the name of an avatar of the person's own that cannot stand on Home: a press lets them say where it is.
+pub const NOWHERE: &str = mark("No Unity project here has it. Choose one…");
+pub const UNREADABLE: &str = mark("Its Unity project couldn't be read. Choose another…");
 
 /// An avatar pressed: shown as worn until the service says how it went.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +91,11 @@ pub struct State {
     order: Vec<String>,
     visit: Option<u64>,
     page: usize,
+    /// The avatar whose card stays in view, whatever becomes of the order: the one just pressed or put on. The arrows let go of it.
+    follow: Option<String>,
+    worn_before: Option<String>,
+    /// "Which one is this avatar?", while it is up.
+    picker: Option<Picker>,
     wanted: Option<Wanted>,
     refused: Option<Refused>,
     pictures: Option<Pictures>,
@@ -146,6 +156,42 @@ impl State {
     fn press(&mut self, a: &WornAvatar, now: f64) {
         self.refused = None;
         self.wanted = Some(Wanted { id: a.id.clone(), name: a.name.clone(), at: now, sent: None });
+        self.follow = Some(a.id.clone());
+    }
+
+    /// The page to show, with `fit` cards on each: the one of the avatar that is followed, wherever that has gone.
+    fn page_of(&mut self, cards: &[(&WornAvatar, bool)], worn: Option<&str>, fit: usize) -> usize {
+        // (Another put on elsewhere, in the game or on another page, comes into view too.)
+        if worn != self.worn_before.as_deref() {
+            self.worn_before = worn.map(str::to_string);
+            self.follow = self.worn_before.clone();
+        }
+        let at = self.follow.as_ref().and_then(|id| cards.iter().position(|(a, _)| a.id == *id));
+        at.map_or(self.page, |i| i / fit).min(cards.len().div_ceil(fit).max(1) - 1)
+    }
+
+    /// The picture of the avatar worn, for its place on Home while the avatar itself cannot stand there.
+    pub fn picture_worn(&mut self, cx: &crate::state::Snapshot, ctl: &crate::backend::Ctl, ctx: &egui::Context) -> Option<TextureHandle> {
+        let worn = worn_now(cx)?;
+        let a = self.list.as_ref()?.iter().find(|a| a.id == worn)?.clone();
+        self.picture(ctl, &Scope::of(cx), &a, ctx)
+    }
+
+    /// "Which one is this avatar?" is up.
+    pub fn picking(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// The same, once a frame, over the page.
+    pub fn pick(&mut self, ctx: &egui::Context, host: &mut Host) {
+        if self.picker.as_mut().is_some_and(|p| !p.show(ctx, host)) {
+            self.picker = None;
+        }
+    }
+
+    /// Puts it up (the screenshot review).
+    pub fn stage_picker(&mut self, picker: Picker) {
+        self.picker = Some(picker);
     }
 
     /// Follows the press on its way; `send` puts it to the service.
@@ -204,6 +250,7 @@ impl State {
             self.visit = Some(cx.visit);
             self.order.clear();
             self.page = 0;
+            self.follow = worn_now(cx.snap).map(str::to_string);
         }
         let want = (Scope::of(cx.snap), worn_now(cx.snap).map(str::to_string), pins.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
         if self.asking || (!again && self.asked_for.as_ref() == Some(&want)) {
@@ -258,7 +305,7 @@ impl State {
         self.stands_in = true;
     }
 
-    fn picture(&mut self, cx: &Cx, scope: &Scope, a: &WornAvatar, ctx: &egui::Context) -> Option<TextureHandle> {
+    fn picture(&mut self, ctl: &crate::backend::Ctl, scope: &Scope, a: &WornAvatar, ctx: &egui::Context) -> Option<TextureHandle> {
         if let Some(t) = self.staged.get(&a.id) {
             return Some(t.clone());
         }
@@ -266,7 +313,7 @@ impl State {
             false => Picture::Avatar { scope: scope.clone(), avatar_id: a.id.clone(), url: a.picture.clone() },
             true => self.here.get(&a.id)?.clone(),
         };
-        self.pictures.get_or_insert_with(|| Pictures::with_backend(ctx, Some(cx.ctl.clone()))).get(ctx, &wanted)
+        self.pictures.get_or_insert_with(|| Pictures::with_backend(ctx, Some(ctl.clone()))).get(ctx, &wanted)
     }
 }
 
@@ -294,6 +341,8 @@ fn here(list: &mut [WornAvatar]) -> HashMap<String, Picture> {
 /// What a card's press asks.
 enum Asked {
     Wear(usize),
+    /// Where on this computer it is, from there.
+    Copy(usize, Rect),
     Pin(usize, bool),
 }
 
@@ -302,6 +351,7 @@ enum Asked {
 enum Row {
     Wear,
     Pin(bool),
+    Copy,
     Name,
     Id,
 }
@@ -312,15 +362,16 @@ impl Row {
             Row::Wear => popup::Item::new(tr("Wear it")).icon(icons::T_SHIRT),
             Row::Pin(true) => popup::Item::new(tr(PIN)).icon(icons::PUSH_PIN),
             Row::Pin(false) => popup::Item::new(tr(UNPIN)).icon(icons::PUSH_PIN_SLASH),
+            Row::Copy => popup::Item::new(tr("Choose its Unity project…")).icon(icons::CUBE),
             Row::Name => popup::Item::new(tr("Copy name")).icon(icons::TEXT_T),
             Row::Id => popup::Item::new(tr("Copy ID")).icon(icons::TAG),
         }
     }
 }
 
-/// The section, at `index` among Home's blocks; nothing without an account or a history. `preparing`: the avatar worn is being
-/// made ready to stand on Home (`crate::home_character`), said quietly beside its name.
-pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, preparing: bool) {
+/// The section, at `index` among Home's blocks; nothing without an account or a history. `said`: what
+/// there is to say of the avatar worn that does not stand on Home (`crate::home_character`), quietly beside its name.
+pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: Said) {
     let ctx = ui.ctx().clone();
     let now = anim::time(&ctx);
     let account = account(cx.snap);
@@ -356,7 +407,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, prepar
     let pic_h = (card_w * 0.75).round();
     let card_h = pic_h + BODY_H;
     let pages = cards.len().div_ceil(fit).max(1);
-    state.page = state.page.min(pages - 1);
+    state.page = state.page_of(&cards, worn.as_deref(), fit);
     let refused = state.refused.clone();
     let hint = anim::toggle(&ctx, Id::unique("wearing-hint"), refused.is_some(), Spring::SNAPPY).clamp(0.0, 1.0);
     let mut asked = None;
@@ -372,8 +423,27 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, prepar
         if let Some(name) = cards.iter().find(|(a, _)| worn.as_deref() == Some(a.id.as_str())).map(|(a, _)| a.name.trim()).filter(|n| !n.is_empty()) {
             end = widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(name, 13.5).weight(weight::MEDIUM).color(theme::accent()), most - end).right() + 10.0;
         }
-        if preparing && most - end > 90.0 {
-            widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+        let mine = cards.iter().position(|(a, _)| worn.as_deref() == Some(a.id.as_str())).filter(|i| cards[*i].0.own);
+        match (said, mine) {
+            _ if most - end < 90.0 => {}
+            (Said::Reading, _) => {
+                widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
+            }
+            (Said::Nowhere | Said::Unreadable, Some(i)) => {
+                let words = tr(if said == Said::Nowhere { NOWHERE } else { UNREADABLE });
+                let txt = |color| Txt::new(words, 12.5).color(color);
+                let r = Rect::from_center_size(pos2(0.0, head.center().y), vec2(widgets::text_size(ui, &txt(theme::fg_3())).x.min(most - end), 26.0));
+                let r = r.translate(vec2(end - r.left(), 0.0));
+                let resp = ui.interact(r, Id::unique("wearing-choose-copy"), Sense::click());
+                widgets::note_control(&ctx, words, r, true);
+                let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY).clamp(0.0, 1.0);
+                widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &txt(theme::mix(theme::fg_3(), theme::fg(), hover)), most - end);
+                if widgets::activated(&resp) {
+                    asked = Some(Asked::Copy(i, r));
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(words);
+            }
+            _ => {}
         }
         if pages > 1 {
             let next = Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(30.0, 30.0));
@@ -385,6 +455,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, prepar
                 if can {
                     if widgets::activated(&widgets::IconButton::new(glyph, label).size(30.0, 14.0).id_salt(("wearing-page", back)).show_at(ui, r)) {
                         state.page = if back { at - 1 } else { at + 1 };
+                        state.follow = None;
                     }
                 } else {
                     widgets::icon(&p, r.center(), glyph, 14.0, theme::fg_4());
@@ -406,10 +477,11 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, prepar
             // A card pinned or let go of slides to its new place.
             let x = anim::value(&ctx, Id::unique(("wearing-x", state.page, &a.id)), (i - first) as f32, Spring::SNAPPY);
             let r = slot(0).translate(vec2(x * (card_w + CARD_GAP), 0.0));
-            let picture = state.picture(cx, &scope, a, &ctx);
+            let picture = state.picture(cx.ctl, &scope, a, &ctx);
             if let Some(press) = card(ui, r, pic_h, a, *pinned, worn.as_deref() == Some(a.id.as_str()), picture) {
                 asked = Some(match press {
                     Row::Pin(on) => Asked::Pin(i, on),
+                    Row::Copy => Asked::Copy(i, r),
                     _ => Asked::Wear(i),
                 });
             }
@@ -445,6 +517,11 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, prepar
                 state.press(&a, now);
                 ctx.request_repaint();
             }
+        }
+        Some(Asked::Copy(i, from)) => {
+            let a = cards[i].0;
+            state.picker = Some(Picker::open(&ctx, &a.id, a.name.trim(), from));
+            ctx.request_repaint();
         }
         Some(Asked::Pin(i, on)) => {
             let a = cards[i].0;
@@ -525,6 +602,9 @@ fn card(ui: &mut Ui, rect: Rect, pic_h: f32, a: &WornAvatar, pinned: bool, worn:
             rows.push(Row::Wear);
         }
         rows.push(Row::Pin(!pinned));
+        if a.own {
+            rows.push(Row::Copy);
+        }
         if !a.name.trim().is_empty() {
             rows.push(Row::Name);
         }
@@ -588,6 +668,37 @@ mod tests {
         list.insert(0, avatar(9));
         assert_eq!(names(&ordered(&list, &[], &mut order))[0], (9, false));
         assert_eq!(names(&ordered(&list, &[], &mut Vec::new())), [(9, false), (5, false), (1, false), (2, false), (3, false), (4, false)], "Home come back to: the newest first");
+    }
+
+    /// The card pressed stays in view: put first by the service, moved by a pin, or with more cards on a page. The arrows let go of
+    /// it, and another avatar put on elsewhere takes its place.
+    #[test]
+    fn the_card_chosen_stays_in_view() {
+        let mut list: Vec<WornAvatar> = (1..=9).map(avatar).collect();
+        let (mut s, mut order) = (State::default(), Vec::new());
+        let page = |s: &mut State, list: &[WornAvatar], order: &mut Vec<String>, pins: &[PinnedAvatar], worn: usize, fit: usize| {
+            let cards = ordered(list, pins, order);
+            s.page = s.page_of(&cards, Some(&id(worn)), fit);
+            let shows = cards.iter().skip(s.page * fit).take(fit).any(|(a, _)| a.id == id(worn));
+            (s.page, shows)
+        };
+        assert_eq!(page(&mut s, &list, &mut order, &[], 1, 3), (0, true));
+        // The third page, by the arrows; an avatar there pressed.
+        (s.page, s.follow) = (2, None);
+        assert_eq!(page(&mut s, &list, &mut order, &[], 1, 3), (2, false));
+        s.press(&avatar(8), 0.0);
+        assert_eq!(page(&mut s, &list, &mut order, &[], 8, 3), (2, true));
+        list.rotate_right(2);
+        order.clear();
+        assert_eq!(page(&mut s, &list, &mut order, &[], 8, 3), (0, true), "listed anew, newest first");
+        for (pins, fit) in [(vec![pin(1), pin(2), pin(3), pin(4)], 3), (vec![pin(8)], 3), (vec![], 2), (vec![], 7)] {
+            assert!(page(&mut s, &list, &mut order, &pins, 8, fit).1, "{fit}");
+        }
+        // In the game.
+        assert!(page(&mut s, &list, &mut order, &[], 6, 3).1);
+        // Looked through again: nothing pulls it back.
+        (s.page, s.follow) = (0, None);
+        assert_eq!(page(&mut s, &list, &mut order, &[], 6, 3).0, 0);
     }
 
     /// Pins are each account's own, in the order pinned, each once.

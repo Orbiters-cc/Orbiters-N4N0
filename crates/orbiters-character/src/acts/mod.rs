@@ -3,7 +3,7 @@ use crate::ctx::Ctx;
 use crate::frame::Frame;
 
 mod arcane_summon;
-mod best_friend;
+pub(crate) mod best_friend;
 mod cloth;
 mod cloud_nap;
 mod eyes_on_phone;
@@ -11,7 +11,7 @@ mod first_sip;
 mod five_more_minutes;
 mod glitch_warp;
 mod headphones_on;
-mod hello_in_there;
+pub(crate) mod hello_in_there;
 mod kit;
 mod nose_boop;
 mod pond_angler;

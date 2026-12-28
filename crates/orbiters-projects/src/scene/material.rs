@@ -36,9 +36,65 @@ pub struct Props {
     keywords: Vec<String>,
     queue: i64,
     tags: HashMap<String, String>,
+    /// What the file of the shader it uses now says of itself, where that was read.
+    pub(crate) says: Option<std::sync::Arc<Says>>,
+}
+
+/// A shader's own word: its version, and what it declares, each number with its default. A material keeps the values and
+/// switches of every shader it once had, and has none of what its shader learnt since it was last saved.
+#[derive(Debug, Default)]
+pub(crate) struct Says {
+    /// `[9, 1]` of 9.1.30.
+    pub version: Option<[u32; 2]>,
+    numbers: HashMap<String, f32>,
+    others: std::collections::HashSet<String>,
+}
+
+impl Says {
+    /// `None` for a file that declares nothing.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        let mut s = Self::default();
+        declarations(text, |name, about, kind, rest| {
+            if name.contains("shader_master_label") {
+                s.version = version(about);
+            }
+            if kind.starts_with("float") || kind.starts_with("range") || kind.starts_with("int") {
+                let value = rest.rfind('=').and_then(|i| rest[i + 1..].split_whitespace().next()?.parse().ok());
+                s.numbers.insert(name.to_string(), value.unwrap_or(0.));
+            } else {
+                s.others.insert(name.to_string());
+            }
+        });
+        (!s.numbers.is_empty()).then_some(s)
+    }
+
+    fn declares(&self, k: &str) -> bool {
+        self.numbers.contains_key(k) || self.others.contains(k)
+    }
+}
+
+/// The first `9.1` of a label such as `<color=#E75898ff>Poiyomi 9.1.30</color>` (a colour is no version).
+fn version(label: &str) -> Option<[u32; 2]> {
+    let plain: String = label.split('<').map(|part| part.split_once('>').map_or(part, |p| p.1)).collect::<Vec<_>>().join(" ");
+    plain.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|word| {
+        let mut n = word.split('.');
+        Some([n.next()?.parse().ok()?, n.next()?.parse().ok()?])
+    })
 }
 
 impl Props {
+    /// Switched on, and by a switch the shader in use still has.
+    pub(crate) fn switched(&self, k: &str) -> bool {
+        self.on(k) && self.says.as_ref().map_or(true, |s| s.declares(k))
+    }
+    /// The number the shader in use computes with: the saved one, else its own default; `otherwise` where it knows no such
+    /// number, or where its file was not read and nothing is saved.
+    pub(crate) fn number(&self, k: &str, otherwise: f32) -> f32 {
+        match &self.says {
+            Some(s) => s.numbers.get(k).map_or(otherwise, |d| self.f(k, *d)),
+            None => self.f(k, otherwise),
+        }
+    }
     pub fn has(&self, k: &str) -> bool {
         self.floats.contains_key(k) || self.colors.contains_key(k) || self.textures.contains_key(k)
     }
@@ -55,7 +111,7 @@ impl Props {
     /// saved so already: Unity 2022.3 gives a saved 0.5 to the shader as 0.5, and one without that word as 0.214.
     pub fn linear(&self, k: &str, otherwise: [f32; 4]) -> [f32; 4] {
         let c = self.color(k).unwrap_or(otherwise);
-        const HDR: [&str; 4] = ["_EmissionColor", "_Emission2ndColor", "_Emissive_Color", "_GlobalThemeColor"];
+        const HDR: [&str; 6] = ["_EmissionColor", "_Emission2ndColor", "_Emissive_Color", "_GlobalThemeColor", "_PPTint", "_PPRGB"];
         if HDR.iter().any(|h| k.starts_with(h)) {
             return c;
         }
@@ -71,7 +127,7 @@ impl Props {
     pub(crate) fn placing(&self, k: &str) -> ([f32; 2], [f32; 2]) {
         self.textures.get(k).map_or(([1.0; 2], [0.0; 2]), |t| (t.1, t.2))
     }
-    fn keyword(&self, k: &str) -> bool {
+    pub(crate) fn keyword(&self, k: &str) -> bool {
         self.keywords.iter().any(|w| w == k)
     }
 }
@@ -81,6 +137,14 @@ pub fn srgb_to_linear(c: f32) -> f32 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1. / 2.4) - 0.055
     }
 }
 
@@ -140,7 +204,7 @@ pub fn props_of(m: &Value) -> (String, Option<yaml::Ref>, Props) {
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
         .chain(tag_map.items().iter().filter_map(|t| Some((t.get("first").as_str()?.to_string(), t.get("second").as_str()?.to_string()))))
         .collect();
-    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags };
+    let props = Props { floats, colors, textures, keywords, queue: m.get("m_CustomRenderQueue").as_i64().unwrap_or(-1), tags, says: None };
     (m.get("m_Name").str_or("").to_string(), m.get("m_Shader").as_ref(), props)
 }
 
@@ -170,6 +234,10 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
     if lil {
         lil_toon(&mut m, &mut look, p);
     } else if poi {
+        if let Some(c) = crate::character::paint::theme_color(p, "_ColorThemeIndex") {
+            // Kept as every other colour is: as the Inspector shows it.
+            (0..3).for_each(|i| m.color[i] = linear_to_srgb(c[i]));
+        }
         poiyomi(&mut m, &mut look, p);
     } else if p.has("_ShadeToony") && p.has("_ShadeColor") {
         mtoon(&mut m, &mut look, p);
@@ -208,10 +276,23 @@ pub fn look(name: &str, shader: &str, p: &Props) -> Look {
 pub(crate) type Declared = Vec<(String, bool, String, Option<[f32; 4]>)>;
 
 pub(crate) fn declared(text: &str) -> Declared {
-    let Some(at) = text.find("Properties") else { return vec![] };
+    let mut out = vec![];
+    declarations(text, |name, about, kind, rest| match kind {
+        "2d" => out.push((name.to_string(), true, about.to_ascii_lowercase(), None)),
+        "color" => {
+            let numbers: Vec<f32> = rest.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect();
+            out.push((name.to_string(), false, about.to_ascii_lowercase(), numbers.get(..4).map(|n| [n[0], n[1], n[2], n[3]])));
+        }
+        _ => {}
+    });
+    out
+}
+
+/// Every property a shader's file declares: its name, its attributes and label, its kind in lower case, and what follows.
+fn declarations(text: &str, mut each: impl FnMut(&str, &str, &str, &str)) {
+    let Some(at) = text.find("Properties") else { return };
     let text = &text[at..];
     let text = &text[..text.find("SubShader").unwrap_or(text.len())];
-    let mut out = vec![];
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with("//") {
@@ -226,17 +307,8 @@ pub(crate) fn declared(text: &str) -> Declared {
         let after = rest[quote + 1..].trim_start_matches([' ', ',']);
         let Some(close) = after.find(')') else { continue };
         let kind = after[..close].trim().to_ascii_lowercase();
-        let about = format!("{} {}", &before[..before.len() - name.len()], &rest[..quote]).to_ascii_lowercase();
-        match kind.as_str() {
-            "2d" => out.push((name.to_string(), true, about, None)),
-            "color" => {
-                let numbers: Vec<f32> = after[close + 1..].split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|n| n.parse().ok()).collect();
-                out.push((name.to_string(), false, about, numbers.get(..4).map(|n| [n[0], n[1], n[2], n[3]])));
-            }
-            _ => {}
-        }
+        each(name, &format!("{} {}", &before[..before.len() - name.len()], &rest[..quote]), &kind, &after[close + 1..]);
     }
-    out
 }
 
 /// A shader's name as the log may say it: a locked one ends in its material's own name.

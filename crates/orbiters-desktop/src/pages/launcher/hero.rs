@@ -34,11 +34,11 @@ fn invite(state: &State) -> Option<Invite> {
 /// Home's Play part as block `index`; nothing while there is nothing to play. The Play buttons stay whatever runs, with the
 /// profile choice; an invite's card follows them, then, on a Mac, what there is to say of its engine.
 pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
-    if !state.shown() {
-        return;
-    }
     if !VR_HERE {
         super::mac_vr::turn(ui, cx, state);
+    }
+    if !state.shown() {
+        return;
     }
     let (play, mut index) = hero_profiles(ui, cx, state, index);
     // A private place on its way to the VRChat started without it, or why it was not delivered: nothing of another account's.
@@ -397,7 +397,6 @@ fn start_trouble(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, trouble: &
 fn making(state: &State, play: PlayState) -> PlayState {
     match (play, state.places.making()) {
         (PlayState::Ready, Some(mode)) => PlayState::Starting(mode),
-        (PlayState::Ready, None) if super::mac_vr::asking() => PlayState::Starting(LaunchMode::Vr),
         (play, _) => play,
     }
 }
@@ -543,12 +542,15 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
             let whose = if mode == LaunchMode::Vr { super::vr_start::play_line(whose.as_deref(), headset.as_deref()) } else { whose.clone() };
-            if play_button(ui, r, mode, two, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
+            // A Mac's VRChat on the desktop does not hold Play in VR: the guide says that it closes first.
+            let to_vr = mode == LaunchMode::Vr && !VR_HERE && state.data.game == Game::Running(LaunchMode::Desktop);
+            let (play, held) = if to_vr { (PlayState::Ready, None) } else { (play, state.places.held()) };
+            if play_button(ui, r, mode, two, play, true, whose.as_deref(), held, in_game, repair.as_deref()) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
                 if mode == LaunchMode::Vr && !VR_HERE && in_game.is_none() {
-                    super::mac_vr::press(state, cx, clock, super::mac_vr::Go::Home(next), r);
+                    super::mac_vr::press(state, super::mac_vr::Go::Home(next), r);
                 } else {
                     super::destinations::play(state, cx, clock, mode, Some(next));
                 }
@@ -824,7 +826,7 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
                     let accept = Action::AcceptInviteOn { invite: invite.id.clone(), mode, profile };
                     if mode == LaunchMode::Vr {
-                        super::mac_vr::press(state, cx, clock, super::mac_vr::Go::Do(accept), at);
+                        super::mac_vr::press(state, super::mac_vr::Go::Do(accept), at);
                     } else {
                         state.act(cx, clock, accept);
                     }

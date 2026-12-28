@@ -298,6 +298,8 @@ pub struct State {
     review_elsewhere: Option<std::path::PathBuf>,
     /// Two-step fresh-press confirmation when deleting from a card's context menu.
     delete_confirm: Option<PendingDelete>,
+    /// The uploads being deleted from Orbiters (a `capture_shares` job).
+    deleting: Option<String>,
     /// Newly recorded video to scroll to and highlight in the gallery (batch 1220 item 2).
     focus_video: Option<FocusVideo>,
     #[cfg(test)]
@@ -344,8 +346,10 @@ struct PendingDelete {
     items: Vec<(controller::Local, Vec<std::path::PathBuf>)>,
     /// The first one's: said when it is the only one.
     name: String,
-    /// One of them is on Orbiters too: that stays.
-    shared: bool,
+    /// The member's own uploads among them, by card: what is only there too.
+    online: Vec<Entry>,
+    /// Those go from Orbiters too (the switch, when something of this computer goes; else it is what is asked).
+    also: bool,
     cancel_rect: Option<Rect>,
     confirm_rect: Option<Rect>,
 }
@@ -526,14 +530,22 @@ impl State {
         }
     }
 
+    /// Screenshots: what Delete asks about the first upload that is only on Orbiters.
+    pub fn stage_delete_online(&mut self) {
+        if let Some(e) = self.shown.iter().find(|e| e.local.is_none() && actions::uploaded(e)) {
+            self.delete_confirm = Some(PendingDelete { items: Vec::new(), name: e.world_name.clone(), online: vec![e.clone()], also: true, cancel_rect: None, confirm_rect: None });
+        }
+    }
+
     /// Screenshots: what Delete asks about the first `n` pictures, or the first 3D capture (nothing is ever pressed there).
     pub fn stage_delete(&mut self, n: usize, capture: bool) {
         let mut these = self.shown.iter().filter(|e| matches!((&e.local, capture), (Some(controller::Local::Session(_)), true) | (Some(controller::Local::Picture(_)), false))).peekable();
         let world = these.peek().map(|e| e.world_name.clone()).unwrap_or_default();
         let items: Vec<_> = these.take(n).filter_map(|e| Some((e.local.clone()?, Vec::new()))).collect();
         let Some((first, _)) = items.first() else { return };
+        let online = self.shown.iter().filter(|e| capture && actions::uploaded(e)).take(1).cloned().collect();
         let name = if capture { world } else { first.path().file_stem().unwrap_or_default().to_string_lossy().into_owned() };
-        self.delete_confirm = Some(PendingDelete { items, name, shared: capture, cancel_rect: None, confirm_rect: None });
+        self.delete_confirm = Some(PendingDelete { items, name, online, also: false, cancel_rect: None, confirm_rect: None });
     }
 
     /// Screenshots: the first `n` cards lifted, the drag waiting for `waiting` of them from Orbiters.

@@ -1004,6 +1004,8 @@ impl Dialog {
                     self.copy_link(ctx, server);
                 }
             }
+            // (Asked from the gallery's Delete, never from here.)
+            Outcome::Deleted { .. } => self.changed = true,
             Outcome::Answered(request) => {
                 self.notice = Some(tr("Share request answered").into());
                 if let Some(item) = request.item {

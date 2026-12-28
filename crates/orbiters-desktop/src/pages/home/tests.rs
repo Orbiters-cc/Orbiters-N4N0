@@ -1263,6 +1263,94 @@ fn home_shows_an_update_and_a_repair_before_play_on_a_mac() {
     }
 }
 
+/// Play in VR on a Mac, from the press to the picture in the headset: the guide is there before any answer, each step goes on when the engine sees it done, the start
+/// is made once and by itself, one that failed leads back to what lacks, and a VRChat on the desktop is closed first, with the pause after it waited for.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_guide_leads_from_play_in_vr_to_the_picture_in_the_headset() {
+    use orbiters_core::launcher::{Action, Game, LaunchMode, LauncherState};
+    use orbiters_core::mac_vr::{App, Headset, Stage, VrRun, VrStatus, VrStop};
+    orbiters_ui::widgets::watch_controls();
+    let ready = {
+        let mut status = VrStatus { app: Some(App { installed: true, ..Default::default() }), ..Default::default() };
+        (status.pack.installed, status.tools.installed, status.headset.state) = (true, true, Headset::Ready);
+        status
+    };
+    let begin = |game: Game| {
+        let mut h = where_signed_in(Vec::new());
+        h.snap.settings.launch.mac_vr = true;
+        h.snap.launcher.vr.offered = true;
+        let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+        data.invites.clear();
+        (data.vr.offered, data.game) = (true, game);
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        click(&mut h, "Play in VR");
+        (h, data)
+    };
+    let says = |h: &mut Harness, data: &LauncherState, words: &str| {
+        h.state.launcher_mut().set_data(Arc::new(data.clone()));
+        h.settle();
+        let texts = h.texts();
+        assert!(texts.contains(words), "{words}: {texts}");
+    };
+    let starts = |h: &Harness| h.recorder.launcher.lock().unwrap().iter().filter_map(|a| match a {
+        Action::As { action, .. } => match **action { Action::PlayOn { mode, .. } => Some(mode), _ => None },
+        _ => None,
+    }).collect::<Vec<_>>();
+    let answer = |data: &mut LauncherState, status: &VrStatus| (data.vr.looks, data.vr.status) = (data.vr.looks + 1, Some(status.clone()));
+
+    let (mut h, mut data) = begin(Game::NotRunning);
+    says(&mut h, &data, "Looking for your headset…");
+    answer(&mut data, &VrStatus::default());
+    says(&mut h, &data, "N4N0 downloads what sends VRChat's picture to the headset");
+    assert_eq!(starts(&h), [], "nothing starts while something lacks");
+    answer(&mut data, &ready);
+    says(&mut h, &data, "Starting VRChat…");
+    assert_eq!(starts(&h), [LaunchMode::Vr], "once, by itself");
+    let run = |state, fps| Some(VrRun { state, fps, rate: None });
+    (data.game, data.vr.run) = (Game::Starting(LaunchMode::Vr), run(Stage::OpenTheApp, None));
+    says(&mut h, &data, "Open OXRSys, and leave it open.");
+    // It failed over the question in the headset: back to that step, and on by itself once it is answered.
+    (data.game, data.vr.run) = (Game::NotRunning, None);
+    (data.vr.refused, data.vr.stopped) = (1, Some(VrStop { code: "unauthorized".into(), why: "w".into(), wait: None }));
+    let mut asks = ready.clone();
+    (asks.headset.state, asks.app) = (Headset::Unauthorized, None);
+    says(&mut h, &data, "Looking for your headset…");
+    answer(&mut data, &asks);
+    says(&mut h, &data, "Waiting for your answer in the headset…");
+    answer(&mut data, &ready);
+    says(&mut h, &data, "Starting VRChat…");
+    assert_eq!(starts(&h).len(), 2);
+    // One that failed with nothing lacking says why, and waits for the press.
+    (data.vr.refused, data.vr.stopped) = (2, Some(VrStop { code: "vr_no_connection".into(), why: "Not in time.".into(), wait: None }));
+    says(&mut h, &data, "Looking for your headset…");
+    answer(&mut data, &ready);
+    says(&mut h, &data, "Not in time.");
+    assert_eq!(starts(&h).len(), 2, "never again by itself");
+    click(&mut h, "Try again");
+    answer(&mut data, &ready);
+    (data.game, data.vr.run) = (Game::Running(LaunchMode::Vr), run(Stage::Connected, None));
+    says(&mut h, &data, "VRChat is opening");
+    data.vr.run = run(Stage::Connected, Some(36.0));
+    says(&mut h, &data, "Put the headset on: VRChat is there.");
+
+    let (mut h, mut data) = begin(Game::Running(LaunchMode::Desktop));
+    says(&mut h, &data, "Close it, and it starts in your headset by itself.");
+    assert_eq!(starts(&h), []);
+    data.game = Game::NotRunning;
+    says(&mut h, &data, "Looking for your headset…");
+    answer(&mut data, &ready);
+    says(&mut h, &data, "Starting VRChat…");
+    (data.vr.refused, data.vr.stopped) = (1, Some(VrStop { code: String::new(), why: "w".into(), wait: Some(2) }));
+    says(&mut h, &data, "It starts by itself in");
+    std::thread::sleep(Duration::from_millis(2100));
+    h.settle();
+    answer(&mut data, &ready);
+    says(&mut h, &data, "Starting VRChat…");
+    assert_eq!(starts(&h), [LaunchMode::Vr; 2]);
+}
+
 /// A Mac: the profile choice of Windows' Home under its one Play button, for one VRChat at a time. Play starts the profile
 /// chosen; while one runs or starts, no other does, and nothing is sent.
 #[cfg(target_os = "macos")]

@@ -648,7 +648,7 @@ impl Controller {
         let send_place = |place: &Place| -> InviteAction {
             let action = match running_mode {
                 Some(mode) => Action::JoinRunning { mode, destination: place.clone() },
-                None => Action::Play { mode: snap.settings.launch.last_mode, destination: Some(place.clone()) },
+                None => Action::Play { mode: snap.settings.launch.mode_again(), destination: Some(place.clone()) },
             };
             match self.launcher_do(Action::As { account: me_id.clone(), action: Box::new(action) }) {
                 Some(Notice::Error(reason)) | Some(Notice::Failed { text: reason, .. }) => InviteAction::Failed { reason },

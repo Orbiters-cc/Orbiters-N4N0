@@ -8,7 +8,8 @@
 //! drag waiting for two of them from Orbiters), `gallery-menu-capture` (a 3D capture's menu), `gallery-delete-…` (what Delete asks).
 use super::{Page, Scenario};
 
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
+    "gallery-delete-online",
     "gallery-menu-capture",
     "gallery-delete-picture",
     "gallery-delete-capture",
@@ -49,6 +50,7 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
         ("gallery-menu", 100) => gallery.stage_menu(ctx, 0),
         ("gallery-menu-capture", 100) => gallery.stage_capture_menu(ctx),
         ("gallery-delete-picture", 100) => gallery.stage_delete(1, false),
+        ("gallery-delete-online", 100) => gallery.stage_delete_online(),
         ("gallery-delete-capture", 100) => gallery.stage_delete(1, true),
         ("gallery-delete-several", 100) => gallery.stage_delete(3, false),
         ("gallery-menu-asset", 100) => gallery.stage_menu(ctx, 0),

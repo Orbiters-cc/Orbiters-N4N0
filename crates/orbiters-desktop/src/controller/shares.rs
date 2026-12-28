@@ -159,6 +159,8 @@ pub enum Operation {
     /// view shows now (contracts Docs/capture-sharing.md, Updating a capture), whoever sees it (publicly, friends, the
     /// VRChat world) sees only that from then on. [`update`].
     Update,
+    /// Delete from Orbiters the member's own uploads (`entry` and `extra`), for good. [`delete_uploads`].
+    Delete,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -179,6 +181,8 @@ pub enum Outcome {
     /// Its files on Orbiters replaced ([`Operation::Update`]): its item at the new revision and the splat edits they were
     /// made with.
     Updated { item: Item, edits: String },
+    /// What is gone from Orbiters ([`Operation::Delete`]), and why the rest is not.
+    Deleted { items: Vec<(Kind, u64)>, left: Option<String> },
     Failed { message: String, explicit: bool },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -308,6 +312,11 @@ fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Resul
             let stop = stop_of(&request.id);
             download(whose, item, &stop, report).map(Outcome::Downloaded)
         }
+        Operation::Delete => {
+            let entries: Vec<Entry> = std::iter::once(request.entry).chain(request.extra).collect();
+            let (items, left) = delete_uploads(&whose.api, &whose.token, whose.records().as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entries)?;
+            Ok(Outcome::Deleted { items, left })
+        }
         Operation::Update => update(whose, request.entry, report).map(|(item, edits)| Outcome::Updated { item, edits }),
     }
 }
@@ -400,6 +409,7 @@ impl super::Controller {
                 Operation::Unshare(_) => "unshare", // i18n: not shown (a diagnostics event)
                 Operation::Answer { .. } => "answer to a share request", // i18n: not shown (a diagnostics event)
                 Operation::Download => "download", // i18n: not shown (a diagnostics event)
+                Operation::Delete => "delete", // i18n: not shown (a diagnostics event)
                 Operation::Update => "update", // i18n: not shown (a diagnostics event)
             };
             let items = 1 + request.extra.len();
@@ -430,6 +440,8 @@ impl super::Controller {
                 Outcome::Answered(_) => (super::NoticeKind::Success, tr("Share request answered.").into()),
                 Outcome::Downloaded(p) => (super::NoticeKind::Success, tr!("Saved {path}", path = p.display())),
                 Outcome::Updated { .. } => (super::NoticeKind::Success, tr(UPDATED).into()),
+                Outcome::Deleted { left: Some(why), .. } => (super::NoticeKind::Error, tr!("Not everything was deleted from Orbiters: {error}", error = why)),
+                Outcome::Deleted { .. } => (super::NoticeKind::Success, tr("Deleted from Orbiters.").into()),
                 _ => (super::NoticeKind::Success, tr("Sharing updated.").into()),
             };
             ctl.update(|s| {
@@ -1765,6 +1777,34 @@ fn unshare(whose: &Whose, entry: Entry, request: shares::Unshare) -> anyhow::Res
     let item = whose.api.unshare_capture(&whose.token, item.kind, item.id, &request)?;
     save_record(whose.records().as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, &item)?;
     Ok(item)
+}
+/// Deletes the member's own uploads among `entries` from Orbiters, and this computer's record of each: what is gone, and why the rest is
+/// not. One Orbiters no longer has is gone too. An error when none was.
+pub(crate) fn delete_uploads(api: &Api, token: &str, records: anyhow::Result<&Path>, entries: &[Entry]) -> anyhow::Result<(Vec<(Kind, u64)>, Option<String>)> {
+    let (mut gone, mut left) = (Vec::new(), None);
+    for entry in entries {
+        let Some(item) = entry.remote.as_ref().filter(|i| i.mine) else { continue };
+        let _one = Changing::of(entry, &|_| {});
+        match api.delete_capture(token, item.kind, item.id) {
+            Err(e) if !removed_on_orbiters(&e) => {
+                left.get_or_insert(e);
+            }
+            _ => gone.push((item.kind, item.id)),
+        }
+    }
+    if gone.is_empty() {
+        return Err(left.unwrap_or_else(|| anyhow::anyhow!("{}", tr("This item has not been uploaded"))));
+    }
+    if let Ok(path) = records {
+        let _records = RECORDS.locked();
+        let mut kept = read_records(path);
+        let before = kept.len();
+        kept.retain(|r| !gone.contains(&(r.uploaded.kind, r.uploaded.id)));
+        if kept.len() != before {
+            orbiters_core::write_atomic(path, &serde_json::to_vec(&kept)?)?;
+        }
+    }
+    Ok((gone, left.map(|e| format!("{e:#}"))))
 }
 fn download(whose: &Whose, item: Item, stop: &AtomicBool, report: Report) -> anyhow::Result<PathBuf> {
     download_into(&fetched_dir(whose.server), &whose.api, &whose.token, &item, stop, report)
@@ -3156,6 +3196,39 @@ pub(crate) mod tests {
             assert_eq!(pictures[0], pictures[1], "the same as a person's share (public {public})");
         }
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Delete from Orbiters: each of one's own uploads asked for by its own number, its record here gone with it; what
+    /// was already gone there counts as gone; what could not be deleted keeps its record and says why; somebody else's
+    /// upload is never asked for.
+    #[test]
+    fn uploads_deleted_from_orbiters_take_their_records_with_them() {
+        let (dir, _, records, mut entry) = uploaded_session("delete", None);
+        entry.remote = Some(Box::new(capture_item(3, false, false)));
+        let other = |id, mine| {
+            let mut e = remote_entry(Item { mine, ..capture_item(id, false, false) });
+            e.local = None;
+            e
+        };
+        // Refused by the server: nothing gone, the record stays.
+        let (api, _) = stand_in(vec![("DELETE /maps/previews/3", 500, r#"{"error":"Try again later"}"#.into())]);
+        assert!(delete_uploads(&api, "token", Ok(&records), &[entry.clone()]).is_err());
+        assert!(record_of(&records).is_some());
+        // Somebody else's: not asked for at all.
+        let (api, seen) = stand_in(vec![]);
+        assert!(delete_uploads(&api, "token", Ok(&records), &[other(8, false)]).is_err());
+        assert!(requests(&seen).is_empty());
+        // One deleted, one refused: said apart.
+        let (api, seen) = stand_in(vec![
+            ("DELETE /maps/previews/3", 200, r#"{"removed":true}"#.into()),
+            ("DELETE /maps/previews/5", 500, r#"{"error":"Try again later"}"#.into()),
+        ]);
+        let (gone, left) = delete_uploads(&api, "token", Ok(&records), &[entry, other(5, true)]).unwrap();
+        assert_eq!(gone, [(Kind::Capture, 3)]);
+        assert!(left.is_some());
+        assert_eq!(requests(&seen), ["DELETE /maps/previews/3", "DELETE /maps/previews/5"]);
+        assert!(record_of(&records).is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Uploaded without its picture (before captures had them, or while it could not leave the app): a private publish

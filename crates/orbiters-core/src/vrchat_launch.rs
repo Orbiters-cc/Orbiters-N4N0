@@ -339,6 +339,14 @@ pub struct ProfileOptions {
     pub options: LaunchOptions,
 }
 
+impl LaunchSettings {
+    /// The mode of a start nobody chose one for (Join on a friend, an invite's place): the one last played; on a Mac whose VR is off, the desktop, whatever was
+    /// kept from before or from another computer.
+    pub fn mode_again(&self) -> LaunchMode {
+        if crate::here::HERE.play_vr || self.mac_vr { self.last_mode } else { LaunchMode::Desktop }
+    }
+}
+
 impl Default for LaunchSettings {
     fn default() -> Self {
         Self {

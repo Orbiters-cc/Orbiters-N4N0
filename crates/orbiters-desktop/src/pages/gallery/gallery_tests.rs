@@ -854,20 +854,27 @@ fn delete_takes_what_is_this_computers_and_all_of_it() {
     let layer = |p: &str| controller::Layer { path: p.into(), name: "Player".into(), width: 1920, height: 1080, shared: None };
     layered.layers = vec![layer("C:/a/VRChat_one.png"), layer("C:/a/VRChat_one_Player.png")];
     let mut shared = made("capture", Some(controller::Local::Session("C:/s/one".into())));
-    shared.remote = Some(Box::default());
+    let mine = |id| Some(Box::new(orbiters_core::shares::Item { mine: true, id, ..Default::default() }));
+    shared.remote = mine(1);
     shared.world_name = "Paper Theater".into();
-    let away = made("only-orbiters", None);
+    let mut away = made("only-orbiters", None);
+    away.remote = mine(2);
+    let mut friends = made("a-friend-s", None);
+    friends.remote = Some(Box::default());
     let theirs = made("device:abc:1", picture("C:/cache/x.png"));
-    let entries = [layered, shared, away, theirs];
+    let entries = [layered, shared, away, theirs, friends];
     let mut select = crate::pages::gallery_select::Selection::default();
     let one = to_delete(&entries, &select, &entries[0], &snap).unwrap();
-    assert_eq!((one.name.as_str(), one.shared, one.items.len()), ("VRChat_one", false, 1));
+    assert_eq!((one.name.as_str(), one.online.len(), one.items.len()), ("VRChat_one", 0, 1));
     assert_eq!(one.items[0].1, vec![std::path::PathBuf::from("C:/a/VRChat_one_Player.png")]);
     let one = to_delete(&entries, &select, &entries[1], &snap).unwrap();
-    assert_eq!((one.name.as_str(), one.shared), ("Paper Theater", true));
-    assert!(to_delete(&entries, &select, &entries[2], &snap).is_none() && to_delete(&entries, &select, &entries[3], &snap).is_none());
+    assert_eq!((one.name.as_str(), one.online.len(), one.also), ("Paper Theater", 1, false));
+    let one = to_delete(&entries, &select, &entries[2], &snap).unwrap();
+    assert_eq!((one.items.len(), one.online.len(), one.also), (0, 1, true), "only on Orbiters: that is what is deleted");
+    assert!([3, 4].iter().all(|i| to_delete(&entries, &select, &entries[*i], &snap).is_none()));
     entries.iter().for_each(|e| select.toggle(&e.key));
-    assert_eq!(to_delete(&entries, &select, &entries[0], &snap).unwrap().items.len(), 2);
+    let all = to_delete(&entries, &select, &entries[0], &snap).unwrap();
+    assert_eq!((all.items.len(), all.online.len(), all.also), (2, 2, false));
 }
 
 #[test]

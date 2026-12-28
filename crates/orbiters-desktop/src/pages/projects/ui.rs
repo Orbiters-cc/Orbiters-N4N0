@@ -930,7 +930,7 @@ pub fn capture_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     let tile = Rect::from_min_size(pos2(r.left() + 14.0, r.center().y - 18.0), vec2(36.0, 36.0));
     // A call to act stands out with the green tile while N4N0 is not on the avatar.
     let c = anim::color(&ctx, id.with("tone"), tone.color(), Spring::SOFT);
-    p.rect_filled(tile, theme::radius(12.0), theme::alpha(c, if on_avatar { 0.1 } else { 0.16 }));
+    p.rect_filled(tile, theme::radius(orbiters_ui::looks::inner_radius(16.0, 14.0, 12.0)), theme::alpha(c, if on_avatar { 0.1 } else { 0.16 }));
     if state.running() {
         feedback::spinner(p, tile.center(), 8.0, 2.0, c);
     } else {

@@ -250,6 +250,23 @@ fn a_window_that_opens_before_the_glass_is_there_comes_to_it() {
     let Some((mut gpu, ctx)) = started() else { return };
     not_at_once(&mut gpu.textures().write().callback_resources);
     surface::set_textures(&ctx, gpu.textures());
+    // Held back until the plain window was seen, whatever this computer keeps of shaders made before: whoever makes it waits here.
+    let (held, holds) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    {
+        let renderer = gpu.textures().read();
+        let g = renderer.callback_resources.get::<GlassResources>().expect("the glass's room");
+        let layout = renderer.callback_resources.get::<BackdropResources>().expect("the copies").composite_layout.clone();
+        let (device, format, samples, made) = (g.device.clone(), g.format, g.samples, g.made.clone());
+        std::thread::spawn(move || {
+            made.get_or_init(|| {
+                let _ = held.send(());
+                let _ = released.recv();
+                Pipelines::new(&device, format, samples, &layout)
+            });
+        });
+    }
+    holds.recv().expect("it is held");
     let asked = Arc::new(AtomicUsize::new(0));
     let a = asked.clone();
     ctx.set_request_repaint_callback(move |_| {
@@ -283,8 +300,9 @@ fn a_window_that_opens_before_the_glass_is_there_comes_to_it() {
     }
     let plain = shot(true);
     let there = |ctx: &Context| surface::textures(ctx).is_some_and(|t| t.read().callback_resources.get::<GlassResources>().is_some_and(|g| g.made.get().is_some()));
-    assert!(!there(&ctx), "made in no time: nothing to see here");
+    assert!(!there(&ctx), "it is held");
     let before = asked.load(Ordering::Relaxed);
+    release.send(()).expect("it waits");
     for _ in 0..1200 {
         if there(&ctx) && asked.load(Ordering::Relaxed) > before {
             break;

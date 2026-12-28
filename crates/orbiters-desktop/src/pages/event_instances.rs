@@ -389,10 +389,11 @@ pub fn section(ui: &mut Ui, id: Id, cx: &Cx, pictures: &mut Pictures, presses: &
         // The world's picture.
         let pic = Rect::from_min_size(pos2(row.left() + 10.0, row.top() + 10.0), vec2(92.0, ROW_H - 20.0));
         let tex = (!inst.world_picture.is_empty()).then(|| Picture::World { scope: scope.clone(), world_id: inst.world_id.clone(), url: inst.world_picture.clone() }).and_then(|pc| pictures.get(&ctx, &pc));
+        let round = orbiters_ui::looks::inner_radius(16.0, 10.0, 10.0);
         match &tex {
-            Some(t) => paint::squircle_texture(&p, pic, [10.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
+            Some(t) => paint::squircle_texture(&p, pic, [theme::squircle(round); 4], t.id(), super::launcher::cover_uv(t.size_vec2(), pic.size()), Color32::WHITE),
             None => {
-                p.rect_filled(pic, theme::radius(10.0), theme::white(0.06));
+                p.rect_filled(pic, theme::radius(round), theme::white(0.06));
                 widgets::icon(&p, pic.center(), icons::GLOBE, 18.0, theme::fg_4());
             }
         }

@@ -1821,7 +1821,8 @@ fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyp
     } else {
         widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
     }
-    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(orbiters_ui::retro::caps(label), if orbiters_ui::retro::on() { 13.0 } else { 14.0 }).weight(weight::MEDIUM).color(fg));
+    let words = Txt::new(orbiters_ui::retro::caps(label), if orbiters_ui::retro::on() { 13.0 } else { 14.0 }).weight(weight::MEDIUM).color(fg);
+    let label_rect = widgets::text_in_line(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &words, f32::INFINITY);
     (resp, p, x, r, label_rect)
 }
 

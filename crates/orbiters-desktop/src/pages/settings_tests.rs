@@ -929,7 +929,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 51] = [
+const DEPENDENT: [&str; 52] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -941,6 +941,7 @@ const DEPENDENT: [&str; 51] = [
     "appearance.corners",
     "appearance.frames",
     "appearance.elements",
+    "appearance.glass",
     "appearance.retro-color",
     "appearance.retro-pictures",
     "appearance.background-colors",
@@ -1043,7 +1044,7 @@ fn under_calls() -> Vec<DepState> {
 /// account with Calls on or off, each translator with and without models, an agreement given or not, a hint or none.
 fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
-    use orbiters_core::appearance::Background;
+    use orbiters_core::appearance::{Background, Fill};
     vec![
         ("appearance.palette", of_look()),
         ("appearance.accent", of_look()),
@@ -1115,6 +1116,15 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             vec![
                 ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a picture of your own as the background")),
+            ],
+        ),
+        // The glass's controls show while either of the two that can be of glass is.
+        (
+            "appearance.glass",
+            vec![
+                ("frames of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Glass), Some(Fill::Plain)), None),
+                ("elements of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Plain), Some(Fill::Glass)), None),
+                ("nothing of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Plain), Some(Fill::Plain)), Some("Shown while something is made of Glass")),
             ],
         ),
         (

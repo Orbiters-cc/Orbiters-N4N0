@@ -287,7 +287,9 @@ pub struct Host {
     /// The gallery's pictures, while it is open.
     stills: Option<stills::Stills>,
     own: own::Own,
-    /// A game runs: its picture stands there.
+    /// A game runs.
+    plays: bool,
+    /// So its picture stands there.
     rests: bool,
     standing: Option<Standing>,
     /// A copy chosen for an avatar (none: found by the upload again), for the next worker to keep.
@@ -487,7 +489,9 @@ impl Host {
 
     /// A game runs: the character becomes its own picture, and everything else of it goes; nothing is read until the game ends.
     fn rest(&mut self, ctx: &egui::Context, snap: &Snapshot) -> bool {
-        let rests = self.game.unwrap_or(snap.vrchat.running) || is_told_a_game_runs(ctx);
+        self.plays = self.game.unwrap_or(snap.vrchat.running) || is_told_a_game_runs(ctx);
+        // (The person may want to see it all the same.)
+        let rests = self.plays && !snap.settings.home.force_show;
         if let Some(s) = &mut self.standing {
             s.take(ctx);
         }
@@ -538,6 +542,11 @@ impl Host {
             (self.given, self.looked_for_file) = (None, false);
         }
         true
+    }
+
+    /// A game runs, whether it rests meanwhile or not.
+    pub fn plays(&self) -> bool {
+        self.plays
     }
 
     /// What there is to say of the avatar worn.
@@ -1002,6 +1011,7 @@ mod tests {
             assert!(host.working.is_none() && !host.preparing() && host.view.is_empty() && host.said() == Said::Resting);
         }
         assert_eq!(loads.load(Ordering::Relaxed), 0);
+        assert!(host.plays());
         assert!(own::tests::until(|| {
             host.follow(&ctx, &wearing(3), |_| {});
             host.has.as_deref() == Some(id(3).as_str())
@@ -1010,6 +1020,16 @@ mod tests {
         game.public_avatars.wears = wearing(3).public_avatars.wears;
         host.follow(&ctx, &game, |_| {});
         assert!(host.view.is_empty() && loads.load(Ordering::Relaxed) == 1);
+        // Wanted all the same: it is read and stands there, and goes again once it is not.
+        game.settings.home.force_show = true;
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &game, |_| {});
+            host.working.is_none() && !host.view.is_empty()
+        }));
+        assert!(host.plays() && host.said() != Said::Resting && host.has.as_deref() == Some(id(3).as_str()));
+        game.settings.home.force_show = false;
+        host.follow(&ctx, &game, |_| {});
+        assert!(host.plays() && host.view.is_empty() && host.said() == Said::Resting);
     }
 
     /// What was taken off an avatar stays off it, and on every other; two parts of one name are two.

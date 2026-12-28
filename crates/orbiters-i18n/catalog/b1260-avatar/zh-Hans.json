@@ -26,5 +26,7 @@
   "Update N4N0 here to see it.": "更新这里的 N4N0 才能看到它。",
   "Update N4N0 on {computer} to see it here.": "更新 {computer} 上的 N4N0，才能在这里看到它。",
   "{computer} couldn't read its Unity project.": "{computer} 无法读取它的 Unity 项目。",
-  "{computer} has it. It comes when the game there is over.": "{computer} 上有它。那边的游戏结束后就会传来。"
+  "{computer} has it. It comes when the game there is over.": "{computer} 上有它。那边的游戏结束后就会传来。",
+  "Force show": "仍然显示",
+  "Shows your avatar here while VRChat runs too. It takes a little of your graphics card.": "VRChat 运行时也在这里显示你的虚拟形象。会占用少量显卡性能。"
 }

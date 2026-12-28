@@ -8,6 +8,7 @@
 //! log.
 
 pub mod copies;
+pub mod ahead;
 mod early;
 pub mod elsewhere;
 pub mod kept;
@@ -25,7 +26,7 @@ use orbiters_projects::character::{self, packed::Folders, Source};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use copies::Copies;
 use elsewhere::{Asks, Came, Look, Parts};
@@ -125,6 +126,63 @@ struct Answer {
     says: Option<orbiters_avatar_link::Command>,
     /// What is written of it once it is handed over.
     keep: Option<character::Keep>,
+}
+
+type Link = (Sender<Answer>, Receiver<Answer>);
+
+/// The window to wake for an answer, once there is one.
+type Wake = Arc<OnceLock<egui::Context>>;
+
+/// What a worker is sent for: to read one avatar, or to look at it again.
+struct Errand {
+    reader: Reader,
+    avatar: String,
+    before: Option<From>,
+    heard: Option<Option<Parts>>,
+    /// What the person made theirs was read already.
+    known: bool,
+    chosen: Option<(String, Option<Source>)>,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<Answer>,
+    wake: Wake,
+}
+
+impl Errand {
+    fn run(self) {
+        let Self { reader, avatar: of, before, heard, known, chosen, cancel: gone, tx, wake } = self;
+        let wake = || {
+            if let Some(ctx) = wake.get() {
+                ctx.request_repaint();
+            }
+        };
+        if let Some((avatar, copy)) = chosen {
+            reader.copies.choose(&avatar, copy);
+        }
+        let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
+        // (One that stands there already is not to be seen with small pictures again.)
+        let mut first = |found| {
+            if before.is_none() && !gone.load(Ordering::Relaxed) {
+                let _ = tx.send(Answer { avatar: of.clone(), from: From::default(), found, own: None, says: None, keep: None });
+                wake();
+            }
+        };
+        let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), gone.clone(), &mut first) };
+        let keep = answer.keep.take();
+        // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
+        if gone.load(Ordering::Relaxed) {
+            return;
+        }
+        // (Nothing new to show: no frame for it.)
+        let news = !matches!(answer.found, Found::Same) || answer.says.is_some();
+        let _ = tx.send(answer);
+        if news {
+            wake();
+        }
+        // (Written when it is on its way to the page: somebody waits for that.)
+        if let Some(Err(e)) = keep.map(character::Keep::write) {
+            log_info!("home character: the avatar could not be kept: {why}", why = e.root_cause().to_string()); // i18n: not shown (the log)
+        }
+    }
 }
 
 /// One of the avatar's meshes, as a person can switch it off.
@@ -282,7 +340,9 @@ pub struct Host {
     has: Option<String>,
     /// What stands there goes as soon as there is something to say of the avatar worn, which no project here has.
     leaves: bool,
-    link: Option<(Sender<Answer>, Receiver<Answer>)>,
+    link: Option<Link>,
+    /// One read since before Home was there (a test's; else [`ahead::taken`]).
+    soon: Option<ahead::Soon>,
     /// A worker is on its way for this avatar; it is told to stop here.
     working: Option<(String, Stop)>,
     looked: Option<Instant>,
@@ -405,7 +465,7 @@ impl Host {
         }
         if self.view.is_drawn() {
             let reader = self.reader.get_or_insert_with(Reader::default).clone();
-            self.early.turn(&avatar, view::is_sparing(ctx), Instant::now(), || early::work(reader, snap.vrchat_login.user.as_ref().map(|u| u.id.clone()), avatar.clone()));
+            self.early.turn(&avatar, self.spares(ctx), Instant::now(), || early::work(reader, snap.vrchat_login.user.as_ref().map(|u| u.id.clone()), avatar.clone()));
         }
         // Seen again after it let everything go: read once more, from what the reader kept of it.
         if self.has.is_some() && self.view.is_empty() {
@@ -419,44 +479,33 @@ impl Host {
         }
         self.looked = Some(Instant::now());
         self.since.get_or_insert_with(Instant::now);
+        // (Under way since before this page was there.)
+        if let Some(soon) = self.soon.take().or_else(ahead::taken).filter(|s| !look && self.reader.is_none() && s.avatar == avatar) {
+            self.wait.began(self.view.came(), soon.began);
+            (self.reader, self.link, self.heard) = (Some(soon.reader), Some(soon.link), soon.heard);
+            self.working = Some((avatar, soon.stop));
+            self.view.warm(ctx);
+            let _ = soon.wake.set(ctx.clone());
+            ctx.request_repaint();
+            return;
+        }
         if !look {
             self.wait.begins(self.view.came());
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
-        let gone = cancel.clone();
-        let (tx, wake, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
-        let (known, chosen) = (self.own.known, self.chosen.take());
-        self.heard = heard.clone();
-        let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
-            if let Some((avatar, copy)) = chosen {
-                reader.copies.choose(&avatar, copy);
-            }
-            let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
-            // (One that stands there already is not to be seen with small pictures again.)
-            let mut first = |found| {
-                if before.is_none() && !gone.load(Ordering::Relaxed) {
-                    let _ = tx.send(Answer { avatar: of.clone(), from: From::default(), found, own: None, says: None, keep: None });
-                    wake.request_repaint();
-                }
-            };
-            let mut answer = Answer { own, ..reader.read(&of, before.as_ref(), heard.as_ref(), stop, &mut first) };
-            let keep = answer.keep.take();
-            // (Told to stop: another avatar is worn, or a game runs. This is no answer.)
-            if gone.load(Ordering::Relaxed) {
-                return;
-            }
-            // (Nothing new to show: no frame for it.)
-            let news = !matches!(answer.found, Found::Same) || answer.says.is_some();
-            let _ = tx.send(answer);
-            if news {
-                wake.request_repaint();
-            }
-            // (Written when it is on its way to the page: somebody waits for that.)
-            if let Some(Err(e)) = keep.map(character::Keep::write) {
-                log_info!("home character: the avatar could not be kept: {why}", why = e.root_cause().to_string()); // i18n: not shown (the log)
-            }
-        });
+        let errand = Errand {
+            reader: self.reader.get_or_insert_with(Reader::default).clone(),
+            avatar: avatar.clone(),
+            before: self.from.clone(),
+            heard: heard.clone(),
+            known: self.own.known,
+            chosen: self.chosen.take(),
+            cancel: cancel.clone(),
+            tx: self.link.get_or_insert_with(channel).0.clone(),
+            wake: Arc::new(ctx.clone().into()),
+        };
+        self.heard = heard;
+        let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || errand.run());
         if spawned.is_ok() && !look {
             self.view.warm(ctx);
         }
@@ -601,6 +650,11 @@ impl Host {
             (self.given, self.looked_for_file) = (None, false);
         }
         true
+    }
+
+    /// No other avatar is read ahead: on a battery, or beside a game (it may stand there all the same).
+    fn spares(&self, ctx: &egui::Context) -> bool {
+        self.plays || view::is_sparing(ctx)
     }
 
     /// A game runs, whether it rests meanwhile or not.
@@ -1087,10 +1141,66 @@ mod tests {
             host.follow(&ctx, &game, |_| {});
             host.working.is_none() && !host.view.is_empty()
         }));
+        assert!(host.spares(&ctx));
         assert!(host.plays() && host.said() != Said::Resting && host.has.as_deref() == Some(id(3).as_str()));
         game.settings.home.force_show = false;
         host.follow(&ctx, &game, |_| {});
         assert!(host.plays() && host.view.is_empty() && host.said() == Said::Resting);
+    }
+
+    /// What was begun before Home was there is taken over: read once, and the page is woken for it. One of another avatar than the one
+    /// worn by then is told to stop; beside a game nothing is begun.
+    #[test]
+    fn what_is_read_before_home_is_there_is_taken_over() {
+        let dir = own::tests::folder("ahead");
+        let loads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.clone(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.clone())),
+            off: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_| Some(1)),
+            load: {
+                let loads = loads.clone();
+                Arc::new(move |_, _, _| {
+                    loads.fetch_add(1, Ordering::Relaxed);
+                    Ok(character::Loaded { character: Arc::default(), files: Some(1), keep: None })
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut game = wearing(1);
+        game.vrchat.running = true;
+        assert!(ahead::made(&game, reader.clone()).is_none() && ahead::made(&Snapshot::new(Default::default()), reader.clone()).is_none());
+        // Over before the page is there, or while it is.
+        for before in [true, false] {
+            let (soon, work) = ahead::made(&wearing(1), reader.clone()).unwrap();
+            let mut host = Host { soon: Some(soon), ..Host::default() };
+            let read = loads.load(Ordering::Relaxed);
+            let mut work = Some(work);
+            if before {
+                work.take().unwrap().run();
+            }
+            host.follow(&ctx, &wearing(1), |_| {});
+            assert!(host.working.is_some() && host.soon.is_none());
+            if let Some(work) = work {
+                work.run();
+            }
+            host.follow(&ctx, &wearing(1), |_| {});
+            assert!(host.working.is_none() && host.has.as_deref() == Some(id(1).as_str()) && !host.view.is_empty());
+            assert_eq!(loads.load(Ordering::Relaxed), read + 1);
+        }
+        let (soon, work) = ahead::made(&wearing(1), reader.clone()).unwrap();
+        let mut host = Host { soon: Some(soon), reader: Some(reader), ..Host::default() };
+        host.follow(&ctx, &wearing(2), |_| {});
+        assert!(work.cancel.load(Ordering::Relaxed) && host.working.as_ref().is_some_and(|w| w.0 == id(2)));
+        assert!(own::tests::until(|| {
+            host.follow(&ctx, &wearing(2), |_| {});
+            host.has.as_deref() == Some(id(2).as_str())
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The first look of an avatar put on is shown while the rest is read, and never one of an avatar that was taken off since, nor of

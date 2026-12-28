@@ -794,6 +794,7 @@ impl Controller {
     fn start_loops(self: &Shared) {
         // (stages of the start trace: a step that waits is named in the log, `start_trace::SLOW`)
         use orbiters_core::start_trace::stage;
+        self.wears_from_before();
         let ctl_weak = Arc::downgrade(self);
         let account_dir = orbiters_core::account::account_path(orbiters_core::account::Server::current())
             .and_then(|p| p.parent().map(Path::to_path_buf));

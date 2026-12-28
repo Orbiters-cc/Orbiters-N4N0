@@ -1,6 +1,8 @@
 //! How long the avatar on Home was waited for, step by step: one line of the log each time another one comes to stand there. It says
 //! nothing of whose it is.
 use orbiters_character::clock;
+use orbiters_core::app_log::Plain;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -18,6 +20,11 @@ impl Wait {
             clock::begin();
             self.since = Some((Instant::now(), came));
         }
+    }
+
+    /// It is read since `at` already.
+    pub fn began(&mut self, came: u32, at: Instant) {
+        self.since = Some((at, came));
     }
 
     pub fn ends(&mut self) {
@@ -39,9 +46,29 @@ impl Wait {
     }
 }
 
-/// The steps in the order they were over: when each began, and how long it took; several of a kind as one, with what they took together.
-fn said(seen: &[(&'static str, Instant, Duration)], since: Instant) -> String {
-    let mut steps: Vec<(&str, Instant, Duration, usize)> = vec![];
+/// The steps in the order they began: when, and how long each took; several of a kind as one, with what they took together. The
+/// source's own words and numbers, so the log keeps all of it.
+#[derive(Clone, Debug)]
+struct Steps(Vec<(&'static str, usize, u128, u128)>);
+
+impl fmt::Display for Steps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (what, times, began, took)) in self.0.iter().enumerate() {
+            let many = if *times > 1 { format!(" x{times}") } else { String::new() };
+            write!(f, "{}{what}{many} {began}+{took}", if i > 0 { ", " } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+impl Plain for Steps {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+fn said(seen: &[(&'static str, Instant, Duration)], since: Instant) -> Steps {
+    let mut steps: Vec<(&'static str, Instant, Duration, usize)> = vec![];
     for (what, over, took) in seen {
         let began = over.checked_sub(*took).unwrap_or(*over);
         match steps.iter_mut().find(|s| s.0 == *what) {
@@ -50,11 +77,7 @@ fn said(seen: &[(&'static str, Instant, Duration)], since: Instant) -> String {
         }
     }
     steps.sort_by_key(|s| s.1);
-    let say = |(what, began, took, times): &(&str, Instant, Duration, usize)| {
-        let many = if *times > 1 { format!(" x{times}") } else { String::new() };
-        format!("{}{many} {}+{}", what.trim(), began.saturating_duration_since(since).as_millis(), took.as_millis())
-    };
-    steps.iter().map(say).collect::<Vec<_>>().join(", ")
+    Steps(steps.into_iter().map(|(what, began, took, times)| (what.trim(), times, began.saturating_duration_since(since).as_millis(), took.as_millis())).collect())
 }
 
 #[cfg(test)]
@@ -64,7 +87,7 @@ mod tests {
     fn the_steps_of_a_kind_are_said_as_one() {
         let (t, ms) = (Instant::now(), Duration::from_millis);
         let seen = [("  decoded", t + ms(30), ms(10)), ("read", t + ms(12), ms(12)), ("  decoded", t + ms(35), ms(10))];
-        assert_eq!(said(&seen, t), "read 0+12, decoded x2 20+20");
-        assert_eq!(said(&[], t), "");
+        assert_eq!(said(&seen, t).plain(), "read 0+12, decoded x2 20+20");
+        assert_eq!(said(&[], t).plain(), "");
     }
 }

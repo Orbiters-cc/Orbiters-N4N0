@@ -1,3 +1,7 @@
+// Nothing of the piece can be missing: it is of one that has no holes, and the body is whole. Without a `discard` the card knows what
+// is hidden before it shades it.
+override whole: bool = false;
+
 @group(1) @binding(0) var<storage, read> palette: array<mat4x4<f32>>;
 // Two for each corner a face moves, after two of nothing.
 @group(1) @binding(1) var<storage, read> morph: array<vec4<f32>>;
@@ -91,6 +95,11 @@ fn vs_shadow(i: In, @builtin(instance_index) inst: u32) -> V {
     o.clip = g.light_vp * vec4<f32>(o.world, 1.0);
     return o;
 }
+// What throws a shadow and has no holes: its place alone.
+@vertex
+fn vs_shadow_whole(i: In, @builtin(instance_index) inst: u32) -> @builtin(position) vec4<f32> {
+    return g.light_vp * vec4<f32>(place(i, inst).world, 1.0);
+}
 
 // How far a point is from being gone: below 0 it is.
 fn left(s: Skin, p: vec3<f32>) -> f32 {
@@ -167,7 +176,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal) * select(-1.0, 1.0, front);
     let flat = normalize(cross(dpdx(v.world), dpdy(v.world)) + vec3<f32>(0.0, 0.0, 1e-12));
     let by_uv = bumped(n0, v.world, v.uv, packed, material.look.z);
-    if (l <= 0.0 || holes(base.a, 0.004)) {
+    if (!whole && (l <= 0.0 || holes(base.a, 0.004))) {
         discard;
     }
     let view = normalize(g.cam.xyz - v.world);
@@ -219,7 +228,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5);
     c = mix(c, s.fill.rgb, s.fill.w);
     c += s.rim.rgb * pow(1.0 - nv, 2.2);
-    if (s.how.x > 0.0) {
+    if (!whole && s.how.x > 0.0) {
         let e = 1.0 - smoothstep(0.0, 0.055 * max(s.edge.w, 0.01), l);
         c = mix(c, s.edge.rgb, saturate(e * 1.6)) + s.edge.rgb * e * e;
     }

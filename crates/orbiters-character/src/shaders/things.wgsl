@@ -73,8 +73,16 @@ fn vs_ground(@builtin(vertex_index) i: u32) -> G {
 @fragment
 fn fs_ground(v: G) -> @location(0) vec4<f32> {
     let r = length(v.world.xz - g.root.xz) / g.root.w;
+    if (r >= 1.3) {
+        return vec4<f32>(0.0);
+    }
     let fade = 1.0 - smoothstep(0.45, 1.3, r);
-    let sh = mix(1.0, shadow_at(v.world, vec3<f32>(0.0, 1.0, 0.0)), g.key_dir.w * 0.62);
+    // Where nothing is between it and the light there is nothing to look for.
+    let p = g.light_vp * vec4<f32>(v.world, 1.0);
+    var sh = 1.0;
+    if (all(abs(p.xy - g.casters.xy) < g.casters.zw)) {
+        sh = mix(1.0, shadow_at(v.world, vec3<f32>(0.0, 1.0, 0.0)), g.key_dir.w * 0.62);
+    }
     let co = mix(1.0, contact_at(v.world.xz), g.key.w);
     return vec4<f32>(0.0, 0.0, 0.0, (1.0 - sh * co) * fade);
 }

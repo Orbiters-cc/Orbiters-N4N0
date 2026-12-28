@@ -43,6 +43,8 @@ struct Globals {
     face: vec4<f32>,
     // The skull, and the trunk from the chest down: middles, and how far each goes round it.
     bulk: array<vec4<f32>, 4>,
+    // Where the key light's picture has anything in it, in its clip space: middle, half size.
+    casters: vec4<f32>,
 };
 struct Skin {
     // How wet it is.
@@ -75,6 +77,12 @@ fn fbm(p: vec3<f32>) -> f32 {
     return 0.55 * noise3(p) + 0.29 * noise3(p * 2.03 + 11.0) + 0.16 * noise3(p * 4.1 + 27.0);
 }
 
+// One row of the shadow's soft edge: five looks, each weighing exp(-0.3 * steps * steps).
+fn shadow_row(at: vec2<f32>, px: f32, z: f32) -> f32 {
+    return textureSampleCompareLevel(shadow_map, shadow_samp, at, z)
+        + 0.74081822 * (textureSampleCompareLevel(shadow_map, shadow_samp, at - vec2<f32>(px, 0.0), z) + textureSampleCompareLevel(shadow_map, shadow_samp, at + vec2<f32>(px, 0.0), z))
+        + 0.30119421 * (textureSampleCompareLevel(shadow_map, shadow_samp, at - vec2<f32>(2.0 * px, 0.0), z) + textureSampleCompareLevel(shadow_map, shadow_samp, at + vec2<f32>(2.0 * px, 0.0), z));
+}
 fn shadow_at(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let p = g.light_vp * vec4<f32>(world + n * 0.012 * g.root.w, 1.0);
     let uv = p.xy * vec2<f32>(0.5, -0.5) + 0.5;
@@ -82,17 +90,13 @@ fn shadow_at(world: vec3<f32>, n: vec3<f32>) -> f32 {
         return 1.0;
     }
     let px = 1.9 / f32(textureDimensions(shadow_map).x);
-    var s = 0.0;
-    var w = 0.0;
-    for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
-            let o = vec2<f32>(f32(x), f32(y));
-            let k = exp(-dot(o, o) * 0.3);
-            s += k * textureSampleCompareLevel(shadow_map, shadow_samp, uv + o * px, p.z - 0.0015);
-            w += k;
-        }
-    }
-    return s / w;
+    let z = p.z - 0.0015;
+    // (Written out: as a loop it stays one on the card, with an exp for each look.)
+    let s = shadow_row(uv, px, z)
+        + 0.74081822 * (shadow_row(uv - vec2<f32>(0.0, px), px, z) + shadow_row(uv + vec2<f32>(0.0, px), px, z))
+        + 0.30119421 * (shadow_row(uv - vec2<f32>(0.0, 2.0 * px), px, z) + shadow_row(uv + vec2<f32>(0.0, 2.0 * px), px, z));
+    // (All the weights together: 3.08402486 of a row, times as much of the rows.)
+    return s * 0.10513910;
 }
 // The feet and a body close to the ground keep light from it.
 fn contact_at(xz: vec2<f32>) -> f32 {

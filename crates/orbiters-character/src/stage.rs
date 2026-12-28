@@ -89,6 +89,7 @@ struct Globals {
     rich: Vec4,
     face: Vec4,
     bulk: [Vec4; 4],
+    cast: Vec4,
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -127,13 +128,16 @@ pub struct Pipes {
     made: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
 }
 
-/// Those of the avatar come three in a row: culling its backs, its fronts, nothing.
+/// Those of the avatar come three in a row: culling its backs, its fronts, nothing. The whole ones are for pieces without holes while
+/// nothing of the body is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pipe {
     Solid = 0,
     DepthOnly = 3,
     Through = 6,
-    Shadow = 9,
+    SolidWhole = 9,
+    ShadowWhole = 12,
+    Shadow,
     ThingShadow,
     Thing,
     ThingGlass,
@@ -235,9 +239,9 @@ impl Pipes {
 
     /// Makes every pipeline an avatar with these ways of culling needs, several at a time.
     pub fn ready(&self, d: &wgpu::Device, culls: [bool; 3]) {
-        let mut all: Vec<(Pipe, usize)> = [Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Hollow, Pipe::Page].map(|p| (p, 0)).into();
+        let mut all: Vec<(Pipe, usize)> = [Pipe::ShadowWhole, Pipe::Shadow, Pipe::ThingShadow, Pipe::Thing, Pipe::ThingGlass, Pipe::Ground, Pipe::Fx, Pipe::Back, Pipe::Bright, Pipe::Down, Pipe::Up, Pipe::Hollow, Pipe::Page].map(|p| (p, 0)).into();
         for c in (0..3).filter(|c| culls[*c]) {
-            all.extend([Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
+            all.extend([Pipe::SolidWhole, Pipe::Solid, Pipe::DepthOnly, Pipe::Through].map(|p| (p, c)));
         }
         at_once(all.len(), |i| {
             self.get(d, all[i].0, all[i].1);
@@ -278,8 +282,9 @@ impl Pipes {
         let base = How { module: THING, vs: "vs", fs: Some("fs"), second: None, cull: None, depth: Some((true, LessEqual)), blend: None, format: HDR, shadow: false };
         let post = |fs, format| How { module: POST, vs: "vs_full", fs: Some(fs), second: Some(&self.post), depth: None, format, ..base };
         let h = match p {
-            Pipe::Solid | Pipe::DepthOnly => How { module: AVATAR, second: body, cull: culls, ..base },
+            Pipe::Solid | Pipe::SolidWhole | Pipe::DepthOnly => How { module: AVATAR, second: body, cull: culls, ..base },
             Pipe::Through => How { module: AVATAR, second: body, cull: culls, depth: Some((false, LessEqual)), blend: over, ..base },
+            Pipe::ShadowWhole => How { module: AVATAR, vs: "vs_shadow_whole", fs: None, second: body, shadow: true, ..base },
             Pipe::Shadow => How { module: AVATAR, vs: "vs_shadow", fs: Some("fs_shadow"), second: body, shadow: true, ..base },
             Pipe::ThingShadow => How { vs: "vs_shadow", fs: None, second: thing, shadow: true, ..base },
             Pipe::Thing => How { second: thing, ..base },
@@ -338,13 +343,17 @@ impl Pipes {
             fragment: h.fs.map(|fs| wgpu::FragmentState {
                 module: &self.modules[h.module],
                 entry_point: Some(fs),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: if p == Pipe::SolidWhole { &[("whole", 1.0)] } else { &[] }, ..Default::default() },
                 targets: if h.shadow { &[] } else { &target },
             }),
             multiview_mask: None,
             cache: None,
         })
     }
+}
+
+fn corners([a, b]: [Vec3; 2]) -> impl Iterator<Item = Vec3> {
+    (0..8).map(move |k| Vec3::new([a.x, b.x][k & 1], [a.y, b.y][k >> 1 & 1], [a.z, b.z][k >> 2]))
 }
 
 /// `n` small jobs on a few threads.
@@ -514,13 +523,36 @@ struct Shape {
     n: u32,
 }
 
+/// One of an avatar's pieces and how it is drawn.
+#[derive(Clone, Copy)]
+struct Cut {
+    piece: Piece,
+    cull: usize,
+    /// One can see through it.
+    through: bool,
+    /// Its picture leaves no holes in it.
+    whole: bool,
+}
+
+/// Which pipeline draws a piece: `kind` where all are drawn alike, none for the body as it is; `entire` while nothing of the body is
+/// gone.
+fn pipe_for(kind: Option<Pipe>, c: &Cut, entire: bool) -> (Pipe, usize) {
+    match kind {
+        Some(Pipe::Shadow) => (if c.whole && entire { Pipe::ShadowWhole } else { Pipe::Shadow }, 0),
+        Some(k) => (k, c.cull),
+        None if c.through => (Pipe::Through, c.cull),
+        None => (if c.whole && entire { Pipe::SolidWhole } else { Pipe::Solid }, c.cull),
+    }
+}
+
 /// What an avatar is made of on the card: the same for all that draw it.
 struct Avatar {
     materials: Vec<wgpu::BindGroup>,
-    pieces: Vec<(Piece, usize, bool)>,
+    pieces: Vec<Cut>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     reach: Vec<Option<[Vec3; 2]>>,
+    casts: Vec<Option<[Vec3; 2]>>,
     bones: usize,
     morphs: Morphs,
     shines: bool,
@@ -537,8 +569,7 @@ pub struct Stage {
     skins: wgpu::Buffer,
     avatar: wgpu::BindGroup,
     materials: Vec<wgpu::BindGroup>,
-    /// (its triangles, how it is culled, one can see through it)
-    pieces: Vec<(Piece, usize, bool)>,
+    pieces: Vec<Cut>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     things: wgpu::Buffer,
@@ -548,8 +579,9 @@ pub struct Stage {
     fx: Option<(wgpu::Buffer, wgpu::Buffer, usize)>,
     shadow: wgpu::TextureView,
     targets: Option<Targets>,
-    /// The box round each bone's corners at rest.
+    /// The box round each bone's corners at rest; and round every corner that has anything of it, which no corner leaves.
     reach: Vec<Option<[Vec3; 2]>>,
+    casts: Vec<Option<[Vec3; 2]>>,
     bones: usize,
     morphs: Morphs,
     shines: bool,
@@ -688,20 +720,28 @@ impl Stage {
             })
             .collect();
         let bones = model.binds.len();
-        let mut reach: Vec<Option<[Vec3; 2]>> = vec![None; bones];
-        for v in &model.vertices {
-            for (j, w) in v.joints.iter().zip(v.weights) {
-                if w > 13_000 {
-                    let p = Vec3::from(v.pos);
-                    let r = reach[*j as usize].get_or_insert([p, p]);
-                    *r = [r[0].min(p), r[1].max(p)];
+        let boxes = |least: u16| {
+            let mut boxes: Vec<Option<[Vec3; 2]>> = vec![None; bones];
+            for v in &model.vertices {
+                for (j, w) in v.joints.iter().zip(v.weights) {
+                    if w > least {
+                        let p = Vec3::from(v.pos);
+                        let r = boxes[*j as usize].get_or_insert([p, p]);
+                        *r = [r[0].min(p), r[1].max(p)];
+                    }
                 }
             }
-        }
+            boxes
+        };
+        let (reach, casts) = (boxes(13_000), boxes(0));
         let (vertices, indices) = (filled(d, q, "character corners", bytemuck::cast_slice(&model.vertices), U::VERTEX), filled(d, q, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX));
-        let pieces = model.pieces.iter().map(|p| (*p, cull_at(c.materials[p.material].cull), c.materials[p.material].alpha == Alpha::Blend)).collect();
+        let cut = |p: &Piece| {
+            let m = &c.materials[p.material];
+            Cut { piece: *p, cull: cull_at(m.cull), through: m.alpha == Alpha::Blend, whole: m.alpha == Alpha::Opaque }
+        };
+        let pieces = model.pieces.iter().map(cut).collect();
         let shines = c.materials.iter().any(|m| m.emission.iter().any(|e| *e > 0.9));
-        let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, bones, morphs: model.morphs, shines });
+        let stage = Self::with(d, q, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, shines });
         let mut player = Player::new(c, Arc::new(rig), skeleton, model.binds, &crate::acts::ACTS[0]);
         player.take_skin(&model.vertices);
         Ok(Some((stage, player)))
@@ -716,6 +756,7 @@ impl Stage {
             vertices: self.vertices.clone(),
             indices: self.indices.clone(),
             reach: self.reach.clone(),
+            casts: self.casts.clone(),
             bones: self.bones,
             morphs: self.morphs.clone(),
             shines: self.shines,
@@ -754,6 +795,7 @@ impl Stage {
             shadow,
             targets: None,
             reach: a.reach,
+            casts: a.casts,
             bones: a.bones,
             morphs: a.morphs,
             shines: a.shines,
@@ -810,6 +852,30 @@ impl Stage {
         self.taken(d, q, p, light, &shot)
     }
 
+    /// Where in the key light's picture anything is, in its clip space: its middle and half its size, with room for the shadow's soft
+    /// edge. `r` is half of what that picture shows, metres.
+    fn cast(&self, p: &Player, light_vp: Mat4, r: f32, things: &[ThingU], corners_of_meshes: &[Vec3]) -> Vec4 {
+        let (skin, u) = (&p.frame.skin, p.rig.unit);
+        let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        let mut add = |x: Vec3| {
+            let at = light_vp.project_point3(x).truncate();
+            (min, max) = (min.min(at), max.max(at));
+        };
+        if skin.opacity > 0.3 {
+            for (m, b) in self.matrices.iter().zip(&self.casts) {
+                b.iter().flat_map(|b| corners(*b)).for_each(|c| add(m.transform_point3(c)));
+            }
+        }
+        for t in things.iter().filter(|t| t.color.w >= 0.7) {
+            corners([Vec3::splat(-0.5), Vec3::splat(0.5)]).for_each(|c| add(t.m.transform_point3(c)));
+        }
+        corners_of_meshes.iter().for_each(|c| add(*c));
+        // What moves it after its bones do (the face, a smear, a glitch), and the five looks each way.
+        let more = (0.08 + skin.smear.length() + 0.17 * skin.glitch.clamp(0.0, 1.0)) * u / r + 10.0 / SHADOW as f32;
+        let (mid, half) = ((min + max) * 0.5, (max - min) * 0.5 + more);
+        if min.x > max.x { Vec4::ZERO } else { Vec4::new(mid.x, mid.y, half.x, half.y) }
+    }
+
     /// The part of the page this moment needs, in its pixels.
     fn needed(&self, p: &Player, s: &Sight, page: [f32; 2], quads: &[Quad], things: &[ThingU], corners_of_meshes: &[Vec3], ground: bool) -> Option<[Vec2; 2]> {
         let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
@@ -818,7 +884,6 @@ impl Stage {
                 (min, max) = (min.min(a), max.max(a));
             }
         };
-        let corners = |[a, b]: [Vec3; 2]| (0..8).map(move |k| Vec3::new([a.x, b.x][k & 1], [a.y, b.y][k >> 1 & 1], [a.z, b.z][k >> 2]));
         if p.frame.skin.opacity > 0.002 && p.frame.skin.dissolve < 0.999 {
             for (m, r) in self.matrices.iter().zip(self.reach.iter().cycle()) {
                 if let Some(r) = r {
@@ -1072,6 +1137,7 @@ impl Stage {
             rich: Vec4::new(if self.rich.hollows { CLOSED * solid } else { 0.0 }, ROUND, DEEP, 0.0),
             face: eyes.extend(FACE * (p.rig.body.eyes - p.rig.body.shoulders).max(0.05) * u),
             bulk,
+            cast: self.cast(p, light_vp, r, &of_things, &at_meshes),
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&self.matrices));
@@ -1110,17 +1176,16 @@ impl Stage {
         let pipe = |p: Pipe, cull: usize| pipes.get(d, p, cull);
         let t = self.targets.as_ref()?;
         let depth_of = |view, store| wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }), stencil_ops: None };
+        let entire = skin.dissolve <= 0.0;
         let body = |pass: &mut wgpu::RenderPass, kind: Option<Pipe>, which: &dyn Fn(bool) -> bool, i: u32| {
             pass.set_bind_group(1, &self.avatar, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             let shown = |mesh: usize| if i as usize == skins.len() - 1 { self.pointed == Some(mesh) } else { !self.hidden.get(mesh).is_some_and(|h| *h) };
-            for (piece, cull, through) in self.pieces.iter().filter(|p| which(p.2) && shown(p.0.mesh)) {
-                pass.set_pipeline(match kind {
-                    Some(Pipe::Shadow) => pipe(Pipe::Shadow, 0),
-                    Some(k) => pipe(k, *cull),
-                    None => pipe(if *through { Pipe::Through } else { Pipe::Solid }, *cull),
-                });
+            for c in self.pieces.iter().filter(|c| which(c.through) && shown(c.piece.mesh)) {
+                let piece = &c.piece;
+                let (p, cull) = pipe_for(kind, c, entire);
+                pass.set_pipeline(pipe(p, cull));
                 pass.set_bind_group(2, &self.materials[piece.material], &[]);
                 pass.draw_indexed(piece.first..piece.first + piece.count, 0, i..i + 1);
             }

@@ -506,3 +506,94 @@ MonoBehaviour:
     assert_eq!(c.meshes.len(), 1);
     assert_eq!(c.meshes[0].name, "Hidden");
 }
+
+/// A figure whose shoulders hang from the chest: each bone's name, the one it hangs from, and where it is.
+const BODY: [(&str, usize, [f32; 3]); 14] = [
+    ("Paper", 0, [0., 0., 0.]),
+    ("Hips", 0, [0., 1., 0.]),
+    ("Spine", 1, [0., 1.1, 0.]),
+    ("Chest", 2, [0., 1.3, 0.]),
+    ("ChestUp", 3, [0., 1.4, 0.]),
+    ("Neck", 4, [0., 1.5, 0.]),
+    ("Head", 5, [0., 1.6, 0.]),
+    ("Left shoulder", 3, [-0.05, 1.45, 0.]),
+    ("Left arm", 7, [-0.2, 1.45, 0.]),
+    ("Right shoulder", 3, [0.05, 1.45, 0.]),
+    ("Right arm", 9, [0.2, 1.45, 0.]),
+    ("Left leg", 1, [-0.1, 0.9, 0.]),
+    ("Right leg", 1, [0.1, 0.9, 0.]),
+    ("Collar", 5, [0., 1.52, 0.05]),
+];
+/// The figure with more bones, counted on from `BODY`. The last of them carries a piece to look at.
+fn dressed(more: &[(&str, usize, [f32; 3])], components: &str) -> Character {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Assets")).unwrap();
+    let file = dir.path().join("Assets/Figure.prefab");
+    let bones = [&BODY, more].concat();
+    let mut text = String::from("%YAML 1.1\n");
+    for (i, &(name, parent, at)) in bones.iter().enumerate() {
+        let (father, from) = if i == 0 { (0, [0.; 3]) } else { (200 + parent, bones[parent].2) };
+        let [x, y, z]: [f32; 3] = std::array::from_fn(|k| at[k] - from[k]);
+        text += &format!(
+            "--- !u!1 &{}\nGameObject:\n  m_Name: {name}\n  m_IsActive: 1\n--- !u!4 &{}\nTransform:\n  m_GameObject: {{fileID: {}}}\n  m_Father: {{fileID: {father}}}\n  m_LocalPosition: {{x: {x}, y: {y}, z: {z}}}\n",
+            100 + i, 200 + i, 100 + i
+        );
+    }
+    let mesh = |id: usize, on: usize| format!("--- !u!137 &{id}\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: {on}}}\n  m_Enabled: 1\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n  m_Materials:\n  - {{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}}\n");
+    text += &mesh(300, 100 + bones.len() - 1);
+    text += "--- !u!137 &301\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  m_Bones:\n";
+    text.extend((1..BODY.len()).map(|i| format!("  - {{fileID: {}}}\n", 200 + i)));
+    text += "--- !u!114 &501\nMonoBehaviour:\n  m_GameObject: {fileID: 100}\n  blueprintId: avtr_paper\n--- !u!114 &502\nMonoBehaviour:\n  m_GameObject: {fileID: 100}\n  ViewPosition: {x: 0, y: 1, z: 0}\n  customEyeLookSettings: {}\n";
+    fs::write(&file, text + components).unwrap();
+    let s = Source { project: dir.path().into(), scene_or_prefab: file, object: "Paper".into(), avatar_id: "avtr_paper".into() };
+    Character::clone(&load(&s, &Limits::default()).unwrap())
+}
+/// The body's bone the piece to look at goes with, by its name; it lies where it was made.
+fn goes_with(c: &Character, at: [f32; 3]) -> String {
+    let s = &c.skeleton;
+    let bone = c.meshes[0].skin_bones[0];
+    assert!(s.world_pos(bone).distance(at.into()) < 1e-4, "{}", s.world_pos(bone));
+    let own = std::iter::successors(Some(bone), |&i| s.parent(i)).find(|&i| i == 0 || c.humanoid.iter().any(|h| h.1 == i) || s.names[i] == "Collar" && s.names[s.parent(i).unwrap()] == "Neck");
+    s.names[own.unwrap()].clone()
+}
+const COAT: [(&str, usize, [f32; 3]); 6] = [
+    ("Coat", 0, [0., 0., 0.]),
+    ("C_Hips", 14, [0., 1., 0.]),
+    ("C_Spine", 15, [0., 1.1, 0.]),
+    ("C_Chest", 16, [0., 1.3, 0.]),
+    ("C_ChestUp", 17, [0., 1.4, 0.]),
+    ("C_Left shoulder", 18, [-0.05, 1.45, 0.]),
+];
+const LINK: &str = "--- !u!114 &503\nMonoBehaviour:\n  m_GameObject: {fileID: 115}\n  mergeTarget:\n    referencePath: Hips\n  prefix: C_\n  suffix:\n";
+
+/// A coat made for a body whose shoulders hung from another bone: its arms go with the arms all the same.
+#[test]
+fn a_linked_sleeve_finds_the_arm_that_hangs_elsewhere_on_the_body() {
+    let sleeve = |at| dressed(&[&COAT[..], &[("C_Left arm", 19, at)]].concat(), LINK);
+    assert_eq!(goes_with(&sleeve([-0.2, 1.45, 0.]), [-0.2, 1.45, 0.]), "Left arm");
+    // What is no body part by name goes by its own name, where it lies on that bone.
+    let collar = |at, more: &[_]| dressed(&[&COAT[..], more, &[("C_Collar", 19, at)]].concat(), LINK);
+    assert_eq!(goes_with(&collar([0., 1.52, 0.05], &[]), [0., 1.52, 0.05]), "Collar");
+    // Not from afar, and never one of two.
+    assert_eq!(goes_with(&collar([0., 1.52, 0.3], &[]), [0., 1.52, 0.3]), "Left shoulder");
+    assert_eq!(goes_with(&collar([0., 1.52, 0.05], &[("Collar", 1, [0., 1.52, 0.05])]), [0., 1.52, 0.05]), "Left shoulder");
+}
+
+/// A second leg, or a sleeve, that nothing links and that lies on the body's: it goes with the body's.
+#[test]
+fn a_piece_with_the_name_and_place_of_a_body_part_goes_with_it() {
+    // Whether a second left leg goes with the one the figure moves.
+    let goes = |at| {
+        let c = dressed(&[("Left leg", 1, at)], "");
+        let leg = c.bone(HumanBone::UpperLegL).unwrap();
+        c.skeleton.under(c.meshes[0].skin_bones[0], leg)
+    };
+    assert!(goes([-0.1, 0.9, 0.]));
+    assert!(!goes([-0.3, 0.9, 0.]));
+    // The body's own arm stays where it hangs, and what hangs from a helper on it goes with it.
+    let c = dressed(&[("Left arm", 7, [-0.2, 1.45, 0.]), ("Bag", 14, [-0.3, 1.45, 0.])], "");
+    let s = &c.skeleton;
+    let arm = c.bone(HumanBone::UpperArmL).unwrap();
+    assert_eq!(s.names[s.parent(arm).unwrap()], "Left shoulder");
+    assert_eq!(goes_with(&c, [-0.3, 1.45, 0.]), "Left arm");
+}

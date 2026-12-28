@@ -120,25 +120,14 @@ pub(super) fn read(c: &mut Character, rig: &mut Rig, components: &[Component]) {
         }
     }
     let s = &c.skeleton;
-    // What each hangs from once clothing is linked.
-    let above = |rig: &Rig, i: usize| if rig.target[i] != i { Some(rig.target[i]) } else { rig.hung.get(&i).copied().or(s.parent(i)) };
-    let chain = |rig: &Rig, i: usize| {
-        let mut at = Some(i);
-        let mut out = vec![];
-        while let Some(b) = at.filter(|_| out.len() < 512) {
-            out.push(b);
-            at = above(rig, b);
-        }
-        out
-    };
     let human: Vec<usize> = c.humanoid.iter().map(|h| h.1).collect();
-    let part = |rig: &Rig, i: usize| chain(rig, i).into_iter().find(|b| human.contains(b));
+    let part = |rig: &Rig, i: usize| rig.chain(s, i).into_iter().find(|b| human.contains(b));
     // A parent constraint says it all; the others only when nothing else hangs it.
     found.sort_by_key(|(_, f)| !f.parent);
     for (i, f) in found {
         let to = f.main();
         let body = human.iter().any(|&h| s.under(h, i));
-        if body || rig.target[i] != i || rig.hung.contains_key(&i) || chain(rig, to).contains(&i) {
+        if body || rig.target[i] != i || rig.hung.contains_key(&i) || rig.chain(s, to).contains(&i) {
             rest += 1;
             continue;
         }

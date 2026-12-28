@@ -27,6 +27,11 @@ fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str
     let film = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!187 &18700000\nTexture2DArray:\n  m_ColorSpace: 1\n  m_Format: 96\n  m_Width: 4\n  m_Height: 4\n  m_Depth: 2\n  image data: 16\n  _typelessdata: 000000000000000045fe000000005050\n";
     fs::write(dir.join("P9.asset"), film).unwrap();
     fs::write(dir.join("P9.asset.meta"), format!("guid: {}\n", "9".repeat(32))).unwrap();
+    // The same two in the finer kind, sixteen bytes a block.
+    let fine = "400000000000feff0100000000000000c03f800ca000feff0100000000ff00ff";
+    let film = film.replace("Format: 96", "Format: 109").replace("data: 16", "data: 32").replace("000000000000000045fe000000005050", fine);
+    fs::write(dir.join("PA.asset"), film).unwrap();
+    fs::write(dir.join("PA.asset.meta"), format!("guid: {}\n", "a".repeat(32))).unwrap();
     Character::clone(&load(&s, &Limits::default()).unwrap())
 }
 
@@ -119,13 +124,17 @@ fn a_glow_in_place_of_the_base_and_one_for_the_dark() {
 /// An eye played from a stack of pictures has the picture it stands at, never a white ball.
 #[test]
 fn a_film_shows_the_picture_it_stands_at() {
-    let film = |more: &str| load_with(POIYOMI, &[("_FlipbookTexArray", "9")], &format!("_EnableFlipbook: 1, _FlipbookReplace: 1{more}"), "");
-    let c = film("");
-    assert!(base(&c, 0.2) == [0; 3] && base(&c, 0.8) == [0; 3], "{:?}", base(&c, 0.2));
-    let c = film(", _FlipbookManualFrameControl: 1, _FlipbookCurrentFrame: 1");
-    assert!(close(base(&c, 0.2), GOLD) && close(base(&c, 0.8), GOLD), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
-    let top = image::load_from_memory(&c.pictures[c.materials[0].picture.unwrap()].data).unwrap().to_rgb8();
-    assert!(top.get_pixel(3, 0).0.iter().all(|v| *v < 60), "{:?}", top.get_pixel(3, 0));
+    for kind in ["9", "a"] {
+        let film = |more: &str| load_with(POIYOMI, &[("_FlipbookTexArray", kind)], &format!("_EnableFlipbook: 1, _FlipbookReplace: 1{more}"), "");
+        let c = film("");
+        assert!(close(base(&c, 0.2), [0; 4]) && close(base(&c, 0.8), [0; 4]), "{kind} {:?}", base(&c, 0.2));
+        let c = film(", _FlipbookManualFrameControl: 1, _FlipbookCurrentFrame: 1");
+        // (So small a picture loses a little colour beside the black when it is packed.)
+        let gold = |x| (0..3).all(|i| base(&c, x)[i].abs_diff(GOLD[i]) <= 20);
+        assert!(gold(0.2) && gold(0.8), "{kind} {:?} {:?}", base(&c, 0.2), base(&c, 0.8));
+        let top = image::load_from_memory(&c.pictures[c.materials[0].picture.unwrap()].data).unwrap().to_rgb8();
+        assert!(top.get_pixel(3, 0).0.iter().all(|v| *v < 60), "{kind} {:?}", top.get_pixel(3, 0));
+    }
 }
 
 /// A decal lies in its own rectangle.

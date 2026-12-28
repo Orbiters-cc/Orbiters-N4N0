@@ -281,6 +281,8 @@ pub enum Question {
     TopPeople,
     /// "Who might come online soon?": a chance per friend from their past presence (batch 1214 step 4).
     OnlineSoon,
+    /// "Who should I join?": the friends in the game now, where and with whom, those one can join first (batch 1260).
+    WhoToJoin,
 }
 
 /// The sentences of each question, per language (en, fr, es, pt, ja), before their fillers are dropped.
@@ -353,6 +355,29 @@ const TOP_PEOPLE: [&[&str]; 5] = [
     &["誰と一番遊んでる", "誰と一番一緒にいる", "一番一緒に遊んでる人は"],
 ];
 
+const WHO_TO_JOIN: [&[&str]; 5] = [
+    &[
+        "who should i join", "who can i join", "who could i join", "who do i join", "whom should i join", "who to join", "who should i play with", "who can i play with",
+        "who could i play with", "which friend should i join", "which friends can i join", "what friends can i join", "which friend can i join", "who should i hang out with",
+        "who can i hang out with", "tell me who i should join", "tell me who to join", "who should i go see", "who should i join right now", "who should i join tonight",
+        "is there anyone i can join", "can i join anyone", "can i join someone", "find someone to join", "find me someone to join", "suggest someone to join",
+    ],
+    &[
+        "qui je peux rejoindre", "qui puis je rejoindre", "qui est ce que je peux rejoindre", "qui je devrais rejoindre", "qui devrais je rejoindre", "qui rejoindre",
+        "je rejoins qui", "je peux rejoindre qui", "je devrais rejoindre qui", "quel ami rejoindre", "quels amis je peux rejoindre", "avec qui je peux jouer",
+        "avec qui je pourrais jouer", "avec qui jouer", "dis moi qui rejoindre", "dis moi qui je peux rejoindre", "dis moi qui je devrais rejoindre",
+    ],
+    &[
+        "a quién me uno", "con quién me uno", "a quién puedo unirme", "a quién debería unirme", "a quién me puedo unir", "con quién puedo jugar", "con quién podría jugar",
+        "con quién debería jugar", "a qué amigo me uno", "dime a quién unirme",
+    ],
+    &[
+        "com quem eu posso jogar", "com quem posso jogar", "com quem eu devo jogar", "com quem eu jogo", "em quem eu entro", "quem eu posso acompanhar", "a quem eu me junto",
+        "a quem posso me juntar", "em qual amigo eu entro", "me diz com quem jogar",
+    ],
+    &["誰にジョインすればいい", "誰にジョインできる", "誰にジョインしたらいい", "誰にjoinすればいい", "誰にjoinできる", "誰のところに行けばいい", "誰と遊べばいい", "誰と遊べる", "誰と遊ぼう"],
+];
+
 const ONLINE_SOON: [&[&str]; 5] = [
     &[
         "who might come online soon", "who will come online soon", "who's coming online soon", "who is coming online soon", "who might be online soon",
@@ -379,6 +404,7 @@ fn questions() -> &'static HashMap<String, Question> {
             (PLAYED_THIS_WEEK, Question::PlayedThisWeek),
             (TOP_PEOPLE, Question::TopPeople),
             (ONLINE_SOON, Question::OnlineSoon),
+            (WHO_TO_JOIN, Question::WhoToJoin),
         ] {
             for (lang, list) in sentences.iter().enumerate() {
                 for s in list.iter() {
@@ -429,6 +455,11 @@ mod question_tests {
         for said in ["who might come online soon?", "Who will be online soon", "qui va se connecter bientôt ?", "¿Quién podría conectarse pronto?", "quem vai ficar online logo?", "もうすぐオンラインになりそうな人は？"] {
             assert_eq!(question(said), Some(Question::OnlineSoon), "{said}");
         }
+        // Batch 1260: who is here to join, never who might come later.
+        for said in ["Who should I join?", "N4N0, who can I join right now?", "tell me who I should join", "qui je peux rejoindre ?", "Je rejoins qui ?", "¿A quién me uno?", "com quem posso jogar?", "誰にジョインすればいい？"] {
+            assert_eq!(question(said), Some(Question::WhoToJoin), "{said}");
+        }
+        assert_eq!(question("should I join Kira"), None, "a friend named: the model");
         assert_eq!(question("will Kira come online soon"), None, "a friend named: the model");
         assert_eq!(question("what's my favorite map in Japan"), None, "more than the question: the model");
         // More than the question: the model.

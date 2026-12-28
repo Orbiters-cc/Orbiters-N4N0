@@ -18,6 +18,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod placement;
 pub mod space;
 
 /// A group as a friend's list (or the account's own) shows it: enough for a node and its label.
@@ -33,11 +34,14 @@ pub struct Seen {
     pub icon_url: String,
     #[serde(default)]
     pub member_count: Option<u32>,
+    /// When it posted last (Unix seconds; 0: never). `None`: not read (what was kept before batch 1260 did not say).
+    #[serde(default)]
+    pub last_post: Option<i64>,
 }
 
 impl Seen {
     pub fn of(card: &crate::groups::GroupCard) -> Self {
-        Seen { id: card.id.clone(), name: card.name.clone(), short_code: card.short_code.clone(), discriminator: card.discriminator.clone(), icon_url: card.icon_url.clone(), member_count: card.member_count }
+        Seen { id: card.id.clone(), name: card.name.clone(), short_code: card.short_code.clone(), discriminator: card.discriminator.clone(), icon_url: card.icon_url.clone(), member_count: card.member_count, last_post: card.last_post }
     }
 }
 
@@ -62,7 +66,7 @@ pub struct Found {
 
 impl Found {
     pub fn seen(&self) -> Seen {
-        Seen { id: self.id.clone(), name: self.name.clone(), short_code: self.short_code.clone(), discriminator: self.discriminator.clone(), icon_url: self.icon_url.clone(), member_count: self.member_count }
+        Seen { id: self.id.clone(), name: self.name.clone(), short_code: self.short_code.clone(), discriminator: self.discriminator.clone(), icon_url: self.icon_url.clone(), member_count: self.member_count, last_post: None }
     }
 }
 
@@ -254,14 +258,14 @@ impl Crawl {
 }
 
 /// About how long the friends left take at the budget's pace (seconds): the next look, then one friend every
-/// [`Budget::every`], never more than [`Budget::per_hour`] an hour.
+/// [`Budget::every`], and the rest of the hour waited out after each [`Budget::per_hour`] of them.
 pub fn time_left(progress: Progress, next_in: i64, budget: &Budget) -> i64 {
     let left = progress.friends.saturating_sub(progress.read) as i64;
     if left == 0 {
         return 0;
     }
-    let every = budget.every.max(3600 / i64::from(budget.per_hour.max(1)));
-    next_in.max(0) + (left - 1) * every
+    let hour = i64::from(budget.per_hour.max(1));
+    next_in.max(0) + (left - 1) * budget.every + (left - 1) / hour * (3600 - hour * budget.every).max(0)
 }
 
 pub fn progress(friends: &[String], reads: &Reads) -> Progress {
@@ -745,7 +749,7 @@ pub fn synthetic(friends: usize, groups: usize) -> Input {
         .map(|i| {
             let h = (i as u64).wrapping_mul(0x9e37_79b9) >> 7;
             let (a, b) = (WORDS[(h % 24) as usize], WORDS[((h / 24) % 24) as usize]);
-            Seen { id: format!("grp_{:08x}-0000-4000-8000-{:012x}", i, i), name: if a == b { format!("{a} {i}") } else { format!("{a} {b}") }, short_code: format!("{}{}", &a[..1], &b[..1]).to_uppercase(), discriminator: format!("{:04}", i % 10_000), icon_url: String::new(), member_count: Some(20 + (i as u32 * 37) % 4000) }
+            Seen { id: format!("grp_{:08x}-0000-4000-8000-{:012x}", i, i), name: if a == b { format!("{a} {i}") } else { format!("{a} {b}") }, short_code: format!("{}{}", &a[..1], &b[..1]).to_uppercase(), discriminator: format!("{:04}", i % 10_000), icon_url: String::new(), member_count: Some(20 + (i as u32 * 37) % 4000), last_post: None }
         })
         .collect();
     let clusters = 9usize;
@@ -1003,7 +1007,8 @@ mod tests {
         assert_eq!(time_left(p, 5, &BUDGET), 5 + 222 * BUDGET.every);
         assert_eq!(time_left(Progress { read: 223, ..p }, 5, &BUDGET), 0, "all read: nothing left");
         let slow = Budget { every: 1, per_hour: 60, ..BUDGET };
-        assert_eq!(time_left(Progress { friends: 3, read: 1, hidden: 0 }, 0, &slow), 60, "the hourly bound wins over every");
+        assert_eq!(time_left(Progress { friends: 61, read: 1, hidden: 0 }, 0, &slow), 59, "an hour's worth goes at every");
+        assert_eq!(time_left(Progress { friends: 122, read: 1, hidden: 0 }, 0, &slow), 2 * 3600, "more waits for the next hour");
         // The window gets it over the wire, older answers without it too.
         let old: Input = serde_json::from_str(r#"{"groups":[],"friends":[],"mine":[],"time":[],"progress":{"friends":1,"read":0,"hidden":0}}"#).unwrap();
         assert_eq!(old.crawl, Crawl::default());

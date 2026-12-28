@@ -33,6 +33,7 @@ pub mod tool_origin;
 pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
+pub mod friend_graph;
 pub mod group_explore;
 pub mod here;
 pub mod keyframes;

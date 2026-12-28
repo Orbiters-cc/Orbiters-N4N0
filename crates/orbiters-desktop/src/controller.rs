@@ -826,6 +826,7 @@ impl Controller {
         self.start_vrchat_login();
         self.start_vrchat_kept();
         self.start_groups_explore();
+        self.start_friends_graph();
         stage("sign-in loops"); // i18n: not shown (the start trace)
         self.start_launcher();
         drop(network);

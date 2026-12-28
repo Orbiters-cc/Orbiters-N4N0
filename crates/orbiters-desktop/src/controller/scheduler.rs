@@ -2,7 +2,7 @@
 //!
 //! Replaces 20+ dedicated sleeping OS threads (`account`, `language`, `presence`, `explorer`,
 //! `shared-inbox`, `vrchat-link`, `vrchat-service`, `world-captures`, `world-feedback-*`, `perf`,
-//! `vrchat-feature`, `groups-explore`, `calls`, `social-messages`, `avatar-gun`, `shared-view`,
+//! `vrchat-feature`, `groups-explore`, `friends-graph`, `calls`, `social-messages`, `avatar-gun`, `shared-view`,
 //! `devices`, `launcher`, `updates`, `n4n0-watch`, `n4n0-resources`, `vrchat-kept`, `addon-host`,
 //! `vr-audio`, `fps-booster`, `diagnostics-names`) with two lightweight lanes:
 //! - [`Lane::Local`]: 1 shared thread (`ctl-local`) for fast non-blocking local/state loops.

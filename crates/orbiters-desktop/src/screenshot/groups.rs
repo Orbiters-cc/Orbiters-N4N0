@@ -212,6 +212,7 @@ fn card(i: u32, name: &str, code: &str, owner: bool, rights: &[&str], members: u
         online_count: Some(members / 9),
         owner,
         permissions: s(rights),
+        last_post: None,
     }
 }
 

@@ -56,7 +56,7 @@ mod language_live;
 mod theme_live;
 mod vrchat_login;
 mod live_cards;
-mod launcher;
+pub(crate) mod launcher;
 mod groups;
 mod launcher_real;
 mod vrchat_kept;
@@ -121,6 +121,7 @@ mod capture_3d_window;
 mod b1219_tools;
 mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
+pub(crate) mod b1260_graph;
 mod b1233_rows;
 mod b1234_rows;
 mod b1219_social_player;
@@ -3777,6 +3778,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1252_figure::append(&mut scenarios);
     // Batch 1253: Play in VR on a Mac.
     mac_b1253_vr::append(&mut scenarios);
+    // Batch 1260: the friends' graph, and Explore groups' placements and pictures.
+    b1260_graph::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3851,7 +3854,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         if layers.is_some() {
             // The narrow windows' scenes, in one.
             match sc.name {
-                name if name.starts_with("launcher-small") || name.starts_with("mac-b1253-vr-small") => size.x = 880.0,
+                name if name.starts_with("launcher-small") || name.starts_with("mac-b1253-vr-small") || matches!(name, "graph-button-narrow" | "graph-friends-narrow") => size.x = 880.0,
                 "projects-preview-sheet" => size.x = 1040.0,
                 _ => {}
             }
@@ -4140,6 +4143,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1216_shell::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1233_groups_3d::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1233_groups_3d::act(sc.name, f, size));
+        b1260_graph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        input.events.extend(b1260_graph::act(sc.name, f, size));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);

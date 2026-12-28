@@ -1390,6 +1390,99 @@ impl Drop for Pictures {
     }
 }
 
+/// Pictures as pixels, for what draws them from a texture of its own (a graph's atlas, `crate::pages::graph3d`): read by the same
+/// pool as every page's, each handed over once and not kept here.
+pub struct Pixels {
+    asker: pool::Asker,
+    done: Arc<Mutex<Vec<Loaded>>>,
+    slots: HashMap<Picture, Asked>,
+    /// Made-up pictures, nothing read (pictures of the pages, the bench).
+    stand_in: Option<StandIn>,
+}
+
+/// A made-up picture for an address.
+pub type StandIn = Arc<dyn Fn(&str) -> ColorImage + Send + Sync>;
+
+enum Asked {
+    Reading { tries: u8, used: f64 },
+    Given,
+    Missing { since: f64, tries: u8 },
+}
+
+impl Pixels {
+    pub fn new(ctx: &egui::Context, backend: Option<crate::backend::Ctl>) -> Self {
+        let pictures = Pictures::with_backend(ctx, backend);
+        Self { asker: pictures.asker.clone(), done: pictures.done.clone(), slots: HashMap::new(), stand_in: None }
+    }
+
+    /// `picture` is on show at `now` (egui's clock): it is read, or read again after its wait when it could not be.
+    pub fn want(&mut self, now: f64, picture: &Picture) {
+        let tries = match self.slots.get_mut(picture) {
+            Some(Asked::Given) => return,
+            Some(Asked::Reading { used, .. }) => {
+                *used = now;
+                return;
+            }
+            Some(Asked::Missing { since, tries }) => match retry_after(picture, *tries) {
+                Some(wait) if now - *since >= wait => *tries,
+                _ => return,
+            },
+            None => 0,
+        };
+        self.slots.insert(picture.clone(), Asked::Reading { tries, used: now });
+        match (&self.stand_in, picture) {
+            (Some(of), Picture::Profile { url, .. }) => self.done.locked().push((picture.clone(), Ok(Some(of(url))), false)),
+            _ => pool::pool().ask(picture, self.asker.clone()),
+        }
+    }
+
+    /// What was read since the last time (a person's picture before their new one may come first). What nobody wanted for a while
+    /// leaves the queue.
+    pub fn arrived(&mut self, now: f64) -> Vec<(Picture, ColorImage)> {
+        let slots = &mut self.slots;
+        let stale = |a: &Asked| matches!(a, Asked::Reading { used, .. } if now - used > STALE_REQUEST);
+        if slots.values().any(stale) {
+            pool::pool().let_go(self.asker.set, |p| slots.get(p).is_some_and(stale));
+            slots.retain(|_, a| !stale(a));
+        }
+        let mut out = Vec::new();
+        for (picture, image, interim) in std::mem::take(&mut *self.done.locked()) {
+            let Some(asked) = slots.get_mut(&picture) else { continue };
+            let tries = if let Asked::Reading { tries, .. } = asked { *tries } else { 0 };
+            match image {
+                Ok(Some(image)) => {
+                    if !interim {
+                        *asked = Asked::Given;
+                    }
+                    out.push((picture, image));
+                }
+                Ok(None) if !interim => *asked = Asked::Missing { since: now, tries: tries.saturating_add(1).min(NEVER - 1) },
+                Err(()) => *asked = Asked::Missing { since: now, tries: NEVER },
+                Ok(None) => {}
+            }
+        }
+        out
+    }
+
+    /// Its pixels are gone: it is read again when it is wanted.
+    pub fn let_go(&mut self, picture: &Picture) {
+        self.slots.remove(picture);
+    }
+    pub fn forget(&mut self) {
+        pool::pool().let_go(self.asker.set, |_| true);
+        self.slots.clear();
+    }
+    pub fn stand_in(&mut self, of: StandIn) {
+        self.stand_in = Some(of);
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        pool::pool().let_go(self.asker.set, |_| true);
+    }
+}
+
 /// [`Picture::World`] and [`Picture::Avatar`] as a loader reads them.
 #[cfg(test)]
 pub(crate) fn read_for_tests(backend: &crate::backend::Ctl, picture: &Picture) -> Option<ColorImage> {

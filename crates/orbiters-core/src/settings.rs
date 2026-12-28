@@ -239,6 +239,8 @@ pub struct Settings {
     pub photos_card_size: f32,
     /// Explore groups shows its graph in 3D, as chosen beside its views (batch 1233, row 26).
     pub groups_graph_3d: bool,
+    /// How Explore groups places the groups, as chosen over its graph (batch 1260).
+    pub groups_graph_placement: crate::group_explore::placement::Placement,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
     /// The other VRChat tools whose databases N4N0 keeps up to date while they are closed (batch 1235). Off until turned on: they are
@@ -1660,6 +1662,7 @@ impl Default for Settings {
             photos_layout: GalleryLayout::default(),
             photos_card_size: 1.0,
             groups_graph_3d: false,
+            groups_graph_placement: Default::default(),
             db_backup_dir: None,
             other_tools: OtherToolsSettings::default(),
             picture_folders: Vec::new(),

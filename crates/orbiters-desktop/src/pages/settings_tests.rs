@@ -924,7 +924,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 47] = [
+const DEPENDENT: [&str; 50] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -939,8 +939,11 @@ const DEPENDENT: [&str; 47] = [
     "appearance.retro-color",
     "appearance.retro-pictures",
     "appearance.background-colors",
+    "appearance.background-style",
+    "appearance.background-grain",
     "appearance.motion",
     "appearance.picture",
+    "appearance.rain",
     "appearance.speed",
     "appearance.filter",
     "appearance.filter-opacity",
@@ -1444,7 +1447,7 @@ fn appearance_is_chosen_in_one_press_and_put_back_in_one() {
     };
     let tile = |h: &Harness, key: &str, n: usize| h.state.seen_controls.iter().filter(|(_, k, _)| k == key).nth(n).map(|(_, _, r)| *r).unwrap_or_else(|| panic!("{key} {n}"));
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 4400.0);
     h.snap.settings.appearance = AppearanceSettings::default();
     h.open("appearance");
     let (_, on) = orbiters_ui::widgets::control(&h.ctx, "Reset").expect("Reset is drawn");

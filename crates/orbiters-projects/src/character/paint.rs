@@ -18,7 +18,13 @@ struct Map {
     mesh: bool,
     /// Of what is not laid by the mesh: a matcap, of which only the disc in the middle is ever seen.
     disc: bool,
+    /// Which of a stack of pictures.
+    frame: u32,
+    hue: Hue,
 }
+
+/// A hue shift: by how much, plain or in OKLab, and shifted or chosen.
+type Hue = Option<(f32, bool, bool)>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Mask {
@@ -97,7 +103,7 @@ struct Place {
 enum Step {
     /// Hue (turns; HSV, or OKLab), gamma, saturation and brightness, each where its mask says (R hue, A gamma, B saturation, G
     /// brightness).
-    Adjust { mask: Option<Map>, hue: Option<(f32, bool, bool)>, saturation: f32, brightness: f32, gamma: f32 },
+    Adjust { mask: Option<Map>, hue: Hue, saturation: f32, brightness: f32, gamma: f32 },
     /// lilToon's: hue, saturation, value, gamma.
     Tone { mask: Option<Map>, hsvg: [f32; 4] },
     Layer { map: Option<Map>, place: Option<Place>, clip: bool, color: [f32; 4], amount: f32, mask: Mask, blend: Blend, of_base: f32 },
@@ -111,7 +117,18 @@ struct Glow {
     strength: f32,
     mask: Mask,
     of_base: f32,
-    replace: bool,
+    over: Over,
+}
+
+/// What a glow leaves of the colour under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    /// All of it.
+    Nothing,
+    /// Poiyomi's: as much less as it is bright, with its own colour laid there as well.
+    Bright,
+    /// lilToon's: as much less as it covers.
+    Cover,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,12 +174,12 @@ impl Default for Mask {
 fn map(p: &Props, name: &str, uv: &str) -> Option<Map> {
     let (guid, scale, offset) = p.placed(name)?;
     let uv = p.f(uv, 0.).round() as i64;
-    Some(Map { guid, scale, offset, mesh: uv == 0, disc: uv == 9 })
+    Some(Map { guid, scale, offset, mesh: uv == 0, disc: uv == 9, frame: 0, hue: None })
 }
 
 fn matcap(p: &Props, name: &str) -> Option<Map> {
     let (guid, ..) = p.placed(name)?;
-    Some(Map { guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true })
+    Some(Map { guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true, frame: 0, hue: None })
 }
 
 /// Poiyomi's numbered mask (1 is the first picture's red) and how it meets another.
@@ -198,6 +215,17 @@ impl Paint {
                 }
                 _ => own,
             }
+        };
+        let laid_as = |k: &str| match p.f(k, 0.).round() as i64 {
+            1 => Blend::Darken,
+            2 => Blend::Multiply,
+            5 => Blend::Lighten,
+            6 => Blend::Screen,
+            7 => Blend::Subtract,
+            8 => Blend::Add,
+            9 => Blend::Overlay,
+            20 => Blend::Mixed,
+            _ => Blend::Replace,
         };
         let mut s = Self::default();
         s.around = map(p, "_MainTex", "_MainTexUV").filter(|m| !m.mesh);
@@ -249,17 +277,7 @@ impl Paint {
                 dissolve: None,
             };
             let tint = color(&format!("_DecalColor{n}"), &format!("_DecalColor{n}ThemeIndex"));
-            let blend = match p.f(&format!("_DecalBlendType{n}"), 0.).round() as i64 {
-                1 => Blend::Darken,
-                2 => Blend::Multiply,
-                5 => Blend::Lighten,
-                6 => Blend::Screen,
-                7 => Blend::Subtract,
-                8 => Blend::Add,
-                9 => Blend::Overlay,
-                20 => Blend::Mixed,
-                _ => Blend::Replace,
-            };
+            let blend = laid_as(&format!("_DecalBlendType{n}"));
             let amount = p.f(&format!("_DecalBlendAlpha{n}"), 1.);
             let shine = p.f(&format!("_DecalEmissionStrength{n}"), 0.) * amount * tint[3];
             if shine > 0. {
@@ -270,7 +288,7 @@ impl Paint {
                     strength: shine,
                     mask: mask.clone(),
                     of_base: 0.,
-                    replace: false,
+                    over: Over::Nothing,
                 });
             }
             s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, mask, blend, of_base: 0. });
@@ -313,8 +331,43 @@ impl Paint {
             lay("Mixed", 0., Blend::Mixed);
             let shine = p.f(&key("EmissionStrength"), 0.) * tint[3];
             if shine > 0. {
-                s.glow.push(Glow { map: picture, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, mask, of_base: 0., replace: false });
+                s.glow.push(Glow { map: picture, place: None, color: [tint[0], tint[1], tint[2]], strength: shine, mask, of_base: 0., over: Over::Nothing });
             }
+        }
+        if let Some(mut film) = map(p, "_FlipbookTexArray", "_FlipbookTexArrayUV").filter(|_| on("_EnableFlipbook")) {
+            // A film: the picture it stands at, else its first.
+            film.frame = match (on("_FlipbookManualFrameControl"), on("_FlipbookStartAndEnd")) {
+                (true, _) => p.f("_FlipbookCurrentFrame", 0.),
+                (_, true) => p.f("_FlipbookStartFrame", 0.),
+                _ => p.f("_FlipbookFrameOffset", 0.),
+            }
+            .max(0.) as u32;
+            film.hue = on("_FlipbookHueShiftEnabled")
+                .then(|| (p.f("_FlipbookHueShift", 0.), p.f("_FlipbookHueShiftColorSpace", 0.) > 0.5, p.f("_FlipbookHueSelectOrShift", 1.) > 0.5));
+            let [w, h, x, y] = p.color("_FlipbookScaleOffset").unwrap_or([1., 1., 0., 0.]);
+            let place = film.mesh.then(|| Place {
+                at: [0.5 + x, 0.5 + y],
+                size: [w, h],
+                turn: p.f("_FlipbookRotation", 0.),
+                sides: p.color("_FlipbookSideOffset").unwrap_or_default(),
+                symmetry: 0,
+                tiled: on("_FlipbookTiled"),
+            });
+            let mask = Mask {
+                map: map(p, "_FlipbookMask", "_FlipbookMaskUV"),
+                channel: p.f("_FlipbookMaskChannel", 0.).round() as usize,
+                more: global(p, "_FlipbookMaskGlobalMask", "_FlipbookMaskGlobalMaskBlendType"),
+                ..Mask::default()
+            };
+            let tint = color("_FlipbookColor", "_FlipbookColorThemeIndex");
+            let amount = p.f("_FlipbookReplace", 1.);
+            let shine = p.f("_FlipbookEmissionStrength", 0.) * amount * tint[3];
+            let map = Some(film);
+            if shine > 0. {
+                let (map, place, mask) = (map.clone(), place.clone(), mask.clone());
+                s.glow.push(Glow { map, place, color: [tint[0], tint[1], tint[2]], strength: shine, mask, of_base: 0., over: Over::Nothing });
+            }
+            s.base.push(Step::Layer { map, place, clip: false, color: tint, amount, mask, blend: laid_as("_FlipbookBlendType"), of_base: 0. });
         }
         for (i, n) in ["", "1", "2", "3"].into_iter().enumerate() {
             let key = |k: &str| format!("_{k}{n}");
@@ -326,8 +379,8 @@ impl Paint {
                 strength *= (p.f(&key("EmissiveBlink_Min"), 0.) + p.f(&key("EmissiveBlink_Max"), 1.)) * 0.5;
             }
             if on(&key("EnableGITDEmission")) {
-                // Glows in the dark: the page is lit.
-                strength *= p.f(&key("GITDEMaxEmissionMultiplier"), 0.);
+                // Glows in the dark: between its darkest and its brightest, as in most worlds.
+                strength *= (p.f(&key("GITDEMinEmissionMultiplier"), 1.) + p.f(&key("GITDEMaxEmissionMultiplier"), 0.)) * 0.5;
             }
             if on(&key("ScrollingEmission")) {
                 // A band that runs over the body: what it gives on the whole.
@@ -354,7 +407,7 @@ impl Paint {
                     dissolve: None,
                 },
                 of_base: p.f(&key("EmissionBaseColorAsMap"), 0.),
-                replace: on(&format!("_EmissionReplace{i}")),
+                over: if on(&format!("_EmissionReplace{i}")) { Over::Bright } else { Over::Nothing },
             });
         }
         s
@@ -452,7 +505,7 @@ impl Paint {
                 strength,
                 mask: whole(&format!("{k}BlendMask")),
                 of_base,
-                replace: how == Blend::Replace,
+                over: if how == Blend::Replace { Over::Cover } else { Over::Nothing },
             });
         }
         s
@@ -481,7 +534,7 @@ impl Paint {
                 strength: 1.,
                 mask: Mask::default(),
                 of_base: 0.,
-                replace: false,
+                over: Over::Nothing,
             });
         }
         s
@@ -510,7 +563,7 @@ impl Paint {
 
     /// Its base colour is not the main picture as it is.
     fn covers(&self) -> bool {
-        self.around.is_some() || self.holes.is_some() || !self.base.is_empty() || self.glow.iter().any(|g| g.replace)
+        self.around.is_some() || self.holes.is_some() || !self.base.is_empty() || self.glow.iter().any(|g| g.over != Over::Nothing)
     }
 }
 
@@ -544,7 +597,7 @@ impl Mask {
 
 /// One material's pictures, decoded.
 #[derive(Default)]
-struct Pictures(HashMap<String, Decoded>);
+struct Pictures(HashMap<(String, u32), Decoded>);
 struct Decoded {
     image: image::RgbaImage,
     /// Unity reads its colours as sRGB.
@@ -568,13 +621,14 @@ pub(super) fn to_srgb(v: f32) -> u8 {
 }
 
 impl Decoded {
-    fn read(path: &std::path::Path, limits: &Limits, side: u32) -> Result<Self> {
-        let image = texture::decode(path, limits.max_texture_bytes)?;
+    fn read(path: &std::path::Path, limits: &Limits, side: u32, frame: u32) -> Result<Self> {
+        let native = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("asset"));
+        let (image, srgb) = if native { frames::read(path, frame)? } else { (texture::decode(path, limits.max_texture_bytes)?, true) };
         let (w, h) = image.dimensions();
         let scale = side as f32 / w.max(h) as f32;
         let image = if scale >= 1. { image } else { image::imageops::thumbnail(&image, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1)) };
         // Its import's own word; Unity's default is a colour picture.
-        let srgb = std::fs::read_to_string(prefab::meta_path(path)).map_or(true, |t| !t.contains("sRGBTexture: 0"));
+        let srgb = srgb && std::fs::read_to_string(prefab::meta_path(path)).map_or(true, |t| !t.contains("sRGBTexture: 0"));
         let mut d = Self { image, srgb, mean: [[0.; 4]; 2] };
         let (w, h) = d.image.dimensions();
         let (mut sums, mut counts) = ([[0f64; 4]; 2], [0f64; 2]);
@@ -618,11 +672,25 @@ impl Decoded {
     }
 }
 
+impl Map {
+    fn key(&self) -> (String, u32) {
+        (self.guid.clone(), self.frame)
+    }
+}
+
 impl Pictures {
+    fn of(&self, m: &Map) -> Option<&Decoded> {
+        // Asked for at every pixel: found without a copy of its name.
+        self.0.iter().find(|(k, _)| k.1 == m.frame && k.0 == m.guid).map(|x| x.1)
+    }
+
     /// The colour at the mesh's own UV; what cannot be read is Unity's white.
     fn at(&self, m: &Map, uv: Vec2) -> [f32; 4] {
-        let Some(d) = self.0.get(&m.guid) else { return [1.; 4] };
-        if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] }
+        let Some(d) = self.of(m) else { return [1.; 4] };
+        let c = if m.mesh { d.sample(uv * Vec2::from(m.scale) + Vec2::from(m.offset)) } else { d.mean[usize::from(m.disc)] };
+        let Some((by, plain, shift)) = m.hue else { return c };
+        let v = hue_shift(Vec3::new(c[0], c[1], c[2]), by, plain, shift).max(Vec3::ZERO);
+        [v.x, v.y, v.z, c[3]]
     }
 
     /// The colour of a layer there, nothing outside of what it is clipped to.
@@ -659,10 +727,12 @@ impl Pictures {
 }
 
 impl Glow {
-    fn at(&self, pics: &Pictures, uv: Vec2, base: Vec3) -> Vec3 {
+    /// Its light there, and how far it covers what is under it.
+    fn at(&self, pics: &Pictures, uv: Vec2, base: Vec3) -> (Vec3, f32) {
         let c = pics.layer(&self.map, &self.place, false, uv);
         let light = Vec3::new(c[0], c[1], c[2]) * Vec3::from(self.color) * Vec3::ONE.lerp(base, self.of_base.clamp(0., 1.));
-        (light * (self.strength * c[3] * self.mask.at(pics, uv))).max(Vec3::ZERO)
+        let cover = self.strength * c[3] * self.mask.at(pics, uv);
+        ((light * cover).max(Vec3::ZERO), cover)
     }
 }
 
@@ -769,21 +839,25 @@ impl Job {
     /// What glows there, and the base colour that is left under it.
     fn lit(&self, pics: &Pictures, uv: Vec2) -> (Vec3, Vec3, f32) {
         let (mut base, alpha) = self.base(pics, uv);
-        let (mut glow, mut over) = (Vec3::ZERO, 0f32);
+        let (mut glow, mut left, mut laid) = (Vec3::ZERO, 1f32, Vec3::ZERO);
         for g in &self.paint.glow {
-            let l = g.at(pics, uv, base);
-            glow += l;
-            if g.replace {
-                over = over.max(l.max_element());
+            let (light, cover) = g.at(pics, uv, base);
+            glow += light;
+            match g.over {
+                Over::Nothing => {}
+                Over::Bright => laid += light,
+                Over::Cover => left *= 1. - cover.clamp(0., 1.),
             }
         }
-        base *= 1. - over.min(1.);
+        let bright = laid.max_element().min(1.);
+        glow += laid.min(Vec3::ONE) * bright;
+        base *= left * (1. - bright);
         (glow, base, alpha)
     }
 
     /// How large a picture `maps` ask for, none when no picture of them is laid by the mesh.
     fn size<'a>(pics: &Pictures, maps: impl Iterator<Item = &'a Map>, side: u32) -> Option<(u32, u32)> {
-        let sizes = maps.filter(|m| m.mesh).filter_map(|m| pics.0.get(&m.guid)).map(|d| d.image.dimensions());
+        let sizes = maps.filter(|m| m.mesh).filter_map(|m| pics.of(m)).map(|d| d.image.dimensions());
         let (w, h) = sizes.fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         (w > 0).then_some((w.min(side), h.min(side)))
     }
@@ -807,16 +881,16 @@ impl Job {
         limits.check("painting avatar materials")?;
         // A picture that cannot be read lays nothing on: never a white body.
         let mut job = self.clone();
-        let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| !pics.0.contains_key(&m.guid));
+        let lost = |m: &Option<Map>| m.as_ref().is_some_and(|m| pics.of(m).is_none());
         job.paint.base.retain(|s| !matches!(s, Step::Layer { map, .. } if lost(map)));
         job.paint.glow.retain(|g| !lost(&g.map));
-        if job.paint.holes.as_ref().is_some_and(|h| !pics.0.contains_key(&h.map.guid)) {
+        if job.paint.holes.as_ref().is_some_and(|h| pics.of(&h.map).is_none()) {
             job.paint.holes = None;
         }
         let mut done = Done { base: None, color: None, glow: None, emission: [0.; 3] };
         if job.paint.covers() {
             let mut base = Paint { glow: vec![], ..job.paint.clone() };
-            base.glow.extend(job.paint.glow.iter().filter(|g| g.replace).cloned());
+            base.glow.extend(job.paint.glow.iter().filter(|g| g.over != Over::Nothing).cloned());
             let size = Self::size(pics, job.main.iter().chain(base.maps()), self.side);
             if let Some(size) = size {
                 let pixels = job.render(size, limits, |uv| {
@@ -884,7 +958,7 @@ impl Jobs {
             return true;
         }
         let around = paint.around.clone();
-        let main = around.or_else(|| main.clone().map(|guid| Map { guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false }));
+        let main = around.or_else(|| main.clone().map(|guid| Map { guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, frame: 0, hue: None }));
         let job = Job { paint, main, color: m.color, tiling: m.tiling, offset: m.offset, side };
         match self.0.iter_mut().find(|j| j.0 == job) {
             Some(j) => j.1.push(at),
@@ -896,28 +970,28 @@ impl Jobs {
     pub(super) fn run(self, loader: &mut Loader, c: &mut Character) -> Result<()> {
         let limits = loader.limits;
         // Each picture read once, as large as the most demanding material asks: a mask or a layer is seldom seen closer.
-        let mut wanted: Vec<(String, u32)> = vec![];
+        let mut wanted: Vec<((String, u32), u32)> = vec![];
         for (job, _) in &self.0 {
             for (m, side) in job.main.iter().map(|m| (m, job.side)).chain(job.paint.maps().into_iter().map(|m| (m, job.side.min(1024)))) {
-                match wanted.iter_mut().find(|w| w.0 == m.guid) {
+                match wanted.iter_mut().find(|w| w.0 == m.key()) {
                     Some(w) => w.1 = w.1.max(side),
-                    None => wanted.push((m.guid.clone(), side)),
+                    None => wanted.push((m.key(), side)),
                 }
             }
         }
-        let paths: Vec<_> = wanted.iter().map(|(g, side)| (loader.assets.path(g), *side)).collect();
-        let read = build::in_parallel(&paths, limits, |(path, side)| -> Result<Decoded> {
+        let paths: Vec<_> = wanted.iter().map(|((g, frame), side)| (loader.assets.path(g), *frame, *side)).collect();
+        let read = build::in_parallel(&paths, limits, |(path, frame, side)| -> Result<Decoded> {
             limits.check("reading avatar pictures")?;
-            Decoded::read(path.as_ref().context("missing picture")?, limits, *side)
+            Decoded::read(path.as_ref().context("missing picture")?, limits, *side, *frame)
         });
         loader.files.extend(paths.into_iter().filter_map(|p| p.0));
         let mut pics = Pictures::default();
-        for ((guid, _), d) in wanted.into_iter().zip(read) {
+        for ((key, _), d) in wanted.into_iter().zip(read) {
             match d {
                 Ok(d) => {
-                    pics.0.insert(guid, d);
+                    pics.0.insert(key, d);
                 }
-                Err(e) => loader.missing.push(format!("Picture {guid}: {e}")),
+                Err(e) => loader.missing.push(format!("Picture {}: {e}", key.0)),
             }
         }
         for (job, materials) in self.0 {

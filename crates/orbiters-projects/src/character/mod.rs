@@ -4,6 +4,7 @@ use crate::discovery::Project;
 pub use crate::scene::Limits;
 mod cache;
 mod components;
+mod frames;
 mod fx;
 mod expressions;
 pub(crate) mod eyes;

@@ -22,6 +22,11 @@ fn load_with(shader: &str, textures: &[(&str, &str)], floats: &str, colors: &str
         img.save(dir.join(format!("P{guid}.png"))).unwrap();
         fs::write(dir.join(format!("P{guid}.png.meta")), format!("guid: {}\n", guid.repeat(32))).unwrap();
     }
+    // Unity's own file of two pictures, 4 by 4, two colours a block, the lowest row first: black, and gold with a black corner
+    // at the top right.
+    let film = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!187 &18700000\nTexture2DArray:\n  m_ColorSpace: 1\n  m_Format: 96\n  m_Width: 4\n  m_Height: 4\n  m_Depth: 2\n  image data: 16\n  _typelessdata: 000000000000000045fe000000005050\n";
+    fs::write(dir.join("P9.asset"), film).unwrap();
+    fs::write(dir.join("P9.asset.meta"), format!("guid: {}\n", "9".repeat(32))).unwrap();
     Character::clone(&load(&s, &Limits::default()).unwrap())
 }
 
@@ -95,6 +100,32 @@ fn a_matcap_is_laid_where_its_mask_is() {
     // Half gold, half black: the colour between, alike all over.
     let (a, b) = (base(&c, 0.1), base(&c, 0.3));
     assert!(a[1] > 100 && a[0].abs_diff(b[0]) < 6, "{a:?} {b:?}");
+}
+
+/// A glow that takes the base's place is laid there and glows, and one for the dark is not lost in the light.
+#[test]
+fn a_glow_in_place_of_the_base_and_one_for_the_dark() {
+    let maps = [("_MainTex", "5"), ("_EmissionMask", "7")];
+    let half = "_EmissionColor: {r: 0.7353, g: 0.7353, b: 0.7353, a: 1}";
+    let c = load_with(POIYOMI, &maps, "_EnableEmission: 1, _EmissionStrength: 1, _EmissionReplace0: 1", half);
+    // Half as bright as white, and that laid over half of the red: 0.5 + 0.5 x 0.5.
+    assert!((glow(&c, 0.2) - 0.75).abs() < 0.05 && glow(&c, 0.8) < 0.02, "{} {}", glow(&c, 0.2), glow(&c, 0.8));
+    assert!(base(&c, 0.2)[0] < 160 && close(base(&c, 0.8), RED), "{:?}", base(&c, 0.2));
+    let dark = "_EnableEmission: 1, _EmissionStrength: 2, _EnableGITDEmission: 1, _GITDEMinEmissionMultiplier: 1, _GITDEMaxEmissionMultiplier: 0";
+    let c = load_with(POIYOMI, &maps, dark, "_EmissionColor: {r: 1, g: 1, b: 1, a: 1}");
+    assert!((glow(&c, 0.2) - 1.).abs() < 0.05, "{}", glow(&c, 0.2));
+}
+
+/// An eye played from a stack of pictures has the picture it stands at, never a white ball.
+#[test]
+fn a_film_shows_the_picture_it_stands_at() {
+    let film = |more: &str| load_with(POIYOMI, &[("_FlipbookTexArray", "9")], &format!("_EnableFlipbook: 1, _FlipbookReplace: 1{more}"), "");
+    let c = film("");
+    assert!(base(&c, 0.2) == [0; 3] && base(&c, 0.8) == [0; 3], "{:?}", base(&c, 0.2));
+    let c = film(", _FlipbookManualFrameControl: 1, _FlipbookCurrentFrame: 1");
+    assert!(close(base(&c, 0.2), GOLD) && close(base(&c, 0.8), GOLD), "{:?} {:?}", base(&c, 0.2), base(&c, 0.8));
+    let top = image::load_from_memory(&c.pictures[c.materials[0].picture.unwrap()].data).unwrap().to_rgb8();
+    assert!(top.get_pixel(3, 0).0.iter().all(|v| *v < 60), "{:?}", top.get_pixel(3, 0));
 }
 
 /// A decal lies in its own rectangle.

@@ -5914,6 +5914,7 @@ name = "orbiters-records"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "orbiters-core",
  "orbiters-link",
  "orbiters-test-disk",

@@ -224,6 +224,8 @@ struct Handle {
     reconstruction: orbiters_device_reconstruct::Exchange,
     /// The link's avatars, for Home: past the actor as well.
     avatars: orbiters_avatar_link::Exchange,
+    /// The link's friends in common, for the graph (`friends_graph.rs`).
+    friends: orbiters_records::friends::Exchange,
     generation: u64,
     account: String,
     /// The identity epoch it was selected for (B1: taken with the credential, never read again later).
@@ -821,6 +823,7 @@ impl Actor {
                     h.projects = direct.projects.clone();
                     h.reconstruction = direct.reconstruction.clone();
                     h.avatars = direct.avatars.clone();
+                    h.friends = direct.friends.clone();
                 }
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
@@ -856,6 +859,15 @@ impl Actor {
                 }
             } else {
                 direct.history.stop();
+            }
+            if let Some(at) = verified {
+                // (Whom the person stopped sharing VRChat with has no part in this either.)
+                let stopped = self.share.as_ref().map(|s| s.refused()).unwrap_or_default();
+                let mut others: Vec<String> = self.engine.roster().into_iter().filter(|d| *d != self.engine.id()).map(|d| d.to_string()).filter(|d| !stopped.contains(d)).collect();
+                others.sort_unstable();
+                self.ctl.friends_given_by(others);
+                let share = self.share.as_ref().map(Arc::downgrade).unwrap_or_default();
+                direct.friends_turn(at, self.ctl.friends_host(current.clone(), Arc::new(move |computer| share.upgrade().is_some_and(|s| !s.refused().contains(computer)))));
             }
             let ctl = self.ctl.clone();
             let active = current.clone();
@@ -2192,6 +2204,11 @@ impl Controller {
         self.devices_identity().map(|(_, _, ctx, _, _)| (ctx.env, ctx.member))
     }
 
+    /// The friends in common of the person's other computers.
+    pub(super) fn devices_friends(&self) -> Option<orbiters_records::friends::Exchange> {
+        self.devices.locked().actor.as_ref().map(|h| h.friends.clone())
+    }
+
     /// The current actor's VRChat share (sync 1130 S), while its link runs.
     pub(super) fn devices_share(&self) -> Option<Arc<super::vrchat_devices::Share>> {
         self.devices.locked().share.clone()
@@ -2205,7 +2222,7 @@ impl Controller {
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), friends: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2721,7 +2738,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), friends: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

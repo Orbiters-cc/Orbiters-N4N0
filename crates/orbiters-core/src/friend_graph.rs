@@ -10,7 +10,14 @@
 //! - **Where they stand** ([`places`]): as Explore's groups in space ([`super::group_explore::space`]); those nothing joins to the rest
 //!   on a ring around, each kind in its own arc ([`Standing`]).
 //!
+//! - **What others read already** (batch 1262): the person's other computers (`orbiters_records::friends`) and VRCX, VRCX-0 and VRCNext on
+//!   this one ([`theirs`]). Of each friend the record read last stands, with the time it was really read ([`Reader::take`]). An old one is
+//!   drawn like any other and read again after those nobody ever read.
+//!
 //! It is private: what is kept stays in the account's own folder and goes with it, and nothing here writes a name or an id anywhere else.
+//! Only the person's own computers get it, over the direct link, for the same VRChat account.
+pub mod theirs;
+
 use crate::group_explore::{self as gx, space::P3, Budget, Community, Crawl, Doing, Graph, Link, Node, Pacer, Pause, Progress, View, Went};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -30,7 +37,30 @@ pub struct Kept {
     /// VRChat does not show them: not asked again soon.
     #[serde(default)]
     pub refused: bool,
+    /// Who read it.
+    #[serde(default)]
+    pub from: Origin,
+    /// The person's other computer that gave it, by its id: it goes when that one is not theirs any more. None: this one's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
+
+/// Which program read a record from VRChat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Origin {
+    #[default]
+    N4n0,
+    Vrcx,
+    Vrcx0,
+    Vrcx0Nanashi,
+    Vrcnext,
+    /// One this version does not know.
+    #[serde(other)]
+    Another,
+}
+
+/// A friend's record: who, when it was read (0: nobody knows, so it counts as older than any other), what it says.
+pub type Record = (String, i64, Kept);
 
 /// Why nothing is read at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +81,14 @@ pub struct Input {
     /// Those read, and who of [`Input::friends`] they have in common with the account.
     pub common: Vec<(u32, Vec<u32>)>,
     pub refused: Vec<u32>,
+    /// The programs whose records are drawn, beside N4N0's own; and whether another of the person's computers gave some.
+    #[serde(default)]
+    pub from: Vec<Origin>,
+    #[serde(default)]
+    pub given: bool,
+    /// Drawn as they are, and to be read again.
+    #[serde(default)]
+    pub old: usize,
     pub access: Access,
     pub progress: Progress,
     pub crawl: Crawl,
@@ -92,6 +130,13 @@ pub struct Reader {
     half: Option<(String, Vec<String>)>,
     access: Access,
     doing: Doing,
+    /// Another of the person's computers reads from the front of the order: this one goes from its end.
+    behind: bool,
+}
+
+/// Due to be read again, though it is drawn until then.
+fn is_old(at: i64, k: &Kept, now: i64) -> bool {
+    now - at >= if k.refused { BUDGET.failed_again } else { BUDGET.fresh_for }
 }
 
 impl Reader {
@@ -104,6 +149,43 @@ impl Reader {
     }
     pub fn access(&mut self, access: Access) {
         self.access = access;
+    }
+    pub fn behind(&mut self, behind: bool) {
+        self.behind = behind;
+    }
+    /// Takes `records` from elsewhere in: of each friend the one read last stands, with the time it was really read. One from the time to
+    /// come (a clock that is wrong) is left out. What changed.
+    pub fn take(&mut self, records: impl IntoIterator<Item = Record>, now: i64) -> Vec<Record> {
+        let mut new: HashMap<String, (i64, Kept)> = HashMap::new();
+        for (id, at, kept) in records {
+            let at = at.max(0);
+            if at > now || self.kept.get(&id).is_some_and(|(have, _)| *have >= at) {
+                continue;
+            }
+            self.kept.insert(id.clone(), (at, kept.clone()));
+            new.insert(id, (at, kept));
+        }
+        new.into_iter().map(|(id, (at, kept))| (id, at, kept)).collect()
+    }
+    /// All there is.
+    pub fn records(&self) -> impl Iterator<Item = (&String, i64, &Kept)> {
+        self.kept.iter().map(|(id, (at, k))| (id, *at, k))
+    }
+    /// What other computers gave stays only from those in `computers`: who it was of that went.
+    pub fn keep_given_by(&mut self, computers: &[String]) -> Vec<String> {
+        let gone: Vec<String> = self.kept.iter().filter(|(_, (_, k))| k.by.as_ref().is_some_and(|by| !computers.contains(by))).map(|(id, _)| id.clone()).collect();
+        gone.iter().for_each(|id| drop(self.kept.remove(id)));
+        gone
+    }
+    /// Whose turn it is by age: never read, then refused long ago, then read long ago ([`gx::next_due`]); from the other end while another
+    /// computer reads too.
+    fn due(&self, order: &[String], now: i64) -> Option<String> {
+        if !self.behind {
+            return gx::next_due(order, &self.reads(), now, &BUDGET).map(str::to_string);
+        }
+        let missing = order.iter().rev().find(|f| !self.kept.contains_key(*f));
+        let old = |refused: bool| order.iter().filter(|f| self.kept.get(*f).is_some_and(|(at, k)| k.refused == refused && is_old(*at, k, now))).max_by_key(|f| self.kept[*f].0);
+        missing.or_else(|| old(true)).or_else(|| old(false)).cloned()
     }
     /// Nobody can be asked now.
     pub fn shut(&self) -> bool {
@@ -133,7 +215,7 @@ impl Reader {
         let wait = self.pacer.wait(now, &BUDGET).max(self.until - now);
         let next = match &self.half {
             Some((friend, with)) if order.contains(friend) => Some((friend.clone(), with.len())),
-            _ => gx::next_due(order, &self.reads(), now, &BUDGET).map(|f| (f.to_string(), 0)),
+            _ => self.due(order, now).map(|f| (f, 0)),
         };
         match next {
             None => {
@@ -165,10 +247,10 @@ impl Reader {
                     (Went::Read, None)
                 } else {
                     with.retain(|id| id != NOBODY && crate::vrchat_accounts::is_user_id(id));
-                    (Went::Read, keep(self, Kept { with, refused: false }))
+                    (Went::Read, keep(self, Kept { with, ..Default::default() }))
                 }
             }
-            Answer::Refused => (Went::Failed, keep(self, Kept { with: Vec::new(), refused: true })),
+            Answer::Refused => (Went::Failed, keep(self, Kept { refused: true, ..Default::default() })),
             Answer::Busy => (Went::Failed, None),
             Answer::OlderThere => {
                 self.access = Access::OlderThere;
@@ -192,12 +274,20 @@ impl Reader {
         }
         let index: HashMap<&str, u32> = friends.iter().enumerate().map(|(i, f)| (f.as_str(), i as u32)).collect();
         for (i, f) in friends.iter().enumerate() {
+            if let Some((at, k)) = self.kept.get(f) {
+                input.old += usize::from(is_old(*at, k, now));
+                input.given |= k.by.is_some();
+                if k.by.is_none() && !matches!(k.from, Origin::N4n0 | Origin::Another) && !input.from.contains(&k.from) {
+                    input.from.push(k.from);
+                }
+            }
             match self.kept.get(f) {
                 Some((_, k)) if k.refused => input.refused.push(i as u32),
                 Some((_, k)) => input.common.push((i as u32, k.with.iter().filter_map(|id| index.get(id.as_str()).copied()).filter(|j| *j != i as u32).collect())),
                 None => {}
             }
         }
+        input.from.sort_unstable();
         input.progress = gx::progress(friends, &self.reads());
         input.access = self.access;
         input.crawl.doing = self.doing;
@@ -472,10 +562,35 @@ mod tests {
         assert!(!r.kept[&friends[1]].1.with.contains(&NOBODY.to_string()));
     }
 
+    /// Of two records of a friend the one read last stands, whichever came first and whoever read it; one from the time to come is
+    /// none. What a computer gave goes with it. Two computers begin at different ends, and nobody waits for an old record to be read again.
+    #[test]
+    fn the_newer_record_stands_with_its_own_time_and_two_do_not_read_the_same() {
+        let friends = list(6);
+        let (day, now) = (86_400, 1_800_000_000);
+        let with = |i: usize, by: &str| Kept { with: vec![id(i)], by: (!by.is_empty()).then(|| by.into()), ..Default::default() };
+        let mut r = Reader::of("me", [(id(0), now - 9 * day, with(1, "")), (id(1), now - 2 * day, with(0, ""))], 0);
+        let refused = Kept { refused: true, by: Some("b".into()), ..Default::default() };
+        let new = r.take([(id(0), now - 3 * day, with(2, "b")), (id(1), now - 5 * day, refused.clone()), (id(2), now - 20 * day, refused), (id(3), now + day, with(0, "b")), (id(4), now - 60 * day, with(0, "c"))], now);
+        assert_eq!(new.len(), 3);
+        assert_eq!(r.kept[&id(0)], (now - 3 * day, with(2, "b")));
+        assert_eq!(r.kept[&id(1)], (now - 2 * day, with(0, "")));
+        let input = r.input("me", &friends, now);
+        assert_eq!((input.common.len(), input.refused.len(), input.old, input.given), (3, 1, 2, true));
+        // Never read first: 3 and 5; then the refusal, then the one two months old.
+        let mut front = r.clone();
+        r.behind(true);
+        assert_eq!((front.turn(&friends, now), r.turn(&friends, now)), (Turn::Ask { friend: id(3), offset: 0 }, Turn::Ask { friend: id(5), offset: 0 }));
+        front.take([(id(3), now, with(0, "b")), (id(5), now, with(0, "b"))], now);
+        assert_eq!(front.turn(&friends, now), Turn::Ask { friend: id(2), offset: 0 });
+        assert_eq!(front.keep_given_by(&["c".into()]).len(), 4);
+        assert!(front.kept.contains_key(&id(4)) && !front.kept.contains_key(&id(0)));
+    }
+
     #[test]
     fn another_account_is_shown_nothing_of_it_and_an_older_device_is_no_refusal() {
         let friends = list(3);
-        let mut r = Reader::of("me", [(id(0), 5, Kept { with: vec![id(1)], refused: false }), (id(2), 5, Kept { with: vec![], refused: true })], 0);
+        let mut r = Reader::of("me", [(id(0), 5, Kept { with: vec![id(1)], ..Default::default() }), (id(2), 5, Kept { refused: true, ..Default::default() })], 0);
         assert_eq!(r.input("me", &friends, 10).common, vec![(0, vec![1])]);
         let other = r.input("someone else", &friends, 10);
         assert!(other.common.is_empty() && other.refused.is_empty() && other.progress.read == 0);

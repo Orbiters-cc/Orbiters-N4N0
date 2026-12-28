@@ -214,6 +214,8 @@ pub struct AccountLink {
     pub reconstruction: orbiters_device_reconstruct::Exchange,
     /// The avatar worn, from the computer that has its project.
     pub avatars: orbiters_avatar_link::Exchange,
+    /// The friends in common of the VRChat account in use.
+    pub friends: orbiters_records::friends::Exchange,
     /// The computers whose avatars are kept.
     avatars_of: Option<Vec<orbiters_link::DeviceId>>,
     /// The other devices' picture and video indexes.
@@ -231,6 +233,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.friends.stop();
         self.avatars.stop();
         self.reconstruction.stop();
         self.projects.stop();
@@ -323,7 +326,8 @@ impl AccountLink {
         let projects = orbiters_project_sync::Exchange::default();
         let reconstruction = orbiters_device_reconstruct::Exchange::default();
         let avatars = orbiters_avatar_link::Exchange::default();
-        let handlers = avatars.handlers(reconstruction.handlers(projects.handlers(history.handlers(served.1.handlers(handlers)))));
+        let friends = orbiters_records::friends::Exchange::default();
+        let handlers = friends.handlers(avatars.handlers(reconstruction.handlers(projects.handlers(history.handlers(served.1.handlers(handlers))))));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -358,7 +362,7 @@ impl AccountLink {
         let mut link = AccountLink {
             #[cfg(target_os = "macos")]
             local_denied,
-            running, history, projects, reconstruction, avatars, avatars_of: None, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
+            running, history, projects, reconstruction, avatars, friends, avatars_of: None, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
     }
@@ -454,6 +458,10 @@ impl AccountLink {
         #[cfg(not(test))]
         let path = orbiters_core::history_store::file(&user);
         self.history.turn_with_game(&self.running, user, path, at + SERVE_GRACE, current, playing);
+    }
+
+    pub fn friends_turn(&self, at: Instant, host: Arc<dyn orbiters_records::friends::Host>) {
+        self.friends.turn(&self.running, host, at + SERVE_GRACE);
     }
 
     #[cfg(test)]

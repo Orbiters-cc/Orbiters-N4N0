@@ -14,7 +14,7 @@
   "VRChat's sign-in is not usable now: nothing more is read": "Вход в VRChat сейчас недоступен: больше ничего не читается",
   "Your own VRChat account does not share its friends in common, so VRChat shows you nobody's. You can change that in VRChat's settings.": "Твой аккаунт VRChat не показывает общих друзей, поэтому VRChat не показывает тебе чужих. Это можно изменить в настройках VRChat.",
   "VRChat goes through another of your devices, whose N4N0 cannot ask for this yet. Update N4N0 there.": "VRChat работает через другое твоё устройство, где N4N0 ещё не умеет это запрашивать. Обнови там N4N0.",
-  "It reads only while this is open, and for you alone.": "Читает, только пока это открыто, и только для тебя.",
+  "It reads only while this is open. Only you see it, on your own computers.": "Читает, только пока это открыто. Видишь это только ты, на своих компьютерах.",
   "{count} among those they know": "Среди тех, кого знают: {count}",
   "few\u0004{count} among those they know": "Среди тех, кого знают: {count}",
   "{count} knows only someone beside the rest": "Знает только кого-то в стороне: {count}",
@@ -27,5 +27,9 @@
   "{count} do not share theirs": "Не показывают своих: {count}",
   "few\u0004{count} do not share theirs": "Не показывают своих: {count}",
   "{count} not read yet": "Ещё не прочитаны: {count}",
-  "few\u0004{count} not read yet": "Ещё не прочитаны: {count}"
+  "few\u0004{count} not read yet": "Ещё не прочитаны: {count}",
+  "All there, {count} from a while ago is read again": "Всё есть, старые читаются заново: {count}",
+  "All there, {count} from a while ago are read again": "Всё есть, старые читаются заново: {count}",
+  "few\u0004All there, {count} from a while ago are read again": "Всё есть, старые читаются заново: {count}",
+  "From another of your computers": "С другого твоего компьютера"
 }

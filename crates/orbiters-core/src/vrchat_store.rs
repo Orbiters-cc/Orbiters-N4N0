@@ -66,7 +66,8 @@ pub mod kind {
     pub const SEEN_GROUP: &str = "seen-group";
     pub const EXPLORE: &str = "explore";
     /// The friends' graph (batch 1260, `friend_graph`): the friends each friend has in common with the account, by the friend's id,
-    /// or that they do not share them; and until when nothing is asked (`list`). Private to the account: it is sent to nobody.
+    /// or that they do not share them; and until when nothing is asked (`list`). Private to the account: only the
+    /// person's own computers get it, over the direct link, while they are used together (batch 1262).
     pub const FRIEND_MUTUALS: &str = "friend-mutuals";
     pub const MUTUALS_WAIT: &str = "friend-mutuals-wait";
     /// The friends' bios (`friend_bios`), by the friend's id, and until when none is asked (`list`).

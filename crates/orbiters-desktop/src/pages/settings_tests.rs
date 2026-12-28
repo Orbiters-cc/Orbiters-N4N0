@@ -929,7 +929,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 52] = [
+const DEPENDENT: [&str; 54] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -947,6 +947,8 @@ const DEPENDENT: [&str; 52] = [
     "appearance.background-colors",
     "appearance.background-style",
     "appearance.background-grain",
+    "appearance.see-blur",
+    "appearance.see-darkness",
     "appearance.motion",
     "appearance.picture",
     "appearance.rain",
@@ -1023,6 +1025,16 @@ fn of_look() -> Vec<DepState> {
     of_themes("Shown with the Normal theme", [true, orbiters_core::here::HERE.around(), true, true])
 }
 
+/// The states of what the window has while the desktop shows through it, on a system that can.
+fn of_see_through() -> Vec<DepState> {
+    use orbiters_core::appearance::Background;
+    let can = crate::see_through::can().see_through;
+    vec![
+        ("see-through", |h| h.snap.settings.appearance.background = Background::SeeThrough, (!can).then_some("Shown with the See-through background")),
+        ("a scene", |h| h.snap.settings.appearance.background = Background::KoiPond, Some("Shown with the See-through background")),
+    ]
+}
+
 /// And of the font, which ASCII has of its own.
 fn of_font() -> Vec<DepState> {
     let around = orbiters_core::here::HERE.around();
@@ -1068,6 +1080,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")),
             ],
         ),
+        ("appearance.see-blur", of_see_through()),
+        ("appearance.see-darkness", of_see_through()),
         (
             "appearance.background-grain",
             vec![

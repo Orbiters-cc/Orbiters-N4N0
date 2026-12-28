@@ -730,6 +730,8 @@ pub enum ToService {
     },
     /// The window's GPU device was lost (batch 1209): its process ends, and the service opens a new window once it is gone.
     ReopenWindow,
+    /// The window ends to be made anew, as the person's settings ask ([`crate::see_through`]): the same.
+    RemakeWindow,
 }
 
 /// What the window asks of updates.
@@ -1934,6 +1936,7 @@ pub(crate) mod tests {
             boop_emojis: orbiters_core::launcher::sample().boop_emojis,
             failed: Some("VRChat did not answer".into()),
         }));
+        s.friend_bios.set([("usr_a".to_string(), "I draw foxes".to_string())].into());
         s.launcher_looked = true;
         let o = &mut s.n4n0;
         o.face = N4n0Face::Happy;

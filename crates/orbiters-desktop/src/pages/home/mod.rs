@@ -30,6 +30,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+pub mod clothes;
 pub mod copies;
 pub mod figure;
 pub mod own;
@@ -199,6 +200,8 @@ pub struct State {
     card: Option<(egui::TextureHandle, Said)>,
     /// Where the person draws for it and chooses who it holds.
     own: own::State,
+    /// Where they take off what it wears.
+    clothes: clothes::State,
 }
 
 impl State {
@@ -259,6 +262,7 @@ impl State {
         if !self.itself() {
             figure::open(ui.ctx(), false);
             self.own.close(&mut self.character);
+            self.clothes.close(&mut self.character);
             return;
         }
         let ctx = ui.ctx().clone();
@@ -284,6 +288,7 @@ impl State {
         if place.is_none() {
             figure::open(&ctx, false);
             self.own.close(&mut self.character);
+            self.clothes.close(&mut self.character);
         }
     }
 
@@ -295,6 +300,11 @@ impl State {
     /// What the person makes theirs in its animations (the screenshot review opens it).
     pub fn own_mut(&mut self) -> (&mut own::State, &mut crate::home_character::Host) {
         (&mut self.own, &mut self.character)
+    }
+
+    /// What it wears here (the screenshot review opens it).
+    pub fn clothes_mut(&mut self) -> (&mut clothes::State, &mut crate::home_character::Host) {
+        (&mut self.clothes, &mut self.character)
     }
 
     /// Wearing (the screenshot review stages it).
@@ -561,7 +571,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own, clothes } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -727,10 +737,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             figure::waits(ui, at.lane, card.as_ref().map_or(Said::Resting, |c| c.1), moved);
             figure::open(&ctx, false);
             own.close(character);
+            clothes.close(character);
         } else {
-            let buttons = figure::controls(ui, cx, character, own, at.lane, moved);
+            let buttons = figure::controls(ui, cx, character, own, clothes, at.lane, moved);
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             own::panel(ui, cx, character, own, full, at.lane, buttons.own);
+            if let Some(button) = buttons.clothes {
+                clothes::panel(ui, cx, character, clothes, full, at.lane, button);
+            }
         }
     }
     wearing.pick(&ctx, character);

@@ -202,6 +202,8 @@ pub fn vrcx_now_for(db: &Path, variant: crate::vrchat_accounts::VrcxVariant) -> 
         return Ok(None);
     };
     let mut notes = rows_or_missing(format!("SELECT user_id, note FROM \"{prefix}_notes\"")).ok().flatten().unwrap_or_default(); // i18n: not shown (SQL)
+    // (A note taken away leaves an empty row, which says nothing of a memo.)
+    notes.retain(|r| r.get(1).is_some_and(|n| !n.trim().is_empty()));
     // Fall back to global local memos table (both VRCX and VRCX-0) for friends without a VRChat note.
     if let Ok(Some(memos)) = rows_or_missing("SELECT user_id, memo FROM memos".into()) { // i18n: not shown (SQL)
         notes.extend(memos.into_iter().filter(|r| r.get(1).is_some_and(|m| !m.trim().is_empty())));
@@ -354,6 +356,29 @@ pub fn profile_of(app: DatabaseApp, account: &str, id: &str) -> Option<(String, 
             Some((bio, links(l), pronouns))
         }
     }
+}
+
+/// Every bio the other tools' copies here keep for `account`, with when each was read (0: not said): VRCX's and VRCX-0's of that very
+/// account, and VRCNext's.
+pub fn bios_of(account: &str) -> Vec<(String, i64, String)> {
+    let mut out = Vec::new();
+    for (_, path) in crate::vrchat_accounts::vrcx_dbs() {
+        if let Some(db) = crate::vrchat_accounts::open(&path) {
+            out.extend(bios_in(&db, &format!("{}_user_profile", crate::vrchat_accounts::vrcx_table_prefix(account)), "bio"));
+        }
+    }
+    if let Some(db) = crate::vrchat_accounts::vrcnext_dir().and_then(|d| crate::vrchat_accounts::open(&d.join("VRCNData.db"))) {
+        out.extend(bios_in(&db, "user_tracking", "profile_bio"));
+    }
+    out
+}
+
+fn bios_in(db: &rusqlite::Connection, table: &str, column: &str) -> Vec<(String, i64, String)> {
+    let at = ["updated_at", "profile_updated_at"].into_iter().find(|c| crate::vrchat_accounts::table_has_column(db, table, c)).unwrap_or("NULL"); // i18n: not shown (SQL)
+    let Ok(mut q) = db.prepare(&format!("SELECT user_id, {column}, CAST({at} AS TEXT) FROM \"{table}\" WHERE TRIM(COALESCE({column}, '')) <> ''")) else { return Vec::new() }; // i18n: not shown (SQL)
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let rows = q.query_map([], |r| Ok((text(r, 0)?, text(r, 2)?, text(r, 1)?)));
+    rows.map(|rows| rows.flatten().map(|(id, at, bio)| (id, launcher_feed::seconds(&at).unwrap_or(0), bio)).collect()).unwrap_or_default()
 }
 
 /// What VRCX, VRCX-0 and VRCNext last wrote, as one number (their files' lengths and times, nothing opened): a change
@@ -512,6 +537,8 @@ mod tests {
              INSERT INTO \"{p}_friend_log_current\" VALUES ('{A}', 'Nova', 'Trusted User', 1), ('{B}', 'Kite', 'User', 2);
              CREATE TABLE memos (user_id TEXT PRIMARY KEY, edited_at TEXT, memo TEXT);
              INSERT INTO memos VALUES ('{A}', '2026-12-01T00:00:00Z', 'local memo from vrcx-0');
+             CREATE TABLE \"{p}_notes\" (user_id TEXT PRIMARY KEY, display_name TEXT, note TEXT, created_at TEXT);
+             INSERT INTO \"{p}_notes\" VALUES ('{A}', 'Nova', '', '2026-11-01T00:00:00Z');
              CREATE TABLE vrcx0_favorite_group (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, owner_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, sort_order INTEGER NOT NULL, created_at TEXT NOT NULL);
              CREATE TABLE vrcx0_favorite_item (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, entity_id TEXT NOT NULL, sort_order INTEGER, created_at TEXT NOT NULL);
              INSERT INTO vrcx0_favorite_group (id, kind, owner_id, name, sort_order, created_at) VALUES (1, 'friend', 1, 'Squad', 0, '2026-12-01T00:00:00Z'), (2, 'friend', 2, 'OtherAcct', 0, '2026-12-01T00:00:00Z');
@@ -521,7 +548,7 @@ mod tests {
         ))
         .unwrap();
         drop(db);
-        // Missing feed_avatar, feed_online_offline, feed_gps, feed_status, notes, favorite_friend tables must degrade cleanly!
+        // Missing feed_avatar, feed_online_offline, feed_gps, feed_status, favorite_friend tables must degrade cleanly!
         let state = vrcx_now(&path).expect("not busy").expect("friends");
         assert!(matches!(state.source, Source::Database { app: DatabaseApp::Vrcx0, .. }), "{:?}", state.source);
         let a = state.friend(A).unwrap();

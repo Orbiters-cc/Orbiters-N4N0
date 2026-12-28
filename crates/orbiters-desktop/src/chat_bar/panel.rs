@@ -14,7 +14,7 @@ use egui::{pos2, vec2, Align2, CornerRadius, Id, Pos2, Rect, Sense, Ui};
 use orbiters_i18n::{mark, tr};
 use orbiters_n4n0::Stamp;
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
+use orbiters_ui::widgets::{self, Button, Chip, IconButton, Size, Variant};
 use orbiters_ui::{anim, icons};
 
 /// The composer grows with what is typed up to this many lines; past them its text scrolls in it.
@@ -237,7 +237,7 @@ fn conversation(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thre
     crate::pages::message_actions::ask_open(ui.ctx(), ctl, snap.n4n0.account_epoch);
     let all = items(&snap.n4n0);
     if all.is_empty() {
-        empty(ui, thread);
+        empty(bar, ui, thread);
         return;
     }
     let grew = all.len() != bar.count;
@@ -278,23 +278,34 @@ fn conversation(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thre
     }
 }
 
-/// Nothing said yet.
-fn empty(ui: &mut Ui, thread: Rect) {
+/// Nothing said yet: what can be asked, each pressed to be written in the field, never sent.
+fn empty(bar: &mut ChatBar, ui: &mut Ui, thread: Rect) {
     let p = ui.painter().clone();
     let c = thread.center() - vec2(0.0, 20.0);
     n4n0_face(&p, c - vec2(0.0, 40.0), 24.0);
     widgets::text(&p, c + vec2(0.0, 6.0), Align2::CENTER_CENTER, &Txt::new(tr("Talk to N4N0"), 16.0).weight(weight::SEMIBOLD));
-    let g = p.layout_job(
-        Txt::new(tr("“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”"), 12.5)
-            .color(theme::fg_3())
-            .line_height(19.0)
-            .job(420.0f32.min(thread.width() - 64.0)),
-    );
-    let mut job_w = 0.0f32;
-    for r in &g.rows {
-        job_w = job_w.max(r.size.x);
+    let examples = [tr("Put my hoodie on"), tr("Plan a movie night on Saturday"), tr("Save this video for me")];
+    // (Words of the person's own are never written over.)
+    let free = bar.draft.trim().is_empty() || examples.contains(&bar.draft.as_str());
+    let chips = examples.map(|e| Chip::new(e).enabled(free).id_salt(("chat-example", e)));
+    let widths: Vec<f32> = chips.iter().map(|c| c.width(ui)).collect();
+    let room = 560.0f32.min(thread.width() - 64.0);
+    let (at, _) = widgets::flow(&widths, room, widgets::CHIP_H, 8.0);
+    for ((chip, o), (example, w)) in chips.into_iter().zip(&at).zip(examples.iter().zip(&widths)) {
+        // Each row in the middle.
+        let row = at.iter().zip(&widths).filter(|(b, _)| b.y == o.y).map(|(b, w)| b.x + w.min(room)).fold(0.0, f32::max);
+        let chip = chip.show_at(ui, Rect::from_min_size(pos2(c.x - row / 2.0 + o.x, c.y + 28.0 + o.y), vec2(w.min(room), widgets::CHIP_H)));
+        if chip.pressed {
+            bar.draft = example.to_string();
+            // What is typed next goes on where it ends.
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), super::field_id()) {
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(example.chars().count()))));
+                state.store(ui.ctx(), super::field_id());
+            }
+        }
+        // (Let go too: the field leaves the keyboard as a click ends elsewhere.)
+        bar.focus |= chip.pressed || chip.response.clicked();
     }
-    p.galley(pos2(c.x - job_w / 2.0, c.y + 24.0), g, theme::fg_3());
 }
 
 /// One step of the thread in the column `ui`.

@@ -1595,7 +1595,7 @@ impl Editor {
                     Who::Favourites => {
                         ui.add_space(10.0);
                         let n = cx.snap.launcher.friends.iter().filter(|f| !f.favourite_groups.is_empty()).count();
-                        let says = if n == 0 { tr("You have no favourite friends in VRChat yet.").to_string() } else { tr_n("{count} friend in your VRChat favourites today", "{count} friends in your VRChat favourites today", n as u64) };
+                        let says = if n == 0 { tr("You have no favourite friends in VRChat yet. Those you add to your favourites there count here at once.").to_string() } else { tr_n("{count} friend in your VRChat favourites today", "{count} friends in your VRChat favourites today", n as u64) };
                         auto_accept::para(ui, &says, 12.5, theme::fg_3());
                     }
                     Who::Anyone | Who::Everyone => {}

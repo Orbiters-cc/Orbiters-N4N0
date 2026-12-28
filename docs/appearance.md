@@ -245,10 +245,11 @@ person tunes it while something is made of Glass (Settings, Appearance, "Glass";
 is by itself, to `glass::tune`): blur, refraction, edge light, tint and saturation. `brightest` is not theirs to choose, so words
 pass on every tuning. What is translucent shows the same copy, so it has the same blur and colours.
 
-**A window the desktop is seen through** (`glass::see_through(Some(opacity))`): what lies behind the window cannot be read, so a
-surface over it is the theme's darkest colour at the panels' opacity, with the edge light, the line and the shadow, and without
-refraction and blur; what the window itself has under a surface is blurred as ever. The opacity is never less than what keeps
-words at 4.5:1 over a white desktop.
+**A window the desktop is seen through** (`see_through::now()`, a `Ground`): we cannot read what lies behind the window, only the system
+blurs it. A surface **on** the page is its own colour (`surface_strong`) over the page's ground, as much of it as its words need over a
+white desktop (`glass::veil`), with the edge light, the line and the shadow. A panel **over** the page is laid in its place: what the
+page has there is taken away and drawn again blurred and bent, with the ground's colour, so the desktop shows through once and
+nothing of the page shows sharp. How the window is made, per system, and what it costs: `looks2-design.md`.
 
 ### A sweep of the pages
 

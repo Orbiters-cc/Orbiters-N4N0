@@ -43,6 +43,8 @@ struct V {
     // Where it is on the body at rest, in hip heights.
     @location(4) rest: vec3<f32>,
     @location(5) @interpolate(flat) inst: u32,
+    // What gets here of the light from behind: it changes slowly over a body.
+    @location(6) passing: vec3<f32>,
 };
 
 fn place(i: In, inst: u32) -> V {
@@ -79,7 +81,9 @@ fn place(i: In, inst: u32) -> V {
 
 @vertex
 fn vs(i: In, @builtin(instance_index) inst: u32) -> V {
-    return place(i, inst);
+    var o = place(i, inst);
+    o.passing = vec3<f32>(passes(o.world, g.rim_l_dir.xyz), passes(o.world, g.rim_r_dir.xyz), passes(o.world, normalize(o.world - g.cam.xyz)));
+    return o;
 }
 @vertex
 fn vs_shadow(i: In, @builtin(instance_index) inst: u32) -> V {
@@ -126,7 +130,7 @@ fn highlights(s: Surf, v: vec3<f32>, nv: f32, gloss: f32, refl: f32, spec: f32) 
     let panel = smoothstep(0.45 - blur, 0.66 + blur, abs(r.x));
     let env = g.above.rgb * (sky * 1.8) + g.below.rgb * floor_light + g.around.rgb * (0.18 + panel);
     let fresnel = mix(f0, vec3<f32>(max(s.metal, gloss)), pow(1.0 - nv, 5.0));
-    let reflected = env * fresnel * refl * (1.0 - 0.65 * s.rough);
+    let reflected = env * fresnel * refl * (1.0 - 0.65 * s.rough) * mix(0.25, 1.0, passing.z);
     return reflected + g.key.rgb * ggx(s.n, v, g.key_dir.xyz, max(0.23, s.rough), f0) * spec * max(gloss, s.metal);
 }
 
@@ -161,6 +165,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let ms = textureSample(surface_map, picture_samp, v.uv);
     let glow = textureSample(emission_map, picture_samp, v.uv).rgb;
     let n0 = normalize(v.normal) * select(-1.0, 1.0, front);
+    let flat = normalize(cross(dpdx(v.world), dpdy(v.world)) + vec3<f32>(0.0, 0.0, 1e-12));
     let by_uv = bumped(n0, v.world, v.uv, packed, material.look.z);
     if (l <= 0.0 || holes(base.a, 0.004)) {
         discard;
@@ -187,6 +192,8 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let reflection = select(1.0, ms.b, with_ms);
     let specular = select(1.0, ms.a, with_ms);
     let nv = saturate(dot(surf.n, view));
+    passing = v.passing;
+    card = smoothstep(0.22, 0.60, abs(dot(flat, view)) - nv);
     let mode = material.params.w;
     var c: vec3<f32>;
     if (mode < 0.5) {
@@ -206,7 +213,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         var matte = surf;
         matte.rough = 0.9;
         matte.metal = 0.0;
-        c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.7;
+        c += edges(matte, v.world, view, nv, vec3<f32>(0.03)) * 0.85;
         c = c * (1.0 - surf.metal) + highlights(surf, view, nv, smoothness, reflection, specular);
     }
     c += material.emission.rgb * select(vec3<f32>(1.0), glow, material.emission.w > 0.5);

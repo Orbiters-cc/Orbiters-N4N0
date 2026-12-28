@@ -36,6 +36,8 @@ use super::Controller;
 mod explore;
 #[path = "friends_graph.rs"]
 mod friends;
+#[path = "friend_bios.rs"]
+mod bios;
 pub use super::groups_ledger::{Answer, By, Closing, Entry, Evidence, Key, Kind, Ledger, Not, State, Stop, Target, Warning};
 use super::groups_ledger::{known_id, FORMAT, SETTLES_AFTER_MS};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Beside, Catalogue, FileTag, Group, GroupCard, InventoryFile, Member, Membership, Missing, Part, PermissionInfo, Permit, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, RoleField, Why};
@@ -756,6 +758,8 @@ pub(crate) struct Runtime {
     running: usize,
     /// The friends' graph (batch 1260).
     friends: friends::Watch,
+    /// The friends' bios (batch 1260).
+    bios: bios::Watch,
     #[cfg(test)]
     pub(crate) sent_ops: u64,
     /// Requests that reached the controller (the service's admission is tested by it).

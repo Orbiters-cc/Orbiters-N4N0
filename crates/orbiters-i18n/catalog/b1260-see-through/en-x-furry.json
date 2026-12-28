@@ -1,0 +1,13 @@
+{
+  "See-through": "See-through",
+  "Your desktop, behind the window": "Your desktop, behind the window",
+  "Windows cannot be see-through on this computer yet: the window is drawn plain.": "Windows cannot be see-through on this computer yet: the window is drawn plain.",
+  "The window opens again by itself on this page to become see-through, once it has no work to finish.": "The window opens again by itself on this page to become see-through, once it has no work to finish.",
+  "This desktop cannot blur what is behind a window.": "This desktop cannot blur what is behind a window.",
+  "This system has {count} amounts of it: the nearest one is taken.": "This system has {count} amounts of it: the nearest one is taken.",
+  "Blur behind the window": "Fuzz behind the window",
+  "How strongly what is behind it is blurred. Your system does it, at no cost to the app.": "How fuzzy what is behind it gets. Your system does it, at no cost to the app.",
+  "Darkness over the desktop": "Darkness over the desktop",
+  "At 0 the window is as clear as its text stays readable, even over a white desktop.": "At 0 the window is as clear as its text stays readable, even over a white desktop.",
+  "Shown with the See-through background": "Shown with the See-through background"
+}

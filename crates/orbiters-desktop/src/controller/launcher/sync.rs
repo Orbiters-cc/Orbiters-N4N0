@@ -272,11 +272,13 @@ impl Controller {
                 // A cool-down taken by one account's press says nothing of another's.
                 rt.cooldowns = Cooldowns::default();
                 rt.old_worlds.clear();
+                rt.notes = Default::default();
                 // Its own from before: names and pictures stay while its list is read again.
                 if let Some(seed) = seed {
                     rt.worlds.extend(seed.worlds.into_iter().map(|(id, w)| (id, Some(w))));
                     rt.old_worlds.extend(seed.old_worlds);
                     rt.pictures.extend(seed.decorations.into_iter().map(|(id, p)| (id, Some(p))));
+                    rt.notes = notes::Notes::from_kept(seed.list.as_ref());
                     kept_list = seed.list;
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
                     if let Some(list) = kept_list.as_mut() {
@@ -398,6 +400,7 @@ impl Controller {
         if let (Some(client), Some(by)) = (&client, &by) {
             self.launcher_resolve_pictures(client, by);
             self.launcher_resolve_worlds(client, by);
+            self.launcher_notes(client, by);
         }
     }
 
@@ -828,6 +831,9 @@ impl Controller {
         self.test_point("commit");
         // Its friends were coming in over nobody's list (or another tool's copy): what was opened from them is this account's.
         let coming = self.view().friends_coming.as_ref().is_some_and(|c| c.user_id == by.user);
+        // The notes, which no page of friends carries. (Held until the list is on show: one written now is not lost under it.)
+        let rt = self.launcher.locked();
+        rt.notes.fill(&mut state.friends, way.is_some_and(|(_, through)| through));
         self.publish_launcher_of(by, way, |shown| {
             // The own profile, card lists and all, stays for the same account (it is read on its own, `launcher_mine`): a
             // scheduled read never erases them.

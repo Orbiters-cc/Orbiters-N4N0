@@ -238,6 +238,8 @@ pub enum DeedKind {
     RequestInvite,
     AnswerInvite,
     Boop,
+    /// The account's own note about someone.
+    Note,
     Notification,
     JoinGroup,
     LeaveGroup,
@@ -328,6 +330,8 @@ impl ThroughDeed {
             Invite if person => with(&tr("Invited {person}")),
             RequestInvite if person => with(&tr("Asked {person} for an invite")),
             Boop if person => with(&tr("Booped {person}")),
+            Note if person => with(&tr("Wrote your note about {person}")),
+            Note => tr("Wrote one of your notes about people").into(),
             Invite | RequestInvite | Boop | AnswerInvite => tr("Sent an invite, a request or a boop through this computer").into(),
             InviteSelf => tr("Invited you to an instance").into(),
             Notification => tr("Hid a VRChat notification through this computer").into(),

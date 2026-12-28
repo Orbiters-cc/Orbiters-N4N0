@@ -259,7 +259,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.face.blink_r = f.face.blink_r.max(window(t, 8.0 * BEAT, 8.55 * BEAT, 0.08));
     f.face.say_ou = 0.5 * window(t, 0.2, GLIDE * BEAT, 0.2) * (0.5 + 0.5 * (b * TAU).cos());
     f.face = f.face.ears(0.0, 0.0, 0.45 * seen);
-    f.look = Look { at: you(ctx), eyes: 1.0, head: 0.65 * Ease::InOut.over(t, (CAUGHT + 0.1) * BEAT, (CAUGHT + 0.55) * BEAT), body: 0.0 };
+    f.look = Look { at: you(ctx), eyes: 1.0, head: 0.65 * Ease::InOut.over(t, (CAUGHT + 0.1) * BEAT, (CAUGHT + 0.55) * BEAT), body: 0.0, ..Look::default() };
     f.skin.opacity = smooth(t / 0.4);
     f.props = headphones(ctx, beat_light(b) * alive);
     notes(&mut f, t, (1.0 - span(t, CAUGHT * BEAT - 0.1, CAUGHT * BEAT + 0.05)).max(span(t, GO_ON * BEAT, 6.0)), false);

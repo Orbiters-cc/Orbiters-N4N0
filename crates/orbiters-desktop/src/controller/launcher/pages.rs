@@ -306,6 +306,7 @@ fn dressed(rt: &Runtime, friends: Vec<Friend>, worn: &BTreeMap<String, Decoratio
         }
     }
     fill_worlds(&mut list, &rt.worlds);
+    rt.notes.fill(&mut list.friends, false);
     list.friends
 }
 

@@ -1,14 +1,31 @@
 //! `b1260-*` scenes (batch 1260): the avatar on Home where it cannot stand itself: its picture while a game runs, the picture VRChat has of it
 //! while it is read or when a game ran first, an avatar no project here has, and "Which one is this avatar?" (its projects, then the
-//! avatars in one). Made-up avatars, projects and pictures only.
+//! avatars in one); "Customize", with a part switched off; and the mouse beside its face, then between its eyes. Made-up avatars, projects and pictures only.
 
 use super::{b1252_figure, b1252_home, Page, Scenario};
 use crate::app::App;
 use crate::home_character::Said;
 use crate::pages::home::copies::Picker;
 use egui::{pos2, vec2, Rect};
+use orbiters_character::made_up::{character, dressed, Build};
+use std::sync::Arc;
 
-const SCENES: [&str; 6] = ["b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar"];
+const SCENES: [&str; 11] = ["b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed"];
+
+/// It stands there itself.
+fn stands(name: &str) -> bool {
+    ["b1260-customize", "b1260-stares", "b1260-cross-eyed"].iter().any(|n| name.starts_with(n))
+}
+
+fn with_mouse(name: &str) -> bool {
+    matches!(name, "b1260-stares" | "b1260-cross-eyed")
+}
+
+/// Where the mouse is in the scenes about it: beside its face, or right between its eyes, wherever its head goes.
+pub(super) fn pointer(ctx: &egui::Context, app: &mut App, name: &str) -> Option<egui::Pos2> {
+    let (at, half) = with_mouse(name).then(|| app.home_mut().character_mut().face(ctx)).flatten()?;
+    Some(if name == "b1260-stares" { at + vec2(half * 1.9, -half * 0.9) } else { at })
+}
 
 /// Before frame `f` of a scene.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
@@ -18,6 +35,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     if f == 0 {
         if name == "b1260-resting" {
             b1252_figure::stage(ctx, app, name);
+        } else if stands(name) {
+            b1252_home::stage(ctx, app, name);
+            let worn = crate::home_character::from_file().unwrap_or_else(|| Arc::new(dressed(character(Build { fine: 2, ..Build::HUMAN }))));
+            app.home_mut().character_mut().give(ctx, worn, if with_mouse(name) { "too-cool" } else { orbiters_character::ANIMATIONS[0].id });
         } else {
             b1252_home::stage(ctx, app, name);
         }
@@ -33,6 +54,14 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
             let from = Rect::from_min_size(pos2(420.0, 180.0), vec2(200.0, 150.0));
             home.wearing_mut().stage_picker(Picker::stand_in(ctx, "avtr_1", "Copper Fox", from, name.ends_with("avatar")));
         }
+        (n, 2..400) if stands(n) && !home.character_mut().ready() => std::thread::sleep(std::time::Duration::from_millis(20)),
+        (n, 400) if n.starts_with("b1260-customize") => {
+            let (clothes, host) = home.clothes_mut();
+            clothes.open();
+            if let Some(p) = host.parts().iter().find(|p| p.name == "Glasses").cloned() {
+                host.switch(Some(&p), false);
+            }
+        }
         _ => {}
     }
 }
@@ -40,6 +69,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let Some(home) = scenarios.iter().find(|s| s.name == "b1252-lane").map(|s| s.snapshot.clone()) else { return };
     for name in SCENES {
-        scenarios.push(Scenario { name, page: Page::Home, snapshot: home.clone(), frames: if name == "b1260-resting" { 520 } else { 90 }, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        let mut snapshot = home.clone();
+        // (It looks at the mouse only where it moves.)
+        snapshot.settings.reduce_motion &= !with_mouse(name);
+        snapshot.settings.appearance = b1252_figure::look(&name.replace("b1260-customize", "b1252-figure"), snapshot.settings.appearance.clone());
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: if name == "b1260-resting" || with_mouse(name) { 900 } else if stands(name) { 520 } else { 90 }, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }

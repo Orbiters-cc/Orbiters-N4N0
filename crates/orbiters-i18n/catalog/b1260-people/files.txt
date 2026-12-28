@@ -1,0 +1,6 @@
+# Batch 1260: notes about friends, friends in one instance together, an instance looked at in a profile, a world's friends.
+crates/orbiters-desktop/src/controller/launcher/notes.rs
+crates/orbiters-desktop/src/pages/friend_note.rs
+crates/orbiters-desktop/src/pages/launcher/visit.rs
+crates/orbiters-desktop/src/pages/launcher/ways.rs
+crates/orbiters-desktop/src/pages/launcher/world.rs

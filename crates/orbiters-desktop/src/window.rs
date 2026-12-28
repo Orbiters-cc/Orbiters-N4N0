@@ -23,13 +23,17 @@ pub fn on_its_ground() -> bool {
 
 /// Shows this thread's window, just made, where the person left it, with its plain ground.
 #[cfg(windows)]
-fn show_on_its_ground(ground: egui::Color32, active: bool) {
+/// `through`: the desktop is seen through it, so its ground is Windows' own work too, before anything is drawn ([`crate::see_through::begin`]).
+fn show_on_its_ground(ground: egui::Color32, through: Option<(u8, u8)>, active: bool) {
     let Some(hwnd) = orbiters_ui::first_window::own_window(TITLE) else { return };
     let placed = crate::window_place::load().and_then(|p| crate::window_place::fit(&p, &crate::window_place::win::screens()));
     if let Some(p) = &placed {
         crate::window_place::win::put(hwnd, &crate::window_place::Placement { maximized: false, ..*p });
     }
-    orbiters_ui::first_window::show_ground(hwnd, ground, active, placed.is_some_and(|p| p.maximized));
+    if let Some(told) = through {
+        crate::see_through::begin(hwnd, ground, told, orbiters_ui::first_window::scale_of(hwnd));
+    }
+    orbiters_ui::first_window::show_ground(hwnd, through.is_none().then_some(ground), active, placed.is_some_and(|p| p.maximized));
     ON_ITS_GROUND.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -113,6 +117,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // `--link-smoke` starts a window to read what its link holds, on a computer someone may be using: it does not take
     // the foreground. The service never passes this.
     let viewport = if args.iter().any(|a| a == "--no-focus") { viewport.with_active(false) } else { viewport };
+    // The desktop shows through it: known when it is made, or never.
+    let viewport = if args.iter().any(|a| a == crate::see_through::ARGUMENT) {
+        crate::see_through::made();
+        #[cfg(windows)]
+        eframe::wgpu::hal::dx12::leave_room_behind();
+        viewport.with_transparent(true)
+    } else {
+        viewport
+    };
+    // (Where no blur was told, by an older service, the window shows with its first frame.)
+    #[cfg(windows)]
+    let through = crate::see_through::from_args(args);
+    #[cfg(windows)]
+    let ground = ground.filter(|_| through.is_some() || !crate::see_through::is_made());
     // Where the person left it (batch 1228 N5). On Windows the window is put there before it first shows (`App::new`, fitted
     // to the screens there are now, in their pixels); elsewhere it is made there, in points (macOS keeps a window's title bar
     // on a screen by itself).
@@ -156,12 +174,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         #[cfg(windows)]
         if stage == "painter" { // i18n: not shown (the start trace)
             if let Some(ground) = ground {
-                show_on_its_ground(ground, active);
+                show_on_its_ground(ground, through, active);
                 orbiters_core::start_trace::stage("ground");
                 if let Some(gpu) = told_gpu {
                     gpu::make_device_early(gpu);
                 }
             }
+        }
+        #[cfg(windows)]
+        if stage == "presented" { // i18n: not shown (the start trace)
+            crate::see_through::first_drawn();
         }
         if stage == "presented" {
             orbiters_core::start_trace::done("window", stage); // i18n: not shown (the start trace)
@@ -263,6 +285,15 @@ mod gpu_arg_tests {
         let source = std::fs::read_to_string(eframe).unwrap();
         let at = |what: &str| source.find(what).unwrap_or_else(|| panic!("no {what}"));
         assert!(at("egui_winit.init_accesskit(") < at("egui_wgpu::winit::Painter::new("), "updating eframe: apply vendor/eframe/ORBITERS.md again");
+    }
+
+    /// Batch 1260: what our copies of eframe and wgpu-hal do for a see-through window. Without the first it shows a white surface of its own and never
+    /// the desktop; without the second Windows refuses the tree behind it.
+    #[test]
+    fn a_see_through_window_has_nothing_of_its_own_before_the_desktop() {
+        let read = |path: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor").join(path)).unwrap();
+        assert!(read("eframe/src/native/wgpu_integration.rs").contains("with_no_redirection_bitmap(true)"), "updating eframe: apply vendor/eframe/ORBITERS.md again");
+        assert!(read("wgpu-hal/src/dx12/dcomp.rs").contains("is_room_behind()"), "updating wgpu: apply vendor/wgpu-hal/ORBITERS.md again");
     }
 
     #[test]

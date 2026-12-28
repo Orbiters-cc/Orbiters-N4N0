@@ -371,10 +371,13 @@ pub(super) const HUE_EVERY: Duration = Duration::from_millis(60);
 /// How often a held volume level is set while it moves (each setting is a call into every audio session of the app).
 pub(super) const VOLUME_EVERY: Duration = Duration::from_millis(100);
 
-/// How long a second ring stays open after the pointer left it and its cell: a hand crossing the gap must not close it.
-pub const BLOOM_GRACE: Duration = Duration::from_millis(350);
+/// How long a second ring stays open while the pointer is on nothing: a hand crossing the gap must not close it.
+pub const BLOOM_GRACE: Duration = Duration::from_millis(200);
+/// And while it is on another cell: long enough to cut its corner on the way to the ring, too short to be in the way of who meant that cell.
+pub const BLOOM_PASSING: Duration = Duration::from_millis(100);
 
-/// Which second ring is open: the pointer on a cell that blooms opens it at once; it stays while the pointer is on it or its cell, and a moment after.
+/// Which second ring is open: the pointer on a cell that blooms opens it at once; it stays while the pointer is on it or its cell,
+/// and a moment after: [`BLOOM_GRACE`] on nothing, [`BLOOM_PASSING`] on another cell.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bloom {
     pub(super) open: Option<Group>,
@@ -393,8 +396,9 @@ impl Bloom {
             self.open = Some(group);
             self.left = None;
         } else if self.open.is_some() {
+            let grace = if on.is_some() { BLOOM_PASSING } else { BLOOM_GRACE };
             match self.left {
-                Some(at) if now.duration_since(at) >= BLOOM_GRACE => {
+                Some(at) if now.duration_since(at) >= grace => {
                     self.open = None;
                     self.left = None;
                 }

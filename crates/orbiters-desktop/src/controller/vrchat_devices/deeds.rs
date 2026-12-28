@@ -159,6 +159,7 @@ pub(super) fn line(what: What, names: &Names, friend: impl Fn(&str) -> Option<St
         Deed::RequestInvite { user, .. } => (DeedKind::RequestInvite, Some(user), None, None),
         Deed::AnswerInvite { .. } => (DeedKind::AnswerInvite, None, None, None),
         Deed::Boop { user, .. } => (DeedKind::Boop, Some(user), None, None),
+        Deed::Note { user, .. } => (DeedKind::Note, Some(user), None, None),
         Deed::HideNotification { .. } => (DeedKind::Notification, None, None, None),
         Deed::JoinGroup { group } => (DeedKind::JoinGroup, None, Some(group), None),
         Deed::LeaveGroup { group } => (DeedKind::LeaveGroup, None, Some(group), None),

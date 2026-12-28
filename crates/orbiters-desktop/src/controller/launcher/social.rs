@@ -108,6 +108,7 @@ impl Controller {
             }
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
             Action::Boop { to, emoji } => Some(self.launcher_send(true, &to, emoji.as_deref(), account)),
+            Action::SetNote { to, note } => Some(self.launcher_set_note(&to, &note, account)),
             // Social (batch 1201 D): an invite into the instance the account is in, a request with its message.
             Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), None, account)),
             Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), None, account)),
@@ -290,6 +291,7 @@ impl Controller {
                     let mut rt = self.launcher.locked();
                     rt.loaded_at = None;
                     rt.retry_at = None;
+                    rt.notes.again();
                 }
                 // A list that waits for Orbiters or for VRChat to answer the saved session: those are asked again now too.
                 self.vrchat_try_again();
@@ -734,6 +736,11 @@ impl Controller {
                     }
                 }
                 rt.profiles.insert(id.to_string(), (Instant::now(), public.clone(), user.clone(), mutuals));
+                self.launcher_note_read(&mut rt, &by, id, &user);
+                drop(rt);
+                if let Some(bio) = [&public, &user].into_iter().find_map(|v| v.get("bio").and_then(serde_json::Value::as_str)) {
+                    self.friend_bio_read(&by.user, id, bio);
+                }
                 (public, user, mutuals)
             }
         };
@@ -747,6 +754,7 @@ impl Controller {
         if rt.epoch != epoch || rt.profile_request != request {
             return;
         }
+        rt.notes.fill([&mut profile.friend], rt.through == Some(true));
         self.publish_launcher(&by, |l| {
             if let Some(p) = l.profile.as_mut().filter(|p| p.friend.id == profile.friend.id) {
                 // (What the window read meanwhile stays.)
@@ -773,7 +781,7 @@ impl Controller {
 }
 
 /// Why nothing was sent.
-fn said(notice: Notice) -> String {
+pub(super) fn said(notice: Notice) -> String {
     match notice {
         Notice::Error(text) | Notice::Failed { text, .. } => text,
         _ => tr("VRChat did not take the change. Try again in a moment.").into(),

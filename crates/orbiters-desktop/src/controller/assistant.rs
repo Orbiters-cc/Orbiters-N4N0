@@ -754,7 +754,7 @@ mod tests {
         state.source = Source::Database { app: DatabaseApp::VrcNext, read_at: now - 60, following: true, account: "usr_me".into() };
         // Home: the sections it draws.
         let rows = crate::pages::launcher::list::rows(&state, "", &Default::default());
-        let in_game: Vec<usize> = rows.iter().filter_map(|r| match r { crate::pages::launcher::list::Row::Person { group, friend } if group == crate::pages::launcher::list::IN_GAME => Some(*friend), _ => None }).collect();
+        let in_game: Vec<usize> = rows.iter().filter_map(|r| match r { crate::pages::launcher::list::Row::Person { group, friend, .. } if group == crate::pages::launcher::list::IN_GAME => Some(*friend), _ => None }).collect();
         assert_eq!(in_game.len(), 2, "Home shows two in the game");
         assert_eq!(crate::pages::launcher::list::counts(&state), (2, 0, 195));
         let ctl = Controller::new(orbiters_core::settings::Settings::default());

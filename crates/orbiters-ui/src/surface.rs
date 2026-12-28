@@ -19,8 +19,8 @@
 //! ([`crate::blur::under`]) is drawn over the background in a second picture, laid out as the first, and what sits on the head is
 //! drawn with that one ([`OnHead`]); so a search field shows what passes under it as the page beside it does.
 //!
-//! **A see-through window** ([`crate::glass::see_through`]) has nothing behind its page that could be read: a surface is then the
-//! theme's darkest, as opaque as was chosen and as words need, with its edge, its line and its shadow.
+//! **A see-through window** ([`crate::see_through`]) has nothing behind its page that could be read: a surface is then its own colour over the
+//! page's ground, as opaque as words need, with its edge, its line and its shadow ([`crate::glass`]' `veil`).
 
 use crate::backdrop::{self, BackdropCallback, BackdropResources, Composite, Look, Under};
 use crate::blur::Textures;

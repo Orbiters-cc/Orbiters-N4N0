@@ -466,6 +466,12 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.background-grain", Appearance, appearance::BACKGROUND, appearance::GRAIN, mark("How big the style's pixels or characters are."), mark("pixel art ascii small medium large resolution grid"))
         .needs("appearance.background-style", appearance::needs_style)
         .controls(&["appearance-background-grain"]),
+    e("appearance.see-blur", Appearance, appearance::BACKGROUND, appearance::SEE_BLUR, appearance::SEE_BLUR_ABOUT, mark("see-through transparent translucent desktop window blur acrylic mica vibrancy wallpaper"))
+        .needs("appearance.background", appearance::needs_see_through)
+        .controls(&["appearance-see-blur"]),
+    e("appearance.see-darkness", Appearance, appearance::BACKGROUND, appearance::SEE_DARK, appearance::SEE_DARK_ABOUT, mark("see-through transparent opacity desktop window dark readable contrast"))
+        .needs("appearance.background", appearance::needs_see_through)
+        .controls(&["appearance-see-darkness"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate video"))
         .needs("appearance.background", appearance::needs_motion)
         .controls(&["appearance-motion"]),
@@ -508,7 +514,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
     e("n4n0.watch-around", N4n0, crate::hand_player::SETTINGS_TITLE, crate::hand_player::WATCH_AROUND, crate::hand_player::WATCH_AROUND_WHY, crate::hand_player::WATCH_AROUND_WORDS).gate(Gate::Headset).controls(&["n4n0-watch-around"]),
     e("n4n0.player-design", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::DESIGN, super::settings_n4n0::DESIGN_WHY, super::settings_n4n0::DESIGN_WORDS)
-        .needs("n4n0.player-room-light", super::settings_n4n0::design_unmet).controls(&[mark("Change design")]),
+        .gate(PLAYER_LIGHT_GATE).needs("n4n0.player-room-light", super::settings_n4n0::design_unmet).controls(&[mark("Change design")]),
     e("n4n0.player-room-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ROOM_LIGHT, super::settings_n4n0::ROOM_LIGHT_WHY, super::settings_n4n0::ROOM_LIGHT_WORDS).gate(PLAYER_LIGHT_GATE).controls(&["n4n0-player-room-light"]),
     e("n4n0.player-light-strength", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::LIGHT_STRENGTH, super::settings_n4n0::LIGHT_STRENGTH_WHY, super::settings_n4n0::LIGHT_STRENGTH_WORDS)
         .gate(PLAYER_LIGHT_GATE)

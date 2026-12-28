@@ -649,6 +649,7 @@ fn scene_words(b: Background) -> (&'static str, &'static str) {
         Background::RainOnGlass => ("Rain on Glass", tr("Street lights behind a wet window")),
         Background::DottedNebula => ("Dotted Nebula", tr("Glowing gas in dots; press to ring it")),
         Background::Picture => (tr("Your picture"), tr("A picture or a video")),
+        Background::SeeThrough => (tr("See-through"), tr("Your desktop, behind the window")),
     }
 }
 
@@ -720,7 +721,9 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
     let kept = orbiters_core::appearance::is_kept_name(&a.picture).then(|| a.picture.clone());
     let thumb = kept.as_deref().and_then(|name| picture_tile(ui, state, name));
     let keeping = state.keeping.as_ref().is_some_and(Job::running);
-    grid(ui, "appearance-background", BACKGROUNDS.len() + 1, 150.0, 146.0, 14.0, |ui, i, r| {
+    // See-through comes last, where the system can.
+    let tiles = BACKGROUNDS.len() + 1 + usize::from(crate::see_through::can().see_through);
+    grid(ui, "appearance-background", tiles, 150.0, 146.0, 14.0, |ui, i, r| {
         if i == BACKGROUNDS.len() {
             // A picture of one's own: the one kept, or the way to choose one.
             let art = Rect::from_min_size(r.min, vec2(r.width(), 100.0));
@@ -763,7 +766,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             }
             return;
         }
-        let b = BACKGROUNDS[i];
+        let b = BACKGROUNDS.get(i).copied().unwrap_or(Background::SeeThrough);
         let art = Rect::from_min_size(r.min, vec2(r.width(), 100.0));
         let (name, caption) = scene_words(b);
         let chosen = a.background == b;
@@ -783,6 +786,8 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             } else {
                 bare(p);
             }
+        } else if b == Background::SeeThrough {
+            see_through_art(p, art);
         } else {
             p.rect_filled(art, theme::radius(14.0), theme::ink_950());
             let drawn = appearance::backdrop_in(appearance::scene(b), a.background_colors, a.accent);
@@ -859,6 +864,9 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         }
         return changed;
     }
+    if a.background == Background::SeeThrough {
+        return changed | see_through_rows(ui, a);
+    }
     if a.background != Background::None {
         ui.add_space(10.0);
         widgets::separator(ui);
@@ -891,6 +899,73 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         });
     }
     changed
+}
+
+/// A window with another one and a wall seen through it.
+fn see_through_art(p: &egui::Painter, art: Rect) {
+    let clipped = p.with_clip_rect(art.intersect(p.clip_rect()));
+    p.rect_filled(art, theme::radius(14.0), theme::mix(theme::ink_600(), theme::accent(), 0.35));
+    let other = Rect::from_min_size(art.min + vec2(art.width() * 0.08, 14.0), vec2(art.width() * 0.5, 58.0));
+    clipped.rect_filled(other, theme::radius(8.0), theme::fg_2());
+    clipped.rect_filled(Rect::from_min_size(other.min, vec2(other.width(), 12.0)), 0.0, theme::fg_4());
+    let window = Rect::from_min_max(art.min + vec2(art.width() * 0.3, 32.0), art.max - vec2(12.0, 12.0));
+    clipped.rect_filled(window, theme::radius(10.0), theme::alpha(theme::ink_950(), 0.72));
+    clipped.rect_stroke(window, theme::radius(10.0), Stroke::new(1.0, theme::white(0.2)), StrokeKind::Inside);
+    clipped.rect_filled(Rect::from_min_size(window.min + vec2(12.0, 14.0), vec2(window.width() * 0.5, 5.0)), 0.0, theme::fg());
+}
+
+/// How the desktop is seen: the blur, of those this system has, and how dark it is.
+fn see_through_rows(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
+    let mut changed = false;
+    let can = crate::see_through::can();
+    ui.add_space(10.0);
+    if !can.see_through {
+        // (Chosen on another computer.)
+        orbiters_ui::feedback::banner(ui, Id::unique("appearance-see-through"), widgets::Tone::Warn, tr("Windows cannot be see-through on this computer yet: the window is drawn plain."), false);
+        return changed;
+    }
+    if !crate::see_through::is_made() {
+        orbiters_ui::feedback::banner(ui, Id::unique("appearance-see-through"), widgets::Tone::Ok, tr("The window opens again by itself on this page to become see-through, once it has no work to finish."), false);
+        ui.add_space(6.0);
+    }
+    widgets::separator(ui);
+    let percent = |v: f32| format!("{v:.0} %");
+    let about = match can.steps {
+        [] => tr(SEE_BLUR_ABOUT).to_string(),
+        [_] => tr("This desktop cannot blur what is behind a window.").to_string(),
+        steps => tr!("This system has {count} amounts of it: the nearest one is taken.", count = steps.len()),
+    };
+    let wide = if can.steps.len() == 1 { 0.0 } else { 284.0 };
+    widgets::field(ui, tr(SEE_BLUR), Some(&about), wide, |ui| {
+        if can.steps.len() == 1 {
+            return;
+        }
+        let mut blur = f32::from(can.nearest(a.see_through.blur));
+        if widgets::slider(ui, "appearance-see-blur", &mut blur, 0.0..=100.0, 1.0, percent) {
+            a.see_through.blur = can.nearest(blur.round() as u8);
+            changed = true;
+        }
+    });
+    widgets::separator(ui);
+    widgets::field(ui, tr(SEE_DARK), Some(tr(SEE_DARK_ABOUT)), 284.0, |ui| {
+        let mut darkness = f32::from(a.see_through.darkness.min(100));
+        if widgets::slider(ui, "appearance-see-darkness", &mut darkness, 0.0..=100.0, 1.0, percent) {
+            a.see_through.darkness = darkness.round() as u8;
+            changed = true;
+        }
+    });
+    changed
+}
+
+pub const SEE_BLUR: &str = mark("Blur behind the window");
+pub const SEE_BLUR_ABOUT: &str = mark("How strongly what is behind it is blurred. Your system does it, at no cost to the app.");
+pub const SEE_DARK: &str = mark("Darkness over the desktop");
+pub const SEE_DARK_ABOUT: &str = mark("At 0 the window is as clear as its text stays readable, even over a white desktop.");
+
+/// What the settings' search says of those two while the window is not see-through.
+pub fn needs_see_through(s: &crate::state::Snapshot) -> Option<&'static str> {
+    let shown = s.settings.appearance.background == Background::SeeThrough && crate::see_through::can().see_through;
+    looks::needs_look(s).or((!shown).then_some(mark("Shown with the See-through background")))
 }
 
 /// How the background is drawn, whichever it is (batch 1260): its style, and how big that style's pixels or characters are.
@@ -1163,7 +1238,7 @@ pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
     looks::needs_look(s).or(match s.settings.appearance.background {
         Background::None => Some(mark("Shown with a background")),
         // A picture stands still and keeps its own colours.
-        Background::Picture => Some(mark("Shown with an animated background")),
+        Background::Picture | Background::SeeThrough => Some(mark("Shown with an animated background")),
         _ => None,
     })
 }
@@ -1171,7 +1246,7 @@ pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
 /// What the settings' search says of the background's style: any background has one.
 pub fn needs_any(s: &crate::state::Snapshot) -> Option<&'static str> {
     let a = &s.settings.appearance;
-    let none = a.background == Background::None || (a.background == Background::Picture && a.shown_picture().is_none());
+    let none = matches!(a.background, Background::None | Background::SeeThrough) || (a.background == Background::Picture && a.shown_picture().is_none());
     looks::needs_look(s).or(none.then_some(mark("Shown with a background")))
 }
 

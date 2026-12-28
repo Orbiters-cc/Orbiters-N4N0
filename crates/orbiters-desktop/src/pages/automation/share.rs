@@ -19,7 +19,7 @@ use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Chip, Size, Variant};
 use orbiters_ui::{anim, feedback, icons};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The window's width.
 pub(super) const WIDE: f32 = 800.0;
@@ -91,6 +91,10 @@ pub struct Sharing {
     copied: Option<f64>,
     failed: Option<String>,
     query: String,
+    /// What was searched as the friends were last put in order, and who was chosen then: they stand first until another search.
+    first: Option<(String, BTreeSet<String>)>,
+    /// The search has had the focus: typing a name is what the list opens for.
+    searched: bool,
     chosen: BTreeMap<String, String>,
     saving: Job<Result<Option<String>, String>>,
     /// What is new in this version, for the store.
@@ -183,6 +187,8 @@ impl Sharing {
             copied: None,
             failed: None,
             query: String::new(),
+            first: None,
+            searched: false,
             chosen: BTreeMap::new(),
             saving: Job::default(),
             news: String::new(),
@@ -606,16 +612,25 @@ impl Sharing {
         }
 
         heading(ui, tr("Share with friends"));
-        widgets::search_field(ui, "automation-share-search", &mut self.query, tr("Search your VRChat friends"), width);
+        let search = widgets::search_field(ui, "automation-share-search", &mut self.query, tr("Search your VRChat friends"), width);
+        if !self.searched {
+            self.searched = search.has_focus();
+            search.request_focus();
+        }
         ui.add_space(10.0);
         let without: Vec<Friend> = friends.iter().filter(|f| !self.item.as_ref().is_some_and(|i| i.grants.iter().any(|g| g.vrchat_user_id == f.id))).cloned().collect();
         let mut found = found_friends(&without, &Query::new(&self.query));
         if self.query.trim().is_empty() {
-            // Those chosen stay in sight.
-            found.sort_by_key(|f| !self.chosen.contains_key(&f.id));
+            // Those chosen stay in sight, and none moves as it is pressed.
+            if self.first.as_ref().is_none_or(|(q, _)| *q != self.query) {
+                self.first = Some((self.query.clone(), self.chosen.keys().cloned().collect()));
+            }
+            found.sort_by_key(|f| !self.first.as_ref().is_some_and(|(_, first)| first.contains(&f.id)));
+        } else {
+            self.first = None;
         }
         if friends.is_empty() {
-            para(ui, tr("No VRChat friends to show yet."), 12.5, theme::fg_3());
+            para(ui, tr("No VRChat friends to show yet. People you befriend in VRChat show up here."), 12.5, theme::fg_3());
         } else if found.is_empty() && !self.query.trim().is_empty() {
             para(ui, &orbiters_i18n::tr!("No friend called \"{name}\".", name = self.query.trim()), 12.5, theme::fg_3());
         } else {

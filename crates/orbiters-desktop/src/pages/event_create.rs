@@ -1266,7 +1266,7 @@ impl Creator {
         let mut close = false;
         orbiters_ui::front::area(ctx, self.id.with("calendar"), Order::Tooltip, true).fixed_pos(rect.min).show(ctx, |ui| {
             let p = ui.painter();
-            widgets::frame(p, rect, 18.0, theme::ink_800());
+            widgets::panel(p, rect, 18.0);
             let head = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 32.0));
             let title = orbiters_i18n::tr!("{month} {year}", month = orbiters_i18n::tr_ctx("month and year", MONTHS_LONG[month as usize - 1]), year = year);
             widgets::text(p, head.center(), Align2::CENTER_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD));

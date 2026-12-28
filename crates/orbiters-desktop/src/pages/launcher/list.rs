@@ -9,14 +9,22 @@
 //! folded ones and drops the sections left empty. Only the rows in view are drawn ([`visible`]); a refresh keeps the
 //! first row in view where it was ([`anchored`]). The boops and invite requests received come first, rows of the same
 //! list ([`with_received`]): one list, one scroll (REQUEST18 1).
+//!
+//! Friends in the same instance stand together (batch 1260, [`together`]): inside each section, under a line that names the
+//! instance, at the place of the first of them. The search also goes through the friends' bios, and says which words of a note
+//! or a bio it found ([`found_in`]).
 
-use orbiters_core::launcher::{Friend, FriendGroup, GroupKind, InviteKind, LauncherState, Presence, Whereabouts};
+use orbiters_core::friend_bios::Bios;
+use orbiters_core::launcher::{Friend, FriendGroup, GroupKind, InviteKind, LauncherState, Place, Presence, Whereabouts};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// A section's header and a person's row.
 pub const HEADER_H: f32 = 34.0;
 pub const PERSON_H: f32 = 58.0;
+/// The line over friends who are in the same instance, and the room under the last of them.
+pub const TOGETHER_H: f32 = 34.0;
+pub const TOGETHER_FOOT: f32 = 6.0;
 /// The heading over two or more received rows (what they are, how many), and one received row (a boop, an invite request)
 /// with the gap under it.
 pub const GOT_HEAD_H: f32 = 28.0;
@@ -58,6 +66,16 @@ impl Section {
     }
 }
 
+/// Whether a person's row is one of several in the same instance, under a [`Row::Together`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tie {
+    #[default]
+    None,
+    With,
+    /// The last of them.
+    Last,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Header {
@@ -75,6 +93,15 @@ pub enum Row {
         group: String,
         /// Index in [`LauncherState::friends`].
         friend: usize,
+        tie: Tie,
+    },
+    /// Over the friends of a section who are in one instance.
+    Together {
+        group: String,
+        place: Box<Place>,
+        /// How many friends are there, in every section, and those who are not right under this line.
+        count: usize,
+        elsewhere: Vec<usize>,
     },
     /// Over two or more received rows: how many, and how many of them are boops.
     GotHead { count: usize, boops: usize },
@@ -92,7 +119,8 @@ impl Row {
     pub fn height(&self) -> f32 {
         match self {
             Row::Header { .. } => HEADER_H,
-            Row::Person { .. } => PERSON_H,
+            Row::Person { tie, .. } => PERSON_H + if *tie == Tie::Last { TOGETHER_FOOT } else { 0.0 },
+            Row::Together { .. } => TOGETHER_H,
             Row::GotHead { .. } | Row::Undone { .. } => GOT_HEAD_H,
             Row::Got { .. } => GOT_H,
             Row::PlayIntentHead { .. } => PLAY_HEAD_H,
@@ -104,7 +132,8 @@ impl Row {
     pub fn key(&self, state: &LauncherState) -> String {
         match self {
             Row::Header { group, .. } => format!("h:{group}"),
-            Row::Person { group, friend } => format!("p:{group}:{}", state.friends.get(*friend).map_or("", |f| f.id.as_str())),
+            Row::Together { group, place, .. } => format!("t:{group}:{}:{}", place.world_id, place.instance_id),
+            Row::Person { group, friend, .. } => format!("p:{group}:{}", state.friends.get(*friend).map_or("", |f| f.id.as_str())),
             Row::GotHead { .. } => "gh".into(),
             Row::Undone { .. } => "undone".into(),
             Row::Got { id } => format!("g:{id}"),
@@ -117,14 +146,57 @@ impl Row {
 /// Whether `friend` is what `query` (already lower case, trimmed) looks for: their name, status line, the world
 /// they are in, or the account's note about them.
 pub fn matches(friend: &Friend, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
+    query.is_empty() || matches_shown(friend, query) || plain(&friend.note).contains(query)
+}
+
+/// By what the row itself says.
+fn matches_shown(friend: &Friend, query: &str) -> bool {
+    let has = |s: &str| plain(s).contains(query);
+    has(&friend.name) || has(&friend.status_text) || matches!(&friend.whereabouts, Whereabouts::World(place) if has(&place.world_name))
+}
+
+/// `text` as it is searched: lower case, its lines and runs of spaces as one space.
+pub fn plain(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Where a search found someone whose row does not say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    Note(String),
+    Bio(String),
+}
+
+/// The words of the account's note, or of their bio, that `query` (as [`plain`] makes it) found, with what is around them; none
+/// where the row itself shows why it is there.
+pub fn found_in(friend: &Friend, bio: Option<&String>, query: &str) -> Option<Found> {
+    if query.is_empty() || matches_shown(friend, query) {
+        return None;
     }
-    let has = |s: &str| s.to_lowercase().contains(query);
-    has(&friend.name)
-        || has(&friend.status_text)
-        || has(&friend.note)
-        || matches!(&friend.whereabouts, Whereabouts::World(place) if has(&place.world_name))
+    excerpt(&friend.note, query).map(Found::Note).or_else(|| excerpt(bio?, query).map(Found::Bio))
+}
+
+/// The part of `text` around the first `query` in it.
+fn excerpt(text: &str, query: &str) -> Option<String> {
+    const BEFORE: usize = 14;
+    const MOST: usize = 90;
+    let text: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    // (A letter may be written by several in lower case: whose each is, is kept.)
+    let (mut low, mut whose) = (String::new(), Vec::new());
+    for (i, c) in text.iter().enumerate() {
+        for l in c.to_lowercase() {
+            whose.extend(std::iter::repeat_n(i, l.len_utf8()));
+            low.push(l);
+        }
+    }
+    let at = whose[low.find(query)?];
+    let mut from = at.saturating_sub(BEFORE);
+    // From a word's beginning.
+    if from > 0 {
+        from = (from..at).find(|i| text[*i] == ' ').map_or(from, |i| i + 1);
+    }
+    let words: String = text[from..].iter().take(MOST).collect();
+    Some(if from > 0 { format!("…{words}") } else { words })
 }
 
 /// Whether the list knows who is in the game: a copy without presence (VRCX's database) does not, and then the
@@ -140,8 +212,12 @@ pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec
 
 /// [`rows`] of the friends `keep` keeps alone (batch 1213: those with Orbiters - N4N0), each section counting them alone and none left empty.
 pub fn rows_kept(state: &LauncherState, query: &str, folded: &HashSet<String>, keep: &dyn Fn(&Friend) -> bool) -> Vec<Row> {
-    let query = query.trim().to_lowercase();
-    let matches = |f: &Friend, query: &str| keep(f) && matches(f, query);
+    rows_found(state, query, folded, &|f, query| keep(f) && matches(f, query))
+}
+
+/// The rows of those `matches` takes for the query.
+fn rows_found(state: &LauncherState, query: &str, folded: &HashSet<String>, matches: &dyn Fn(&Friend, &str) -> bool) -> Vec<Row> {
+    let query = plain(query);
     let searching = !query.is_empty();
     let is_folded = |key: &str| !searching && folded.contains(key);
     let index: HashMap<&str, usize> = state.friends.iter().enumerate().map(|(i, f)| (f.id.as_str(), i)).collect();
@@ -183,7 +259,7 @@ pub fn rows_kept(state: &LauncherState, query: &str, folded: &HashSet<String>, k
     if total > 0 {
         out.push(header(FAVOURITES, Section::Favourites, "", total));
         if !is_folded(FAVOURITES) {
-            let person = |group: &str, friend| Row::Person { group: group.into(), friend };
+            let person = |group: &str, friend| Row::Person { group: group.into(), friend, tie: Tie::None };
             if subs.len() > 1 {
                 for (group, people) in &subs {
                     out.push(header(&group.id, Section::FavouriteGroup, &group.name, people.len()));
@@ -222,16 +298,106 @@ pub fn rows_kept(state: &LauncherState, query: &str, folded: &HashSet<String>, k
         }
         out.push(header(key, section, "", found.len()));
         if !is_folded(key) {
-            out.extend(found.into_iter().map(|friend| Row::Person { group: key.into(), friend }));
+            out.extend(found.into_iter().map(|friend| Row::Person { group: key.into(), friend, tie: Tie::None }));
         }
     }
     out
 }
 
+/// The instance `friend` is in, when the list knows it.
+fn place_of(friend: &Friend) -> Option<&Place> {
+    match &friend.whereabouts {
+        Whereabouts::World(place) if !place.instance_id.is_empty() && !orbiters_core::service_accounts::is_service(&friend.id) => Some(place),
+        _ => None,
+    }
+}
+
+/// The instances of `world` that friends are in, and who: the one with the most first, everyone in the list's order.
+pub fn in_world<'a>(state: &'a LauncherState, world: &str) -> Vec<(&'a Place, Vec<&'a Friend>)> {
+    let mut out: Vec<(&Place, Vec<&Friend>)> = Vec::new();
+    for f in &state.friends {
+        let Some(place) = place_of(f).filter(|p| p.world_id == world) else { continue };
+        match out.iter_mut().find(|(p, _)| p.instance_id == place.instance_id) {
+            Some((_, who)) => who.push(f),
+            None => out.push((place, vec![f])),
+        }
+    }
+    out.sort_by_key(|(_, who)| std::cmp::Reverse(who.len()));
+    out
+}
+
+/// Whether `friend` is at `place` now.
+pub fn is_at(friend: &Friend, place: &Place) -> bool {
+    place_of(friend).is_some_and(|p| p.world_id == place.world_id && p.instance_id == place.instance_id)
+}
+
+/// `rows` with the friends who are in one instance next to each other, under a line of their own (batch 1260). Nobody leaves their
+/// section or shows twice: where some of them are in another one, each part says how many they are in all, and who the others are.
+pub fn together(rows: Vec<Row>, state: &LauncherState) -> Vec<Row> {
+    let mut there: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, f) in state.friends.iter().enumerate() {
+        if let Some(p) = place_of(f) {
+            there.entry((&p.world_id, &p.instance_id)).or_default().push(i);
+        }
+    }
+    there.retain(|_, who| who.len() > 1);
+    if there.is_empty() {
+        return rows;
+    }
+    let all = |friend: usize| state.friends.get(friend).and_then(place_of).and_then(|p| Some((p, there.get(&(p.world_id.as_str(), p.instance_id.as_str()))?)));
+    let mut out = Vec::with_capacity(rows.len() + there.len());
+    let mut i = 0;
+    while i < rows.len() {
+        let Row::Person { group, .. } = &rows[i] else {
+            out.push(rows[i].clone());
+            i += 1;
+            continue;
+        };
+        // The people of one section, as they stand.
+        let run: Vec<usize> = rows[i..].iter().map_while(|r| match r { Row::Person { group: g, friend, .. } if g == group => Some(*friend), _ => None }).collect();
+        i += run.len();
+        let mut placed = HashSet::new();
+        for &friend in &run {
+            if !placed.insert(friend) {
+                continue;
+            }
+            let Some((place, all)) = all(friend) else {
+                out.push(Row::Person { group: group.clone(), friend, tie: Tie::None });
+                continue;
+            };
+            let here: Vec<usize> = run.iter().copied().filter(|f| all.contains(f)).collect();
+            placed.extend(&here);
+            out.push(Row::Together { group: group.clone(), place: Box::new(place.clone()), count: all.len(), elsewhere: all.iter().copied().filter(|f| !here.contains(f)).collect() });
+            let last = here.len() - 1;
+            out.extend(here.into_iter().enumerate().map(|(n, friend)| Row::Person { group: group.clone(), friend, tie: if n == last { Tie::Last } else { Tie::With } }));
+        }
+    }
+    out
+}
+
+/// `rows`, made of `before`, of the same people in `after`: who stands where stays, what each row says is new. None when someone of
+/// them is gone from the list.
+pub fn carried(rows: &[Row], before: &LauncherState, after: &LauncherState) -> Option<Vec<Row>> {
+    let index: HashMap<&str, usize> = after.friends.iter().enumerate().map(|(i, f)| (f.id.as_str(), i)).collect();
+    let now = |i: &usize| index.get(before.friends.get(*i)?.id.as_str()).copied();
+    rows.iter()
+        .map(|row| {
+            let mut row = row.clone();
+            match &mut row {
+                Row::Person { friend, .. } => *friend = now(friend)?,
+                Row::Together { elsewhere, .. } => *elsewhere = elsewhere.iter().map(now).collect::<Option<_>>()?,
+                Row::Got { id } if !after.boops.iter().any(|b| b.id == *id) && !after.invites.iter().any(|i| i.id == *id) => return None,
+                _ => {}
+            }
+            Some(row)
+        })
+        .collect()
+}
+
 /// The boops and invite requests received and not put away, newest first, by id, with whether each is a boop: every one,
 /// never a count of the rest. While a search is typed, those from someone it finds.
 pub fn received(state: &LauncherState, dismissed: &HashSet<String>, query: &str) -> Vec<(String, bool)> {
-    let query = query.trim().to_lowercase();
+    let query = plain(query);
     let found = |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
     let mut got: Vec<(i64, String, bool)> = Vec::new();
     for b in state.boops.iter().filter(|b| !dismissed.contains(&b.id) && found(&b.from_name)) {
@@ -246,20 +412,20 @@ pub fn received(state: &LauncherState, dismissed: &HashSet<String>, query: &str)
 
 /// The whole list (REQUEST18 1, Enzo: "the whole thing is scrollable", never a scrolling frame inside it): what was
 /// received first, every one a row (under a heading when there are two or more), then the sections and their people.
-pub fn with_received(state: &LauncherState, query: &str, folded: &HashSet<String>, dismissed: &HashSet<String>) -> Vec<Row> {
+pub fn with_received(state: &LauncherState, query: &str, folded: &HashSet<String>, dismissed: &HashSet<String>, bios: &Bios) -> Vec<Row> {
     let got = received(state, dismissed, query);
     let mut out = Vec::with_capacity(got.len() + 1);
     if got.len() > 1 {
         out.push(Row::GotHead { count: got.len(), boops: got.iter().filter(|g| g.1).count() });
     }
     out.extend(got.into_iter().map(|(id, _)| Row::Got { id }));
-    out.extend(rows(state, query, folded));
+    out.extend(rows_found(state, query, folded, &|f, query| matches(f, query) || bios.get(&f.id).is_some_and(|b| plain(b).contains(query))));
     out
 }
 
 /// "Want to play with you" section rows above the friend list (empty when nobody active matches).
 pub fn play_intent_rows(state: &LauncherState, received: &[crate::parts::social::PlayIntent], query: &str, now: i64) -> Vec<Row> {
-    let query = query.trim().to_lowercase();
+    let query = plain(query);
     let active: Vec<(String, i64)> = received
         .iter()
         .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
@@ -360,6 +526,7 @@ mod tests {
                 Row::GotHead { count, .. } => format!("<{count} received>"),
                 Row::Undone { count } => format!("<{count} dismissed>"),
                 Row::Got { id } => format!("<{id}>"),
+                Row::Together { count, elsewhere, .. } => format!("(together {count}, {} elsewhere)", elsewhere.len()),
                 Row::PlayIntentHead { count } => format!("<play-head {count}>"),
                 Row::PlayIntentRow { row, items } => format!("<play-row {row} {}>", items.len()),
             })
@@ -458,7 +625,7 @@ mod tests {
             one(&mut state, 6, presence, whereabouts.clone(), groups);
             let rows = rows(&state, "", &HashSet::new());
             let at: Vec<&str> = rows.iter().filter_map(|r| match r {
-                Row::Person { group, friend: 6 } => Some(group.as_str()),
+                Row::Person { group, friend: 6, .. } => Some(group.as_str()),
                 _ => None,
             }).collect();
             // Under the favourites, split by group here (two groups have someone): its group's key, or the others'.
@@ -525,6 +692,66 @@ mod tests {
         assert!(rows(&state, "nobody by this name", &folded).is_empty());
     }
 
+    /// Those in one instance stand next to each other under its line, each in their own section still, nobody twice and no count
+    /// changed; a line says how many they are in all where some stand in another section.
+    #[test]
+    fn friends_in_one_instance_stand_together() {
+        let mut state = sample();
+        let lounge = state.friends[0].whereabouts.clone();
+        one(&mut state, 6, Presence::InGame, lounge.clone(), &[]);
+        one(&mut state, 5, Presence::InGame, Whereabouts::Private, &[]);
+        one(&mut state, 4, Presence::InGame, lounge.clone(), &[]);
+        let before = rows(&state, "", &HashSet::new());
+        let after = together(before.clone(), &state);
+        assert_eq!(people(&before, &state), ["[favourites 3]", "[group_0 2]", "Nova Sample", "Pixel Fox", "[group_1 1]", "Mochi Byte", "[in-game 4]", "Orbit Tester", "Sample Seven", "Quiet Kite", "Lumen"]);
+        assert_eq!(
+            people(&after, &state),
+            ["[favourites 3]", "[group_0 2]", "(together 3, 2 elsewhere)", "Nova Sample", "Pixel Fox", "[group_1 1]", "Mochi Byte", "[in-game 4]", "Orbit Tester", "(together 3, 1 elsewhere)", "Sample Seven", "Lumen", "Quiet Kite"]
+        );
+        let ties = |rows: &[Row]| rows.iter().filter_map(|r| if let Row::Person { friend, tie, .. } = r { Some((*friend, *tie)) } else { None }).filter(|t| t.1 != Tie::None).collect::<Vec<_>>();
+        assert_eq!(ties(&after), [(0, Tie::Last), (6, Tie::With), (4, Tie::Last)]);
+        let keys: HashSet<String> = after.iter().map(|r| r.key(&state)).collect();
+        assert_eq!(keys.len(), after.len(), "every row is told from the others");
+        // Of the world's page: the same people, once.
+        let Whereabouts::World(place) = &lounge else { unreachable!() };
+        let there = in_world(&state, &place.world_id);
+        assert_eq!(there.iter().map(|(p, who)| (p.instance_id.as_str(), who.len())).collect::<Vec<_>>(), [("12345~region(eu)", 3)]);
+        assert!(in_world(&state, "wrld_00000000-0000-4000-8000-000000000999").is_empty());
+        // One alone in an instance, and those whose instance is not known, have no line.
+        assert!(!together(rows(&sample(), "", &HashSet::new()), &sample()).iter().any(|r| matches!(r, Row::Together { .. })));
+    }
+
+    /// The owner's own words: what is written in a note finds its friend, and so does what their bio says; the row says where.
+    #[test]
+    fn a_search_finds_words_of_notes_and_bios_and_says_where() {
+        let mut state = sample();
+        state.friends[3].note = "Met at the harbour,\nplays   the violin and knows a lot about old lighthouses".into();
+        let id = |n: usize| state.friends[n].id.clone();
+        let bios: Bios = [(id(4), "I draw foxes.\nCommissions OPEN".to_string())].into();
+        let find = |query: &str| people(&with_received(&state, query, &HashSet::new(), &HashSet::new(), &bios), &state);
+        assert_eq!(find("violin"), ["[in-game 1]", "Orbit Tester"]);
+        assert_eq!(find("harbour, plays the VIO"), ["[in-game 1]", "Orbit Tester"], "over the end of a line");
+        assert_eq!(find("commissions o"), ["[website 1]", "Lumen"]);
+        assert!(find("trombone").is_empty());
+        assert_eq!(found_in(&state.friends[3], None, "lighthouses"), Some(Found::Note("…about old lighthouses".into())));
+        assert_eq!(found_in(&state.friends[4], bios.get(&id(4)), "foxes"), Some(Found::Bio("I draw foxes. Commissions OPEN".into())));
+        assert_eq!(found_in(&state.friends[3], None, "orbit"), None, "their name says it");
+    }
+
+    /// The order on show with other people in it: everyone keeps their row, whatever their place in the new list; someone gone
+    /// ends that.
+    #[test]
+    fn rows_are_carried_over_to_a_new_list() {
+        let before = sample();
+        let shown = rows(&before, "", &HashSet::new());
+        let mut after = before.clone();
+        after.friends.reverse();
+        let carried_rows = carried(&shown, &before, &after).unwrap();
+        assert_eq!(people(&carried_rows, &after), people(&shown, &before));
+        after.friends.remove(0);
+        assert!(carried(&shown, &before, &after).is_none());
+    }
+
     /// Batch 1205: a service account (Orbiters' own here) is listed last, under Offline, in "Service accounts", even in a
     /// world and in a favourite group; it is not counted in the header's line; a search still finds it.
     #[test]
@@ -574,7 +801,7 @@ mod tests {
         let requests = state.invites.iter().filter(|i| i.kind == InviteKind::Request).count();
         assert!(requests > 0, "the sample has an invite request");
         let dismissed: HashSet<String> = ["not_boop_05".to_string()].into();
-        let all = with_received(&state, "", &HashSet::new(), &dismissed);
+        let all = with_received(&state, "", &HashSet::new(), &dismissed, &Bios::new());
         let got = 29 + requests;
         assert_eq!(all[0], Row::GotHead { count: got, boops: 29 });
         assert!(all[1..=got].iter().all(|r| matches!(r, Row::Got { .. })), "every one a row, none folded into a count");
@@ -587,9 +814,9 @@ mod tests {
         // One received: its row alone, no heading. A search: those from whom it finds.
         state.boops.truncate(1);
         state.invites.retain(|i| i.kind != InviteKind::Request);
-        assert_eq!(with_received(&state, "", &HashSet::new(), &HashSet::new())[0], Row::Got { id: "not_boop_00".into() });
-        assert!(matches!(with_received(&state, &from.name.to_uppercase(), &HashSet::new(), &HashSet::new())[0], Row::Got { .. }));
-        assert!(!with_received(&state, "nobody by this name", &HashSet::new(), &HashSet::new()).iter().any(|r| matches!(r, Row::Got { .. })));
+        assert_eq!(with_received(&state, "", &HashSet::new(), &HashSet::new(), &Bios::new())[0], Row::Got { id: "not_boop_00".into() });
+        assert!(matches!(with_received(&state, &from.name.to_uppercase(), &HashSet::new(), &HashSet::new(), &Bios::new())[0], Row::Got { .. }));
+        assert!(!with_received(&state, "nobody by this name", &HashSet::new(), &HashSet::new(), &Bios::new()).iter().any(|r| matches!(r, Row::Got { .. })));
     }
 
     /// 400 friends: only the rows in the view are drawn, whatever the scroll.

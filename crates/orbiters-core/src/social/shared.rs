@@ -22,6 +22,38 @@ pub fn read(account: &str, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
     shared(&db, person)
 }
 
+/// Someone who was in an instance during a visit of the account's: their id, the name they had, how long they were seen there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Present {
+    pub id: String,
+    pub name: String,
+    pub seconds: i64,
+}
+
+/// Who else was there during the visit from `start` to `end`, those seen the longest first, `most` of them at most; and how many
+/// they were.
+pub fn others(account: &str, start: i64, end: i64, most: usize) -> rusqlite::Result<(Vec<Present>, usize)> {
+    let path = hs::file(account);
+    if !path.exists() {
+        return Ok((Vec::new(), 0));
+    }
+    present(&hs::open_reader(&path).ok_or(rusqlite::Error::InvalidQuery)?, start, end, most)
+}
+
+fn present(db: &hs::Store, start: i64, end: i64, most: usize) -> rusqlite::Result<(Vec<Present>, usize)> {
+    // (Several tools saw the same people: of each person the tool that saw them the longest counts.)
+    let mut q = db.prepare(
+        /* i18n: not shown (SQL) */ "SELECT u.vrc_id, MAX(t.name), MAX(t.secs) AS most FROM (
+            SELECT user_idx, source, MAX(name) AS name, SUM(MIN(start_at + seconds, ?2) - start_at) AS secs
+            FROM met WHERE start_at >= ?1 AND start_at < ?2 AND seconds > 0 GROUP BY user_idx, source) t
+         JOIN users u ON u.id = t.user_idx GROUP BY t.user_idx ORDER BY most DESC, u.vrc_id",
+    )?;
+    let mut all: Vec<Present> = q.query_map([start, end], |r| Ok(Present { id: r.get(0)?, name: r.get::<_, Option<String>>(1)?.unwrap_or_default(), seconds: r.get(2)? }))?.collect::<Result<_, _>>()?;
+    let count = all.len();
+    all.truncate(most);
+    Ok((all, count))
+}
+
 pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
     let Some(user) = hs::find_user(db, person) else { return Ok(Vec::new()) };
     // Seek backwards from each indexed meeting into the stays primary key. Never pair an
@@ -172,5 +204,22 @@ mod tests {
         assert_eq!(rows[2].place.instance_id, "42~region(eu)");
         assert_eq!(rows[2].place.world_name, "Sunset");
         assert!(shared(&db, "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").unwrap().is_empty());
+    }
+
+    /// Who was there during one visit: each once, whichever tools saw them, and no longer than the visit.
+    #[test]
+    fn who_was_there_during_a_visit() {
+        let db = hs::Store::open_in_memory().unwrap();
+        db.execute_batch(hs::SCHEMA).unwrap();
+        let (a, b, c) = (hs::user_idx(&db, PERSON).unwrap(), hs::user_idx(&db, "usr_b").unwrap(), hs::user_idx(&db, "usr_c").unwrap());
+        db.execute_batch(&format!(
+            "INSERT INTO met VALUES ({a},1000,0,100,'Ana'),({a},1200,0,50,'Ana'),({a},1001,1,140,'Ana'),
+             ({b},1300,0,9000,'Bo'),({c},3000,0,60,'Cy'),({c},900,0,50,'Cy');"
+        ))
+        .unwrap();
+        let (there, count) = present(&db, 1000, 1600, 10).unwrap();
+        let p = |id: &str, name: &str, seconds| Present { id: id.into(), name: name.into(), seconds };
+        assert_eq!((there, count), (vec![p("usr_b", "Bo", 300), p(PERSON, "Ana", 150)], 2));
+        assert_eq!(present(&db, 1000, 1600, 1).unwrap().1, 2, "how many, whatever is shown");
     }
 }

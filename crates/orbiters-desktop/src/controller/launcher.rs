@@ -256,6 +256,7 @@ mod anticheat;
 mod errand;
 mod launch;
 mod machine;
+mod notes;
 mod pages;
 mod person;
 mod social;
@@ -303,6 +304,8 @@ pub(super) struct Runtime {
     profiles: HashMap<String, (Instant, serde_json::Value, serde_json::Value, Option<(u32, u32)>)>,
     /// What a person's window read (batch 1239), and the groups being left.
     person: person::Kept,
+    /// The account's own notes about people (batch 1260).
+    notes: notes::Notes,
     /// What was put away here, kept in `launcher-dismissed.json` (`super::dismissals`); read once, before the first list shows.
     dismissed: Option<super::dismissals::Dismissals>,
     /// The boops "Dismiss all" just put away, and when: its Undo brings them back for [`UNDO_FOR`].
@@ -483,6 +486,7 @@ impl Default for Runtime {
             lookup_failed: HashMap::new(),
             profiles: HashMap::new(),
             person: Default::default(),
+            notes: Default::default(),
             dismissed: None,
             undo: None,
             pipeline: None,

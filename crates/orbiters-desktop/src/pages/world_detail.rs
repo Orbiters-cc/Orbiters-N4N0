@@ -7,7 +7,7 @@
 //! user input or when asynchronous data/pictures arrive.
 
 use super::columns::{Columns, TEXT_MAX};
-use super::{Cx, Go, Job};
+use super::{launcher, Cx, Go, Job};
 use crate::backend::Ctl;
 use crate::controller::travel::{Detour, Went};
 use crate::controller::vrchat_data::{Request as DataRequest, Response as DataResponse, Scope, WorldError};
@@ -16,6 +16,7 @@ use crate::state::Snapshot;
 use crate::worlds::{Info, Infos, Picture, Pictures};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Rect, Sense, Stroke, Ui, UiBuilder};
 use orbiters_contracts::world_feedback as contract;
+use orbiters_core::launcher::{Friend, Place};
 use orbiters_core::vrchat_api::{CreateAccess, InstanceRegion, World as VrcWorld, WorldInstance, WorldInstances};
 use orbiters_i18n::{fill, tr, tr_n};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, WorldFeedback};
@@ -377,12 +378,16 @@ impl State {
     }
 
     /// Renders the dedicated desktop World view. Returns `true` while still open, `false` when the user clicked Back or pressed Escape.
-    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
+    /// Friends who are in the world are shown with `launcher`'s list, and their profiles open over the page.
+    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, launcher: &mut launcher::State) -> bool {
         let ctx = ui.ctx().clone();
+        launcher.wire(&ctx, cx);
         self.poll_jobs(&ctx, cx);
 
         let typing = ui.memory(|m| m.focused().is_some());
-        if !typing && ui.input(|i| i.key_pressed(Key::Escape)) {
+        // (Escape is first of what is over the page: a friend's profile, a note, a menu.)
+        let above = launcher::window_up(&ctx) || super::friend_note::is_open(&ctx) || super::boop_picker::is_open(&ctx) || orbiters_ui::popup::any_open(&ctx);
+        if !typing && !above && ui.input(|i| i.key_pressed(Key::Escape)) {
             return false;
         }
 
@@ -418,6 +423,7 @@ impl State {
         let signed_in_vrchat = self.fixture.as_ref().map_or(Scope::of(cx.snap).signed_in(), |f| f.signed_in_vrchat);
         let now_s = orbiters_ui::anim::time(&ctx);
         let mut keep_open = true;
+        let friends = launcher::world::friends_in(launcher, &self.world_id);
 
         let full = ui.max_rect();
         let from = orbiters_ui::blur::next_shape(ui);
@@ -470,6 +476,15 @@ impl State {
                         });
                     });
 
+                    // The friends who are there now, and the ways to them.
+                    if !friends.is_empty() {
+                        place(ui, "friends", &mut |ui, w| {
+                            if self.draw_friends_card(ui, cx, launcher, w, &friends) {
+                                keep_open = false;
+                            }
+                        });
+                    }
+
                     // Description card.
                     place(ui, "about", &mut |ui, w| {
                         card(ui, w, |ui| {
@@ -488,7 +503,7 @@ impl State {
 
                     // Instances & Create instance card (obeying AGENTS.md Rule 1 & Rule 2).
                     if self.instances_open {
-                        place(ui, "instances", &mut |ui, w| self.draw_instances_card(ui, &ctx, cx, w, signed_in_vrchat));
+                        place(ui, "instances", &mut |ui, w| self.draw_instances_card(ui, &ctx, cx, w, signed_in_vrchat, &friends));
                     }
 
                     // Labels & Comments card.
@@ -500,6 +515,7 @@ impl State {
             .offset()
             .y;
         super::under_top(ui, cx, "world-detail", from, full.top() + cx.top + 8.0, scrolled);
+        launcher::person_over(ui, cx, launcher, full);
 
         keep_open
     }
@@ -606,7 +622,7 @@ impl State {
         });
     }
 
-    fn draw_instances_card(&mut self, ui: &mut Ui, ctx: &egui::Context, cx: &mut Cx, width: f32, signed_in_vrchat: bool) {
+    fn draw_instances_card(&mut self, ui: &mut Ui, ctx: &egui::Context, cx: &mut Cx, width: f32, signed_in_vrchat: bool, friends: &[(Place, Vec<Friend>)]) {
         let scope = Scope::of(cx.snap);
         card(ui, width, |ui| {
             ui.horizontal(|ui| {
@@ -743,8 +759,15 @@ impl State {
                 let g = ui.painter().layout_job(Txt::new(tr("Loading instances…"), 13.0).color(theme::fg_3()).job(ui.available_width()));
                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, theme::fg_3());
-            } else if let Some(list) = self.instances.clone() {
-                if list.items.is_empty() {
+            } else if let Some(mut list) = self.instances.clone() {
+                // (Those with friends in them are on their own card.)
+                let all = list.items.len();
+                list.items.retain(|i| !friends.iter().any(|(p, _)| same_instance(&p.instance_id, &i.id) || same_instance(&i.id, &p.instance_id)));
+                if list.items.is_empty() && all > 0 {
+                    let g = ui.painter().layout_job(Txt::new(tr("No other open instances right now."), 13.0).color(theme::fg_3()).job(ui.available_width()));
+                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    ui.painter().galley(r.min, g, theme::fg_3());
+                } else if list.items.is_empty() {
                     let g = ui.painter().layout_job(Txt::new(tr("No open instances right now. Create a new one above."), 13.0).color(theme::fg_3()).job(ui.available_width()));
                     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                     ui.painter().galley(r.min, g, theme::fg_3());
@@ -786,6 +809,23 @@ impl State {
                 self.load_instances(ctx, cx.ctl, scope);
             }
         });
+    }
+
+    /// The instances with friends in them (batch 1260), joined as from their profiles. Returns whether one was chosen in Where.
+    fn draw_friends_card(&self, ui: &mut Ui, cx: &mut Cx, launcher: &mut launcher::State, width: f32, friends: &[(Place, Vec<Friend>)]) -> bool {
+        let mut chosen = false;
+        card(ui, width, |ui| {
+            section_heading(ui, icons::USERS_THREE, tr("Friends in this world"));
+            ui.add_space(10.0);
+            for (i, (place, who)) in friends.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                let listed = self.instances.as_ref().and_then(|l| l.items.iter().find(|x| same_instance(&x.id, &place.instance_id) || same_instance(&place.instance_id, &x.id)));
+                chosen |= launcher::world::instance(ui, cx, launcher, place, who, listed.map(|x| x.occupants));
+            }
+        });
+        chosen
     }
 
     fn draw_feedback_card(&mut self, ui: &mut Ui, cx: &mut Cx, width: f32, wf: &WorldFeedback, signed_in_orbiters: bool) {
@@ -1154,10 +1194,11 @@ mod tests {
                 gone: None,
             },
         );
+        let mut launcher = launcher::State::default();
         let mut open = true;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-            open = state.show(ui, &mut cx);
+            open = state.show(ui, &mut cx, &mut launcher);
         });
         out.textures_delta.clear();
         assert!(open, "stays open until Back or Escape");
@@ -1167,7 +1208,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(esc, |ui| {
             let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-            open = state.show(ui, &mut cx);
+            open = state.show(ui, &mut cx, &mut launcher);
         });
         out.textures_delta.clear();
         assert!(!open, "Escape closes back to originating page");

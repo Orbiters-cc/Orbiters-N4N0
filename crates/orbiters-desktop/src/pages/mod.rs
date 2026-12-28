@@ -26,6 +26,7 @@ pub mod form;
 pub mod auto_accept;
 pub mod automation;
 pub mod boop_picker;
+pub mod friend_note;
 pub mod friend_alerts;
 pub mod copy_menu;
 pub mod friend_menu;

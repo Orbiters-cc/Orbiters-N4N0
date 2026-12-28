@@ -300,7 +300,7 @@ impl Tab {
                 pages::on_dashboard(|| {
                     let mut cx = pages::Cx { ctl, snap, toasts: &mut *toasts, entered: *entered, visit: *visit, windowed: false, gpu: None, top: TOP, go: None };
                     if let Some(world) = friend_world {
-                        if world.show(ui, &mut cx) {
+                        if world.show(ui, &mut cx, home.launcher_mut()) {
                             let go = cx.go;
                             toasts.show(&ctx);
                             return go;

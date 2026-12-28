@@ -1,7 +1,7 @@
 //! The column's parts: the account's head, the line about the sign-in, what was received, the list's rows (only those
 //! in view), and the rail of pictures a narrow window has instead.
 
-use super::list::{self, Row, Section};
+use super::list::{self, Row, Section, Tie};
 use super::states::{self, Reach};
 use super::{column_fill, person_picture, rank_color, status_name, where_line, Cx, State};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
@@ -545,7 +545,16 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
     if state.undo_shown.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-    let jump = state.refresh_rows(&cx.snap.social.play_intents.received);
+    // Someone about to press a row finds it where it is: what changes meanwhile is shown once the pointer leaves or rests.
+    let (over, moved) = ui.ctx().input(|i| {
+        let over = i.pointer.hover_pos().is_some_and(|p| rect.contains(p));
+        (over, i.pointer.delta() != egui::Vec2::ZERO || i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down())
+    });
+    let hold = state.point(over && !super::modal::covers(ui.ctx()), moved, clock);
+    let jump = state.refresh_rows(&cx.snap.social.play_intents.received, hold);
+    if let Some(since) = state.pointing.filter(|_| state.waiting) {
+        super::super::frame_in(ui.ctx(), (since + super::STILL - clock).max(0.0) + 0.02);
+    }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-list"));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     if state.rows.is_empty() {
@@ -563,12 +572,31 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
         ui.set_min_size(vec2(width, total));
         let origin = ui.max_rect().min;
         let range = list::visible(&state.tops, viewport.min.y, viewport.max.y);
+        // The ground under each group of friends who are in one instance, whole behind its rows.
+        let mut i = range.start;
+        while i < range.end {
+            let Some((from, to)) = tied(&state.rows, i) else {
+                i += 1;
+                continue;
+            };
+            let ground = Rect::from_min_max(origin + vec2(4.0, state.tops[from] + 2.0), origin + vec2(width - 4.0, state.tops[to] - 3.0));
+            ui.painter().rect_filled(ground, theme::radius(16.0), theme::white(0.045));
+            i = to;
+        }
         let shown: Vec<(usize, Row)> = range.map(|i| (i, state.rows[i].clone())).collect();
         for (i, row) in shown {
             let r = Rect::from_min_size(origin + vec2(0.0, state.tops[i]), vec2(width, row.height()));
             match row {
                 Row::Header { group, section, name, count, folded } => header(ui, state, r, &group, section, &name, count, folded),
-                Row::Person { group, friend } => person(ui, cx, state, r, &group, friend, clock),
+                Row::Person { group, friend, tie } => {
+                    // Under the line that names it, where they are is said already (unless they have left it since).
+                    let said = tie != Tie::None && tied(&state.rows, i).is_some_and(|(from, _)| match (&state.rows[from], state.data.friends.get(friend)) {
+                        (Row::Together { place, .. }, Some(f)) => list::is_at(f, place),
+                        _ => false,
+                    });
+                    person(ui, cx, state, Rect::from_min_size(r.min, vec2(r.width(), list::PERSON_H)), &group, friend, (tie != Tie::None, said), clock);
+                }
+                Row::Together { group, place, count, elsewhere } => together(ui, cx, state, r, &group, &place, count, &elsewhere),
                 Row::GotHead { count, boops } => got_head(ui, cx, state, r, count, boops, clock),
                 Row::Undone { count } => undone(ui, cx, state, r, count, clock),
                 Row::PlayIntentHead { count } => play_intent_head(ui, r, count),
@@ -585,9 +613,88 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
     });
     let offset = output.state.clamped_offset().y;
     state.listed = Some((rect, offset));
-    let pointer = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| state.coming && rect.contains(*p));
-    state.anchor = if state.coming { list::anchor_while_coming(&state.keys, &state.tops, offset, pointer.map(|p| p.y - rect.top())) } else { list::anchor_at(&state.keys, &state.tops, offset) };
+    let follows = state.coming || state.waiting;
+    let pointer = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| follows && rect.contains(*p));
+    state.anchor = if follows { list::anchor_while_coming(&state.keys, &state.tops, offset, pointer.map(|p| p.y - rect.top())) } else { list::anchor_at(&state.keys, &state.tops, offset) };
     state.pointed = pointer.map(|_| rect.top());
+}
+
+/// Of the group of friends in one instance that row `i` is part of: its line, and the row after its last.
+fn tied(rows: &[Row], i: usize) -> Option<(usize, usize)> {
+    let is_tied = |r: &Row| matches!(r, Row::Person { tie: Tie::With | Tie::Last, .. });
+    let from = match rows.get(i)? {
+        Row::Together { .. } => i,
+        r if is_tied(r) => (0..i).rev().take_while(|k| is_tied(&rows[k + 1])).find(|k| matches!(rows[*k], Row::Together { .. }))?,
+        _ => return None,
+    };
+    let to = from + 1 + rows[from + 1..].iter().take_while(|r| is_tied(r)).count();
+    Some((from, to))
+}
+
+/// The line over friends who are in the same instance: which one it is (a press opens its world), and how many of them are there;
+/// the faces of those who stand in another section, and whether the account is there too.
+#[allow(clippy::too_many_arguments)]
+fn together(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, place: &orbiters_core::launcher::Place, count: usize, elsewhere: &[usize]) {
+    const FACE: f32 = 18.0;
+    let id = Id::unique(("launcher-together", group, &place.world_id, &place.instance_id));
+    let r = rect.shrink2(vec2(12.0, 0.0)).translate(vec2(0.0, 1.0));
+    let y = r.center().y + 1.0;
+    let mut right = r.right() - 4.0;
+    let p = ui.painter().clone();
+    let people: Vec<Friend> = elsewhere.iter().filter_map(|i| state.data.friends.get(*i)).cloned().collect();
+
+    // Those of another section, from the right.
+    if !people.is_empty() {
+        let shown = people.len().min(3);
+        let w = FACE + (shown as f32 - 1.0) * (FACE - 5.0);
+        let faces = Rect::from_min_size(pos2(right - w, y - FACE * 0.5), vec2(w, FACE));
+        for (n, f) in people.iter().take(shown).enumerate().rev() {
+            let at = Rect::from_min_size(pos2(faces.left() + n as f32 * (FACE - 5.0), faces.top()), vec2(FACE, FACE));
+            p.circle_filled(at.center(), FACE * 0.5 + 1.5, state.column.ring(column_fill()));
+            let face = state.face(&f.look.icon, &f.id);
+            widgets::avatar(&p, at, face.as_ref(), &f.name);
+        }
+        let names = orbiters_i18n::tr!("Also here: {names}", names = people.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+        ui.interact(faces.expand(3.0), id.with("others"), Sense::hover()).on_hover_text(names);
+        right = faces.left() - 8.0;
+    }
+    let here = crate::controller::social::own_instance(cx.snap).is_some_and(|own| own == format!("{}:{}", place.world_id, place.instance_id));
+    let tail = if here { orbiters_i18n::tr!("{n} with you", n = count) } else { orbiters_i18n::tr_n("{count} friend", "{count} friends", count as u64) };
+    let mut tail = Txt::new(tail, 11.5).weight(weight::SEMIBOLD).color(if here { theme::accent() } else { theme::fg_2() });
+
+    let mut x = r.left() + 6.0;
+    widgets::icon_fill(&p, pos2(x + 6.0, y), icons::USERS_THREE, 13.5, theme::accent());
+    x += 20.0;
+    // The instance's kind and region end the name, always whole.
+    let region = (!place.region.is_empty()).then(|| Txt::new(super::region_tag(&place.region), 9.5).weight(weight::BOLD).tracking(0.04).color(theme::fg_2()));
+    let region_w = region.as_ref().map_or(0.0, |t| p.layout_job(t.job(f32::INFINITY)).size().x + 8.0);
+    let ends = 20.0 + if region_w > 0.0 { region_w + 6.0 } else { 0.0 };
+    let name = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
+    // Where the world's name would be cut, the number alone says how many they are.
+    let name_w = widgets::text_size(ui, &Txt::new(name.clone(), 12.5).weight(weight::SEMIBOLD)).x;
+    let mut tail_w = widgets::text_size(ui, &tail).x;
+    if !here && x + name_w + ends > right - tail_w - 10.0 {
+        tail = Txt::new(count.to_string(), 11.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+        tail_w = widgets::text_size(ui, &tail).x;
+    }
+    widgets::text(&p, pos2(right, y), Align2::RIGHT_CENTER, &tail);
+    right -= tail_w + 10.0;
+    let link = !place.world_id.is_empty();
+    let resp = ui.interact(Rect::from_min_max(pos2(x - 22.0, r.top()), pos2(right, r.bottom())), id, if link { Sense::click() } else { Sense::hover() });
+    let ink = if resp.hovered() && link { theme::accent() } else { theme::fg() };
+
+    let named = widgets::text_truncated(&p, pos2(x, y), Align2::LEFT_CENTER, &Txt::new(name, 12.5).weight(weight::SEMIBOLD).color(ink), (right - x - ends).max(30.0));
+    let mut x = named.right() + 8.0;
+    widgets::icon(&p, pos2(x + 5.0, y), super::access_icon(place.access), 11.5, theme::fg_3());
+    x += 16.0;
+    if let Some(tag) = region {
+        let chip = Rect::from_min_size(pos2(x, y - 7.5), vec2(region_w, 15.0));
+        p.rect_filled(chip, theme::radius(4.0), theme::white(0.08));
+        widgets::text(&p, chip.center(), Align2::CENTER_CENTER, &tag);
+    }
+    if link && widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Open world details"))) {
+        cx.go = Some(super::super::Go::FriendWorld { id: place.world_id.clone(), name: place.world_name.clone() });
+    }
 }
 
 /// Header above the "Want to play with you" profile-picture grid (batch 1211).
@@ -813,12 +920,14 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
 }
 
 /// A person's row: picture and status, name in their rank's colour, where they are or their status line, their
-/// profile's banner behind; on hover, Boop and Request invite at its end. A press opens their profile.
-fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, index: usize, clock: f64) {
+/// profile's banner behind; on hover, Boop and Request invite at its end, and the account's note about them on their picture. A press
+/// opens their profile. `tied`: under the line of the instance they share with others, and whether it says where they are.
+#[allow(clippy::too_many_arguments)]
+fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, index: usize, (tied, said): (bool, bool), clock: f64) {
     let data = state.data.clone();
     let Some(friend) = data.friends.get(index) else { return };
     let ctx = ui.ctx().clone();
-    let card = rect.shrink2(vec2(4.0, 2.0));
+    let card = rect.shrink2(vec2(if tied { 8.0 } else { 4.0 }, 2.0));
     let id = Id::unique(("launcher-person", group, &friend.id));
     let resp = ui.interact(card, id, Sense::click());
     // A right press: the friend row's menu, the same on every list of friends (batch 1201 C).
@@ -844,6 +953,25 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
     if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
         crate::pages::friend_alerts::row_mark(&p, pic, ring);
+    }
+
+    // The account's note about them, on hover: a small note at the picture's bottom left; what it says when pointed at, and a press
+    // writes it.
+    let noted = !friend.note.trim().is_empty();
+    if noted && hover > 0.01 {
+        let c = pos2(pic.left() + 5.0, pic.bottom() - 5.0);
+        let mut q = p.clone();
+        q.multiply_opacity(hover);
+        q.circle_filled(c, 9.0, ring);
+        q.circle_filled(c, 7.5, theme::mix(theme::ink_800(), orbiters_ui::retro::kind(theme::WARN), 0.24));
+        widgets::icon_fill(&q, c, icons::NOTE, 10.0, orbiters_ui::retro::kind(theme::WARN));
+        let writes = state.writes_notes();
+        let mark = ui.interact(Rect::from_center_size(c, vec2(20.0, 20.0)), Id::unique(("launcher-row-note", group, &friend.id)), if writes { Sense::click() } else { Sense::hover() });
+        if inside && mark.clicked() {
+            crate::pages::friend_note::open(&ctx, &friend.id, &friend.name, &friend.note, mark.rect.left_bottom());
+        }
+        let mark = if writes { mark.on_hover_cursor(CursorIcon::PointingHand) } else { mark };
+        mark.on_hover_text(friend.note.trim());
     }
 
     // The buttons at the end, on hover: their room comes off the text's.
@@ -884,7 +1012,15 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         Whereabouts::World(place) => state.people_at(cx.snap, place),
         _ => None,
     };
-    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen, people);
+    let just_booped = booped.as_ref().is_some_and(|b| clock - b.0 < states::SENT_FOR);
+    let second = pos2(x, card.center().y + 10.0);
+    // Found by a note or a bio, which no row shows: the words that were found.
+    match list::found_in(friend, state.bios.get(&friend.id), &list::plain(&state.query)).filter(|_| !just_booped) {
+        Some(found) => found_line(&p, &found, second, room),
+        None => {
+            second_line(&p, friend, second, room, just_booped, seen, people, said);
+        }
+    }
 
     if reveal > 0.01 {
         let mut right = card.right() - 10.0 + 8.0 * (1.0 - reveal);
@@ -930,14 +1066,20 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
 }
 
 /// The row's second line: where they are (the world, its instance, its region and how many are in it when known) or their status line; "Booped!" a
-/// moment after a boop.
-fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>, people: Option<u32>) -> Option<Rect> {
+/// moment after a boop. `said`: where they are stands over them already, so it is what they say of themselves.
+#[allow(clippy::too_many_arguments)]
+fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>, people: Option<u32>, said: bool) -> Option<Rect> {
     if booped {
         widgets::icon(p, pos2(at.x + 6.0, at.y), icons::HAND_WAVING, 12.0, theme::accent());
         widgets::text_truncated(p, pos2(at.x + 17.0, at.y), Align2::LEFT_CENTER, &Txt::new(tr("Booped!"), 12.0).weight(weight::SEMIBOLD).color(theme::accent()), room - 17.0);
         return None;
     }
     let small = |t: &str| Txt::new(t, 12.0).color(theme::fg_3());
+    if said {
+        let line = if friend.status_text.trim().is_empty() { status_name(friend.status) } else { friend.status_text.trim() };
+        widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(line), room);
+        return None;
+    }
     let in_world = matches!(friend.whereabouts, Whereabouts::World(_) | Whereabouts::Private | Whereabouts::Traveling);
     if !in_world && !friend.status_text.is_empty() {
         widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&friend.status_text), room);
@@ -982,6 +1124,16 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
         }
     }
     None
+}
+
+/// The words of a note or a bio the search found, in place of the row's second line.
+fn found_line(p: &egui::Painter, found: &list::Found, at: egui::Pos2, room: f32) {
+    let (glyph, words, ink) = match found {
+        list::Found::Note(words) => (icons::NOTE, words, orbiters_ui::retro::kind(theme::WARN)),
+        list::Found::Bio(words) => (icons::QUOTES, words, theme::fg_3()),
+    };
+    widgets::icon(p, pos2(at.x + 6.0, at.y), glyph, 12.0, ink);
+    widgets::text_truncated(p, pos2(at.x + 17.0, at.y), Align2::LEFT_CENTER, &Txt::new(words, 12.0).color(theme::fg_2()), room - 17.0);
 }
 
 /// A narrow window's rail: a button with how many are online that opens the list over the page, then their pictures
@@ -1208,7 +1360,7 @@ mod tests {
         let tester = || serde_json::from_value::<orbiters_core::vrchat_api::User>(serde_json::json!({"id": "usr_test", "displayName": "Tester"})).unwrap();
         let connecting = crate::controller::vrchat_login::Status { restoring: true, known: Some(tester()), ..Default::default() };
         let drawn = painted(connecting);
-        assert!(drawn.contains("Search friends"), "the column is painted: {drawn}");
+        assert!(drawn.contains("Search names"), "the column is painted: {drawn}");
         assert!(!drawn.contains("Sign in to VRChat"), "{drawn}");
         assert!(drawn.contains("Connecting to VRChat as Tester"), "{drawn}");
         let waiting = crate::controller::vrchat_login::Status { waiting: true, restoring: true, known: Some(tester()), ..Default::default() };

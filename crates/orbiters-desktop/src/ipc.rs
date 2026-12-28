@@ -1934,6 +1934,7 @@ pub(crate) mod tests {
             boop_emojis: orbiters_core::launcher::sample().boop_emojis,
             failed: Some("VRChat did not answer".into()),
         }));
+        s.friend_bios.set([("usr_a".to_string(), "I draw foxes".to_string())].into());
         s.launcher_looked = true;
         let o = &mut s.n4n0;
         o.face = N4n0Face::Happy;

@@ -777,10 +777,11 @@ impl Actor {
     fn link_turn(&mut self, now: u64) {
         // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
         let verified = std::mem::take(&mut self.verified);
-        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects };
+        let shares = { let d = &self.ctl.view().settings.devices; d.sync && d.share_projects && !matches!(self.engine.st.status, Standing::Removed | Standing::Replaced) };
+        // Nothing the other computers gave stays once nothing is shared, or once this one is no longer among them.
         if std::mem::replace(&mut self.shares, shares) && !shares {
             orbiters_projects::character::packed::Folders::default().keep_only_from(&[]);
-            orbiters_project_sync::pictures::keep_only_from(&orbiters_project_sync::pictures::folder(), &[]);
+            orbiters_project_sync::pictures::keep_only_from(&crate::device_link::covers(self.engine.id()), &[]);
         }
         let on = self.ctl.view().settings.devices.sync && self.granted() && self.engine.ready() && self.current();
         #[cfg(test)]

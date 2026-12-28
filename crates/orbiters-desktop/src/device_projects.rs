@@ -1,14 +1,14 @@
 //! The device worker owns no global folders. Supply only this actor's locations
 //! and the gallery and package operations already used by the projects page.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use orbiters_project_sync::pictures::{self, Source};
+use orbiters_project_sync::pictures::Source;
 use orbiters_project_sync::{Check, Host, Local};
 use orbiters_projects::{discovery, gallery, hidden, templates};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, busy: Check, wake: Arc<dyn Fn() + Send + Sync>, picture_came: Arc<dyn Fn() + Send + Sync>) -> Host {
+pub fn host(data: PathBuf, key: [u8; 32], pictures: PathBuf, current: Check, playing: Check, busy: Check, wake: Arc<dyn Fn() + Send + Sync>, picture_came: Arc<dyn Fn() + Send + Sync>) -> Host {
     let links = data.parent().and_then(Path::parent).map(Path::to_owned);
     Host {
         age_retired: Arc::new(move |elapsed| {
@@ -27,7 +27,7 @@ pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, busy: 
         playing,
         busy,
         wake,
-        pictures: pictures::folder(),
+        pictures,
         picture_came,
         list: Arc::new(list),
         room: Arc::new(orbiters_projects::size::room),

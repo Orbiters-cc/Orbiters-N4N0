@@ -6,6 +6,7 @@
 //! the avatar. A project saved again is followed while Home shows; one that cannot be read leaves Home as it is, with why in the
 //! log.
 
+pub mod own;
 pub mod stills;
 pub mod view;
 
@@ -84,12 +85,16 @@ struct Answer {
     avatar: String,
     from: From,
     found: Found,
+    /// What the person made theirs in the animations, the first time, and the folder it is kept in.
+    own: Option<(PathBuf, own::Found)>,
 }
 
 /// Finds an avatar in this computer's projects, and reads it: the projects' own (`orbiters_projects::character`), or a test's.
 #[derive(Clone)]
 struct Reader {
     projects: PathBuf,
+    /// Where what the person made theirs is kept.
+    own: PathBuf,
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
     files: Arc<dyn Fn(&Source) -> Option<u64> + Send + Sync>,
     load: Arc<dyn Fn(&Source, Arc<AtomicBool>) -> Result<Arc<Character>, String> + Send + Sync>,
@@ -99,6 +104,7 @@ impl Default for Reader {
     fn default() -> Self {
         Self {
             projects: orbiters_projects::data_dir().join("unity-projects.json"),
+            own: orbiters_core::paths::home_dir(),
             find: Arc::new(|avatar| character::find(avatar, &orbiters_projects::discovery::cached().projects)),
             files: Arc::new(character::files_now),
             load: Arc::new(|source, cancel| {
@@ -116,7 +122,7 @@ impl Reader {
         if let Some(b) = before {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
             if b.projects == projects && b.file == file && b.files == b.source.as_ref().and_then(|s| (self.files)(s)) {
-                return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same };
+                return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None };
             }
         }
         let source = (self.find)(avatar);
@@ -136,7 +142,7 @@ impl Reader {
                 Err(e) => Found::Failed(e),
             },
         };
-        Answer { avatar: avatar.into(), from, found }
+        Answer { avatar: avatar.into(), from, found, own: None }
     }
 }
 
@@ -166,6 +172,7 @@ pub struct Host {
     looked_for_file: bool,
     /// The gallery's pictures, while it is open.
     stills: Option<stills::Stills>,
+    own: own::Own,
 }
 
 /// Whether `id` is one of the animations.
@@ -236,8 +243,10 @@ impl Host {
         let cancel = Arc::new(AtomicBool::new(false));
         let (reader, before) = (self.reader.get_or_insert_with(Reader::default).clone(), self.from.clone());
         let (tx, ctx, stop, of) = (self.link.get_or_insert_with(channel).0.clone(), ctx.clone(), cancel.clone(), avatar.clone());
+        let known = self.own.known;
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || {
-            let answer = reader.read(&of, before.as_ref(), stop);
+            let own = (!known).then(|| (reader.own.clone(), own::read(&reader.own)));
+            let answer = Answer { own, ..reader.read(&of, before.as_ref(), stop) };
             // (Nothing new to show: no frame for it.)
             let news = !matches!(answer.found, Found::Same);
             let _ = tx.send(answer);
@@ -257,6 +266,10 @@ impl Host {
         for answer in answers {
             if self.working.as_ref().is_some_and(|w| w.0 == answer.avatar) {
                 self.working = None;
+            }
+            if let Some((folder, found)) = answer.own.filter(|_| !self.own.known) {
+                self.own.found(folder, found);
+                self.view.set_extras(self.own.extras());
             }
             // One asked for before another was worn.
             if self.avatar.as_deref() != Some(answer.avatar.as_str()) {
@@ -308,14 +321,43 @@ impl Host {
         self.view.play(id);
     }
 
-    /// What the person drew for it and who it holds. The animation that shows what changed begins again with it, at once.
-    #[allow(dead_code)] // (The screens where one draws and chooses a model come next.)
-    pub fn set_extras(&mut self, extras: orbiters_character::extras::Extras) {
+    /// What the person drew for it and who it holds.
+    pub fn own(&self) -> &own::Own {
+        &self.own
+    }
+
+    /// It draws this on the glass, at once; nothing: what it draws by itself.
+    pub fn draw(&mut self, strokes: own::Strokes) {
+        self.own.draw(strokes);
+        self.show_own();
+    }
+
+    /// It holds the model of this file, as soon as that is read.
+    pub fn bring(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.own.bring(ctx, path);
+    }
+
+    /// What was brought is there, once a frame.
+    pub fn take_own(&mut self) {
+        if self.own.take() {
+            self.show_own();
+        }
+    }
+
+    /// It holds the shark again.
+    pub fn shark(&mut self) {
+        self.own.shark();
+        self.show_own();
+    }
+
+    /// The animation that shows what changed goes on where that is about to be seen.
+    fn show_own(&mut self) {
+        let extras = self.own.extras();
         let playing = self.playing.clone().and_then(|id| orbiters_character::acts::act(&id));
         let again = playing.filter(|a| extras.mark(a) != self.view.extras().mark(a));
         self.view.set_extras(extras);
         if let Some(a) = again {
-            self.view.play(a.id);
+            self.view.play_from(a.id, orbiters_character::extras::shows_at(a));
         }
     }
 
@@ -455,11 +497,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let scene = dir.join("Scene.unity");
         std::fs::write(&scene, "one").unwrap();
+        let drawn: own::Strokes = vec![vec![[0.25, 0.25], [0.75, 0.75]]];
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        std::fs::write(dir.join("home/drawing.json"), serde_json::to_vec(&drawn).unwrap()).unwrap();
         let broken = Arc::new(AtomicBool::new(false));
         let loads = Arc::new(Mutex::new(Vec::<String>::new()));
         let files = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let reader = Reader {
             projects: dir.join("projects.json"),
+            own: dir.join("home"),
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
@@ -493,6 +539,10 @@ mod tests {
         // (No graphics card here: the view makes nothing of it, and Home says that it is on its way.)
         assert!(!host.ready() && host.preparing());
         assert_eq!(host.playing.as_deref(), Some("headphones-on"));
+        // What was drawn for it is there with the first avatar, and what is drawn now is kept.
+        assert_eq!(host.view.extras().drawing, orbiters_character::extras::Drawing::new(&drawn).map(Arc::new));
+        host.draw(vec![]);
+        assert!(host.view.extras().drawing.is_none() && own::tests::until(|| !dir.join("home/drawing.json").exists()));
         // Another animation chosen stays through a change of avatar.
         host.play("nose-boop");
         assert!(until(&mut host, &wearing(2), &|h| h.has.as_deref() == Some(id(2).as_str())));

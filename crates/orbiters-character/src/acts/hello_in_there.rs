@@ -15,6 +15,8 @@ const KNOCK: f32 = 1.72;
 const PEER: f32 = 2.35;
 const HAA: f32 = 3.75;
 const DRAW: f32 = 4.75;
+/// The second time, its mouth just open: it stands there already ([`crate::extras::shows_at`]).
+pub(crate) const SHOWS: f32 = INTRO + 3.3;
 
 pub const ACT: Act = Act { id: "hello-in-there", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Nothing, still: Still { at: INTRO + 8.6, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
 

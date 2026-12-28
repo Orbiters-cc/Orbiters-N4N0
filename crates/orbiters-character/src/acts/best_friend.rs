@@ -14,6 +14,8 @@ const START: f32 = -0.64;
 /// It lands on the head; it lands in the arms.
 const BOP: f32 = 3.42;
 const CATCH: f32 = 3.80;
+/// Just before that ([`crate::extras::shows_at`]).
+pub(crate) const SHOWS: f32 = BOP - 0.7;
 
 pub const ACT: Act = Act { id: "best-friend", intro_len: INTRO, idle_len: IDLE, echo: 0.0, crossfade: 0.8, brings: Brings::Friend, still: Still { at: INTRO + 1.0, x: 0.0, low: 0.92, high: 2.1 }, intro, idle };
 
@@ -136,8 +138,8 @@ impl Plush {
             parts: vec![m],
         }
     }
-    /// Another number for another model.
-    pub(crate) fn mark(&self) -> u64 {
+    /// Another number for another model, the same on every start.
+    pub fn mark(&self) -> u64 {
         let parts = self.parts.iter().flat_map(|m| {
             let every = (m.positions.len() / 2000).max(1);
             let colors = m.materials.iter().flat_map(|s| s.color.to_array());

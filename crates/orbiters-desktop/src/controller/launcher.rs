@@ -236,6 +236,14 @@ pub trait Machine: Send + Sync {
     fn engine_problem(&self) -> Option<orbiters_core::obelisk::EngineProblem> {
         None
     }
+    /// What Easy Anti-Cheat shows of a start now; `None` where it starts no VRChat (a Mac, Linux).
+    fn anticheat(&self) -> Option<orbiters_core::anticheat::Look> {
+        None
+    }
+    /// Opens Easy Anti-Cheat's own installer, for the person to repair it with.
+    fn repair_anticheat(&self) -> Result<(), String> {
+        Err(tr("There is nothing to repair on this computer.").into())
+    }
     /// Installs what the engine is made of again; `progress` hears how far it is. Blocks until done or not (in the
     /// person's words).
     fn repair_engine(&self, _progress: &dyn Fn(Option<u8>), _stop: &AtomicBool) -> Result<(), String> {
@@ -244,6 +252,7 @@ pub trait Machine: Send + Sync {
 }
 
 
+mod anticheat;
 mod errand;
 mod launch;
 mod machine;
@@ -253,6 +262,7 @@ mod social;
 mod sync;
 mod vr;
 
+pub use anticheat::{line as held_line, said as held_said, title as held_title};
 pub use errand::Errand;
 #[allow(unused_imports)]
 pub use machine::{game_profiles, route, CmdLines, EngineStatus, HomeLaunch, MacMachine, RealMachine, Route};
@@ -314,6 +324,8 @@ pub(super) struct Runtime {
     /// The pipeline came back after a cut: read everything again (what came meanwhile was missed).
     resync: Arc<AtomicBool>,
     game_checked: Option<Instant>,
+    /// Its starts and Easy Anti-Cheat (`anticheat`).
+    eac: anticheat::Guard,
     /// Where to go once the VRChat that is coming up is there, as it was asked for (it goes to that account only).
     pending: Option<Pending>,
     /// A place handed over, until its VRChat's log shows it there ([`Arriving`]).
@@ -481,6 +493,7 @@ impl Default for Runtime {
             epoch: 0,
             resync: Arc::new(AtomicBool::new(false)),
             game_checked: None,
+            eac: Default::default(),
             pending: None,
             arriving: None,
             kept: None,

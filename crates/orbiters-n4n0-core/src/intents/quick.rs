@@ -359,7 +359,7 @@ const WHO_TO_JOIN: [&[&str]; 5] = [
     &[
         "who should i join", "who can i join", "who could i join", "who do i join", "whom should i join", "who to join", "who should i play with", "who can i play with",
         "who could i play with", "which friend should i join", "which friends can i join", "what friends can i join", "which friend can i join", "who should i hang out with",
-        "who can i hang out with", "tell me who i should join", "tell me who to join", "who should i go see", "who should i join right now", "who should i join tonight",
+        "who can i hang out with", "tell me who i should join", "tell me who to join", "who should i go see", "who should i join right now", "who can i join right now", "who should i play with right now", "who can i play with right now", "who should i join tonight",
         "is there anyone i can join", "can i join anyone", "can i join someone", "find someone to join", "find me someone to join", "suggest someone to join",
     ],
     &[

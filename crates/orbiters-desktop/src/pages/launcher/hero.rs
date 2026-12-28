@@ -46,6 +46,12 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         super::super::block(ui, cx, index, LINE_H, |ui, rect| joining(ui, cx, state, rect, &on_its_way));
         index += 1;
     }
+    // A start Easy Anti-Cheat holds or stopped: what happened, and what comes next (batch 1260).
+    if let Some(held) = state.data.start_held.clone() {
+        let h = held_layout(ui, &held).height;
+        super::super::block(ui, cx, index, h, |ui, rect| start_held(ui, cx, state, rect, &held));
+        index += 1;
+    }
     if VR_HERE {
         return;
     }
@@ -191,6 +197,80 @@ fn engine_trouble(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, trouble: 
         let clicked = button.show_at(ui, at).on_hover_text(tr("Downloads what runs VRChat again and puts it in place once it is whole: your games, sign-in and settings stay.")).clicked();
         if clicked {
             state.act(cx, anim::time(ui.ctx()), Action::RepairEngine);
+        }
+    }
+}
+
+/// The card of a start that waits or failed: its texts laid out, and how high it is.
+struct HeldLayout {
+    title: std::sync::Arc<egui::Galley>,
+    line: std::sync::Arc<egui::Galley>,
+    buttons: Vec<(widgets::Button<'static>, f32, Action)>,
+    height: f32,
+}
+
+const HELD_PAD: f32 = 14.0;
+
+fn held_layout(ui: &Ui, held: &orbiters_core::launcher::StartHeld) -> HeldLayout {
+    use orbiters_core::anticheat::Kind;
+    let button = |label: &'static str, primary: bool, does: Action| {
+        let b = widgets::Button::new(label).variant(if primary { widgets::Variant::Primary } else { widgets::Variant::Secondary }).id_salt(("launcher-held", label));
+        let w = b.desired_width(ui);
+        (b, w, does)
+    };
+    let kind = held.why.as_ref().map(|w| w.kind);
+    let buttons = match (held.starts_at.is_some(), kind) {
+        (true, _) => vec![button(tr("Cancel"), false, Action::GiveUpStart)],
+        (false, Some(Kind::Repair)) => vec![button(tr("Try again"), false, Action::StartAgain), button(tr("Repair"), true, Action::RepairAntiCheat)],
+        (false, Some(Kind::Refused | Kind::Closed)) => vec![button(tr("Repair"), false, Action::RepairAntiCheat), button(tr("Try again"), true, Action::StartAgain)],
+        _ => vec![button(tr("Try again"), true, Action::StartAgain)],
+    };
+    let taken: f32 = buttons.iter().map(|b| b.1 + 8.0).sum::<f32>() + if held.starts_at.is_none() { 38.0 } else { 0.0 };
+    let width = (ui.available_width() - 46.0 - 12.0 - taken - 4.0).max(140.0);
+    let now = orbiters_core::visited::now() as i64;
+    let lay = |t: Txt, high: f32| ui.painter().layout_job(t.line_height(high).job(width));
+    let title = lay(Txt::new(&crate::controller::launcher::held_title(held), 13.5).weight(weight::SEMIBOLD).color(theme::fg()), 19.0);
+    let line = lay(Txt::new(&crate::controller::launcher::held_line(held, now), 12.5).color(theme::fg_2()), 18.0);
+    let height = (title.size().y + 2.0 + line.size().y + 2.0 * HELD_PAD).max(LINE_H);
+    HeldLayout { title, line, buttons, height }
+}
+
+/// A start of VRChat that waits for Easy Anti-Cheat, counting down, or that it stopped: why, and what helps.
+fn start_held(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, held: &orbiters_core::launcher::StartHeld) {
+    let l = held_layout(ui, held);
+    let p = ui.painter().clone();
+    widgets::frame(&p, rect, 16.0, theme::surface_soft());
+    let icon = pos2(rect.left() + 26.0, rect.center().y);
+    if held.starts_at.is_some() {
+        orbiters_ui::feedback::spinner(&p, icon, 8.0, 2.0, theme::accent());
+        // The seconds left, and nothing else, change.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    } else {
+        widgets::icon(&p, icon, icons::WARNING_CIRCLE, 17.0, theme::WARN);
+    }
+    let top = rect.center().y - (l.title.size().y + 2.0 + l.line.size().y) * 0.5;
+    let left = rect.left() + 46.0;
+    let (th, tw) = (l.title.size().y, l.title.size().x.max(l.line.size().x));
+    p.galley(pos2(left, top), l.title.clone(), theme::fg());
+    p.galley(pos2(left, top + th + 2.0), l.line.clone(), theme::fg_2());
+    // Easy Anti-Cheat's own words and code, for whoever looks them up.
+    if let Some(said) = held.why.as_ref().and_then(crate::controller::launcher::held_said) {
+        ui.interact(Rect::from_min_max(pos2(left, rect.top()), pos2(left + tw, rect.bottom())), Id::unique("launcher-held-text"), Sense::hover()).on_hover_text(said);
+    }
+    let clock = anim::time(ui.ctx());
+    let mut right = rect.right() - 12.0;
+    if held.starts_at.is_none() {
+        let at = Rect::from_center_size(pos2(right - 15.0, rect.center().y), vec2(30.0, 30.0));
+        if widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Dismiss")).size(30.0, 14.0).id_salt("launcher-held-x").show_at(ui, at)) {
+            state.act(cx, clock, Action::GiveUpStart);
+        }
+        right = at.left() - 8.0;
+    }
+    for (button, w, does) in l.buttons.into_iter().rev() {
+        let at = Rect::from_min_size(pos2(right - w, rect.center().y - 16.0), vec2(w, 32.0));
+        right = at.left() - 8.0;
+        if button.show_at(ui, at).clicked() {
+            state.act(cx, clock, does);
         }
     }
 }

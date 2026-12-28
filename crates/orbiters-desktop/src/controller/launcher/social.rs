@@ -263,6 +263,12 @@ impl Controller {
                 self.launcher_stop_vr_start();
                 None
             }
+            Action::StartAgain => self.anticheat_again(),
+            Action::GiveUpStart => {
+                self.anticheat_forget();
+                None
+            }
+            Action::RepairAntiCheat => self.launcher_machine_now().repair_anticheat().err().map(Notice::Error),
             Action::SetAsideRecord { file } => {
                 let machine = self.launcher_machine_now();
                 match machine.set_aside(&file) {

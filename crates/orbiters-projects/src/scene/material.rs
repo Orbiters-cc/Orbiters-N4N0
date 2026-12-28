@@ -237,8 +237,8 @@ pub(crate) fn declared(text: &str) -> Declared {
 /// A shader's name as the log may say it: a locked one ends in its material's own name.
 pub(crate) fn public_name(shader: &str) -> &str {
     match shader.strip_prefix("hidden/locked/") {
-        Some(rest) => rest.rfind('/').map_or("a locked shader", |i| &rest[..i]),
-        None if shader.is_empty() => "a shader that is not in the project",
+        Some(rest) => rest.rfind('/').map_or("a locked shader", |i| &rest[..i]), // i18n: not shown (the log)
+        None if shader.is_empty() => "a shader that is not in the project", // i18n: not shown (the log)
         None => shader,
     }
 }
@@ -298,7 +298,7 @@ pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared) {
 
 /// One of the shaders [`look`] has rules for (lower case).
 pub(crate) fn is_known(shader: &str, p: &Props) -> bool {
-    ["liltoon", "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "water", "autodesk"].iter().any(|k| shader.contains(k))
+    ["liltoon", "poiyomi", "standard", "unlit/", "legacy shaders/", "vrchat/", "universal render pipeline/", "particles/", "water", "autodesk"].iter().any(|k| shader.contains(k)) // i18n: not shown (names of shaders)
         || (p.has("_ShadeToony") && p.has("_ShadeColor"))
         || p.has("_1st_ShadeColor")
         || (shader.is_empty() && (p.has("_lilToonVersion") || p.has("_LightingMode")))
@@ -486,7 +486,7 @@ fn emission(m: &mut Material, look: &mut Look, p: &Props, on: bool, strength: f3
 /// A shader's name from its file (`Shader "lilToon"`), lowercase.
 pub fn shader_name(text: &str) -> Option<String> {
     // (Some are written with nothing between the word and the name.)
-    let rest = text.match_indices("Shader").find_map(|(i, _)| text[i + 6..].trim_start().strip_prefix('"'))?;
+    let rest = text.match_indices("Shader").find_map(|(i, _)| text[i + 6..].trim_start().strip_prefix('"'))?; // i18n: not shown (a word of a shader file)
     Some(rest[..rest.find('"')?].to_ascii_lowercase())
 }
 

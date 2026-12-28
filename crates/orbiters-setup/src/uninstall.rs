@@ -268,10 +268,11 @@ pub fn plan(roots: &Roots, programs: &[String]) -> Plan {
     let shared = roots.shared();
     let folder = |part, top: &Path, path: PathBuf| Target { part, top: top.to_path_buf(), path, kind: Kind::Folder };
     // Settings and sign-ins: N4N0's settings folder whole (its settings, its keys and sealed sign-ins, My devices' keys,
-    // its histories), the window's background pictures, what was made for the avatar on Home, and the shared folder's sign-ins and choices.
+    // its histories), the window's background pictures, what was made for the avatar on Home, the sounds chosen for automations, and the shared folder's sign-ins and choices.
     plan.targets.push(folder(Part::Settings, config, config.join("Orbiters").join("Desktop")));
     plan.targets.push(folder(Part::Settings, local, shared.join("Desktop").join("Backgrounds")));
     plan.targets.push(folder(Part::Settings, local, shared.join("Desktop").join("Home")));
+    plan.targets.push(folder(Part::Settings, local, shared.join("Desktop").join("Sounds")));
     // Caches: its cache folder, and the shared folder's caches, lists and logs (by name).
     plan.targets.push(folder(Part::Caches, local, shared.join("Desktop").join("cache")));
     plan.targets.push(folder(Part::Models, local, shared.join("Models")));

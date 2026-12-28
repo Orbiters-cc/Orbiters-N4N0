@@ -222,6 +222,9 @@ pub fn draft_taken(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(draft_taken_id(), true));
 }
 
+/// How long the keyboard rests on the bar, come there by Tab, before the chat opens (seconds).
+const RESTS: f64 = 0.5;
+
 /// The chat's state in the window.
 #[derive(Default)]
 pub struct ChatBar {
@@ -251,6 +254,10 @@ pub struct ChatBar {
     held: Vec<Event>,
     /// The field is to take the keyboard on the next frame it is drawn.
     focus: bool,
+    /// The chat was opened by a press that is still held.
+    pressed_open: bool,
+    /// When the keyboard came to the closed bar's field by itself (Tab), while it rests there.
+    arrived: Option<f64>,
     /// The streamed answer as far as it is shown: its line (by time) and how many characters of it.
     reveal: Option<(u64, f32)>,
     /// The latest of N4N0's answers seen with the chat open (when it was said, and its words' hash).
@@ -436,11 +443,8 @@ impl ChatBar {
         }
         let focused = ctx.memory(|m| m.has_focus(field_id()));
         if ctx.input_mut(|i| i.consume_shortcut(&SHORTCUT)) {
-            self.focus = true;
-            // With a conversation to go back to, or something to say about why N4N0 cannot answer: the chat itself.
-            if has_conversation(snap) || gate(snap) != Gate::Ready || matches!(self.strip.map(|s| s.bar), Some(Bar::Icon(_))) {
-                self.open();
-            }
+            // The chat itself: the conversation, what can be asked, or why N4N0 cannot answer.
+            self.open();
         }
         let has_keys = focused || self.morph.is_open() || self.focus;
         if has_keys && !self.composing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -543,6 +547,11 @@ impl ChatBar {
             self.draw(&ctx, ctl, snap, strip, (self.morph.shape(), 1.0, behind), true, Id::unique("orbiters-chat"));
         }
         self.had_focus = [self.had_focus[1], ctx.memory(|m| m.has_focus(field_id()))];
+        // The press that opened the chat is let go where the field no longer is, which takes the keyboard from it.
+        if self.pressed_open && !ctx.input(|i| i.pointer.primary_down()) {
+            self.pressed_open = false;
+            self.focus |= self.morph.is_open();
+        }
         if self.focus {
             ctx.memory_mut(|m| m.request_focus(field_id()));
             self.focus = false;
@@ -694,13 +703,9 @@ impl ChatBar {
                 let at = layout::field(in_bar, panel::field_rect(composer_end), open_k);
                 self.field(&mut inner, ctl, snap, at, open_k, chat_alpha);
             }
-            let pressed = widgets::pressed(&shape);
-            if pressed && !self.morph.is_open() {
-                // A press on the bar: to the field, or back to the conversation (or to why N4N0 cannot answer).
-                self.focus = true;
-                if has_conversation(snap) || gate(snap) != Gate::Ready || matches!(strip.bar, Bar::Icon(_)) {
-                    self.open();
-                }
+            if widgets::pressed(&shape) && !self.morph.is_open() {
+                self.open();
+                self.pressed_open = true;
             }
         });
         // The chat over its backdrop (shown after it, the backdrop would be on top) and over the page's windows. Only
@@ -895,15 +900,40 @@ impl ChatBar {
             p.multiply_opacity(chat_alpha);
             widgets::text_truncated(&p, pos2(at.left(), at.top() + 9.5), Align2::LEFT_CENTER, &hint, at.width());
         }
-        if resp.gained_focus() && !self.morph.is_open() && has_conversation(snap) {
-            self.open();
-        }
+        self.open_from_field(&resp);
         if self.draft != before && !self.draft.trim().is_empty() && !self.morph.is_open() {
             // Typing grows the bar into the chat.
             self.open();
         }
         if enter {
             self.send(ctl, snap);
+        }
+    }
+
+    /// The bar's field opens the chat: at once when it is pressed; when the keyboard comes to it otherwise (Tab), once it has
+    /// stayed there for [`RESTS`], so that Tab passes through the bar. A window left meanwhile takes that back: coming back to it
+    /// opens nothing.
+    fn open_from_field(&mut self, field: &egui::Response) {
+        let ctx = &field.ctx;
+        let now = anim::time(ctx);
+        if self.morph.is_open() || !field.has_focus() || !ctx.input(|i| i.focused) {
+            self.arrived = None;
+        } else if field.gained_focus() {
+            self.arrived = Some(now);
+        }
+        if self.morph.is_open() {
+            return;
+        }
+        if widgets::pressed(field) {
+            self.open();
+            self.pressed_open = true;
+        } else if let Some(arrived) = self.arrived {
+            let left = arrived + RESTS - now;
+            if left <= 0.0 {
+                self.open();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
         }
     }
 

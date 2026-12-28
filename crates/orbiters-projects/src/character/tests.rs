@@ -281,6 +281,46 @@ PrefabInstance:
     assert!(!c.left_out.iter().any(|s| s.contains("55555555")));
 }
 
+fn material_fixture(shader: &str, properties: &str) -> (tempfile::TempDir, Source) {
+    let (d, s) = fixture();
+    let dir = s.project.join("Assets");
+    let file = dir.join("Model.prefab");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("0000000000000000f000000000000000", "22222222222222222222222222222222")).unwrap();
+    for (name, guid) in [("Surface.asset", "2"), ("Style.shader", "3"), ("Masks.png", "4")] {
+        fs::write(dir.join(format!("{name}.meta")), format!("guid: {}\n", guid.repeat(32))).unwrap();
+    }
+    fs::write(dir.join("Style.shader"), format!("Shader \"{shader}\" {{ }}")).unwrap();
+    fs::write(dir.join("Surface.asset"),format!("--- !u!21 &10303\nMaterial:\n  m_Name: Surface\n  m_Shader: {{fileID: 4800000, guid: 33333333333333333333333333333333}}\n  m_SavedProperties:\n{properties}\n")).unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 72, 255, 190])).save(dir.join("Masks.png")).unwrap();
+    (d, s)
+}
+
+#[test]
+fn packed_surface_uses_selected_channels_and_masks() {
+    let (_dir, s) = material_fixture(
+        "Hidden/Locked/.poiyomi/Poiyomi Toon/123",
+        r#"    m_TexEnvs:
+    - _MochieMetallicMaps:
+        m_Texture: {fileID: 2800000, guid: 44444444444444444444444444444444}
+    m_Floats:
+    - _MochieBRDF: 1
+    - _MochieMetallicMultiplier: 1
+    - _MochieRoughnessMultiplier: 1
+    - _MochieMetallicMapsMetallicChannel: 3
+    - _MochieMetallicMapsSpecularMaskChannel: 0
+    - _MochieRoughnessMapInvert: 1"#,
+    );
+    let c = load(&s, &Limits::default()).unwrap();
+    let pic = &c.pictures[c.materials[0].surface_picture.expect("packed map")];
+    assert!(pic.linear);
+    assert_eq!(image::load_from_memory(&pic.data).unwrap().to_rgba8().get_pixel(0, 0).0, [190, 183, 255, 0]);
+}
+#[test]
+fn no_surface_properties_means_matte() {
+    let (_dir, s) = material_fixture("Custom/Plain", "    m_Floats: []");
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.materials[0].smoothness, 0.);
+}
 #[test]
 fn namespaces_sided_names_and_fingers() {
     let (_dir, s) = fixture();

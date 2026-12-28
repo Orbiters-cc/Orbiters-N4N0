@@ -8,6 +8,7 @@ mod fx;
 mod mesh;
 mod pictures;
 mod rig;
+pub(crate) mod surface;
 use crate::scene::{
     self, build,
     prefab::{self, Graph, Loader, Obj},

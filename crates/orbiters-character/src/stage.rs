@@ -1522,3 +1522,73 @@ fn torus(bend: f32) -> Solids {
     }
     (v, i)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without holes and with nothing of the body gone, a piece is drawn by what never leaves a pixel out; everything else as before.
+    #[test]
+    fn which_pipeline_a_piece_takes() {
+        let cut = |whole, through| Cut { piece: Piece { first: 0, count: 3, material: 0, mesh: 0 }, cull: 2, through, whole };
+        let (opaque, holes, clear) = (cut(true, false), cut(false, false), cut(false, true));
+        let all = |kind, entire| [&opaque, &holes, &clear].map(|c| pipe_for(kind, c, entire).0);
+        assert_eq!(all(None, true), [Pipe::SolidWhole, Pipe::Solid, Pipe::Through]);
+        assert_eq!(all(None, false), [Pipe::Solid, Pipe::Solid, Pipe::Through]);
+        assert_eq!(all(Some(Pipe::Shadow), true), [Pipe::ShadowWhole, Pipe::Shadow, Pipe::Shadow]);
+        assert_eq!(all(Some(Pipe::Shadow), false), [Pipe::Shadow; 3]);
+        assert_eq!(all(Some(Pipe::DepthOnly), true), [Pipe::First, Pipe::DepthOnly, Pipe::DepthOnly]);
+        assert_eq!(all(Some(Pipe::Through), true), [Pipe::Through; 3]);
+        assert_eq!((pipe_for(None, &opaque, true).1, pipe_for(Some(Pipe::Shadow), &opaque, true).1), (2, 0));
+    }
+
+    fn sight() -> Sight {
+        let (eye, fwd, right, up, vp) = seen_by(&Camera::default(), 0.9, 0.0);
+        let to_page = Mat4::from_translation(Vec3::new(700.0, 600.0, 0.0)) * Mat4::from_scale(Vec3::new(550.0, -550.0, 1.0));
+        Sight { eye, fwd, right, up, vp: to_page * vp, lens: [700.0, 600.0, 1100.0] }
+    }
+
+    /// The finished picture finds the ground under each of its pixels as the camera sees it.
+    #[test]
+    fn the_ground_under_a_pixel() {
+        let (s, root, area) = (sight(), Vec3::new(0.2, 0.0, -0.1), Area { x: 130, y: 40, width: 1024, height: 1120 });
+        let g = ground_seen(&s.vp, area, root, 0.9, true);
+        for (x, z) in [(0.0, 0.0), (1.2, 0.3), (-0.7, -1.1), (0.4, 1.2)] {
+            let at = s.at(root + Vec3::new(x, 0.0, z) * 0.9).unwrap() - Vec2::new(130.0, 40.0);
+            let p = g[0].truncate() * at.x + g[1].truncate() * at.y + g[2].truncate();
+            assert!(p.z > 0.0 && (p.x / p.z - x).abs() < 1e-3 && (p.y / p.z - z).abs() < 1e-3, "{x} {z}: {p}");
+        }
+    }
+
+    /// What is painted of a picture has all of the body's part and of the ground in it, once.
+    #[test]
+    fn where_a_picture_has_something() {
+        let whole = Area { x: 100, y: 20, width: 1024, height: 1120 };
+        let body = Area { x: 256, y: 0, width: 512, height: 1088 };
+        let has = |a: &Area, x: i32, y: i32| (a.x..a.x + a.width as i32).contains(&x) && (a.y..a.y + a.height as i32).contains(&y);
+        let parts: Vec<Area> = occupied(whole, body, Some([180.5, 950.2, 1010.0])).into_iter().flatten().collect();
+        for y in (20..1140).step_by(7) {
+            for x in (100..1124).step_by(7) {
+                let n = parts.iter().filter(|a| has(a, x, y)).count();
+                let wanted = (356..868).contains(&x) && y < 1108 || (181..1010).contains(&x) && y > 951;
+                assert!(n <= 1 && (n == 1 || !wanted), "{x} {y}: {n}");
+            }
+        }
+        assert!(parts.iter().all(|a| !has(a, 110, 500) && !has(a, 1000, 500)));
+        assert_eq!(occupied(whole, body, None), [Some(whole), None]);
+    }
+
+    /// It stays as large as it is while that is enough, grows at once, and gets smaller only after a while.
+    #[test]
+    fn sizes_that_last() {
+        let mut roomy = None;
+        let first = Stage::fitting(None, [300, 800], 1.5, &mut roomy, 0.0);
+        assert_eq!(first, [352, 864]);
+        assert_eq!(Stage::fitting(Some(first), [352, 700], 1.5, &mut roomy, 0.1), first);
+        assert_eq!(Stage::fitting(Some(first), [360, 700], 1.5, &mut roomy, 0.2), [416, 928]);
+        let large = [1024, 1120];
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 1.0), large);
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 2.4), large);
+        assert_eq!(Stage::fitting(Some(large), [300, 800], 1.5, &mut roomy, 2.6), [352, 864]);
+    }
+}

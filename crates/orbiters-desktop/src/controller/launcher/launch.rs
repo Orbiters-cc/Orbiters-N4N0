@@ -1,5 +1,16 @@
 use super::*;
+use orbiters_core::app_log::Word;
+use orbiters_core::log_info;
 use orbiters_core::vrchat_api::through::carry;
+
+/// A mode's name in the log.
+fn mode_word(mode: LaunchMode) -> &'static str {
+    // i18n: not shown (the log)
+    match mode {
+        LaunchMode::Vr => "VR",
+        LaunchMode::Desktop => "desktop",
+    }
+}
 
 impl Controller {
     /// The destination that waits for a VRChat coming up: delivered once that one is up (as an invite to oneself, which VRChat
@@ -131,7 +142,7 @@ impl Controller {
     /// the place after it.
     pub(in crate::controller) fn launcher_start_there(self: &Shared, world: &str, instance: &str, bound: bool, account: &str) -> Result<(), String> {
         let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), "") else { return Err(tr("VRChat does not know this world.").into()) };
-        let mode = self.view().settings.launch.last_mode;
+        let mode = self.view().settings.launch.mode_again();
         match self.launcher_play_on(Errand { bound, asked: self.vrchat_now(), ..Errand::plain(mode, Some(0)).to(Some(place), Some(account)) }) {
             Notice::Error(words) => Err(words),
             _ => Ok(()),
@@ -227,7 +238,7 @@ impl Controller {
     pub(in crate::controller) fn launcher_follow_go(&self, world: &str, instance: &str, bound: bool, account: &str, went: &super::super::travel::Went, processes: &[u32], agents: &super::super::travel::Agents, travel: &dyn super::super::travel::Travel, roster: &[crate::state::VrchatRunShown]) {
         let name = self.launcher.locked().worlds.get(world).cloned().flatten().map(|(name, _)| name).unwrap_or_default();
         let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), &name) else { return };
-        let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.last_mode, Some(0)).to(Some(place), Some(account)) };
+        let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.mode_again(), Some(0)).to(Some(place), Some(account)) };
         match went {
             super::super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::super::travel::the_persons(processes, agents, travel), Vec::new(), roster, true),
             super::super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
@@ -647,6 +658,23 @@ impl Controller {
     /// Play: VRChat started, or the running one sent to the destination. With a profile (a Mac's start on a profile chosen,
     /// where one game runs at a time) it only starts: a game that runs, on that profile or another, refuses it.
     pub(super) fn launcher_play(self: &Shared, errand: Errand) -> Notice {
+        let vr = errand.mode == LaunchMode::Vr && !errand.running_only;
+        let machine = self.launcher_machine_now();
+        let before = machine.as_mac().map(|mac| mac.vr_stops().0);
+        let notice = self.launcher_play_now(errand);
+        if let (true, Notice::Error(why)) = (vr, &notice) {
+            // A start in the headset that never reached the engine: the guide says so too, where it is open.
+            if let Some(mac) = machine.as_mac() {
+                if before == Some(mac.vr_stops().0) {
+                    mac.vr_stopped("", why, None);
+                }
+                self.publish_machine(|m| (m.vr.refused, m.vr.stopped) = mac.vr_stops());
+            }
+        }
+        notice
+    }
+
+    fn launcher_play_now(self: &Shared, errand: Errand) -> Notice {
         self.addon_yields_start();
         let (mode, profile, scoped) = (errand.mode, errand.profile, errand.scoped());
         let (destination, account) = (errand.destination.clone(), errand.account.clone());
@@ -1233,11 +1261,19 @@ impl Controller {
     /// A Mac: VRChat started on `profile` by the engine itself; or, where it cannot be, Obelisk opened for the person to
     /// press Play in (no profile then), the destination waiting for the game.
     /// `started` is the start's lock, held by [`Self::launcher_play`].
-    pub(super) fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, mut errand: Errand, started: &mut Option<Instant>, ready: Option<EngineStatus>) -> Notice {
+    pub(super) fn launcher_play_by_hand(self: &Shared, machine: &dyn Machine, errand: Errand, started: &mut Option<Instant>, ready: Option<EngineStatus>) -> Notice {
         let direct = machine.direct();
-        // In the headset only where the engine does that and the person turned it on; asked for without (a kept setting, another computer's), it is a desktop start.
-        errand.mode = if direct && self.launcher_mac_vr() { errand.mode } else { LaunchMode::Desktop };
         let mode = errand.mode;
+        // In the headset only where the engine does that and the person turned it on. Asked for without, it never becomes a desktop start by itself: that one
+        // has its own button. (Where the person starts the game by hand, none has a mode.)
+        let vr = self.launcher_mac_vr();
+        log_info!("VRChat's start: asked for in {mode}, VR here: {vr}, running: {running}", mode = Word(mode_word(mode)), vr = vr, running = !machine.running().is_empty()); // i18n: not shown (the log)
+        if direct && !errand.running_only && mode == LaunchMode::Vr && !vr {
+            if self.view().settings.launch.mac_vr {
+                return Notice::Error(tr("What runs VRChat on this Mac cannot start it in a headset yet.").into());
+            }
+            return Notice::Error(tr("VRChat was not started: VR is off on this Mac. Turn it on in Settings, Play VRChat, or play in Desktop.").into());
+        }
         let profile = errand.profile.unwrap_or(0);
         let destination = errand.destination.clone();
         let account = errand.account.clone();
@@ -1266,10 +1302,11 @@ impl Controller {
         }
         if direct && !machine.installed() {
             // Not set up yet: the set-up starts (or goes on), and the game follows it, into where this press goes.
-            if destination.is_some() {
-                if !given {
-                    return nobodys();
-                }
+            if destination.is_some() && !given {
+                return nobodys();
+            }
+            // (Nor does one in the headset turn into the plain start that follows a set-up.)
+            if destination.is_some() || mode == LaunchMode::Vr {
                 self.launcher.locked().queued = Some((errand, Instant::now()));
             }
             self.launcher_action(Action::InstallEngine { profile }, false);
@@ -1318,6 +1355,7 @@ impl Controller {
             Ok(()) => {
                 // Bound to the account it was asked on.
                 *started = Some(Instant::now());
+                log_info!("VRChat's start: under way in {mode}", mode = Word(mode_word(mode))); // i18n: not shown (the log)
                 // The programs the person starts with VRChat, as on a PC. (Obelisk's own window opened for a start by hand starts none.)
                 if direct {
                     // (In the headset too: a Mac's list has one switch for both.)

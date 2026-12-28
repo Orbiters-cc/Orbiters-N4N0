@@ -90,7 +90,7 @@ impl Ways {
             let right = right - if self.ask_w > 0.0 { self.ask_w + GAP } else { 0.0 };
             let r = Rect::from_min_size(pos2(right - self.join_w, y - HEIGHT * 0.5), vec2(self.join_w, HEIGHT));
             if reach_pill(ui, r, (salts[2], friend.id.as_str()), Reach::Ready, icons::PLAY, tr("Join"), None, clock) {
-                join(cx, state, place, clock);
+                join(cx, state, place, clock, r);
             }
         }
         chosen
@@ -104,21 +104,25 @@ fn idle_starts(state: &State) -> (bool, bool) {
     (idle, !orbiters_core::vrchat_launch::SEVERAL_HERE && idle)
 }
 
-fn join(cx: &mut Cx, state: &mut State, place: Place, clock: f64) {
+fn join(cx: &mut Cx, state: &mut State, place: Place, clock: f64, from: Rect) {
     let (idle, starts) = idle_starts(state);
     let action = if !idle {
         // Into the game that runs or starts: none is started for it if it is gone by then.
         Action::JoinRunning { mode: cx.snap.settings.launch.last_mode, destination: place }
     } else if !starts {
-        Action::Play { mode: cx.snap.settings.launch.last_mode, destination: Some(place) }
+        Action::Play { mode: cx.snap.settings.launch.mode_again(), destination: Some(place) }
     } else {
         let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
-        let mode = if cx.snap.launcher.vr.plays(&cx.snap.settings.launch) { cx.snap.settings.launch.last_mode } else { LaunchMode::Desktop };
+        let mode = cx.snap.settings.launch.mode_again();
         Action::PlayAt { mode, profile, destination: place }
     };
     // (A list that went stale in this very frame sends nothing of it, whatever its action is.)
     // Nor does one last on show before its account is back: where its people are is not known now.
     if !state.stale() && !state.held() {
+        // Into a VRChat in the headset on a Mac: by the guide, as Home's own Play in VR.
+        if matches!(action, Action::PlayAt { mode: LaunchMode::Vr, .. }) && !orbiters_core::here::HERE.play_vr {
+            return super::mac_vr::press(state, super::mac_vr::Go::Do(action), from);
+        }
         state.act(cx, clock, action);
     }
 }

@@ -6,12 +6,15 @@ use super::{Page, Scenario};
 use orbiters_core::launcher::{Game, GameProfile, LaunchMode};
 use orbiters_core::mac_vr::{App, Headset, HeadsetSeen, MacVr, Pack, Stage, Tools, VrJob, VrRun, VrStatus};
 
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 27] = [
     "mac-b1253-vr-buttons", "mac-b1253-vr-step-parts", "mac-b1253-vr-step-downloading", "mac-b1253-vr-step-plug", "mac-b1253-vr-step-developer", "mac-b1253-vr-step-allow",
-    "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-step-ready", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
+    "mac-b1253-vr-step-app", "mac-b1253-vr-step-app-failed", "mac-b1253-vr-run-open", "mac-b1253-vr-run-connected", "mac-b1253-vr-run-lost",
     "mac-b1253-vr-small-buttons", "mac-b1253-vr-small-run-open", "mac-b1253-vr-settings", "mac-b1253-vr-settings-off", "mac-b1253-vr-step-update",
     // Beside the avatar that stands on Home, where the two buttons are narrower.
     "mac-b1253-vr-lane-buttons", "mac-b1253-vr-lane-run-open",
+    // The guide from the press to the picture in the headset (batch 1263).
+    "mac-b1253-vr-step-looking", "mac-b1253-vr-step-close", "mac-b1253-vr-step-wait", "mac-b1253-vr-step-connecting", "mac-b1253-vr-step-open", "mac-b1253-vr-step-connected",
+    "mac-b1253-vr-step-drawing", "mac-b1253-vr-step-lost", "mac-b1253-vr-step-failed",
 ];
 
 fn part(name: &str) -> &str {
@@ -41,12 +44,16 @@ fn vr(part: &str) -> MacVr {
         percent: (part == "step-downloading").then_some(43),
         failed: (part == "step-app-failed").then(|| (VrJob::InstallApp, crate::controller::engine_words("no_space"))),
         run: match part {
-            "run-open" => Some(VrRun { state: Stage::OpenTheApp, fps: None, rate: None }),
+            "step-connecting" => Some(VrRun { state: Stage::Starting, fps: None, rate: None }),
+            "step-connected" => Some(VrRun { state: Stage::Connected, fps: None, rate: None }),
+            "step-drawing" => Some(VrRun { state: Stage::Connected, fps: Some(36.0), rate: Some(72.0) }),
+            "step-lost" => Some(VrRun { state: Stage::Lost, fps: None, rate: None }),
+            "run-open" | "step-open" => Some(VrRun { state: Stage::OpenTheApp, fps: None, rate: None }),
             "run-connected" => Some(VrRun { state: Stage::Connected, fps: Some(36.0), rate: Some(72.0) }),
             "run-lost" => Some(VrRun { state: Stage::Lost, fps: None, rate: None }),
             _ => None,
         },
-        waits: part == "run-open",
+        waits: matches!(part, "run-open" | "step-open" | "step-connecting"),
         ..Default::default()
     }
 }
@@ -64,11 +71,16 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.settings.launch.mac_vr = part != "settings-off";
         let run = |running, starting| vec![GameProfile { profile: 0, account: Some("Sample Me".into()), running, starting, assistant: false }];
         match part {
-            "run-open" => {
+            "step-close" => {
+                snapshot.launcher.game = Game::Running(LaunchMode::Desktop);
+                snapshot.launcher.profiles = run(Some(LaunchMode::Desktop), None);
+                snapshot.launcher.desktop_game = Some(42);
+            }
+            "run-open" | "step-connecting" | "step-open" | "step-connected" => {
                 snapshot.launcher.game = Game::Starting(LaunchMode::Vr);
                 snapshot.launcher.profiles = run(None, Some(LaunchMode::Vr));
             }
-            "run-connected" | "run-lost" => {
+            "run-connected" | "run-lost" | "step-drawing" | "step-lost" => {
                 snapshot.launcher.game = Game::Running(LaunchMode::Vr);
                 snapshot.launcher.profiles = run(Some(LaunchMode::Vr), None);
                 snapshot.launcher.desktop_game = Some(42);
@@ -86,12 +98,11 @@ pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, now: f64) {
         return;
     }
     let ours = NAMES.contains(&name);
-    crate::pages::launcher::mac_vr::unstage();
     if name.starts_with("mac-b1253-vr-lane-") {
         app.home_mut().character_mut().stand_in(super::b1252_home::figure, "nose-boop");
     }
     if ours && part(name).starts_with("step-") {
-        crate::pages::launcher::mac_vr::stage(part(name) == "step-developer");
+        app.home_mut().launcher_mut().vr.stage(part(name));
     }
     if ours && part(name).starts_with("settings") {
         app.open_settings("vrchat.mac-vr", now);

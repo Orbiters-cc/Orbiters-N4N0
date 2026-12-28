@@ -684,6 +684,9 @@ pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayou
 fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
     let read = if samples > 1 && format != DEPTH { wgpu::TextureUsages::empty() } else { wgpu::TextureUsages::TEXTURE_BINDING };
     let copied = if format == PAGE { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+    // The samples' colours are gone when their pass ends: a card that draws in tiles (Apple's) never needs memory for them.
+    let passing = samples > 1 && format != DEPTH && d.adapter_info().transient_saves_memory == Some(true);
+    let passing = if passing { wgpu::TextureUsages::TRANSIENT_ATTACHMENT } else { wgpu::TextureUsages::empty() };
     d.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -691,7 +694,7 @@ fn target(d: &wgpu::Device, label: &str, [w, h]: [u32; 2], samples: u32, format:
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | read | copied,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | read | copied | passing,
         view_formats: &[],
     })
 }

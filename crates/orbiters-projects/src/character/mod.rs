@@ -102,7 +102,7 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
         })
         .collect();
     components.sort_by_key(|x| x.0);
-    rig::humanoid(&mut c, &mut rig, &components, &mut loader)?;
+    rig::humanoid(&mut c, &mut rig, &components, &graph, &descriptor, &mut loader)?;
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader)?;

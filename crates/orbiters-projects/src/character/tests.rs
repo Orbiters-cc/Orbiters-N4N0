@@ -280,3 +280,35 @@ PrefabInstance:
     assert_eq!(c.meshes.len(), 1);
     assert!(!c.left_out.iter().any(|s| s.contains("55555555")));
 }
+
+#[test]
+fn namespaces_sided_names_and_fingers() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("LeftUpperArm", "J_Bip_L_UpperArm")
+        .replace("RightUpperArm", "DEF-upper_arm.R")
+        .replace("LeftUpperLeg", "mixamorig:LeftUpLeg")
+        .replace("RightUpperLeg", "Bip001 R Thigh")
+        .replace("Hidden", "LeftHandPinky2");
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert!(c.bone(HumanBone::FingerL(4, 1)).is_some());
+}
+
+#[test]
+fn unlinked_garment_follows_matching_leg_and_hip_chain() {
+    let (_dir, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file).unwrap().replace("  mergeTarget:\n    referencePath: Hips", "  unused: 1").replace(
+        "m_Name: Head\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &210",
+        "m_Name: LeftUpperLeg\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &210",
+    );
+    let text =
+        text.replace("m_GameObject: {fileID: 110}\n  m_Enabled", "m_GameObject: {fileID: 110}\n  m_Bones:\n  - {fileID: 209}\n  - {fileID: 210}\n  m_Enabled");
+    let text=text+"--- !u!137 &399\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  m_Bones:\n  - {fileID: 201}\n  - {fileID: 206}\n  - {fileID: 207}\n";
+    fs::write(&file, text).unwrap();
+    let c = load(&s, &Limits::default()).unwrap();
+    assert_eq!(c.meshes[0].skin_bones, [c.bone(HumanBone::UpperLegL).unwrap()]);
+}

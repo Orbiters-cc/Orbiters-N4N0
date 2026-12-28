@@ -20,5 +20,11 @@
   "What your avatar wears here": "Что надето на твоём аватаре здесь",
   "Show or hide parts of your avatar": "Показать или скрыть части аватара",
   "Show every part": "Показать все части",
-  "A part without a name": "Часть без названия"
+  "A part without a name": "Часть без названия",
+  "Coming from {computer}…": "Загружаем с {computer}…",
+  "It couldn't be brought from {computer}. Try again": "Не удалось получить его с {computer}. Ещё раз",
+  "Update N4N0 here to see it.": "Обнови N4N0 здесь, чтобы увидеть его.",
+  "Update N4N0 on {computer} to see it here.": "Обнови N4N0 на {computer}, чтобы увидеть его здесь.",
+  "{computer} couldn't read its Unity project.": "На {computer} не удалось прочитать его проект Unity.",
+  "{computer} has it. It comes when the game there is over.": "Он есть на {computer}. Появится, когда игра там закончится."
 }

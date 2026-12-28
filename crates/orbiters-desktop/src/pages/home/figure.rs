@@ -9,7 +9,7 @@ use super::super::Cx;
 use super::clothes;
 use super::own::{self, Kind};
 use crate::home_character::view::{Ground, Lane};
-use crate::home_character::{Host, Said};
+use crate::home_character::Host;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
 use orbiters_character::ANIMATIONS;
 use orbiters_i18n::{mark, tr};
@@ -283,8 +283,7 @@ pub fn portrait(ui: &mut Ui, lane: Lane, picture: &egui::TextureHandle, shown: f
 }
 
 /// Under it, or under the picture of the figure: why it does not move.
-pub fn waits(ui: &mut Ui, lane: Lane, said: Said, shown: f32) {
-    let words = tr(if said == Said::Reading { super::wearing::PREPARING } else { RESTS });
+pub fn waits(ui: &mut Ui, lane: Lane, words: &str, shown: f32) {
     let left = lane.left.max(ui.clip_rect().left()) + 4.0;
     let rect = Rect::from_min_max(pos2(left, lane.floor + 2.0), pos2(lane.right - 4.0, lane.floor + 50.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("home-figure-waits"));

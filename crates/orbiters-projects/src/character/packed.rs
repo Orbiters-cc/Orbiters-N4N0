@@ -56,6 +56,13 @@ impl Folders {
         Ok(())
     }
 
+    /// One that came from another computer goes: it turned out to be no avatar.
+    pub fn forget(&self, avatar: &str) {
+        if let Some(path) = file(&self.elsewhere(), avatar) {
+            remove(&path);
+        }
+    }
+
     /// Those that came from other computers than these go: one was removed, or nothing is shared any more.
     pub fn keep_only_from(&self, devices: &[String]) {
         for e in fs::read_dir(self.elsewhere()).into_iter().flatten().flatten() {

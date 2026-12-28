@@ -10,6 +10,7 @@ use super::{block, row_columns, section, section_up_to, Cx};
 use crate::ipc::N4n0Command;
 use crate::menu_host::MenuHost;
 use crate::drop_link::DropWhy;
+use crate::home_character::elsewhere::Line;
 use crate::home_character::Said;
 use crate::state::StateAction;
 use egui::epaint::RectShape;
@@ -32,6 +33,7 @@ use std::time::Duration;
 pub(crate) mod feedback;
 pub mod clothes;
 pub mod copies;
+mod elsewhere_line;
 pub mod figure;
 pub mod own;
 mod tiles;
@@ -275,10 +277,13 @@ impl State {
             }
             None => self.character.no_room(),
         }
+        for command in self.character.asks() {
+            ctl.devices(crate::devices::Command { generation: snap.devices.generation, action: crate::devices::Action::Avatar(command) });
+        }
         // Where it cannot stand (yet), its picture does, with what it waits for.
         let said = self.character.said();
         let card = match said {
-            Said::Reading | Said::Resting if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
+            Said::Reading | Said::Resting | Said::Elsewhere(Line::Coming) if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
             _ => None,
         };
         let place = room.filter(|_| self.character.ready() || card.is_some());
@@ -734,7 +739,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             figure::portrait(ui, at.lane, picture, moved);
         }
         if card.is_some() || character.stands_still() {
-            figure::waits(ui, at.lane, card.as_ref().map_or(Said::Resting, |c| c.1), moved);
+            let coming = match card.as_ref().map(|c| c.1) {
+                Some(Said::Elsewhere(line)) => elsewhere_line::words(cx.snap, line),
+                _ => None,
+            };
+            figure::waits(ui, at.lane, coming.as_deref().unwrap_or(tr(if card.as_ref().is_some_and(|c| c.1 == Said::Reading) { wearing::PREPARING } else { figure::RESTS })), moved);
             figure::open(&ctx, false);
             own.close(character);
             clothes.close(character);

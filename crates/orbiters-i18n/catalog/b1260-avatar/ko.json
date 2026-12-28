@@ -20,5 +20,11 @@
   "What your avatar wears here": "여기서 아바타가 입는 것",
   "Show or hide parts of your avatar": "아바타의 부분을 보이거나 숨깁니다",
   "Show every part": "모든 부분 보이기",
-  "A part without a name": "이름 없는 부분"
+  "A part without a name": "이름 없는 부분",
+  "Coming from {computer}…": "{computer}에서 가져오는 중…",
+  "It couldn't be brought from {computer}. Try again": "{computer}에서 가져오지 못했습니다. 다시 시도",
+  "Update N4N0 here to see it.": "표시하려면 이 컴퓨터의 N4N0를 업데이트하세요.",
+  "Update N4N0 on {computer} to see it here.": "여기에 표시하려면 {computer}의 N4N0를 업데이트하세요.",
+  "{computer} couldn't read its Unity project.": "{computer}에서 Unity 프로젝트를 읽지 못했습니다.",
+  "{computer} has it. It comes when the game there is over.": "{computer}에 있습니다. 그쪽 게임이 끝나면 가져옵니다."
 }

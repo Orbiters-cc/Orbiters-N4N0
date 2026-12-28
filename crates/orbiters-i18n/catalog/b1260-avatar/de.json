@@ -20,5 +20,11 @@
   "What your avatar wears here": "Was dein Avatar hier trägt",
   "Show or hide parts of your avatar": "Teile deines Avatars zeigen oder ausblenden",
   "Show every part": "Alle Teile zeigen",
-  "A part without a name": "Ein Teil ohne Namen"
+  "A part without a name": "Ein Teil ohne Namen",
+  "Coming from {computer}…": "Kommt von {computer}…",
+  "It couldn't be brought from {computer}. Try again": "Er ließ sich nicht von {computer} holen. Noch einmal",
+  "Update N4N0 here to see it.": "Aktualisiere N4N0 hier, um ihn zu sehen.",
+  "Update N4N0 on {computer} to see it here.": "Aktualisiere N4N0 auf {computer}, um ihn hier zu sehen.",
+  "{computer} couldn't read its Unity project.": "{computer} konnte sein Unity-Projekt nicht lesen.",
+  "{computer} has it. It comes when the game there is over.": "{computer} hat ihn. Er kommt, wenn das Spiel dort beendet ist."
 }

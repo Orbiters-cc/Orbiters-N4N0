@@ -4,11 +4,22 @@
 
 use super::{b1252_figure, b1252_home, Page, Scenario};
 use crate::app::App;
+use crate::home_character::elsewhere::Line;
 use crate::home_character::Said;
 use crate::pages::home::copies::Picker;
 use egui::{pos2, vec2, Rect};
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
+
+/// The avatar of the other computer's project, and what is said of it.
+const ELSEWHERE: [(&str, Line); 6] = [
+    ("b1260-elsewhere-coming", Line::Coming),
+    ("b1260-elsewhere-playing", Line::Playing),
+    ("b1260-elsewhere-update-there", Line::UpdateThere),
+    ("b1260-elsewhere-update-here", Line::UpdateHere),
+    ("b1260-elsewhere-unreadable", Line::Unreadable),
+    ("b1260-elsewhere-not", Line::Not),
+];
 
 const SCENES: [&str; 11] = ["b1260-resting", "b1260-resting-first", "b1260-reading", "b1260-nowhere", "b1260-which-project", "b1260-which-avatar", "b1260-customize", "b1260-customize-light", "b1260-customize-retro", "b1260-stares", "b1260-cross-eyed"];
 
@@ -44,6 +55,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         }
     }
     let home = app.home_mut();
+    if let Some((_, line)) = ELSEWHERE.iter().find(|e| e.0 == name && f == 0) {
+        home.character_mut().stage_said(Said::Elsewhere(*line));
+    }
     match (name, f) {
         ("b1260-resting", 2..400) if !home.character_mut().ready() => std::thread::sleep(std::time::Duration::from_millis(20)),
         ("b1260-resting", 420) => home.character_mut().stage_game(true),
@@ -66,10 +80,20 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     }
 }
 
+/// One other computer of the person's, which the avatar worn comes from.
+fn comes_from(snap: &mut crate::state::Snapshot, computer: &str) {
+    snap.devices.devices = serde_json::from_value(serde_json::json!([{ "id": "other", "name": computer, "platform": "windows" }])).unwrap_or_default();
+    let of = serde_json::json!({ "avatar": "avtr_1", "device": "other", "stage": "Coming", "why": null, "version": null, "folder": null, "done": 0, "total": 0 });
+    snap.devices.avatar = serde_json::from_value(of).ok();
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let Some(home) = scenarios.iter().find(|s| s.name == "b1252-lane").map(|s| s.snapshot.clone()) else { return };
-    for name in SCENES {
+    for name in SCENES.into_iter().chain(ELSEWHERE.map(|e| e.0)) {
         let mut snapshot = home.clone();
+        if name.starts_with("b1260-elsewhere") {
+            comes_from(&mut snapshot, "Desk upstairs");
+        }
         // (It looks at the mouse only where it moves.)
         snapshot.settings.reduce_motion &= !with_mouse(name);
         snapshot.settings.appearance = b1252_figure::look(&name.replace("b1260-customize", "b1252-figure"), snapshot.settings.appearance.clone());

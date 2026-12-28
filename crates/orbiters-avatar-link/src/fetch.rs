@@ -119,7 +119,7 @@ impl Service {
         let _ = fs::remove_dir_all(&self.host.coming);
     }
 
-    fn show(&self, change: impl FnOnce(&mut Snapshot)) {
+    pub(crate) fn show(&self, change: impl FnOnce(&mut Snapshot)) {
         let mut view = self.view.locked();
         let Some(v) = view.as_mut() else { return };
         let before = v.clone();

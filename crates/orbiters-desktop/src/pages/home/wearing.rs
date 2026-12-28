@@ -9,6 +9,7 @@
 
 use super::super::Cx;
 use super::copies::Picker;
+use crate::home_character::elsewhere::Line;
 use crate::home_character::{Host, Said};
 use crate::controller::public_avatars::{Command, Equip, EquipState, Why};
 use crate::controller::vrchat_data::{Request, Response, Scope};
@@ -344,6 +345,8 @@ enum Asked {
     /// Where on this computer it is, from there.
     Copy(usize, Rect),
     Pin(usize, bool),
+    /// To be brought from the other computer once more.
+    Again,
 }
 
 /// A row of a card's menu.
@@ -429,8 +432,21 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             (Said::Reading, _) => {
                 widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(tr(PREPARING), 12.5).color(theme::fg_3()), most - end);
             }
-            (Said::Nowhere | Said::Unreadable, Some(i)) => {
-                let words = tr(if said == Said::Nowhere { NOWHERE } else { UNREADABLE });
+            (Said::Elsewhere(line), _) if line != Line::Not => {
+                if let Some(words) = super::elsewhere_line::words(cx.snap, line) {
+                    let all = widgets::text_size(ui, &Txt::new(&words, 12.5)).x;
+                    let r = widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(&words, 12.5).color(theme::fg_3()), most - end);
+                    if all > most - end {
+                        ui.interact(r, Id::unique("wearing-elsewhere"), Sense::hover()).on_hover_text(words);
+                    }
+                }
+            }
+            (Said::Nowhere | Said::Unreadable, Some(_)) | (Said::Elsewhere(_), _) => {
+                let again = match said {
+                    Said::Elsewhere(line) => super::elsewhere_line::words(cx.snap, line),
+                    _ => None,
+                };
+                let words = again.as_deref().unwrap_or(tr(if said == Said::Unreadable { UNREADABLE } else { NOWHERE }));
                 let txt = |color| Txt::new(words, 12.5).color(color);
                 let r = Rect::from_center_size(pos2(0.0, head.center().y), vec2(widgets::text_size(ui, &txt(theme::fg_3())).x.min(most - end), 26.0));
                 let r = r.translate(vec2(end - r.left(), 0.0));
@@ -439,7 +455,7 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
                 let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY).clamp(0.0, 1.0);
                 widgets::text_truncated(&p, pos2(end, head.center().y + 1.0), Align2::LEFT_CENTER, &txt(theme::mix(theme::fg_3(), theme::fg(), hover)), most - end);
                 if widgets::activated(&resp) {
-                    asked = Some(Asked::Copy(i, r));
+                    asked = if again.is_some() { Some(Asked::Again) } else { mine.map(|i| Asked::Copy(i, r)) };
                 }
                 resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(words);
             }
@@ -522,6 +538,10 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, said: 
             let a = cards[i].0;
             state.picker = Some(Picker::open(&ctx, &a.id, a.name.trim(), from));
             ctx.request_repaint();
+        }
+        Some(Asked::Again) => {
+            let action = crate::devices::Action::Avatar(orbiters_avatar_link::Command::Again);
+            cx.ctl.devices(crate::devices::Command { generation: cx.snap.devices.generation, action });
         }
         Some(Asked::Pin(i, on)) => {
             let a = cards[i].0;

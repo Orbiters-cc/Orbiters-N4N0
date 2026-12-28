@@ -260,6 +260,11 @@ impl Exchange {
     pub fn again(&self) {
         if let Some(s) = self.service() {
             s.refused.locked().clear();
+            s.show(|v| {
+                if v.stage == Stage::Not {
+                    (v.stage, v.why) = (Stage::Looking, None);
+                }
+            });
             s.now.store(true, Ordering::Release);
             s.wake();
         }

@@ -85,18 +85,18 @@ pub struct Reopening {
 }
 
 impl Reopening {
-    /// Whether the window opens again now, or in how many seconds it is to be asked again. `busy`: work that closing it would cut short.
+    /// Whether the window opens again now, or in how many seconds it is to be asked again. `busy`: work that closing it would cut short; the
+    /// wait begins again after it, in which a video's full screen is given back and the window is again as the person had it.
     pub fn step(&mut self, now: f64, wanted: bool, can: Can, made: bool, busy: bool) -> (bool, Option<f64>) {
         if !wanted || made || !can.see_through {
             self.since = None;
             return (false, None);
         }
-        let left = *self.since.get_or_insert(now) + SAID_FOR - now;
-        match (left <= 0.0, busy) {
-            (true, false) => (true, None),
-            (true, true) => (false, Some(1.0)),
-            (false, _) => (false, Some(left)),
+        if busy {
+            self.since = Some(now);
         }
+        let left = *self.since.get_or_insert(now) + SAID_FOR - now;
+        if left <= 0.0 { (true, None) } else { (false, Some(left)) }
     }
 }
 
@@ -250,7 +250,8 @@ mod tests {
         let any = Can { see_through: true, steps: &[] };
         let mut r = Reopening::default();
         assert_eq!(r.step(0.0, true, any, false, false), (false, Some(SAID_FOR)));
-        assert_eq!(r.step(SAID_FOR, true, any, false, true), (false, Some(1.0)), "busy");
+        assert!(!r.step(SAID_FOR, true, any, false, true).0, "busy");
+        assert!(!r.step(SAID_FOR + 0.1, true, any, false, false).0, "the frame its work ends the window may still be a video's full screen");
         assert_eq!(r.step(20.0, true, any, false, false), (true, None));
         assert_eq!(r.step(20.0, true, any, true, false), (false, None), "made so already");
         assert_eq!(r.step(20.0, true, Can { see_through: false, ..any }, false, false), (false, None), "a system that cannot");

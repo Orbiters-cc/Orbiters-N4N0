@@ -49,6 +49,8 @@ pub struct App {
     windowed: bool,
     see_through: crate::see_through::Follow,
     reopening: crate::see_through::Reopening,
+    /// The window before this one was full screen: this one goes so once it shows.
+    full_screen_due: bool,
     gpu: Option<crate::gpu::Handles>,
     /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
     gpu_loss: Option<crate::gpu::Loss>,
@@ -193,7 +195,9 @@ impl App {
         app.background_ahead(&cc.egui_ctx, &app.ctl.view());
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
-            app.go_named(&name, 0.0);
+            let (page, full) = crate::window_rest::resume::page_of(&name);
+            app.go_named(page, 0.0);
+            app.full_screen_due = full;
         }
         // A developer's timing of the thumbnail studio (pages/projects/photoshoot/dev_click.rs): its page first.
         if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
@@ -213,6 +217,7 @@ impl App {
             out_of_captures: false,
             windowed: false,
             see_through: Default::default(),
+            full_screen_due: false,
             reopening: Default::default(),
             gpu: None,
             gpu_loss: None,
@@ -1171,6 +1176,11 @@ impl App {
         if !self.windowed {
             return;
         }
+        // (Once it is on the screen: a Mac takes no hidden window there.)
+        if self.full_screen_due && self.opening_frames == 0 {
+            self.full_screen_due = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
         let snap = self.ctl.view();
         self.see_through.follow(&snap.settings, frame);
         let (wanted, made) = (crate::see_through::wanted(&snap.settings), crate::see_through::is_made());
@@ -1182,7 +1192,7 @@ impl App {
         if now {
             log_info!("the window is made anew to be see-through");
             self.follow_place(ctx, true);
-            crate::window_rest::resume::save(&format!("{:?}", self.page));
+            crate::window_rest::resume::save_as_it_is(&format!("{:?}", self.page), ctx.input(|i| i.viewport().fullscreen == Some(true)));
             self.ctl.remake_window();
             // (At once, as after the loss of the GPU: a window that closes first would show its old self on the way out.)
             orbiters_core::app_log::flush(std::time::Duration::from_secs(1));

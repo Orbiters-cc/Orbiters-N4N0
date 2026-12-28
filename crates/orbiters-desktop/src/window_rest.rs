@@ -398,6 +398,19 @@ pub mod resume {
         std::fs::write(f, format!("{} {page}", now_s())).or_log("a file could not be written");
     }
 
+    /// After the page's name: the window was full screen, which its kept place does not say.
+    const FULL_SCREEN: &str = " full-screen"; // i18n: not shown (a mark in a file)
+
+    /// [`save`] of a window that is `full` screen or not, to come back as it was.
+    pub fn save_as_it_is(page: &str, full: bool) {
+        save(&format!("{page}{}", if full { FULL_SCREEN } else { "" }));
+    }
+
+    /// The page of what [`take`] gave, and whether the window was full screen.
+    pub fn page_of(saved: &str) -> (&str, bool) {
+        saved.strip_suffix(FULL_SCREEN).map_or((saved, false), |page| (page, true))
+    }
+
     /// The page saved, once (the file goes), when it is recent.
     pub fn take() -> Option<String> {
         let f = file();
@@ -847,6 +860,9 @@ mod tests {
         assert_eq!(resume::parse("1000 worlds", 1000 + 60).as_deref(), Some("worlds"));
         assert_eq!(resume::parse("1000 worlds", 1000 + 2 * 24 * 3600), None, "a day old: forgotten");
         assert_eq!(resume::parse("garbage", 0), None);
+        // One that was full screen comes back so (batch 1260).
+        let full = resume::parse("1000 Settings full-screen", 1000).unwrap();
+        assert_eq!((resume::page_of(&full), resume::page_of("Settings")), (("Settings", true), ("Settings", false)));
     }
 
     #[test]

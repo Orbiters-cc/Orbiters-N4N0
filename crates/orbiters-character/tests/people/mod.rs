@@ -276,6 +276,32 @@ pub fn poses() -> Vec<(&'static str, fn(&Person, f32) -> Frame)> {
             (f.pose.arm_l, f.pose.arm_r) = (f.pose.arm_l.mix(a, k), f.pose.arm_r.mix(a, k));
             f
         }),
+        ("sit on a chair", |p, k| {
+            let mut f = p.frame();
+            f.pose = orbiters_character::anim::stand::relaxed().torso(j(4.0 * k, 0.0, 0.0));
+            f.pose.hips = Vec3::new(0.0, -0.44, -0.30) * k;
+            f.pose.pelvis.pitch = -4.0 * k;
+            for foot in &mut f.feet {
+                foot.pos += Vec3::new(0.0, 0.0, 0.16) * k;
+            }
+            let a = arm(30.0, 8.0, 0.0, 60.0, 30.0);
+            (f.pose.arm_l, f.pose.arm_r) = (f.pose.arm_l.mix(a, k), f.pose.arm_r.mix(a, k));
+            f
+        }),
+        ("hands to the head", |p, k| {
+            let mut f = p.frame();
+            f.pose = orbiters_character::anim::stand::relaxed();
+            let a = arm(70.0, 60.0, 0.0, 128.0, 0.0);
+            (f.pose.arm_l, f.pose.arm_r) = (f.pose.arm_l.mix(a, k), f.pose.arm_r.mix(a, k));
+            f
+        }),
+        ("a hand behind the back", |p, k| {
+            let mut f = p.frame();
+            f.pose = orbiters_character::anim::stand::relaxed();
+            f.pose.arm_l = f.pose.arm_l.mix(arm(-38.0, 12.0, -50.0, 75.0, 0.0), k);
+            f.pose.arm_r = f.pose.arm_r.mix(arm(60.0, -20.0, 40.0, 110.0, 30.0), k);
+            f
+        }),
         ("arms out", |p, k| {
             let mut f = p.frame();
             f.pose = orbiters_character::anim::stand::relaxed();

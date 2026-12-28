@@ -83,6 +83,16 @@ pub struct Stand {
     down: f32,
     /// Which way head and hands say it faces, whatever a tracker on the hips has to say.
     pub says: f32,
+    /// It is walking rather than bending over: both take the head ahead.
+    walks: f32,
+    /// How far it is bending over its feet, how far ahead of those the head usually is, and where they were.
+    bends: f32,
+    usual: Vec2,
+    planted: Vec2,
+    /// How far it sits, how long its head has stayed low, and how low that was.
+    sits: f32,
+    rest: f32,
+    low: f32,
 }
 
 /// Of the way from the hips to the head, where the body's weight is.
@@ -173,11 +183,58 @@ impl Stand {
             ((of(0) + of(1)) * 0.5, sure)
         };
         let leads = (over(k.head.at) - planted.0) / ((1.0 - WEIGHT) * trunk);
+        // Someone who bends over their feet comes down along a circle; someone who walks off does not.
+        let ahead_now = over(k.head.at) - planted.0;
+        if !self.begun {
+            (self.usual, self.planted) = (ahead_now, planted.0);
+        }
+        // (Its feet are seldom just under it.)
+        self.usual -= planted.0 - self.planted;
+        self.planted = planted.0;
+        self.usual += (ahead_now - self.usual) * ease(dt, 0.35) * (1.0 - moving) * (1.0 - smooth(far / 0.10));
+        let bends = (1.0 - smooth((far - 0.45) / 0.2)) * {
+            let s = ((ahead_now - self.usual).length() / ((1.0 - WEIGHT) * trunk)).min(1.0);
+            let round = trunk * (1.0 - (1.0 - s * s).sqrt());
+            smooth(((drop - 0.01 * trunk) / round.max(0.004) - 0.35) / 0.35) * smooth((s - 0.08) / 0.12)
+        };
+        self.bends += (bends - self.bends) * ease(dt, 0.05);
+        let walks = moving * (1.0 - bends);
+        self.walks += (walks - self.walks) * ease(dt, if walks > self.walks { 0.10 } else { 0.30 });
         let leads = leads.clamp_length_max(most);
-        // (Someone who bends goes ahead too, but down as well.)
-        let trust = if self.begun { 0.72 * (1.0 - moving * (1.0 - smooth(far / 0.07))) * (1.0 - self.down) } else { 0.0 };
+        let trust = if self.begun { (0.72 + 0.23 * bends * moving) * (1.0 - self.walks) * (1.0 - self.down) } else { 0.0 };
         let trust = trust + (0.8 - trust).max(0.0) * planted.1 * (1.0 - self.down);
         let lean = (face * usual).lerp(leads, trust);
+        // Whoever stays low without looking down has sat down: on the floor soon, on a chair after a while.
+        let quiet = (far - self.low).abs() < 0.05 && self.speed.length() < 0.2 && nod < 0.75;
+        if quiet && far > 0.30 {
+            self.rest += dt;
+        } else {
+            self.rest = (self.rest - 4.0 * dt).max(0.0);
+            self.low += (far - self.low) * ease(dt, 0.15);
+        }
+        let long = 2.5 - 2.15 * smooth((far - 0.66) / 0.14);
+        let sits = smooth((far - 0.26) / 0.08) * smooth((self.rest - long) / 0.3) * (1.0 - self.down);
+        // So low, still looking ahead, nobody stands on their feet for long.
+        let sits = sits.max(smooth((far - 0.66) / 0.15) * smooth((0.9 - nod) / 0.3) * (1.0 - self.down));
+        // Once down they may move their head about; getting up or walking off ends it.
+        let sits = if self.sits > 0.5 && self.speed.length() < 0.6 { sits.max(smooth((far - 0.26) / 0.08)) } else { sits };
+        // A tracker on the hips tells how low those are.
+        let sits = sits + (smooth((0.74 - hips.at.y / b.unit) / 0.34) * (1.0 - self.down) - sits) * held;
+        self.sits += (sits - self.sits) * ease(dt, 0.28 - 0.16 * smooth((far - 0.65) / 0.15));
+        // Its hips stay behind its feet: those go ahead first.
+        let feet_ahead = [0, 1].map(|i| (over(k.feet[i].0.at).lerp(self.feet[i].at, 1.0 - k.feet[i].1) - over(k.head.at)).dot(face));
+        let feet_ahead = feet_ahead[0].min(feet_ahead[1]);
+        let behind = ((0.34 * b.unit - feet_ahead) / trunk).clamp(0.10, 0.75);
+        let upright = face * behind + (leads - face * leads.dot(face)) * 0.4;
+        let lean = lean.lerp(upright.clamp_length_max(most.max(0.10)), self.sits);
+        // Nor does anybody's thigh go through their shin: low down the hips are behind the feet.
+        let mut lean = lean;
+        for _ in 0..3 {
+            let hips = k.head.at.y - trunk * (1.0 - lean.length_squared().min(0.98)).sqrt();
+            let apart = ((0.38 * legs).powi(2) - (hips - b.stood(leg(0) + 2).y).powi(2)).max(0.0).sqrt();
+            let least = ((apart - feet_ahead) / trunk).min(0.85) * (1.0 - self.down) * smooth(apart / (0.1 * legs));
+            lean += face * (least - lean.dot(face)).max(0.0);
+        }
         let along = (face * (1.0 - back) - face * back + over(u) * 0.8 * self.down).normalize_or(face);
         let lean = if must > lean.length() { lean.lerp(along * must, smooth(must / 0.25)) } else { lean };
         self.lean += (lean.clamp_length_max(0.995) - self.lean) * if self.begun { ease(dt, 0.09) } else { 1.0 };
@@ -192,7 +249,8 @@ impl Stand {
         let hips_now = (k.head.at - up * trunk).lerp(hips.at, held);
         let middle = over(hips_now.lerp(k.head.at, WEIGHT));
         // Lying it is the hips that the legs follow.
-        let middle = middle.lerp(over(hips_now), self.down);
+        // Sitting it is where they will be, upright under the head.
+        let middle = middle.lerp(over(hips_now), self.down).lerp(over(k.head.at.lerp(hips.at, held)), self.sits);
         if self.begun && dt > 0.0 {
             let v = (middle - self.middle) / dt;
             if v.length() < 6.0 {
@@ -240,12 +298,12 @@ impl Stand {
         let dt = k.dt.clamp(0.0, 0.1);
         let ground = (b.stood(leg(0) + 2).x.abs()).max(0.09 * b.unit);
         // Low down the feet are wider apart, their toes further out.
-        let wide = ground * (1.0 + 0.9 * smooth(far / 0.45));
-        let out = 0.10 + 0.32 * smooth(far / 0.5);
+        let wide = ground * (1.0 + (0.5 - 0.4 * self.sits) * smooth(far / 0.45));
+        let out = 0.10 + (0.18 - 0.10 * self.sits) * smooth(far / 0.5);
         let ankle_back = b.stood(leg(0) + 2).z;
         let place = |s: &Self, i: usize, yaw: f32, middle: Vec2| {
             let sg = side(i);
-            let behind = ahead(yaw) * (b.unit * 0.95 * s.down);
+            let behind = ahead(yaw) * b.unit * (0.95 * s.down - 0.46 * s.sits);
             (middle + right(yaw) * sg * wide * (1.0 - 0.3 * s.down) + ahead(yaw) * ankle_back - behind, yaw + sg * out * (1.0 - s.down))
         };
         if !self.begun {
@@ -255,6 +313,10 @@ impl Stand {
             }
             return;
         }
+        // How far ahead of the hip a foot may come down for the leg to reach it.
+        let legs = b.long(leg(0) + 1) + b.long(leg(0) + 2);
+        let high = hips.y + b.off[leg(0)].y - b.stood(leg(0) + 2).y;
+        let reach = (over(hips), (legs * legs - high * high).max(0.0).sqrt() + 0.05 * b.unit);
         let fast = self.speed.length();
         let long = 0.36 - 0.10 * smooth(fast / 1.6) - 0.05 * smooth(self.turning.abs() / 4.0);
         for s in &mut self.feet {
@@ -270,7 +332,7 @@ impl Stand {
             let Some(t) = self.feet[i].going else { continue };
             // On the way it still goes to where the body will be.
             let left = (1.0 - t) * self.feet[i].long;
-            let to = self.lands(&place, i, middle, left);
+            let to = self.lands(&place, i, middle, reach, left);
             let s = &mut self.feet[i];
             let share = ease(dt, 0.06) * (1.0 - smooth((t - 0.6) / 0.4));
             s.to = (s.to.0.lerp(to.0, share), s.to.1 + wrap(to.1 - s.to.1) * share);
@@ -280,7 +342,8 @@ impl Stand {
                 (s.going, s.stood) = (None, 0.0);
             } else {
                 s.going = Some(t);
-                let x = smooth(t);
+                // Up first, then ahead.
+                let x = smooth((t - 0.08) / 0.84);
                 s.at = s.from.0.lerp(s.to.0, x);
                 s.yaw = s.from.1 + wrap(s.to.1 - s.from.1) * x;
             }
@@ -304,7 +367,10 @@ impl Stand {
             let mut need = (miss * miss + turned * turned).sqrt() / patience;
             // The one that is behind goes first, and never the one that has just come down.
             need *= 1.0 + 0.4 * (-(s.at - middle).dot(self.speed) / (near * fast.max(0.3))).clamp(-1.0, 1.0) * smooth(fast / 0.4);
-            need *= 0.6 + 0.4 * smooth(s.stood / 0.12);
+            // (Going aside, the one on that side: nobody crosses their legs for a step.)
+            let aside = self.speed.dot(right(self.yaw));
+            need *= 1.0 + 0.6 * side(i) * aside.signum() * smooth((aside.abs() - 0.08) / 0.2) * (1.0 - smooth((self.speed.dot(ahead(self.yaw)).abs() - 0.2) / 0.3));
+            need *= (0.6 + 0.4 * smooth(s.stood / 0.12)) * (1.0 - 0.55 * self.bends * (1.0 - self.walks));
             if need > worst.0 {
                 worst = (need, Some(i));
             }
@@ -314,17 +380,30 @@ impl Stand {
         // Two feet in the air only when it is far behind.
         let waits = other.going.is_some_and(|t| t < if need > 3.2 { 0.55 } else { 0.92 });
         if need > 1.0 && !waits {
-            let to = self.lands(&place, i, middle, long);
+            let to = self.lands(&place, i, middle, reach, long);
             let s = &mut self.feet[i];
             (s.from, s.to, s.going, s.long) = ((s.at, s.yaw), to, Some(0.0), long);
         }
     }
 
     /// Where foot `i` is to come down in `left` seconds.
-    fn lands(&self, place: &impl Fn(&Self, usize, f32, Vec2) -> (Vec2, f32), i: usize, middle: Vec2, left: f32) -> (Vec2, f32) {
+    fn lands(&self, place: &impl Fn(&Self, usize, f32, Vec2) -> (Vec2, f32), i: usize, middle: Vec2, (hips, reach): (Vec2, f32), left: f32) -> (Vec2, f32) {
         let on = left + 0.26 * smooth(self.speed.length() / 0.5);
+        // Someone who only bends or sways comes back.
+        let speed = self.speed * (0.25 + 0.75 * self.walks);
         let yaw = self.yaw + (self.turning * left).clamp(-0.5, 0.5);
-        place(self, i, yaw, middle + (self.speed * on).clamp_length_max(0.7))
+        let (at, turn) = place(self, i, yaw, middle + (speed * on).clamp_length_max(0.7));
+        let hip = hips + speed * left + right(yaw) * side(i) * 0.09;
+        let at = hip + (at - hip).clamp_length_max(reach);
+        // Going aside it comes down beside the other foot, not across it, unless they hurry.
+        let other = &self.feet[1 - i];
+        let there = if other.going.is_some() { other.to.0 } else { other.at };
+        let out = right(yaw) * side(i);
+        let crossed = (0.13 * 0.94 - (at - there).dot(out)).max(0.0);
+        let hurry = smooth((self.speed.length() - 0.9) / 0.6);
+        // (Only when the way is aside: turning, a foot may go round the other.)
+        let aside = smooth((self.speed.dot(right(yaw)).abs() - 0.10) / 0.2);
+        (at + out * crossed * aside * (1.0 - hurry), turn)
     }
 
     /// Where a foot's ankle is: down, or on its way; its heel up where the leg would not reach or folds too far.
@@ -333,23 +412,25 @@ impl Stand {
         let l = leg(i);
         let high = b.stood(l + 2).y;
         let legs = b.long(l + 1) + b.long(l + 2);
-        let ball = b.ball;
+        let ball = if b.has(l + 3) { Vec3::new(0.0, b.stood(l + 3).y, b.stood(l + 3).z - b.stood(l + 2).z) } else { Vec3::Z * b.ball };
         let yaw = Quat::from_rotation_y(s.yaw);
         let mut lift = 0.0;
         let mut roll = 0.0f32;
         if let Some(t) = s.going {
             let way = s.from.0.distance(s.to.0);
             let arc = (std::f32::consts::PI * t).sin();
-            lift = arc * (0.035 * b.unit + 0.10 * way).min(0.10 * b.unit);
+            // (It parts from the ground slowly: a straight leg that is shortened at once kicks its knee out.)
+            lift = arc * arc * (0.035 * b.unit + 0.10 * way).min(0.10 * b.unit);
             // It leaves by the toes and comes down on the heel.
             let ahead_of = smooth(way / 0.35);
-            roll = ahead_of * (0.55 * (1.0 - smooth(t / 0.55)) * smooth(t / 0.12) - 0.20 * smooth((t - 0.5) / 0.3) * (1.0 - smooth((t - 0.8) / 0.2)));
+            roll = ahead_of * (0.55 * (1.0 - smooth(t / 0.55)) * smooth(t / 0.25) - 0.20 * smooth((t - 0.5) / 0.3) * (1.0 - smooth((t - 0.8) / 0.2)));
         }
         // In a deep squat the heels come up; lying, the feet lie on their backs.
-        roll = roll.max(0.55 * smooth((far - 0.52) / 0.3) * (1.0 - self.down));
+        roll = roll.max(0.55 * smooth((far - 0.52) / 0.3) * (1.0 - self.down.max(self.sits)));
         let put = |roll: f32| {
             let lay = Quat::from_rotation_x(roll);
-            let pivot = Vec3::Z * if roll > 0.0 { ball } else { -b.heel };
+            // On the toes' own joint, for those stay flat; or on the heel.
+            let pivot = if roll > 0.0 { ball } else { Vec3::Z * -b.heel };
             Pose::new(on_ground(s.at) + Vec3::Y * lift + yaw * (pivot + lay * (Vec3::Y * high - pivot)), yaw * lay)
         };
         let joint = |k: &Pose| {
@@ -358,16 +439,17 @@ impl Stand {
             from.distance(k.at)
         };
         let mut p = put(roll);
-        if self.down < 0.5 && joint(&p) > legs * 0.992 {
-            // On its toes it still reaches.
-            let flat = roll.max(0.0);
-            for n in 1..=8 {
-                roll = (flat + n as f32 * 0.11).min(0.95);
-                p = put(roll);
-                if joint(&p) <= legs * 0.992 {
-                    break;
-                }
+        if self.down < 0.5 && joint(&p) > legs * 0.985 {
+            // On its toes it still reaches, or on its heel if it is ahead.
+            let before = (s.at - over(hips)).dot(ahead(self.yaw)) > 0.04 * b.unit;
+            let flat = if before { roll.min(0.0) } else { roll.max(0.0) };
+            let (mut least, mut most) = (flat, if before { -0.40 } else { 0.95 });
+            for _ in 0..9 {
+                roll = (least + most) * 0.5;
+                if joint(&put(roll)) > legs * 0.985 { least = roll } else { most = roll }
             }
+            roll = most;
+            p = put(roll);
         }
         if self.down > 0.0 {
             let back = smooth(self.down);

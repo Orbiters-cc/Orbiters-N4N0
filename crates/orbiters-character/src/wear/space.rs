@@ -405,11 +405,15 @@ impl Line {
                 let on = Quat::from_rotation_y(yaw) * w.pose.at;
                 Vec3::new(on.x + f.shift.x, on.y + space.shift.y, on.z + f.shift.y)
             }
+            // Turned about what is under them: that stays where it is.
             _ => {
-                let here = self.goal.at(w.pose.at);
-                Vec3::new(here.x, w.pose.at.y + space.shift.y, here.z)
+                let mid = self.under(all).unwrap_or(w.pose.at);
+                let stays = Space::over(yaw, mid, self.goal.at(mid)).at(w.pose.at);
+                Vec3::new(stays.x, w.pose.at.y + space.shift.y, stays.z)
             }
         };
+        // How high the ground is, only somebody who stands tells.
+        let room = if s.up > 0.94 { room } else { Vec3::new(room.x, w.pose.at.y + self.goal.shift.y, room.z) };
         let to = Space::over(yaw, w.pose.at, room);
         // Not for every breath.
         let here = to.at(w.pose.at).distance(self.goal.at(w.pose.at));
@@ -429,6 +433,10 @@ impl Line {
         if all.len() > 1 {
             floors.push(0.79 * s.eyes - highest);
         }
+        // Once it is lined up the feet say where the ground is: one of them in the air is no reason to look for another.
+        if self.told > Told::Standing && feet.len() == 2 && all.len() > 2 {
+            floors.truncate(1);
+        }
         let mut best: Option<(Space, f32)> = None;
         for (n, floor) in floors.into_iter().enumerate() {
             // What is under the head: the trunk's own tracker, or the middle of the feet.
@@ -437,6 +445,7 @@ impl Line {
                 d(a).total_cmp(&d(b))
             });
             let own = trunk.map_or_else(|| mean(&feet), |t| t.pose.at);
+            let own = self.under(all).filter(|_| n == 0).map_or(own, |m| Vec3::new(m.x, own.y, m.z));
             // The line between two feet, or whatever else is a pair at one height.
             let mut line = None;
             for (i, a) in all.iter().enumerate() {
@@ -476,6 +485,16 @@ impl Line {
             }
         }
         best
+    }
+
+    /// Between two feet that stand: a tracker on a belly is farther from the middle of a body than those are.
+    fn under(&self, all: &[Own]) -> Option<Vec3> {
+        let low = |o: &Own| self.low.iter().find(|l| l.0 == o.id).map_or(o.pose.at.y, |l| l.1);
+        let lowest = all.iter().map(low).fold(f32::INFINITY, f32::min);
+        let mut feet = all.iter().filter(|o| low(o) < lowest + 0.09 && o.pose.at.y < lowest + 0.05);
+        let (a, b) = (feet.next()?, feet.next()?);
+        let v = a.pose.at - b.pose.at;
+        (feet.next().is_none() && all.len() > 2 && Vec2::new(v.x, v.z).length() < 0.6).then_some((a.pose.at + b.pose.at) * 0.5)
     }
 
     /// A turn told by a sway is a rough one; the line between the feet says the same to a few degrees, but for which end is which.

@@ -344,14 +344,33 @@ impl Wearer {
         let hips = held[worn::WAIST];
         let g = self.stand.step(&stand::Known { body: b, head: joint, hands: wrists, hips: (hips.at, hips.much), feet: feet.map(|f| (f.at, f.much)), straight, dt });
         let j = &mut self.joints;
-        solve::trunk(b, j, joint, &solve::Trunk {
+        let mut trunk = solve::Trunk {
             hips: g.hips.slerp(hips.at.turn, hips.much).normalize(),
             chest: g.chest.slerp(held[worn::CHEST].at.turn, held[worn::CHEST].much).normalize(),
             chest_held: held[worn::CHEST].much,
             hips_at: hips.at.at,
             hips_held: hips.much,
             stretch: self.how.lock == Lock::Both,
-        });
+        };
+        solve::trunk(b, j, joint, &trunk);
+        // Feet that stand where trackers have them, farther than this avatar's legs reach: the hips give way.
+        for _ in 0..2 {
+            let mut pull = Vec3::ZERO;
+            for (k, f) in feet.iter().enumerate().filter(|(_, f)| f.much > 0.0) {
+                let l = body::leg(k);
+                let to = f.at.at - (j.at[body::HIPS] + j.turn[body::HIPS] * b.off[l]);
+                let over = (to.length() - 0.985 * (b.long(l + 1) + b.long(l + 2))).max(0.0);
+                let pulls = to.normalize_or_zero() * over * f.much * near_ground(b, k, &f.at);
+                if pulls.length_squared() > pull.length_squared() {
+                    pull = pulls;
+                }
+            }
+            if pull.length() < 0.003 * b.unit {
+                break;
+            }
+            (trunk.hips_at, trunk.hips_held) = (j.at[body::HIPS] + pull, 1.0);
+            solve::trunk(b, j, joint, &trunk);
+        }
         for k in 0..2 {
             let (at, there) = self.hands[k];
             let hangs = hangs(b, j, k);

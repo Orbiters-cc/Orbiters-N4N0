@@ -6,14 +6,14 @@ use orbiters_character::glam::{Quat, Vec3};
 use orbiters_character::made_up::Build;
 use orbiters_character::pose::{Arm, j};
 use orbiters_character::rig::Part;
-use orbiters_character::wear::{How, Known, Role, Wearer};
+use orbiters_character::wear::{How, Known, Lock, Measure, Role, Wearer};
 use people::*;
 
 const DT: f32 = 1.0 / 72.0;
 
 /// The parts of a story: (name, from, to), seconds.
 const STORY: [(&str, f32, f32); 8] =
-    [("stand", 1.0, 3.0), ("walk", 3.0, 6.0), ("turn", 6.0, 8.5), ("walk back", 8.5, 11.5), ("crouch", 12.0, 14.5), ("lean", 15.0, 17.0), ("leg up", 17.5, 19.5), ("sit", 20.5, 23.0)];
+    [("stand", 1.0, 3.0), ("walk", 3.0, 6.0), ("turn", 6.0, 8.5), ("walk back", 8.5, 11.5), ("crouch", 12.0, 14.5), ("lean", 15.0, 17.0), ("leg up", 17.5, 19.5), ("sit", 21.9, 23.0)];
 const END: f32 = 23.0;
 
 fn ramp(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
@@ -113,7 +113,7 @@ fn off(p: &Person, w: &Wearer) -> Off {
 
 struct Told {
     parts: Vec<(&'static str, Off)>,
-    /// The farthest a joint went in a frame beyond what the person's own went, centimetres.
+    /// The farthest a joint went in a frame beyond what the person's own went and a quick step takes (3.5 m/s), centimetres.
     jump: f32,
     known: Known,
     roles: Vec<(u32, Option<Role>)>,
@@ -121,7 +121,10 @@ struct Told {
 
 const JOINTS: [&str; 8] = ["Hips", "Chest", "Left knee", "Right knee", "Left ankle", "Right ankle", "Left elbow", "Right elbow"];
 
-fn tell(p: &mut Person, w: &mut Wearer, from: f32, mut each: impl FnMut(&mut Person, &mut Wearer, f32)) -> Told {
+fn tell(p: &mut Person, w: &mut Wearer, from: f32, each: impl FnMut(&mut Person, &mut Wearer, f32)) -> Told {
+    tell_at(p, w, from, DT, each)
+}
+fn tell_at(p: &mut Person, w: &mut Wearer, from: f32, dt: f32, mut each: impl FnMut(&mut Person, &mut Wearer, f32)) -> Told {
     let mut parts: Vec<(&'static str, Off)> = STORY.iter().map(|s| (s.0, Off::default())).collect();
     let mut before: Option<[(Vec3, Vec3); 8]> = None;
     let mut jump = 0.0f32;
@@ -129,11 +132,11 @@ fn tell(p: &mut Person, w: &mut Wearer, from: f32, mut each: impl FnMut(&mut Per
     while t < END {
         each(p, w, t);
         let f = story(p, t);
-        p.step(w, &f, DT);
+        p.step(w, &f, dt);
         let now = JOINTS.map(|n| (p.bone(n), w.skeleton().world_pos(w.skeleton().find(n).unwrap())));
         if let Some(b) = before.filter(|_| t > from) {
             for (a, b) in now.iter().zip(b) {
-                jump = jump.max(((a.1 - b.1).length() - (a.0 - b.0).length()) * 100.0);
+                jump = jump.max(((a.1 - b.1).length() - (a.0 - b.0).length() - 3.5 * dt) * 100.0);
             }
         }
         before = Some(now);
@@ -141,17 +144,46 @@ fn tell(p: &mut Person, w: &mut Wearer, from: f32, mut each: impl FnMut(&mut Per
             for (s, (_, o)) in STORY.iter().zip(&mut parts) {
                 if t >= s.1 && t < s.2 {
                     let now = off(p, w);
-                    if now.feet_turn > 60.0 && std::env::var_os("ORBITERS_WEAR_FEET").is_some() {
-                        println!("{t:.2} real {:?} worn {:?}", p.part(Part::FootL).1, p.rig.part(w.skeleton(), Part::FootL).1);
-                    }
                     *o = o.most(now);
                 }
             }
         }
-        t += DT;
+        t += dt;
     }
     let c = w.calibration();
     Told { parts, jump, known: c.known, roles: c.trackers.iter().map(|t| (t.id, t.role)).collect() }
+}
+
+/// Asserts that nowhere in these parts of the story it is further off than this.
+fn within(name: &str, t: &Told, parts: &[&str], most: Off) {
+    show(name, t);
+    for (n, o) in t.parts.iter().filter(|p| parts.contains(&p.0)) {
+        for (what, (is, most)) in WHAT.iter().zip(o.each().into_iter().zip(most.each())) {
+            assert!(is <= most, "{name}, {n}: {what} {is:.1}, at most {most}");
+        }
+    }
+}
+const WHAT: [&str; 8] = ["hips", "hips' turn", "chest's turn", "feet", "feet's turn", "knees", "elbows", "hands"];
+const ALL: [&str; 8] = ["stand", "walk", "turn", "walk back", "crouch", "lean", "leg up", "sit"];
+/// Once they have turned round, and before.
+const LATER: [&str; 5] = ["walk back", "crouch", "lean", "leg up", "sit"];
+const FIRST: [&str; 3] = ["stand", "walk", "turn"];
+
+/// What waist and feet tell, for somebody of any height: centimetres and degrees.
+const SIX: Off = Off { hips: 2.5, hips_turn: 0.3, chest_turn: 3.5, feet: 2.5, feet_turn: 1.5, knees: 6.5, elbows: 5.0, hands: 0.3 };
+/// The same from a space of their own, once that is lined up by how they moved; and while it is only by how they stood.
+const APART: Off = Off { hips: 6.5, hips_turn: 0.3, chest_turn: 9.0, feet: 5.5, feet_turn: 1.5, knees: 7.5, elbows: 5.0, hands: 0.3 };
+const NOT_YET: Off = Off { hips: 9.5, hips_turn: 0.3, chest_turn: 13.0, feet: 12.0, feet_turn: 1.5, knees: 15.0, elbows: 8.5, hands: 0.3 };
+/// Head and hands alone: what nothing tells is guessed, so long as it is a body that could stand so.
+fn guessed(t: &Told, name: &str) {
+    let any = 1e3;
+    let upright = Off { hips: 8.0, hips_turn: 50.0, chest_turn: 20.0, feet: 30.0, feet_turn: any, knees: 32.0, elbows: 11.0, hands: 1.0 };
+    within(name, t, &ALL[..4], upright);
+    within(name, t, &["crouch"], Off { hips: 20.0, hips_turn: 20.0, chest_turn: 25.0, feet: 15.0, feet_turn: 25.0, knees: 25.0, elbows: 8.0, hands: 0.3 });
+    within(name, t, &["lean"], Off { hips: 25.0, hips_turn: 15.0, chest_turn: 32.0, feet: 22.0, feet_turn: 30.0, knees: 34.0, elbows: 8.0, hands: 0.3 });
+    within(name, t, &["leg up"], Off { hips: 8.0, hips_turn: 8.0, chest_turn: 10.0, feet: any, feet_turn: any, knees: any, elbows: 8.0, hands: 0.3 });
+    within(name, t, &["sit"], Off { hips: 16.0, hips_turn: 30.0, chest_turn: 20.0, feet: 25.0, feet_turn: 45.0, knees: 25.0, elbows: 8.0, hands: 0.3 });
+    assert!(t.jump < 2.5, "{name}: {}", t.jump);
 }
 
 fn show(name: &str, t: &Told) {
@@ -189,7 +221,7 @@ fn head_and_hands_alone() {
         let mut p = dressed(height, 0, (0.0, Vec3::ZERO));
         let mut w = wearer(Build::HUMAN, How { height: Some(height), ..How::default() });
         let t = tell(&mut p, &mut w, 0.5, |_, _, _| {});
-        show(&format!("3 points, {height}"), &t);
+        guessed(&t, &format!("3 points, {height}"));
     }
 }
 
@@ -199,8 +231,16 @@ fn trackers_in_the_headsets_own_space() {
         let mut p = dressed(height, n, (0.0, Vec3::ZERO));
         let mut w = wearer(Build::HUMAN, How { height: Some(height), ..How::default() });
         let t = tell(&mut p, &mut w, 2.0, |_, _, _| {});
-        show(&format!("{} points, {height}", 3 + n), &t);
-        println!("  roles right: {}", right_roles(&p, &t));
+        let name = format!("{} points, {height}", 3 + n);
+        assert!(right_roles(&p, &t), "{name}: {:?}", t.roles);
+        // One on the waist alone says nothing of the feet; one on the chest and the elbows says those better.
+        let most = match n {
+            1 => Off { feet: 1e3, feet_turn: 1e3, knees: 1e3, ..SIX },
+            8 => Off { chest_turn: 1.5, elbows: 3.0, ..SIX },
+            _ => SIX,
+        };
+        within(&name, &t, &ALL, most);
+        assert!(t.jump < 0.5, "{name}: {}", t.jump);
     }
 }
 
@@ -217,8 +257,12 @@ fn trackers_in_another_space() {
         let mut p = dressed(height, n, (turned, shift));
         let mut w = wearer(Build::HUMAN, How { height: Some(height), ..How::default() });
         let t = tell(&mut p, &mut w, 2.0, |_, _, _| {});
-        show(&format!("{} points, {height}, turned {turned}, shifted {shift}", 3 + n), &t);
-        println!("  roles right: {}", right_roles(&p, &t));
+        let name = format!("{} points, {height}, turned {turned}, shifted {shift}", 3 + n);
+        assert!(right_roles(&p, &t), "{name}: {:?}", t.roles);
+        let feet = |o: Off| if n == 1 { Off { feet: 1e3, feet_turn: 1e3, knees: 1e3, ..o } } else { o };
+        within(&name, &t, &FIRST, feet(NOT_YET));
+        within(&name, &t, &LATER, feet(APART));
+        assert!(t.jump < 0.5, "{name}: {}", t.jump);
     }
 }
 
@@ -229,7 +273,10 @@ fn spaces_that_agree_are_left_alone() {
         let mut p = dressed(1.75, 3, (turned, shift));
         let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
         let t = tell(&mut p, &mut w, 2.0, |_, _, _| {});
-        show(&format!("lined up before, {turned}"), &t);
+        let name = format!("lined up before, {turned}");
+        // (What it is off by stays, and so may the hips be turned by as much.)
+        within(&name, &t, &ALL, if turned == 0.0 { SIX } else { Off { hips_turn: turned.to_degrees(), ..NOT_YET } });
+        assert!(t.jump < 0.5 && right_roles(&p, &t));
         // Where it draws them is exactly where they were told to be.
         let seen = p.seen();
         for (told, s) in w.calibration().trackers.iter().zip(&seen[3..]) {
@@ -256,7 +303,14 @@ fn calibrated_by_the_person() {
                 assert_eq!(w.calibration().known, Known::Calibrating);
             }
         });
-        show(&format!("calibrated, {} points, {height}", 3 + n), &t);
+        let name = format!("calibrated, {} points, {height}", 3 + n);
+        if space.0 == 0.0 {
+            within(&name, &t, &ALL, SIX);
+        } else {
+            within(&name, &t, &FIRST, NOT_YET);
+            within(&name, &t, &LATER, APART);
+        }
+        assert!(t.jump < 0.5 && right_roles(&p, &t), "{name}: {} {:?}", t.jump, t.roles);
         assert_eq!(t.known, Known::Done);
     }
 }
@@ -271,7 +325,9 @@ fn lost_and_found() {
         p.worn[0].lost = (7.0..7.3).contains(&t);
         p.hands_lost[0] = (10.0..10.8).contains(&t);
     });
-    show("lost and found", &t);
+    within("lost and found", &t, &["stand", "lean", "leg up", "sit"], SIX);
+    within("lost and found", &t, &["walk", "turn", "walk back", "crouch"], Off { hips: 3.0, hips_turn: 12.0, chest_turn: 7.0, feet: 22.0, feet_turn: 25.0, knees: 22.0, elbows: 18.0, hands: 30.0 });
+    assert!(t.jump < 0.5 && right_roles(&p, &t), "{}", t.jump);
 }
 
 /// One lies on the desk beside them, one is a camera: neither is on the body, and the rest are who they are.
@@ -333,3 +389,165 @@ fn the_head_is_there_in_the_mirror_only() {
     }
     assert!(on_head > 6 && on_head < binds.len(), "ears and eyes go with it: {on_head}");
 }
+
+/// How far the part of each foot that stands moved: its heel or its toes, whichever less, metres.
+fn slid(before: &[Vec3; 4], now: &[Vec3; 4], ground: [f32; 2]) -> f32 {
+    let mut slid = f32::INFINITY;
+    for k in 0..2 {
+        for j in 0..2 {
+            if now[k * 2 + j].y < ground[j] + 0.006 && before[k * 2 + j].y < ground[j] + 0.006 {
+                slid = slid.min(before[k * 2 + j].distance(now[k * 2 + j]));
+            }
+        }
+    }
+    slid
+}
+
+/// With head and hands alone, however they walk and turn: one foot always stands, and what stands does not slide.
+#[test]
+fn a_foot_that_stands_does_not_slide() {
+    let ways: [(&str, fn(f32) -> (Vec3, f32)); 5] = [
+        ("walk", |t| (Vec3::Z * 1.2 * t, 0.0)),
+        ("slowly", |t| (Vec3::Z * 0.35 * t, 0.0)),
+        ("back", |t| (Vec3::Z * -0.7 * t, 0.0)),
+        ("aside", |t| (Vec3::X * 0.7 * t, 0.0)),
+        ("turn", |t| (Vec3::ZERO, 150.0 * t)),
+    ];
+    for (name, way) in ways {
+        let mut p = dressed(1.75, 0, (0.0, Vec3::ZERO));
+        let p_rig = p.rig.clone();
+        let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
+        let (heel, high) = (p.rig.body.heel * p.rig.unit * p.size, w.skeleton().world_pos(w.skeleton().find("Left ankle").unwrap()).y * p.size);
+        let feet = |w: &Wearer| {
+            let at = |n: &str| w.skeleton().world_pos(w.skeleton().find(n).unwrap());
+            let sole = |n: &str, part| at(n) + p_rig.part(w.skeleton(), part).1 * Vec3::new(0.0, -high, -heel);
+            [sole("Left ankle", Part::FootL), at("Left toe"), sole("Right ankle", Part::FootR), at("Right toe")]
+        };
+        let mut before: Option<[Vec3; 4]> = None;
+        let mut ground = [0.0; 2];
+        let (mut most, mut frames, mut behind) = (0.0f32, 0, 0.0f32);
+        for i in 0..288 {
+            let t = i as f32 * DT;
+            let (at, yaw) = way((t - 1.0).max(0.0));
+            let mut f = p.frame();
+            f.root = Root::at(at / (p.rig.unit * p.size), yaw);
+            f.feet = p.ctx.stand(&f.root);
+            f.pose = orbiters_character::anim::stand::relaxed();
+            p.step(&mut w, &f, DT);
+            let now = feet(&w);
+            if i == 40 {
+                ground = [now[0].y, now[1].y];
+            }
+            if let Some(b) = before.filter(|_| i > 41) {
+                let s = slid(&b, &now, ground);
+                if s.is_finite() {
+                    most = most.max(s);
+                } else {
+                    frames += 1;
+                }
+                let hips = w.skeleton().world_pos(w.skeleton().find("Hips").unwrap());
+                let mid = (now[0] + now[2]) * 0.5 - hips;
+                behind = behind.max(Vec3::new(mid.x, 0.0, mid.z).length());
+            }
+            before = Some(now);
+        }
+        assert!(most < 0.006 && frames < 28 && behind < 0.32, "{name}: slides {most} m, {frames} frames in the air, {behind} m behind");
+        println!("{name}: slides {:.1} mm a frame, no foot down in {frames} of 246, feet {:.0} cm from under the hips", most * 1e3, behind * 1e2);
+    }
+}
+
+/// From 17 to 144 pictures a second.
+#[test]
+fn at_any_frame_rate() {
+    for (rate, n) in [(17.0, 3), (38.0, 3), (144.0, 3), (17.0, 0), (144.0, 0)] {
+        let mut p = dressed(1.75, n, (0.0, Vec3::ZERO));
+        let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
+        let t = tell_at(&mut p, &mut w, 2.0, 1.0 / rate, |_, _, _| {});
+        let name = format!("{} points at {rate} a second", 3 + n);
+        if n == 0 {
+            guessed(&t, &name);
+        } else {
+            within(&name, &t, &ALL, SIX);
+            assert!(t.jump < 0.5, "{name}: {}", t.jump);
+        }
+    }
+}
+
+/// Nobody said how tall they are: standing tells.
+#[test]
+fn a_height_nobody_told() {
+    for (height, n) in [(1.5, 0), (1.95, 0), (1.5, 3), (1.95, 3)] {
+        let mut p = dressed(height, n, (0.0, Vec3::ZERO));
+        let mut w = wearer(Build::HUMAN, How::default());
+        let t = tell(&mut p, &mut w, 3.0, |_, _, _| {});
+        let name = format!("{} points, {height}, never told", 3 + n);
+        if n == 0 {
+            guessed(&t, &name);
+        } else {
+            within(&name, &t, &ALL, SIX);
+        }
+    }
+}
+
+/// An avatar built otherwise than the person: its eyes are theirs, its hands where theirs are if its arms are long enough, and its
+/// feet stand on the ground.
+#[test]
+fn avatars_of_another_build() {
+    for (name, build) in [("small", Build::SMALL), ("digitigrade", Build::DIGITIGRADE)] {
+        for measure in [Measure::Height, Measure::Arms] {
+            for lock in [Lock::Head, Lock::Both] {
+                for n in [0, 3, 8] {
+                    let mut p = dressed(1.75, n, (0.0, Vec3::ZERO));
+                    let mut w = wearer(build, How { height: Some(1.75), measure, lock });
+                    let rest = w.skeleton().clone();
+                    let (mut eyes, mut hands, mut under, mut over, mut hips) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let mut t = 0.0;
+                    while t < END {
+                        let f = story(&p, t);
+                        p.step(&mut w, &f, DT);
+                        t += DT;
+                        if t < 2.0 {
+                            continue;
+                        }
+                        let s = w.skeleton();
+                        let size = s.local_scale[0].x / rest.local_scale[0].x;
+                        let at = |n: &str| s.world_pos(s.find(n).unwrap());
+                        let mine = (at("Eye_L") + at("Eye_R")) * 0.5;
+                        eyes = eyes.max(mine.distance(p.eyes()) / size);
+                        if t < 11.5 {
+                            for (k, h) in ["Left wrist", "Right wrist"].into_iter().enumerate() {
+                                let reach = ["Left arm", "Right arm"][k];
+                                let long = (at(["Left elbow", "Right elbow"][k]) - at(reach)).length() + (at(h) - at(["Left elbow", "Right elbow"][k])).length();
+                                if p.bone(h).distance(at(reach)) < long * 0.97 {
+                                    hands = hands.max(p.bone(h).distance(at(h)));
+                                }
+                            }
+                            let low = at("Left ankle").y.min(at("Right ankle").y) - rest.world_pos(rest.find("Left ankle").unwrap()).y * size;
+                            (under, over) = (under.min(low), over.max(low));
+                            hips = hips.max(at("Hips").distance(p.bone("Hips")));
+                        }
+                    }
+                    // As far as its own proportions let it: the eyes always (to where the made-up ones have their view point), hands
+                    // that are in reach, and with trackers one foot always on the ground.
+                    let name = format!("{name} {measure:?} {lock:?} {n}");
+                    assert!(eyes < 0.02, "{name}: eyes {eyes}");
+                    assert!(hands < 0.03, "{name}: hands {hands}");
+                    assert!(under > -0.005 && (n == 0 || over < 0.035 || measure == Measure::Arms), "{name}: feet {under} to {over}");
+                    println!("{name} {measure:?} {lock:?} {:>2} points: eyes {:.1} cm (of its own size), hands {:.1}, lower ankle {:.1} to {:.1}, hips {:.1}", 3 + n, eyes * 1e2, hands * 1e2, under * 1e2, over * 1e2, hips * 1e2);
+                }
+            }
+        }
+    }
+}
+
+/// Trackers and a headset, the controllers put away: the arms hang.
+#[test]
+fn hands_put_away() {
+    let mut p = dressed(1.75, 3, (0.0, Vec3::ZERO));
+    let mut w = wearer(Build::HUMAN, How { height: Some(1.75), ..How::default() });
+    p.hands_lost = [true; 2];
+    let t = tell(&mut p, &mut w, 2.0, |_, _, _| {});
+    // (Theirs are not hanging: only the wrist's own place differs.)
+    within("no hands", &t, &ALL, Off { hips: 2.5, elbows: 30.0, hands: 60.0, ..SIX });
+}
+

@@ -52,17 +52,18 @@ struct Moment {
     /// 0 to 1: how likely they stood just so.
     good: f32,
     done: bool,
+    /// How high the person's eyes were taken to be.
+    eyes: f32,
     own: Vec<(u32, Then)>,
 }
 /// A tracker at its moment, in its own space, and the person around it. (One switched on later has a later one.)
 #[derive(Clone, Copy, Debug)]
 struct Then {
     own: Pose,
-    head: Pose,
+    /// The person's eyes.
+    view: Pose,
     yaw: f32,
     elbows: [Vec3; 2],
-    /// How large the avatar was worn.
-    scale: f32,
 }
 
 /// A part of the body as a tracker has it.
@@ -71,10 +72,13 @@ pub struct Held {
     pub at: Pose,
     /// 0 nothing, 1 all.
     pub much: f32,
+    /// Where it was taken to be while its tracker was lost, and how much of that is still in `at`.
+    pub was: Pose,
+    pub back: f32,
 }
 impl Default for Held {
     fn default() -> Self {
-        Self { at: Pose::HERE, much: 0.0 }
+        Self { at: Pose::HERE, much: 0.0, was: Pose::HERE, back: 0.0 }
     }
 }
 
@@ -88,8 +92,9 @@ pub struct Worn {
     before: Option<(Option<Moment>, Vec<(u32, Option<usize>)>)>,
     calibrating: bool,
     pub held: [Held; N],
-    /// Each part from the hips, for one whose tracker is lost.
+    /// Each part from the hips, for one whose tracker is lost; the hips from the head.
     from_hips: [Pose; N],
+    lost: [bool; N],
 }
 
 impl Worn {
@@ -190,7 +195,8 @@ impl Worn {
     fn who(&mut self, s: &Someone, dt: f32) {
         if self.moment.as_ref().is_some_and(|m| m.done) && !self.calibrating {
             // Calibrated: only a tracker that was not there may still be told.
-            if self.all.iter().all(|o| o.role.is_some() || !self.known_then(o.id)) && self.all.iter().all(|o| self.known_then(o.id)) {
+            let turned = self.all.iter().any(|o| self.lines.iter().any(|l| l.system == o.system && l.hops != o.hops));
+            if !turned && self.all.iter().all(|o| o.role.is_some() && self.known_then(o.id)) {
                 return;
             }
         }
@@ -283,7 +289,8 @@ impl Worn {
         let good = good.max(0.02);
         // One that came later has to be taken now, whatever the rest is.
         let new = self.all.iter().any(|o| o.role.is_some() && o.seen && !self.known_then(o.id));
-        let was = self.moment.as_ref().map_or(0.0, |m| m.good);
+        // (One of somebody thought to be of another height is worth nothing.)
+        let was = self.moment.as_ref().map_or(0.0, |m| if (m.eyes / n.eyes - 1.0).abs() > 0.012 { 0.0 } else { m.good });
         if self.moment.is_none() || (good > was + 0.04 && !self.moment.as_ref().is_some_and(|m| m.done)) {
             let m = self.now(n, good, false);
             self.moment = Some(m);
@@ -300,19 +307,18 @@ impl Worn {
     }
 
     fn now(&self, n: &Now, good: f32, done: bool) -> Moment {
-        let then = |own| Then { own, head: n.head, yaw: n.yaw, elbows: n.elbows, scale: n.body.scale };
-        Moment { good, done, own: self.all.iter().filter(|o| o.seen).map(|o| (o.id, then(o.own))).collect() }
+        let then = |own| Then { own, view: Pose::new(n.head.at + n.head.turn * n.body.view, n.head.turn), yaw: n.yaw, elbows: n.elbows };
+        Moment { good, done, eyes: n.eyes, own: self.all.iter().filter(|o| o.seen).map(|o| (o.id, then(o.own))).collect() }
     }
 
     /// Where the bone of each part was at that moment, by how people stand.
     fn stood(&self, all: &Moment, m: &Then, b: &Body, role: usize, there: Pose) -> Pose {
         let up = Quat::from_rotation_y(m.yaw);
-        // The body may have been made larger since.
-        let k = m.scale / b.scale;
-        let trunk = (b.stood(HEAD) - b.stood(HIPS)) * k;
-        let mut hips = Pose::new(m.head.at - up * trunk, up);
+        // (By the avatar's size now: it may have been worn too large or too small then.)
+        let trunk = b.stood(HEAD) - b.stood(HIPS);
+        let mut hips = Pose::new(m.view.at - m.view.turn * b.view - up * trunk, up);
         if let Some(mid) = self.on(WAIST).and_then(|w| {
-            let own = all.own.iter().find(|o| o.0 == w.id).filter(|o| o.1.head == m.head)?.1.own;
+            let own = all.own.iter().find(|o| o.0 == w.id).filter(|o| o.1.view == m.view)?.1.own;
             let mid = self.lines.iter().find(|l| l.system == w.system)?.middle()?;
             Some(self.space(w.system).at(own.at + own.turn * mid))
         }) {
@@ -364,21 +370,32 @@ impl Worn {
                 }
             }
         }
+        let above = Pose::new(n.head.at, Quat::from_rotation_y(n.yaw));
         let hips = at[WAIST].filter(|a| a.1).map(|a| a.0);
+        if let Some(hips) = hips {
+            self.from_hips[WAIST] = above.inverse().of(hips);
+        }
         for (r, a) in at.into_iter().enumerate() {
             let lately = self.on(r).is_some_and(|o| o.lost < 0.4);
             let h = &mut self.held[r];
             match a {
                 Some((p, true)) => {
-                    h.at = p;
+                    if std::mem::take(&mut self.lost[r]) && h.much > 0.0 {
+                        (h.was, h.back) = (p.inverse().of(h.at), 1.0);
+                    }
+                    h.back = (h.back - dt / 0.35).max(0.0);
+                    h.at = if h.back > 0.0 { p.of(Pose::HERE.toward(h.was, smooth(h.back))) } else { p };
                     h.much = (h.much + dt / 0.35).min(1.0);
-                    if let Some(hips) = hips {
+                    if let Some(hips) = hips.filter(|_| r != WAIST) {
                         self.from_hips[r] = hips.inverse().of(p);
                     }
                 }
                 Some((_, false)) if lately => {
-                    // Lost for a moment: it goes with the hips.
-                    if let Some(hips) = hips.filter(|_| r != WAIST) {
+                    // Lost for a moment: it goes with the hips, and those with the head.
+                    self.lost[r] = true;
+                    if r == WAIST {
+                        h.at = above.of(self.from_hips[r]);
+                    } else if let Some(hips) = hips {
                         h.at = hips.of(self.from_hips[r]);
                     }
                 }

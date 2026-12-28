@@ -43,7 +43,7 @@ places 0.006 of a texel at 1024, weights 0.0002. In a 900 by 1200 picture 1,248 
 **As built** (`orbiters_character::packed`, the same avatar, load 13, middle of nine): 3,136 KB in all, of it the model 1,359, the small
 pictures 135 and the sharp ones 1,641; packed in 125 ms, the model alone 51 ms; opened with small pictures in 9 ms, with sharp ones in 18 ms.
 
-**The first reading of a Unity project** (`character::load`, then `pack`; Apple M3, internal SSD, load 11 to 17, two cold runs each):
+**The first reading of a Unity project** (`tools/avatar-cold-read`: `character::load`, then `pack`; Apple M3, internal SSD, load 11 to 17, two cold runs each):
 
 | | Cold | Warm | Read from the disk, cold |
 |---|---|---|---|

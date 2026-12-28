@@ -4,10 +4,6 @@ crates/orbiters-desktop/src/pages/friend_note.rs
 crates/orbiters-desktop/src/pages/launcher/visit.rs
 crates/orbiters-desktop/src/pages/launcher/ways.rs
 crates/orbiters-desktop/src/pages/launcher/world.rs
-crates/orbiters-desktop/src/pages/event_create.rs
-crates/orbiters-desktop/src/pages/launcher/destinations.rs
 crates/orbiters-desktop/src/pages/launcher/explorer_window.rs
-crates/orbiters-desktop/src/pages/launcher/points.rs
 crates/orbiters-desktop/src/pages/pick_field.rs
 crates/orbiters-desktop/src/pages/vrchat_sign_in.rs
-crates/orbiters-desktop/src/pages/world_detail.rs

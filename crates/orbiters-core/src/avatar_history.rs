@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(last(&own), None);
         remember(&own, &id(1), None, 10);
         assert_eq!(last(&own), Some(Last { avatar: id(1), user: None, at: 10 }), "a record of an older version");
-        let of = |n: u8, at| Last { avatar: id(n), user: Some(ME.into()), at };
+        let of = |n: usize, at| Last { avatar: id(n), user: Some(ME.into()), at };
         keep_last(&own, of(2, 20));
         keep_last(&own, of(2, 30));
         assert_eq!(last(&own), Some(of(2, 20)));

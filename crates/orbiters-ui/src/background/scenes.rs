@@ -2,9 +2,9 @@
 //! (`CreatorBackground.jsx`). React Bits' scenes (Aero Shards, Neon Glyphs, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII,
 //! and the knitted fabric of Wool Stitches)
 //! are Copyright (c) 2026 David Haz, MIT + Commons Clause (`assets/licenses/react-bits.txt`): part of this application,
-//! never a library of their own. Window Light is Orbiters' own.
+//! never a library of their own. Window Light and the scenes of `alive.rs` are Orbiters' own.
 
-use super::{made, Backdrop, Scene, Time};
+use super::{made, Backdrop, Key, Media, Scene, Style, Time};
 use crate::look;
 use egui::Color32;
 use egui_wgpu::wgpu;
@@ -15,6 +15,10 @@ use wgpu::util::DeviceExt;
 mod aero;
 #[path = "aero1.rs"]
 mod aero1;
+#[path = "alive.rs"]
+mod alive;
+#[path = "finish.rs"]
+pub(super) mod finish;
 #[path = "wool.rs"]
 mod wool;
 
@@ -49,6 +53,15 @@ fn source(name: &str) -> String {
         "aero1-shards" => AERO_SHARDS.into(),
         "aero1-bloom" => AERO_BLOOM.into(),
         "aero1-finish" => AERO_FINISH.into(),
+        "moon" => full(&[alive::HASH, alive::COMMON, include_str!("moon.wgsl")]),
+        "hill" => full(&[alive::HASH, alive::COMMON, include_str!("hill.wgsl")]),
+        "giant" => full(&[alive::HASH, alive::COMMON, include_str!("giant.wgsl")]),
+        "koi" => full(&[alive::HASH, alive::COMMON, include_str!("koi.wgsl")]),
+        "street" => full(&[alive::HASH, alive::COMMON, include_str!("street.wgsl")]),
+        "dots" => full(&[alive::HASH, alive::COMMON, include_str!("dots.wgsl")]),
+        "rain-mist" => full(&[finish::COMMON, include_str!("rain_mist.wgsl")]),
+        "rain-glass" => full(&[alive::HASH, finish::COMMON, include_str!("rain_glass.wgsl")]),
+        "finish-cells" => full(&[finish::COMMON, include_str!("finish_cells.wgsl")]),
         "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
         "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
         "neon-accum" => [NEON_POST, include_str!("neon_accum.wgsl")].concat(),
@@ -62,7 +75,7 @@ fn source(name: &str) -> String {
 pub(super) fn sources() -> Vec<(&'static str, String)> {
     [
         "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero1-shards", "aero1-bloom", "aero-blur",
-        "aero1-finish", "neon-scene", "neon-down", "neon-accum", "neon-finish",
+        "aero1-finish", "neon-scene", "neon-down", "neon-accum", "neon-finish", "moon", "hill", "giant", "koi", "street", "dots", "rain-mist", "rain-glass", "finish-cells",
     ]
         .into_iter()
         .map(|n| (n, source(n)))
@@ -76,6 +89,10 @@ pub(super) fn sources() -> Vec<(&'static str, String)> {
 }
 
 pub(super) fn pipeline(device: &wgpu::Device, source: &str, vertex: &str, targets: &[Option<wgpu::ColorTargetState>], samples: u32) -> wgpu::RenderPipeline {
+    pipeline_at(device, source, vertex, "fs_main", targets, samples)
+}
+
+fn pipeline_at(device: &wgpu::Device, source: &str, vertex: &str, entry: &str, targets: &[Option<wgpu::ColorTargetState>], samples: u32) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -87,7 +104,7 @@ pub(super) fn pipeline(device: &wgpu::Device, source: &str, vertex: &str, target
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState { count: samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_main"), targets, compilation_options: Default::default() }),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), targets, compilation_options: Default::default() }),
         multiview_mask: None,
         cache: None,
     })
@@ -112,10 +129,10 @@ pub(super) struct Made {
     refused: bool,
 }
 
-/// The pipelines of each scene, made the first time it shows: on a thread of their own, where they may take tens of
+/// The pipelines of each scene and finish, made the first time it shows: on a thread of their own, where they may take tens of
 /// milliseconds (so may the pictures some scenes read), and the window goes on drawing without them meanwhile.
 pub(super) struct Pipelines {
-    scenes: std::collections::HashMap<Scene, Arc<OnceLock<Made>>>,
+    scenes: std::collections::HashMap<Key, Arc<OnceLock<Made>>>,
     onto: Onto,
     /// Off screen, where a frame is asked for a picture: made at once.
     pub(super) at_once: bool,
@@ -126,18 +143,18 @@ impl Pipelines {
         Self { scenes: Default::default(), onto, at_once }
     }
 
-    /// The pipelines of `scene` once they are there; `woken` when they come.
-    pub(super) fn of(&mut self, device: &wgpu::Device, scene: Scene, woken: impl FnOnce() + Send + 'static) -> Option<Arc<OnceLock<Made>>> {
+    /// The pipelines of `key` once they are there; `woken` when they come.
+    pub(super) fn of(&mut self, device: &wgpu::Device, key: Key, woken: impl FnOnce() + Send + 'static) -> Option<Arc<OnceLock<Made>>> {
         let onto = self.onto;
         let at_once = self.at_once;
-        let made = self.scenes.entry(scene).or_insert_with(|| {
+        let made = self.scenes.entry(key).or_insert_with(|| {
             let slot = Arc::new(OnceLock::new());
             if at_once {
-                slot.get_or_init(|| Made::make(device, scene, onto));
+                slot.get_or_init(|| Made::make(device, key, onto));
             } else {
                 let (device, to) = (device.clone(), slot.clone());
                 let work = move || {
-                    let _ = to.set(Made::make(&device, scene, onto));
+                    let _ = to.set(Made::make(&device, key, onto));
                     woken();
                 };
                 // No thread to be had: the scene does not show, the page does.
@@ -149,22 +166,27 @@ impl Pipelines {
         (made.get().is_some() && !refused).then(|| made.clone())
     }
 
-    /// Whether the GPU refused `scene`'s pipelines.
-    pub(super) fn refused(&self, scene: Scene) -> bool {
-        self.scenes.get(&scene).is_some_and(|m| m.get().is_some_and(|m| m.refused))
+    /// Whether the GPU refused `scene`'s pipelines under any finish.
+    pub(super) fn any_refused(&self, scene: Scene) -> bool {
+        self.scenes.iter().any(|(k, m)| k.scene == scene && m.get().is_some_and(|m| m.refused))
+    }
+
+    /// Whether the GPU refused `key`'s pipelines.
+    pub(super) fn refused(&self, key: Key) -> bool {
+        self.scenes.get(&key).is_some_and(|m| m.get().is_some_and(|m| m.refused))
     }
 }
 
 impl Made {
     /// [`Made::build`] watched by the GPU's error scopes: whatever it refuses (as an optimizing shader compiler can refuse
     /// what an unoptimized one took) leaves the scene out.
-    pub(super) fn make(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+    pub(super) fn make(device: &wgpu::Device, key: Key, onto: Onto) -> Self {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let mut made = Self::build(device, scene, onto);
+        let mut made = Self::build(device, key, onto);
         let refused = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
         if let Some(error) = refused {
-            super::note_refusal(scene, &error);
+            super::note_refusal(key.scene, &error);
             made.refused = true;
         }
         made
@@ -176,7 +198,8 @@ impl Made {
         self.refused
     }
 
-    fn build(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+    fn build(device: &wgpu::Device, key: Key, onto: Onto) -> Self {
+        let scene = key.scene;
         // What the scene reads is drawn here too, not on the window's thread.
         match scene {
             Scene::WindowLight => drop(leaves()),
@@ -193,9 +216,19 @@ impl Made {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             source: wgpu::ShaderSource::Wgsl(composite_src.into()),
         });
-        let comp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("orbiters background composite"), // i18n: not shown
-            entries: &[
+        let written = key.style == Style::Characters;
+        // (The characters are drawn as they are laid: the composite reads their atlas too.)
+        let glyphs = written.then_some(wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
+        let entries: Vec<_> = [
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -218,7 +251,13 @@ impl Made {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-            ],
+        ]
+        .into_iter()
+        .chain(glyphs)
+        .collect();
+        let comp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("orbiters background composite"), // i18n: not shown
+            entries: &entries,
         });
         let comp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("orbiters background composite"), // i18n: not shown
@@ -238,8 +277,8 @@ impl Made {
                 cache: None,
             })
         };
-        made.insert("composite", make_comp("fs_main", &laid));
-        made.insert("composite-opaque", make_comp("fs_opaque", &opaque));
+        made.insert("composite", make_comp(if written { "fs_written" } else { "fs_main" }, &laid));
+        made.insert("composite-opaque", make_comp(if written { "fs_written_opaque" } else { "fs_opaque" }, &opaque));
         let mut add = |name: &'static str, vertex: &str, targets: &[Option<wgpu::ColorTargetState>]| {
             made.insert(name, pipeline(device, &source(name), vertex, targets, 1));
         };
@@ -273,7 +312,15 @@ impl Made {
                 add("neon-accum", "vs_full", &[plain(HALO)]);
                 add("neon-finish", "vs_full", &[plain(OUT)]);
             }
+            // The person's own picture is there already.
+            Scene::Media => {}
+            Scene::SheddingMoon | Scene::LanternHill | Scene::RingedGiant | Scene::KoiPond | Scene::RainOnGlass | Scene::DottedNebula => {
+                if let Some(name) = alive::name(scene) {
+                    add(name, "vs_full", &[plain(OUT)]);
+                }
+            }
         }
+        finish::make(device, &mut made, key);
         Self { made, refused: false }
     }
 
@@ -391,6 +438,10 @@ fn lab(c: Color32) -> [f32; 4] {
 /// A scene at a size, with its targets.
 pub(super) struct Scenic {
     scene: Scene,
+    finish: super::Finish,
+    /// The size of the person's own picture it is of.
+    media: Option<[usize; 2]>,
+    chain: finish::Chain,
     css: [f32; 2],
     ppp: f32,
     picture_tile: bool,
@@ -410,6 +461,9 @@ enum Kind {
     Aero2(Box<aero::Aero>),
     Neon(Box<Neon>),
     Wool(Box<wool::Wool>),
+    Alive(alive::Alive),
+    /// The person's own picture, and which of a video's is in it.
+    Media(wgpu::Texture, Option<u64>),
 }
 
 struct One {
@@ -468,7 +522,15 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
         Scene::WoolStitches => budget(0.8, 0.20e6),
         Scene::WindowLight => (0.48 * eff_ppp.min(1.5)).min((0.22e6 / area).sqrt()),
         Scene::GradientWaves => budget(0.85, 0.18e6),
-        Scene::None | Scene::Grainient => budget(1.0, 0.35e6),
+        Scene::None | Scene::Grainient | Scene::Media => budget(1.0, 0.35e6),
+        // One pass each; their edges (a planet's, a hill's grass, the dust) are what one looks at.
+        Scene::SheddingMoon | Scene::LanternHill | Scene::RingedGiant => budget(1.1, 0.62e6),
+        // Its dots are sharp, and cost only where there is gas.
+        Scene::DottedNebula => budget(1.1, 0.80e6),
+        // Every pixel looks through two nets of light at seven fish: soft water, drawn smaller.
+        Scene::KoiPond => budget(0.9, 0.36e6),
+        // Out of focus, and seen through mist.
+        Scene::RainOnGlass => budget(0.4, 0.10e6),
     }
 }
 
@@ -555,20 +617,35 @@ fn blur_steps(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> (wg
 }
 
 impl Scenic {
-    pub(super) fn fits(&self, scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> bool {
-        self.scene == scene && self.css == css && self.ppp == ppp && self.picture_tile == picture_tile
+    pub(super) fn fits(&self, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool) -> bool {
+        self.scene == backdrop.scene && self.finish == backdrop.finish && self.media == media.map(|m| m.image.size) && self.css == css && self.ppp == ppp && self.picture_tile == picture_tile
     }
 
     pub(super) fn output(&self) -> &wgpu::Texture {
-        &self.output
+        self.chain.output().unwrap_or(match &self.kind {
+            Kind::Media(picture, _) => picture,
+            _ => &self.output,
+        })
+    }
+
+    /// Whether its picture is one texel a pixel of the style's.
+    pub(super) fn in_pixels(&self) -> bool {
+        self.finish.style == Style::Pixels
+    }
+
+    /// Whether its picture is of characters, drawn as it is laid.
+    pub(super) fn in_characters(&self) -> bool {
+        self.finish.style == Style::Characters
     }
 
     /// `None` when the pipelines are not there after all.
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> Option<Self> {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, backdrop: &Backdrop, media: Option<&Media>, css: [f32; 2], ppp: f32, picture_tile: bool) -> Option<Self> {
+        let (scene, finish) = (backdrop.scene, backdrop.finish);
         let pipelines = made.get()?;
-        let dpr = density(scene, css, ppp, picture_tile);
+        let dpr = density(scene, css, ppp, picture_tile).min(finish::most_density(finish));
         let limit = device.limits().max_texture_dimension_2d.max(1);
-        let size = css.map(|v| ((v * dpr).round() as u32).clamp(1, limit));
+        // (The person's own picture is not drawn: nothing is kept for it but itself.)
+        let size = if scene == Scene::Media { [1, 1] } else { css.map(|v| ((v * dpr).round() as u32).clamp(1, limit)) };
         let kind = match scene {
             Scene::Grainient | Scene::None => Kind::One(One::new(device, pipelines, "grainient", 32)),
             Scene::GradientWaves => Kind::One(One::new(device, pipelines, "waves", 28)),
@@ -579,9 +656,13 @@ impl Scenic {
             Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, queue, pipelines, sampler, css, size))),
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
             Scene::WoolStitches => Kind::Wool(Box::new(wool::Wool::new(device, queue, pipelines, sampler, css, size))),
+            Scene::Media => Kind::Media(picture_of(device, media?.image.size), None),
+            Scene::SheddingMoon | Scene::LanternHill | Scene::RingedGiant | Scene::KoiPond | Scene::RainOnGlass | Scene::DottedNebula => Kind::Alive(alive::Alive::new(device, pipelines, alive::name(scene)?)),
         };
         let output = target(device, size, OUT);
-        Some(Self { scene, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
+        let from = if let Kind::Media(picture, _) = &kind { picture } else { &output };
+        let chain = finish::Chain::new(device, pipelines, sampler, Key::from(backdrop), finish, css, ppp, picture_tile, from);
+        Some(Self { scene, finish, media: media.map(|m| m.image.size), chain, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
     }
 
     /// The pipeline that lays it onto the window (blended, or fast opaque when covering the window).
@@ -593,8 +674,8 @@ impl Scenic {
         self.made.get().map(|m| m.get("composite-opaque"))
     }
 
-    /// Encodes the picture of `backdrop` at `time`.
-    pub(super) fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, time: Time) {
+    /// Encodes the picture of `backdrop` (or of `media`) at `time`.
+    pub(super) fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, media: Option<&Media>, time: Time) {
         let Some(pipelines) = self.made.get() else { return };
         let out = &self.out;
         let size = self.size.map(|v| v as f32);
@@ -613,8 +694,48 @@ impl Scenic {
             Kind::Aero2(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
             Kind::Neon(s) => s.draw(queue, encoder, pipelines, out, self.css, backdrop, time),
             Kind::Wool(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
+            Kind::Alive(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, time, moved),
+            Kind::Media(picture, version) => {
+                if let Some(m) = media.filter(|m| *version != Some(m.version)) {
+                    fill(queue, picture, &m.image);
+                    *version = Some(m.version);
+                }
+            }
         }
+        self.chain.draw(queue, encoder, pipelines, backdrop, moved, &time.hand);
     }
+}
+
+/// Room for a picture of the person's own.
+fn picture_of(device: &wgpu::Device, [w, h]: [usize; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("orbiters background picture"), // i18n: not shown (names a graphics debugger shows)
+        size: wgpu::Extent3d { width: (w as u32).max(1), height: (h as u32).max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OUT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn fill(queue: &wgpu::Queue, to: &wgpu::Texture, image: &egui::ColorImage) {
+    let [w, h] = image.size.map(|v| v as u32);
+    if w == 0 || h == 0 || [w, h] != [to.width(), to.height()] {
+        return;
+    }
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: to, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        image.as_raw(),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+}
+
+/// The atlas of the characters' style.
+pub(super) fn letters(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
+    atlas_of(device, queue, &finish::letters().levels)
 }
 
 /// The parameters of the scenes of one pass, written into `out`; returns how many `vec4f` entries were written.

@@ -26,6 +26,10 @@ pub struct Morph {
     origin_radius: f32,
     closing: bool,
     riding: bool,
+    /// Its card is nowhere to be seen: it closes into the middle of where it is, fading.
+    lost: bool,
+    /// It takes the place of a window that was open: it leaves from there, over a page dimmed already.
+    replaces: bool,
 }
 
 /// Where a [`Morph`] is this frame and how much of it shows.
@@ -59,7 +63,13 @@ impl Morph {
     /// A window opening from `origin`, whose corners have `origin_radius`. `id` must be new for each opening (the
     /// springs live under it).
     pub fn new(id: Id, origin: Rect, origin_radius: f32) -> Self {
-        Self { id, origin, origin_radius, closing: false, riding: false }
+        Self { id, origin, origin_radius, closing: false, riding: false, lost: false, replaces: false }
+    }
+
+    /// A window that takes the place of the open one at `window` (another item of the page, in a window of another kind): it leaves from
+    /// there, whole, over the page the other had dimmed, and closes into its own card ([`Morph::set_origin`]).
+    pub fn replacing(id: Id, window: Rect, origin_radius: f32) -> Self {
+        Self { replaces: true, ..Self::new(id, window, origin_radius) }
     }
 
     /// Whether the caller draws the window's card under it where [`Frame::source`] says (the window then fades in
@@ -78,7 +88,16 @@ impl Morph {
 
     /// Another origin to close into (the window now shows another card's item).
     pub fn set_origin(&mut self, origin: Rect) {
-        self.origin = origin;
+        self.lost = false;
+        // (Not while it leaves the window it replaces: it would dip towards the card on its way.)
+        if !self.replaces || self.closing {
+            self.origin = origin;
+        }
+    }
+
+    /// Its card has nowhere to be seen (scrolled away, removed): it closes by fading, a little smaller in the middle of where it is.
+    pub fn lose_origin(&mut self) {
+        self.lost = true;
     }
 
     pub fn close(&mut self) {
@@ -99,12 +118,25 @@ impl Morph {
         let travel = morph::travel(ctx, self.id, !self.closing, Spring::EXPAND);
         let goal = rect_array(target);
         let sprung = anim::spring_from(ctx, self.id.with("target"), goal, goal, Spring::EXPAND);
+        let target = array_rect(sprung);
+        if self.lost {
+            let f = frame_at(self.faded_into(target), RADIUS, target, travel.t, false);
+            let shape = morph::smoothstep(0.0, 0.9, travel.t);
+            return Frame { shape, source: 0.0, backdrop: f.backdrop.min(shape), closed: travel.landed, ..f };
+        }
         let origin = self.sprung_origin(ctx);
         if travel.landed {
             morph::land(ctx, origin, travel.landing);
         }
-        let f = frame_at(origin, self.origin_radius, array_rect(sprung), travel.t, self.closing || self.riding);
-        Frame { landing: travel.landing, closed: travel.done, ..f }
+        let replaces = self.replaces && !self.closing;
+        let f = frame_at(origin, self.origin_radius, target, travel.t, !replaces && (self.closing || self.riding));
+        let (source, backdrop) = if replaces { (0.0, 1.0) } else { (f.source, f.backdrop) };
+        Frame { landing: travel.landing, closed: travel.done, source, backdrop, ..f }
+    }
+
+    /// Where a window whose card is gone fades to.
+    fn faded_into(&self, target: Rect) -> Rect {
+        Rect::from_center_size(target.center(), target.size() * 0.96)
     }
 
     /// The origin, following the card on the window's spring when it moves (another item's card, the grid scrolled).
@@ -121,7 +153,14 @@ impl Morph {
     pub fn part(&self, ctx: &Context, name: &str, target: Rect, f: &Frame) -> Rect {
         let goal = rect_array(target);
         let sprung = anim::spring_from(ctx, self.id.with(("part", name)), goal, goal, Spring::EXPAND);
-        lerp_rect(self.sprung_origin(ctx), array_rect(sprung), f.t)
+        let target = array_rect(sprung);
+        if self.lost {
+            // With its window, as one.
+            let about = f.rect.center();
+            let k = 0.96 + 0.04 * f.t;
+            return Rect::from_min_max(about + (target.min - about) * k, about + (target.max - about) * k);
+        }
+        lerp_rect(self.sprung_origin(ctx), target, f.t)
     }
 }
 
@@ -321,6 +360,29 @@ mod tests {
         assert_eq!(frame_at(origin, 20.0, target, 0.0, false).shape, 1.0);
         assert_eq!(frame_at(origin, 20.0, target, 0.0, true).source, 1.0);
         assert_eq!(frame_at(origin, 20.0, target, 0.6, true).source, 0.0);
+    }
+
+    /// Its card gone, a window neither flies to where the card was nor stops short: it fades where it is, and ends.
+    #[test]
+    fn a_window_whose_card_is_gone_fades_where_it_is() {
+        let ctx = Context::default();
+        let target = Rect::from_min_size(pos2(100.0, 60.0), vec2(900.0, 620.0));
+        let mut m = Morph::new(Id::unique("gone"), Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 169.0)), 20.0);
+        let (mut seen, mut closed) = (Vec::new(), None);
+        for i in 0..240 {
+            if i == 120 {
+                m.lose_origin();
+                m.close();
+            }
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(i as f64 / 60.0), ..Default::default() }, |ui| seen.push(m.frame(ui.ctx(), target)));
+            out.textures_delta.clear();
+            if closed.is_none() && seen[i].closed {
+                closed = Some(i);
+            }
+        }
+        let end = closed.expect("it ends");
+        assert!(seen[120..=end].iter().all(|f| (f.rect.center() - target.center()).length() < 1.0 && f.rect.width() > 0.95 * target.width()));
+        assert!(seen[120..=end].windows(2).all(|w| w[1].shape <= w[0].shape + 0.02) && seen[end].shape < 0.01, "it fades");
     }
 
     #[test]

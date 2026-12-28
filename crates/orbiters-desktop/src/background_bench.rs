@@ -5,7 +5,7 @@
 
 use anyhow::Context as _;
 use eframe::wgpu;
-use orbiters_ui::background::{self, Alone, Backdrop, Laid, Scene, Time};
+use orbiters_ui::background::{self, Alone, Backdrop, Finish, Laid, Scene, Style, Time};
 use std::path::PathBuf;
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
@@ -49,8 +49,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     for size in sizes {
         println!("{}x{}", size[0], size[1]);
         let mut medians = Vec::new();
-        for scene in Scene::ALL.into_iter().skip(1) {
-            let backdrop = Backdrop::of(scene);
+        // Every scene as it is, then a style over the plainest (what the style itself costs) and over the dearest (what it saves).
+        let plain = Scene::ALL.into_iter().skip(1).map(|s| (s.id().to_string(), Backdrop::of(s)));
+        let styled = [Scene::GradientWaves, Scene::KoiPond].into_iter().flat_map(|s| {
+            [("pixels", Style::Pixels), ("characters", Style::Characters)].map(|(name, style)| (format!("{} {name}", s.id()), Backdrop::of(s).finished(Finish { style, ..Default::default() })))
+        });
+        for (id, backdrop) in plain.chain(styled) {
+            let scene = backdrop.scene;
             let mut alone = Alone::new(&device);
             let mut times = Vec::new();
             for n in 0..frames + 20 {
@@ -87,7 +92,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let of = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
             let med = of(0.5);
             medians.push(med);
-            println!("{:>16}  median {:.3} ms  p95 {:.3} ms  at its {} a second {:.2} % of the GPU", scene.id(), med, of(0.95), scene.fps(), med * scene.fps() / 10.0);
+            println!("{:>28}  median {:.3} ms  p95 {:.3} ms  at its {} a second {:.2} % of the GPU", id, med, of(0.95), scene.fps(), med * scene.fps() / 10.0);
         }
         let mean_med = medians.iter().sum::<f64>() / medians.len().max(1) as f64;
         println!("{:>16}  mean {:.3} ms", "AVERAGE", mean_med);

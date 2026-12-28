@@ -30,6 +30,7 @@ use std::time::Duration;
 
 pub(crate) mod feedback;
 pub mod figure;
+pub mod own;
 mod tiles;
 mod views;
 mod vr_settings;
@@ -192,6 +193,8 @@ pub struct State {
     /// moved aside for it.
     character: crate::home_character::Host,
     standing: Option<(figure::Place, f32)>,
+    /// Where the person draws for it and chooses who it holds.
+    own: own::State,
 }
 
 impl State {
@@ -251,6 +254,7 @@ impl State {
         let before = self.standing.take();
         if !self.itself() {
             figure::open(ui.ctx(), false);
+            self.own.close(&mut self.character);
             return;
         }
         let ctx = ui.ctx().clone();
@@ -268,12 +272,18 @@ impl State {
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
         if place.is_none() {
             figure::open(&ctx, false);
+            self.own.close(&mut self.character);
         }
     }
 
     /// The character's host (the screenshot review stands one in).
     pub fn character_mut(&mut self) -> &mut crate::home_character::Host {
         &mut self.character
+    }
+
+    /// What the person makes theirs in its animations (the screenshot review opens it).
+    pub fn own_mut(&mut self) -> (&mut own::State, &mut crate::home_character::Host) {
+        (&mut self.own, &mut self.character)
     }
 
     /// Wearing (the screenshot review stages it).
@@ -540,7 +550,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, own } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -699,8 +709,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
     if let Some((at, moved)) = standing {
-        let button = figure::controls(ui, cx, character, at.lane, moved);
-        figure::gallery(ui, cx, character, full, at.lane, button);
+        let buttons = figure::controls(ui, cx, character, own, at.lane, moved);
+        figure::gallery(ui, cx, character, full, at.lane, buttons.change);
+        own::panel(ui, cx, character, own, full, at.lane, buttons.own);
     }
     cx.visit = visit;
     cx.entered = entered;

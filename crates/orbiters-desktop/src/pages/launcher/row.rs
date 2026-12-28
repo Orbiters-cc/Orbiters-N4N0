@@ -584,6 +584,7 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
         }
     });
     let offset = output.state.clamped_offset().y;
+    state.listed = Some((rect, offset));
     let pointer = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| state.coming && rect.contains(*p));
     state.anchor = if state.coming { list::anchor_while_coming(&state.keys, &state.tops, offset, pointer.map(|p| p.y - rect.top())) } else { list::anchor_at(&state.keys, &state.tops, offset) };
     state.pointed = pointer.map(|_| rect.top());

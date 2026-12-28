@@ -441,7 +441,7 @@ pub static ENTRIES: &[Entry] = &[
         .controls(&["devices-sync", "devices-name", "devices-share-projects"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The theme, the colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
-    e("appearance.theme", Appearance, looks::THEME, looks::THEME, looks::THEME_ABOUT, mark("normal retro tech terminal style skin monochrome")).controls(&["appearance-theme"]),
+    e("appearance.theme", Appearance, looks::THEME, looks::THEME, looks::THEME_ABOUT, mark("normal retro tech terminal style skin monochrome pixel art ASCII dither characters 8-bit")).controls(&["appearance-theme"]),
     e("appearance.corners", Appearance, looks::THEME, looks::CORNERS, looks::CORNERS_ABOUT, mark("rounded squircle bevel rabbet sharp square shape round edges")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-corners"]),
     e("appearance.frames", Appearance, looks::THEME, looks::FRAMES, looks::FRAMES_ABOUT, mark("glass translucent plain transparent blur frame modal dialog friends list panel background")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-frames"]),
     e("appearance.elements", Appearance, looks::THEME, looks::ELEMENTS, looks::ELEMENTS_ABOUT, mark("glass translucent plain transparent blur cards buttons rows background")).needs("appearance.theme", looks::needs_normal).controls(&["appearance-elements"]),
@@ -452,13 +452,19 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.own-accent", Appearance, appearance::COLOURS, mark("Your own accent"), mark("Any color, kept readable on every surface."), mark("hue hex code picker custom color contrast")).needs("appearance.theme", looks::needs_look).controls(&["appearance-accent-code", "appearance-hue"]),
     e("appearance.surfaces", Appearance, appearance::COLOURS, mark("Surfaces"), mark("What the greys of pages and cards lean to."), mark("tint grey black OLED neutral dark")).needs("appearance.theme", looks::needs_look).controls(&["appearance-tint"]),
     e("appearance.menus", Appearance, appearance::COLOURS, mark("Menus in VRChat"), mark("Whether Orbiters' panels beside VRChat's menus have the app's accent or their own."), mark("overlay quick menu panels color accent VR")).needs("appearance.theme", looks::needs_look).gate(Gate::Around).controls(&["appearance-menus"]),
-    e("appearance.font", Appearance, appearance::FONT, appearance::FONT, mark("The letters of the whole app: Orbiters' own, or one of those it brings."), mark("typeface text letters Inter Nunito Montserrat readable dyslexia")).needs("appearance.theme", looks::needs_look).controls(&["appearance-font"]).whole(),
-    e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).needs("appearance.theme", looks::needs_look).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
+    e("appearance.font", Appearance, appearance::FONT, appearance::FONT, mark("The letters of the whole app: Orbiters' own, or one of those it brings."), mark("typeface text letters Inter Nunito Montserrat readable dyslexia")).needs("appearance.theme", looks::needs_font).controls(&["appearance-font"]).whole(),
+    e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).needs("appearance.theme", looks::needs_font).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
     e("appearance.size", Appearance, appearance::FONT, mark("Size"), mark("Of the text and everything in the window."), mark("zoom scale bigger smaller large text")).controls(&["appearance-size"]),
     e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), mark("wallpaper animated shards waves ASCII window light profile neon glyphs picture photo")).needs("appearance.theme", looks::needs_look).controls(&["appearance-background"]).whole(),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
+    e("appearance.background-style", Appearance, appearance::BACKGROUND, appearance::STYLE, appearance::STYLE_ABOUT, mark("pixel art ascii retro dither characters text mode 8-bit wallpaper picture video"))
+        .needs("appearance.background", appearance::needs_any)
+        .controls(&["appearance-background-style"]),
+    e("appearance.background-grain", Appearance, appearance::BACKGROUND, appearance::GRAIN, mark("How big the style's pixels or characters are."), mark("pixel art ascii small medium large resolution grid"))
+        .needs("appearance.background-style", appearance::needs_style)
+        .controls(&["appearance-background-grain"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate video"))
         .needs("appearance.background", appearance::needs_motion)
         .controls(&["appearance-motion"]),
@@ -477,6 +483,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.blur", Appearance, appearance::BACKGROUND, mark("Blur"), appearance::BLUR_ABOUT, mark("soft gaussian lens bokeh directional blur strength shape hexagon wallpaper picture video"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&["appearance-blur", "appearance-blur-amount", "appearance-lens-shape"]),
+    e("appearance.rain", Appearance, appearance::BACKGROUND, appearance::RAIN, appearance::RAIN_ABOUT, mark("raindrops water drops wet window weather wallpaper picture video"))
+        .needs("appearance.background", appearance::needs_picture)
+        .controls(&["appearance-rain"]),
     e("appearance.home-avatar", Appearance, appearance::HOME, appearance::HOME_AVATAR, appearance::HOME_AVATAR_ABOUT, mark("character model figure standing animation 3D wearing Unity")).controls(&["appearance-home-avatar"]),
     // N4N0 companion.
     e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),

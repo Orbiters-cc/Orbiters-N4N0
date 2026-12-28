@@ -16,7 +16,7 @@
 //! happened; what it cannot tell, and what VRChat does not show, are the person's to decide (verify3 Blocker 2, Major 3).
 pub mod art;
 mod events;
-mod explore;
+pub(in crate::pages) mod explore;
 mod page;
 mod studio;
 mod visit;
@@ -1978,6 +1978,17 @@ pub mod stage {
     /// The same in 3D (batch 1233, row 26).
     pub fn explore_3d(ctx: &egui::Context, state: &mut State, input: orbiters_core::group_explore::Input, view: orbiters_core::group_explore::View, selected: Option<&str>, found: Option<orbiters_core::group_explore::Found>) {
         super::explore::stage(ctx, state, input, view, selected, found, true);
+    }
+    /// Explore groups open: its groups' pictures are `of` theirs (batch 1260), and where they stand.
+    pub fn explore_pictures(ctx: &egui::Context, state: &mut State, of: crate::worlds::StandIn) {
+        if let Some(e) = &mut state.explore {
+            e.stand_in_pictures(ctx, of);
+        }
+    }
+    pub fn explore_by(ctx: &egui::Context, state: &mut State, by: orbiters_core::group_explore::placement::Placement) {
+        if let Some(e) = &mut state.explore {
+            e.arrange(ctx, by);
+        }
     }
     pub fn groups(state: &mut State, cards: Vec<GroupCard>) {
         state.staged = true;

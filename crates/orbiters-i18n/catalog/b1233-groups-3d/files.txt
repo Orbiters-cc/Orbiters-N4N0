@@ -1,3 +1,4 @@
 # Batch 1233, row 26: Explore groups in 3D.
 crates/orbiters-desktop/src/pages/groups/explore/space.rs
-crates/orbiters-desktop/src/pages/groups/explore/space_gpu.rs
+crates/orbiters-desktop/src/pages/graph3d/gpu.rs
+crates/orbiters-desktop/src/pages/graph3d/mod.rs

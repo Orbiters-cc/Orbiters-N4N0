@@ -206,7 +206,7 @@ fn clip_convex(pts: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2,
 
 /// A rectangle with squircle corners, filled.
 pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    if crate::retro::on() {
+    if looks::boxed() {
         // (A box: what it gets is said once, where the pass ends.)
         painter.rect_filled(rect, crate::theme::radius(radius * 0.5), color);
         return;
@@ -228,6 +228,8 @@ pub fn nested_radius(frame: Rect, frame_radius: f32, inner: Rect) -> f32 {
         // notch goes in as far.)
         Corners::Rounded => (frame_radius.min(limit * 2.0) - 2.0 * gap).max(0.0),
         Corners::Bevel => (frame_radius - 2.0 * gap * (2.0 - std::f32::consts::SQRT_2)).max(0.0),
+        // (Steps run beside each other as arcs do.)
+        Corners::Rabbet if crate::cells::pixels() => (frame_radius - 2.0 * gap).max(0.0),
         Corners::Rabbet | Corners::Sharp => frame_radius,
     }
 }
@@ -324,7 +326,7 @@ pub fn squircle_mesh(rect: Rect, radius: f32, color: Color32, feather: f32) -> M
 
 /// A squircle outline drawn inside `rect`.
 pub fn stroke_squircle(painter: &Painter, rect: Rect, radius: f32, stroke: egui::Stroke) {
-    if crate::retro::on() {
+    if looks::boxed() {
         painter.rect_stroke(rect, crate::theme::radius(radius * 0.5), stroke, egui::StrokeKind::Inside);
         return;
     }
@@ -340,6 +342,11 @@ pub fn squircle_texture(painter: &Painter, rect: Rect, radii: [f32; 4], texture:
 /// A texture (its `uv` part) in the circle inscribed in `rect` (people's pictures), anti-aliased at the edge.
 pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5);
+    if crate::cells::pixels() && crate::retro::cuts_faces() {
+        let square = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+        texture_in(painter, &looks::outline(square, [r; 4], Corners::Rabbet), rect, texture, uv, tint);
+        return;
+    }
     if crate::retro::cuts_round() {
         let square = Rect::from_center_size(c, Vec2::splat(r * 2.0));
         texture_in(painter, &crate::retro::cut_points(square, [crate::retro::round_cut(r); 4]), rect, texture, uv, tint);
@@ -466,6 +473,14 @@ pub fn fill_gradient(painter: &Painter, points: &[Pos2], g: &Gradient) {
         fill_convex(painter, points, |_| middle);
         return;
     }
+    if crate::cells::on() && g.stops.len() > 1 && g.stops.iter().all(|s| s.1.a() > 200) {
+        // Dithered from its first colour to its last, as far as it is from the one to the other in between; a veil under words is not.
+        let (d, last) = (g.end - g.start, g.stops[g.stops.len() - 1]);
+        let (from, long) = (g.stops[0].0, (last.0 - g.stops[0].0).max(1e-3));
+        let share = |p: Pos2| (((p - g.start).dot(d) / d.length_sq().max(1e-6) - from) / long).clamp(0.0, 1.0);
+        crate::cells::gradient(painter, points, [g.stops[0].1, last.1], share);
+        return;
+    }
     let inner: Vec<f32> = g.stops.iter().map(|s| s.0).filter(|t| *t > 0.0 && *t < 1.0).collect();
     if inner.is_empty() {
         fill_convex(painter, points, |p| g.color(p));
@@ -533,6 +548,10 @@ pub fn shadow(painter: &Painter, rect: Rect, radius: f32, offset: Vec2, blur: f3
     }
     let r = rect.translate(offset).expand(spread);
     if !r.is_finite() || r.width() <= 0.0 || r.height() <= 0.0 || color.a() == 0 || crate::retro::on() {
+        return;
+    }
+    if crate::cells::on() {
+        crate::cells::shadow(painter, rect, color);
         return;
     }
     painter.add(Shape::mesh(shadow_mesh(r, looks::shadow_radius(radius) + spread.max(0.0), blur, color)));

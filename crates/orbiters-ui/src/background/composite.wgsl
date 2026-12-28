@@ -12,10 +12,25 @@ struct Over {
   c: vec4f,
   // The page's colour; the corners' radius in points.
   page: vec4f,
+  // What share of the picture's cells the window shows, across and down (whole cells may go past its edge); 2 when the
+  // picture is one of characters (`finish_cells.wgsl`: the ink, and which one); unused.
+  fit: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Over;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var linear_clamp: sampler;
+
+// How bright the ground between a character's strokes is, of its ink.
+const BETWEEN: f32 = 0.18;
+
+// The picture at `uv`. One of characters is given as its mean here: a copy to be blurred needs no letters.
+fn laid(uv: vec2f) -> vec4f {
+  let s = textureSampleLevel(scene, linear_clamp, uv * u.fit.xy, 0.0);
+  if (u.fit.z > 1.5) {
+    return vec4f(s.rgb * mix(BETWEEN, 1.0, 0.45 * s.a), 1.0);
+  }
+  return s;
+}
 
 fn srgb_to_linear(c: vec3f) -> vec3f {
   let lo = c / 12.92;
@@ -34,13 +49,13 @@ fn fs_main(in: Full) -> @location(0) vec4f {
     // Painted smaller than it was drawn: 4-tap bilinear box filter (matches 9-tap mean at <half the texture fetches).
     let d = 0.25 / (size * u.extra.y);
     s = 0.25 * (
-      textureSampleLevel(scene, linear_clamp, uv + vec2f(-d.x, -d.y), 0.0) +
-      textureSampleLevel(scene, linear_clamp, uv + vec2f( d.x, -d.y), 0.0) +
-      textureSampleLevel(scene, linear_clamp, uv + vec2f(-d.x,  d.y), 0.0) +
-      textureSampleLevel(scene, linear_clamp, uv + vec2f( d.x,  d.y), 0.0)
+      laid(uv + vec2f(-d.x, -d.y)) +
+      laid(uv + vec2f( d.x, -d.y)) +
+      laid(uv + vec2f(-d.x,  d.y)) +
+      laid(uv + vec2f( d.x,  d.y))
     );
   } else {
-    s = textureSampleLevel(scene, linear_clamp, uv, 0.0);
+    s = laid(uv);
   }
   let sa = s.a * u.extra.z;
   var col = s.rgb * u.extra.z;
@@ -81,7 +96,7 @@ fn fs_main(in: Full) -> @location(0) vec4f {
 @fragment
 fn fs_opaque(in: Full) -> @location(0) vec4f {
   let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let s = textureSampleLevel(scene, linear_clamp, uv, 0.0);
+  let s = laid(uv);
   let sa = s.a * u.extra.z;
   var col = s.rgb * u.extra.z;
   if (sa < 0.999) {
@@ -100,6 +115,56 @@ fn fs_opaque(in: Full) -> @location(0) vec4f {
   col = mix(col, u.page.rgb, mix(0.25, 0.75, uv.y));
   let k = u.frame.z;
   var rgb = (col * k + u.page.rgb * (1.0 - k)) * (1.0 - u.frame.w);
+  if (u.extra.x > 0.5) {
+    rgb = srgb_to_linear(rgb);
+  }
+  return vec4f(rgb, 1.0);
+}
+
+// The same two for a picture of characters: each cell's own is drawn at the window's own pixels, so it is sharp at any size
+// and the picture kept is one texel a character.
+@group(0) @binding(3) var glyphs: texture_2d<f32>;
+
+fn written(uv: vec2f) -> vec3f {
+  let cells = vec2f(textureDimensions(scene));
+  let at = uv * u.fit.xy * cells;
+  let cell = clamp(floor(at), vec2f(0.0), cells - 1.0);
+  let ink = textureLoad(scene, vec2i(cell), 0);
+  let size = vec2f(textureDimensions(glyphs));
+  let wide = size.x / 16.0;
+  // The level of the letters nearest to the size they are drawn at, and never the next letter's edge.
+  let tall = u.frame.y * u.extra.y / max(cells.y * u.fit.y, 1.0);
+  let level = clamp(log2(size.y / max(tall, 1.0)), 0.0, 4.0);
+  let half_ = 0.5 * exp2(ceil(level));
+  let x = clamp((at.x - cell.x) * wide, half_, wide - half_);
+  let y = clamp((at.y - cell.y) * size.y, half_, size.y - half_);
+  let there = textureSampleLevel(glyphs, linear_clamp, vec2f(floor(ink.a * 16.0) * wide + x, y) / size, level).r;
+  // (A thin stroke never quite fills a pixel: lifted, so that it reads.)
+  return ink.rgb * mix(BETWEEN, 1.0, min(there * 1.35, 1.0));
+}
+
+fn washed(uv: vec2f) -> vec3f {
+  return mix(written(uv), u.page.rgb, mix(0.25, 0.75, uv.y));
+}
+
+@fragment
+fn fs_written(in: Full) -> @location(0) vec4f {
+  let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let col = washed(uv);
+  let k = u.frame.z;
+  var out = vec4f(col * k, k);
+  out = vec4f(out.rgb * (1.0 - u.frame.w), out.a + u.frame.w * (1.0 - out.a));
+  if (u.extra.x > 0.5) {
+    out = vec4f(srgb_to_linear(out.rgb / max(out.a, 1e-4)) * out.a, out.a);
+  }
+  return out;
+}
+
+@fragment
+fn fs_written_opaque(in: Full) -> @location(0) vec4f {
+  let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let k = u.frame.z;
+  var rgb = (washed(uv) * k + u.page.rgb * (1.0 - k)) * (1.0 - u.frame.w);
   if (u.extra.x > 0.5) {
     rgb = srgb_to_linear(rgb);
   }

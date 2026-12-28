@@ -10,7 +10,7 @@ use orbiters_ui::looks;
 use orbiters_ui::surface::{self, Scene};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, SegOption};
-use orbiters_ui::{icons, paint, retro};
+use orbiters_ui::{cells, icons, paint, retro};
 
 pub const THEME: &str = mark("Theme");
 pub const CORNERS: &str = mark("Corners");
@@ -19,10 +19,12 @@ pub const ELEMENTS: &str = mark("Cards, buttons and fields");
 pub const RETRO: &str = mark("Retro's color");
 pub const ANY_COLOR: &str = mark("Any color");
 pub const SIZE_ABOUT: &str = mark("Retro has its own letters. How large everything is stays your choice.");
+pub const ASCII_SIZE_ABOUT: &str = mark("ASCII has its own letters. How large everything is stays your choice.");
+pub const ASCII_MENUS_ABOUT: &str = mark("The window is in ASCII: this is the font of Orbiters' panels beside VRChat's menus.");
 pub const PICTURES: &str = mark("Pictures in Retro");
 pub const MENUS_ABOUT: &str = mark("The window is in Retro: this is the look of Orbiters' panels beside VRChat's menus.");
 
-pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose, or Retro: everything in one color, like an old terminal.");
+pub const THEME_ABOUT: &str = mark("Normal, with corners and surfaces to choose; Retro, all in one color like an old terminal; Pixel art and ASCII, in your own colors.");
 pub const CORNERS_ABOUT: &str = mark("Of everything with corners: windows, cards, buttons, pictures.");
 pub const FRAMES_ABOUT: &str = mark("What opens over a page, your friends list, Automation's elements and a Unity project's panel.");
 pub const ELEMENTS_ABOUT: &str = mark("What lies on the pages and in the windows.");
@@ -64,8 +66,8 @@ impl State {
 pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> bool {
     let mut changed = false;
     heading(ui, tr(THEME), Some(tr(THEME_ABOUT)));
-    let themes = [(WindowTheme::Normal, tr_ctx("window theme", "Normal")), (WindowTheme::Retro, tr("Retro"))];
-    grid(ui, "appearance-theme", themes.len(), 190.0, TILE, 14.0, |ui, i, r| {
+    let themes = [(WindowTheme::Normal, tr_ctx("window theme", "Normal")), (WindowTheme::Retro, tr("Retro")), (WindowTheme::PixelArt, tr("Pixel art")), (WindowTheme::Ascii, tr("ASCII"))];
+    grid(ui, "appearance-theme", themes.len(), 150.0, TILE, 14.0, |ui, i, r| {
         let (theme, name) = themes[i];
         let chosen = a.theme() == theme;
         let art = art(r);
@@ -74,6 +76,10 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
         // (Each in its own colours, whichever is the window's.)
         retro::keep(ui.painter(), art);
         match theme {
+            WindowTheme::PixelArt | WindowTheme::Ascii => {
+                let of = if theme == WindowTheme::Ascii { looks::Art::Ascii } else { looks::Art::Pixels };
+                theme::in_tokens(&look::Tokens::of(&crate::appearance::look(a)), || looks::with(looks::Looks { theme: looks::Theme::Cells(of), ..looks::now() }, || cells_art(ui.painter(), art)));
+            }
             WindowTheme::Normal if retro::on() => theme::in_tokens(&look::Tokens::of(&crate::appearance::look(a)), || super::appearance::palette_art(ui.painter(), art)),
             WindowTheme::Normal => super::appearance::palette_art(ui.painter(), art),
             WindowTheme::Retro => retro_art(ui.painter(), art, a.retro_color()),
@@ -84,6 +90,10 @@ pub fn theme_card(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) ->
             changed = true;
         }
     });
+    // (Pixel art and ASCII have corners and surfaces of their own, and the colours below.)
+    if matches!(a.theme(), WindowTheme::PixelArt | WindowTheme::Ascii) {
+        return changed;
+    }
     ui.add_space(12.0);
     widgets::separator(ui);
     if a.theme() == WindowTheme::Retro {
@@ -237,6 +247,25 @@ fn drawn(fill: Fill) -> looks::Fill {
     }
 }
 
+// --- Pixel art and ASCII ---
+
+/// A card with a bar and a button, as the theme of now draws them.
+fn cells_art(p: &Painter, art: Rect) {
+    let p = &p.with_clip_rect(art.intersect(p.clip_rect()));
+    p.rect_filled(art, theme::radius(14.0), theme::ink_950());
+    let card = Rect::from_center_size(art.center(), vec2((art.width() - 24.0).min(168.0), art.height() - 18.0));
+    let edge = Stroke::new(1.0, theme::white(0.1));
+    cells::boxed(p, card, 15.0, theme::ink_800(), edge);
+    line(p, card.min + vec2(14.0, 14.0), card.width() * 0.5, 6.0, theme::fg());
+    let bar = Rect::from_min_size(card.min + vec2(14.0, 27.0), vec2(card.width() - 28.0, 6.0));
+    cells::level(p, bar, 0.62, theme::accent());
+    let button = Rect::from_min_max(pos2(card.left() + 14.0, card.bottom() - 34.0), pos2(card.center().x + 10.0, card.bottom() - 9.0));
+    cells::boxed(p, button, 12.0, theme::accent(), Stroke::NONE);
+    line(p, button.center() - vec2(14.0, 2.0), 28.0, 4.0, theme::on_accent());
+    let switch = Rect::from_min_size(pos2(card.right() - 14.0 - 38.0, button.top() + 2.0), vec2(38.0, 21.0));
+    cells::switch(p, switch, 1.0, 1.0);
+}
+
 // --- Retro ---
 
 /// The one-colour terminal, small.
@@ -338,10 +367,17 @@ pub fn needs_normal(s: &crate::state::Snapshot) -> Option<&'static str> {
     (s.settings.appearance.theme() != WindowTheme::Normal).then_some(mark("Shown with the Normal theme"))
 }
 
-/// Of the colours, the font and the background while Retro is on: the window has its own then, but the panels beside VRChat's menus are
+/// Of the colours and the background while Retro is on: the window has its own then, but the panels beside VRChat's menus are
 /// still drawn in these, so they go only where there are no such panels.
 pub fn needs_look(s: &crate::state::Snapshot) -> Option<&'static str> {
-    if orbiters_core::here::HERE.around() { None } else { needs_normal(s) }
+    let of_its_own = s.settings.appearance.theme() == WindowTheme::Retro && !orbiters_core::here::HERE.around();
+    of_its_own.then_some(mark("Shown with the Normal theme"))
+}
+
+/// Of the font, which ASCII has of its own too.
+pub fn needs_font(s: &crate::state::Snapshot) -> Option<&'static str> {
+    let of_its_own = matches!(s.settings.appearance.theme(), WindowTheme::Retro | WindowTheme::Ascii) && !orbiters_core::here::HERE.around();
+    of_its_own.then_some(mark("Shown with the Normal theme"))
 }
 
 /// And of Retro's while it is not.

@@ -1627,9 +1627,9 @@ impl App {
         if snap.settings.orbit.rendering.is_optimized() || crate::appearance::retro_of(&snap.settings.appearance).is_some() {
             return true;
         }
-        let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
+        let made_for = crate::appearance::made_for(&snap.settings.appearance);
         let woken = ctx.clone();
-        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, scene, move || woken.request_repaint())
+        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, made_for, move || woken.request_repaint())
     }
 
     /// What the page about to show asks for at its first frame is asked now, so that it is there (or nearly) when the
@@ -2338,9 +2338,12 @@ impl App {
         if !self.windowed {
             return;
         }
+        // Full screen for a video is not where the person left the window: what it was before stays kept.
+        if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+            return self.write_place(closing);
+        }
         #[cfg(windows)]
         {
-            let _ = ctx;
             if let Some(now) = crate::window_place::win::now(self.hwnd) {
                 self.place.follow(now);
             }

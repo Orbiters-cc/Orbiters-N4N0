@@ -30,6 +30,7 @@ pub mod friend_alerts;
 pub mod copy_menu;
 pub mod friend_menu;
 pub mod groups;
+pub(crate) mod graph3d;
 pub mod header;
 pub mod history;
 pub mod home;

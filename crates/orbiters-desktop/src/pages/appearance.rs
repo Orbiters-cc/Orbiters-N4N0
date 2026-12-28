@@ -5,7 +5,7 @@ use super::appearance_looks as looks;
 use super::{section_up_to, Cx, Job};
 use crate::appearance::{self, Palette, ACCENTS, BACKGROUNDS, PALETTES, TINTS};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui};
-use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, CustomBlur, InterfaceSize, LensShape, Tint};
+use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, BackgroundGrain, BackgroundStyle, CustomBlur, InterfaceSize, LensShape, Tint};
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
@@ -104,11 +104,18 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     card(ui, 1, looks::THEME, icons::SPARKLE, tr("How everything in the window is drawn"), &mut |ui| changed |= looks::theme_card(ui, &mut state.looks, a));
     // Retro has its colours, letters and ground of its own. The panels beside VRChat's menus keep these ([`looks::needs_look`]), and the
     // window has them back with Normal.
-    let normal = a.theme() == orbiters_core::appearance::WindowTheme::Normal;
-    if normal || orbiters_core::here::HERE.around() {
-        let about = |usual: &'static str| if normal { usual } else { tr(looks::MENUS_ABOUT) };
+    // Pixel art and ASCII are drawn in the person's own colours, ASCII in letters of its own.
+    use orbiters_core::appearance::WindowTheme;
+    let (retro, ascii, around) = (a.theme() == WindowTheme::Retro, a.theme() == WindowTheme::Ascii, orbiters_core::here::HERE.around());
+    if !retro || around {
+        let about = |usual: &'static str| if retro { tr(looks::MENUS_ABOUT) } else { usual };
         card(ui, 2, COLOURS, icons::PALETTE, about(tr("Text stays readable whatever you pick, and green, amber and red keep their meaning")), &mut |ui| changed |= colours(ui, state, a, orbit));
-        card(ui, 3, FONT, icons::TEXT_T, about(tr("Letters a font does not have, Japanese for one, come from the default")), &mut |ui| changed |= font(ui, state, a));
+        if ascii && !around {
+            card(ui, 3, FONT, icons::TEXT_T, tr(looks::ASCII_SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
+        } else {
+            let usual = if ascii { tr(looks::ASCII_MENUS_ABOUT) } else { tr("Letters a font does not have, Japanese for one, come from the default") };
+            card(ui, 3, FONT, icons::TEXT_T, about(usual), &mut |ui| changed |= font(ui, state, a));
+        }
         card(ui, 4, BACKGROUND, icons::IMAGE, about(tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own")), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     } else {
         card(ui, 3, FONT, icons::TEXT_T, tr(looks::SIZE_ABOUT), &mut |ui| changed |= size(ui, a));
@@ -635,6 +642,12 @@ fn scene_words(b: Background) -> (&'static str, &'static str) {
         Background::LeafShadow => ("Window Light", tr("Leaves swaying in the light")),
         Background::NeonGlyphs => ("Neon Glyphs", tr("Letters drifting in neon light")),
         Background::WoolStitches => ("Wool Stitches", tr("Knitted wool drifting slowly")),
+        Background::SheddingMoon => ("Shedding Moon", tr("A moon the wind carries off as dust")),
+        Background::LanternHill => ("Lantern Hill", tr("A lantern in a tree under a big moon")),
+        Background::RingedGiant => ("Ringed Giant", tr("A banded planet turning in its rings")),
+        Background::KoiPond => ("Koi Pond", tr("Koi under water the pointer ripples")),
+        Background::RainOnGlass => ("Rain on Glass", tr("Street lights behind a wet window")),
+        Background::DottedNebula => ("Dotted Nebula", tr("Glowing gas in dots; press to ring it")),
         Background::Picture => (tr("Your picture"), tr("A picture or a video")),
     }
 }
@@ -831,7 +844,8 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
             });
         }
         changed |= custom_look(ui, a);
-        if video {
+        changed |= style_rows(ui, a);
+        if video || a.custom.rain {
             widgets::separator(ui);
             let note = if reduced { tr("Reduce motion is on in App & updates: it stands still.") } else { tr(MOTION_WHY) };
             let mut now = Moves::of(a);
@@ -864,6 +878,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
                 }
             }
         });
+        changed |= style_rows(ui, a);
         widgets::separator(ui);
         let note = if reduced { tr("Reduce motion is on in App & updates: it stands still.") } else { tr(MOTION_WHY) };
         let mut now = Moves::of(a);
@@ -878,6 +893,42 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
     changed
 }
 
+/// How the background is drawn, whichever it is (batch 1260): its style, and how big that style's pixels or characters are.
+fn style_rows(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
+    let mut changed = false;
+    widgets::separator(ui);
+    let options = [
+        SegOption::new(BackgroundStyle::Normal, tr_ctx("background style", "Normal")),
+        SegOption::new(BackgroundStyle::PixelArt, tr("Pixel art")),
+        SegOption::new(BackgroundStyle::Ascii, tr("ASCII")),
+    ];
+    let mut style = a.background_style();
+    widgets::field(ui, tr(STYLE), Some(tr(STYLE_ABOUT)), widgets::segmented_width(ui, &options, true), |ui| {
+        if widgets::segmented(ui, "appearance-background-style", &mut style, &options, true) {
+            a.background_style = Some(style);
+            changed = true;
+        }
+    });
+    if style != BackgroundStyle::Normal {
+        widgets::separator(ui);
+        let about = if style == BackgroundStyle::Ascii { tr("How big each character is.") } else { tr("How big each pixel is.") };
+        let options = [
+            SegOption::new(BackgroundGrain::Small, tr_ctx("background style", "Small")),
+            SegOption::new(BackgroundGrain::Medium, tr_ctx("background style", "Medium")),
+            SegOption::new(BackgroundGrain::Large, tr_ctx("background style", "Large")),
+        ];
+        widgets::field(ui, tr(GRAIN), Some(about), widgets::segmented_width(ui, &options, true), |ui| {
+            changed |= widgets::segmented(ui, "appearance-background-grain", &mut a.background_grain, &options, true);
+        });
+    }
+    changed
+}
+
+pub const STYLE: &str = mark("Background's style");
+pub const STYLE_ABOUT: &str = mark("Redraws any background, a picture or video of your own too, in big dithered pixels or in characters.");
+pub const GRAIN: &str = mark("Style's size");
+pub const RAIN: &str = mark("Rain on it");
+pub const RAIN_ABOUT: &str = mark("Drops run down a misted window in front of it. The pointer wipes the mist.");
 pub const PICTURE_ABOUT: &str = mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need.");
 pub const VIDEO_ABOUT: &str = mark("A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.");
 pub const SPEED: &str = mark("Video speed");
@@ -1045,6 +1096,8 @@ fn custom_look(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
             }
         });
     }
+    widgets::separator(ui);
+    widgets::field(ui, tr(RAIN), Some(tr(RAIN_ABOUT)), 48.0, |ui| changed |= widgets::toggle(ui, "appearance-rain", &mut look.rain));
     if changed {
         a.custom = look;
     }
@@ -1115,10 +1168,23 @@ pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
     })
 }
 
+/// What the settings' search says of the background's style: any background has one.
+pub fn needs_any(s: &crate::state::Snapshot) -> Option<&'static str> {
+    let a = &s.settings.appearance;
+    let none = a.background == Background::None || (a.background == Background::Picture && a.shown_picture().is_none());
+    looks::needs_look(s).or(none.then_some(mark("Shown with a background")))
+}
+
+/// And of how big it is.
+pub fn needs_style(s: &crate::state::Snapshot) -> Option<&'static str> {
+    needs_any(s).or((s.settings.appearance.background_style() == BackgroundStyle::Normal).then_some(mark("Shown with the Pixel art or ASCII style")))
+}
+
 /// What the settings' search says of motion: a background that moves, a scene or a video of one's own.
 pub fn needs_motion(s: &crate::state::Snapshot) -> Option<&'static str> {
     let a = &s.settings.appearance;
-    if a.background == Background::Picture && a.shown_picture().is_some_and(orbiters_core::appearance::is_video_name) {
+    // (Rain moves over a still picture too.)
+    if a.shown_picture().is_some_and(|name| a.custom.rain || orbiters_core::appearance::is_video_name(name)) {
         return looks::needs_look(s);
     }
     needs_background(s)

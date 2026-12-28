@@ -325,7 +325,9 @@ pub mod weight {
 }
 
 pub fn font(size: f32, weight: f32) -> FontId {
-    FontId::new(size, fonts::family(weight))
+    // (Below two screen pixels to one of its own, a pixel font's C and O, 8 and 0 are the same blot: it is for headings.)
+    let small = size < 17.0 && crate::cells::pixels();
+    FontId::new(size, if small { fonts::family_without_heads(weight) } else { fonts::family(weight) })
 }
 
 /// A run of styled text: size, weight, colour, tracking, all caps, monospace.

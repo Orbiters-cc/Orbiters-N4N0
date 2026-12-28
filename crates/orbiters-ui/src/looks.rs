@@ -25,6 +25,14 @@ pub enum Theme {
     Normal,
     /// One colour on black, as N4N0's retro menu.
     Retro { color: Color32, pictures: bool },
+    /// Big pixels or characters, in the person's own colours ([`crate::cells`]).
+    Cells(Art),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Art {
+    Pixels,
+    Ascii,
 }
 
 /// The website's five (`data-creator-shape`).
@@ -77,6 +85,8 @@ impl Looks {
         match self.theme {
             Theme::Normal => self,
             Theme::Retro { .. } => Looks { corners: Corners::Bevel, elements: Fill::Transparent, frames: Fill::Transparent, ..self },
+            // (A notch is what a stepped corner is made of: see [`reach`] and [`curve`].)
+            Theme::Cells(art) => Looks { corners: if art == Art::Pixels { Corners::Rabbet } else { Corners::Sharp }, elements: Fill::Transparent, frames: Fill::Transparent, ..self },
         }
     }
 }
@@ -91,6 +101,12 @@ static NOW: RwLock<Looks> = RwLock::new(Looks::ORBITERS);
 
 thread_local! {
     static HERE: Cell<Option<Looks>> = const { Cell::new(None) };
+}
+
+/// Whether what draws a box draws it as one of egui's rectangles, which is given its form where the pass ends: in every theme but the
+/// usual one.
+pub(crate) fn boxed() -> bool {
+    now().theme != Theme::Normal
 }
 
 /// How things are drawn now.
@@ -134,8 +150,23 @@ pub(crate) fn reach(corners: Corners, radius: f32, limit: f32) -> f32 {
         Corners::Rounded | Corners::Squircle => radius.min(limit),
         Corners::Bevel if crate::retro::on() => crate::retro::cut(radius, limit * 2.0),
         Corners::Bevel => radius.min(limit * 0.62),
+        Corners::Rabbet if crate::cells::pixels() => crate::cells::reach(radius, limit),
         Corners::Rabbet => (radius * (2.0 / 3.0)).min(limit * 0.4),
         Corners::Sharp => 0.0,
+    }
+}
+
+/// How a shader cuts what it draws to the outline of a frame of now ([`crate::widgets::frame`], [`crate::surface::pane`]) of `radius`,
+/// `side` its shorter side: the shape of a corner (0 none, 1 a quarter circle, 2 the squircle of [`paint::superellipse_points`], 3
+/// cut straight, 4 a notch) and how far it reaches along each side.
+pub fn mask(radius: f32, side: f32) -> [f32; 2] {
+    let (corners, limit) = (corners(), side * 0.5);
+    match corners {
+        Corners::Rounded => [1.0, reach(corners, radius, limit)],
+        Corners::Squircle => [2.0, theme::squircle(radius).min(limit)],
+        Corners::Bevel => [3.0, reach(corners, radius, limit)],
+        Corners::Rabbet => [4.0, reach(corners, radius, limit)],
+        Corners::Sharp => [0.0; 2],
     }
 }
 
@@ -161,6 +192,12 @@ pub(crate) fn outline(rect: Rect, radii: [f32; 4], corners: Corners) -> Vec<Pos2
 fn curve(corners: Corners, i: usize, corner: Pos2, inward: Vec2, r: f32, points: &mut Vec<Pos2>) {
     if r < 0.5 {
         points.push(corner);
+        return;
+    }
+    if corners == Corners::Rabbet && crate::cells::pixels() {
+        let steps = crate::cells::stairs(r);
+        let at = |v: &Vec2| corner + *v * inward;
+        if i % 2 == 0 { points.extend(steps.iter().map(at)) } else { points.extend(steps.iter().rev().map(at)) }
         return;
     }
     let (x, y) = (corner + vec2(inward.x * r, 0.0), corner + vec2(0.0, inward.y * r));
@@ -224,7 +261,8 @@ fn finish(ctx: &Context) {
 
 fn dress(ctx: &Context) {
     crate::retro::finish(ctx);
-    if crate::retro::on() {
+    crate::cells::finish(ctx);
+    if now().theme != Theme::Normal {
         return;
     }
     let mut layers: Vec<LayerId> = Vec::new();
@@ -265,7 +303,7 @@ fn shape(s: &mut Shape, corners: Corners, ppp: f32) {
 
 /// egui's rounded rectangle with the corners `corners`; `None` where it stays as it is (square already, a shadow, a circle, a
 /// small round mark).
-fn cut(r: &RectShape, corners: Corners, ppp: f32) -> Option<Shape> {
+pub(crate) fn cut(r: &RectShape, corners: Corners, ppp: f32) -> Option<Shape> {
     let c = r.corner_radius;
     let radii = [c.nw, c.ne, c.se, c.sw].map(f32::from);
     let most = radii.into_iter().fold(0.0, f32::max);
@@ -274,7 +312,7 @@ fn cut(r: &RectShape, corners: Corners, ppp: f32) -> Option<Shape> {
     }
     let (w, h) = (r.rect.width(), r.rect.height());
     let round = radii.into_iter().fold(f32::MAX, f32::min) >= w.min(h) * 0.5 - 1.0;
-    if round && ((w - h).abs() < 1.0 || w.min(h) <= SMALL) {
+    if round && ((w - h).abs() < 1.0 || w.min(h) <= SMALL) && !crate::cells::on() {
         return None;
     }
     let rect = if r.round_to_pixels == Some(false) { r.rect } else { Rect::from_min_max(snapped(r.rect.min, ppp), snapped(r.rect.max, ppp)) };

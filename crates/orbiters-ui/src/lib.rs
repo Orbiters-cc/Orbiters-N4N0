@@ -11,6 +11,7 @@ pub mod discord_logo;
 pub mod backdrop;
 pub mod background;
 pub mod blur;
+pub mod cells;
 pub mod dialog;
 pub mod faces;
 pub mod feedback;

@@ -347,7 +347,8 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
         Menu::StopFetch => state.devices.stop(cx, &e.key),
         Menu::Edit if e.is_video() => {
             state.dialog = None;
-            state.video_viewer = Some(state.open_video(ctx, e, true));
+            state.video_viewer = Some(state.open_video(ctx, e, true).from(thumb, picture_radius(state.layout)));
+            state.from_card = true;
         }
         Menu::Delete => {
             if let Some(controller::Local::Video { path, .. }) = &e.local {

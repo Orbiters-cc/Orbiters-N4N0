@@ -1,11 +1,7 @@
 # Styles, new backgrounds, two themes, a see-through window (batch 1260): the design
 
-Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are written, and not
-compiled by cargo yet. The themes and the see-through window are designed here only.
-
-What was checked: every new shader and the changed composite compile and draw in WebKit's WebGPU on a Mac, with pictures
-looked at in the three styles. That compiler is neither naga nor DX12's, so `every_shader_parses_and_is_valid` and
-`every_scene_compiles_and_every_frame_holds_the_page_on_every_window_gpu` still have to say yes. The Rust only parses (rustfmt).
+Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
+The themes and the see-through window are designed here only.
 
 ## What the pages named show, and what ours does differently
 
@@ -43,19 +39,22 @@ A background at rest, unfocused, with a game or with reduced motion draws nothin
 through `Motion::moves`, and the pointer is noted only then. The styles add one pass of at most a few hundred thousand texels
 and draw the scene itself at three pixels a cell or less.
 
-Rough times on an Apple GPU at 1280 by 820, from submission to end in WebKit, in steps of 0.25 ms. They compare the scenes
-with each other; they are not the figures of `--gpu-bench backgrounds`, which must be taken on the integrated GPU too:
+`--gpu-bench backgrounds --size 1280x820` on an Apple M3, the lower of the medians of five runs (the computer was building at
+the same time, so single runs vary by up to twice):
 
-| | ms a picture |
-| --- | --- |
-| Gradient Waves (present, for comparison) | 0.5–0.75 |
-| Ringed Giant | 1.0 |
-| Shedding Moon | 1.25 |
-| Lantern Hill | 1.5–1.75 |
-| Dotted Nebula | 2.25 |
-| Koi Pond | 2.75 |
-| Rain on Glass, its street and its rain | 3.0 |
-| A style's pass alone | 0.25–0.5 |
+| | ms a picture | share of the GPU at its pace |
+| --- | --- | --- |
+| Wool Stitches (present, the dearest) | 3.4 | 4.1 % at 12 a second |
+| Koi Pond | 2.5 | 3.7 % at 15 a second |
+| Koi Pond in Pixel art / ASCII | 2.7 / 2.4 | 4.1 % / 3.6 % |
+| Rain on Glass | 2.0 | 3.0 % |
+| Shedding Moon | 3.0 | 4.5 % |
+| Dotted Nebula | 2.1 | 3.2 % |
+| Lantern Hill | 1.6 | 2.4 % |
+| Ringed Giant | 0.9 | 1.3 % |
+| Gradient Waves / in Pixel art / in ASCII | 1.0 / 0.7 / 0.7 | |
+
+Not measured yet: an integrated GPU of a PC.
 
 The most a scene may cost is the present dearest one: Wool Stitches, 5.2 ms a picture on a UHD 770 at 12 a second. Rain on
 Glass, Koi Pond and Dotted Nebula are the ones to watch; their pixel budgets in `density` are what to lower.

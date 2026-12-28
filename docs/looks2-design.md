@@ -1,7 +1,8 @@
 # Styles, new backgrounds, two themes, a see-through window (batch 1260): the design
 
 Status on 2026-12-28: the styles, the six backgrounds, rain over one's own picture and their settings are built and tested.
-The themes and the see-through window are designed here only.
+The two themes are built and tested (a frame costs 0.03 ms more of the processor in Pixel art, 0.02 in ASCII, none more in all; `--gpu-bench frametime
+--appearance pixel-art`). Letters below 17 points keep the chosen font: the pixel font's C and O are one blot there. The see-through window is designed here only.
 
 ## What the pages named show, and what ours does differently
 

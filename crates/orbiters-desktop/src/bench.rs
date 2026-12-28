@@ -820,6 +820,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut of_glass = None::<String>;
     // Home with the friends list, in each of these surfaces.
     let mut of_surfaces = None::<String>;
+    // The pages in a theme, named as for `--screenshot`.
+    let mut appearance = orbiters_core::appearance::AppearanceSettings::default();
     let (mut scale, mut rounds) = (1.0f32, 5usize);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -840,6 +842,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--optimized" => optimized = true,
             "--groups" => groups = true,
             "--person" => person = true,
+            "--appearance" => appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <theme or palette>")?,
             "--surfaces" => of_surfaces = Some(it.next().context("--surfaces <frames>:<elements>/...")?.clone()),
             "--glass" => of_glass = Some(it.next().context("--glass <looks>")?.clone()),
             "--scale" => scale = it.next().context("--scale <n>")?.parse()?,
@@ -960,7 +963,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]));
 
     for &(name, page, bg, do_scroll, pre_scroll) in cases {
-        let mut settings = Settings::default();
+        let mut settings = Settings { appearance: appearance.clone(), ..Default::default() };
         settings.appearance.background = bg;
         settings.appearance.animate = bg != Background::None;
         if optimized {

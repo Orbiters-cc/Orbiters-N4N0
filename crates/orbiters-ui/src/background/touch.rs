@@ -50,7 +50,10 @@ impl Touching {
     pub fn follow(&mut self, ctx: &Context, rect: Rect, now: f64, on: bool) -> Hand {
         let (hover, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed()));
         // A press on a button is the button's; one on the page itself (which only scrolls) is the background's too.
-        let taken = pressed && ctx.memory(|m| m.interaction().potential_click_id.is_some());
+        let taken = pressed && {
+            let under: Vec<egui::Id> = ctx.interaction_snapshot(|i| i.hovered.iter().copied().collect());
+            under.into_iter().any(|id| ctx.read_response(id).is_some_and(|r| r.sense.senses_click()))
+        };
         self.step(hover.filter(|p| rect.contains(*p)), pressed && !taken, rect, now, on)
     }
 

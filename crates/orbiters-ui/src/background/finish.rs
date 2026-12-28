@@ -49,7 +49,7 @@ pub(super) fn make(device: &wgpu::Device, made: &mut std::collections::HashMap<&
         Style::Normal => {}
         Style::Pixels => add("cells", &source("finish-cells"), "fs_pixels"),
         Style::Characters => {
-            drop(letters());
+            let _ = letters();
             add("cells", &source("finish-cells"), "fs_characters");
         }
     }

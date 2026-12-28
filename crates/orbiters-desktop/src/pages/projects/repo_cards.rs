@@ -17,11 +17,11 @@
 use orbiters_i18n::{mark, tr, tr_n};
 use super::art::{self, glyph};
 use super::state::State;
-use egui::{pos2, vec2, Align2, Color32, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 use orbiters_projects::network::{self, Listing};
 use orbiters_projects::suggestions::{Hit, Suggestions};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::paint::{self, Gradient};
+use orbiters_ui::paint;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Tone, Variant};
 use orbiters_ui::{feedback, layout};

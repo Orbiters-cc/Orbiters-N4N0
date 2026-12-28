@@ -18,7 +18,7 @@ use orbiters_i18n::{mark, tr, tr_n};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use orbiters_ui::{feedback, format, icons, paint};
+use orbiters_ui::{feedback, format, icons};
 use std::collections::HashMap;
 
 /// Names a reaction's hover lists before "and N others".

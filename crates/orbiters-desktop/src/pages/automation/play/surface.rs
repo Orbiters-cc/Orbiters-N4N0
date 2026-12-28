@@ -205,6 +205,11 @@ impl Play {
         self.moves(&su, &ground, area, |p| area.contains(p) && !palette.contains(p));
         let view = self.seen(&ctx).unwrap_or(View { at: Vec2::ZERO, zoom: 1.0 });
         let cam = Cam { from: area.min, view };
+        // The flows pass under the palette and keep clear of the frame's round corners: beside the palette's, and in the frame's own,
+        // they were cut square.
+        let whole = su.clip_rect();
+        let within = Rect::from_min_max(pos2(palette.left() + 20.0, palette.top()), pos2(area.right() - 14.0, palette.bottom()));
+        su.set_clip_rect(within.intersect(whole));
         dots(su.painter(), area, &cam);
 
         self.keys(&mut su, cx, sight, now);
@@ -216,6 +221,7 @@ impl Play {
         for key in keys {
             self.stack(&mut su, cx, launcher, &cam, sight, key, hole, list, now_s, &mut acts);
         }
+        su.set_clip_rect(whole);
         if ground.clicked() {
             (self.sel, self.place, self.begun) = (None, None, false);
             self.close();

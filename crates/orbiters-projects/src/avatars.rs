@@ -500,6 +500,13 @@ impl Which {
     }
 }
 
+/// The prefabs of the project's own packages, by GUID.
+fn packaged_prefabs(project: &Path) -> HashMap<String, PathBuf> {
+    let metas = walkdir::WalkDir::new(project.join("Packages")).follow_links(false).into_iter().flatten().filter(|e| e.file_type().is_file() && e.path().to_string_lossy().ends_with(".prefab.meta"));
+    let guid = |meta: &Path| Some(std::fs::read_to_string(meta).ok()?.lines().find_map(|l| l.strip_prefix("guid: "))?.trim().to_string());
+    metas.filter_map(|e| Some((guid(e.path())?, e.path().with_extension("")))).collect()
+}
+
 fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, which: Which) -> (Vec<Avatar>, bool) {
     // What could not be read: of the walk, of the prefabs' and pictures' `.meta` files (any scene may need them), and of a scene.
     let (mut complete, mut metas) = (true, true);
@@ -545,6 +552,7 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
         cache.retain(|p, _| !p.starts_with(&assets) || there.contains(p.as_path()));
     }
     let mut prefabs: Option<HashMap<String, PathBuf>> = None;
+    let packages: std::cell::OnceCell<HashMap<String, PathBuf>> = Default::default();
     let mut out = vec![];
     // (`None`: it cannot be read; `Some(None)`: it holds nothing that is looked for.)
     let mut prefab_models: HashMap<PathBuf, Option<Option<Model>>> = HashMap::new();
@@ -617,11 +625,10 @@ fn look_through(project: &Path, cache: &mut SceneCache, cancel: &AtomicBool, whi
                 let path = above.as_ref().map_or_else(|| name.clone(), |a| format!("{a}/{name}"));
                 avatars.push(Avatar { id, name, scene: scene.clone(), path, ..Default::default() });
             };
-            let Some(source) = prefabs.get(&g) else {
-                // A package's prefab, or perhaps one whose `.meta` could not be read.
-                if let Some(id) = upload_of(d).flatten() {
-                    inherited(id, "");
-                }
+            // (A package's prefabs are looked for only for what was uploaded; one that is nowhere shows nothing in Unity either.)
+            let packaged = || upload_of(d).flatten().and_then(|_| packages.get_or_init(|| packaged_prefabs(project)).get(&g));
+            let Some(source) = prefabs.get(&g).or_else(packaged) else {
+                // Perhaps one whose `.meta` could not be read.
                 whole &= metas;
                 continue;
             };
@@ -1059,7 +1066,13 @@ mod read_completeness_tests {
         assert_eq!(found(&instance(3, &[])), one(AVATAR, "Pup Uploaded"), "the variant says it");
         assert_eq!(found(&instance(2, &[])), one(creators, "Pup Custom"), "nobody does but the prefab it comes from");
         assert_eq!(found(&instance(4, &[])), vec![], "detached from its upload");
-        assert_eq!(found(&instance(9, &[("m_Name", "Packed"), ("blueprintId", AVATAR)])), one(AVATAR, "Packed"), "of a prefab that is not in Assets");
+        let packed = instance(9, &[("m_Name", "Packed"), ("blueprintId", AVATAR)]);
+        assert_eq!(found(&packed), vec![], "of a prefab that is nowhere: Unity shows none either");
+        let package = dir.path().join("Packages/com.example.pup");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("Pup.prefab"), instance(1, &[])).unwrap();
+        std::fs::write(package.join("Pup.prefab.meta"), format!("fileFormatVersion: 2\nguid: {}\n", guid(9))).unwrap();
+        assert_eq!(found(&packed), one(AVATAR, "Packed"), "of a package's prefab");
         // Kept from before this was read: read again.
         let mut cache = SceneCache::default();
         std::fs::write(assets.join("A.unity"), instance(3, &[])).unwrap();

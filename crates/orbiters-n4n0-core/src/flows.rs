@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 9;
+pub const KIND: u32 = 10;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -479,6 +479,8 @@ pub enum Step {
         text: String,
     },
     Sound { sound: Sound },
+    /// A sound of the person's own: the name it is kept by on their computer ([`own_sound_ok`]), and its file's name.
+    SoundFile { sound: Person },
     /// The account's VRChat status.
     Status { status: Status },
     /// The people who started it invited into the account's instance.
@@ -601,6 +603,11 @@ pub enum Turn {
     Off,
     /// The other way than it is.
     Flip,
+}
+
+/// Whether `id` is a name a sound of the person's own is kept by: 32 digits made of the sound itself, and nothing that leads elsewhere.
+pub fn own_sound_ok(id: &str) -> bool {
+    id.strip_suffix(".wav").is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 impl Step {
@@ -1276,7 +1283,7 @@ impl Step {
             // A Mac has no headset.
             Step::Tell { .. } if cfg!(target_os = "macos") => tr("tell me").into(),
             Step::Tell { .. } => tr("tell me in VR").into(),
-            Step::Sound { .. } => tr("play a sound").into(),
+            Step::Sound { .. } | Step::SoundFile { .. } => tr("play a sound").into(),
             Step::Status { status } => tr!("set my status to {status}", status = automations::status_name(*status)),
             Step::Invite => tr("invite them here").into(),
             Step::Wait { seconds } => tr!("wait {time}", time = lasts(*seconds)),
@@ -1393,8 +1400,11 @@ impl Flow {
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
     /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
     /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]); 7, OSC ([`osc`]); 8, the person's own blocks ([`mine`]);
-    /// 9, what it feels ([`feels`]).
+    /// 9, what it feels ([`feels`]); 10, a sound of the person's own.
     pub fn needs(&self) -> u32 {
+        if self.all_steps().any(|s| matches!(s, Step::SoundFile { .. })) {
+            return 10;
+        }
         if feels::uses(self) {
             return 9;
         }
@@ -1520,6 +1530,7 @@ impl Flow {
             match s {
                 Step::Tell { text } if text.chars().count() > TEXT_MOST => return Err(tr("That text is too long")),
                 Step::Wait { seconds } if *seconds == 0 || *seconds > WAIT_MOST => return Err(tr("Choose from 1 second to 1 hour")),
+                Step::SoundFile { sound } if !own_sound_ok(&sound.id) => return Err(tr("Choose a sound")),
                 Step::State { state } if state.id.is_empty() => return Err(tr("Choose a state")),
                 Step::Avatar { avatar } if !orbiters_core::vrchat_log::is_vrchat_id(&avatar.id, "avtr_") => return Err(tr("Choose an avatar")),
                 Step::Parameter { name, .. } if !parameter_ok(name) => return Err(tr("Choose a parameter")),

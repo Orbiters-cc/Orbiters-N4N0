@@ -1,0 +1,15 @@
+{
+  "Glass": "ガラス",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "ガラスの見え方です。半透明のものも同じぼかしと色になります。どう設定しても文字は読めます。",
+  "How blurred what is behind it is.": "後ろにあるもののぼかしの強さ。",
+  "Refraction": "屈折",
+  "How far its edge bends what is behind it.": "縁が後ろにあるものを曲げる強さ。",
+  "Edge light": "縁の光",
+  "How bright the line around it is.": "まわりの線の明るさ。",
+  "Glass tint": "ガラスの色合い",
+  "How much of the surfaces' own color is in it.": "表面そのものの色をどれだけ混ぜるか。",
+  "How strongly the colors behind it come through.": "後ろの色がどれだけ鮮やかに透けるか。",
+  "Reset the glass": "ガラスをリセット",
+  "Shown while something is made of Glass": "何かがガラスのときに表示されます",
+  "glass blur refraction edge light border tint saturation transparent strength": "ガラス ぼかし 屈折 縁 光 枠 色合い 彩度 透明 強さ"
+}

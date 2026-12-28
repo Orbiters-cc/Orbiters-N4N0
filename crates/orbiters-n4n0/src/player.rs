@@ -8,6 +8,8 @@
 //!   [`RESEND`] (with the world's video: the first block alone), for whoever loads the avatar later.
 //! - A new broadcast (another tag) or another mode clears the memory first; a size or the QR arriving only rewrites the
 //!   blocks that differ.
+//! - `N4N0/Player/NextDesign`, on an avatar that carries several designs of it: a pulse for each press of Change design, whether it
+//!   is open or not. `DesignBit0` and on are the avatar's own.
 //! - `N4N0/Player/HeldLeft`, `HeldRight` and `Crossed` are the avatar's own (its latch): read, never set.
 
 use orbiters_contracts::n4n0::player as contract;
@@ -59,8 +61,24 @@ pub struct PlayerOut {
     pub holder: Option<u8>,
     pub holder_ns: u64,
     pub grip_ns: u64,
+    designs: Designs,
     /// Bumped when `N4N0/Player/Open` turns on unsolicited from VRChat's Action Menu (not our own echo).
     pub manual_open: u32,
+}
+
+/// How long a pulse is on, and then off before the next.
+const PULSE: Duration = Duration::from_millis(contract::PULSE_MS);
+
+/// The designs the avatar worn carries of its hand player: whether there is another to show, and the pulses still to give.
+#[derive(Default)]
+struct Designs {
+    can: bool,
+    /// The synced bits their number takes.
+    bits: u32,
+    waiting: u8,
+    /// `NextDesign` is on, as last sent; when it may change again.
+    on: bool,
+    until: Option<Instant>,
 }
 
 /// The shader copies the header tag literally. Readers also recognize
@@ -88,6 +106,52 @@ impl PlayerOut {
         self.light_sent = None;
         self.shared_light = [0; 3];
         self.shared_at = None;
+        // Told again by [`Self::designs_of`]; a pulse under way is still ended then.
+        (self.designs.can, self.designs.bits, self.designs.waiting) = (false, 0, 0);
+    }
+
+    /// What the avatar lists of its designs (after [`Self::avatar`]).
+    pub(crate) fn designs_of(&mut self, has: impl Fn(&str) -> bool) {
+        self.designs.can = self.present && has(contract::NEXT_DESIGN);
+        self.designs.bits = if self.present { contract::design_bits(has) } else { 0 };
+        self.designs.on &= self.designs.can;
+    }
+
+    /// Whether the avatar has another design to show: without it there is no button and nothing is sent.
+    pub fn has_designs(&self) -> bool {
+        self.designs.can
+    }
+
+    /// The synced bits its designs take.
+    pub(crate) fn design_bits(&self) -> u32 {
+        self.designs.bits
+    }
+
+    /// Change design was pressed: one design on, after those still to come.
+    pub fn next_design(&mut self) {
+        if self.designs.can {
+            self.designs.waiting = (self.designs.waiting + 1).min(contract::DESIGNS.len() as u8);
+        }
+    }
+
+    /// The pulse's next edge, when it is time for it.
+    pub(crate) fn design_parameters(&mut self, now: Instant) -> Vec<Message> {
+        let d = &mut self.designs;
+        if !d.can || d.until.is_some_and(|t| now < t) || (!d.on && d.waiting == 0) {
+            return Vec::new();
+        }
+        if !d.on {
+            d.waiting -= 1;
+        }
+        d.on = !d.on;
+        d.until = Some(now + PULSE);
+        vec![(crate::runtime::parameter(contract::NEXT_DESIGN), OscType::Bool(d.on))]
+    }
+
+    /// When [`Self::design_parameters`] has something to say, if it does.
+    pub(crate) fn design_due(&self, now: Instant) -> Option<Instant> {
+        let d = &self.designs;
+        (d.can && (d.on || d.waiting > 0)).then(|| d.until.map_or(now, |t| t.max(now)))
     }
 
     pub(crate) fn light(&mut self, rgb: [u8; 3], now: Instant) -> bool {
@@ -452,6 +516,53 @@ mod tests {
         p.wanted.tag = Some(4);
         let after_tag = run(&mut p, t0 + Duration::from_secs(7), Duration::from_secs(2));
         assert_eq!(after_tag[0], clear, "another broadcast starts from nothing");
+    }
+
+    /// What is said over `ms`, a look every 10 ms: when, and whether on.
+    fn designs_said(p: &mut PlayerOut, from: Instant, ms: u64) -> Vec<(u64, bool)> {
+        (0..ms).step_by(10).filter_map(|at| {
+            let said = p.design_parameters(from + Duration::from_millis(at));
+            assert!(said.len() <= 1 && said.iter().all(|(a, _)| a.ends_with("/N4N0/Player/NextDesign")));
+            said.first().map(|(_, v)| (at, *v == OscType::Bool(true)))
+        }).collect()
+    }
+
+    #[test]
+    fn an_avatar_without_other_designs_is_offered_and_told_nothing() {
+        let t = Instant::now();
+        let mut p = PlayerOut::default();
+        for (present, named) in [(true, ""), (false, contract::NEXT_DESIGN)] {
+            p.avatar(present, Some(8));
+            p.designs_of(|n| n == named);
+            p.next_design();
+            assert!(!p.has_designs() && p.design_due(t).is_none() && p.design_bits() == 0);
+            assert!(designs_said(&mut p, t, 1_000).is_empty());
+        }
+    }
+
+    #[test]
+    fn each_press_is_a_rise_of_its_own_open_or_closed() {
+        let t = Instant::now();
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.designs_of(|n| [contract::NEXT_DESIGN, "N4N0/Player/DesignBit0", "N4N0/Player/DesignBit1"].contains(&n));
+        assert!(p.has_designs() && !p.wanted.open && p.design_bits() == 2);
+        assert!(designs_said(&mut p, t, 500).is_empty(), "nothing before a press");
+        // Two at once: on 200 ms, off 200 ms, and again.
+        p.next_design();
+        p.next_design();
+        assert_eq!(p.design_due(t), Some(t));
+        assert_eq!(designs_said(&mut p, t, 3_000), [(0, true), (200, false), (400, true), (600, false)]);
+        assert_eq!(p.design_due(t + Duration::from_secs(3)), None);
+        // Another avatar read in the middle of one: what is still to come is dropped, the pulse under way ends.
+        let t = t + Duration::from_secs(10);
+        p.next_design();
+        p.next_design();
+        assert_eq!(designs_said(&mut p, t, 100), [(0, true)]);
+        p.avatar(true, Some(8));
+        assert!(designs_said(&mut p, t, 1_000).is_empty(), "not known yet");
+        p.designs_of(|n| n == contract::NEXT_DESIGN);
+        assert_eq!(designs_said(&mut p, t, 1_000), [(200, false)]);
     }
 
     #[test]

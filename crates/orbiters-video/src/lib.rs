@@ -19,6 +19,7 @@ pub mod mixer;
 mod mic;
 pub mod mp4_edit;
 pub mod player;
+pub mod sound_file;
 mod sps;
 #[cfg(any(windows, target_os = "macos", test))]
 pub mod voice;

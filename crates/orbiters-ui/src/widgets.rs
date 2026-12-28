@@ -774,9 +774,10 @@ fn squircle_stroke_mesh_fast(rect: Rect, radius: f32, stroke: Stroke, feather: f
     mesh
 }
 
-/// A raised panel (popovers, toasts, dialogs) with the website's soft shadow.
+/// A raised panel (popovers, toasts, dialogs) with the website's soft shadow. One that opens over the page is made of what elements are
+/// (Settings, Appearance, "Cards, buttons and fields").
 pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
-    if !painter.clip_rect().intersects(rect.expand(44.0)) {
+    if !painter.clip_rect().intersects(rect.expand(44.0)) || crate::glass::popover(painter, rect, radius).is_some() {
         return;
     }
     if retro::on() {
@@ -784,7 +785,8 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
         return;
     }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
-    frame(painter, rect, radius, theme::surface_strong());
+    let plain = crate::looks::now().elements != crate::looks::Fill::Transparent && painter.layer_id() != egui::LayerId::background();
+    frame(painter, rect, radius, if plain { crate::surface::opaque(theme::surface_strong()) } else { theme::surface_strong() });
     if crate::looks::corners() != crate::looks::Corners::Squircle {
         paint::stroke_squircle(painter, rect, theme::squircle(radius), theme::hairline());
         return;
@@ -1378,7 +1380,7 @@ mod segmented_tests {
     }
 }
 
-/// Switch: the knob springs across, the track turns Orbiters green. Acts on press.
+/// Switch: the knob springs across, the track turns to the accent and the knob to what can be told from it. Acts on press.
 pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool {
     mark_control(&salt_key(&id_salt), "toggle", Rect::NOTHING);
     let id = ui.scope_id().with(id_salt);
@@ -1413,7 +1415,8 @@ pub fn toggle(ui: &mut Ui, id_salt: impl egui::AsIdSalt, on: &mut bool) -> bool 
     let knob_r = 10.0 * (1.0 - 0.08 * press);
     let x = track.left() + 4.0 + knob_r + k * (track.width() - 8.0 - knob_r * 2.0);
     let c = pos2(x, track.center().y);
-    p.circle_filled(c, knob_r, Color32::WHITE);
+    let accent = theme::accent();
+    p.circle_filled(c, knob_r, theme::mix(Color32::WHITE, crate::look::knob_on(accent, theme::on_accent()), fill));
     resp.on_hover_cursor(CursorIcon::PointingHand);
     changed
 }

@@ -200,6 +200,7 @@ impl Harness {
         snap.bridge.part = installed();
         snap.n4n0.player = true;
         snap.n4n0.player_light = true;
+        snap.n4n0.player_designs = true;
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
@@ -928,7 +929,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 50] = [
+const DEPENDENT: [&str; 52] = [
     "appearance.palette",
     "appearance.accent",
     "appearance.own-accent",
@@ -940,6 +941,7 @@ const DEPENDENT: [&str; 50] = [
     "appearance.corners",
     "appearance.frames",
     "appearance.elements",
+    "appearance.glass",
     "appearance.retro-color",
     "appearance.retro-pictures",
     "appearance.background-colors",
@@ -957,6 +959,7 @@ const DEPENDENT: [&str; 50] = [
     "n4n0.direct-calls",
     "n4n0.call-ring",
     "n4n0.call-ring-volume",
+    "n4n0.player-design",
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
@@ -1041,7 +1044,7 @@ fn under_calls() -> Vec<DepState> {
 /// account with Calls on or off, each translator with and without models, an agreement given or not, a hint or none.
 fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
-    use orbiters_core::appearance::Background;
+    use orbiters_core::appearance::{Background, Fill};
     vec![
         ("appearance.palette", of_look()),
         ("appearance.accent", of_look()),
@@ -1115,6 +1118,15 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a picture of your own as the background")),
             ],
         ),
+        // The glass's controls show while either of the two that can be of glass is.
+        (
+            "appearance.glass",
+            vec![
+                ("frames of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Glass), Some(Fill::Plain)), None),
+                ("elements of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Plain), Some(Fill::Glass)), None),
+                ("nothing of glass", |h| (h.snap.settings.appearance.frames, h.snap.settings.appearance.elements) = (Some(Fill::Plain), Some(Fill::Plain)), Some("Shown while something is made of Glass")),
+            ],
+        ),
         (
             "appearance.blur",
             vec![
@@ -1143,6 +1155,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("n4n0.direct-calls", under_calls()),
         ("n4n0.call-ring", under_calls()),
         ("n4n0.call-ring-volume", under_calls()),
+        ("n4n0.player-design", vec![("several designs", |_| {}, None), ("one design", |h| h.snap.n4n0.player_designs = false, Some("This avatar has no other design of the player. Choose more in My Avatar and upload it again."))]),
         (
             "n4n0.player-light-strength",
             vec![

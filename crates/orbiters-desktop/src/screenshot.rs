@@ -71,6 +71,8 @@ mod avatar_gun;
 mod usage_live;
 mod b1252_figure;
 mod b1252_home;
+mod b1260_quick;
+mod b1260_avatar;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -2962,6 +2964,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-setup",
         "projects-setup-closed",
         "projects-setup-done",
+        "projects-setup-several",
+        "projects-setup-several-some",
         "projects-setup-declined",
         "projects-setup-failed",
         "projects-installed",
@@ -3776,10 +3780,14 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1239_download::append(&mut scenarios);
     b1252_home::append(&mut scenarios);
     b1252_figure::append(&mut scenarios);
+    appearance::append_glass(&mut scenarios);
     // Batch 1253: Play in VR on a Mac.
     mac_b1253_vr::append(&mut scenarios);
     // Batch 1260: the friends' graph, and Explore groups' placements and pictures.
     b1260_graph::append(&mut scenarios);
+    // Batch 1260: small things that were in the way.
+    b1260_quick::append(&mut scenarios);
+    b1260_avatar::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4136,6 +4144,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
         b1252_home::wait(&ctx, &mut app, sc.name, f);
+        b1260_avatar::stage(&ctx, &mut app, sc.name, f);
         b1239_person::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
@@ -4154,6 +4163,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
+        b1260_quick::stage(&ctx, &mut app, sc, f);
         b1246_automations::stage(&ctx, &mut app, sc, f);
         b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
@@ -4484,7 +4494,14 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             capture || f + b1252_figure::painted(sc.name) >= sc.frames,
         )?;
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
+        // What of the page is neither one of its surfaces nor opaque (appearance.md, "A sweep of the pages").
+        if f + 2 == sc.frames {
+            orbiters_ui::surface::left_as_they_are();
+        }
         if f + 1 == sc.frames {
+            for (rect, color) in orbiters_ui::surface::left_as_they_are() {
+                println!("scene {}: left as it is: {:.0},{:.0} {:.0}x{:.0} {color:?}", sc.name, rect.left(), rect.top(), rect.width(), rect.height()); // i18n: not shown
+            }
             println!("scene {}: the foreground is held: {}", sc.name, orbiters_ui::front::held(&ctx)); // i18n: not shown
             // Batch 1201 D round 4 (owner: a modal "scrolls the elements behind instead"): with a layer holding the
             // foreground, the wheel anywhere in the window goes to it or to what floats over it, never to the page.

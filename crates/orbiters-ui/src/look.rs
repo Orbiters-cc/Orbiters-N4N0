@@ -198,6 +198,14 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// The least a white knob stands off its switch's track: what it does on Orbiters' own green (1.87).
+const WHITE_KNOB: f32 = 1.8;
+
+/// A switch's knob on a track of `track`: white, or `dark` (what is written on that colour) where white could not be told from it.
+pub fn knob_on(track: Color32, dark: Color32) -> Color32 {
+    if contrast(Color32::WHITE, track) >= WHITE_KNOB { Color32::WHITE } else { dark }
+}
+
 /// `top` (premultiplied, as painted) over an opaque `ground`.
 pub fn over(top: Color32, ground: Color32) -> Color32 {
     let k = 1.0 - top.a() as f32 / 255.0;
@@ -354,6 +362,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Batch 1260: on a white accent the knob of a switch that is on was white on white.
+    #[test]
+    fn a_switch_that_is_on_is_readable_whatever_the_accent() {
+        let mut dark = 0;
+        for tint in Tint::ALL {
+            for accent in ACCENTS.iter().copied().map(|a| parse_hex(a).unwrap()).chain((0..=0xfff).step_by(37).map(|v: u32| Color32::from_rgb((v >> 8) as u8 * 17, (v >> 4 & 15) as u8 * 17, (v & 15) as u8 * 17))) {
+                let t = Tokens::of(&Look { tint, accent });
+                let knob = knob_on(t.accent, t.on_accent);
+                assert!(contrast(knob, t.accent) >= WHITE_KNOB, "{tint:?} {}: the knob is {:.2} on its track", hex(accent), contrast(knob, t.accent));
+                // The track itself stands off the pages, on as well as off, and off its knob is white on dark.
+                assert!(contrast(t.accent, t.ink_800) >= 3.0, "{tint:?} {}", hex(accent));
+                assert!(contrast(Color32::WHITE, t.ink_600) >= 3.0);
+                dark += usize::from(knob != Color32::WHITE);
+            }
+        }
+        assert!(dark > 0);
+        let own = Tokens::ORBITERS;
+        assert_eq!(knob_on(own.accent, own.on_accent), Color32::WHITE, "Orbiters' own switch is as it was");
+        let white = Tokens::of(&Look { tint: Tint::Zinc, accent: Color32::WHITE });
+        assert!(contrast(knob_on(white.accent, white.on_accent), white.accent) >= AA);
     }
 
     #[test]

@@ -256,7 +256,13 @@ impl Controller {
             let mut reader = account.as_deref().filter(|_| !cfg!(test)).and_then(|a| orbiters_core::history_store::Reader::open(&orbiters_core::history_store::file(a), a));
             let mut presence = |id: &str| reader.as_mut().and_then(|r| r.raw(id, now).ok()).map(|raw| (raw.friend_sessions, raw.friend_observed));
             let offset = orbiters_core::presence_history::local_offsets(now);
-            return online_soon(&friends, &mut presence, subject, now, &offset);
+            let mut out = online_soon(&friends, &mut presence, subject, now, &offset);
+            // Who is here now comes first (batch 1260: asked who to join, the answer named only friends who might come later).
+            if subject.is_none_or(|s| s.trim().is_empty()) {
+                out["in_the_game_now"] = super::friend_watch::to_join(&s).into_iter().take(LISTED).collect();
+                out["who_to_join"] = json!("If the owner asks who to join or play with: name those of in_the_game_now, never only those who might come later."); // i18n: not shown
+            }
+            return out;
         }
         // Tests never read this computer's VRCX or VRCNext.
         let local = if cfg!(test) { Vec::new() } else { mh::read_local(account.as_deref(), since) };

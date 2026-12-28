@@ -158,7 +158,7 @@ impl Corners {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fill {
-    /// As the window has always drawn it: a dark wash.
+    /// As the window was drawn at first: a dark wash.
     #[default]
     Transparent,
     /// Nothing shines through.
@@ -171,8 +171,9 @@ pub enum Fill {
 
 impl Fill {
     pub const ALL: [Fill; 4] = [Fill::Transparent, Fill::Plain, Fill::Translucent, Fill::Glass];
-    /// What frames are of unless chosen otherwise.
-    pub const FRAMES: Fill = Fill::Glass;
+    /// What frames and elements are of unless chosen otherwise (batch 1260: translucent both).
+    pub const FRAMES: Fill = Fill::Translucent;
+    pub const ELEMENTS: Fill = Fill::Translucent;
 }
 
 /// The retro theme's colour unless another is chosen (the one of the panels around VRChat's menus).
@@ -213,6 +214,46 @@ pub struct AppearanceSettings {
     pub elements: Option<Fill>,
     /// Of the windows over a page, the friends at the right, the automation elements at the left, a project's side.
     pub frames: Option<Fill>,
+    /// What glass is like, where one of the two is of it (batch 1260).
+    pub glass: GlassLook,
+}
+
+/// What glass is like, each in percent of what it is by itself ([`GlassLook::USUAL`]). Words are readable on it whatever is chosen
+/// (`orbiters_ui::glass` holds its brightness).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassLook {
+    /// How blurred what is behind is.
+    pub blur: u8,
+    /// How far its edge bends what is behind.
+    pub refraction: u8,
+    /// The light on its edge.
+    pub edge_light: u8,
+    /// How much of the surfaces' own colour is in it.
+    pub tint: u8,
+    /// How strongly the colours behind come through.
+    pub saturation: u8,
+}
+
+impl GlassLook {
+    /// As the app is drawn.
+    pub const USUAL: GlassLook = GlassLook { blur: 100, refraction: 100, edge_light: 100, tint: 100, saturation: 100 };
+    /// The least blur: what is behind is never as sharp as the words over it.
+    pub const LEAST_BLUR: u8 = 20;
+    pub const MOST: u8 = 200;
+    pub const MOST_BLUR: u8 = 150;
+
+    /// Its values in their ranges (a hand-edited file's included).
+    pub fn bounded(self) -> Self {
+        let most = |v: u8| v.min(Self::MOST);
+        Self { blur: self.blur.clamp(Self::LEAST_BLUR, Self::MOST_BLUR), refraction: most(self.refraction), edge_light: most(self.edge_light), tint: most(self.tint), saturation: most(self.saturation) }
+    }
+}
+
+impl Default for GlassLook {
+    fn default() -> Self {
+        Self::USUAL
+    }
 }
 
 /// A blur over the person's own picture or video.
@@ -340,6 +381,7 @@ impl Default for AppearanceSettings {
             corners: None,
             elements: None,
             frames: None,
+            glass: GlassLook::USUAL,
         }
     }
 }
@@ -371,17 +413,22 @@ impl AppearanceSettings {
     }
 
     pub fn elements(&self) -> Fill {
-        self.elements.unwrap_or_default()
+        self.elements.unwrap_or(Fill::ELEMENTS)
     }
 
     pub fn frames(&self) -> Fill {
         self.frames.unwrap_or(Fill::FRAMES)
     }
 
+    /// Something is drawn of glass.
+    pub fn has_glass(&self) -> bool {
+        self.theme() == WindowTheme::Normal && (self.elements() == Fill::Glass || self.frames() == Fill::Glass)
+    }
+
     /// Orbiters' own look, whatever the switches about motion say.
     pub fn is_orbiters(&self) -> bool {
         let d = Self::default();
-        let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames());
+        let drawn = |a: &Self| (a.theme(), a.corners(), a.elements(), a.frames(), a.glass);
         drawn(self) == drawn(&d)
             && self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
             && self.background_style() == d.background_style()
@@ -513,7 +560,7 @@ mod tests {
         assert_eq!((a.background, a.picture.as_str()), (DEFAULT_BACKGROUND, "0123456789abcdef.jpg"));
     }
 
-    /// Batch 1247: who never chose gets glass frames and everything else as it was, and is told apart from who chose the same;
+    /// Batches 1247 and 1260: who never chose gets translucent frames and elements and everything else as it was, and is told apart from who chose the same;
     /// a choice an update brings is kept as chosen, one a newer version wrote is dropped alone.
     #[test]
     fn who_never_chose_how_frames_are_drawn_gets_the_usual_ones_and_a_choice_stays() {
@@ -521,7 +568,7 @@ mod tests {
         let (old, dropped) = read(r##"{ "appearance": { "version": 2, "tint": "plum", "accent": [183, 138, 255] } }"##);
         let a = old.appearance;
         assert!(dropped.is_empty(), "{dropped:?}");
-        assert_eq!((a.theme(), a.corners(), a.elements(), a.frames()), (WindowTheme::Normal, Corners::Squircle, Fill::Transparent, Fill::Glass));
+        assert_eq!((a.theme(), a.corners(), a.elements(), a.frames()), (WindowTheme::Normal, Corners::Squircle, Fill::Translucent, Fill::Translucent));
         assert_eq!((a.theme, a.corners, a.elements, a.frames, a.tint), (None, None, None, None, Tint::Plum));
         let (mine, dropped) = read(r##"{ "appearance": { "frames": "transparent", "elements": "aerogel", "corners": "rabbet", "theme": "retro", "retro_color": [1, 2, 3] } }"##);
         let mut a = mine.appearance;
@@ -530,10 +577,21 @@ mod tests {
         assert!(!a.is_orbiters());
         assert_eq!(serde_json::from_str::<AppearanceSettings>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
         a.reset();
-        assert!(a.is_orbiters() && a.frames() == Fill::Glass && a.retro_color() == [1, 2, 3]);
-        // Glass chosen by hand is Orbiters' look all the same.
-        assert!(AppearanceSettings { frames: Some(Fill::Glass), ..Default::default() }.is_orbiters());
+        assert!(a.is_orbiters() && a.frames() == Fill::Translucent && a.elements() == Fill::Translucent && a.retro_color() == [1, 2, 3]);
+        // Translucent chosen by hand is Orbiters' look all the same; what was usual before stays with who chose it.
+        assert!(AppearanceSettings { frames: Some(Fill::Translucent), ..Default::default() }.is_orbiters());
+        for (json, frames, elements) in [(r#"{ "appearance": { "frames": "glass" } }"#, Fill::Glass, Fill::Translucent), (r#"{ "appearance": { "elements": "transparent" } }"#, Fill::Translucent, Fill::Transparent)] {
+            let a = read(json).0.appearance;
+            assert_eq!((a.frames(), a.elements(), a.is_orbiters()), (frames, elements, false));
+        }
         assert!(!AppearanceSettings { frames: Some(Fill::Plain), ..Default::default() }.is_orbiters());
+        // What glass is like: as ever for who has none of it in their file, held in its range, and gone with a reset.
+        assert_eq!(a.glass, GlassLook::USUAL);
+        let (mut mine, _) = read(r#"{ "appearance": { "frames": "glass", "glass": { "blur": 3, "refraction": 250 } } }"#);
+        assert_eq!(mine.appearance.glass.bounded(), GlassLook { blur: GlassLook::LEAST_BLUR, refraction: GlassLook::MOST, ..GlassLook::USUAL });
+        assert!(mine.appearance.has_glass() && !mine.appearance.is_orbiters());
+        mine.appearance.reset();
+        assert!(mine.appearance.is_orbiters());
     }
 
     #[test]

@@ -139,8 +139,13 @@ pub(super) fn hand_player_section(ui: &mut Ui, cx: &Cx, player: &mut (crate::han
         let w = ui.available_width();
         let h = (w * 9.0 / 16.0).min(460.0) + crate::hand_player::view::CONTROLS_H;
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        if view.show(ui, rect, session).closed {
+        view.designs = cx.snap.n4n0.player_designs;
+        let did = view.show(ui, rect, session);
+        if did.closed {
             acts.push(Act::ClosePlayer);
+        }
+        if did.design {
+            crate::pages::settings_n4n0::change_design(cx);
         }
         if let Some(line) = hand_line(cx.snap.n4n0.hand.as_ref().filter(|h| h.video == session.video_id)) {
             let (note, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());

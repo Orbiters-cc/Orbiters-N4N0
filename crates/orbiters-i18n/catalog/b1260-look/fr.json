@@ -1,0 +1,15 @@
+{
+  "Glass": "Verre",
+  "How Glass looks. What is Translucent has the same blur and colors. Text stays readable whatever you pick.": "L’apparence du Verre. Ce qui est Translucide a le même flou et les mêmes couleurs. Le texte reste lisible quels que soient tes choix.",
+  "How blurred what is behind it is.": "À quel point ce qui est derrière est flou.",
+  "Refraction": "Réfraction",
+  "How far its edge bends what is behind it.": "À quel point son bord déforme ce qui est derrière.",
+  "Edge light": "Lumière du bord",
+  "How bright the line around it is.": "La luminosité de la ligne qui l’entoure.",
+  "Glass tint": "Teinte du verre",
+  "How much of the surfaces' own color is in it.": "La part de la couleur propre des surfaces.",
+  "How strongly the colors behind it come through.": "L’intensité des couleurs qui transparaissent.",
+  "Reset the glass": "Réinitialiser le verre",
+  "Shown while something is made of Glass": "Affiché tant que quelque chose est en Verre",
+  "glass blur refraction edge light border tint saturation transparent strength": "verre flou réfraction lumière bord bordure teinte saturation transparent intensité"
+}

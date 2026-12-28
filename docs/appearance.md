@@ -202,17 +202,19 @@ fixed-width letters, cut corners, whole-pixel lines. It is the window's alone: t
 ## Frames and elements
 
 A **frame** is a window that dims the page, the friends list, Automation's elements, a card of a Unity project's panel. An
-**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window has always
-drawn it: the usual for elements), *plain* (nothing shines through), *translucent* (what is behind it, blurred) or *glass* (bent
-at the edge too, and lit along the rim: the usual for frames). What opens beside a button (a menu, a small card) and a notice
-are neither: they stay as they were, and so does the picture in a viewer.
+**element** is a card, a row, a button, a field, a chip on a page or in a frame. Each is *transparent* (as the window was
+drawn at first), *plain* (nothing shines through), *translucent* (what is behind it, blurred: the usual for both since batch
+1260) or *glass* (bent at the edge too, and lit along the rim). What opens beside a button (a menu, a list, a small card, a tip)
+is made of what elements are, over what lies under it. The picture in a viewer stays as it was.
 
 | What | Draw it with |
 |---|---|
 | a window over the page | `glass::page(...)` for the page around it, then `Page::panel` or `Page::window`; `Dialog` and `viewer` do it for you |
 | a frame that is part of a page | `surface::pane`, or `surface::pane_at` in a place kept for it before its content |
 | a frame other things of its page pass under | `glass::pane_over` |
-| an element | nothing: `widgets::card`, `widgets::frame`, `rect_filled` with the theme's inks; it is found when the pass ends |
+| an element | nothing: `widgets::card`, `widgets::frame`, `rect_filled`, `circle_filled` with the theme's inks; it is found when the pass ends |
+| what opens beside its control | `widgets::panel` in the layer it opens in |
+| a band or a fade that hides what scrolls in a window | `glass::of_layer(painter)`, then `hiding` or `fade`: never a colour of one's own |
 | a drawing of cards that are none (a palette's tile) | `surface::drawing` before it |
 
 What lies in a frame is drawn in its colours: `let _words = theme::wear(&pane.tokens());` (`surface::words` where the frame is
@@ -224,14 +226,37 @@ itself again, never a grey.
   of the size and blurred twice; every frame and element of the page is a few triangles of that picture. Ten cost what one does.
   It is made again only when the background changed, so a still window copies nothing, and it is given back three passes after
   the last use and when the window is put away. A window over the page has a copy of its own, since the page is behind it.
+- **A page's fixed head is a second background.** What scrolls under it is blurred by `blur::under`; an element on it (a search
+  field, a round button) shows that blurred picture instead of the window's background, in the same frame. It is toned once for
+  all of a page's heads (`glass::tone_head`), only while something on a head asks for it.
+- **A tint is a surface too.** A notice in the warning's colour, a chosen chip, an error: the background blurred, with the colour
+  over it. What is dimmed because it cannot be used dims what lies on the surface, not the blur.
+- **The line goes around everything in a card,** a picture that fills one end of it included.
 - **One level shines through.** An element in a frame or on another element is a faint white step: glass on glass is mud, and
   the page is already behind it. On a picture everything stays as it is.
 - Without a GPU, in Optimized, and where the copy and its blurs take the GPU longer than `glass::SLOW` (its own clock),
   translucent and glass are drawn as plain, and the Theme card says so (`surface::shines_through`).
+- The glass is made on a thread of its own from the window's first frame on. A window that opens before it is there is the plain
+  one, and comes to glass over a quarter of a second once it is (`glass::Is::Waits`).
 - GPU content of its own (a 3D view) is not in a copy: the page under it is.
 
-Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`, `TRANSLUCENT`); `brightest` is the grey nothing in the body passes.
+Its look is a `Material` (`PANEL`, `CLEAR`, `FROSTED`, `TRANSLUCENT`); `brightest` is the grey nothing in the body passes. The
+person tunes it while something is made of Glass (Settings, Appearance, "Glass"; `AppearanceSettings::glass`, in percent of what it
+is by itself, to `glass::tune`): blur, refraction, edge light, tint and saturation. `brightest` is not theirs to choose, so words
+pass on every tuning. What is translucent shows the same copy, so it has the same blur and colours.
+
+**A window the desktop is seen through** (`glass::see_through(Some(opacity))`): what lies behind the window cannot be read, so a
+surface over it is the theme's darkest colour at the panels' opacity, with the edge light, the line and the shadow, and without
+refraction and blur; what the window itself has under a surface is blurred as ever. The opacity is never less than what keeps
+words at 4.5:1 over a white desktop.
+
+### A sweep of the pages
+
+`--screenshot` with `--looks squircle:translucent:translucent` prints, for each scene, `left as it is: <where> <colour>` for every
+surface of the page that lets something through and is not one of the elements. None is what a page should print; what it does
+print is a drawing of a surface's own that should use one of the helpers above.
 
 `--screenshot ... --looks <corners>:<elements>:<frames>` draws any scene in them (`sharp:glass:plain`), `--glass
 solid|clear|panel|frosted` another material. `--gpu-bench frametime --surfaces glass:transparent/transparent:transparent` measures
-Home with its friends list (frames, then elements; `retro` among them: the retro theme); `--glass solid/panel` a person's window.
+Home with its friends list (frames, then elements; `retro` among them: the retro theme; `glass:glass+notice`: the first start's
+notice open over it); `--glass solid/panel` a person's window.

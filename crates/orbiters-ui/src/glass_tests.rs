@@ -240,3 +240,73 @@ fn a_moving_background_moves_behind_the_glass() {
     assert_eq!(two, one + 1, "another");
     assert!(seen.r().max(seen.g()).max(seen.b()) > 30 && seen != later, "the background is in it: {seen:?}, {later:?}");
 }
+
+/// The first window after a start opens before the glass is made: it is the plain one until then, asks for a frame when the glass is
+/// there, and comes to it without a jump; the next one is glass from its first frame, and so is the first where something of the page
+/// had it made ahead.
+#[test]
+fn a_window_that_opens_before_the_glass_is_there_comes_to_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Some((mut gpu, ctx)) = started() else { return };
+    not_at_once(&mut gpu.textures().write().callback_resources);
+    surface::set_textures(&ctx, gpu.textures());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let a = asked.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        a.fetch_add(1, Ordering::Relaxed);
+    });
+    let rect = middle(SIZE);
+    let page = |p: &Painter| {
+        p.rect_filled(p.clip_rect(), 0.0, Color32::from_rgb(230, 150, 60));
+    };
+    let mut time = 0.0;
+    let mut shot = |open: bool| {
+        time += 1.0 / 60.0;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(time), ..Default::default() };
+        let ui = |ui: &mut egui::Ui| {
+            page(ui.painter());
+            if open {
+                crate::front::layer(ui.ctx(), layer(), true);
+                let over = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).layer_id(layer()));
+                panel(over.painter(), Id::unique(ID), ui.ctx().content_rect(), rect, 24.0, 1.0);
+            }
+        };
+        let looks = crate::looks::Looks { frames: Fill::Glass, ..crate::looks::Looks::ORBITERS };
+        let picture = crate::looks::with(looks, || gpu.frame(&ctx, input, ui, true)).expect("a frame").expect("its picture");
+        let at = |p: Pos2| picture.pixels[p.x as usize + p.y as usize * SIZE.x as usize];
+        // (In it, and on the page around it.)
+        [at(rect.center()), at(pos2(20.0, SIZE.y * 0.5))]
+    };
+    // (egui asks for a few frames of its own at first.)
+    for _ in 0..3 {
+        shot(true);
+    }
+    let plain = shot(true);
+    let there = |ctx: &Context| surface::textures(ctx).is_some_and(|t| t.read().callback_resources.get::<GlassResources>().is_some_and(|g| g.made.get().is_some()));
+    assert!(!there(&ctx), "made in no time: nothing to see here");
+    let before = asked.load(Ordering::Relaxed);
+    for _ in 0..1200 {
+        if there(&ctx) && asked.load(Ordering::Relaxed) > before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(asked.load(Ordering::Relaxed) > before, "a frame is asked for when it is there");
+    let mut last = plain;
+    let apart = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+    let mut seen = vec![plain];
+    for _ in 0..24 {
+        let now = shot(true);
+        for (a, b) in now.into_iter().zip(last) {
+            assert!(apart(a, b) <= 14, "a jump: {seen:?}, then {now:?}");
+        }
+        seen.push(now);
+        last = now;
+    }
+    assert!(apart(last[0], plain[0]) > 8, "it is of what is behind it by now: {seen:?}");
+    assert_eq!(shot(true), last, "and stays");
+    shot(false);
+    shot(false);
+    let next = shot(true);
+    assert!(next.into_iter().zip(last).all(|(a, b)| apart(a, b) <= 2), "the next one is glass at once: {next:?}, {last:?}");
+}

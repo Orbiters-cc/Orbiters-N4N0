@@ -183,7 +183,8 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
             // the one it has, it would come out garbled. The content stays sharp for this one frame.
             return;
         }
-        if let Some(callback) = blurred(ctx, layer, id, &textures, from..at, band, size, ppp) {
+        if let Some(mut callback) = blurred(ctx, layer, id, &textures, from..at, band, size, ppp) {
+            callback.heads = crate::surface::on_head(ctx, band);
             painter.set(at, egui_wgpu::Callback::new_paint_callback(band, callback));
         }
     });
@@ -255,8 +256,9 @@ fn blurred(ctx: &egui::Context, layer_id: egui::LayerId, id: Id, textures: &Text
                         && b.requested_size == size
                         && b.targets.is_some()
                         && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), source(&renderer, tid)) {
-                            // (One of the app's own may show something else by now.)
-                            (_, Some((Source::Native(_), _))) if !crate::glass::toned_now(&renderer.callback_resources).same(tid, b.toned) => false,
+                            // (One of the app's own may show something else by now. The surfaces' picture is made anew only when this frame
+                            // is drawn: whether it was is seen then, [`Band::redraw`].)
+                            (_, Some((Source::Native(_), _))) if !crate::glass::toned_now(&renderer.callback_resources).holds(tid) => false,
                             (Some((mirrored, _)), Some((cur, _))) => *mirrored == cur,
                             (None, None) => true,
                             _ => false,
@@ -274,6 +276,7 @@ fn blurred(ctx: &egui::Context, layer_id: egui::LayerId, id: Id, textures: &Text
                     shape_fingerprint: Some(shape_fp),
                     cached: true,
                     pass,
+                    heads: None,
                 });
             }
         }
@@ -333,6 +336,7 @@ fn blurred(ctx: &egui::Context, layer_id: egui::LayerId, id: Id, textures: &Text
             shape_fingerprint: shape_fp,
             cached: false,
             pass,
+            heads: None,
         })
     })
 }
@@ -795,6 +799,8 @@ pub(crate) fn step(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module:
     })
 }
 
+static BLURS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A band not drawn for this many passes gives its textures back (a page left).
 const FORGET_AFTER: u64 = 4;
 
@@ -816,10 +822,15 @@ struct Band {
     shows_shape: Option<u64>,
     /// The pass it was last drawn in.
     pass: u64,
-    /// How many times its content was blurred.
+    /// How many times its content was blurred, and which of all bands' blurs the last one was.
     blurs: u64,
+    stamp: u64,
     /// Which one of [`crate::surface`]'s pictures it was drawn with.
     toned: u64,
+    /// The triangles its renderer holds, where some are drawn with such a picture: drawn again when that is another one while the
+    /// shapes are as they were (a background that moves behind a page that stands still).
+    kept: Vec<ClippedPrimitive>,
+    kept_ppp: f32,
 }
 
 struct Targets {
@@ -989,7 +1000,11 @@ impl Band {
             shows: None,
             shows_shape: None,
             pass: 0,
-            toned: 0, blurs: 0,
+            blurs: 0,
+            stamp: 0,
+            toned: 0,
+            kept: Vec::new(),
+            kept_ppp: 1.0,
         }
     }
 
@@ -1027,6 +1042,7 @@ impl Band {
             self.renderer.free_texture(&mine);
         }
         self.targets = None;
+        self.kept = Vec::new();
         self.shows = None;
         self.shows_shape = None;
         self.last_uniform_key = None;
@@ -1119,6 +1135,59 @@ impl Band {
         send(PASSES - 1, [0.0, 0.0, 0.0, if linear_target { 1.0 } else { 0.0 }], [[0.0; 4]; PAIRS]);
         self.last_uniform_key = Some(key);
     }
+
+    /// Draws `primitives`, which its renderer holds, and blurs that.
+    fn redraw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, steps: &Steps, primitives: &[ClippedPrimitive], screen: &egui_wgpu::ScreenDescriptor, linear_target: bool) {
+        let ppp = screen.pixels_per_point;
+        let bar = self.size[1] as f32 - BAR * ppp;
+        self.numbers(queue, ppp, bar, linear_target);
+        if let Some(t) = &self.targets {
+            self.renderer.render(&mut begin(encoder, &t.content), primitives, screen);
+            match steps {
+                Steps::Dispatched { half, blur, all, .. } => {
+                    let mut p = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("orbiters blur"), timestamp_writes: None }); // i18n: not shown (names a graphics debugger shows)
+                    // `into` holds the copies, then the blurs along the rows, those down the columns, and all together.
+                    let mut run = |pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, into: usize, dim: [u32; 2]| {
+                        p.set_pipeline(pipeline);
+                        p.set_bind_group(0, group, &[]);
+                        p.set_bind_group(1, &t.into[into], &[]);
+                        p.dispatch_workgroups(dim[0].div_ceil(8), dim[1].div_ceil(8), 1);
+                    };
+                    for (i, (group, dim)) in t.half_groups.iter().zip(t.copy_sizes).enumerate() {
+                        run(half, group, i, dim);
+                    }
+                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
+                        let dim = t.copy_sizes[copy - 1];
+                        run(blur, &t.across_groups[i], COPIES + i, dim);
+                        run(blur, &t.wide_groups[i], COPIES + WIDE.len() + i, dim);
+                    }
+                    run(all, &t.all_group, COPIES + 2 * WIDE.len(), self.size);
+                }
+                Steps::Drawn { half, blur, all } => {
+                    // `from`: nothing above that row (of `dim`'s) is read.
+                    let mut run = |pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, target: &wgpu::TextureView, dim: [u32; 2], from: u32| {
+                        let mut p = begin(encoder, target);
+                        p.set_scissor_rect(0, from, dim[0], dim[1] - from);
+                        p.set_pipeline(pipeline);
+                        p.set_bind_group(0, group, &[]);
+                        p.draw(0..3, 0..1);
+                    };
+                    for ((group, copy), dim) in t.half_groups.iter().zip(&t.copies).zip(t.copy_sizes) {
+                        run(half, group, copy, dim, 0);
+                    }
+                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
+                        let dim = t.copy_sizes[copy - 1];
+                        let [across_from, wide_from] = first_rows(i, bar, ppp, dim[1]);
+                        run(blur, &t.across_groups[i], &t.across[i], dim, across_from);
+                        run(blur, &t.wide_groups[i], &t.wide[i], dim, wide_from);
+                    }
+                    run(all, &t.all_group, &t.all, self.size, 0);
+                }
+            }
+            self.blurs += 1;
+            self.stamp = BLURS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// The first rows [`WIDE`]'s blur `i` is needed from (in a copy `rows` high), along the rows then down the columns. Above the
@@ -1168,6 +1237,17 @@ struct BlurCallback {
     cached: bool,
     /// The pass it was made in.
     pass: u64,
+    /// Something that sits on the band shows what passes under it: where that is drawn for it.
+    heads: Option<crate::surface::OnHead>,
+}
+
+impl BlurCallback {
+    /// Draws what surfaces on the band are drawn with, where it is another picture by now ([`crate::glass::tone_head`]).
+    fn on_heads(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) {
+        let Some(heads) = &self.heads else { return };
+        let Some((blurs, soft, clear)) = resources.get::<BlurResources>().and_then(|r| r.bands.get(&self.id)).and_then(|b| Some((b.stamp, b.targets.as_ref()?.wide[0].clone(), b.targets.as_ref()?.wide[WIDE.len() - 1].clone()))) else { return };
+        crate::glass::tone_head(device, queue, encoder, resources, heads, self.id, blurs, [&soft, &clear], self.size[1] as f32 / self.ppp - BAR);
+    }
 }
 
 /// Lets go of the textures of bands no longer drawn; one renderer is kept for the next band.
@@ -1217,9 +1297,15 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             if let Some(band) = res.bands.get_mut(&self.id) {
                 if band.shows_shape == self.shape_fingerprint && band.requested_size == self.size && band.targets.is_some() {
                     band.pass = self.pass;
-                    return Vec::new();
+                    if !band.kept.is_empty() && band.mirrored.keys().any(|id| toned.holds(id) && !toned.same(id, band.toned)) {
+                        let kept = std::mem::take(&mut band.kept);
+                        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: band.size, pixels_per_point: band.kept_ppp };
+                        band.redraw(queue, encoder, &res.steps, &kept, &screen, res.linear_target);
+                        (band.kept, band.toned) = (kept, toned.version);
+                    }
                 }
             }
+            self.on_heads(device, queue, encoder, resources);
             return Vec::new();
         }
         let mut band = res.bands.remove(&self.id).or_else(|| res.spare.take()).unwrap_or_else(|| Band::new(device));
@@ -1238,6 +1324,7 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             // Nothing under the band changed: last frame's blur is still right.
             band.shows_shape = self.shape_fingerprint;
             res.bands.insert(self.id, band);
+            self.on_heads(device, queue, encoder, resources);
             return Vec::new();
         }
         // Rewrite texture IDs in place (zero vertex/index Vec cloning!).
@@ -1255,57 +1342,16 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         });
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp };
         let commands = band.renderer.update_buffers(device, queue, encoder, &primitives, &screen);
-        let bar = size[1] as f32 - BAR * ppp;
-        band.numbers(queue, ppp, bar, res.linear_target);
-        if let Some(t) = &band.targets {
-            band.renderer.render(&mut begin(encoder, &t.content), &primitives, &screen);
-            match &res.steps {
-                Steps::Dispatched { half, blur, all, .. } => {
-                    let mut p = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("orbiters blur"), timestamp_writes: None }); // i18n: not shown (names a graphics debugger shows)
-                    // `into` holds the copies, then the blurs along the rows, those down the columns, and all together.
-                    let mut run = |pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, into: usize, dim: [u32; 2]| {
-                        p.set_pipeline(pipeline);
-                        p.set_bind_group(0, group, &[]);
-                        p.set_bind_group(1, &t.into[into], &[]);
-                        p.dispatch_workgroups(dim[0].div_ceil(8), dim[1].div_ceil(8), 1);
-                    };
-                    for (i, (group, dim)) in t.half_groups.iter().zip(t.copy_sizes).enumerate() {
-                        run(half, group, i, dim);
-                    }
-                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
-                        let dim = t.copy_sizes[copy - 1];
-                        run(blur, &t.across_groups[i], COPIES + i, dim);
-                        run(blur, &t.wide_groups[i], COPIES + WIDE.len() + i, dim);
-                    }
-                    run(all, &t.all_group, COPIES + 2 * WIDE.len(), size);
-                }
-                Steps::Drawn { half, blur, all } => {
-                    // `from`: nothing above that row (of `dim`'s) is read.
-                    let mut run = |pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, target: &wgpu::TextureView, dim: [u32; 2], from: u32| {
-                        let mut p = begin(encoder, target);
-                        p.set_scissor_rect(0, from, dim[0], dim[1] - from);
-                        p.set_pipeline(pipeline);
-                        p.set_bind_group(0, group, &[]);
-                        p.draw(0..3, 0..1);
-                    };
-                    for ((group, copy), dim) in t.half_groups.iter().zip(&t.copies).zip(t.copy_sizes) {
-                        run(half, group, copy, dim, 0);
-                    }
-                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
-                        let dim = t.copy_sizes[copy - 1];
-                        let [across_from, wide_from] = first_rows(i, bar, ppp, dim[1]);
-                        run(blur, &t.across_groups[i], &t.across[i], dim, across_from);
-                        run(blur, &t.wide_groups[i], &t.wide[i], dim, wide_from);
-                    }
-                    run(all, &t.all_group, &t.all, size, 0);
-                }
-            }
-            band.blurs += 1;
+        band.redraw(queue, encoder, &res.steps, &primitives, &screen, res.linear_target);
+        if band.targets.is_some() {
             band.shows = Some(self.fingerprint);
             band.shows_shape = self.shape_fingerprint;
             band.toned = toned.version;
         }
+        let toned_in_it = self.textures.iter().any(|(id, ..)| toned.holds(id));
+        (band.kept, band.kept_ppp) = (if toned_in_it { primitives } else { Vec::new() }, ppp);
         res.bands.insert(self.id, band);
+        self.on_heads(device, queue, encoder, resources);
         commands
     }
 

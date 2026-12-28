@@ -16,6 +16,8 @@ pub struct Offscreen {
     queue: wgpu::Queue,
     renderer: crate::blur::Textures,
     format: wgpu::TextureFormat,
+    /// What a frame starts from.
+    clear: wgpu::Color,
 }
 
 impl Offscreen {
@@ -124,7 +126,12 @@ impl Offscreen {
         crate::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
         crate::background::at_once(&mut renderer.callback_resources);
         crate::glass::at_once(&mut renderer.callback_resources);
-        Ok(Self { adapter, device, queue, renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)), format })
+        Ok(Self { adapter, device, queue, renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)), format, clear: wgpu::Color::BLACK })
+    }
+
+    /// Frames start from nothing instead of black, as in a window the desktop is seen through: a picture's alpha says how much of it is.
+    pub fn over_nothing(&mut self) {
+        self.clear = wgpu::Color::TRANSPARENT;
     }
 
     /// The GPU frames render on.
@@ -223,7 +230,7 @@ impl Offscreen {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear), store: wgpu::StoreOp::Store },
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,

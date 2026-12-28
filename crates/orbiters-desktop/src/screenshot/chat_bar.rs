@@ -670,5 +670,13 @@ pub(super) fn cards_shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, 
     ]
     .into();
     open(gpu, online, "chat-cards-who-online", &|s| s.wait(0.3))?;
+    // Batch 1260: "who should I join?": those here now, each with their card.
+    let mut join = base.clone();
+    join.n4n0.lines = vec![
+        line(N4n0Who::You, &said("who should I join?", "qui je peux rejoindre ?", "誰にジョインすればいい？"), 1),
+        answer(&orbiters_i18n::tr!("Join {name} in {world}.", name = "Pebble", world = "Rooftop Bar"), vec![Cited::User { id: u1.into(), name: "Pebble".into() }]),
+    ]
+    .into();
+    open(gpu, join, "chat-cards-who-to-join", &|s| s.wait(0.3))?;
     Ok(())
 }

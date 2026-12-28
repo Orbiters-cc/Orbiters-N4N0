@@ -1263,6 +1263,26 @@ pub fn banner(p: &egui::Painter, rect: Rect, radius: f32, texture: &egui::Textur
     paint::fill_convex(p, &points, |at| theme::alpha(fill, 1.0 - shows(at)));
 }
 
+/// Where a nameplate's picture of the size `picture` lies on `plate`, and which part of it: as VRChat draws it, as high as the plate, at
+/// its right end, in its own proportions; one wider than the plate shows its right end.
+pub(super) fn nameplate_at(picture: egui::Vec2, plate: Rect) -> (Rect, Rect) {
+    let whole = plate.height() * picture.x / picture.y.max(1.0);
+    let w = whole.min(plate.width());
+    let part = (w / whole.max(0.001)).clamp(0.0, 1.0);
+    (Rect::from_min_max(pos2(plate.right() - w, plate.top()), plate.max), Rect::from_min_max(pos2(1.0 - part, 0.0), pos2(1.0, 1.0)))
+}
+
+/// A person's nameplate behind their row, thinning out to its left under their words. (As a banner, over the whole row, it showed a part
+/// of it, enlarged.)
+pub(super) fn nameplate_picture(p: &egui::Painter, plate: Rect, radius: f32, texture: &egui::TextureHandle, strength: f32) {
+    let (at, uv) = nameplate_at(texture.size_vec2(), plate);
+    let most = if orbiters_ui::retro::on() { 0.36 } else { 0.72 };
+    let fades = at.width() * 0.8;
+    let shows = |x: f32| most * anim::ease::in_out(((x - at.left()) / fades.max(1.0)).clamp(0.0, 1.0));
+    let stops: [f32; 6] = std::array::from_fn(|i| at.left() + fades * i as f32 / 5.0);
+    paint::texture_graded(p, &outline(plate, radius), at, texture.id(), uv, paint::Along::Across, &stops, |q| theme::white(strength * shows(q.x)));
+}
+
 /// What a picture behind a row is cut to: the row's own shape.
 fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
     orbiters_ui::retro::card_outline(rect, radius).unwrap_or_else(|| paint::squircle_points(rect, radius))
@@ -1272,8 +1292,9 @@ fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
 /// wash, fading into `fill` towards the left from `from`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn backdrop(p: &egui::Painter, rect: Rect, radius: f32, state: &mut State, look: &orbiters_core::launcher::Look, fill: Color32, from: f32, strength: f32) {
-    let picture = state.picture(&look.nameplate).or_else(|| state.picture(&look.banner));
-    if let Some(texture) = picture {
+    if let Some(texture) = state.picture(&look.nameplate) {
+        nameplate_picture(p, rect, radius, &texture, strength);
+    } else if let Some(texture) = state.picture(&look.banner) {
         banner(p, rect, radius, &texture, fill, from, strength);
     } else if let Some([r, g, b]) = look.banner_colour {
         let c = Color32::from_rgb(r, g, b);
@@ -1462,9 +1483,9 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, over: Option<
         let p = ui.painter().clone();
         for (filled, text) in parts {
             if filled {
-                p.circle_filled(pos2(x + 4.0, cy), 4.0, theme::accent());
+                p.circle_filled(pos2(x + 4.0, cy), 4.0, theme::OK);
             } else {
-                p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, theme::accent()));
+                p.circle_stroke(pos2(x + 4.0, cy), 3.3, egui::Stroke::new(1.6, theme::OK));
             }
             x = widgets::text(&p, pos2(x + 13.0, cy), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2())).right() + 14.0;
         }

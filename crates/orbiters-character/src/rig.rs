@@ -2,6 +2,7 @@
 use crate::face::Faces;
 use crate::format::{Character, EyeLook, ShapeAt};
 use crate::frame::{Foot, Frame, Hand, Root, Space};
+use crate::gaze::{Turn, Want, soft_limit};
 use crate::measure::{ArmBones, Body, Bones, LegBones, Missing, measure, toes_bend, upright};
 use crate::pose::{Arm, Fingers, J, Leg};
 use crate::skeleton::Skeleton;
@@ -62,6 +63,20 @@ struct ArmRig {
     finger_dir: [Vec3; 5],
     /// Wrist to the middle of the palm, neutral.
     palm: Vec3,
+    /// The way the upper arm lies in the mesh, and what takes the hanging one back there.
+    lay: Vec3,
+    laid: Quat,
+}
+
+/// Shoulder blade and collarbone come along as an arm rises, a little at first and more from the height of the shoulder on: (the
+/// arm from hanging down, the shoulder up), degrees.
+const RISES: [(f32, f32); 7] = [(0.0, -5.0), (30.0, -3.0), (60.0, 3.0), (90.0, 11.0), (120.0, 21.0), (150.0, 32.0), (180.0, 40.0)];
+
+/// How much of the upper arm's turn about itself (degrees, -180 to 180) its bone has. Half: the mesh has no bones to share a turn
+/// among, and all of it in one place wrings the shoulder like a cloth; the other half is taken at the elbow. A half turn and its
+/// opposite are the same, so near those it has all of it.
+fn upper_turn(a: f32) -> f32 {
+    a * (0.5 + 0.5 * crate::anim::smooth((a.abs() - 105.0) / 75.0))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +143,17 @@ fn joint(a: J) -> Quat {
     Quat::from_rotation_y(deg(a.yaw)) * Quat::from_rotation_x(deg(a.pitch)) * Quat::from_rotation_z(-deg(a.lean))
 }
 
+impl ArmRig {
+    /// Where an upper arm turned by `q` against the chest points, and how far that turns it about itself, degrees: against the short
+    /// way there from how it lies in the mesh, on which its skin is not wrung.
+    fn turned(&self, q: Quat) -> (Vec3, f32) {
+        let dir = (q * -Vec3::Y).normalize_or(-Vec3::Y);
+        let own = q * (Quat::from_rotation_arc(self.lay, dir) * self.laid).inverse();
+        let a = 2.0 * dir.dot(Vec3::new(own.x, own.y, own.z)).atan2(own.w).to_degrees();
+        (dir, a - 360.0 * (a / 360.0).round())
+    }
+}
+
 impl Rig {
     /// The avatar's own skeleton, upright at the origin, and how it is moved.
     pub fn new(c: &Character) -> Result<(Self, Skeleton), Missing> {
@@ -165,7 +191,8 @@ impl Rig {
                 }
             }
             let palm = mid.map_or(down * 0.05 * tall, |m| qh * (w[m] - w[b.hand]) * 0.75) + Vec3::X * -sg * 0.018 * tall;
-            arms[k] = ArmRig { b: b.clone(), finger_dir, palm };
+            let lay = way(b.upper, b.fore, down);
+            arms[k] = ArmRig { b: b.clone(), finger_dir, palm, lay, laid: Quat::from_rotation_arc(lay, down).inverse() };
         }
         let m = measure(c, &s, &bones, arms[0].palm.length())?;
         let (unit, w) = (m.unit, m.at);
@@ -262,8 +289,13 @@ impl Rig {
         s.set_world_rot(bone, d * self.n[bone]);
     }
 
-    /// Writes the frame's pose into the skeleton. Answers the shape weights the eyes add to the lids.
+    /// Writes the frame's pose into the skeleton, the head where it comes to rest. Answers the shape weights the eyes add to the lids.
     pub fn apply(&self, s: &mut Skeleton, f: &Frame) -> Vec<Shaped> {
+        self.apply_with(s, f, |want| crate::gaze::settled(want))
+    }
+
+    /// The same with the head where `gaze` has it.
+    pub fn apply_with(&self, s: &mut Skeleton, f: &Frame, gaze: impl FnOnce(&Want) -> Turn) -> Vec<Shaped> {
         let u = self.unit;
         s.reset_pose();
         let p = &f.pose;
@@ -284,7 +316,7 @@ impl Rig {
         // Trunk.
         let hips_at = s.world_pos(self.hips) + base * (p.hips * u * k);
         self.move_to(s, self.hips, hips_at);
-        let look = self.look_angles(s, f);
+        let look = gaze(&self.look_at(s, f));
         let mut d = base;
         // A bone it does not have leaves its share of the bend to the next one below that it has.
         let roles = [p.pelvis, p.spine + look.body * 0.35, p.chest + look.body * 0.4, p.upper_chest + look.body * 0.25];
@@ -297,12 +329,17 @@ impl Rig {
         }
         let d_chest = d;
         let mut dh = d_chest;
+        // What it looks at and how the pose holds it together stay within what a neck does.
+        let (mut l, posed) = (look.head, p.neck.yaw + p.head.yaw);
+        l.yaw = soft_limit(l.yaw + posed, 84.0) - soft_limit(posed, 84.0);
         if let Some(n) = self.neck {
-            dh *= joint(p.neck + look.head * 0.4);
+            // The neck takes its half of a turn, less of a nod, and tilts with it.
+            let neck = J { pitch: l.pitch * 0.35, yaw: l.yaw * 0.48, lean: l.lean * 0.6 };
+            dh *= joint(p.neck + neck);
             self.turn(s, n, dh);
-            dh *= joint(p.head + look.head * 0.6);
+            dh *= joint(p.head + J { pitch: l.pitch - neck.pitch, yaw: l.yaw - neck.yaw, lean: l.lean - neck.lean });
         } else {
-            dh *= joint(p.neck + p.head + look.head);
+            dh *= joint(p.neck + p.head + l);
         }
         self.turn(s, self.head, dh);
         let lids = self.eyes(s, f, dh);
@@ -355,8 +392,11 @@ impl Rig {
     fn arm(&self, s: &mut Skeleton, k: usize, a: &Arm, h: &Hand, space: Space, chest: Quat, head: Quat, pelvis: Quat, root: &Root) {
         let r = &self.arms[k];
         let sg = if k == 0 { -1.0 } else { 1.0 };
-        // The arm keeps the direction asked for; the shoulder only carries it. It comes along as an arm rises.
-        let lift_of = |deg_up: f32| crate::anim::remap(deg_up, 0.0, 170.0, -7.0, 24.0);
+        // The arm keeps the direction asked for; the shoulder only carries it.
+        let raised = |dir: Vec3| {
+            let up = dir.normalize_or(-Vec3::Y).dot(-Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+            (crate::anim::curve(up, &RISES), 10.0 * dir.z.clamp(-0.6, 1.0))
+        };
         // With the arms hanging straight down a broad hip can swallow the
         // wrist. Clear the measured sides in a relaxed stance. Fade the
         // correction out as the arm swings forward, crosses the torso or
@@ -369,19 +409,24 @@ impl Rig {
                 self.turn(s, b, chest * Quat::from_rotation_z(sg * deg(up)) * Quat::from_rotation_y(-sg * deg(reach)));
             }
         };
-        let ahead = crate::anim::remap(a.fwd, 0.0, 90.0, 0.0, 9.0);
-        shoulder(s, a.shrug + lift_of(swing.length().to_degrees()), a.reach + ahead);
-        let d_up = chest * Quat::from_scaled_axis(swing) * Quat::from_rotation_y(-sg * deg(a.twist));
-        self.turn(s, r.b.upper, d_up);
+        let swung = Quat::from_scaled_axis(swing);
+        let (up, ahead) = raised(swung * -Vec3::Y);
+        shoulder(s, a.shrug + up, a.reach + ahead);
+        let d_up = chest * swung * Quat::from_rotation_y(-sg * deg(a.twist));
+        self.upper_arm(s, k, chest, d_up);
         let d_el = d_up * Quat::from_rotation_x(-deg(a.elbow));
-        self.turn(s, r.b.fore, d_el * Quat::from_rotation_y(-sg * deg(a.forearm) * 0.5));
+        let fore = d_el * Quat::from_rotation_y(-sg * deg(a.forearm) * 0.5);
+        self.turn(s, r.b.fore, fore);
         let bend = Quat::from_rotation_z(-sg * deg(a.wrist)) * Quat::from_rotation_x(-deg(a.wrist_side));
         let mut d_hand = d_el * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
         self.turn(s, r.b.hand, d_hand);
 
         if h.hold > 0.0 {
             let u = self.unit * (1.0 + root.size);
-            let fk = [r.b.shoulder, Some(r.b.upper), Some(r.b.fore), Some(r.b.hand)].map(|b| b.map(|b| s.local_rot[b]));
+            // Each against the one before it, the upper arm with all of its turn: between two arms these go the short way.
+            let linked = |up: Quat, fore: Quat, hand: Quat| [chest.inverse() * up, up.inverse() * fore, fore.inverse() * hand];
+            let (posed, carried) = (linked(d_up, fore, d_hand), r.b.shoulder.map(|b| s.local_rot[b]));
+            let mut d_goal = d_up;
             let (o, q) = match space {
                 Space::Stage => (Vec3::ZERO, Quat::IDENTITY),
                 Space::Root => (root.pos * self.unit, root.rot()),
@@ -390,17 +435,17 @@ impl Rig {
                 Space::Head => (s.world_pos(self.head), head),
             };
             let goal = o + q * (h.pos * u);
+            // The shoulder follows the elbow, which hangs from the shoulder: each round goes half the way, so that they agree.
+            let mut carries = raised(chest.inverse() * (goal - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
             for _ in 0..3 {
                 if h.turn > 0.0 {
                     let want = q * onto(-Vec3::Y, Vec3::X * -sg, h.fingers, h.palm);
                     d_hand = d_hand.slerp(want, h.turn.min(1.0)).normalize();
                 }
                 let wrist = goal - d_hand * r.palm * (1.0 + root.size);
-                let rise = {
-                    let to = chest.inverse() * (wrist - s.world_pos(r.b.upper));
-                    to.normalize_or(-Vec3::Y).dot(-Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees()
-                };
-                shoulder(s, a.shrug + lift_of(rise), a.reach + ahead);
+                let (up, ahead) = raised(chest.inverse() * (s.world_pos(r.b.fore) - s.world_pos(r.b.upper)).normalize_or(-Vec3::Y));
+                carries = ((carries.0 + up) * 0.5, (carries.1 + ahead) * 0.5);
+                shoulder(s, a.shrug + carries.0, a.reach + carries.1);
                 let p0 = s.world_pos(r.b.upper);
                 let (l1, l2) = ((s.world_pos(r.b.fore) - p0).length(), (s.world_pos(r.b.hand) - s.world_pos(r.b.fore)).length());
                 let to = wrist - p0;
@@ -408,15 +453,19 @@ impl Rig {
                 let folded = (l1 * l1 + l2 * l2 - 2.0 * l1 * l2 * 0.857).max(0.0).sqrt();
                 let dist = to.length().clamp(folded, (l1 + l2) * 0.998);
                 let dir = to.normalize_or(-Vec3::Y);
-                // The elbow falls down, back and a little out.
-                let hint = chest * Vec3::new(sg * 0.45, -0.9, -0.55);
+                // The elbow falls down, back and a little out. A hand straight the other way from there leaves it no side to
+                // fall to: then it goes out.
+                let falls = Vec3::new(sg * 0.45, -0.9, -0.55);
+                let against = crate::anim::smooth((-(chest.inverse() * dir).dot(falls.normalize()) - 0.92) / 0.07);
+                let hint = chest * (falls + Vec3::new(sg * 0.9, 0.0, 0.35) * against);
                 let side = (hint - dir * dir.dot(hint)).normalize_or(chest * -Vec3::Z);
                 let side = Quat::from_axis_angle(dir, sg * deg(h.elbow_out) * -1.0) * side;
                 let along = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist);
                 let off = (l1 * l1 - along * along).max(0.0).sqrt();
                 let elbow = p0 + dir * along + side * off;
                 let d_up = onto(-Vec3::Y, -Vec3::Z, elbow - p0, side);
-                self.turn(s, r.b.upper, d_up);
+                self.upper_arm(s, k, chest, d_up);
+                d_goal = d_up;
                 let d_fo = onto(-Vec3::Y, -Vec3::Z, p0 + dir * dist - elbow, side);
                 if h.turn <= 0.0 {
                     d_hand = d_fo * Quat::from_rotation_y(-sg * deg(a.forearm)) * bend;
@@ -441,16 +490,29 @@ impl Rig {
                 self.turn(s, r.b.hand, d_hand);
             }
             if h.hold < 1.0 {
-                for (b, q) in [r.b.shoulder, Some(r.b.upper), Some(r.b.fore), Some(r.b.hand)].into_iter().zip(fk) {
-                    if let (Some(b), Some(q)) = (b, q) {
-                        s.local_rot[b] = q.slerp(s.local_rot[b], h.hold).normalize();
-                    }
+                let there = linked(d_goal, fore, d_hand);
+                let [up, fo, hand] = std::array::from_fn(|i| posed[i].slerp(there[i], h.hold).normalize());
+                if let (Some(b), Some(q)) = (r.b.shoulder, carried) {
+                    s.local_rot[b] = q.slerp(s.local_rot[b], h.hold).normalize();
+                    s.update_from(b);
                 }
-                s.update_from(r.b.shoulder.unwrap_or(r.b.upper));
-                d_hand = s.world_rot[r.b.hand] * self.n[r.b.hand].inverse();
+                let (up, fore) = (chest * up, chest * up * fo);
+                d_hand = (fore * hand).normalize();
+                self.upper_arm(s, k, chest, up);
+                self.turn(s, r.b.fore, fore);
+                self.turn(s, r.b.hand, d_hand);
             }
         }
         self.fingers(s, r, sg, &a.fingers, d_hand);
+    }
+
+    /// The upper arm where `d` has it, its bone with a part only of the turn about itself.
+    fn upper_arm(&self, s: &mut Skeleton, k: usize, chest: Quat, d: Quat) {
+        let (r, q) = (&self.arms[k], chest.inverse() * d);
+        let (dir, a) = r.turned(q);
+        // (Straight against the way it lies in the mesh every way there is as short: it keeps the turn it has.)
+        let sure = 1.0 - crate::anim::smooth((r.lay.angle_between(dir).to_degrees() - 135.0) / 35.0);
+        self.turn(s, r.b.upper, chest * Quat::from_axis_angle(dir, deg((upper_turn(a) - a) * sure)) * q);
     }
 
     fn fingers(&self, s: &mut Skeleton, r: &ArmRig, sg: f32, f: &Fingers, d_hand: Quat) {
@@ -556,11 +618,10 @@ impl Rig {
         }
     }
 
-    fn look_angles(&self, s: &Skeleton, f: &Frame) -> LookAngles {
+    fn look_at(&self, s: &Skeleton, f: &Frame) -> Want {
         let l = &f.look;
-        if l.head <= 0.0 && l.body <= 0.0 {
-            return LookAngles::default();
-        }
+        let p = &f.pose;
+        let trunk = p.pelvis.yaw + p.spine.yaw + p.chest.yaw + p.upper_chest.yaw;
         let base = s.world_rot[0];
         let from = s.world_pos(self.hips) + base * (self.eye_mid - self.rest_world[self.hips]);
         let v = base.inverse() * (l.at * self.unit - from);
@@ -568,9 +629,12 @@ impl Rig {
         let pitch = -v.y.atan2(v.x.hypot(v.z)).to_degrees();
         // Behind it, the head gives up smoothly instead of jumping from one side to the other.
         let give = crate::anim::remap(yaw.abs(), 120.0, 175.0, 1.0, 0.0);
-        let (yaw, pitch) = (soft_limit(yaw, 85.0) * give, soft_limit(pitch, 45.0));
-        let h = l.head.clamp(0.0, 1.0);
-        LookAngles { body: J { pitch: pitch * 0.25, yaw: yaw * 0.6, lean: 0.0 } * l.body, head: J { pitch: pitch * 0.8, yaw: yaw * 0.8, lean: yaw * 0.06 } * h }
+        Want {
+            at: glam::Vec2::new(soft_limit(yaw * give - trunk, 88.0), soft_limit(pitch, 45.0)),
+            head: l.head.clamp(0.0, 1.0),
+            body: l.body.clamp(0.0, 1.0),
+            facing: f.root.yaw + trunk,
+        }
     }
 
     fn eyes(&self, s: &mut Skeleton, f: &Frame, head: Quat) -> Vec<Shaped> {
@@ -660,6 +724,12 @@ impl Rig {
         }
     }
 
+    /// How far an upper arm is turned about itself against its shoulder, degrees: what its skin has to take.
+    pub fn arm_twist(&self, s: &Skeleton, k: usize) -> f32 {
+        let chest = self.part(s, Part::UpperChest).1;
+        self.arms[k].turned(chest.inverse() * self.part(s, if k == 0 { Part::UpperArmL } else { Part::UpperArmR }).1).1
+    }
+
     /// (ankle bone, sole's lowest point) of a foot, for checks: world metres.
     pub fn sole(&self, s: &Skeleton, k: usize) -> [Vec3; 2] {
         let (p, q) = self.part(s, if k == 0 { Part::FootL } else { Part::FootR });
@@ -683,18 +753,6 @@ impl Rig {
 /// A point of the resting avatar, in the head bone's space.
 fn s_local(r: &Rig, p: Vec3) -> Vec3 {
     r.n[r.head].inverse() * (p - r.rest_world[r.head])
-}
-
-/// Follows x, then stops softly at ±max.
-fn soft_limit(x: f32, max: f32) -> f32 {
-    let k = max * 0.7;
-    if x.abs() <= k { x } else { x.signum() * (k + (max - k) * (1.0 - (-(x.abs() - k) / (max - k)).exp())) }
-}
-
-#[derive(Default)]
-struct LookAngles {
-    body: J,
-    head: J,
 }
 
 /// The descriptor's eye look; for an avatar without one, eyes that turn a little in their sockets.

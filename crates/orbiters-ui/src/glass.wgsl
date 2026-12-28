@@ -25,6 +25,8 @@ struct G {
     // (squircle, rounded, bevel, rabbet, sharp).
     part: vec4<f32>,
     ramp: vec4<f32>,
+    // What is there where the window has nothing (its desktop shows): a colour, how opaque; 1 where the window has a ground everywhere.
+    veil: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> g: G;
 
@@ -145,7 +147,25 @@ fn toned(l: f32, lo: f32, hi: f32, slope: f32) -> f32 {
 }
 
 fn behind(p: vec2<f32>, sigma: f32) -> vec3<f32> {
-    return blurred(p / g.frame.xy, sigma).rgb;
+    let x = blurred(p / g.frame.xy, sigma);
+    return x.rgb + g.veil.rgb * (1.0 - x.a);
+}
+
+// How opaque the body is at `p`: what the window itself has there hides the desktop.
+fn solid(p: vec2<f32>) -> f32 {
+    if (g.veil.a >= 1.0) {
+        return 1.0;
+    }
+    return mix(g.veil.a, 1.0, blurred(p / g.frame.xy, g.outer.z).a);
+}
+
+// `x` at the opacity `a`, no brighter over a white desktop than `held` leaves it over the window's own.
+fn over_desktop(x: vec3<f32>, a: f32) -> vec3<f32> {
+    if (a >= 1.0) {
+        return x;
+    }
+    let most = max(pow(g.light.z, 1.0 / 2.2) - (1.0 - a), 0.0) / a;
+    return x * min(most / max(max(x.r, max(x.g, x.b)), 1e-4), 1.0);
 }
 
 // What comes through the body: brightness is mapped, and colours keep most of their strength against it (all of it would
@@ -209,6 +229,8 @@ fn shade(p: vec2<f32>) -> vec4<f32> {
     x = x * (1.0 - 0.16 * e * e * near);
     x = mix(x, vec3<f32>(1.0), g.rim.w * e * e * far);
     x = held(x);
+    let opaque = solid(p);
+    x = over_desktop(x, opaque);
 
     // The rim: a fine line on the outline, brightest towards the light and opposite it, in the colour of what it bends.
     let t = depth / max(g.rim.z, 0.9);
@@ -219,7 +241,7 @@ fn shade(p: vec2<f32>) -> vec4<f32> {
     let l = luma(x);
     let colour = min(max(mix(vec3<f32>(l), x, 1.4), vec3<f32>(0.0)) * 1.5 + 0.15, vec3<f32>(1.0));
     x = mix(x, mix(vec3<f32>(1.0), colour, 0.25), clamp(g.rim.x * lit, 0.0, 1.0));
-    return vec4<f32>(x, covered);
+    return vec4<f32>(x, covered * opaque);
 }
 
 @fragment
@@ -230,7 +252,8 @@ fn fs_edge(in: B) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_inside(in: B) -> @location(0) vec4<f32> {
-    return out(held(face(behind(in.p, g.outer.z))), g.frame.w, in.p);
+    let a = solid(in.p);
+    return out(over_desktop(held(face(behind(in.p, g.outer.z))), a), a * g.frame.w, in.p);
 }
 
 // The body again over what lies in it: fading in along the height, or a disc of it.
@@ -252,5 +275,22 @@ fn fs_part(in: B) -> @location(0) vec4<f32> {
 fn fs_tone(in: V) -> @location(0) vec4<f32> {
     let n = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
     let x = held(face(blurred(in.uv, g.outer.z).rgb));
+    return vec4<f32>(clamp(x + n / 255.0, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// The same with what passes under a page's fixed head over the background, where the head is (`part`): its widest blur for a body
+// (`ramp.x` 0), its smallest for an edge, which there is from the head's bar down (`ramp.z` points under its top, of `ramp.y`).
+@group(2) @binding(0) var passing_samp: sampler;
+@group(2) @binding(1) var passing_wide: texture_2d<f32>;
+@group(2) @binding(2) var passing_clear: texture_2d<f32>;
+@fragment
+fn fs_head(in: V) -> @location(0) vec4<f32> {
+    let n = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let q = clamp((in.uv * g.frame.xy - g.part.xy) / max(g.part.zw - g.part.xy, vec2<f32>(0.001)), vec2<f32>(0.0), vec2<f32>(1.0));
+    var over = textureSampleLevel(passing_wide, passing_samp, q, 0.0);
+    if (g.ramp.x > 0.5) {
+        over = mix(over, textureSampleLevel(passing_clear, passing_samp, q, 0.0), smoothstep(4.0, 16.0, q.y * g.ramp.y - g.ramp.z));
+    }
+    let x = held(face(blurred(in.uv, g.outer.z).rgb * (1.0 - over.a) + over.rgb));
     return vec4<f32>(clamp(x + n / 255.0, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

@@ -169,6 +169,8 @@ pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
         Intent::Instances | Intent::LastSession => "instances",
         Intent::Places => "places",
         Intent::FriendsOnline | Intent::FindFriend { .. } => "friends",
+        // Who might come online, and who is here now with them (batch 1260: the people of such an answer had no card).
+        Intent::MyHistory { ask: orbiters_n4n0_core::intents::HistoryAsk::OnlineSoon, .. } => "friends",
         Intent::Captures => "captures",
         Intent::VideoHistory => "video_history",
         Intent::YoutubeSearch { .. } => "youtube",
@@ -189,7 +191,16 @@ pub(crate) fn of_result(intent: &Intent, value: &Value) -> Vec<Cited> {
     let Some(kind) = kind_of(intent) else { return Vec::new() };
     let value = unwrapped(value);
     let items = ["items", "friends", "captures", "results", "avatars", "photos", "projects"].into_iter().find_map(|k| value.get(k).and_then(Value::as_array));
-    items.map_or_else(Vec::new, |items| of_list(kind, items))
+    let mut out = items.map_or_else(Vec::new, |items| of_list(kind, items));
+    // Those here now, whom the list of an answer cut short or a list of those who may come later does not hold.
+    for more in ["_to_join", "in_the_game_now"].into_iter().filter_map(|k| value.get(k).and_then(Value::as_array)).filter(|_| kind == "friends") {
+        for c in of_list(kind, more) {
+            if !out.iter().any(|o| o.key() == c.key()) {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// The references of a list of `kind` (its items as the model got them, each with its `ref`).

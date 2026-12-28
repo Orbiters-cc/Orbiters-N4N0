@@ -17,11 +17,11 @@
 use orbiters_i18n::{mark, tr, tr_n};
 use super::art::{self, glyph};
 use super::state::State;
-use egui::{pos2, vec2, Align2, Color32, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 use orbiters_projects::network::{self, Listing};
 use orbiters_projects::suggestions::{Hit, Suggestions};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::paint::{self, Gradient};
+use orbiters_ui::paint;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Tone, Variant};
 use orbiters_ui::{feedback, layout};
@@ -130,7 +130,7 @@ pub(super) fn section(ui: &mut Ui, state: &mut State) -> bool {
     if pinned_top || pinned_bottom {
         // What passes under it cannot be pressed through it either.
         let fill = if pinned_top { across(band.top(), band.bottom() + BAND_ROOM) } else { across(band.top() - BAND_ROOM, band.bottom()) };
-        ui.painter().rect_filled(fill, 0.0, theme::ink_850());
+        lay(ui, fill, fill.top() - 1.0, fill.top());
         let _ = ui.interact(fill, id.with("band"), Sense::click());
     }
     let mut bu = ui.new_child(UiBuilder::new().max_rect(band).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("repo-cards-band"));
@@ -211,21 +211,28 @@ pub(super) fn section(ui: &mut Ui, state: &mut State) -> bool {
 
     // The soft edge of what passes the band, over it, and of a list going on past the bottom of the view.
     if pinned_top {
-        fade(ui, across(band.bottom() + BAND_ROOM, band.bottom() + BAND_ROOM + BAND_FADE), theme::ink_850(), Color32::TRANSPARENT);
+        fade(ui, across(band.bottom() + BAND_ROOM, band.bottom() + BAND_ROOM + BAND_FADE), true);
     } else if pinned_bottom {
-        fade(ui, across(band.top() - BAND_ROOM - BAND_FADE, band.top() - BAND_ROOM), Color32::TRANSPARENT, theme::ink_850());
+        fade(ui, across(band.top() - BAND_ROOM - BAND_FADE, band.top() - BAND_ROOM), false);
     }
     if !pinned_bottom && ui.min_rect().bottom() + shift > view.bottom() + 1.0 {
-        fade(ui, across(view.bottom() - BAND_FADE, view.bottom()), Color32::TRANSPARENT, theme::ink_850());
+        fade(ui, across(view.bottom() - BAND_FADE, view.bottom()), false);
     }
     retry
 }
 
-fn fade(ui: &Ui, rect: Rect, from: Color32, to: Color32) {
-    paint::fill_gradient(ui.painter(), &paint::rounded_rect_points_corners(rect, [0.0; 4]), &Gradient::vertical(rect, &[(0.0, from), (1.0, to)]));
+/// The dialog's own material over what scrolls in `rect`: none at the height `from`, all of it at `to`. (A colour of its own was a strip
+/// across a dialog of glass.)
+fn lay(ui: &Ui, rect: Rect, from: f32, to: f32) {
+    orbiters_ui::glass::of_layer(ui.painter()).fade(ui.painter(), rect, from, to, 1.0, &paint::rounded_rect_points_corners(rect, [0.0; 4]));
 }
 
-/// Card `i` of a grid.
+/// The same fading out over `rect`'s height: from its top down, or from its bottom up.
+fn fade(ui: &Ui, rect: Rect, down: bool) {
+    let (from, to) = if down { (rect.bottom(), rect.top()) } else { (rect.top(), rect.bottom()) };
+    lay(ui, rect, from, to);
+}
+
 fn cell(left: f32, top: f32, i: usize, cols: usize, card_w: f32) -> Rect {
     Rect::from_min_size(pos2(left + (i % cols) as f32 * (card_w + GAP), top + (i / cols) as f32 * PITCH), vec2(card_w, CARD_H))
 }

@@ -155,13 +155,13 @@ pub(in crate::controller) fn ok() -> (u16, serde_json::Value) {
 fn a_mac_is_told_once_and_a_click_opens_the_page() {
     let k = kit(41, Vec::new());
     k.ctl.update(|s| s.settings.sounds.on = false);
-    k.ctl.flows_desktop("Told without a sound", Cue::Other, None);
+    k.ctl.flows_desktop("Told without a sound", Played::Cue(Cue::Other), None);
     let page = super::super::assistant::AUTOMATION.to_string();
     assert_eq!(crate::system_notice::take_routed_of("Told without a sound"), [("Told without a sound".into(), page.clone(), false)]);
     k.ctl.update(|s| s.settings.sounds.on = true);
     // (A sound of another test may just have played: two are never that close.)
     let sounded = (0..40).any(|_| {
-        k.ctl.flows_desktop("Told with a sound", Cue::Other, None);
+        k.ctl.flows_desktop("Told with a sound", Played::Cue(Cue::Other), None);
         let told = crate::system_notice::take_routed_of("Told with a sound");
         assert!(told.len() == 1 && told[0].1 == page, "{told:?}");
         std::thread::sleep(Duration::from_millis(if told[0].2 { 0 } else { 200 }));

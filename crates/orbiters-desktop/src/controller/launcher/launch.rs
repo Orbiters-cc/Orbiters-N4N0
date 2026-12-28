@@ -610,7 +610,16 @@ impl Controller {
                 return notice;
             }
         }
-        let waiting = self.launcher.locked().pending.as_ref().map(|pending| pending.since);
+        let machine = self.launcher_machine_now();
+        if let Some(notice) = self.anticheat_first(&machine, &errand) {
+            return notice;
+        }
+        let (waiting, claims) = {
+            let rt = self.launcher.locked();
+            (rt.pending.as_ref().map(|pending| pending.since), rt.claims_made)
+        };
+        // As it was before the start, for whoever follows it.
+        let (kept, asked, before) = (errand.clone(), orbiters_core::visited::now() as i64, machine.running().into_iter().map(|(pid, _)| pid).collect());
         let elsewhere = errand.destination.is_some();
         let notice = if errand.profile.is_some() { self.launcher_play_on(errand) } else { self.launcher_play(errand) };
         if !matches!(notice, Notice::Error(_)) {
@@ -626,6 +635,10 @@ impl Controller {
             }
             if over {
                 self.joining_goes(None);
+            }
+            // A VRChat was started for it (one that ran took it otherwise).
+            if self.launcher.locked().claims_made != claims {
+                self.anticheat_follow(&machine, kept, asked, before);
             }
         }
         notice

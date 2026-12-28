@@ -898,6 +898,22 @@ fn who_is_online_and_where_am_i_are_answered_here_with_no_request() {
     assert!(log(&t).contains(&("where_am_i".to_string(), Outcome::Done)));
 }
 
+/// Batch 1260: "who should I join?" is answered from those in the game now, each with a card of the list, and never puts a
+/// name on the avatar.
+#[test]
+fn who_should_i_join_names_who_is_here_with_their_cards() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    let person = |last: char, name: &str, at: &str| json!({ "ref": format!("usr_00000000-1260-4a00-8000-00000000000{last}"), "name": name, "_where": "world", "_world": "Midnight Rooftop", "_at": at, "can_join": true });
+    let (kira, moth) = (person('a', "Kira", "wrld_x:1"), person('b', "Moth", "wrld_x:1"));
+    t.app_answers.lock().unwrap().insert("friends_online", json!({ "in_game_count": 2, "friends": [kira, moth], "_to_join": [kira, moth] }));
+    n.asked("who should I join?".into(), "voice");
+    let last = t.view().lines.last().cloned().unwrap();
+    assert!(last.text.contains("Kira") && last.text.contains("Moth") && last.text.contains("Midnight Rooftop"), "{}", last.text);
+    let named: Vec<&str> = last.refs.iter().map(|r| r.name()).collect();
+    assert_eq!(named, ["Kira", "Moth"], "a card each, of the list");
+    assert!(n.n4n0.lock().unwrap().assistant.private_said, "the conversation named friends");
+}
+
 /// A friend's name made up for these tests: it must never reach a surface other people see.
 const SECRET_FRIEND: &str = "Zephyrine Quill";
 

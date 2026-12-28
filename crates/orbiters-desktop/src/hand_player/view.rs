@@ -12,6 +12,8 @@ use orbiters_ui::{feedback, icons};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub closed: bool,
+    /// Change design was pressed.
+    pub design: bool,
 }
 
 /// The picture shown, kept between frames.
@@ -24,6 +26,8 @@ pub struct View {
     last_drag_send: f64,
     /// The video's still picture, shown from the press until its first moving picture.
     still: Option<TextureHandle>,
+    /// The avatar worn carries several designs of the player: a button for the next.
+    pub designs: bool,
     /// Where the quality picker was drawn last (the test page's scripted press).
     pub quality_at: Option<Rect>,
 }
@@ -285,6 +289,10 @@ impl View {
             session.set_muted(muted);
         }
         rx -= 34.0 + 10.0;
+        if self.designs {
+            outcome.design = IconButton::new(icons::PALETTE, mark("Change design")).size(34.0, 16.0).show_at(ui, Rect::from_min_size(pos2(rx - 34.0, row + 1.0), vec2(34.0, 34.0))).clicked();
+            rx -= 34.0 + 10.0;
+        }
 
         // The size this person sees (only theirs: nobody else's player changes).
         let offered = session.qualities();

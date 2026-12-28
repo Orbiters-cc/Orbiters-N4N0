@@ -1,0 +1,229 @@
+//! What a person can choose in two of the animations: what is drawn on the glass (`hello-in-there`), and who is held
+//! (`best-friend`). And what takes too long to make in a frame, made ahead on a worker ([`Ready`]).
+use crate::acts::{Act, Brings, Plush, Towel};
+use glam::{Vec2, vec2};
+use std::sync::{Arc, OnceLock};
+
+/// What a person chose; without it the animations are as they were made. Cheap to copy.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    /// What it draws on the glass in `hello-in-there`. None: a face as it comes, then a heart.
+    pub drawing: Option<Arc<Drawing>>,
+    /// Who it has lost and finds in `best-friend`. None: a plush shark.
+    pub plush: Option<Arc<Plush>>,
+}
+impl Extras {
+    /// Another number for another choice that `act` shows, the same on every start: what is kept of an animation is kept under it.
+    /// 0 where it shows none.
+    pub fn mark(&self, act: &Act) -> u64 {
+        match act.id {
+            "hello-in-there" => self.drawing.as_ref().map_or(0, |d| mark_of(d.strokes.iter().flat_map(|s| s.points.iter().flat_map(|p| [p.x, p.y]).chain([-1.0])))),
+            "best-friend" => self.plush.as_ref().map_or(0, |p| p.mark()),
+            _ => 0,
+        }
+    }
+}
+/// FNV-1a.
+pub(crate) fn mark_of(numbers: impl Iterator<Item = f32>) -> u64 {
+    numbers.flat_map(f32::to_le_bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)).max(1)
+}
+
+/// A drawing of a finger on glass: strokes one after another, each drawn at the same pace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    strokes: Vec<Stroke>,
+    long: f32,
+}
+#[derive(Clone, Debug, PartialEq)]
+struct Stroke {
+    points: Vec<Vec2>,
+    /// How long it is up to each point.
+    along: Vec<f32>,
+    /// When it begins, is done, and the next one begins: shares of the whole.
+    from: f32,
+    done: f32,
+    next: f32,
+}
+
+impl Drawing {
+    /// More than this is not drawn.
+    pub const STROKES: usize = 24;
+    /// Of all strokes together: finer ones are thinned out.
+    pub const POINTS: usize = 600;
+
+    /// `strokes`: points from (0, 0), the top left, to (1, 1), as the person sees them. What lies outside is moved to the edge.
+    /// A stroke of one point is a dot. None where there is nothing to draw.
+    pub fn new<P: Copy + Into<[f32; 2]>>(strokes: &[Vec<P>]) -> Option<Self> {
+        let mut clean: Vec<Vec<Vec2>> = strokes
+            .iter()
+            .map(|s| {
+                let mut points: Vec<Vec2> =
+                    s.iter().map(|p| Vec2::from((*p).into())).filter(|p| p.is_finite()).map(|p| p.clamp(Vec2::ZERO, Vec2::ONE)).collect();
+                points.dedup_by(|a, b| a.distance(*b) < 0.004);
+                if let [one] = points[..] {
+                    points.push(one + vec2(if one.x > 0.5 { -0.012 } else { 0.012 }, 0.0));
+                }
+                points
+            })
+            .filter(|s| s.len() > 1)
+            .take(Self::STROKES)
+            .collect();
+        let all: usize = clean.iter().map(Vec::len).sum();
+        if all > Self::POINTS {
+            // Its ends stay.
+            let every = all.div_ceil(Self::POINTS - 2 * Self::STROKES);
+            for s in &mut clean {
+                let last = s.len() - 1;
+                *s = s.iter().enumerate().filter(|(i, _)| i % every == 0 || *i == last).map(|(_, p)| *p).collect();
+            }
+        }
+        let mut t = 0.0;
+        let mut long = 0.0;
+        let mut out: Vec<Stroke> = vec![];
+        for (i, points) in clean.iter().enumerate() {
+            let mut along = vec![0.0];
+            for w in points.windows(2) {
+                along.push(along[along.len() - 1] + w[0].distance(w[1]));
+            }
+            // A short stroke takes a moment too, and so does the way to the next.
+            let own = along[along.len() - 1];
+            let from = t;
+            let done = from + own + 0.18;
+            t = done + clean.get(i + 1).map_or(0.0, |n| 0.12 + 0.6 * points[points.len() - 1].distance(n[0]));
+            long += own;
+            out.push(Stroke { points: points.clone(), along, from, done, next: t });
+        }
+        let whole = t;
+        for s in &mut out {
+            (s.from, s.done, s.next) = (s.from / whole, s.done / whole, s.next / whole);
+        }
+        (!out.is_empty()).then_some(Self { strokes: out, long: long + 0.3 * clean.len() as f32 })
+    }
+
+    /// Seconds it takes a finger, between these.
+    pub(crate) fn secs(&self, least: f32, most: f32) -> f32 {
+        (0.35 + 0.55 * self.long).clamp(least, most)
+    }
+
+    /// Where the finger is after `x` of it (0 to 1), and how far it is off the glass (0 to 1) on its way to the next stroke.
+    pub(crate) fn finger(&self, x: f32) -> (Vec2, f32) {
+        let i = self.strokes.iter().rposition(|s| s.from <= x).unwrap_or(0);
+        let s = &self.strokes[i];
+        match self.strokes.get(i + 1) {
+            Some(n) if x > s.done => {
+                let k = crate::anim::smooth((x - s.done) / (s.next - s.done).max(1e-4));
+                (s.points[s.points.len() - 1].lerp(n.points[0], k), (k * std::f32::consts::PI).sin())
+            }
+            _ => (s.up_to((x - s.from) / (s.done - s.from)).1, 0.0),
+        }
+    }
+
+    /// What is on the glass by then.
+    pub(crate) fn lines(&self, x: f32) -> impl Iterator<Item = Vec<Vec2>> + '_ {
+        self.strokes.iter().filter(move |s| x > s.from).map(move |s| {
+            let (whole, end) = s.up_to((x - s.from) / (s.done - s.from));
+            let mut line = s.points[..whole].to_vec();
+            if line.last().is_none_or(|l| l.distance(end) > 1e-4) {
+                line.push(end);
+            }
+            line
+        })
+    }
+}
+impl Stroke {
+    /// The points passed, and where the finger is, at a share of it.
+    fn up_to(&self, x: f32) -> (usize, Vec2) {
+        let want = x.clamp(0.0, 1.0) * self.along[self.along.len() - 1];
+        let i = self.along.partition_point(|a| *a <= want).clamp(1, self.points.len());
+        if i == self.points.len() {
+            return (i, self.points[i - 1]);
+        }
+        let k = (want - self.along[i - 1]) / (self.along[i] - self.along[i - 1]).max(1e-6);
+        (i, self.points[i - 1].lerp(self.points[i], k))
+    }
+}
+
+/// What an animation plays with: the person's choice, and what is worked out once before it can. [`Ready::new`] makes it ahead,
+/// on a worker (the shark takes some tenths of a second, the towel's flight about one); what was not made ahead is made where it
+/// is first needed.
+#[derive(Clone, Debug, Default)]
+pub struct Ready {
+    extras: Extras,
+    shark: OnceLock<Arc<Plush>>,
+    towel: OnceLock<Arc<Towel>>,
+}
+
+impl Ready {
+    /// Everything `act` needs.
+    pub fn new(act: &Act, extras: &Extras) -> Self {
+        let r = Self { extras: extras.clone(), ..Self::default() };
+        match act.brings {
+            Brings::Nothing => {}
+            Brings::Friend => drop(r.plush()),
+            Brings::Towel => drop(r.towel()),
+        }
+        r
+    }
+
+    /// Whether [`Ready::new`] has something to do for it: worth a worker.
+    pub fn takes_a_while(act: &Act) -> bool {
+        act.brings != Brings::Nothing
+    }
+
+    pub fn extras(&self) -> &Extras {
+        &self.extras
+    }
+
+    /// What only the animation before `next` needed.
+    pub(crate) fn let_go(&mut self, next: &Act) {
+        if next.brings != Brings::Friend {
+            self.shark = OnceLock::new();
+        }
+        if next.brings != Brings::Towel {
+            self.towel = OnceLock::new();
+        }
+    }
+
+    pub(crate) fn plush(&self) -> &Arc<Plush> {
+        self.extras.plush.as_ref().unwrap_or_else(|| self.shark.get_or_init(|| Arc::new(Plush::shark())))
+    }
+    pub(crate) fn towel(&self) -> &Arc<Towel> {
+        self.towel.get_or_init(|| Arc::new(Towel::new()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawing_is_drawn_from_its_first_point_to_its_last() {
+        let d = Drawing::new(&[vec![[0.1, 0.2], [0.5, 0.2]], vec![[0.9, 0.9]]]).unwrap();
+        assert_eq!(d.finger(0.0), (vec2(0.1, 0.2), 0.0));
+        assert!(d.finger(1.0).0.distance(vec2(0.888, 0.9)) < 1e-5);
+        assert_eq!(d.lines(0.0).count(), 0);
+        let whole: Vec<_> = d.lines(1.0).collect();
+        assert_eq!((whole.len(), whole[0][0], whole[0][1]), (2, vec2(0.1, 0.2), vec2(0.5, 0.2)));
+        // Never a jump: the finger goes on the glass or above it.
+        let mut last = d.finger(0.0).0;
+        for i in 1..=400 {
+            let at = d.finger(i as f32 / 400.0).0;
+            assert!(at.distance(last) < 0.02);
+            last = at;
+        }
+    }
+
+    #[test]
+    fn strange_drawings_are_tidied_or_refused() {
+        assert!(Drawing::new::<[f32; 2]>(&[]).is_none());
+        assert!(Drawing::new(&[vec![], vec![[f32::NAN, 0.0]]]).is_none());
+        let d = Drawing::new(&[vec![[-4.0, 9.0], [0.5, f32::INFINITY], [2.0, 0.5]]]).unwrap();
+        assert!(d.lines(1.0).flatten().all(|p| p.cmpge(Vec2::ZERO).all() && p.cmple(Vec2::ONE).all()));
+        let busy: Vec<Vec<[f32; 2]>> =
+            (0..90).map(|s| (0..500).map(|i| [(i as f32 * 0.71 + s as f32).sin().abs(), (i as f32 * 0.37).cos().abs()]).collect()).collect();
+        let d = Drawing::new(&busy).unwrap();
+        let n: usize = d.strokes.iter().map(|s| s.points.len()).sum();
+        assert!(d.strokes.len() == Drawing::STROKES && n <= Drawing::POINTS, "{n}");
+        assert!(d.secs(1.0, 3.0) == 3.0);
+    }
+}

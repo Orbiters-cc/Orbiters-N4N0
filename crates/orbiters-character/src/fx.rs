@@ -32,6 +32,15 @@ pub enum Dot {
     Bubble,
     Flame,
     Note,
+    /// A six-armed flake.
+    Snow,
+    /// A thin circle.
+    Ring,
+    /// Pointed at both ends: rain, sparks drawn out.
+    Streak,
+    Heart,
+    /// Five points.
+    Star,
 }
 
 /// One picture facing the viewer.
@@ -60,9 +69,12 @@ impl Default for Sprite {
 pub enum Born {
     Point,
     Sphere(f32),
-    /// Flat on the ground plane.
+    /// Flat on the ground plane: on its rim, or anywhere in it.
     Circle(f32),
+    Disc(f32),
     Box(Vec3),
+    /// Anywhere on the avatar's own surface. Its [`crate::acts::Act::echo`] has to be as long as these live.
+    Body,
 }
 
 /// Particles. `now` is the clock you choose (usually the intro's or idle's t); the same `now` always gives the same
@@ -182,6 +194,8 @@ pub enum Mark {
     MagicCircle,
     Ripple,
     Tech,
+    /// Soft, brightest in its middle.
+    Glow,
 }
 
 /// Something drawn flat on the ground.

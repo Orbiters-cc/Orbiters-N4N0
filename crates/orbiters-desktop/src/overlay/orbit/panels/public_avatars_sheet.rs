@@ -259,7 +259,7 @@ fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect)> {
 /// What can be pressed.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.public_avatars;
-    let show_keys = f.keys && !facts.desktop;
+    let show_keys = f.keys && !facts.no_page_keys();
     let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() && !show_keys { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
     if show_keys {
         out.push(Item { action: Action::PublicAvatarDone, rect: DONE, look: Look::PublicAvatarButton });
@@ -477,7 +477,7 @@ pub fn next_rank(r: Option<Rank>) -> Option<Rank> {
 /// The page under its items: the lists' names, their lines and grey tiles, the side pane's words, the keyboard's room.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.public_avatars;
-    if f.keys && !facts.desktop {
+    if f.keys && !facts.no_page_keys() {
         // What the search finds, said under the field while typing.
         let said = f.sections.first().map(|s| match &s.load {
             Load::Loading => tr("Searching…").to_string(),

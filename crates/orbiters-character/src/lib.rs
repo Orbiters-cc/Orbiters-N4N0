@@ -1,6 +1,6 @@
 //! The worn avatar standing on Home, without Unity: what `orbiters-projects` reads of it from a Unity project's files
 //! ([`format`]), its body ([`skeleton`], [`measure`], [`rig`]), its PhysBones ([`physdata`], [`physbone`]), the animations
-//! ([`acts`]), what plays them ([`player`]) and what draws them ([`stage`], lit by [`light`]). No avatar is kept in this
+//! ([`acts`], with what a person may choose for them: [`extras`], [`model_file`]), what plays them ([`player`]) and what draws them ([`stage`], lit by [`light`]). No avatar is kept in this
 //! repository: they are people's own, and tests make up theirs.
 //!
 //! Unity's space throughout: left-handed, +Y up, +Z forward; the character looks along +Z at the viewer, its own right is
@@ -11,6 +11,7 @@ pub mod anim;
 pub mod check;
 pub mod ctx;
 mod expand;
+pub mod extras;
 pub mod face;
 pub mod format;
 pub mod frame;
@@ -20,6 +21,7 @@ pub mod linear;
 pub mod made_up;
 pub mod measure;
 pub mod mesh;
+pub mod model_file;
 pub mod physbone;
 pub mod physdata;
 pub mod pictures;
@@ -29,6 +31,8 @@ pub mod props;
 pub mod rig;
 pub mod skeleton;
 pub mod stage;
+pub mod thing;
+mod thing_stage;
 
 pub use glam;
 
@@ -53,4 +57,12 @@ pub const ANIMATIONS: &[AnimationInfo] = &[
     AnimationInfo { id: "stroll-in", intro: 3.4, idle: 12.0 },
     AnimationInfo { id: "arcane-summon", intro: 3.8, idle: 10.0 },
     AnimationInfo { id: "glitch-warp", intro: 3.4, idle: 10.0 },
+    AnimationInfo { id: "best-friend", intro: 6.8, idle: 15.0 },
+    AnimationInfo { id: "hello-in-there", intro: 8.0, idle: 16.0 },
+    AnimationInfo { id: "rainy-day", intro: 8.0, idle: 15.0 },
+    AnimationInfo { id: "first-sip", intro: 7.2, idle: 15.0 },
+    AnimationInfo { id: "eyes-on-phone", intro: 6.0, idle: 15.0 },
+    AnimationInfo { id: "snow-nose", intro: 4.0, idle: 14.0 },
+    AnimationInfo { id: "pond-angler", intro: 3.8, idle: 12.0 },
+    AnimationInfo { id: "cloud-nap", intro: 3.6, idle: 14.0 },
 ];

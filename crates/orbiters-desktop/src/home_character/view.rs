@@ -9,6 +9,7 @@ use crate::gpu::Handles;
 use eframe::egui_wgpu::wgpu;
 use egui::{pos2, vec2, Context, CursorIcon, Id, Rect, Sense, TextureId, Ui};
 use orbiters_character::acts::{Act, ACTS};
+use orbiters_character::extras::{Extras, Ready};
 use orbiters_character::format::Character;
 use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::{Light, Surroundings};
@@ -101,12 +102,32 @@ struct Making {
     /// Whether it can stand there, once that is known.
     said: Arc<OnceLock<Result<(), Missing>>>,
     stop: Arc<AtomicBool>,
+    /// The animation it is made with, and which of the person's choices ([`View::choice`]).
+    act: &'static Act,
+    choice: u32,
+}
+
+/// What an animation needs before it can play, on its way on a worker; the one before goes on until then.
+struct Coming {
+    act: &'static Act,
+    choice: u32,
+    ready: Arc<OnceLock<Ready>>,
 }
 
 impl Drop for Making {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// What the gallery's pictures are drawn with: the character on Home once more, sharing what it is made of.
+pub struct Twin {
+    pub stage: Stage,
+    pub player: Player,
+    pub pipes: Arc<Pipes>,
+    pub light: Light,
+    pub gpu: Handles,
+    pub extras: Extras,
 }
 
 /// The bone of a PhysBone the pointer is over or holds: which chain, which of its bones, and how far from the eye.
@@ -122,8 +143,12 @@ pub struct View {
     /// What the avatar is made of, until it is on the graphics card: it is large.
     character: Option<Arc<Character>>,
     act: &'static Act,
-    /// Another animation was asked for since the last picture.
+    /// Another animation was asked for, and does not play yet.
     again: bool,
+    coming: Option<Coming>,
+    /// What the person chose for the animations, and how often that changed.
+    extras: Extras,
+    choice: u32,
     made: Option<Made>,
     making: Option<Making>,
     pipes: Option<Arc<Pipes>>,
@@ -142,6 +167,9 @@ impl Default for View {
             character: None,
             act: &ACTS[0],
             again: false,
+            coming: None,
+            extras: Extras::default(),
+            choice: 0,
             made: None,
             making: None,
             pipes: None,
@@ -175,6 +203,57 @@ impl View {
         }
     }
 
+    /// What it draws on the glass and who it holds, from the next time an animation is played ([`View::play`]) or an avatar comes.
+    pub fn set_extras(&mut self, extras: Extras) {
+        self.extras = extras;
+        self.choice = self.choice.wrapping_add(1);
+    }
+
+    pub fn extras(&self) -> &Extras {
+        &self.extras
+    }
+
+    /// Counted up with each [`View::set_extras`].
+    pub fn choice(&self) -> u32 {
+        self.choice
+    }
+
+    /// For pictures of it beside the one on the page; none until that stands there in its light.
+    pub fn twin(&self) -> Option<Twin> {
+        let (made, gpu) = (self.made.as_ref()?, self.gpu.clone()?);
+        Some(Twin { stage: made.stage.again(&gpu.device, &gpu.queue), player: made.player.again(), pipes: self.pipes.clone()?, light: self.light?, gpu, extras: self.extras.clone() })
+    }
+
+    /// What the chosen animation plays with, once it is there. What takes longer than a frame is made on a worker.
+    fn ready_to_play(&mut self, ctx: &Context, gpu: &Handles) -> Option<Ready> {
+        if !Ready::takes_a_while(self.act) {
+            self.coming = None;
+            return Some(Ready::new(self.act, &self.extras));
+        }
+        if self.coming.as_ref().is_none_or(|c| c.act.id != self.act.id || c.choice != self.choice) {
+            let ready = Arc::new(OnceLock::new());
+            self.coming = Some(Coming { act: self.act, choice: self.choice, ready: ready.clone() });
+            let (act, extras, pipes, device, ctx) = (self.act, self.extras.clone(), self.pipes.clone(), gpu.device.clone(), ctx.clone());
+            let make = move || {
+                if let Some(p) = pipes {
+                    p.ready_for(&device, act);
+                }
+                let _ = ready.set(Ready::new(act, &extras));
+                ctx.request_repaint();
+            };
+            if orbiters_ui::glass::is_at_once(&gpu.textures) {
+                make();
+            } else if std::thread::Builder::new().name("home-character-act".into()).spawn(make).is_err() {
+                // It makes what it needs where it first needs it.
+                self.coming = None;
+                return Some(Ready::new(self.act, &self.extras));
+            }
+        }
+        let ready = self.coming.as_ref()?.ready.get().cloned()?;
+        self.coming = None;
+        Some(ready)
+    }
+
     /// It is drawn, or will be again in a moment after [`View::sleep`]: a page keeps its place.
     pub fn ready(&self) -> bool {
         match self.making.as_ref().and_then(|m| m.said.get()) {
@@ -204,7 +283,7 @@ impl View {
     pub fn sleep(&mut self) {
         (self.making, self.pipes, self.light, self.waits, self.held, self.pointer) = (None, None, None, None, None, None);
         self.let_go();
-        self.gpu = None;
+        (self.gpu, self.coming) = (None, None);
     }
 
     fn let_go(&mut self) {
@@ -226,13 +305,18 @@ impl View {
         let pipes = self.pipes.get_or_insert_with(|| Arc::new(Pipes::new(&w.gpu.device))).clone();
         self.gpu = Some(w.gpu.clone());
         let stop = Arc::new(AtomicBool::new(false));
-        let making = Making { made: Arc::default(), said: Arc::default(), stop };
+        let making = Making { made: Arc::default(), said: Arc::default(), stop, act: self.act, choice: self.choice };
+        let (act, extras) = (self.act, self.extras.clone());
         let (device, queue, ctx) = (w.gpu.device.clone(), w.gpu.queue.clone(), ctx.clone());
         let (made, said, stop) = (making.made.clone(), making.said.clone(), making.stop.clone());
         let make = move || {
             let began = Instant::now();
-            let stage = Stage::new(&device, &queue, pipes, &c, &|| stop.load(Ordering::Relaxed));
+            let mut stage = Stage::new(&device, &queue, pipes.clone(), &c, &|| stop.load(Ordering::Relaxed));
             drop(c);
+            if let Ok(Some((_, player))) = &mut stage {
+                pipes.ready_for(&device, act);
+                player.play_ready(act, Ready::new(act, &extras));
+            }
             let _ = said.set(match stage {
                 Ok(Some(stage)) => {
                     log_info!("home character: made in {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
@@ -268,16 +352,18 @@ impl View {
             self.let_go();
             return;
         }
-        let Some((stage, mut player)) = self.making.take().and_then(|m| m.made.locked().take()) else { return };
+        let Some(making) = self.making.take() else { return };
+        let Some((stage, mut player)) = making.made.locked().take() else { return };
         // The same avatar saved again goes on where it was; its picture is replaced in place.
         let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
         let shown = self.made.take().and_then(|m| m.shown);
-        player.play(self.act);
-        if let Some(t) = time {
+        // Another one was chosen while it was made: that comes next.
+        let other = making.act.id != self.act.id || making.choice != self.choice;
+        if let Some(t) = time.filter(|_| !other) {
             player.seek(t);
         }
         self.made = Some(Made { stage, player, shown, at: None, drawn: None, when: f64::NEG_INFINITY, posed: false });
-        (self.stood, self.again, self.held, self.character) = (true, false, None, None);
+        (self.stood, self.again, self.held, self.character) = (true, other, None, None);
     }
 
     /// Draws the character into `page`, behind what is painted after it. Takes the pointer only over ears, a tail and other
@@ -287,6 +373,7 @@ impl View {
         let Some(window) = told(&ctx) else { return };
         self.take();
         self.prepare(&ctx);
+        let next = if self.again && self.made.is_some() { self.ready_to_play(&ctx, &window.gpu) } else { None };
         let Some(made) = &mut self.made else { return };
         let ppp = ctx.pixels_per_point();
         // (The picture is drawn pixel for pixel.)
@@ -314,8 +401,8 @@ impl View {
         // (A frame that comes a little early is that one: the screen's own beat is not ours.)
         let due = every.is_some_and(|e| since >= e * 0.75);
         let dt = if since.is_finite() { since.clamp(0.0, 0.1) as f32 } else { 0.0 };
-        if self.again {
-            made.player.play(self.act);
+        if let Some(ready) = next {
+            made.player.play_ready(self.act, ready);
             (self.again, self.held, made.posed) = (false, None, false);
         }
         if every.is_some() {

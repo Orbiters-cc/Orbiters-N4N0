@@ -1,16 +1,55 @@
-//! The eight animations. Each is a pure function of time: the same moment gives the same frame, in any order.
+//! The animations. Each is a pure function of time: the same moment gives the same frame, in any order.
 use crate::ctx::Ctx;
 use crate::frame::Frame;
 
 mod arcane_summon;
+mod best_friend;
+mod cloth;
+mod cloud_nap;
+mod eyes_on_phone;
+mod first_sip;
 mod five_more_minutes;
 mod glitch_warp;
 mod headphones_on;
+mod hello_in_there;
 mod kit;
 mod nose_boop;
+mod pond_angler;
+mod rainy_day;
+mod shark;
+mod snow_nose;
 mod stroll_in;
+mod things;
 mod too_cool;
 mod window_seat;
+
+pub use best_friend::Plush;
+pub use rainy_day::Towel;
+
+/// What an animation has with it that takes longer to make than a frame: [`crate::extras::Ready`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brings {
+    Nothing,
+    /// The plush, or a person's own model.
+    Friend,
+    /// The towel, and the way it flies.
+    Towel,
+}
+
+/// The moment that tells most of an animation, for a picture of it: when, and what of it to show. In hip heights, on the body the
+/// animations were composed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Still {
+    /// Seconds since the intro began.
+    pub at: f32,
+    /// The picture's middle, toward the character's own right.
+    pub x: f32,
+    /// From where to where it goes, from the ground up. 1.94 is the top of its head, without ears.
+    pub low: f32,
+    pub high: f32,
+}
+/// Counted up when the animations or the light on them change so that pictures kept of them are no longer right.
+pub const STILLS: u32 = 1;
 
 pub struct Act {
     pub id: &'static str,
@@ -22,13 +61,31 @@ pub struct Act {
     pub echo: f32,
     /// Seconds at the start of the first idle during which the intro, asked beyond its length, fades into it.
     pub crossfade: f32,
+    pub brings: Brings,
+    pub still: Still,
     pub intro: fn(f32, &Ctx) -> Frame,
     pub idle: fn(f32, &Ctx) -> Frame,
 }
 
 /// In the order of [`crate::ANIMATIONS`].
-pub static ACTS: &[Act] =
-    &[headphones_on::ACT, five_more_minutes::ACT, nose_boop::ACT, too_cool::ACT, window_seat::ACT, stroll_in::ACT, arcane_summon::ACT, glitch_warp::ACT];
+pub static ACTS: &[Act] = &[
+    headphones_on::ACT,
+    five_more_minutes::ACT,
+    nose_boop::ACT,
+    too_cool::ACT,
+    window_seat::ACT,
+    stroll_in::ACT,
+    arcane_summon::ACT,
+    glitch_warp::ACT,
+    best_friend::ACT,
+    hello_in_there::ACT,
+    rainy_day::ACT,
+    first_sip::ACT,
+    eyes_on_phone::ACT,
+    snow_nose::ACT,
+    pond_angler::ACT,
+    cloud_nap::ACT,
+];
 
 pub fn act(id: &str) -> Option<&'static Act> {
     ACTS.iter().find(|a| a.id == id)
@@ -40,6 +97,7 @@ mod tests {
 
     #[test]
     fn the_list_says_what_is_played() {
+        assert_eq!(crate::ANIMATIONS.len(), ACTS.len());
         for (i, a) in crate::ANIMATIONS.iter().zip(ACTS) {
             assert_eq!(i.id, a.id);
             assert!((i.intro - a.intro_len).abs() < 1e-3 && (i.idle - a.idle_len).abs() < 1e-3, "{}", i.id);

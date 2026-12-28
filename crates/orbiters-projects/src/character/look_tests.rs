@@ -106,7 +106,7 @@ fn a_matcap_is_laid_where_its_mask_is() {
 #[test]
 fn a_glow_in_place_of_the_base_and_one_for_the_dark() {
     let maps = [("_MainTex", "5"), ("_EmissionMask", "7")];
-    let half = "_EmissionColor: {r: 0.7353, g: 0.7353, b: 0.7353, a: 1}";
+    let half = "_EmissionColor: {r: 0.5, g: 0.5, b: 0.5, a: 1}";
     let c = load_with(POIYOMI, &maps, "_EnableEmission: 1, _EmissionStrength: 1, _EmissionReplace0: 1", half);
     // Half as bright as white, and that laid over half of the red: 0.5 + 0.5 x 0.5.
     assert!((glow(&c, 0.2) - 0.75).abs() < 0.05 && glow(&c, 0.8) < 0.02, "{} {}", glow(&c, 0.2), glow(&c, 0.8));
@@ -179,7 +179,7 @@ const ASTRAL: &str = "_PupilSize: 0.45, _PupilMergeStrength: 0.1, _VerticalLineL
 #[test]
 fn an_eye_drawn_by_its_shader_has_its_colours() {
     for shader in ["!Neon/Eye Shaders/Revamped Astral", "!Neon/Eye Shaders/Astral"] {
-        let c = load_with(shader, &[], ASTRAL, "_Color: {r: 1, g: 1, b: 1, a: 1}; _MainColor: {r: 0.1, g: 0.3, b: 2, a: 1}; _MainColor2: {r: 0.1, g: 0.3, b: 2, a: 1}");
+        let c = load_with(shader, &[], ASTRAL, "_Color: {r: 1, g: 1, b: 1, a: 1}; _MainColor: {r: 0.5, g: 1.5, b: 10, a: 1}; _MainColor2: {r: 0.5, g: 1.5, b: 10, a: 1}");
         let m = &c.materials[0];
         let img = image::load_from_memory(&c.pictures[m.picture.expect("a painted eye")].data).unwrap().to_rgb8();
         let sum = |p: &image::Rgb<u8>| p.0.iter().map(|v| u32::from(*v)).sum::<u32>();

@@ -81,7 +81,8 @@ impl Eye {
         }
         let revamped = if named { shader.contains("revamped") } else { p.has("_MainColor2") };
         let color = |k: &str| {
-            let c = p.linear(k, [1.; 4]);
+            // Declared as HDR: given to the shader as it is saved.
+            let c = p.color(k).unwrap_or([1.; 4]);
             Vec3::new(c[0], c[1], c[2])
         };
         let f = |k: &str, otherwise: f32| p.f(k, otherwise);

@@ -51,9 +51,14 @@ impl Props {
     pub fn color(&self, k: &str) -> Option<[f32; 4]> {
         self.colors.get(k).copied()
     }
-    /// A colour as the shader computes with it (linear, HDR kept).
+    /// A colour as the shader computes with it (linear). One its shader declares `[HDR]`, as every shader here does a glow's, is
+    /// saved so already: Unity 2022.3 gives a saved 0.5 to the shader as 0.5, and one without that word as 0.214.
     pub fn linear(&self, k: &str, otherwise: [f32; 4]) -> [f32; 4] {
         let c = self.color(k).unwrap_or(otherwise);
+        const HDR: [&str; 4] = ["_EmissionColor", "_Emission2ndColor", "_Emissive_Color", "_GlobalThemeColor"];
+        if HDR.iter().any(|h| k.starts_with(h)) {
+            return c;
+        }
         [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]
     }
     pub fn texture(&self, k: &str) -> Option<&String> {

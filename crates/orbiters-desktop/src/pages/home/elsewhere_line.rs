@@ -7,7 +7,7 @@ use orbiters_ui::icons;
 use orbiters_ui::widgets::{Button, Size, Variant};
 
 /// Beside "it couldn't be brought".
-const AGAIN: &str = mark("Try again");
+pub const AGAIN: &str = mark("Try again");
 /// A computer's name is no longer than this in a line: what is said of it stays to be read.
 const NAME: usize = 26;
 

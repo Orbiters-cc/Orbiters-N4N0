@@ -151,12 +151,12 @@ fn behind(p: vec2<f32>, sigma: f32) -> vec3<f32> {
     return x.rgb + g.veil.rgb * (1.0 - x.a);
 }
 
-// How opaque the body is at `p`: what the window itself has there hides the desktop.
+// How opaque the body is at `p`: what the window itself has there hides the desktop, its page's ground no more than the body does.
 fn solid(p: vec2<f32>) -> f32 {
     if (g.veil.a >= 1.0) {
         return 1.0;
     }
-    return mix(g.veil.a, 1.0, blurred(p / g.frame.xy, g.outer.z).a);
+    return max(g.veil.a, blurred(p / g.frame.xy, g.outer.z).a);
 }
 
 // `x` at the opacity `a`, no brighter over a white desktop than `held` leaves it over the window's own.
@@ -256,17 +256,34 @@ fn fs_inside(in: B) -> @location(0) vec4<f32> {
     return out(over_desktop(held(face(behind(in.p, g.outer.z))), a), a * g.frame.w, in.p);
 }
 
+fn part_at(p: vec2<f32>) -> f32 {
+    if (g.ramp.z > 0.0) {
+        return clamp(g.ramp.z + 0.5 - length(p - 0.5 * (g.part.xy + g.part.zw)), 0.0, 1.0);
+    }
+    return clamp((p.y - g.ramp.x) / (g.ramp.y - g.ramp.x), 0.0, 1.0);
+}
+
 // The body again over what lies in it: fading in along the height, or a disc of it.
 @fragment
 fn fs_part(in: B) -> @location(0) vec4<f32> {
     let s = shade(in.p);
-    var a = 0.0;
-    if (g.ramp.z > 0.0) {
-        a = clamp(g.ramp.z + 0.5 - length(in.p - 0.5 * (g.part.xy + g.part.zw)), 0.0, 1.0);
-    } else {
-        a = clamp((in.p.y - g.ramp.x) / (g.ramp.y - g.ramp.x), 0.0, 1.0);
-    }
-    return out(s.rgb, s.a * a * g.frame.w, in.p);
+    return out(s.rgb, s.a * part_at(in.p) * g.frame.w, in.p);
+}
+
+// Where the body is laid in the place of what is there: how much of that goes.
+@fragment
+fn fs_edge_away(in: B) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, smoothstep(0.72, -0.72, outline(in.p).x) * g.frame.w);
+}
+
+@fragment
+fn fs_inside_away(in: B) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, g.frame.w);
+}
+
+@fragment
+fn fs_part_away(in: B) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, smoothstep(0.72, -0.72, outline(in.p).x) * part_at(in.p) * g.frame.w);
 }
 
 // What surfaces on the page are drawn with: the background as it comes through, over the whole of a small picture (a fine grain,

@@ -8,6 +8,7 @@
 use crate::look::{self, Tokens, AA};
 use crate::theme;
 use egui::Color32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 /// What lies between the desktop and the pages.
@@ -50,9 +51,35 @@ impl Ground {
 }
 
 static NOW: RwLock<Option<Ground>> = RwLock::new(None);
+/// This window was made for the desktop to be seen through it: what draws there is compiled with the rest.
+static MADE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    /// The ground of a test, on its thread alone.
+    pub(crate) static OF_A_TEST: std::cell::Cell<Option<Ground>> = const { std::cell::Cell::new(None) };
+}
+
+/// Said once, before the window draws.
+pub fn made() {
+    MADE.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn can_be() -> bool {
+    MADE.load(Ordering::Relaxed) || now().is_some()
+}
+
+/// What a copy of the page begins with: nothing where the desktop is behind it, the theme's dark in an opaque window.
+pub fn base() -> Color32 {
+    if now().is_some() { Color32::TRANSPARENT } else { theme::ink_950() }
+}
 
 /// The window's ground while it is see-through; `None` where the window is opaque, which is nearly always.
 pub fn now() -> Option<Ground> {
+    #[cfg(test)]
+    if let Some(ground) = OF_A_TEST.get() {
+        return Some(ground);
+    }
     *NOW.read().unwrap_or_else(|e| e.into_inner())
 }
 

@@ -195,7 +195,7 @@ pub fn tune(t: Tuning) {
 
 pub fn tuning() -> Tuning {
     #[cfg(test)]
-    if let Some(t) = OF_A_TEST.get().0 {
+    if let Some(t) = OF_A_TEST.get() {
         return t;
     }
     *TUNING.read().unwrap_or_else(|e| e.into_inner())
@@ -217,37 +217,32 @@ fn material_of(fill: Fill) -> Material {
 
 #[cfg(test)]
 thread_local! {
-    /// What a test asks for on its thread alone: a tuning, and how opaque panels over the desktop are.
-    pub(crate) static OF_A_TEST: std::cell::Cell<(Option<Tuning>, Option<f32>)> = const { std::cell::Cell::new((None, None)) };
+    /// What a test tunes on its thread alone.
+    pub(crate) static OF_A_TEST: std::cell::Cell<Option<Tuning>> = const { std::cell::Cell::new(None) };
 }
 
-static SEE_THROUGH: RwLock<Option<f32>> = RwLock::new(None);
-
-/// The desktop is seen through this window's background (`Some`: how opaque its panels are, 0 to 1), or it is not. What is behind the
-/// window cannot be read: a surface over it is the theme's darkest at that opacity instead, with its edge, its line and its
-/// shadow; what the window itself has under a surface is blurred as ever. Words stay readable over a white desktop: a panel is never
-/// less opaque than that takes.
-pub fn see_through(opacity: Option<f32>) {
-    let mut now = SEE_THROUGH.write().unwrap_or_else(|e| e.into_inner());
-    if *now != opacity {
-        *now = opacity;
-        drop(now);
-        theme::changed();
-    }
-}
-
-/// What a surface is where nothing is behind the window ([`see_through`]).
+/// What a surface on a page is made of where the desktop is behind the window ([`crate::see_through`]), which nobody can read: its own
+/// colour, over the page's ground. That is lighter than a dark desktop and darker than a white one, and it takes the
+/// strength out of a busy one; as much of it as the words on it need over white ([`Material::brightest`]).
 pub(crate) fn veil() -> Option<Color32> {
-    #[cfg(test)]
-    let of_a_test = OF_A_TEST.get().1;
-    #[cfg(not(test))]
-    let of_a_test: Option<f32> = None;
-    let opacity = of_a_test.or(*SEE_THROUGH.read().unwrap_or_else(|e| e.into_inner()))?;
-    let c = theme::ink_950();
-    // Over white it is no brighter than what words are read on.
-    let own = f32::from(c.r().max(c.g()).max(c.b()));
-    let least = (255.0 - f32::from(material().brightest)) / (255.0 - own);
-    Some(theme::alpha(c, opacity.clamp(least.min(1.0), 1.0)))
+    let ground = crate::see_through::now()?;
+    let own = theme::surface_strong();
+    let light = |c: Color32| f32::from(c.r().max(c.g()).max(c.b()));
+    let (page, own_light, most) = (light(ground.brightest()), light(own), f32::from(material().brightest));
+    let least = if page > most { (page - most) / (page - own_light).max(1.0) } else { 0.0 };
+    Some(theme::alpha(own, least.clamp(VEIL, 1.0)))
+}
+
+/// The least of its colour such a surface has: less is no surface over a dark desktop.
+const VEIL: f32 = 0.42;
+
+/// What a panel over the page is there: the theme's dark where the page has nothing, and how much of the desktop it hides. It is laid in the place
+/// of the page and not over it, so the desktop is seen through it once, and less than beside it: half way between what
+/// its words need over white and nothing of it.
+fn of_the_desktop() -> Option<(Color32, f32)> {
+    let ground = crate::see_through::now()?;
+    let least = 1.0 - f32::from(material().brightest) / 255.0;
+    Some((ground.color, ground.opacity.max(least + (1.0 - least) * 0.4)))
 }
 
 /// How white a cell with words in it may be on glass, for its fainter words to pass there.
@@ -461,7 +456,7 @@ impl Page {
         let layer = painter.layer_id();
         let (blur, dim) = if dims { (material.page_blur, material.page_dim) } else { (0.0, 0.0) };
         // (Where the desktop shows through the window, the copy says so.)
-        let base = if veil().is_some() { Color32::TRANSPARENT } else { theme::ink_950() };
+        let base = crate::see_through::base();
         let page = Look { strength: shown, blur, dim, focus: Rect::NOTHING, radius: 0.0, reach: 1.0, far: 1.0, base };
         with(painter.ctx(), |all| {
             all.stand_ins.push(StandIn { layer, at: placeholder.0, shape: Shape::rect_filled(area, 0.0, theme::black(dim * shown)) });
@@ -944,10 +939,29 @@ struct Pipelines {
     edge: wgpu::RenderPipeline,
     inside: wgpu::RenderPipeline,
     part: wgpu::RenderPipeline,
+    through: Option<Through>,
     layout: wgpu::BindGroupLayout,
     /// What passes under a head: its two blurs.
     passing: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+}
+
+/// The same laid in the place of the page and not over it, in two draws: what is there goes, then it is added. In a window the desktop is seen
+/// through, the page would be seen through the panel otherwise, sharp.
+struct Through {
+    around: [wgpu::RenderPipeline; 2],
+    edge: [wgpu::RenderPipeline; 2],
+    inside: [wgpu::RenderPipeline; 2],
+    part: [wgpu::RenderPipeline; 2],
+}
+
+/// What takes away as much of what is drawn as the alpha says, and what adds to it ([`Through`]).
+pub(crate) fn in_its_place() -> [wgpu::BlendState; 2] {
+    let of = |src_factor, dst_factor| {
+        let part = wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+        wgpu::BlendState { color: part, alpha: part }
+    };
+    [of(wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha), of(wgpu::BlendFactor::One, wgpu::BlendFactor::One)]
 }
 
 /// Room for the glass of a renderer (once per renderer): nothing is compiled until a page that opens one asks ([`ahead`]).
@@ -1042,8 +1056,12 @@ fn ready(ctx: &Context, textures: &Textures) -> bool {
 }
 
 /// What draws the page around a panel ([`Composite::around`]).
-pub(crate) fn around(resources: &egui_wgpu::CallbackResources) -> Option<&wgpu::RenderPipeline> {
-    resources.get::<GlassResources>()?.made.get().map(|p| &p.around)
+pub(crate) fn around(resources: &egui_wgpu::CallbackResources, through: bool) -> Option<Vec<&wgpu::RenderPipeline>> {
+    let made = resources.get::<GlassResources>()?.made.get()?;
+    Some(match made.through.as_ref().filter(|_| through) {
+        Some(t) => t.around.iter().collect(),
+        None => vec![&made.around],
+    })
 }
 
 /// The backgrounds behind the glass over `area`, to draw into its copy.
@@ -1101,7 +1119,18 @@ impl Pipelines {
             })
         };
         let pipeline = |whole: &wgpu::PipelineLayout, vertex: &str, fragment: &str| made(whole, vertex, fragment, format, samples, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
+        let through = crate::see_through::can_be().then(|| {
+            let [away, add] = in_its_place();
+            let two = |whole: &wgpu::PipelineLayout, vertex: &str, off: &str, on: &str| [made(whole, vertex, off, format, samples, Some(away)), made(whole, vertex, on, format, samples, Some(add))];
+            Through {
+                around: two(&page, "vs_around", "fs_composite_away", "fs_composite_add"),
+                edge: two(&whole, "vs_edge", "fs_edge_away", "fs_edge"),
+                inside: two(&whole, "vs_inside", "fs_inside_away", "fs_inside"),
+                part: two(&whole, "vs_part", "fs_part_away", "fs_part"),
+            }
+        });
         Self {
+            through,
             tone: made(&whole, "vs_main", "fs_tone", crate::blur::OFFSCREEN, 1, None),
             head: made(&heads, "vs_main", "fs_head", crate::blur::OFFSCREEN, 1, None),
             around: pipeline(&page, "vs_around", "fs_composite"),
@@ -1362,8 +1391,8 @@ impl Uniforms {
             light: [light.x, light.y, m.ceiling(), GLOW_REACH * k],
             inside: if inside.is_positive() { [inside.min.x, inside.min.y, inside.max.x, inside.max.y] } else { [0.0; 4] },
             part: [0.0; 4],
-            veil: veil().map_or([0.0, 0.0, 0.0, 1.0], |c| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+            veil: of_the_desktop().map_or([0.0, 0.0, 0.0, 1.0], |(c, a)| {
+                let [r, g, b] = [c.r(), c.g(), c.b()].map(|c| f32::from(c) / 255.0);
                 [r, g, b, a]
             }),
         }
@@ -1416,16 +1445,19 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
         let (Some(reads), Some(drawn)) = (Backdrop::reads(backdrop), &backdrop.glass) else { return };
         pass.set_bind_group(0, reads, &[]);
         pass.set_bind_group(1, &drawn.bind, &[(STRIDE * self.slot as u64) as u32]);
+        let mut draw = |vertices: u32, over: &wgpu::RenderPipeline, instead: Option<&[wgpu::RenderPipeline; 2]>| {
+            for pipeline in instead.map_or(std::slice::from_ref(over), |two| two) {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..vertices, 0..1);
+            }
+        };
+        let through = pipelines.through.as_ref().filter(|_| self.uniforms.veil[3] < 1.0);
         if self.what == What::Part {
-            pass.set_pipeline(&pipelines.part);
-            pass.draw(0..4, 0..1);
-            return;
+            return draw(4, &pipelines.part, through.map(|t| &t.part));
         }
-        pass.set_pipeline(&pipelines.edge);
-        pass.draw(0..10, 0..1);
+        draw(10, &pipelines.edge, through.map(|t| &t.edge));
         if self.what == What::Body && self.uniforms.inside[2] > self.uniforms.inside[0] {
-            pass.set_pipeline(&pipelines.inside);
-            pass.draw(0..4, 0..1);
+            draw(4, &pipelines.inside, through.map(|t| &t.inside));
         }
     }
 }

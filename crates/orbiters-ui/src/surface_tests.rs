@@ -419,7 +419,7 @@ fn words_are_readable_on_glass_however_it_is_tuned() {
     };
     let (none, much) = (glass::Tuning { blur: 0.2, bend: 0.0, light: 0.0, tint: 0.0, colour: 0.0 }, glass::Tuning { blur: 1.5, bend: 2.0, light: 2.0, tint: 2.0, colour: 2.0 });
     for tuning in [none, much, glass::Tuning { tint: 0.0, ..much }, glass::Tuning { colour: 2.0, ..none }] {
-        glass::OF_A_TEST.set((Some(tuning), None));
+        glass::OF_A_TEST.set(Some(tuning));
         for under in [Color32::WHITE, Color32::YELLOW, Color32::from_rgb(0, 255, 255)] {
             let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(Fill::Glass, Fill::Glass), &colour(under), &page)).last().expect("frames");
             for rect in [CARD, CARD.translate(vec2(0.0, 250.0))] {
@@ -433,43 +433,86 @@ fn words_are_readable_on_glass_however_it_is_tuned() {
             }
         }
     }
-    glass::OF_A_TEST.set((None, None));
+    glass::OF_A_TEST.set(None);
 }
 
-/// Through a window the desktop is seen through: a surface is the theme's darkest at the panels' opacity, and never so clear that words
-/// would be lost over a white desktop (over a black one they are as on any dark panel).
+/// What is seen of `c`, as a window hands it over (its parts multiplied by its alpha already), over a desktop of `desktop`.
+fn seen(c: Color32, desktop: u8) -> Color32 {
+    let raw = c.to_srgba_unmultiplied();
+    let [r, g, b] = [0, 1, 2].map(|i| (f32::from(raw[i]) + f32::from(desktop) * (1.0 - f32::from(c.a()) / 255.0)).round().min(255.0) as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// A page in a window the desktop is seen through: its ground, `darker` as in Settings.
+fn over_the_desktop(darker: f32) -> crate::see_through::Ground {
+    let ground = crate::see_through::Ground::of(&theme::tokens(), darker);
+    crate::see_through::OF_A_TEST.set(Some(ground));
+    ground
+}
+
+/// There a surface is its own colour over the page's ground: lighter than a black desktop's, never so light over a white one that words would be
+/// lost, and the desktop is still seen in it.
 #[test]
 fn words_are_readable_where_the_desktop_is_behind_the_window() {
+    over_the_desktop(0.0);
     let Some((mut gpu, ctx)) = started() else { return };
-    gpu.over_nothing();
     let page = |p: &Painter| {
         pane(p, CARD, 18.0, theme::ink_900());
         crate::widgets::card(p, CARD.translate(vec2(0.0, 250.0)), 18.0);
     };
     for fill in [Fill::Translucent, Fill::Glass] {
-        let mut clear = Vec::new();
-        for opacity in [0.0, 0.5, 1.0] {
-            glass::OF_A_TEST.set((None, Some(opacity)));
-            // (Nothing of ours is behind: the picture has what the window hands the desktop's compositor.)
-            let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(fill, fill), &|_| {}, &page)).last().expect("frames");
+        for darker in [0.0, 0.5, 1.0] {
+            let ground = over_the_desktop(darker);
+            let picture = (0..4).map(|_| frame(&mut gpu, &ctx, of(fill, fill), &colour(ground.tint()), &page)).last().expect("frames");
             for rect in [CARD, CARD.translate(vec2(0.0, 250.0))] {
-                let c = at(&picture, rect.center());
-                clear.push(c.a());
-                for desktop in [255.0, 0.0] {
-                    // (The picture's parts are multiplied by its alpha already.)
-                    let raw = c.to_srgba_unmultiplied();
-                    let [r, g, b] = [0, 1, 2].map(|i| (f32::from(raw[i]) + desktop * (1.0 - f32::from(c.a()) / 255.0)).round().min(255.0) as u8);
-                    let seen = Color32::from_rgb(r, g, b);
-                    let tokens = theme::tokens().over(Material::PANEL.ground());
-                    for word in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent] {
-                        assert!(look::contrast(word, seen) >= look::AA, "{fill:?} at {opacity}: {word:?} on {seen:?} ({c:?}) over {desktop:?}");
-                    }
+                let (c, beside) = (at(&picture, rect.center()), at(&picture, rect.right_center() + vec2(60.0, 0.0)));
+                assert_eq!(c.a() < 255, darker < 1.0, "{fill:?}, {darker} darker: the desktop is seen, {c:?}");
+                assert!(seen(c, 0).g() > seen(beside, 0).g() + 6, "{fill:?}, {darker} darker: a surface over a black desktop, {c:?} beside {beside:?}");
+                let tokens = theme::tokens().over(Material::PANEL.ground());
+                for (word, desktop) in [tokens.fg, tokens.fg_2, tokens.fg_3, tokens.accent].into_iter().flat_map(|w| [(w, 255), (w, 0), (w, 128)]) {
+                    let on = seen(c, desktop);
+                    assert!(look::contrast(word, on) >= look::AA, "{fill:?}, {darker} darker: {word:?} on {on:?} ({c:?}) over {desktop}");
                 }
             }
         }
-        assert!(clear[0] < 255 && clear[4] == 255, "{fill:?}: {clear:?}");
     }
-    glass::OF_A_TEST.set((None, None));
+    crate::see_through::OF_A_TEST.set(None);
+}
+
+/// A window of glass over such a page is in the place of what it covers: nothing of the page is seen through it but blurred, and where the
+/// page has nothing the desktop is seen in it, less than beside it. So is the page around it, blurred and darker.
+#[test]
+fn a_window_over_a_see_through_page_shows_nothing_of_it_sharp() {
+    let ground = over_the_desktop(0.0);
+    let Some((mut gpu, ctx)) = started() else { return };
+    let window = Rect::from_min_size(pos2(200.0, 150.0), vec2(400.0, 300.0));
+    let page = |lines: bool| move |p: &Painter| {
+        if lines {
+            for i in 0..75 {
+                p.rect_filled(Rect::from_min_size(pos2(12.0 * i as f32, 0.0), vec2(6.0, SIZE.y)), 0.0, Color32::WHITE);
+            }
+        }
+        let over = p.clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, Id::unique("test-window")));
+        crate::glass::page(&over, Id::unique("test-page"), Rect::from_min_size(Pos2::ZERO, SIZE), theme::black(0.5), 1.0).window(&over, window, 18.0);
+    };
+    let mut drawn = |fill: Fill, lines: bool| (0..4).map(|_| frame(&mut gpu, &ctx, of(Fill::Plain, fill), &colour(ground.tint()), &page(lines))).last().expect("frames");
+    for fill in [Fill::Translucent, Fill::Glass] {
+        let bare = drawn(fill, false);
+        let (inside, beside) = (at(&bare, window.center()), at(&bare, pos2(60.0, 300.0)));
+        assert!(inside.a() < 250, "{fill:?}: the desktop is seen in it, {inside:?}");
+        assert!(inside.a() > (ground.opacity * 255.0) as u8 && beside.a() < 255, "{fill:?}: {inside:?} beside {beside:?}");
+        let tokens = theme::tokens().over(Material::PANEL.ground());
+        for (word, desktop) in [tokens.fg, tokens.fg_2, tokens.fg_3].into_iter().flat_map(|w| [(w, 255), (w, 0)]) {
+            assert!(look::contrast(word, seen(inside, desktop)) >= look::AA, "{fill:?}: {word:?} on {inside:?} over {desktop}");
+        }
+        let lines = drawn(fill, true);
+        for desktop in [0, 255] {
+            let row: Vec<u8> = (0..96).map(|x| seen(at(&lines, window.center() + vec2(x as f32 - 48.0, 0.0)), desktop).g()).collect();
+            let (least, most) = (row.iter().min().unwrap_or(&0), row.iter().max().unwrap_or(&0));
+            assert!(most - least <= 4, "{fill:?}: lines of the page are seen in the window over {desktop}: {row:?}");
+        }
+    }
+    crate::see_through::OF_A_TEST.set(None);
 }
 
 /// A menu over the page is of what elements are: opaque where they are plain, and of what lies under it (blurred, dark enough for words

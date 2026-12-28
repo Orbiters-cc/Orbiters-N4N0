@@ -47,6 +47,7 @@ pub fn wanted(settings: &Settings) -> bool {
 /// The window being made is see-through.
 pub fn made() {
     MADE.store(true, Ordering::Relaxed);
+    orbiters_ui::see_through::made();
 }
 
 pub fn is_made() -> bool {

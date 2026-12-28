@@ -1,0 +1,20 @@
+{
+  "No Unity project here has it. Choose one…": "这台电脑的 Unity 项目里没有它。选择一个…",
+  "Its Unity project couldn't be read. Choose another…": "无法读取它的 Unity 项目。选择另一个…",
+  "Choose its Unity project…": "选择它的 Unity 项目…",
+  "Which one is this avatar?": "这个虚拟形象是哪一个？",
+  "Choose the avatar in {project}.": "选择 {project} 中的虚拟形象。",
+  "Choose the Unity project it is in.": "选择它所在的 Unity 项目。",
+  "Choose the Unity project {avatar} is in.": "选择 {avatar} 所在的 Unity 项目。",
+  "Looking through its scenes and prefabs…": "正在查看它的场景和预制件…",
+  "There is no avatar in this project.": "这个项目里没有虚拟形象。",
+  "Looking for your Unity projects…": "正在查找你的 Unity 项目…",
+  "No Unity project was found on this computer. Open Unity projects once, so that N4N0 looks for them.": "在这台电脑上没有找到 Unity 项目。请打开一次“Unity 项目”，让 N4N0 去查找。",
+  "Search avatars": "搜索虚拟形象",
+  "Search projects": "搜索项目",
+  "The same upload": "同一次上传",
+  "Has this avatar": "包含此虚拟形象",
+  "Avatars uploaded from it: {count}": "从中上传的虚拟形象：{count}",
+  "Let N4N0 choose": "让 N4N0 选择",
+  "Resting while VRChat runs": "VRChat 运行时休息中"
+}

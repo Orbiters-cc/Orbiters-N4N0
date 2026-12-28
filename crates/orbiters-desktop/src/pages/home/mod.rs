@@ -10,6 +10,7 @@ use super::{block, row_columns, section, section_up_to, Cx};
 use crate::ipc::N4n0Command;
 use crate::menu_host::MenuHost;
 use crate::drop_link::DropWhy;
+use crate::home_character::Said;
 use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
@@ -29,6 +30,7 @@ use std::time::Duration;
 
 
 pub(crate) mod feedback;
+pub mod copies;
 pub mod figure;
 pub mod own;
 mod tiles;
@@ -193,6 +195,8 @@ pub struct State {
     /// moved aside for it.
     character: crate::home_character::Host,
     standing: Option<(figure::Place, f32)>,
+    /// The avatar's picture in its place, while the avatar cannot stand there, and why.
+    card: Option<(egui::TextureHandle, Said)>,
     /// Where the person draws for it and chooses who it holds.
     own: own::State,
 }
@@ -218,7 +222,7 @@ impl State {
     /// A sheet or dialog of Home's is up over it (a profile, Previous instances, an edit of one's own card): it owns the
     /// keyboard and the pointer (N4N0's chat stands aside, verify-r21 major 7).
     pub fn modal_up(&self) -> bool {
-        self.launcher.holds() || self.groups.holds()
+        self.launcher.holds() || self.groups.holds() || self.wearing.picking()
     }
 
     /// Back to Home itself (the sidebar's Home pressed on a feature's page, or on All tools).
@@ -267,7 +271,14 @@ impl State {
             }
             None => self.character.no_room(),
         }
-        let place = room.filter(|_| self.character.ready());
+        // Where it cannot stand (yet), its picture does, with what it waits for.
+        let said = self.character.said();
+        let card = match said {
+            Said::Reading | Said::Resting if room.is_some() && !self.character.ready() => self.wearing.picture_worn(snap, ctl, &ctx).map(|t| (t, said)),
+            _ => None,
+        };
+        let place = room.filter(|_| self.character.ready() || card.is_some());
+        self.card = card;
         let moved = figure::moved(&ctx, visit, place.is_some());
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
         if place.is_none() {
@@ -550,7 +561,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, own } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open, player, said: _, feedback, feedback_asked, wearing, character, standing, card, own } = state;
     // The avatar worn stands beside Home itself alone.
     let standing = standing.filter(|_| holder.is_none());
     let host = wired(&ctx, cx, host, launcher, *holder);
@@ -665,7 +676,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     if *all_tools {
                         tools(ui, cx, menu, copied_id, &mut acts)
                     } else {
-                        home(ui, cx, menu, copied_id, network, launcher, wearing, character.preparing(), &mut acts);
+                        home(ui, cx, menu, copied_id, network, launcher, wearing, character.said(), &mut acts);
                         super::groups::home_section(ui, cx, groups);
                     }
                 }
@@ -709,10 +720,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     // Under the avatar's feet, over whatever of the page passes there; its gallery over all of it.
     if let Some((at, moved)) = standing {
-        let buttons = figure::controls(ui, cx, character, own, at.lane, moved);
-        figure::gallery(ui, cx, character, full, at.lane, buttons.change);
-        own::panel(ui, cx, character, own, full, at.lane, buttons.own);
+        if let Some((picture, _)) = card.as_ref() {
+            figure::portrait(ui, at.lane, picture, moved);
+        }
+        if card.is_some() || character.stands_still() {
+            figure::waits(ui, at.lane, card.as_ref().map_or(Said::Resting, |c| c.1), moved);
+            figure::open(&ctx, false);
+            own.close(character);
+        } else {
+            let buttons = figure::controls(ui, cx, character, own, at.lane, moved);
+            figure::gallery(ui, cx, character, full, at.lane, buttons.change);
+            own::panel(ui, cx, character, own, full, at.lane, buttons.own);
+        }
     }
+    wearing.pick(&ctx, character);
     cx.visit = visit;
     cx.entered = entered;
 

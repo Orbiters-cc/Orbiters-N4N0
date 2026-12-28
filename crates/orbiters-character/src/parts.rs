@@ -28,7 +28,9 @@ impl Character {
             }
         }
         let gone = |at: &crate::format::ShapeAt| meshes.contains(&at.0);
-        self.eyelids.iter_mut().chain(&mut self.visemes).for_each(|s| drop(s.take_if(|s| gone(s))));
+        self.eyelids.iter_mut().chain(&mut self.visemes).for_each(|s| {
+            let _ = s.take_if(|s| gone(s));
+        });
     }
 }
 

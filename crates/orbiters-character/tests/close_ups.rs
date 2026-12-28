@@ -49,7 +49,10 @@ fn characters_of_this_computer_in_chosen_moments() {
     let cells = if film { 12 } else { shots.len() as u32 };
     let rows = if film { shots.len() as u32 } else { 2 };
     for file in files.split(';') {
-        let c = Character::read(&std::fs::read(file).unwrap()).unwrap();
+        let mut c = Character::read(&std::fs::read(file).unwrap()).unwrap();
+        let ours = c.n4n0_parts();
+        println!("{} N4N0's own meshes left out", ours.len());
+        c.leave_out(&ours);
         let (mut stage, mut player) = Stage::new(&d, &q, pipes.clone(), &c, &|| false).unwrap().unwrap();
         let b = player.rig.body;
         let mut sheet = vec![0u8; (SIDE * cells * tall * rows * 4) as usize];

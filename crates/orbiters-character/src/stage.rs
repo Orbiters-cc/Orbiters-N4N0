@@ -452,6 +452,31 @@ pub struct Area {
     pub height: u32,
 }
 
+/// Where on the page the ground is seen that light can be kept from: left, top and right (it goes on down to the picture's end).
+fn ground_rows(s: &Sight, hips: Vec3, u: f32) -> Option<[f32; 3]> {
+    let ends = [(-1.3, -1.3), (1.3, -1.3), (-1.3, 1.3), (1.3, 1.3)].map(|(x, z)| s.at(Vec3::new(hips.x + x * u, 0.0, hips.z + z * u)));
+    let [a, b, c, d] = ends;
+    let all = [a?, b?, c?, d?];
+    let of = |f: fn(f32, f32) -> f32, v: fn(&Vec2) -> f32| all.iter().map(v).reduce(f).unwrap_or(0.0);
+    Some([of(f32::min, |v| v.x) - 1.0, of(f32::min, |v| v.y) - 1.0, of(f32::max, |v| v.x) + 1.0])
+}
+
+/// The parts of the page the picture at `whole` has anything in: `body` (within it) down to where the ground begins, and from there on
+/// all that either takes.
+fn occupied(whole: Area, body: Area, ground: Option<[f32; 3]>) -> [Option<Area>; 2] {
+    let Some([left, top, right]) = ground else { return [Some(whole), None] };
+    let (x0, y0) = (whole.x, whole.y);
+    let (x1, y1) = (x0 + whole.width as i32, y0 + whole.height as i32);
+    let part = |l: i32, t: i32, r: i32, b: i32| {
+        let (l, t, r, b) = (l.clamp(x0, x1), t.clamp(y0, y1), r.clamp(x0, x1), b.clamp(y0, y1));
+        (r > l && b > t).then(|| Area { x: l, y: t, width: (r - l) as u32, height: (b - t) as u32 })
+    };
+    let (l, t) = (x0 + body.x, y0 + body.y);
+    let (r, b) = (l + body.width as i32, t + body.height as i32);
+    let split = (top.floor() as i32).clamp(y0, y1);
+    [part(l, t, r, b.min(split)), part(l.min(left.floor() as i32), split, r.max(right.ceil() as i32), y1)]
+}
+
 fn pixels(a: Area) -> Vec4 {
     Vec4::new(a.x as f32, a.y as f32, a.width as f32, a.height as f32)
 }
@@ -629,6 +654,8 @@ pub struct Stage {
     /// own place, shown or not.
     pub hidden: Vec<bool>,
     pub pointed: Option<usize>,
+    /// Where in the last picture there is anything.
+    filled: [Option<Area>; 2],
     /// Since when the picture, and what the body is drawn in, are much larger than needed.
     roomy: [Option<f32>; 2],
     // Kept for their room.
@@ -845,6 +872,7 @@ impl Stage {
             rich: Rich::default(),
             hidden: vec![],
             pointed: None,
+            filled: [None; 2],
             roomy: [None; 2],
             matrices: vec![],
             moved: vec![],
@@ -858,6 +886,11 @@ impl Stage {
     }
     pub fn picture_texture(&self) -> Option<&wgpu::Texture> {
         self.out.as_ref().map(|t| &t.out)
+    }
+
+    /// Where in the last picture there is anything: parts of the page beside one another. All else of it is empty.
+    pub fn filled(&self) -> impl Iterator<Item = Area> + use<> {
+        self.filled.into_iter().flatten()
     }
 
     /// The player's moment as the pixels of a whole page (rows from the top, colours times alpha, clear where nothing is). It waits
@@ -1126,6 +1159,8 @@ impl Stage {
             || of_things.iter().any(|t| t.glow.truncate().max_element() > 0.8)
             || self.meshes.as_ref().is_some_and(|m| m.glows);
         let [part, halo] = self.parts(d, if with_ground { need } else { seen }, area, p.time, glows);
+
+        self.filled = if with_ground || f.flash.w > 0.0 { [Some(area), None] } else { occupied(area, if glows { halo } else { part }, ground_rows(&sight, p.skel.world_pos(p.rig.hips), u)) };
 
         // Light.
         let own = &f.light;

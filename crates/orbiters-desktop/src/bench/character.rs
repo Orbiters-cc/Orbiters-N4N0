@@ -112,8 +112,12 @@ pub(super) fn run(draw: &Drawing, options: &Options, file: &str, warmup: usize, 
         app.logic_offline(&ctx);
         let full = ctx.run_ui(raw, |ui| {
             app.draw(ui);
-            let rect = Rect::from_min_size(pos2(area.x as f32, area.y as f32), vec2(area.width as f32, area.height as f32));
-            ui.painter().image(*id, rect, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+            let size = vec2(area.width as f32, area.height as f32);
+            for part in stage.filled() {
+                let rect = Rect::from_min_size(pos2(part.x as f32, part.y as f32), vec2(part.width as f32, part.height as f32));
+                let uv = Rect::from_min_size(((rect.min - pos2(area.x as f32, area.y as f32)) / size).to_pos2(), rect.size() / size);
+                ui.painter().image(*id, rect, uv, Color32::WHITE);
+            }
         });
         let copies = glass::made(&draw.renderer);
         let (_, before, window) = draw.timed(&ctx, full, [w, h], 1.0)?;

@@ -31,7 +31,7 @@ use egui::epaint::{Mesh, RectShape, TextureId, Vertex, WHITE_UV};
 use egui::layers::ShapeIdx;
 use egui::{pos2, vec2, Color32, Context, Id, LayerId, Painter, Pos2, Rect, Shape, Vec2};
 use egui_wgpu::wgpu;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The copy is drawn at this fraction of the window's density: everything it is for is blurred.
 const DENSITY: f32 = 0.25;
@@ -445,6 +445,33 @@ enum Size {
 /// An element's line of light beside a frame's.
 const SMALLER: f32 = 0.62;
 
+/// The points of a quarter of a curve, from one side to the other: how far along each side's outward way from the corner's centre (of
+/// its radius), and the way out there. Every surface of a frame has four of them for each of its rings: they are worked out once.
+type Curve = Vec<[f32; 4]>;
+
+fn curve(corners: Corners, steps: usize) -> Curve {
+    (0..=steps)
+        .map(|s| {
+            let a = std::f32::consts::FRAC_PI_2 * s as f32 / steps as f32;
+            let (c, d) = (a.cos().max(0.0), a.sin().max(0.0));
+            if corners == Corners::Rounded {
+                return [c, d, c, d];
+            }
+            let (u, v) = (c.sqrt(), d.sqrt());
+            let way = vec2(u.powi(3), v.powi(3)).normalized();
+            [u, v, way.x, way.y]
+        })
+        .collect()
+}
+
+/// The steps of a frame's corners and of an element's.
+const STEPS: [usize; 2] = [10, 6];
+
+fn curve_of(corners: Corners, steps: usize) -> &'static Curve {
+    static ALL: LazyLock<[Curve; 4]> = LazyLock::new(|| [curve(Corners::Rounded, STEPS[0]), curve(Corners::Rounded, STEPS[1]), curve(Corners::Squircle, STEPS[0]), curve(Corners::Squircle, STEPS[1])]);
+    &ALL[if corners == Corners::Rounded { 0 } else { 2 } + usize::from(steps != STEPS[0])]
+}
+
 /// Rings around a shape, each further in: the points of each, and the way out at each point.
 struct Rings {
     corners: Corners,
@@ -460,7 +487,7 @@ impl Rings {
             Corners::Squircle => theme::squircle(radius).min(limit),
             c => looks::reach(c, radius, limit),
         };
-        Self { corners, rect, radius: r, steps: if size == Size::Frame { 10 } else { 6 } }
+        Self { corners, rect, radius: r, steps: STEPS[usize::from(size == Size::Element)] }
     }
 
     /// The outline `inset` further in, clockwise from the top left, with the outward normal of each point: always as many. A
@@ -479,15 +506,7 @@ impl Rings {
                 Corners::Squircle | Corners::Rounded => {
                     let r = (self.radius - inset).clamp(0.0, limit);
                     let centre = corner - outward * r;
-                    let n = if self.corners == Corners::Rounded { 1.0 } else { 0.5 };
-                    for s in 0..=self.steps {
-                        let a = std::f32::consts::FRAC_PI_2 * s as f32 / self.steps as f32;
-                        let (c, d) = (a.cos().max(0.0), a.sin().max(0.0));
-                        let (u, v) = (c.powf(n), d.powf(n));
-                        let p = centre + (first * u + last * v) * r;
-                        let normal = if self.corners == Corners::Rounded { first * c + last * d } else { (first * u.powi(3) + last * v.powi(3)).normalized() };
-                        out.push((p, normal));
-                    }
+                    out.extend(curve_of(self.corners, self.steps).iter().map(|[u, v, c, d]| (centre + (first * *u + last * *v) * r, first * *c + last * *d)));
                 }
                 Corners::Bevel => {
                     let r = (self.radius - inset * (2.0 - std::f32::consts::SQRT_2)).max(0.0);
@@ -634,15 +653,21 @@ fn rim(rings: &Rings, strength: f32, everywhere: f32, shown: f32, ppp: f32) -> M
     let mut mesh = Mesh::default();
     let mut ring = Vec::new();
     let mut last: Option<u32> = None;
+    // (How much of the light each point has: the same in every ring.)
+    let mut lit: Vec<f32> = Vec::new();
     let px = 1.0 / ppp;
     for (depth, a) in [(-0.5 * px, 0.0), (0.5 * px, 1.0), (1.0f32.max(px), 0.55), (2.2f32.max(2.0 * px), 0.0)] {
         rings.at(depth, &mut ring);
+        if lit.is_empty() {
+            let light = light();
+            lit.extend(ring.iter().map(|(_, way)| {
+                let facing = way.dot(light);
+                let way = (facing.max(0.0).powf(1.6) + (-facing).max(0.0).powf(1.2)).min(1.0);
+                strength * (everywhere + (1.0 - everywhere) * way) * shown
+            }));
+        }
         let base = mesh.vertices.len() as u32;
-        mesh.vertices.extend(ring.iter().map(|(p, way)| {
-            let facing = way.dot(light());
-            let way = (facing.max(0.0).powf(1.6) + (-facing).max(0.0).powf(1.2)).min(1.0);
-            Vertex { pos: *p, uv: WHITE_UV, color: theme::white(strength * a * (everywhere + (1.0 - everywhere) * way) * shown) }
-        }));
+        mesh.vertices.extend(ring.iter().zip(&lit).map(|((p, _), lit)| Vertex { pos: *p, uv: WHITE_UV, color: if a > 0.0 { theme::white(lit * a) } else { Color32::TRANSPARENT } }));
         if let Some(from) = last {
             join(&mut mesh, from, base, ring.len() as u32);
         }
@@ -803,9 +828,36 @@ impl Grounds {
         }
         let m = glass::material();
         let line = rim(&Rings::new(on.rect, radius, corners, Size::Element), m.rim * SMALLER, m.rim_base, shown, ppp);
-        let r = rect.expand(1.0 / ppp);
-        Some(Shape::mesh(paint::clip_mesh_to_convex(&line, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()])))
+        Some(Shape::mesh(within(line, rect.expand(1.0 / ppp))))
     }
+}
+
+/// The part of `mesh` in `r`: only the triangles that cross its edge are cut.
+fn within(mut mesh: Mesh, r: Rect) -> Mesh {
+    let out: Vec<u8> = mesh.vertices.iter().map(|v| u8::from(v.pos.x < r.left()) | u8::from(v.pos.x > r.right()) << 1 | u8::from(v.pos.y < r.top()) << 2 | u8::from(v.pos.y > r.bottom()) << 3).collect();
+    let (mut whole, mut across) = (Vec::with_capacity(mesh.indices.len()), Vec::new());
+    for t in mesh.indices.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| out[i as usize]);
+        if a & b & c != 0 {
+            continue;
+        }
+        let to = if a | b | c == 0 { &mut whole } else { &mut across };
+        to.extend_from_slice(t);
+    }
+    let cut = if across.is_empty() {
+        None
+    } else {
+        mesh.indices = across;
+        Some(paint::clip_mesh_to_convex(&mesh, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]))
+    };
+    mesh.indices = whole;
+    if mesh.indices.is_empty() {
+        return cut.unwrap_or_default();
+    }
+    if let Some(cut) = cut {
+        mesh.append(cut);
+    }
+    mesh
 }
 
 /// No element is smaller than this (a dot, a bar), nor a picture others lie on.
@@ -1011,11 +1063,14 @@ fn element(rect: Rect, radius: f32, corners: Corners, color: Color32, opacity: f
         (_, true, Some(b)) => {
             let b = if on.over_passing(rect) { behind.heads.unwrap_or(b) } else { b };
             let b = Behind { k: b.k * shown, ..b };
-            Some(Shape::Vec(vec![body(rect, radius, corners, fill, &b, Size::Element, true, ppp), flat(rect, radius, corners, lighter, ppp)]))
+            let body = body(rect, radius, corners, fill, &b, Size::Element, true, ppp);
+            // (A card has nothing over it: what is not seen is not drawn.)
+            Some(if lighter == Color32::TRANSPARENT { body } else { Shape::Vec(vec![body, flat(rect, radius, corners, lighter, ppp)]) })
         }
         // The page cannot shine through here: a surface that looks the same over the page's own dark.
         (_, true, None) => Some(flat(rect, radius, corners, opaque(color).gamma_multiply(shown), ppp)),
         (_, false, _) if ink == Ink::White => None,
+        (_, false, _) if lighter == Color32::TRANSPARENT => Some(Shape::Noop),
         (_, false, _) => Some(flat(rect, radius, corners, lighter, ppp)),
     }
 }

@@ -258,4 +258,5 @@ print is a drawing of a surface's own that should use one of the helpers above.
 
 `--screenshot ... --looks <corners>:<elements>:<frames>` draws any scene in them (`sharp:glass:plain`), `--glass
 solid|clear|panel|frosted` another material. `--gpu-bench frametime --surfaces glass:transparent/transparent:transparent` measures
-Home with its friends list (frames, then elements; `retro` among them: the retro theme); `--glass solid/panel` a person's window.
+Home with its friends list (frames, then elements; `retro` among them: the retro theme; `glass:glass+notice`: the first start's
+notice open over it); `--glass solid/panel` a person's window.

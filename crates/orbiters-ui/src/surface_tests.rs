@@ -521,3 +521,21 @@ fn the_shader_and_the_triangles_cut_the_same_corners() {
         });
     }
 }
+
+/// The line over a picture is the whole outline's, cut where the picture ends: as if every triangle of it were cut.
+#[test]
+fn a_line_over_a_picture_is_cut_where_it_ends() {
+    let area = |m: &Mesh| -> f32 {
+        let at = |i: u32| m.vertices[i as usize].pos;
+        m.indices.chunks_exact(3).map(|t| ((at(t[1]) - at(t[0])).rot90().dot(at(t[2]) - at(t[0]))).abs() * 0.5).sum()
+    };
+    for corners in Corners::ALL {
+        let line = rim(&Rings::new(CARD, 18.0, corners, Size::Element), 0.6, 0.3, 1.0, 1.0);
+        for part in [CARD.expand(4.0), Rect::from_min_max(CARD.min, pos2(CARD.right(), CARD.top() + 90.0)), CARD.shrink(30.0), Rect::from_min_max(pos2(CARD.left() + 5.0, 0.0), pos2(CARD.left() + 7.0, 900.0))] {
+            let all = paint::clip_mesh_to_convex(&line, &[part.left_top(), part.right_top(), part.right_bottom(), part.left_bottom()]);
+            let cut = within(line.clone(), part);
+            assert!(cut.is_valid() && (area(&cut) - area(&all)).abs() < 0.05, "{corners:?} {part:?}: {} of {}", area(&cut), area(&all));
+            assert!(cut.indices.iter().all(|i| part.expand(0.01).contains(cut.vertices[*i as usize].pos)));
+        }
+    }
+}

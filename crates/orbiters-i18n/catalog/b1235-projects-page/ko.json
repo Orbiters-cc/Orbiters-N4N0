@@ -134,7 +134,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "변경 중에 저장한 내용은 옆에 있는, 이름에 “saved”가 붙은 폴더에 있어요.",
   "Which one is current?": "어느 쪽이 최신인가요?",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "지난 선택은 적용되지 않았어요. 그 전에 {device}에서 무언가 바뀌었어요. 여기에 아직 질문이 있으면 다시 답하세요.",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "숨긴 것까지 내 프로젝트가 다른 컴퓨터에 보이고, 컴퓨터끼리 직접 주고받을 수 있어요. 끄면 아무것도 넘어가지 않고 복사본은 남아요.",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "숨긴 것까지 내 프로젝트가 다른 컴퓨터에 보이고, 컴퓨터끼리 직접 주고받을 수 있어요. 홈에는 입고 있는 아바타가 그 프로젝트가 있는 컴퓨터에서 와서 보여요. 끄면 아무것도 넘어가지 않고 복사본은 남아요.",
   "logs": "로그",
   "window layout": "창 배치",
   "{count} on another computer": "다른 컴퓨터에 {count}개",

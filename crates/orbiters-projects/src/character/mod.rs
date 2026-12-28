@@ -8,6 +8,7 @@ mod fx;
 mod expressions;
 mod large_mesh;
 mod mesh;
+pub mod packed;
 mod pictures;
 mod rig;
 pub(crate) mod surface;

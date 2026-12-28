@@ -90,9 +90,12 @@ pub const PROJECTS: Kind = Kind { id: 0x0400, name: "projects.read", max_request
 /// Reconstruction offers, status and bounded, job-scoped file ranges.
 pub const RECONSTRUCT: Kind = Kind { id: 0x0500, name: "capture.reconstruct", max_request: 4096, max_reply: 1024 * 1024, owner: "capture", idempotent: false, direct_only: true };
 
+/// The avatar worn, packed for Home: what a computer has of one, and bounded ranges of it (`orbiters-avatar-link`).
+pub const AVATAR: Kind = Kind { id: 0x0600, name: "avatar.read", max_request: 4096, max_reply: 1024 * 1024, owner: "avatar", idempotent: true, direct_only: true };
+
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, SESSION_RESULT, VRCHAT_THROUGH, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, RECONSTRUCT];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, SESSION_RESULT, VRCHAT_THROUGH, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS, RECONSTRUCT, AVATAR];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

@@ -137,6 +137,7 @@ mod upload_prep;
 mod usage;
 mod views;
 mod shared_view_ui;
+mod avatar_pack;
 mod avatar_gun_picker;
 mod parts;
 mod public_avatars;
@@ -340,6 +341,7 @@ pub fn main() -> anyhow::Result<()> {
         Some("--n4n0-menu-strings") => overlay::menu_pages::run_strings(&args[1..]),
         Some("--prepare-upload") => upload_prep::run(&args[1..]),
         Some("--keep-projects") => controller::kept_projects::run(),
+        Some(avatar_pack::ARGUMENT) => avatar_pack::run(),
         #[cfg(windows)]
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
         #[cfg(windows)]

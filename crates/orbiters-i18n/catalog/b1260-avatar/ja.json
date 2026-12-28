@@ -20,5 +20,11 @@
   "What your avatar wears here": "ここでアバターが身につけるもの",
   "Show or hide parts of your avatar": "アバターのパーツを表示・非表示にします",
   "Show every part": "すべてのパーツを表示",
-  "A part without a name": "名前のないパーツ"
+  "A part without a name": "名前のないパーツ",
+  "Coming from {computer}…": "{computer} から受信中…",
+  "It couldn't be brought from {computer}.": "{computer} から取得できませんでした。",
+  "Update N4N0 here to see it.": "表示するには、ここの N4N0 を更新してください。",
+  "Update N4N0 on {computer} to see it here.": "ここに表示するには、{computer} の N4N0 を更新してください。",
+  "{computer} couldn't read its Unity project.": "{computer} でUnityプロジェクトを読み込めませんでした。",
+  "{computer} has it. It comes when the game there is over.": "{computer} にあります。そちらのゲームが終わると届きます。"
 }

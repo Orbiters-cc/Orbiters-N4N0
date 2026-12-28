@@ -221,6 +221,11 @@ impl Background {
         });
     }
 
+    /// See [`Link::sends_besides`].
+    pub fn sends_besides(&self, kind: crate::wire::Kind) -> bool {
+        self.link.as_ref().is_some_and(|l| l.sends_besides(kind))
+    }
+
     /// See [`Link::recheck_inbound`].
     pub fn recheck_inbound(&self) {
         let _ = self.try_block_on(|l| l.recheck_inbound());

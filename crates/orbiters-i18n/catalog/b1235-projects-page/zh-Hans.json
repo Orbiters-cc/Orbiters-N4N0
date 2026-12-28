@@ -134,7 +134,7 @@
   "What you saved during a change is in a folder beside this one, with “saved” in its name.": "你在更改期间保存的内容在旁边的文件夹里，名称里带有“saved”。",
   "Which one is current?": "哪一个是最新的？",
   "Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.": "你上次的选择没有执行：{device} 上先发生了变化。如果这里仍有问题，请重新回答。",
-  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Turned off, nothing goes across and the copies stay.": "你的项目（包括隐藏的）会显示在你的其他电脑上，并可以在电脑之间直接传送。关闭后不再传送任何内容，已有的副本会保留。",
+  "Your projects show on your other computers, hidden ones too, and can be brought from one to another, straight between them. Home shows the avatar you wear from the computer that has its project. Turned off, nothing goes across and the copies stay.": "你的项目（包括隐藏的）会显示在你的其他电脑上，并可以在电脑之间直接传送。主页会从存有其项目的电脑显示你正在穿的虚拟形象。关闭后不再传送任何内容，已有的副本会保留。",
   "logs": "日志",
   "window layout": "窗口布局",
   "{count} on another computer": "另一台电脑上有 {count} 个",

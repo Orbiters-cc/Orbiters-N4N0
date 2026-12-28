@@ -1,0 +1,21 @@
+# Not in the workspace: run by hand (src/main.rs says how).
+[package]
+name = "avatar-cold-read"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+orbiters-projects = { path = "../../crates/orbiters-projects" }
+orbiters-character = { path = "../../crates/orbiters-character" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+flate2 = "1"
+walkdir = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+debug = 0

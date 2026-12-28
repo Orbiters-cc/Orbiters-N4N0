@@ -5410,6 +5410,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiters-avatar-link"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "orbiters-character",
+ "orbiters-core",
+ "orbiters-link",
+ "orbiters-test-disk",
+ "postcard",
+ "serde",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "orbiters-booster"
 version = "0.3.12"
 dependencies = [
@@ -5469,7 +5486,9 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "blake3",
  "bytemuck",
+ "flate2",
  "glam",
  "image",
  "pollster 1.0.1",
@@ -5557,6 +5576,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "orbiters-addon",
+ "orbiters-avatar-link",
  "orbiters-booster",
  "orbiters-character",
  "orbiters-contracts",

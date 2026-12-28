@@ -12,6 +12,8 @@ glam = { version = "0.33", features = ["serde", "bytemuck"] }
 bytemuck = { workspace = true }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 base64 = "0.22"
+blake3 = "1"
+flate2 = { workspace = true }
 serde_json = { workspace = true }
 ufbx = "0.11.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

@@ -377,6 +377,20 @@ fn nothing_of_a_page_is_transparent_beside_the_rest() {
     }
 }
 
+/// A status's dot and the ring that goes out from it are lights, not surfaces: as ever, whatever elements are made of.
+#[test]
+fn a_status_dot_stays_a_light() {
+    let page = |p: &Painter| {
+        for r in [5.0, 8.0, 10.0] {
+            p.circle_filled(pos2(40.0, 60.0), r, theme::alpha(theme::accent(), 0.3));
+        }
+    };
+    let usual = drawn(of(Fill::Transparent, Fill::Glass), &page);
+    for fill in [Fill::Plain, Fill::Translucent, Fill::Glass] {
+        assert_eq!(drawn(of(fill, Fill::Glass), &page), usual, "{fill:?}");
+    }
+}
+
 /// A picture that fills a card's upper half has the card's line around it as the lower half has.
 #[test]
 fn the_line_around_a_card_goes_over_its_picture() {

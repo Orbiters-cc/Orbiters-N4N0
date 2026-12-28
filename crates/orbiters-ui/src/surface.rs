@@ -811,6 +811,8 @@ impl Grounds {
 /// No element is smaller than this (a dot, a bar), nor a picture others lie on.
 const LEAST: f32 = 17.5;
 const LEAST_PICTURE: f32 = 22.0;
+/// The radius from which a circle in a colour is a surface.
+const LIGHT: f32 = 14.0;
 
 /// Whether something of the shapes `which` is seen in `band`.
 fn passes(list: &egui::layers::PaintList, which: std::ops::Range<usize>, band: Rect) -> bool {
@@ -895,7 +897,8 @@ fn each(s: &mut Shape, fill: Fill, behind: &Through, page: bool, on: &mut Ground
             }
         }
         // (A round button, a disc behind a mark.)
-        Shape::Circle(c) if c.fill.a() > 0 => {
+        // (A small one in a colour is a light: a status's dot and the ring that goes out from it.)
+        Shape::Circle(c) if c.fill.a() > 0 && (c.radius >= LIGHT || !is_tint(c.fill)) => {
             let rect = Rect::from_center_size(c.center, Vec2::splat(c.radius * 2.0));
             if let Some(new) = element(rect, c.radius, Corners::Rounded, c.fill, 1.0, fill, behind, page, on, clip, ppp) {
                 let line = (c.stroke.width > 0.0).then(|| Shape::Circle(egui::epaint::CircleShape { fill: Color32::TRANSPARENT, ..*c }));

@@ -279,7 +279,7 @@ fn play_file(path: std::path::PathBuf, volume: f32) {
     }
     let _ = std::thread::Builder::new().name("notify-sound".into()).spawn(move || match crate::own_sounds::read(&path) {
         Ok(sound) => player().output.play(&Arc::new(sound.louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10()))),
-        Err(e) => orbiters_core::log_warn!("a sound of the person's own did not play: {e:#}"), // i18n: not shown (the log)
+        Err(e) => orbiters_core::log_warn!("a sound of the person's own did not play: {e}", e = format!("{e:#}")), // i18n: not shown (the log)
     });
 }
 

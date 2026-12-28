@@ -165,6 +165,9 @@ mod system {
         // SAFETY: eframe's view, alive while its frame is, on the main thread where frames are drawn.
         let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
         let Some(window) = view.window() else { return EXPECTED };
+        if super::is_made() {
+            corner(&window);
+        }
         let share = if on { f32::from(blur) / 100.0 } else { 0.0 };
         if let Some((connection, set_radius)) = window_server() {
             // SAFETY: the window's own number, which the server knows; a refusal is a code.
@@ -176,6 +179,15 @@ mod system {
         }
         material(view, share);
         EXPECTED
+    }
+
+    /// The window's edge and shadow follow the corner macOS gives every window, to which it cuts the contents too. Where the background is
+    /// wholly clear, as winit leaves a see-through window's, macOS makes them after a coarse, tighter corner instead: a jagged edge outside
+    /// of the contents, the desktop between the two. A trace of white, which nobody sees, is a background, and keeps macOS' own corner at
+    /// every size (seen on macOS 27).
+    fn corner(window: &objc2_app_kit::NSWindow) {
+        window.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.001)));
+        window.invalidateShadow();
     }
 
     /// AppKit's material behind the window's view, as strong as `share`: it has no radius, so the amount is how much of it covers the

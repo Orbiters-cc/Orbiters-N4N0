@@ -211,6 +211,8 @@ pub(super) enum Msg {
     Notes,
     /// What this computer holds when the actor starts (B2): offered as start-up values only.
     Inventory(Inventory),
+    /// Whether projects and the avatar worn go between the computers was switched: a turn at once.
+    Shares,
     Act(Action),
     /// From the direct link (`device_link.rs`), when it runs.
     Link(crate::device_link::ToActor),
@@ -224,6 +226,8 @@ struct Handle {
     reconstruction: orbiters_device_reconstruct::Exchange,
     /// The link's avatars, for Home: past the actor as well.
     avatars: orbiters_avatar_link::Exchange,
+    /// "Share projects", as the actor was last told of it.
+    shares: bool,
     generation: u64,
     account: String,
     /// The identity epoch it was selected for (B1: taken with the credential, never read again later).
@@ -707,7 +711,7 @@ impl Actor {
     pub(super) fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Stop => return false,
-            Msg::Sync => {}
+            Msg::Sync | Msg::Shares => {}
             // The stream opened again: everything is read again, and whether Orbiters still offers devices is asked (B5).
             Msg::Resync => {
                 self.engine.resync();
@@ -1872,7 +1876,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                         Msg::Link(crate::device_link::ToActor::Died) => immediate = true,
                         Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::ProjectPictures(_) | Action::Avatar(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
-                        Msg::Stop | Msg::Resync | Msg::Act(_) => immediate = true,
+                        Msg::Stop | Msg::Resync | Msg::Shares | Msg::Act(_) => immediate = true,
                     }
                     if !actor.handle(msg) {
                         return;
@@ -1902,7 +1906,7 @@ impl Controller {
         self.schedule(
             super::scheduler::Lane::Io,
             "devices", // i18n: not shown (a loop's name)
-            |s| (s.settings.devices.sync, s.account.member.clone()),
+            |s| (s.settings.devices.sync, s.settings.devices.share_projects, s.account.member.clone()),
             |ctl| {
                 if ctl.devices.locked().stop || ctl.quitting.load(Ordering::Relaxed) {
                     ctl.devices_stop_actor();
@@ -2057,7 +2061,11 @@ impl Controller {
             return if offered.is_none() { Some(RETRY_MOST) } else { hourly };
         }
         let cred = cred_of(&token);
-        if self.devices.locked().actor.as_ref().is_some_and(|h| h.account == account && h.epoch == epoch && h.cred == cred) {
+        if let Some(h) = self.devices.locked().actor.as_mut().filter(|h| h.account == account && h.epoch == epoch && h.cred == cred) {
+            let shares = snap.settings.devices.share_projects;
+            if std::mem::replace(&mut h.shares, shares) != shares {
+                let _ = h.tx.send(Msg::Shares);
+            }
             return hourly;
         }
         // A file that could not be read is read again only after its back-off (or at once on "Try again"): no loop (VERIFY5).
@@ -2218,10 +2226,11 @@ impl Controller {
     fn devices_spawn(self: &Shared, account: String, ctx: Ctx, epoch: u64, cred: String, make: MakeLink, events: Option<(String, String)>) {
         let (tx, rx) = mpsc::channel();
         let fence = Arc::new(AtomicBool::new(false));
+        let shares = self.view().settings.devices.share_projects;
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx: tx.clone(), shares, generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2756,7 +2765,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), avatars: Default::default(), tx, shares: true, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

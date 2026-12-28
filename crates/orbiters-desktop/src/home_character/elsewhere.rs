@@ -198,6 +198,11 @@ impl Asks {
         self.line.map(Some).or_else(|| self.open.then_some(None))
     }
 
+    /// It is not known yet whether another computer has it, or it may be here in a moment: nothing is said of it.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// No avatar of another computer is wanted (any more): a game runs, one of this computer's stands there, or none does.
     pub fn none(&mut self) {
         (self.line, self.open) = (None, false);
@@ -405,6 +410,45 @@ mod tests {
         t.frame();
         assert_eq!((t.shown(), t.loads.load(Ordering::Relaxed)), (None, 1));
         assert_eq!(t.host.asks(), [Command::Want(None)]);
+    }
+
+    /// Another is put on that no project here has: the one before it stands on while it is not known whether another computer has it, so
+    /// that Home's columns do not go out and back; then it goes. A game that starts meanwhile takes no picture of it for the new one.
+    #[test]
+    fn the_one_before_it_stands_until_there_is_something_to_say() {
+        const BEFORE: &str = "avtr_00000000-0000-4000-8000-000000000008";
+        let stood = |name: &str| {
+            let mut t = Two::new(name);
+            t.snap.public_avatars.wears = Some(Wears { user: None, avatar: BEFORE.into() });
+            t.here.store(true, Ordering::Relaxed);
+            assert!(t.until(|h| h.has.as_deref() == Some(BEFORE)));
+            t.here.store(false, Ordering::Relaxed);
+            t.snap.public_avatars.wears = Some(Wears { user: None, avatar: AVATAR.into() });
+            t
+        };
+        let mut t = stood("elsewhere-before");
+        assert!(t.until(|h| h.from.is_some()));
+        assert!(t.host.asks.is_open() && t.host.has.as_deref() == Some(BEFORE), "nothing is known yet");
+        t.says(Stage::Coming, None);
+        t.frame();
+        assert!(t.host.has.is_some(), "it may be here in a moment");
+        t.host.worn = Instant::now().checked_sub(QUIET_FOR);
+        t.frame();
+        assert!(t.host.has.is_none());
+        assert_eq!(t.host.asks.line(), Some(Some(Line::Coming)));
+
+        // Known at once that none has it.
+        let mut t = stood("elsewhere-before-none");
+        t.says(Stage::Nowhere, None);
+        assert!(t.until(|h| h.from.is_some()));
+        assert!(t.host.has.is_none() && t.host.asks.line().is_none());
+
+        let mut t = stood("elsewhere-before-game");
+        assert!(t.until(|h| h.from.is_some()));
+        assert!(t.host.has.is_some());
+        t.host.stage_game(true);
+        t.frame();
+        assert!(t.host.has.is_none());
     }
 
     /// What came and is no avatar is not kept and not shown, the link is told, and what stood there stays; a kept file that is none goes.
